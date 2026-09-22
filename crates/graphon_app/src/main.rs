@@ -4,7 +4,8 @@
 //! extract, GPU-путь живёт в рендер-потоке (render_thread). Потоки связаны
 //! каналом owned-заданий, без ссылок и локов.
 //!
-//! Управление: `Tab` — цикл debug view modes, `Esc` — выход.
+//! Управление: `ЛКМ` — захват камеры (свободный полёт), `WASD` — полёт,
+//! мышь — взгляд, `Esc` — отпустить курсор / выход, `Tab` — debug view modes.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,22 +14,32 @@ use graphon_app::render_thread::{Job, RenderThread};
 use graphon_app::world::World;
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, KeyEvent, WindowEvent},
+    event::{ElementState, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{Key, NamedKey},
-    window::{Window, WindowId},
+    keyboard::{KeyCode, Key, NamedKey, PhysicalKey},
+    window::{CursorGrabMode, Window, WindowId},
 };
 
 const INITIAL_SIZE: (u32, u32) = (1280, 720);
 const FOV_DEG: f32 = 50.0;
 const NEAR: f32 = 0.1;
 const FAR: f32 = 80.0;
+/// Чувствительность мыши (радиан на пиксель).
+const MOUSE_SENS: f64 = 0.0022;
 
 struct App {
     window: Option<Arc<Window>>,
     render: Option<RenderThread>,
     world: World,
     last_frame: Instant,
+    /// Зажатые клавиши полёта: [W, A, S, D] — физические коды (раскладка
+    /// не важна: W = KeyW, даже в ЙЦУКЕН).
+    keys: [bool; 4],
+    /// Курсор захвачен (свободная камера активна).
+    grabbed: bool,
+    /// Накопленная дельта мыши с прошлого кадра.
+    mouse_delta: (f64, f64),
+    cursor_last: Option<(f64, f64)>,
 }
 
 impl App {
@@ -46,6 +57,10 @@ impl App {
             render: None,
             world,
             last_frame: Instant::now(),
+            keys: [false; 4],
+            grabbed: false,
+            mouse_delta: (0.0, 0.0),
+            cursor_last: None,
         }
     }
 
@@ -58,6 +73,17 @@ impl App {
         self.last_frame = now;
         self.world.update(dt);
 
+        // Свободная камера: дельта мыши → взгляд, WASD → полёт.
+        if self.world.free_cam {
+            let (dx, dy) = self.mouse_delta;
+            self.mouse_delta = (0.0, 0.0);
+            self.world
+                .rotate_camera(dx as f32 * MOUSE_SENS as f32, dy as f32 * MOUSE_SENS as f32);
+            let fwd = (self.keys[0] as i32 - self.keys[2] as i32) as f32;
+            let strafe = (self.keys[3] as i32 - self.keys[1] as i32) as f32;
+            self.world.move_camera(fwd, strafe, dt);
+        }
+
         let size = window.inner_size();
         let aspect = size.width as f32 / size.height.max(1) as f32;
         let snapshot = self.world.extract(aspect, FOV_DEG, NEAR, FAR);
@@ -66,6 +92,13 @@ impl App {
             render.send(Job::Frame(Box::new(snapshot)));
         }
         window.request_redraw();
+    }
+
+    fn release_cursor(window: &Window, app: &mut Self) {
+        app.grabbed = false;
+        app.cursor_last = None;
+        let _ = window.set_cursor_grab(CursorGrabMode::None);
+        window.set_cursor_visible(true);
     }
 }
 
@@ -79,7 +112,9 @@ impl ApplicationHandler for App {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("GraphonEngine — фаза 5 (GPU-driven)")
+                        .with_title(
+                            "GraphonEngine — фаза 5 (GPU-driven) · ЛКМ: камера, WASD: полёт, Esc: выход",
+                        )
                         .with_inner_size(winit::dpi::PhysicalSize::new(
                             INITIAL_SIZE.0,
                             INITIAL_SIZE.1,
@@ -114,19 +149,65 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput {
-                event: KeyEvent { logical_key: key, state: ElementState::Pressed, .. },
+                event: KeyEvent { logical_key: key, physical_key, state, .. },
                 ..
-            } => match key {
-                Key::Named(NamedKey::Escape) => {
-                    self.render = None;
-                    event_loop.exit();
+            } => {
+                let pressed = state == ElementState::Pressed;
+                // Физические коды — раскладонезависимо (W = KeyW и в ЙЦУКЕН).
+                match physical_key {
+                    PhysicalKey::Code(KeyCode::KeyW) => self.keys[0] = pressed,
+                    PhysicalKey::Code(KeyCode::KeyA) => self.keys[1] = pressed,
+                    PhysicalKey::Code(KeyCode::KeyS) => self.keys[2] = pressed,
+                    PhysicalKey::Code(KeyCode::KeyD) => self.keys[3] = pressed,
+                    _ => {}
                 }
-                Key::Named(NamedKey::Tab) => {
-                    self.world.debug_view = self.world.debug_view.next();
-                    log::info!("debug view: {}", self.world.debug_view.as_str());
+                if pressed {
+                    match key {
+                        Key::Named(NamedKey::Escape) => {
+                            if self.grabbed {
+                                if let Some(window) = self.window.clone() {
+                                    Self::release_cursor(&window, self);
+                                }
+                            } else {
+                                self.render = None;
+                                event_loop.exit();
+                            }
+                        }
+                        Key::Named(NamedKey::Tab) => {
+                            self.world.debug_view = self.world.debug_view.next();
+                            log::info!("debug view: {}", self.world.debug_view.as_str());
+                        }
+                        _ => {}
+                    }
                 }
-                _ => {}
-            },
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                if pressed && button == MouseButton::Left && !self.grabbed {
+                    // Захват: свободная камера наследует текущий ракурс.
+                    if let Some(window) = self.window.clone() {
+                        if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+                            window.set_cursor_visible(false);
+                            self.grabbed = true;
+                            self.cursor_last = None;
+                            self.world.enable_free_camera();
+                        }
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if !self.grabbed {
+                    return;
+                }
+                match self.cursor_last {
+                    Some(last) => {
+                        self.mouse_delta.0 += position.x - last.0;
+                        self.mouse_delta.1 += position.y - last.1;
+                    }
+                    None => {}
+                }
+                self.cursor_last = Some((position.x, position.y));
+            }
             WindowEvent::RedrawRequested => self.frame(),
             _ => {}
         }

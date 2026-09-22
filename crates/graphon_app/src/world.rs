@@ -32,6 +32,11 @@ pub struct World {
     camera_orbit_radius: f32,
     camera_height: f32,
     pub camera_target: Vec3,
+    /// Свободная камера (фаза 5: WASD + мышь). До захвата — орбитальное демо.
+    pub free_cam: bool,
+    free_cam_pos: Vec3,
+    free_cam_yaw: f32,
+    free_cam_pitch: f32,
     pub instances: Vec<MeshInstance>,
     pub lights: Vec<PointLight>,
     pub sun: DirectionalSnapshot,
@@ -54,6 +59,18 @@ pub struct World {
     pub gi_enabled: bool,
     /// Аномальные пятна (deferred-декали).
     pub decals: Vec<DecalSnapshot>,
+}
+
+/// Скорость полёта камеры, мировых единиц в секунду.
+const CAMERA_SPEED: f32 = 6.0;
+
+/// Направление взгляда свободной камеры по yaw/pitch.
+fn camera_dir(yaw: f32, pitch: f32) -> Vec3 {
+    vec3(
+        yaw.cos() * pitch.cos(),
+        pitch.sin(),
+        yaw.sin() * pitch.cos(),
+    )
 }
 
 fn trs(translation: Vec3, rotation_y: f32, scale: Vec3) -> Mat4 {
@@ -141,6 +158,10 @@ impl World {
             camera_orbit_radius: 9.5,
             camera_height: 4.4,
             camera_target: vec3(0.0, 0.9, 0.0),
+            free_cam: false,
+            free_cam_pos: Vec3::ZERO,
+            free_cam_yaw: 0.0,
+            free_cam_pitch: 0.0,
             instances: vec![
                 // Земля-шахматка.
                 MeshInstance {
@@ -361,15 +382,69 @@ impl World {
         }
     }
 
+    /// Включает свободную камеру: позиция и углы наследуются от текущего
+    /// орбитального ракурса, чтобы переход был бесшовным.
+    pub fn enable_free_camera(&mut self) {
+        if self.free_cam {
+            return;
+        }
+        let eye = vec3(
+            self.time_s.cos() * self.camera_orbit_radius,
+            self.camera_height,
+            self.time_s.sin() * self.camera_orbit_radius,
+        );
+        let dir = (self.camera_target - eye).normalize_or_zero();
+        self.free_cam_pos = eye;
+        self.free_cam_yaw = dir.z.atan2(dir.x);
+        self.free_cam_pitch = dir.y.clamp(-1.0, 1.0).asin();
+        self.free_cam = true;
+    }
+
+    /// Поворот взгляда мышью (радианы).
+    pub fn rotate_camera(&mut self, dyaw: f32, dpitch: f32) {
+        if !self.free_cam {
+            return;
+        }
+        self.free_cam_yaw += dyaw;
+        self.free_cam_pitch = (self.free_cam_pitch + dpitch)
+            .clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
+    }
+
+    /// Полёт: вперёд/вбок по взгляду (вперёд — включая тангаж).
+    pub fn move_camera(&mut self, forward_input: f32, strafe_input: f32, dt: f32) {
+        if !self.free_cam {
+            return;
+        }
+        let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+        let right = vec3(-f.z, 0.0, f.x);
+        let move_dir = f * forward_input + right * strafe_input;
+        if move_dir.length_squared() > 1e-8 {
+            self.free_cam_pos += move_dir.normalize() * CAMERA_SPEED * dt;
+        }
+        // Под землю не ныряем (плоскость односторонняя).
+        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
+    }
+
     /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
     pub fn extract(&self, aspect_ratio: f32, fov_deg: f32, near: f32, far: f32) -> RenderSnapshot {
         let t = self.time_s;
-        let position = vec3(
-            t.cos() * self.camera_orbit_radius,
-            self.camera_height,
-            t.sin() * self.camera_orbit_radius,
-        );
-        let view = glam::camera::rh::view::look_at_mat4(position, self.camera_target, Vec3::Y);
+        let (position, view) = if self.free_cam {
+            let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+            let v = glam::camera::rh::view::look_at_mat4(
+                self.free_cam_pos,
+                self.free_cam_pos + f,
+                Vec3::Y,
+            );
+            (self.free_cam_pos, v)
+        } else {
+            let position = vec3(
+                t.cos() * self.camera_orbit_radius,
+                self.camera_height,
+                t.sin() * self.camera_orbit_radius,
+            );
+            let v = glam::camera::rh::view::look_at_mat4(position, self.camera_target, Vec3::Y);
+            (position, v)
+        };
         let proj = glam::camera::rh::proj::directx::perspective(fov_deg.to_radians(), aspect_ratio, near, far);
 
         RenderSnapshot {
@@ -460,6 +535,36 @@ mod tests {
         let mut again = World::new();
         again.populate_rocks(2000);
         assert_eq!(world.instances.len(), again.instances.len());
+    }
+
+    /// Свободная камера: включение наследует орбиту, движение и поворот
+    /// работают, тангаж зажат, матрицы конечны.
+    #[test]
+    fn free_camera_controls() {
+        let mut world = World::new();
+        world.enable_free_camera();
+        assert!(world.free_cam);
+
+        world.rotate_camera(0.3, -0.1);
+        let before = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.position;
+        world.move_camera(1.0, 0.0, 1.0); // секунда полёта вперёд
+        let after = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.position;
+        assert!(
+            (after - before).length() > 1.0,
+            "полёт за секунду обязан сместить камеру"
+        );
+
+        // Тангаж зажат: море вращений не ломает матрицы.
+        for _ in 0..200 {
+            world.rotate_camera(0.0, -1.0);
+        }
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert!(snap
+            .camera
+            .view_proj
+            .to_cols_array()
+            .iter()
+            .all(|v| v.is_finite()));
     }
 
     /// Матрицы декалей обратимы — иначе проецирование в локаль ломается.
