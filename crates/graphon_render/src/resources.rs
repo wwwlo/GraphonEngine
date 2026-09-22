@@ -123,6 +123,10 @@ pub struct RenderTargets {
     pub mask: TextureView,
     /// Сцена с SSR (вход тумана).
     pub reflect: TextureView,
+    /// Косинус-иррадианс SSRTGI (¼ разрешения).
+    pub gi: TextureView,
+    /// Сцена с SSR + GI (вход тумана).
+    pub gi_applied: TextureView,
     /// Результат композита после CAS (вход blit).
     pub sharpened: TextureView,
     /// Сцена с туманом — вход TAA.
@@ -159,6 +163,26 @@ impl RenderTargets {
         let taa_b = make("taa b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let intermediate = make("intermediate", target_format);
         let sharpened = make("sharpened", target_format);
+        // GI: ¼-разрешение (замыкание make уже неактивно).
+        let (gi, gi_applied) = {
+            let (gi_tex, gi_view) = rt_texture(
+                device,
+                "gi irradiance",
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                (size.0.max(4) / 4, size.1.max(4) / 4),
+                TextureUsages::empty(),
+            );
+            let (ap_tex, ap_view) = rt_texture(
+                device,
+                "gi applied",
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                size,
+                TextureUsages::empty(),
+            );
+            keep_alive.push(gi_tex);
+            keep_alive.push(ap_tex);
+            (gi_view, ap_view)
+        };
         Self {
             size,
             light_buffer,
@@ -170,6 +194,8 @@ impl RenderTargets {
             velocity,
             mask,
             reflect,
+            gi,
+            gi_applied,
             fogged,
             taa_a,
             taa_b,
@@ -186,6 +212,8 @@ struct RtGroups {
     sky: BindGroup,
     ssao: BindGroup,
     ssr: BindGroup,
+    gi_trace: BindGroup,
+    gi_apply: BindGroup,
     cas: BindGroup,
     /// Рассеяние тумана (compute → объём).
     fog_scatter: BindGroup,
@@ -213,6 +241,8 @@ struct RtLayouts<'a> {
     fog_scatter: &'a BindGroupLayout,
     fog_apply: &'a BindGroupLayout,
     ssr: &'a BindGroupLayout,
+    gi_trace: &'a BindGroupLayout,
+    gi_apply: &'a BindGroupLayout,
     cas: &'a BindGroupLayout,
 }
 
@@ -234,6 +264,8 @@ pub struct FrameResources {
     bgl_fog_scatter: BindGroupLayout,
     bgl_fog_apply: BindGroupLayout,
     bgl_ssr: BindGroupLayout,
+    bgl_gi_trace: BindGroupLayout,
+    bgl_gi_apply: BindGroupLayout,
     bgl_cas: BindGroupLayout,
 
     pub shadow_pipeline: RenderPipeline,
@@ -248,6 +280,8 @@ pub struct FrameResources {
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
     pub fog_apply_pipeline: RenderPipeline,
     pub ssr_pipeline: RenderPipeline,
+    pub gi_trace_pipeline: RenderPipeline,
+    pub gi_apply_pipeline: RenderPipeline,
     pub cas_pipeline: RenderPipeline,
 
     pub frame_buffer: Buffer,
@@ -451,6 +485,7 @@ impl FrameResources {
                 },
                 color_tex(6, true),  // ssao
                 color_tex(7, true),  // velocity
+                color_tex(9, true),  // gi (¼ res)
                 BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -597,6 +632,37 @@ impl FrameResources {
             ],
         });
 
+        let bgl_gi_trace = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl gi trace"),
+            entries: &[
+                color_tex(0, true), // scene (reflect)
+                depth_tex(1),
+                color_tex(2, true), // normal+rough
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let bgl_gi_apply = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl gi apply"),
+            entries: &[
+                color_tex(0, true), // scene (reflect)
+                color_tex(1, true), // gi ¼
+                color_tex(2, true), // albedo
+                depth_tex(3),
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
         // --- Шейдеры и пайплайны -----------------------------------------
         let mesh_shader = shader(device, "mesh.wgsl", include_str!("../../../shaders/mesh.wgsl"));
         let shadow_shader =
@@ -616,6 +682,10 @@ impl FrameResources {
             shader(device, "fog_apply.wgsl", include_str!("../../../shaders/fog_apply.wgsl"));
         let ssr_shader = shader(device, "ssr.wgsl", include_str!("../../../shaders/ssr.wgsl"));
         let cas_shader = shader(device, "cas.wgsl", include_str!("../../../shaders/cas.wgsl"));
+        let gi_trace_shader =
+            shader(device, "gi_trace.wgsl", include_str!("../../../shaders/gi_trace.wgsl"));
+        let gi_apply_shader =
+            shader(device, "gi_apply.wgsl", include_str!("../../../shaders/gi_apply.wgsl"));
 
         let pl = |layouts: &[Option<&BindGroupLayout>]| {
             device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -980,6 +1050,48 @@ impl FrameResources {
             cache: None,
         });
 
+        let gi_trace_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("gi trace"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_gi_trace)])),
+            vertex: fullscreen_vertex_state(&gi_trace_shader),
+            fragment: Some(FragmentState {
+                module: &gi_trace_shader,
+                entry_point: Some("fs_gi_trace"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let gi_apply_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("gi apply"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_gi_apply)])),
+            vertex: fullscreen_vertex_state(&gi_apply_shader),
+            fragment: Some(FragmentState {
+                module: &gi_apply_shader,
+                entry_point: Some("fs_gi_apply"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // --- Uniform-буферы и группы --------------------------------------
         let frame_buffer = uniform_buffer(device, "frame uniform", FRAME_UNIFORM_SIZE);
         let lights_buffer = uniform_buffer(device, "lights uniform", LIGHTS_UNIFORM_SIZE);
@@ -1102,6 +1214,8 @@ impl FrameResources {
                 fog_scatter: &bgl_fog_scatter,
                 fog_apply: &bgl_fog_apply,
                 ssr: &bgl_ssr,
+                gi_trace: &bgl_gi_trace,
+                gi_apply: &bgl_gi_apply,
                 cas: &bgl_cas,
             },
             (&linear_sampler, &comparison_sampler),
@@ -1120,6 +1234,8 @@ impl FrameResources {
             bgl_fog_scatter,
             bgl_fog_apply,
             bgl_ssr,
+            bgl_gi_trace,
+            bgl_gi_apply,
             bgl_cas,
             shadow_pipeline,
             gbuffer_pipeline,
@@ -1133,6 +1249,8 @@ impl FrameResources {
             fog_scatter_pipeline,
             fog_apply_pipeline,
             ssr_pipeline,
+            gi_trace_pipeline,
+            gi_apply_pipeline,
             cas_pipeline,
             frame_buffer,
             lights_buffer,
@@ -1177,6 +1295,8 @@ impl FrameResources {
             fog_scatter,
             fog_apply,
             ssr,
+            gi_trace,
+            gi_apply,
             cas,
         } = layouts;
         let (linear, comparison) = samplers;
@@ -1231,7 +1351,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 0, resource: tex(fog_volume_view) },
                 BindGroupEntry { binding: 1, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry { binding: 2, resource: tex(&rt.depth) },
-                BindGroupEntry { binding: 3, resource: tex(&rt.reflect) },
+                BindGroupEntry { binding: 3, resource: tex(&rt.gi_applied) },
             ],
         });
         let ssr = device.create_bind_group(&BindGroupDescriptor {
@@ -1242,6 +1362,27 @@ impl FrameResources {
                 BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
                 BindGroupEntry { binding: 2, resource: tex(&rt.gbuffer1) },
                 BindGroupEntry { binding: 3, resource: tex(&rt.gbuffer2) },
+                BindGroupEntry { binding: 4, resource: BindingResource::Sampler(linear) },
+            ],
+        });
+        let gi_trace = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gi trace group"),
+            layout: gi_trace,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.reflect) },
+                BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 2, resource: tex(&rt.gbuffer1) },
+                BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
+            ],
+        });
+        let gi_apply = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gi apply group"),
+            layout: gi_apply,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.reflect) },
+                BindGroupEntry { binding: 1, resource: tex(&rt.gi) },
+                BindGroupEntry { binding: 2, resource: tex(&rt.gbuffer0) },
+                BindGroupEntry { binding: 3, resource: tex(&rt.depth) },
                 BindGroupEntry { binding: 4, resource: BindingResource::Sampler(linear) },
             ],
         });
@@ -1280,6 +1421,7 @@ impl FrameResources {
             view: &'a TextureView,
             ssao: &'a TextureView,
             velocity: &'a TextureView,
+            gi: &'a TextureView,
             mask: &'a TextureView,
             depth: &'a TextureView,
             g0: &'a TextureView,
@@ -1296,6 +1438,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 5, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry { binding: 6, resource: tex(ssao) },
                 BindGroupEntry { binding: 7, resource: tex(velocity) },
+                BindGroupEntry { binding: 9, resource: tex(gi) },
                 BindGroupEntry { binding: 8, resource: tex(mask) },
             ]
         }
@@ -1306,6 +1449,7 @@ impl FrameResources {
                 &rt.taa_b,
                 &rt.ssao,
                 &rt.velocity,
+                &rt.gi,
                 &rt.mask,
                 &rt.depth,
                 &rt.gbuffer0,
@@ -1321,6 +1465,7 @@ impl FrameResources {
                 &rt.taa_a,
                 &rt.ssao,
                 &rt.velocity,
+                &rt.gi,
                 &rt.mask,
                 &rt.depth,
                 &rt.gbuffer0,
@@ -1342,6 +1487,8 @@ impl FrameResources {
             sky,
             ssao,
             ssr,
+            gi_trace,
+            gi_apply,
             cas,
             fog_scatter,
             fog_apply,
@@ -1376,6 +1523,8 @@ impl FrameResources {
                     fog_scatter: &self.bgl_fog_scatter,
                     fog_apply: &self.bgl_fog_apply,
                     ssr: &self.bgl_ssr,
+                    gi_trace: &self.bgl_gi_trace,
+                    gi_apply: &self.bgl_gi_apply,
                     cas: &self.bgl_cas,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
@@ -1422,6 +1571,14 @@ impl FrameResources {
 
     pub fn ssr_group(&self) -> &BindGroup {
         &self.groups.ssr
+    }
+
+    pub fn gi_trace_group(&self) -> &BindGroup {
+        &self.groups.gi_trace
+    }
+
+    pub fn gi_apply_group(&self) -> &BindGroup {
+        &self.groups.gi_apply
     }
 
     pub fn cas_group(&self) -> &BindGroup {

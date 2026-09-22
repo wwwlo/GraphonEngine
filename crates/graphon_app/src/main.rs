@@ -121,7 +121,11 @@ impl ApplicationHandler for App {
         );
 
         let gfx = Gfx::new(window.clone(), INITIAL_SIZE.0, INITIAL_SIZE.1);
-        let renderer = Renderer::new(&gfx.device, gfx.surface_format(), INITIAL_SIZE);
+        let render_scale = std::env::var("GRAPHON_SCALE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(1.0);
+        let renderer = Renderer::new(&gfx.device, gfx.surface_format(), INITIAL_SIZE, render_scale);
 
         log::info!(
             "GPU: {} ({:?}), backend {:?}, format {:?}",

@@ -33,7 +33,11 @@ fn main() {
     .expect("нет устройства");
 
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
-    let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT));
+    let render_scale = std::env::var("GRAPHON_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(1.0);
+    let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), render_scale);
 
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("screenshot target"),
@@ -96,6 +100,9 @@ fn main() {
         }
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
+        }
+        if std::env::var("GRAPHON_GI").as_deref() == Ok("0") {
+            world.gi_enabled = false;
         }
         // GRAPHON_LIGHTS=N — обрезать число точечных света (A/B кластеризации).
         if let Ok(n) = std::env::var("GRAPHON_LIGHTS") {

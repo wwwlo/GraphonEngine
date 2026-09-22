@@ -52,6 +52,8 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "deferred_light", run: crate::passes::light::run },
         Stage { name: "sky", run: crate::passes::sky::run },
         Stage { name: "ssr", run: crate::passes::ssr::run },
+        Stage { name: "gi_trace", run: crate::passes::gi::run_trace },
+        Stage { name: "gi_apply", run: crate::passes::gi::run_apply },
         Stage { name: "volumetric_fog", run: crate::passes::volumetric_fog::run },
         Stage { name: "forward_transparent", run: crate::passes::forward::run },
         Stage { name: "taa", run: crate::passes::taa::run },
@@ -131,10 +133,11 @@ fn build_frame_uniform(
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
     let fog_density = if snapshot.fog_enabled { FOG_DENSITY } else { 0.0 };
     v4(&mut u, fog_density, FOG_HEIGHT_FALLOFF, tan_half_fov, 0.0);
-    // post: CAS strength, SSR, 0, 0.
+    // post: CAS strength, SSR, GI, 0.
     let cas_strength = if snapshot.cas_enabled { 0.6 } else { 0.0 };
     let ssr_on = if snapshot.ssr_enabled { 1.0 } else { 0.0 };
-    v4(&mut u, cas_strength, ssr_on, 0.0, 0.0);
+    let gi_on = if snapshot.gi_enabled { 1.0 } else { 0.0 };
+    v4(&mut u, cas_strength, ssr_on, gi_on, 0.0);
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }
@@ -234,16 +237,29 @@ pub struct Renderer {
     warned_instances: bool,
     /// view_proj прошлого кадра (с джиттером) для репроекции TAA.
     prev_view_proj: Option<Mat4>,
+    /// Масштаб внутреннего рендера (фаза 3: апскейл; 1.0 = натив).
+    render_scale: f32,
 }
 
 impl Renderer {
-    pub fn new(device: &Device, target_format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
+    pub fn new(
+        device: &Device,
+        target_format: wgpu::TextureFormat,
+        size: (u32, u32),
+        render_scale: f32,
+    ) -> Self {
+        let scale = render_scale.clamp(0.25, 1.0);
+        let internal = (
+            (size.0 as f32 * scale) as u32,
+            (size.1 as f32 * scale) as u32,
+        );
         Self {
             stages: default_stages(),
-            resources: FrameResources::new(device, target_format, size),
+            resources: FrameResources::new(device, target_format, (internal.0.max(1), internal.1.max(1))),
             frame_index: 0,
             warned_instances: false,
             prev_view_proj: None,
+            render_scale: scale,
         }
     }
 
@@ -257,7 +273,14 @@ impl Renderer {
         target: &TextureView,
         target_size: (u32, u32),
     ) -> CommandBuffer {
-        self.resources.ensure_size(device, target_size);
+        // Внутренний размер кадра (апскейл, фаза 3): рендерим в scaled
+        // таргетах, blit растягивает в свопчейн билинейно.
+        let internal_size = (
+            ((target_size.0 as f32) * self.render_scale) as u32,
+            ((target_size.1 as f32) * self.render_scale) as u32,
+        );
+        let internal_size = (internal_size.0.max(1), internal_size.1.max(1));
+        self.resources.ensure_size(device, internal_size);
 
         let instance_count = snapshot.instances.len().min(MAX_INSTANCES);
         if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
@@ -292,12 +315,12 @@ impl Renderer {
         };
 
         let num_lights = snapshot.lights.len().min(MAX_POINT_LIGHTS) as u32;
-        let aspect = target_size.0 as f32 / target_size.1.max(1) as f32;
+        let aspect = internal_size.0 as f32 / internal_size.1.max(1) as f32;
 
         // --- Джиттер TAA (Гальтон 2/3, 8 фаз) -----------------------------
         let jitter_index = (self.frame_index % 8) as u32 + 1;
-        let jx = (halton(jitter_index, 2) - 0.5) * 2.0 / target_size.0.max(1) as f32;
-        let jy = (halton(jitter_index, 3) - 0.5) * 2.0 / target_size.1.max(1) as f32;
+        let jx = (halton(jitter_index, 2) - 0.5) * 2.0 / internal_size.0.max(1) as f32;
+        let jy = (halton(jitter_index, 3) - 0.5) * 2.0 / internal_size.1.max(1) as f32;
         // Сдвиг NDC после перспективного деления: c3.x += jx * c3.w.
         let mut proj_cols = cam.proj.to_cols_array();
         proj_cols[12] += jx * proj_cols[15];
@@ -399,7 +422,7 @@ impl Renderer {
                 resources: &mut self.resources,
                 snapshot,
                 target,
-                target_size,
+                target_size: internal_size,
                 draw_order: &draw_order,
                 frame_index: self.frame_index,
             };
@@ -474,5 +497,6 @@ fn debug_view_uniform_index(view: DebugView) -> f32 {
         DebugView::Ssao => 8.0,
         DebugView::Velocity => 9.0,
         DebugView::MaterialMask => 10.0,
+        DebugView::Gi => 11.0,
     }
 }

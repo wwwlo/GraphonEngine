@@ -25,7 +25,7 @@ cargo run --release -p graphon_app
 
 ## Статус
 
-**Фаза 2 ЗАКРЫТА; фаза 3 начата (CAS + SSR).** Конвейер из **14 стадий**:
+**Фазы 0–3 ЗАКРЫТЫ.** Конвейер из **16 стадий**:
 shadow_csm → depth_prepass → gbuffer (6 MRT: LightBuffer, GBuffer0..2,
 velocity, **Material Mask R32U**) → decals (albedo + roughness + **мокрые
 нормали** + биты маски) → ssao → deferred_light → sky → **ssr** →
@@ -37,16 +37,21 @@ volumetric_fog → forward_transparent → taa → post_composite → **cas_shar
 - **SSR** (фаза 3): мапч отражённого луча по глубине со сменой знака
   пересечения + бинарный рефайн, френель Шлика по f0/metal, гейт roughness
   < 0.35, затухание к краям; вывод в `reflect` перед туманом.
+- **SSRTGI** (Tiny Glade «полный картофель»): 1 косинус-луч на 4×4 пикселей
+  в ¼-разрешении, мапч по глубине, промах → процедурное небо; косинус-боссинг
+  (irradiance × albedo); шум вращается по кадру — дожимает TAA. Debug view `gi`.
+- **Апскейл**: `GRAPHON_SCALE=0.5..1.0` — внутренние таргеты масштабируются,
+  blit растягивает билинейно (FSR — фаза 4).
 - **CAS** (фаза 3): AMD CAS между композитом и выводом, strength 0.6,
   passthrough при 0 (GRAPHON_CAS=0).
 - **Кластеризация света** (фаза 3, приём Bevy): сетка 16×16×16 кластеров,
   CPU строит битовые маски (до 32 огней на кластер), лайт-пасс шейдит
   только огни своего кластера — кап в 8 источников снят (в сцене 10).
 - TAA по velocity (прыгающий куб), froxel-туман, CSM 4×PCF, SSAO,
-  ACES-fit, 11 debug views (`Tab`).
+  ACES-fit, 12 debug views (`Tab`, включая `gi`).
 - Кубмапа-небо срезана (процедурного неба достаточно до контент-пайплайна).
 
 Проверки: `cargo test` (17), `cargo clippy` — чисто; ~80 FPS в окне.
 A/B-флаги скриншот-бина: `GRAPHON_{FOG,DECALS,TAA,SUN,SSR,CAS}=0`,
-`GRAPHON_LIGHTS=N` (обрезка числа огней),
+`GRAPHON_LIGHTS=N` (обрезка числа огней), `GRAPHON_SCALE=0.75` (апскейл),
 `GRAPHON_DUMP_ATLAS`, `GRAPHON_SHADOW_DEBUG`.

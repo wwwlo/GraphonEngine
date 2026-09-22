@@ -96,6 +96,8 @@ pub struct RenderSnapshot {
     pub ssr_enabled: bool,
     /// CAS-шарпенинг включён (фаза 3).
     pub cas_enabled: bool,
+    /// SSRTGI включён (фаза 3).
+    pub gi_enabled: bool,
 }
 
 /// Максимум одновременных точечных света. Кластеризация (фаза 3, приём

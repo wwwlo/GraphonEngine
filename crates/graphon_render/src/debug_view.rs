@@ -19,10 +19,11 @@ pub enum DebugView {
     Ssao,
     Velocity,
     MaterialMask,
+    Gi,
 }
 
 impl DebugView {
-    pub const ALL: [DebugView; 11] = [
+    pub const ALL: [DebugView; 12] = [
         DebugView::Final,
         DebugView::Unlit,
         DebugView::Depth,
@@ -34,6 +35,7 @@ impl DebugView {
         DebugView::Ssao,
         DebugView::Velocity,
         DebugView::MaterialMask,
+        DebugView::Gi,
     ];
 
     pub fn next(self) -> Self {
@@ -54,6 +56,7 @@ impl DebugView {
             DebugView::Ssao => "ssao",
             DebugView::Velocity => "velocity",
             DebugView::MaterialMask => "material_mask",
+            DebugView::Gi => "gi",
         }
     }
 }

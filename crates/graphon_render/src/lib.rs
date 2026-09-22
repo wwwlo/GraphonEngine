@@ -14,6 +14,7 @@ pub mod passes {
     pub mod decals;
     pub mod forward;
     pub mod gbuffer;
+    pub mod gi;
     pub mod light;
     pub mod post;
     pub mod shadow;
@@ -50,6 +51,8 @@ mod tests {
                 "deferred_light",
                 "sky",
                 "ssr",
+                "gi_trace",
+                "gi_apply",
                 "volumetric_fog",
                 "forward_transparent",
                 "taa",
@@ -73,6 +76,8 @@ mod tests {
             ("ssao.wgsl", include_str!("../../../shaders/ssao.wgsl")),
             ("taa.wgsl", include_str!("../../../shaders/taa.wgsl")),
             ("ssr.wgsl", include_str!("../../../shaders/ssr.wgsl")),
+            ("gi_trace.wgsl", include_str!("../../../shaders/gi_trace.wgsl")),
+            ("gi_apply.wgsl", include_str!("../../../shaders/gi_apply.wgsl")),
             ("cas.wgsl", include_str!("../../../shaders/cas.wgsl")),
             ("decal.wgsl", include_str!("../../../shaders/decal.wgsl")),
             ("fog_scatter.wgsl", include_str!("../../../shaders/fog_scatter.wgsl")),
