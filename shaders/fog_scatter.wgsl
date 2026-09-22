@@ -29,7 +29,7 @@ struct PointLight {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 8>;
+@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
 @group(1) @binding(0) var volume: texture_storage_3d<rgba16float, write>;
 @group(1) @binding(1) var shadow_atlas: texture_depth_2d;
 @group(1) @binding(2) var shadow_sampler: sampler_comparison;

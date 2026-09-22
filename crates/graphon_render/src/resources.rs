@@ -27,8 +27,14 @@ use crate::snapshot::{MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog vec4.
 pub const FRAME_UNIFORM_SIZE: u64 = 768;
-/// Uniform-массив точечного света: 8 × { vec4 pos_radius, vec4 color }.
+/// Uniform-массив точечного света: 32 × { vec4 pos_radius, vec4 color }.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 32) as u64;
+/// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
+pub const CLUSTER_TILES: u32 = 16;
+pub const CLUSTER_SLICES: u32 = 16;
+/// Битмаски кластеров: u32 на кластер (до 32 огней).
+pub const CLUSTER_BUFFER_SIZE: u64 =
+    (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * 4) as u64;
 /// Per-object uniform: model + normal_mat + albedo + params.
 pub const OBJECT_UNIFORM_SIZE: u64 = 224;
 /// Cascade view-proj: одна mat4.
@@ -246,6 +252,7 @@ pub struct FrameResources {
 
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
+    pub cluster_buffer: Buffer,
     frame_group: BindGroup,
     frame_group_compute: BindGroup,
     object_buffers: Vec<Buffer>,
@@ -295,6 +302,18 @@ impl FrameResources {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: BufferSize::new(LIGHTS_UNIFORM_SIZE),
+                    },
+                    count: None,
+                },
+                // Кластерные битмаски света; лишний для остальных шейдеров
+                // биндинг в лейауте допустим (naga требует покрытия, не 1:1).
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(4),
                     },
                     count: None,
                 },
@@ -964,12 +983,19 @@ impl FrameResources {
         // --- Uniform-буферы и группы --------------------------------------
         let frame_buffer = uniform_buffer(device, "frame uniform", FRAME_UNIFORM_SIZE);
         let lights_buffer = uniform_buffer(device, "lights uniform", LIGHTS_UNIFORM_SIZE);
+        let cluster_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("light clusters"),
+            size: CLUSTER_BUFFER_SIZE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let frame_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group"),
             layout: &bgl_frame,
             entries: &[
                 BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
                 BindGroupEntry { binding: 1, resource: lights_buffer.as_entire_binding() },
+                BindGroupEntry { binding: 2, resource: cluster_buffer.as_entire_binding() },
             ],
         });
         let frame_group_compute = device.create_bind_group(&BindGroupDescriptor {
@@ -1110,6 +1136,7 @@ impl FrameResources {
             cas_pipeline,
             frame_buffer,
             lights_buffer,
+            cluster_buffer,
             frame_group,
             frame_group_compute,
             object_buffers,

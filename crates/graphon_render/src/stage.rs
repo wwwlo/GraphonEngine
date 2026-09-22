@@ -6,14 +6,14 @@
 
 use std::time::Instant;
 
-use glam::{Mat4, Vec3, vec3};
+use glam::{Mat4, Vec3, vec3, vec4};
 use wgpu::{CommandBuffer, CommandEncoder, Device, Queue, TextureView};
 
 use crate::csm::fit_cascades;
 use crate::debug_view::DebugView;
 use crate::draw_list::{DrawCall, sort_opaque};
 use crate::mesh::MeshId;
-use crate::resources::FrameResources;
+use crate::resources::{CLUSTER_SLICES, CLUSTER_TILES, FrameResources};
 use crate::snapshot::{MAX_INSTANCES, MAX_POINT_LIGHTS, MaterialSnapshot, RenderSnapshot};
 
 /// Число кадров, для которых печатается построчный лог стадий.
@@ -171,6 +171,61 @@ fn build_object_uniform(model: &Mat4, prev_model: &Mat4, material: &MaterialSnap
     u
 }
 
+/// Сетка кластеров: bit j кластера = «огень №j светит сюда».
+/// Консервативно: AABB проекции светящейся сферы × слайсы по дистанции.
+fn build_light_clusters(
+    snapshot: &RenderSnapshot,
+    aspect: f32,
+    tan_half_fov: f32,
+) -> Vec<u32> {
+    let mut clusters = vec![0u32; (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES) as usize];
+    let cam = &snapshot.camera;
+    let near = cam.near;
+    let far = cam.far;
+
+    for (i, light) in snapshot.lights.iter().enumerate().take(MAX_POINT_LIGHTS) {
+        let view = cam.view.transform_point3(light.position);
+        let d = -view.z;
+        let r = light.radius;
+        // Огонь вне дальнего/ближнего диапазона целиком.
+        if d + r < near || d - r > far {
+            continue;
+        }
+
+        // Экранный AABB сферы (консервативно, через проекцию радиуса).
+        let clip = cam.view_proj * vec4(light.position.x, light.position.y, light.position.z, 1.0);
+        if clip.w <= 0.0 {
+            continue; // за камерой
+        }
+        let ndc = clip.truncate() / clip.w;
+        let radius_ndc_y = r / (d.max(0.1) * tan_half_fov);
+        let radius_ndc_x = radius_ndc_y / aspect.max(0.1);
+        let cu = ndc.x * 0.5 + 0.5;
+        let cv = 0.5 - ndc.y * 0.5;
+        let x0 = ((cu - radius_ndc_x * 0.5) * CLUSTER_TILES as f32).floor().clamp(0.0, 15.0) as u32;
+        let x1 = ((cu + radius_ndc_x * 0.5) * CLUSTER_TILES as f32).ceil().clamp(0.0, 15.0) as u32;
+        let y0 = ((cv - radius_ndc_y * 0.5) * CLUSTER_TILES as f32).floor().clamp(0.0, 15.0) as u32;
+        let y1 = ((cv + radius_ndc_y * 0.5) * CLUSTER_TILES as f32).ceil().clamp(0.0, 15.0) as u32;
+
+        // Слайсы по глубине: пересечение [d−r, d+r] с сеткой [near, far].
+        let nd = (d - near) / (far - near);
+        let nd_r = r / (far - near);
+        let s0 = ((nd - nd_r) * CLUSTER_SLICES as f32).floor().clamp(0.0, 15.0) as u32;
+        let s1 = ((nd + nd_r) * CLUSTER_SLICES as f32).ceil().clamp(0.0, 15.0) as u32;
+
+        let bit = 1u32 << i;
+        for s in s0..=s1 {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let idx = ((s * CLUSTER_TILES + y) * CLUSTER_TILES + x) as usize;
+                    clusters[idx] |= bit;
+                }
+            }
+        }
+    }
+    clusters
+}
+
 /// Рендерер: стадии, ресурсы и CPU-подготовка кадра.
 pub struct Renderer {
     stages: Vec<Stage>,
@@ -286,6 +341,10 @@ impl Renderer {
             frame_uniform_as_bytes(&lights_uniform),
         );
 
+        // Кластерные битмаски света (фаза 3, приём Bevy).
+        let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
+        queue.write_buffer(&self.resources.cluster_buffer, 0, cluster_bytes(&clusters));
+
         for (i, instance) in snapshot.instances.iter().take(MAX_INSTANCES).enumerate() {
             let data = build_object_uniform(&instance.model, &instance.prev_model, &instance.material);
             queue.write_buffer(self.resources.object_buffer(i), 0, frame_uniform_as_bytes(&data));
@@ -393,6 +452,11 @@ fn mesh_from_index(index: u32) -> MeshId {
 
 /// &[f32] → &[u8] (plain f32, без зависимостей).
 fn frame_uniform_as_bytes(data: &[f32]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
+}
+
+/// &[u32] → &[u8] (битмаски кластеров).
+fn cluster_bytes(data: &[u32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
 }
 

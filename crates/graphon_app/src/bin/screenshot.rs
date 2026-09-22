@@ -97,6 +97,12 @@ fn main() {
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
         }
+        // GRAPHON_LIGHTS=N — обрезать число точечных света (A/B кластеризации).
+        if let Ok(n) = std::env::var("GRAPHON_LIGHTS") {
+            if let Ok(n) = n.parse::<usize>() {
+                world.lights.truncate(n);
+            }
+        }
         // Диагностический режим: GRAPHON_SHADOW_DEBUG=1|2|3|4 — теневая диагностика.
         if let Ok(level) = std::env::var("GRAPHON_SHADOW_DEBUG") {
             world.shadow_debug = true;

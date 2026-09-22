@@ -39,10 +39,14 @@ volumetric_fog → forward_transparent → taa → post_composite → **cas_shar
   < 0.35, затухание к краям; вывод в `reflect` перед туманом.
 - **CAS** (фаза 3): AMD CAS между композитом и выводом, strength 0.6,
   passthrough при 0 (GRAPHON_CAS=0).
+- **Кластеризация света** (фаза 3, приём Bevy): сетка 16×16×16 кластеров,
+  CPU строит битовые маски (до 32 огней на кластер), лайт-пасс шейдит
+  только огни своего кластера — кап в 8 источников снят (в сцене 10).
 - TAA по velocity (прыгающий куб), froxel-туман, CSM 4×PCF, SSAO,
   ACES-fit, 11 debug views (`Tab`).
 - Кубмапа-небо срезана (процедурного неба достаточно до контент-пайплайна).
 
 Проверки: `cargo test` (17), `cargo clippy` — чисто; ~80 FPS в окне.
 A/B-флаги скриншот-бина: `GRAPHON_{FOG,DECALS,TAA,SUN,SSR,CAS}=0`,
+`GRAPHON_LIGHTS=N` (обрезка числа огней),
 `GRAPHON_DUMP_ATLAS`, `GRAPHON_SHADOW_DEBUG`.

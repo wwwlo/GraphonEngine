@@ -29,7 +29,8 @@ struct PointLight {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 8>;
+@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
+@group(0) @binding(2) var<storage, read> light_clusters: array<u32>;
 
 @group(1) @binding(0) var g_albedo_ao: texture_2d<f32>;
 @group(1) @binding(1) var g_normal_rough: texture_2d<f32>;
@@ -187,10 +188,21 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
         result += shade(n, l, v, f0, rough, albedo, metal) * radiance * shadow;
     }
 
-    // Точечные света (фаза 1: цикл, до 8).
-    let count = i32(frame.params.w + 0.5);
-    for (var i = 0; i < count; i++) {
-        let pl = point_lights[i];
+    // Точечные света через кластеры (фаза 3, приём Bevy): пиксель шейдит
+    // только огни своего кластера 16×16×16 (битовая маска до 32).
+    let dist_frag = frame.misc.x * frame.misc.y
+        / max(frame.misc.y - depth * (frame.misc.y - frame.misc.x), 1e-5);
+    let nd = clamp((dist_frag - frame.misc.x) / (frame.misc.y - frame.misc.x), 0.0, 0.9999);
+    let slice = i32(nd * 16.0);
+    let cx = min(i32(in.uv.x * 16.0), 15);
+    let cy = min(i32(in.uv.y * 16.0), 15);
+    let bits = light_clusters[(slice * 16 + cy) * 16 + cx];
+
+    for (var j = 0u; j < 32u; j++) {
+        if ((bits & (1u << j)) == 0u) {
+            continue;
+        }
+        let pl = point_lights[j];
         let to_light = pl.pos_radius.xyz - world;
         let dist = length(to_light);
         let r = pl.pos_radius.w;

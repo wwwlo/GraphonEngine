@@ -199,6 +199,47 @@ impl World {
                     color: vec3(1.0, 0.55, 0.18) * 8.0,
                     radius: 8.0,
                 },
+                // Аномальные огни (кластеризация сняла кап в 8 — их 10).
+                PointLight {
+                    position: vec3(3.4, 0.4, 2.6),
+                    color: vec3(0.05, 0.75, 0.62) * 6.0,
+                    radius: 4.5,
+                },
+                PointLight {
+                    position: vec3(-3.8, 0.4, 3.1),
+                    color: vec3(0.75, 0.28, 0.06) * 6.0,
+                    radius: 4.5,
+                },
+                PointLight {
+                    position: vec3(0.2, 0.4, -4.4),
+                    color: vec3(0.45, 0.12, 0.65) * 6.0,
+                    radius: 4.5,
+                },
+                PointLight {
+                    position: vec3(-6.0, 0.5, 5.5),
+                    color: vec3(0.10, 0.55, 0.85) * 5.0,
+                    radius: 5.0,
+                },
+                PointLight {
+                    position: vec3(6.8, 0.5, 4.8),
+                    color: vec3(0.85, 0.12, 0.30) * 5.0,
+                    radius: 5.0,
+                },
+                PointLight {
+                    position: vec3(-5.5, 0.6, -3.0),
+                    color: vec3(0.55, 0.75, 0.10) * 5.0,
+                    radius: 5.0,
+                },
+                PointLight {
+                    position: vec3(7.5, 0.6, -3.5),
+                    color: vec3(0.80, 0.60, 0.10) * 5.0,
+                    radius: 5.0,
+                },
+                PointLight {
+                    position: vec3(0.0, 0.5, -8.0),
+                    color: vec3(0.55, 0.10, 0.80) * 5.0,
+                    radius: 5.0,
+                },
             ],
             sun: DirectionalSnapshot {
                 dir_to_light: vec3(-0.42, 0.78, 0.46).normalize(),
@@ -233,6 +274,11 @@ impl World {
         self.time_s += dt;
         let t = self.time_s;
         self.lights[1].position = vec3(t.cos() * 3.4, 1.6 + t.sin() * 0.5, t.sin() * 3.4);
+        // Пульс трёх аномальных огней (дыхание).
+        for (i, base) in [(2usize, 6.0f32), (3, 6.0), (4, 6.0)] {
+            self.lights[i].color = self.lights[i].color.normalize()
+                * base * (0.8 + 0.2 * (t * 2.0 + i as f32).sin());
+        }
         hopper.transform = moving_cube_transform(self.time_s);
     }
 
@@ -306,7 +352,7 @@ mod tests {
         let world = World::new();
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
         assert_eq!(snap.instances.len(), 8);
-        assert_eq!(snap.lights.len(), 2);
+        assert_eq!(snap.lights.len(), 10);
         assert_eq!(snap.decals.len(), 3);
         assert!(snap.sun.is_some());
         assert!(snap.camera.view_proj.to_cols_array().iter().all(|v| v.is_finite()));
