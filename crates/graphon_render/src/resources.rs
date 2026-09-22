@@ -35,6 +35,8 @@ pub const CLUSTER_SLICES: u32 = 16;
 /// Битмаски кластеров: u32 на кластер (до 32 огней).
 pub const CLUSTER_BUFFER_SIZE: u64 =
     (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * 4) as u64;
+/// Прокси сцены для GI-фолбэка: заголовок + до 64 сфер + до 64 OBB.
+pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
 /// Per-object uniform: model + normal_mat + albedo + params.
 pub const OBJECT_UNIFORM_SIZE: u64 = 224;
 /// Cascade view-proj: одна mat4.
@@ -287,6 +289,7 @@ pub struct FrameResources {
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
     pub cluster_buffer: Buffer,
+    pub gi_proxy_buffer: Buffer,
     frame_group: BindGroup,
     frame_group_compute: BindGroup,
     object_buffers: Vec<Buffer>,
@@ -643,6 +646,16 @@ impl FrameResources {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
                     count: None,
                 },
             ],
@@ -1102,6 +1115,12 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let gi_proxy_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("gi proxies"),
+            size: GI_PROXY_BUFFER_SIZE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let frame_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group"),
             layout: &bgl_frame,
@@ -1205,6 +1224,7 @@ impl FrameResources {
             &rt,
             &shadow_atlas_view,
             &fog_volume_view,
+            &gi_proxy_buffer,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -1256,6 +1276,7 @@ impl FrameResources {
             frame_buffer,
             lights_buffer,
             cluster_buffer,
+            gi_proxy_buffer,
             frame_group,
             frame_group_compute,
             object_buffers,
@@ -1283,6 +1304,7 @@ impl FrameResources {
         rt: &RenderTargets,
         atlas: &TextureView,
         fog_volume_view: &TextureView,
+        gi_proxy: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -1374,6 +1396,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
                 BindGroupEntry { binding: 2, resource: tex(&rt.gbuffer1) },
                 BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry { binding: 4, resource: BindingResource::Buffer(gi_proxy.as_entire_buffer_binding()) },
             ],
         });
         let gi_apply = device.create_bind_group(&BindGroupDescriptor {
@@ -1514,6 +1537,7 @@ impl FrameResources {
                 &self.rt,
                 &self.shadow_atlas_view,
                 &self.fog_volume_view,
+                &self.gi_proxy_buffer,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,

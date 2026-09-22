@@ -175,6 +175,33 @@ fn build_object_uniform(model: &Mat4, prev_model: &Mat4, material: &MaterialSnap
     u
 }
 
+/// Прокси сцены для GI-фолбэка (f32-плоский буфер): [ns, nb, сферы…, OBB…].
+/// Сфера = 4 float (xyz, r = масштаб × 1), OBB = 16 float (inv_model).
+/// Земля в прокси не входит — неявная плоскость y=0 в шейдере.
+fn build_gi_proxies(snapshot: &RenderSnapshot) -> Vec<f32> {
+    let mut v = vec![0.0f32, 0.0];
+    let mut ns = 0u32;
+    let mut nb = 0u32;
+    for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+        match inst.mesh {
+            MeshId::Sphere => {
+                let c = (inst.model.w_axis).truncate();
+                let r = inst.model.x_axis.length();
+                v.extend_from_slice(&[c.x, c.y, c.z, r]);
+                ns += 1;
+            }
+            MeshId::Cube => {
+                v.extend_from_slice(&inst.model.inverse().to_cols_array());
+                nb += 1;
+            }
+            MeshId::Plane => {}
+        }
+    }
+    v[0] = ns as f32;
+    v[1] = nb as f32;
+    v
+}
+
 /// Сетка кластеров: bit j кластера = «огень №j светит сюда».
 /// Консервативно: AABB проекции светящейся сферы × слайсы по дистанции.
 fn build_light_clusters(
@@ -370,6 +397,10 @@ impl Renderer {
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
         queue.write_buffer(&self.resources.cluster_buffer, 0, cluster_bytes(&clusters));
 
+        // Прокси сцены для GI-фолбэка (фаза 4).
+        let proxies = build_gi_proxies(snapshot);
+        queue.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&proxies));
+
         for (i, instance) in snapshot.instances.iter().take(MAX_INSTANCES).enumerate() {
             let data = build_object_uniform(&instance.model, &instance.prev_model, &instance.material);
             queue.write_buffer(self.resources.object_buffer(i), 0, frame_uniform_as_bytes(&data));
@@ -482,6 +513,11 @@ fn frame_uniform_as_bytes(data: &[f32]) -> &[u8] {
 
 /// &[u32] → &[u8] (битмаски кластеров).
 fn cluster_bytes(data: &[u32]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
+}
+
+/// &[f32] → &[u8] (прокси сцены).
+fn f32_bytes(data: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
 }
 

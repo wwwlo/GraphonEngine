@@ -29,6 +29,9 @@ struct Frame {
 @group(1) @binding(1) var g_depth: texture_depth_2d;
 @group(1) @binding(2) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(3) var linear_sampler: sampler;
+@group(1) @binding(4) var<storage, read> proxies: array<vec4f>;
+// Раскладка: [0] = (num_spheres, num_boxes, 0, 0); сферы по 1 vec4
+// (xyz центр, w радиус); боксы по 4 vec4 (inv_model, column-major).
 
 fn oct_decode(enc: vec2f) -> vec3f {
     var p = enc * 2.0 - 1.0;
@@ -150,8 +153,94 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         // Кламп «светлячков»: одиночный луч ловит и раскалённые emissive.
         radiance = min(radiance, vec3f(1.5));
     } else {
-        radiance = sky_radiance(dir) * 0.6;
+        // Фолбэк (фаза 4): мимо экрана — аналитические прокси сцены.
+        let p_hit = trace_proxies(p_view, dir_view);
+        if (p_hit.w > 0.0) {
+            let hit_world = (frame.inv_view * vec4f(p_hit.xyz, 1.0)).xyz;
+            let uv = project_to_uv(p_hit.xyz);
+            if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
+                let edge = clamp(min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) * 5.0, 0.0, 1.0);
+                radiance = textureSampleLevel(scene, linear_sampler, uv, 0).rgb * edge;
+                radiance = min(radiance, vec3f(1.5));
+            } else {
+                radiance = sky_radiance(dir) * 0.6;
+            }
+        } else {
+            radiance = sky_radiance(dir) * 0.6;
+        }
     }
 
     return vec4f(radiance, 1.0);
+}
+
+// Аналитические прокси: земля (y=0), сферы, OBB. Возврат: xyz позиция,
+// w = t (>0 — попадание).
+fn trace_proxies(ro_v: vec3f, rd_v: vec3f) -> vec4f {
+    // ro/rd в МИР (прокси в мировых координатах).
+    let ro = (frame.inv_view * vec4f(ro_v, 1.0)).xyz;
+    let rd = normalize((frame.inv_view * vec4f(rd_v, 0.0)).xyz);
+
+    var best_t = -1.0;
+
+    // Земля-плоскость y=0.
+    if (abs(rd.y) > 1e-6) {
+        let t = -ro.y / rd.y;
+        if (t > 0.01) {
+            best_t = t;
+        }
+    }
+
+    let counts = vec4u(proxies[0]);
+    let num_spheres = counts.x;
+    let num_boxes = counts.y;
+    let box_base = 1u + num_spheres;
+
+    for (var i = 0u; i < num_spheres; i++) {
+        let sph = proxies[1u + i];
+        let oc = ro - sph.xyz;
+        let b = dot(oc, rd);
+        let c = dot(oc, oc) - sph.w * sph.w;
+        let disc = b * b - c;
+        if (disc < 0.0) {
+            continue;
+        }
+        let t = -b - sqrt(disc);
+        if (t > 0.01 && (best_t < 0.0 || t < best_t)) {
+            best_t = t;
+        }
+    }
+
+    for (var j = 0u; j < num_boxes; j++) {
+        let base = box_base + j * 4u;
+        let inv = mat4x4<f32>(
+            proxies[base], proxies[base + 1u], proxies[base + 2u], proxies[base + 3u],
+        );
+        // Луч в локаль бокса; t без нормализации направления — мировой.
+        let lo = (inv * vec4f(ro, 1.0)).xyz;
+        let ld = (inv * vec4f(rd, 0.0)).xyz;
+        var t_min = -1e30;
+        var t_max = 1e30;
+        var ok = true;
+        for (var a = 0; a < 3; a++) {
+            let o = lo[a];
+            let d = ld[a];
+            if (abs(d) < 1e-8) {
+                if (abs(o) > 0.5) { ok = false; }
+                continue;
+            }
+            let t0 = (-0.5 - o) / d;
+            let t1 = (0.5 - o) / d;
+            t_min = max(t_min, min(t0, t1));
+            t_max = min(t_max, max(t0, t1));
+        }
+        if (ok && t_max >= max(t_min, 0.01) && (best_t < 0.0 || t_min < best_t)) {
+            let t = max(t_min, 0.01);
+            best_t = t;
+        }
+    }
+
+    if (best_t < 0.0) {
+        return vec4f(0.0);
+    }
+    return vec4f(ro_v + rd_v * best_t, best_t);
 }
