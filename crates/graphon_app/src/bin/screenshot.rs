@@ -1,0 +1,248 @@
+//! Offscreen-рендер тест-сцены в PNG для каждого debug view — визуальная
+//! проверка конвейера без окна (CI/отладка): `cargo run -p graphon_app --bin screenshot`.
+
+use std::sync::mpsc;
+
+use graphon_app::world::World;
+use graphon_render::{DebugView, Renderer};
+
+const WIDTH: u32 = 1280; // bytes_per_row = 5120, кратно 256 (требование COPY)
+const HEIGHT: u32 = 720;
+const FOV_DEG: f32 = 50.0;
+const NEAR: f32 = 0.1;
+const FAR: f32 = 80.0;
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .expect("нет GPU-адаптера");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("screenshot device"),
+        // 5-MRT GBuffer — см. комментарий в graphon_gfx::Gfx::new.
+        required_limits: wgpu::Limits {
+            max_color_attachment_bytes_per_sample: 64,
+            ..Default::default()
+        },
+        ..Default::default()
+    }))
+    .expect("нет устройства");
+
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT));
+
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("screenshot target"),
+        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("screenshot readback"),
+        size: (WIDTH * HEIGHT * 4) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    let out_dir = std::path::Path::new("artifacts");
+    std::fs::create_dir_all(out_dir).expect("не удалось создать artifacts/");
+
+    // Прогрев: кадр вхолостую, чтобы у TAA была валидная история для первого
+    // сохраняемого вида.
+    {
+        let mut world = World::new();
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let commands =
+            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+        queue.submit([commands]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    for view in DebugView::ALL {
+        let mut world = World::new();
+        // Фиксированный момент: орбита камеры в хорошем ракурсе, тёплый свет сбоку.
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        world.debug_view = view;
+        // Диагностический режим: GRAPHON_SUN=0 — рендер без солнца (проверка теней).
+        if std::env::var("GRAPHON_SUN").as_deref() == Ok("0") {
+            world.sun.intensity = 0.0;
+        }
+        // Диагностический режим: GRAPHON_TAA=0 — отключить TAA (A/B-сравнение).
+        if std::env::var("GRAPHON_TAA").as_deref() == Ok("0") {
+            world.taa_enabled = false;
+        }
+        // GRAPHON_FOG=0 / GRAPHON_DECALS=0 — A/B тумана и декалей.
+        if std::env::var("GRAPHON_FOG").as_deref() == Ok("0") {
+            world.fog_enabled = false;
+        }
+        if std::env::var("GRAPHON_DECALS").as_deref() == Ok("0") {
+            world.decals.clear();
+        }
+        // Диагностический режим: GRAPHON_SHADOW_DEBUG=1|2|3|4 — теневая диагностика.
+        if let Ok(level) = std::env::var("GRAPHON_SHADOW_DEBUG") {
+            world.shadow_debug = true;
+            if let Ok(level) = level.parse::<f32>() {
+                world.shadow_debug_level = level;
+            }
+        }
+
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(WIDTH * 4),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        );
+        queue.submit([commands, encoder.finish()]);
+
+        let (tx, rx) = mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().expect("map callback").expect("map failed");
+
+        let data = readback.slice(..).get_mapped_range().expect("map failed");
+        let path = out_dir.join(format!("phase1_{}.png", view.as_str()));
+        write_png(&path, &data);
+        drop(data);
+        readback.unmap();
+
+        // Диагностика: дамп теневого атласа (depth → градации серого).
+        if std::env::var("GRAPHON_DUMP_ATLAS").as_deref() == Ok("1") {
+            dump_atlas(&device, &queue, &renderer, out_dir);
+        }
+
+        log::info!("saved {}", path.display());
+    }
+
+    log::info!("все debug views сохранены в artifacts/");
+}
+
+fn dump_atlas(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &Renderer,
+    out_dir: &std::path::Path,
+) {
+    use graphon_render::csm::SHADOW_ATLAS_SIZE;
+    let size = SHADOW_ATLAS_SIZE;
+    let atlas_readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("atlas readback"),
+        size: (size * size * 4) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    // 2048*4 = 8192, кратно 256 ✓
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: renderer_atlas(renderer),
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::DepthOnly,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &atlas_readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+
+    let (tx, rx) = mpsc::channel();
+    let slice = atlas_readback.slice(..);
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).expect("приёмник жив");
+    });
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    rx.recv().expect("map callback").expect("map failed");
+
+    let data = slice.get_mapped_range().expect("map failed");
+    // f32 depth → нормализация в [0,1] по min/max (1.0 = пусто).
+    let mut mins = f32::MAX;
+    let mut maxs = f32::MIN;
+    let depths: Vec<f32> = data
+        .chunks_exact(4)
+        .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+        .inspect(|&d| {
+            if d < mins {
+                mins = d;
+            }
+            if d > maxs {
+                maxs = d;
+            }
+        })
+        .collect();
+    let range = (maxs - mins).max(1e-6);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    for (px, &d) in rgba.chunks_exact_mut(4).zip(depths.iter()) {
+        let v = (((d - mins) / range) * 255.0) as u8;
+        px[0] = v;
+        px[1] = v;
+        px[2] = v;
+        px[3] = 255;
+    }
+    drop(data);
+    atlas_readback.unmap();
+
+    let path = out_dir.join("shadow_atlas.png");
+    let file = std::fs::File::create(&path).expect("создать атлас");
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), size, size);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().expect("png header").write_image_data(&rgba).expect("png данные");
+    log::info!("saved {} (depth range {mins:.3}..{maxs:.3})", path.display());
+}
+
+fn renderer_atlas(renderer: &Renderer) -> &wgpu::Texture {
+    renderer.shadow_atlas()
+}
+
+fn write_png(path: &std::path::Path, rgba_bgra: &[u8]) {
+    // Целевой формат — Bgra8UnormSrgb: свапаем B и R.
+    let mut rgba = rgba_bgra.to_vec();
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+
+    let file = std::fs::File::create(path).expect("создать файл");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), WIDTH, HEIGHT);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    writer.write_image_data(&rgba).expect("png данные");
+}

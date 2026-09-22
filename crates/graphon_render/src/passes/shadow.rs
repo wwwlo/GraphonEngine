@@ -1,0 +1,59 @@
+//! `shadow_csm` — каскадные тени солнца в атлас 2048² (2×2 тайла).
+//!
+//! Каждый каскад — свой depth-only пасс со своим вьюпортом-тайлом и своей
+//! матрицей cascade_vp (группа 0). PCF-сэмплинг — в light.wgsl.
+
+use crate::csm::SHADOW_TILE_SIZE;
+use crate::stage::FrameContext;
+
+pub fn run(ctx: &mut FrameContext) {
+    let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
+    if !has_sun {
+        return; // без солнца атлас не нужен
+    }
+
+    for cascade in 0..crate::draw_list::SHADOW_CASCADES {
+        let (vp_group, _) = ctx.resources.shadow_vp(cascade);
+        // Clear игнорирует scissor и чистит ВЕСЬ атлас: чистит только первый
+        // каскад, остальные догружаются поверх (Load).
+        let load = if cascade == 0 {
+            wgpu::LoadOp::Clear(1.0)
+        } else {
+            wgpu::LoadOp::Load
+        };
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow cascade"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &ctx.resources.shadow_atlas_view,
+                depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        // Тайл каскада в атласе: 2×2, v растёт вниз (совпадает с shader-тайлами).
+        let tile = SHADOW_TILE_SIZE as f32;
+        let x = (cascade % 2) as f32 * tile;
+        let y = (cascade / 2) as f32 * tile;
+        pass.set_viewport(x, y, tile, tile, 0.0, 1.0);
+        pass.set_scissor_rect(x as u32, y as u32, SHADOW_TILE_SIZE, SHADOW_TILE_SIZE);
+
+        pass.set_pipeline(&ctx.resources.shadow_pipeline);
+        pass.set_bind_group(0, vp_group, &[]);
+
+        let mut current_mesh = None;
+        for &(instance, mesh) in ctx.draw_order {
+            let gpu = &ctx.resources.meshes[&mesh];
+            if current_mesh != Some(mesh) {
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                current_mesh = Some(mesh);
+            }
+            pass.set_bind_group(1, ctx.resources.object(instance), &[]);
+            pass.draw_indexed(0..gpu.index_count, 0, 0..1);
+        }
+    }
+}

@@ -1,0 +1,105 @@
+//! Draw-листы кадра и их сортировка (урок Flax: фиксированный набор списков,
+//! у каждого — своя стратегия сортировки).
+//!
+//! `depth` здесь — дистанция до камеры; реальные ключи сортировки
+//! (материал/PSO, транслуцентность, каскад тени) добавляются по мере
+//! появления контента, контракт сортировок зафиксирован тестами.
+
+/// Один дроукол, поставленный в список.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DrawCall {
+    pub mesh: u32,
+    pub material: u32,
+    /// Дистанция до камеры.
+    pub depth: f32,
+    /// Пользовательская полезная нагрузка (индекс инстанса в снапшоте).
+    pub id: u32,
+}
+
+/// Непрозрачный: front-to-back — ранний z-reject.
+pub fn sort_opaque(calls: &mut [DrawCall]) {
+    calls.sort_by(|a, b| a.depth.total_cmp(&b.depth).then(a.mesh.cmp(&b.mesh)));
+}
+
+/// Прозрачный: back-to-front — корректный блендинг.
+pub fn sort_transparent(calls: &mut [DrawCall]) {
+    calls.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(b.mesh.cmp(&a.mesh)));
+}
+
+/// Forward-геометрия (волосы, стекло без GBuffer): по материалу, затем ближе.
+pub fn sort_forward(calls: &mut [DrawCall]) {
+    calls.sort_by(|a, b| a.material.cmp(&b.material).then(a.depth.total_cmp(&b.depth)));
+}
+
+/// Декали: по материалу (стабильный порядок наложения), без дистанции.
+pub fn sort_decals(calls: &mut [DrawCall]) {
+    calls.sort_by(|a, b| a.material.cmp(&b.material).then(a.mesh.cmp(&b.mesh)));
+}
+
+/// Число каскадов CSM (Unigine: до 4).
+pub const SHADOW_CASCADES: usize = 4;
+
+/// Все draw-листы одного кадра.
+#[derive(Default)]
+pub struct FrameDrawLists {
+    pub opaque: Vec<DrawCall>,
+    pub decals: Vec<DrawCall>,
+    pub forward: Vec<DrawCall>,
+    pub transparent: Vec<DrawCall>,
+    pub shadow_cascades: [Vec<DrawCall>; SHADOW_CASCADES],
+}
+
+impl FrameDrawLists {
+    /// Сортирует все списки по их стратегии.
+    pub fn sort(&mut self) {
+        sort_opaque(&mut self.opaque);
+        sort_decals(&mut self.decals);
+        sort_forward(&mut self.forward);
+        sort_transparent(&mut self.transparent);
+        for cascade in &mut self.shadow_cascades {
+            sort_opaque(cascade);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn calls(spec: &[(u32, u32, f32)]) -> Vec<DrawCall> {
+        spec.iter()
+            .map(|&(mesh, material, depth)| DrawCall { mesh, material, depth, id: mesh })
+            .collect()
+    }
+
+    #[test]
+    fn opaque_sorts_front_to_back() {
+        let mut v = calls(&[(1, 0, 10.0), (2, 0, 1.0), (3, 0, 5.0)]);
+        sort_opaque(&mut v);
+        assert_eq!(v.iter().map(|c| c.mesh).collect::<Vec<_>>(), vec![2, 3, 1]);
+    }
+
+    #[test]
+    fn transparent_sorts_back_to_front() {
+        let mut v = calls(&[(1, 0, 1.0), (2, 0, 10.0), (3, 0, 5.0)]);
+        sort_transparent(&mut v);
+        assert_eq!(v.iter().map(|c| c.mesh).collect::<Vec<_>>(), vec![2, 3, 1]);
+    }
+
+    #[test]
+    fn ties_are_deterministic_by_mesh() {
+        let mut a = calls(&[(7, 0, 5.0), (3, 0, 5.0)]);
+        let mut b = calls(&[(3, 0, 5.0), (7, 0, 5.0)]);
+        sort_opaque(&mut a);
+        sort_opaque(&mut b);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn nan_depth_lands_last_in_opaque() {
+        // total_cmp размещает NaN детерминированно (последним), без паники.
+        let mut v = calls(&[(1, 0, f32::NAN), (2, 0, 3.0)]);
+        sort_opaque(&mut v);
+        assert_eq!(v[0].mesh, 2);
+    }
+}

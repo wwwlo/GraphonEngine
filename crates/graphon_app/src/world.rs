@@ -1,0 +1,328 @@
+//! Игровой мир graphon_app: тест-сцена фазы 1 и extract-снапшот.
+//! Симуляция ничего не знает о GPU — рендер получает только `extract()`.
+
+use glam::{Mat4, Vec3, vec3};
+
+use graphon_render::mesh::MeshId;
+use graphon_render::snapshot::{
+    CameraSnapshot, DecalSnapshot, DirectionalSnapshot, InstanceSnapshot, LightSnapshot,
+    MaterialSnapshot, RenderSnapshot,
+};
+use graphon_render::DebugView;
+
+pub struct MeshInstance {
+    pub mesh: MeshId,
+    pub transform: Mat4,
+    /// Трансформация прошлого кадра (velocity); для статики = transform.
+    pub prev_transform: Mat4,
+    pub material: MaterialSnapshot,
+    pub transparent: bool,
+}
+
+/// Точечный свет мира.
+pub struct PointLight {
+    pub position: Vec3,
+    pub color: Vec3,
+    pub radius: f32,
+}
+
+/// Игровой мир: симуляция.
+pub struct World {
+    pub time_s: f32,
+    camera_orbit_radius: f32,
+    camera_height: f32,
+    pub camera_target: Vec3,
+    pub instances: Vec<MeshInstance>,
+    pub lights: Vec<PointLight>,
+    pub sun: DirectionalSnapshot,
+    pub ambient_sky: Vec3,
+    pub ambient_ground: Vec3,
+    pub debug_view: DebugView,
+    /// Диагностика: вывод карты видимости теней вместо света.
+    pub shadow_debug: bool,
+    /// Уровень теневой диагностики (1 видимость, 2 z, 3 uv).
+    pub shadow_debug_level: f32,
+    /// TAA (выключается диагностикой и первым кадром).
+    pub taa_enabled: bool,
+    /// Froxel-туман.
+    pub fog_enabled: bool,
+    /// Аномальные пятна (deferred-декали).
+    pub decals: Vec<DecalSnapshot>,
+}
+
+fn trs(translation: Vec3, rotation_y: f32, scale: Vec3) -> Mat4 {
+    // T · R(y) · S — без кватернионов glam-scale-axis-angle для читаемости.
+    let (s, c) = rotation_y.sin_cos();
+    let rot = Mat4::from_cols_array_2d(&[
+        [c, 0.0, -s, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [s, 0.0, c, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    Mat4::from_translation(translation) * rot * Mat4::from_scale(scale)
+}
+
+/// Траектория прыгающего куба (движущийся объект для velocity/TAA).
+fn moving_cube_transform(t: f32) -> Mat4 {
+    let p = vec3(2.2 * (0.9 * t).sin(), 0.85 + 0.65 * (2.2 * t).sin().abs(), 1.6 * (0.9 * t).cos());
+    trs(p, t, vec3(0.9, 0.9, 0.9))
+}
+
+/// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).
+fn stain(center: Vec3, diameter: f32, color: Vec3, alpha: f32, roughness: f32) -> DecalSnapshot {
+    let model = Mat4::from_translation(center) * Mat4::from_scale(vec3(diameter, 0.08, diameter));
+    DecalSnapshot { model, inv_model: model.inverse(), color, alpha, roughness }
+}
+
+impl World {
+    pub fn new() -> Self {
+        let checker_gray = MaterialSnapshot {
+            albedo: vec3(0.7, 0.7, 0.7),
+            roughness: 0.9,
+            metalness: 0.0,
+            emissive_intensity: 0.0,
+            checker: true,
+        };
+        let clay = MaterialSnapshot {
+            albedo: vec3(0.78, 0.36, 0.20),
+            roughness: 0.5,
+            metalness: 0.0,
+            emissive_intensity: 0.0,
+            checker: false,
+        };
+        let rough_blue = MaterialSnapshot {
+            albedo: vec3(0.18, 0.42, 0.85),
+            roughness: 0.55,
+            metalness: 0.0,
+            emissive_intensity: 0.0,
+            checker: false,
+        };
+        let metal = MaterialSnapshot {
+            albedo: vec3(0.95, 0.93, 0.90),
+            roughness: 0.22,
+            metalness: 1.0,
+            emissive_intensity: 0.0,
+            checker: false,
+        };
+        let glowing = MaterialSnapshot {
+            albedo: vec3(1.0, 0.45, 0.10),
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive_intensity: 6.0,
+            checker: false,
+        };
+
+        Self {
+            time_s: 0.0,
+            camera_orbit_radius: 9.5,
+            camera_height: 4.4,
+            camera_target: vec3(0.0, 0.9, 0.0),
+            instances: vec![
+                // Земля-шахматка.
+                MeshInstance {
+                    mesh: MeshId::Plane,
+                    transform: Mat4::from_translation(vec3(0.0, 0.0, 0.0)) * Mat4::from_scale(vec3(24.0, 1.0, 24.0)),
+                    prev_transform: Mat4::from_translation(vec3(0.0, 0.0, 0.0)) * Mat4::from_scale(vec3(24.0, 1.0, 24.0)),
+                    material: checker_gray,
+                    transparent: false,
+                },
+                // Глиняный куб.
+                MeshInstance {
+                    mesh: MeshId::Cube,
+                    transform: trs(vec3(0.0, 0.8, 0.0), 0.6, vec3(1.6, 1.6, 1.6)),
+                    prev_transform: trs(vec3(0.0, 0.8, 0.0), 0.6, vec3(1.6, 1.6, 1.6)),
+                    material: clay,
+                    transparent: false,
+                },
+                // Грубая синяя сфера.
+                MeshInstance {
+                    mesh: MeshId::Sphere,
+                    transform: trs(vec3(2.3, 1.0, 1.4), 0.0, vec3(1.0, 1.0, 1.0)),
+                    prev_transform: trs(vec3(2.3, 1.0, 1.4), 0.0, vec3(1.0, 1.0, 1.0)),
+                    material: rough_blue,
+                    transparent: false,
+                },
+                // Металлическая сфера.
+                MeshInstance {
+                    mesh: MeshId::Sphere,
+                    transform: trs(vec3(-2.4, 1.0, 0.9), 0.0, vec3(1.0, 1.0, 1.0)),
+                    prev_transform: trs(vec3(-2.4, 1.0, 0.9), 0.0, vec3(1.0, 1.0, 1.0)),
+                    material: metal,
+                    transparent: false,
+                },
+                // Эмиттер (светится через MRT0 LightBuffer — приём Flax).
+                MeshInstance {
+                    mesh: MeshId::Sphere,
+                    transform: trs(vec3(0.4, 0.35, 2.7), 0.0, vec3(0.28, 0.28, 0.28)),
+                    prev_transform: trs(vec3(0.4, 0.35, 2.7), 0.0, vec3(0.28, 0.28, 0.28)),
+                    material: glowing,
+                    transparent: false,
+                },
+                // Дальняя стена из кубов — показывает каскады теней вдали.
+                MeshInstance {
+                    mesh: MeshId::Cube,
+                    transform: trs(vec3(-7.0, 1.25, -6.5), 0.25, vec3(2.5, 2.5, 2.5)),
+                    prev_transform: trs(vec3(-7.0, 1.25, -6.5), 0.25, vec3(2.5, 2.5, 2.5)),
+                    material: clay,
+                    transparent: false,
+                },
+                MeshInstance {
+                    mesh: MeshId::Cube,
+                    transform: trs(vec3(6.5, 1.0, -7.5), -0.4, vec3(2.0, 2.0, 2.0)),
+                    prev_transform: trs(vec3(6.5, 1.0, -7.5), -0.4, vec3(2.0, 2.0, 2.0)),
+                    material: rough_blue,
+                    transparent: false,
+                },
+                // Прыгающий куб — движущийся объект для velocity/TAA.
+                MeshInstance {
+                    mesh: MeshId::Cube,
+                    transform: moving_cube_transform(0.0),
+                    prev_transform: moving_cube_transform(0.0),
+                    material: clay,
+                    transparent: false,
+                },
+            ],
+            lights: vec![
+                // Статичный холодный.
+                PointLight {
+                    position: vec3(3.5, 0.5, -2.6),
+                    color: vec3(0.10, 0.55, 0.85) * 7.0,
+                    radius: 7.0,
+                },
+                // Тёплый, орбитальный (живой доказательство динамического света).
+                PointLight {
+                    position: Vec3::ZERO,
+                    color: vec3(1.0, 0.55, 0.18) * 8.0,
+                    radius: 8.0,
+                },
+            ],
+            sun: DirectionalSnapshot {
+                dir_to_light: vec3(-0.42, 0.78, 0.46).normalize(),
+                color: vec3(1.0, 0.94, 0.86),
+                intensity: 3.4,
+            },
+            ambient_sky: vec3(0.34, 0.46, 0.66) * 0.45,
+            ambient_ground: vec3(0.32, 0.26, 0.20) * 0.30,
+            debug_view: DebugView::Final,
+            shadow_debug: false,
+            shadow_debug_level: 1.0,
+            taa_enabled: true,
+            fog_enabled: true,
+            decals: vec![
+                // Аномальные пятна на земле: бирюзовая, ржавая, лиловая.
+                stain(vec3(3.4, 0.03, 2.6), 3.2, vec3(0.05, 0.65, 0.55), 0.85, 0.15),
+                stain(vec3(-3.8, 0.03, 3.1), 4.0, vec3(0.60, 0.22, 0.05), 0.9, 0.85),
+                stain(vec3(0.2, 0.03, -4.4), 3.6, vec3(0.38, 0.10, 0.55), 0.8, 0.40),
+            ],
+        }
+    }
+
+    /// Шаг симуляции: орбита камеры, орбита тёплого света, прыжки куба.
+    pub fn update(&mut self, dt: f32) {
+        // Прыгающий куб: prev — точка траектории прошлого кадра
+        // (честная скорость и в окне, и в offscreen-прогоне).
+        let hopper = &mut self.instances[7];
+        hopper.prev_transform = moving_cube_transform(self.time_s);
+
+        self.time_s += dt;
+        let t = self.time_s;
+        self.lights[1].position = vec3(t.cos() * 3.4, 1.6 + t.sin() * 0.5, t.sin() * 3.4);
+        hopper.transform = moving_cube_transform(self.time_s);
+    }
+
+    /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
+    pub fn extract(&self, aspect_ratio: f32, fov_deg: f32, near: f32, far: f32) -> RenderSnapshot {
+        let t = self.time_s;
+        let position = vec3(
+            t.cos() * self.camera_orbit_radius,
+            self.camera_height,
+            t.sin() * self.camera_orbit_radius,
+        );
+        let view = glam::camera::rh::view::look_at_mat4(position, self.camera_target, Vec3::Y);
+        let proj = glam::camera::rh::proj::directx::perspective(fov_deg.to_radians(), aspect_ratio, near, far);
+
+        RenderSnapshot {
+            time_s: self.time_s,
+            camera: CameraSnapshot {
+                position,
+                view,
+                inv_view: view.inverse(),
+                proj,
+                view_proj: proj * view,
+                inv_view_proj: (proj * view).inverse(),
+                near,
+                far,
+            },
+            instances: self
+                .instances
+                .iter()
+                .filter(|i| !i.transparent)
+                .map(|i| InstanceSnapshot {
+                    mesh: i.mesh,
+                    model: i.transform,
+                    prev_model: i.prev_transform,
+                    material: i.material,
+                })
+                .collect(),
+            decals: self.decals.clone(),
+            sun: Some(self.sun),
+            ambient_sky: self.ambient_sky,
+            ambient_ground: self.ambient_ground,
+            lights: self
+                .lights
+                .iter()
+                .map(|l| LightSnapshot { position: l.position, color: l.color, radius: l.radius })
+                .collect(),
+            debug_view: self.debug_view,
+            shadow_debug: self.shadow_debug,
+            shadow_debug_level: self.shadow_debug_level,
+            taa_enabled: self.taa_enabled,
+            fog_enabled: self.fog_enabled,
+        }
+    }
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::World;
+
+    /// Снапшот — чистая функция мира; сцена фазы 1 населена как в спеке.
+    #[test]
+    fn extract_matches_phase1_scene() {
+        let world = World::new();
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert_eq!(snap.instances.len(), 8);
+        assert_eq!(snap.lights.len(), 2);
+        assert_eq!(snap.decals.len(), 3);
+        assert!(snap.sun.is_some());
+        assert!(snap.camera.view_proj.to_cols_array().iter().all(|v| v.is_finite()));
+    }
+
+    /// Матрицы декалей обратимы — иначе проецирование в локаль ломается.
+    #[test]
+    fn decal_matrices_are_invertible() {
+        let world = World::new();
+        for d in &world.decals {
+            assert!(d.inv_model.to_cols_array().iter().all(|v| v.is_finite()));
+        }
+    }
+
+    /// Все матрицы инстансов обратимы (нормальные матрицы конечны).
+    #[test]
+    fn instance_matrices_are_invertible() {
+        let world = World::new();
+        for (i, instance) in world.instances.iter().enumerate() {
+            let inv = instance.transform.inverse();
+            assert!(
+                inv.to_cols_array().iter().all(|v| v.is_finite()),
+                "инстанс {i}: необратимая матрица"
+            );
+        }
+    }
+}

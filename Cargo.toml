@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/graphon_gfx",
+    "crates/graphon_render",
+    "crates/graphon_app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"

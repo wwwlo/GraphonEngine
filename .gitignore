@@ -1,0 +1,8 @@
+.zcode/
+/target
+**/*.rs.bk
+Cargo.lock.orig
+.vscode/
+.idea/
+*.log
+artifacts/

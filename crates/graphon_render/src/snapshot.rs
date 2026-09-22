@@ -1,0 +1,105 @@
+//! Снапшот кадра — единственное, что рендер знает о сцене (урок Bevy:
+//! extract-снапшот из игрового мира). Симуляция и рендер разделены типами;
+//! рендер-поток и double-buffer миров добавятся в фазе 4 без смены контракта.
+
+use glam::{Mat4, Vec3};
+
+use crate::debug_view::DebugView;
+use crate::mesh::MeshId;
+
+/// Камера на момент кадра (все матрицы предвычислены — рендер не считает).
+pub struct CameraSnapshot {
+    pub position: Vec3,
+    pub view: Mat4,
+    pub inv_view: Mat4,
+    pub proj: Mat4,
+    pub view_proj: Mat4,
+    pub inv_view_proj: Mat4,
+    pub near: f32,
+    pub far: f32,
+}
+
+/// PBR-материал инстанса (фаза 1 — упрощённо, без карты).
+#[derive(Clone, Copy, Debug)]
+pub struct MaterialSnapshot {
+    pub albedo: Vec3,
+    pub roughness: f32,
+    pub metalness: f32,
+    /// Emissive = albedo × интенсивность (пишется в LightBuffer прямо в GBuffer-пассе).
+    pub emissive_intensity: f32,
+    /// Процедурная шахматка по world XZ (для земли).
+    pub checker: bool,
+}
+
+/// Один отрисовываемый объект сцены.
+#[derive(Clone, Copy, Debug)]
+pub struct InstanceSnapshot {
+    pub mesh: MeshId,
+    pub model: Mat4,
+    /// Трансформация прошлого кадра (velocity для TAA; у статики = model).
+    pub prev_model: Mat4,
+    pub material: MaterialSnapshot,
+}
+
+/// Deferred-декаль: проецируется вдоль локальной Y на геометрию (пятно).
+#[derive(Clone, Copy, Debug)]
+pub struct DecalSnapshot {
+    /// Мировая трансформация объёма декали.
+    pub model: Mat4,
+    /// Обратная (для проецирования мировых точек в локаль декали).
+    pub inv_model: Mat4,
+    pub color: Vec3,
+    /// Пиковая непрозрачность в центре пятна.
+    pub alpha: f32,
+    /// Override шероховатости (blend в канал B GBuffer1).
+    pub roughness: f32,
+}
+
+/// Направленный свет (солнце).
+#[derive(Clone, Copy, Debug)]
+pub struct DirectionalSnapshot {
+    /// Нормализованное направление ОТ сцены К солнцу.
+    pub dir_to_light: Vec3,
+    pub color: Vec3,
+    pub intensity: f32,
+}
+
+/// Данные одного точечного источника.
+#[derive(Clone, Copy, Debug)]
+pub struct LightSnapshot {
+    pub position: Vec3,
+    /// Цвет, уже умноженный на интенсивность.
+    pub color: Vec3,
+    pub radius: f32,
+}
+
+/// Immutable-вход рендера на кадр.
+pub struct RenderSnapshot {
+    pub time_s: f32,
+    pub camera: CameraSnapshot,
+    pub instances: Vec<InstanceSnapshot>,
+    pub decals: Vec<DecalSnapshot>,
+    pub sun: Option<DirectionalSnapshot>,
+    pub ambient_sky: Vec3,
+    pub ambient_ground: Vec3,
+    pub lights: Vec<LightSnapshot>,
+    pub debug_view: DebugView,
+    /// Диагностика: LightBuffer = карта видимости CSM (значение теней).
+    pub shadow_debug: bool,
+    /// Уровень теневой диагностики (1 видимость, 2 каскадный z, 3 uv/каскад).
+    pub shadow_debug_level: f32,
+    /// TAA включён (первый кадр и диагностика выключают).
+    pub taa_enabled: bool,
+    /// Froxel-туман включён.
+    pub fog_enabled: bool,
+}
+
+/// Максимум одновременных точечных света (uniform-массив фазы 1;
+/// кластеризация снимет ограничение в фазе 3).
+pub const MAX_POINT_LIGHTS: usize = 8;
+
+/// Максимум инстансов (пул uniform-буферов фазы 1).
+pub const MAX_INSTANCES: usize = 64;
+
+/// Максимум декалей (тот же пул uniform-буферов).
+pub const MAX_DECALS: usize = 16;
