@@ -41,7 +41,9 @@ volumetric_fog → forward_transparent → taa → post_composite → **cas_shar
   в ¼-разрешении, мапч по глубине, промах → процедурное небо; косинус-боссинг
   (irradiance × albedo); шум вращается по кадру — дожимает TAA. Debug view `gi`.
 - **Апскейл**: `GRAPHON_SCALE=0.5..1.0` — внутренние таргеты масштабируются,
-  blit растягивает билинейно (FSR — фаза 4).
+  blit растягивает **Catmull-Rom** (дефолт Flax; при нативе — билинейка).
+- **Depth-aware GI фильтрация**: апсемпл ¼-буфера билатеральный по глубине —
+  свет не перетекает через силуэты (Tiny Glade).
 - **Рендер-поток** (фаза 4, приём Bevy «pipelined rendering»): симуляция и
   extract на главном потоке, GPU-цикл (acquire → encode → submit → present)
   в отдельном потоке; связь — канал owned-заданий. Surface обязан рождаться

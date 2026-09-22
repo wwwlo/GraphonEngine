@@ -18,6 +18,7 @@ pub fn run(ctx: &mut FrameContext) {
     });
 
     pass.set_pipeline(&ctx.resources.blit_pipeline);
-    pass.set_bind_group(0, ctx.resources.blit_group(), &[]);
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    pass.set_bind_group(1, ctx.resources.blit_group(), &[]);
     pass.draw(0..3, 0..1);
 }

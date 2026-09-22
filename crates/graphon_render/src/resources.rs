@@ -501,6 +501,7 @@ impl FrameResources {
 
         let bgl_blit = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl blit"),
+            // группа 1: только текстура+сэмплер (uniform идёт группой 0)
             entries: &[
                 color_tex(0, true),
                 BindGroupLayoutEntry {
@@ -840,7 +841,7 @@ impl FrameResources {
 
         let blit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("blit copy"),
-            layout: Some(&pl(&[Some(&bgl_blit)])),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_blit)])),
             vertex: fullscreen_vertex_state(&blit_shader),
             fragment: Some(FragmentState {
                 module: &blit_shader,

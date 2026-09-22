@@ -44,6 +44,42 @@ fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
     return out;
 }
 
+// 4-тент билатерального апсемпла ¼-буфера: вес по разнице глубин центра
+// и соседа (соседняя глубина берётся из полного depth-буфера).
+fn gi_bilateral(uv: vec2f, depth_center: f32) -> vec3f {
+    let gi_dims = vec2f(textureDimensions(gi));
+    let texel = 1.0 / gi_dims;
+    var sum = vec3f(0.0);
+    var total = 0.0;
+    for (var j = 0; j < 2; j++) {
+        for (var i = 0; i < 2; i++) {
+            let off = vec2f(f32(i), f32(j)) * texel - texel * 0.25;
+            let tap_uv = uv + off;
+            let tap = textureSampleLevel(gi, linear_sampler, tap_uv, 0).rgb;
+
+            let d_uv = clamp(tap_uv, vec2f(0.0), vec2f(1.0));
+            let d_dims = vec2f(textureDimensions(g_depth));
+            let d_pix = vec2i(d_uv * d_dims);
+            let d_tap = textureLoad(g_depth, d_pix, 0);
+
+            let view_z = frame.misc.x * frame.misc.y
+                / max(frame.misc.y - d_tap * (frame.misc.y - frame.misc.x), 1e-5);
+            let view_z_c = frame.misc.x * frame.misc.y
+                / max(frame.misc.y - depth_center * (frame.misc.y - frame.misc.x), 1e-5);
+
+            let diff = abs(view_z - view_z_c);
+            let w = 1.0 - clamp(diff / (0.15 * max(view_z, 0.5)), 0.0, 1.0);
+            sum += tap * w;
+            total += w;
+        }
+    }
+    // Все соседи за силуэтом — берём просто ближайший (хуже не станет).
+    if (total < 0.01) {
+        return textureSampleLevel(gi, linear_sampler, uv, 0).rgb;
+    }
+    return sum / total;
+}
+
 @fragment
 fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     let color = textureSampleLevel(scene, linear_sampler, in.uv, 0).rgb;
@@ -55,8 +91,9 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     }
 
     let albedo = textureSampleLevel(g_albedo, linear_sampler, in.uv, 0).rgb;
-    // Билинейный апсемпл ¼-буфера (филтрация — фаза 4; шум дожимает TAA).
-    let irradiance = textureSampleLevel(gi, linear_sampler, in.uv, 0).rgb;
+    // Depth-aware апсемпл ¼-буфера (фаза 4): 4 ближайших текселя, вес по
+    // схожести глубины — свет не перетекает через силуэты (Tiny Glade).
+    let irradiance = gi_bilateral(in.uv, depth);
 
     // Косинус-боссинг: k объединяет 1/π и интенсивность одного луча.
     // post.z — общий выключатель GI (GRAPHON_GI=0).

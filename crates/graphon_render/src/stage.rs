@@ -79,6 +79,7 @@ fn build_frame_uniform(
     inv_view_proj: &Mat4,
     prev_view_proj: &Mat4,
     taa_alpha: f32,
+    render_scale: f32,
 ) -> Vec<f32> {
     let mut u = Vec::with_capacity(184);
     fn mat(u: &mut Vec<f32>, m: &Mat4) {
@@ -132,7 +133,7 @@ fn build_frame_uniform(
     // fog: плотность, высотный спад, tan(fov/2), 0.
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
     let fog_density = if snapshot.fog_enabled { FOG_DENSITY } else { 0.0 };
-    v4(&mut u, fog_density, FOG_HEIGHT_FALLOFF, tan_half_fov, 0.0);
+    v4(&mut u, fog_density, FOG_HEIGHT_FALLOFF, tan_half_fov, render_scale);
     // post: CAS strength, SSR, GI, 0.
     let cas_strength = if snapshot.cas_enabled { 0.6 } else { 0.0 };
     let ssr_on = if snapshot.ssr_enabled { 1.0 } else { 0.0 };
@@ -346,6 +347,7 @@ impl Renderer {
             &inv_view_proj,
             &prev_view_proj,
             taa_alpha,
+            self.render_scale,
         );
         queue.write_buffer(&self.resources.frame_buffer, 0, frame_uniform_as_bytes(&frame_uniform));
 
