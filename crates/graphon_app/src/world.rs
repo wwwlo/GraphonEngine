@@ -400,9 +400,13 @@ impl World {
         self.free_cam = true;
     }
 
+    /// Диагностика свободной камеры: (позиция, yaw, pitch).
+    pub fn free_cam_debug(&self) -> (Vec3, f32, f32) {
+        (self.free_cam_pos, self.free_cam_yaw, self.free_cam_pitch)
+    }
+
     /// Поворот взгляда мышью (радианы).
-    pub fn rotate_camera(&mut self, dyaw: f32, dpitch: f32) {
-        if !self.free_cam {
+    pub fn rotate_camera(&mut self, dyaw: f32, dpitch: f32) {        if !self.free_cam {
             return;
         }
         self.free_cam_yaw += dyaw;

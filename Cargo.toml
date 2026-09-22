@@ -14,5 +14,11 @@ license = "MIT"
 [profile.dev]
 opt-level = 1
 
+# Зависимости (wgpu, glam и т.д.) — на полную оптимизацию: без этого
+# клиентский трекинг wgpu не влезает в бюджет кадра и рендер рвётся.
+# Собственный код остаётся на opt-level 1 — быстрая сборка и отладка.
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
 lto = "thin"

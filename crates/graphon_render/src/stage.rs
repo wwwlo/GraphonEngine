@@ -403,6 +403,7 @@ impl Renderer {
         }
 
         // --- CPU-подготовка uniform'ов -----------------------------------
+        let t_frame = Instant::now();
         let cam = &snapshot.camera;
         let sun_dir = snapshot
             .sun
@@ -545,6 +546,7 @@ impl Renderer {
         }
 
         // --- Стадии --------------------------------------------------------
+        let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("graphon frame"),
         });
@@ -572,6 +574,16 @@ impl Renderer {
                     );
                 }
             }
+        }
+
+        // Периодический расклад кадра: CPU-подготовка (там write_buffer,
+        // который может блокироваться на занятой очереди) против стадий.
+        if self.frame_index % 120 == 0 {
+            let total_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
+            log::info!(
+                "frame {}: cpu-подготовка (write_buffer) {prep_ms:.2} ms, весь render() {total_ms:.2} ms",
+                self.frame_index
+            );
         }
 
         self.frame_index += 1;

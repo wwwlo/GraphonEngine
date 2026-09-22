@@ -2,7 +2,9 @@
 //!
 //! Фаза 4, pipelined rendering (приём Bevy): главный поток — симуляция и
 //! extract, GPU-путь живёт в рендер-потоке (render_thread). Потоки связаны
-//! каналом owned-заданий, без ссылок и локов.
+//! каналом owned-заданий, без ссылок и локов. Темп кадра задаёт рендер-поток:
+//! после present он заказывает следующий кадр (request_redraw), а главный
+//! цикл спит — очередь заданий не растёт, extract идёт по свежим данным.
 //!
 //! Управление: `ЛКМ` — захват камеры (свободный полёт), `WASD` — полёт,
 //! мышь — взгляд, `Esc` — отпустить курсор / выход, `Tab` — debug view modes.
@@ -14,7 +16,7 @@ use graphon_app::render_thread::{Job, RenderThread};
 use graphon_app::world::World;
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, KeyEvent, MouseButton, WindowEvent},
+    event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, Key, NamedKey, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
@@ -27,6 +29,19 @@ const FAR: f32 = 80.0;
 /// Чувствительность мыши (радиан на пиксель).
 const MOUSE_SENS: f64 = 0.0022;
 
+/// Режим захвата курсора. Определяет, откуда брать дельты мыши.
+#[derive(Clone, Copy, PartialEq)]
+enum Grab {
+    /// Захвата нет.
+    None,
+    /// Курсор зажат в одной точке (путь Windows): `CursorMoved` больше не
+    /// приходит с новыми позициями, дельты берём из raw input
+    /// (`DeviceEvent::MouseMotion`).
+    Locked,
+    /// Фолбэк: курсор бегает внутри окна — дельты берём из `CursorMoved`.
+    Confined,
+}
+
 struct App {
     window: Option<Arc<Window>>,
     render: Option<RenderThread>,
@@ -35,11 +50,13 @@ struct App {
     /// Зажатые клавиши полёта: [W, A, S, D] — физические коды (раскладка
     /// не важна: W = KeyW, даже в ЙЦУКЕН).
     keys: [bool; 4],
-    /// Курсор захвачен (свободная камера активна).
-    grabbed: bool,
+    /// Текущий режим захвата курсора (свободная камера активна при != None).
+    grab: Grab,
     /// Накопленная дельта мыши с прошлого кадра.
     mouse_delta: (f64, f64),
     cursor_last: Option<(f64, f64)>,
+    /// Чтобы не спамить лог на каждом кадре главного цикла.
+    log_throttle: f32,
 }
 
 impl App {
@@ -58,9 +75,10 @@ impl App {
             world,
             last_frame: Instant::now(),
             keys: [false; 4],
-            grabbed: false,
+            grab: Grab::None,
             mouse_delta: (0.0, 0.0),
             cursor_last: None,
+            log_throttle: 0.0,
         }
     }
 
@@ -74,14 +92,24 @@ impl App {
         self.world.update(dt);
 
         // Свободная камера: дельта мыши → взгляд, WASD → полёт.
-        if self.world.free_cam {
+        // Ввод применяется только при активном захвате курсора.
+        if self.grab != Grab::None {
             let (dx, dy) = self.mouse_delta;
             self.mouse_delta = (0.0, 0.0);
-            self.world
-                .rotate_camera(dx as f32 * MOUSE_SENS as f32, dy as f32 * MOUSE_SENS as f32);
+            self.world.rotate_camera(
+                (dx * MOUSE_SENS) as f32,
+                // Экранный Y растёт вниз, тангаж вверх — знаки противоположные.
+                (-dy * MOUSE_SENS) as f32,
+            );
             let fwd = (self.keys[0] as i32 - self.keys[2] as i32) as f32;
             let strafe = (self.keys[3] as i32 - self.keys[1] as i32) as f32;
             self.world.move_camera(fwd, strafe, dt);
+            self.log_throttle -= dt;
+            if self.log_throttle <= 0.0 {
+                self.log_throttle = 0.5;
+                let (pos, yaw, pitch) = self.world.free_cam_debug();
+                log::debug!("free cam: yaw {yaw:.2} pitch {pitch:.2} pos {pos:.1?}");
+            }
         }
 
         let size = window.inner_size();
@@ -91,12 +119,17 @@ impl App {
         if let Some(render) = &self.render {
             render.send(Job::Frame(Box::new(snapshot)));
         }
-        window.request_redraw();
+        // Без request_redraw(): следующий кадр закажет рендер-поток после
+        // present (render-driven пейсинг) — главный цикл спит до тех пор.
     }
 
     fn release_cursor(window: &Window, app: &mut Self) {
-        app.grabbed = false;
+        app.grab = Grab::None;
         app.cursor_last = None;
+        // Полёт и взгляд живут только при захвате; залипшие клавиши и
+        // недоразобранная дельта мыши не должны сработать после отпускания.
+        app.keys = [false; 4];
+        app.mouse_delta = (0.0, 0.0);
         let _ = window.set_cursor_grab(CursorGrabMode::None);
         window.set_cursor_visible(true);
     }
@@ -164,7 +197,7 @@ impl ApplicationHandler for App {
                 if pressed {
                     match key {
                         Key::Named(NamedKey::Escape) => {
-                            if self.grabbed {
+                            if self.grab != Grab::None {
                                 if let Some(window) = self.window.clone() {
                                     Self::release_cursor(&window, self);
                                 }
@@ -183,12 +216,20 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                if pressed && button == MouseButton::Left && !self.grabbed {
+                if pressed && button == MouseButton::Left && self.grab == Grab::None {
                     // Захват: свободная камера наследует текущий ракурс.
                     if let Some(window) = self.window.clone() {
-                        if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+                        // Locked — основной путь (Windows); Confined — фолбэк.
+                        self.grab = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+                            Grab::Locked
+                        } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
+                            Grab::Confined
+                        } else {
+                            log::warn!("не удалось захватить курсор — свободная камера выключена");
+                            Grab::None
+                        };
+                        if self.grab != Grab::None {
                             window.set_cursor_visible(false);
-                            self.grabbed = true;
                             self.cursor_last = None;
                             self.world.enable_free_camera();
                         }
@@ -196,7 +237,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if !self.grabbed {
+                // Позиции курсора полезны только когда он реально бегает по
+                // окну; при Locked он зажат в точке и молчит.
+                if self.grab != Grab::Confined {
                     return;
                 }
                 match self.cursor_last {
@@ -208,8 +251,26 @@ impl ApplicationHandler for App {
                 }
                 self.cursor_last = Some((position.x, position.y));
             }
+            WindowEvent::Focused(false) => {
+                // Alt-tab при захваченной камере: ОС уже сняла зажим —
+                // синхронизируем состояние, иначе курсор останется скрытым.
+                if self.grab != Grab::None {
+                    if let Some(window) = self.window.clone() {
+                        Self::release_cursor(&window, self);
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => self.frame(),
             _ => {}
+        }
+    }
+
+    /// Сырые дельты мыши (raw input): единственный живой источник, когда
+    /// курсор зажат в точке (Windows зажимает его ClipCursor'ом в пиксель).
+    fn device_event(&mut self, _loop: &ActiveEventLoop, _id: winit::event::DeviceId, event: DeviceEvent) {
+        if let (Grab::Locked, DeviceEvent::MouseMotion { delta: (dx, dy) }) = (self.grab, event) {
+            self.mouse_delta.0 += dx;
+            self.mouse_delta.1 += dy;
         }
     }
 }

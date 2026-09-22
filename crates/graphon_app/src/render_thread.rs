@@ -82,13 +82,21 @@ fn run(
     );
 
     let mut fps = (Instant::now(), 0u64);
+    let (mut encode_ms, mut encode_n) = (0.0f32, 0u64);
+    // Первый кадр: GPU готов — будим главный цикл. Дальше кадры гоняются
+    // по кругу «present → request_redraw → extract → Frame», темп задаёт
+    // рендер-поток (vsync), а главный поток не успевает за очередью.
+    window.request_redraw();
     loop {
         let job = match rx.recv() {
             Ok(job) => job,
             Err(_) => return, // отправитель умер
         };
         match job {
-            Job::Resize(w, h) => gfx.resize(w, h),
+            Job::Resize(w, h) => {
+                gfx.resize(w, h);
+                window.request_redraw();
+            }
             Job::Exit => return,
             Job::Frame(snapshot) => {
                 let frame = match gfx.acquire_frame() {
@@ -96,10 +104,15 @@ fn run(
                     | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                     wgpu::CurrentSurfaceTexture::Outdated => {
                         gfx.resize(window.inner_size().width, window.inner_size().height);
+                        window.request_redraw();
                         continue;
                     }
                     status => {
                         log::warn!("surface status: {status:?}");
+                        // Пауза, чтобы вечный отказ surface не превратился
+                        // в горячий цикл main ↔ render.
+                        std::thread::sleep(Duration::from_millis(10));
+                        window.request_redraw();
                         continue;
                     }
                 };
@@ -108,18 +121,26 @@ fn run(
                 let size = (gfx.config.width, gfx.config.height);
                 // Аспект извлечён на главном потоке от размера окна — он
                 // масштаб-инвариантен (внутренние таргеты той же пропорции).
+                let t0 = Instant::now();
                 let commands = renderer.render(&gfx.device, &gfx.queue, &snapshot, &target, size);
+                encode_ms += t0.elapsed().as_secs_f32() * 1e3;
+                encode_n += 1;
                 gfx.queue.submit(Some(commands));
                 gfx.queue.present(frame);
+                // Кадр на экране — можно готовить следующий: темп кадра
+                // задаёт vsync, очередь в канале не растёт.
+                window.request_redraw();
 
                 fps.1 += 1;
                 let elapsed = fps.0.elapsed();
                 if elapsed >= Duration::from_secs(1) {
                     log::info!(
-                        "fps: {:.0} (рендер-поток)",
-                        fps.1 as f32 / elapsed.as_secs_f32()
+                        "fps: {:.0} (рендер-поток), encode {:.2} ms/кадр",
+                        fps.1 as f32 / elapsed.as_secs_f32(),
+                        encode_ms / encode_n.max(1) as f32,
                     );
                     fps = (Instant::now(), 0);
+                    (encode_ms, encode_n) = (0.0, 0);
                 }
             }
         }
