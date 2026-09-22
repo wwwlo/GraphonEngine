@@ -43,17 +43,18 @@ pub fn run(ctx: &mut FrameContext) {
 
         pass.set_pipeline(&ctx.resources.shadow_pipeline);
         pass.set_bind_group(0, vp_group, &[]);
+        let (geometry, list_offset) = ctx.resources.geometry(0);
+        pass.set_bind_group(1, geometry, &[list_offset]);
 
-        let mut current_mesh = None;
-        for &(instance, mesh) in ctx.draw_order {
-            let gpu = &ctx.resources.meshes[&mesh];
-            if current_mesh != Some(mesh) {
-                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                current_mesh = Some(mesh);
-            }
-            pass.set_bind_group(1, ctx.resources.object(instance), &[]);
-            pass.draw_indexed(0..gpu.index_count, 0, 0..1);
+        // Тени — ВСЕ инстансы прямым дро (identity: vs_shadow берёт
+        // instance_index напрямую): кастеры за фрустумом камеры тоже
+        // отбрасывают тень, culled-аргументы здесь неприменимы.
+        let instance_count = ctx.snapshot.instances.len().min(crate::snapshot::MAX_INSTANCES) as u32;
+        for mesh in crate::mesh::MESHES.iter() {
+            let gpu = &ctx.resources.meshes[mesh];
+            pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+            pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..gpu.index_count, 0, 0..instance_count);
         }
     }
 }

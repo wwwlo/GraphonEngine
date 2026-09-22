@@ -6,15 +6,18 @@
 
 use std::time::Instant;
 
-use glam::{Mat4, Vec3, vec3, vec4};
+use glam::{Mat4, Vec3, Vec4, vec3, vec4};
 use wgpu::{CommandBuffer, CommandEncoder, Device, Queue, TextureView};
 
+use crate::bvh::{self, Aabb};
 use crate::csm::fit_cascades;
 use crate::debug_view::DebugView;
-use crate::draw_list::{DrawCall, sort_opaque};
-use crate::mesh::MeshId;
-use crate::resources::{CLUSTER_SLICES, CLUSTER_TILES, FrameResources};
-use crate::snapshot::{MAX_INSTANCES, MAX_POINT_LIGHTS, MaterialSnapshot, RenderSnapshot};
+use crate::mesh::{MeshId, MESH_INDEX_COUNTS};
+use crate::resources::{CLUSTER_SLICES, CLUSTER_TILES, CULL_ARGS_BASE, CULL_ARGS_STRIDE, FrameResources};
+use crate::snapshot::{MAX_INSTANCES, MAX_POINT_LIGHTS, InstanceSnapshot, RenderSnapshot};
+
+/// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
+pub const CULL_WORKGROUP: u32 = 64;
 
 /// Число кадров, для которых печатается построчный лог стадий.
 const LOG_FIRST_FRAMES: u64 = 10;
@@ -30,8 +33,8 @@ pub struct FrameContext<'a> {
     /// Целевой view свопчейна/offscreen (пишет последняя стадия).
     pub target: &'a TextureView,
     pub target_size: (u32, u32),
-    /// Порядок отрисовки непрозрачных: (индекс инстанса в snapshot, меш).
-    pub draw_order: &'a [(usize, MeshId)],
+    /// Масштаб внутреннего рендера (1.0 = натив; <1 — FSR-апскейл в blit).
+    pub render_scale: f32,
     pub frame_index: u64,
 }
 
@@ -44,11 +47,13 @@ pub struct Stage {
 /// Целевой порядок стадий (спецификация — docs/RENDER_PIPELINE.md §4).
 pub fn default_stages() -> Vec<Stage> {
     vec![
+        Stage { name: "gpu_cull", run: crate::passes::cull::run },
         Stage { name: "shadow_csm", run: crate::passes::shadow::run },
         Stage { name: "depth_prepass", run: crate::passes::gbuffer::run_depth_prepass },
         Stage { name: "gbuffer", run: crate::passes::gbuffer::run },
         Stage { name: "decals", run: crate::passes::decals::run },
         Stage { name: "ssao", run: crate::passes::ssao::run },
+        Stage { name: "shadow_taa", run: crate::passes::shadow_taa::run },
         Stage { name: "deferred_light", run: crate::passes::light::run },
         Stage { name: "sky", run: crate::passes::sky::run },
         Stage { name: "ssr", run: crate::passes::ssr::run },
@@ -68,7 +73,7 @@ pub const FOG_DENSITY: f32 = 0.012;
 pub const FOG_HEIGHT_FALLOFF: f32 = 0.15;
 
 /// Собирает Frame-uniform в f32-массив (побайтно зеркалит Frame в shaders/*.wgsl;
-/// 188 × f32 = 752 байта — см. resources::FRAME_UNIFORM_SIZE).
+/// 192 × f32 = 768 байт — см. resources::FRAME_UNIFORM_SIZE).
 #[allow(clippy::too_many_arguments)]
 fn build_frame_uniform(
     snapshot: &RenderSnapshot,
@@ -79,9 +84,12 @@ fn build_frame_uniform(
     inv_view_proj: &Mat4,
     prev_view_proj: &Mat4,
     taa_alpha: f32,
-    render_scale: f32,
+    internal_size: (u32, u32),
+    output_size: (u32, u32),
+    cas_enabled: bool,
+    shadow_history: bool,
 ) -> Vec<f32> {
-    let mut u = Vec::with_capacity(184);
+    let mut u = Vec::with_capacity(320);
     fn mat(u: &mut Vec<f32>, m: &Mat4) {
         u.extend_from_slice(&m.to_cols_array());
     }
@@ -129,19 +137,30 @@ fn build_frame_uniform(
         mat(&mut u, csm.get(i).map(|c| &c.view_proj).unwrap_or(&identity));
     }
     mat(&mut u, prev_view_proj);
-    v4(&mut u, taa_alpha, 0.0, 0.0, 0.0);
-    // fog: плотность, высотный спад, tan(fov/2), 0.
+    // taa: x = alpha; yz = масштаб EASU (фаза 5); w = вес истории теней.
+    let scale_x = internal_size.0 as f32 / output_size.0.max(1) as f32;
+    let scale_y = internal_size.1 as f32 / output_size.1.max(1) as f32;
+    let shadow_alpha = if snapshot.taa_enabled && shadow_history { 0.15 } else { 1.0 };
+    v4(&mut u, taa_alpha, scale_x, scale_y, shadow_alpha);
+    // fog: плотность, высотный спад, tan(fov/2), render_scale.
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
     let fog_density = if snapshot.fog_enabled { FOG_DENSITY } else { 0.0 };
+    let render_scale = internal_size.0 as f32 / output_size.0.max(1) as f32;
     v4(&mut u, fog_density, FOG_HEIGHT_FALLOFF, tan_half_fov, render_scale);
-    // post: CAS strength, SSR, GI, 0.
-    let cas_strength = if snapshot.cas_enabled { 0.6 } else { 0.0 };
+    // post: CAS strength (натив), SSR, GI, RCAS sharpness (апскейл) в стопах.
+    // При масштабе < 1 шарпит RCAS после EASU — CAS в ноль.
+    let native = internal_size.0 >= output_size.0;
+    let cas_strength = if cas_enabled && native { 0.6 } else { 0.0 };
     let ssr_on = if snapshot.ssr_enabled { 1.0 } else { 0.0 };
     let gi_on = if snapshot.gi_enabled { 1.0 } else { 0.0 };
-    v4(&mut u, cas_strength, ssr_on, gi_on, 0.0);
+    let rcas = if cas_enabled && !native { RCAS_SHARPNESS } else { 0.0 };
+    v4(&mut u, cas_strength, ssr_on, gi_on, rcas);
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }
+
+/// Резкость RCAS в «стопах» (0 = максимум; FsrRcasCon, фаза 5).
+pub const RCAS_SHARPNESS: f32 = 0.2;
 
 /// Гальтон-последовательность для субпиксельного джиттера TAA.
 fn halton(mut index: u32, base: u32) -> f32 {
@@ -155,50 +174,103 @@ fn halton(mut index: u32, base: u32) -> f32 {
     r
 }
 
-/// Per-object uniform: model, normal_mat, albedo, params, prev_model.
-fn build_object_uniform(model: &Mat4, prev_model: &Mat4, material: &MaterialSnapshot) -> Vec<f32> {
-    let mut normal = model.inverse().transpose();
+/// Запись инстанса в storage-буфер (256 байт, зеркалит Object в cull/mesh
+/// шейдерах): model, normal_mat, prev_model, albedo, params, bounds, info.
+fn build_instance_record(instance: &InstanceSnapshot, mesh: MeshId) -> Vec<f32> {
+    let mut normal = instance.model.inverse().transpose();
     if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
         normal = Mat4::IDENTITY;
     }
-    let mut u = Vec::with_capacity(56);
-    u.extend_from_slice(&model.to_cols_array());
+    // Консервативная сфера границ для GPU-куллинга: центр из модели,
+    // радиус = наибольшая ось × полудиагональ единичного меша × запас.
+    let m = &instance.model;
+    let scale = m
+        .x_axis
+        .length()
+        .max(m.y_axis.length())
+        .max(m.z_axis.length());
+    let bound = match mesh {
+        MeshId::Plane => std::f32::consts::FRAC_1_SQRT_2,
+        MeshId::Cube => 0.75f32.sqrt(),
+        MeshId::Sphere => 1.0,
+    };
+    let center = (*m * Vec4::W).truncate();
+
+    let mut u = Vec::with_capacity(64);
+    u.extend_from_slice(&m.to_cols_array());
     u.extend_from_slice(&normal.to_cols_array());
-    u.extend_from_slice(&[material.albedo.x, material.albedo.y, material.albedo.z, 1.0]);
+    u.extend_from_slice(&instance.prev_model.to_cols_array());
     u.extend_from_slice(&[
-        material.roughness,
-        material.metalness,
-        material.emissive_intensity,
-        if material.checker { 1.0 } else { 0.0 },
+        instance.material.albedo.x,
+        instance.material.albedo.y,
+        instance.material.albedo.z,
+        1.0,
     ]);
-    u.extend_from_slice(&prev_model.to_cols_array());
+    u.extend_from_slice(&[
+        instance.material.roughness,
+        instance.material.metalness,
+        instance.material.emissive_intensity,
+        if instance.material.checker { 1.0 } else { 0.0 },
+    ]);
+    u.extend_from_slice(&[center.x, center.y, center.z, scale * bound * 1.05]);
+    u.extend_from_slice(&[mesh_index(mesh) as f32, 0.0, 0.0, 0.0]);
+    debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
 }
 
-/// Прокси сцены для GI-фолбэка (f32-плоский буфер): [ns, nb, сферы…, OBB…].
-/// Сфера = 4 float (xyz, r = масштаб × 1), OBB = 16 float (inv_model).
-/// Земля в прокси не входит — неявная плоскость y=0 в шейдере.
-fn build_gi_proxies(snapshot: &RenderSnapshot) -> Vec<f32> {
-    let mut v = vec![0.0f32, 0.0];
-    let mut ns = 0u32;
-    let mut nb = 0u32;
+/// Сцена для GI-фолбэка (фаза 5): прокси + BVH в одном f32-плоском буфере.
+/// Раскладка (vec4-слоты): [0] заголовок (ns, nb, num_nodes, 0); сферы по
+/// 1 vec4; OBB по 4 vec4 (inv_model, column-major); узлы BVH — интерьер 2
+/// vec4 `[min, left], [max, right]`, лист 4 vec4 `[min, -1], [max, count],
+/// [id0..id3], [пад]`. id < ns → сфера, иначе OBB (id−ns). Земля — неявная
+/// плоскость y=0 в шейдере. Раскладка зеркалится в shaders/gi_trace.wgsl.
+pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
+    let mut spheres: Vec<[f32; 4]> = Vec::new();
+    let mut boxes: Vec<[f32; 4]> = Vec::new();
+    let mut aabbs: Vec<Aabb> = Vec::new();
+
     for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
         match inst.mesh {
             MeshId::Sphere => {
                 let c = (inst.model.w_axis).truncate();
                 let r = inst.model.x_axis.length();
-                v.extend_from_slice(&[c.x, c.y, c.z, r]);
-                ns += 1;
+                spheres.push([c.x, c.y, c.z, r]);
+                aabbs.push(Aabb {
+                    min: [c.x - r, c.y - r, c.z - r],
+                    max: [c.x + r, c.y + r, c.z + r],
+                });
             }
             MeshId::Cube => {
-                v.extend_from_slice(&inst.model.inverse().to_cols_array());
-                nb += 1;
+                let inv = inst.model.inverse();
+                let mut aabb = Aabb { min: [f32::MAX; 3], max: [f32::MIN; 3] };
+                for x in [-0.5f32, 0.5] {
+                    for y in [-0.5f32, 0.5] {
+                        for z in [-0.5f32, 0.5] {
+                            let p = inv * vec4(x, y, z, 1.0);
+                            let p = p.truncate() / p.w;
+                            for a in 0..3 {
+                                aabb.min[a] = aabb.min[a].min(p[a]);
+                                aabb.max[a] = aabb.max[a].max(p[a]);
+                            }
+                        }
+                    }
+                }
+                boxes.extend_from_slice(&inv.to_cols_array_2d().map(|c| [c[0], c[1], c[2], c[3]]));
+                aabbs.push(aabb);
             }
             MeshId::Plane => {}
         }
     }
-    v[0] = ns as f32;
-    v[1] = nb as f32;
+
+    let tree = bvh::build(&aabbs);
+    let mut v = Vec::with_capacity(4 + spheres.len() + boxes.len() + tree.nodes.len() * 4);
+    v.push(spheres.len() as f32);
+    v.push(boxes.len() as f32 / 4.0);
+    v.push(tree.node_count() as f32);
+    v.push(0.0);
+    v.extend(spheres.iter().flat_map(|s| s.iter().copied()));
+    v.extend(boxes.iter().flat_map(|b| b.iter().copied()));
+    v.extend(tree.nodes.iter().flat_map(|n| n.iter().copied()));
     v
 }
 
@@ -263,8 +335,12 @@ pub struct Renderer {
     resources: FrameResources,
     frame_index: u64,
     warned_instances: bool,
+    /// Static-часть indirect-аргументов (indexCount) пишется один раз.
+    args_initialized: bool,
     /// view_proj прошлого кадра (с джиттером) для репроекции TAA.
     prev_view_proj: Option<Mat4>,
+    /// Каскады прошлого кадра (репроекция теневого TAA, фаза 5b).
+    prev_csm: Option<[Mat4; 4]>,
     /// Масштаб внутреннего рендера (фаза 3: апскейл; 1.0 = натив).
     render_scale: f32,
 }
@@ -283,10 +359,17 @@ impl Renderer {
         );
         Self {
             stages: default_stages(),
-            resources: FrameResources::new(device, target_format, (internal.0.max(1), internal.1.max(1))),
+            resources: FrameResources::new(
+                device,
+                target_format,
+                (internal.0.max(1), internal.1.max(1)),
+                size,
+            ),
             frame_index: 0,
             warned_instances: false,
+            args_initialized: false,
             prev_view_proj: None,
+            prev_csm: None,
             render_scale: scale,
         }
     }
@@ -302,13 +385,13 @@ impl Renderer {
         target_size: (u32, u32),
     ) -> CommandBuffer {
         // Внутренний размер кадра (апскейл, фаза 3): рендерим в scaled
-        // таргетах, blit растягивает в свопчейн билинейно.
+        // таргетах, blit (фаза 5: FSR EASU+RCAS) растягивает в свопчейн.
         let internal_size = (
             ((target_size.0 as f32) * self.render_scale) as u32,
             ((target_size.1 as f32) * self.render_scale) as u32,
         );
         let internal_size = (internal_size.0.max(1), internal_size.1.max(1));
-        self.resources.ensure_size(device, internal_size);
+        self.resources.ensure_size(device, internal_size, target_size);
 
         let instance_count = snapshot.instances.len().min(MAX_INSTANCES);
         if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
@@ -374,8 +457,19 @@ impl Renderer {
             &inv_view_proj,
             &prev_view_proj,
             taa_alpha,
-            self.render_scale,
+            internal_size,
+            target_size,
+            snapshot.cas_enabled,
+            self.prev_csm.is_some(),
         );
+        if self.frame_index == 0 {
+            log::info!(
+                "DBG uniform: misc={:?} sun={:?} len={}",
+                &frame_uniform[72..80],
+                &frame_uniform[76..80],
+                frame_uniform.len()
+            );
+        }
         queue.write_buffer(&self.resources.frame_buffer, 0, frame_uniform_as_bytes(&frame_uniform));
 
         let mut lights_uniform = vec![0.0f32; MAX_POINT_LIGHTS * 8];
@@ -397,13 +491,38 @@ impl Renderer {
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
         queue.write_buffer(&self.resources.cluster_buffer, 0, cluster_bytes(&clusters));
 
-        // Прокси сцены для GI-фолбэка (фаза 4).
-        let proxies = build_gi_proxies(snapshot);
-        queue.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&proxies));
+        // Сцена для GI-фолбэка: прокси + BVH (фаза 5), буфер растёт при
+        // необходимости.
+        let gi_scene = build_gi_scene(snapshot);
+        let gi_bytes = (gi_scene.len() * 4) as u64;
+        self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
+        queue.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
 
-        for (i, instance) in snapshot.instances.iter().take(MAX_INSTANCES).enumerate() {
-            let data = build_object_uniform(&instance.model, &instance.prev_model, &instance.material);
-            queue.write_buffer(self.resources.object_buffer(i), 0, frame_uniform_as_bytes(&data));
+        // Инстансы (фаза 5): одна запись на объект в общий storage-буфер.
+        let mut instance_data = Vec::with_capacity(instance_count * 64);
+        for instance in snapshot.instances.iter().take(instance_count) {
+            instance_data.extend_from_slice(&build_instance_record(instance, instance.mesh));
+        }
+        if !instance_data.is_empty() {
+            queue.write_buffer(
+                self.resources.instances_buffer(),
+                0,
+                frame_uniform_as_bytes(&instance_data),
+            );
+        }
+
+        // Статика indirect-аргументов (indexCount мешей) — один раз.
+        if !self.args_initialized {
+            let mut args = vec![0u32; (CULL_ARGS_STRIDE * 3) as usize];
+            for (m, count) in MESH_INDEX_COUNTS.iter().enumerate() {
+                args[m * CULL_ARGS_STRIDE as usize] = *count;
+            }
+            queue.write_buffer(
+                self.resources.cull_buffer(),
+                CULL_ARGS_BASE * 4,
+                cluster_bytes(&args),
+            );
+            self.args_initialized = true;
         }
 
         for (i, decal) in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS).enumerate() {
@@ -425,25 +544,6 @@ impl Renderer {
             }
         }
 
-        // --- Draw-порядок непрозрачных (front-to-back, фронт-ту-бэк) ------
-        let mut draw_calls: Vec<DrawCall> = snapshot
-            .instances
-            .iter()
-            .take(instance_count)
-            .enumerate()
-            .map(|(i, instance)| DrawCall {
-                mesh: mesh_index(instance.mesh),
-                material: 0,
-                depth: (instance.model.w_axis.truncate() - cam.position).length(),
-                id: i as u32,
-            })
-            .collect();
-        sort_opaque(&mut draw_calls);
-        let draw_order: Vec<(usize, MeshId)> = draw_calls
-            .iter()
-            .map(|c| (c.id as usize, mesh_from_index(c.mesh)))
-            .collect();
-
         // --- Стадии --------------------------------------------------------
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("graphon frame"),
@@ -456,7 +556,7 @@ impl Renderer {
                 snapshot,
                 target,
                 target_size: internal_size,
-                draw_order: &draw_order,
+                render_scale: self.render_scale,
                 frame_index: self.frame_index,
             };
 
@@ -476,6 +576,10 @@ impl Renderer {
 
         self.frame_index += 1;
         self.prev_view_proj = Some(view_proj);
+        if csm.len() == crate::draw_list::SHADOW_CASCADES {
+            let mats = [csm[0].view_proj, csm[1].view_proj, csm[2].view_proj, csm[3].view_proj];
+            self.prev_csm = Some(mats);
+        }
         encoder.finish()
     }
 
@@ -488,6 +592,8 @@ impl Renderer {
     pub fn shadow_atlas(&self) -> &wgpu::Texture {
         self.resources.shadow_atlas_texture()
     }
+
+
 }
 
 fn mesh_index(mesh: MeshId) -> u32 {
@@ -495,14 +601,6 @@ fn mesh_index(mesh: MeshId) -> u32 {
         MeshId::Plane => 0,
         MeshId::Cube => 1,
         MeshId::Sphere => 2,
-    }
-}
-
-fn mesh_from_index(index: u32) -> MeshId {
-    match index {
-        0 => MeshId::Plane,
-        1 => MeshId::Cube,
-        _ => MeshId::Sphere,
     }
 }
 

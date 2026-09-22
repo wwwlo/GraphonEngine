@@ -61,21 +61,14 @@ fn main() {
     let out_dir = std::path::Path::new("artifacts");
     std::fs::create_dir_all(out_dir).expect("не удалось создать artifacts/");
 
-    // Прогрев: кадр вхолостую, чтобы у TAA была валидная история для первого
-    // сохраняемого вида.
-    {
+    let make_world = |view: DebugView| {
         let mut world = World::new();
-        world.time_s = 1.15;
-        world.update(1.0 / 60.0);
-        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands =
-            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
-        queue.submit([commands]);
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    }
-
-    for view in DebugView::ALL {
-        let mut world = World::new();
+        // Стресс-тест фазы 5: GRAPHON_ROCKS=N — поле из N «камней».
+        if let Ok(n) = std::env::var("GRAPHON_ROCKS") {
+            if let Ok(n) = n.parse::<usize>() {
+                world.populate_rocks(n);
+            }
+        }
         // Фиксированный момент: орбита камеры в хорошем ракурсе, тёплый свет сбоку.
         world.time_s = 1.15;
         world.update(1.0 / 60.0);
@@ -117,6 +110,24 @@ fn main() {
                 world.shadow_debug_level = level;
             }
         }
+        world
+    };
+
+    // Прогрев: кадр вхолостую, чтобы у TAA была валидная история для первого
+    // сохраняемого вида.
+    {
+        let mut world = World::new();
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let commands =
+            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+        queue.submit([commands]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    for view in DebugView::ALL {
+        let world = make_world(view);
 
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
@@ -160,8 +171,6 @@ fn main() {
         if std::env::var("GRAPHON_DUMP_ATLAS").as_deref() == Ok("1") {
             dump_atlas(&device, &queue, &renderer, out_dir);
         }
-
-        log::info!("saved {}", path.display());
     }
 
     log::info!("все debug views сохранены в artifacts/");

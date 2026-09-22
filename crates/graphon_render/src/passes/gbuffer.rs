@@ -81,17 +81,19 @@ pub fn run(ctx: &mut FrameContext) {
 
     pass.set_pipeline(&ctx.resources.gbuffer_pipeline);
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-
-    let mut current_mesh = None;
-    for &(instance, mesh) in ctx.draw_order {
-        let gpu = &ctx.resources.meshes[&mesh];
-        if current_mesh != Some(mesh) {
-            pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-            pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            current_mesh = Some(mesh);
-        }
-        pass.set_bind_group(1, ctx.resources.object(instance), &[]);
-        pass.draw_indexed(0..gpu.index_count, 0, 0..1);
+    // GPU-driven (фаза 5): один indirect-дро на меш; instanceCount и список
+    // видимых подготовила стадия gpu_cull. Динамический offset ведёт биндинг
+    // на регион списка своего меша.
+    for (m, mesh) in crate::mesh::MESHES.iter().enumerate() {
+        let gpu = &ctx.resources.meshes[mesh];
+        let (geometry, list_offset) = ctx.resources.geometry(m);
+        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_bind_group(1, geometry, &[list_offset]);
+        pass.draw_indexed_indirect(
+            ctx.resources.cull_buffer(),
+            crate::resources::FrameResources::indirect_args_offset(m),
+        );
     }
 }
 

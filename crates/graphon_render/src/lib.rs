@@ -5,12 +5,14 @@
 //! 2. Порядок пассов — фиксированный список [`stage::default_stages`], не граф.
 //! 3. Геометрия собирается в draw-листы со своей сортировкой ([`draw_list`]).
 
+pub mod bvh;
 pub mod csm;
 pub mod debug_view;
 pub mod draw_list;
 pub mod mesh;
 pub mod passes {
     pub mod blit;
+    pub mod cull;
     pub mod decals;
     pub mod forward;
     pub mod gbuffer;
@@ -18,6 +20,7 @@ pub mod passes {
     pub mod light;
     pub mod post;
     pub mod shadow;
+    pub mod shadow_taa;
     pub mod sky;
     pub mod ssao;
     pub mod ssr;
@@ -43,11 +46,13 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "gpu_cull",
                 "shadow_csm",
                 "depth_prepass",
                 "gbuffer",
                 "decals",
                 "ssao",
+                "shadow_taa",
                 "deferred_light",
                 "sky",
                 "ssr",
@@ -82,6 +87,10 @@ mod tests {
             ("decal.wgsl", include_str!("../../../shaders/decal.wgsl")),
             ("fog_scatter.wgsl", include_str!("../../../shaders/fog_scatter.wgsl")),
             ("fog_apply.wgsl", include_str!("../../../shaders/fog_apply.wgsl")),
+            ("cull.wgsl", include_str!("../../../shaders/cull.wgsl")),
+            ("shadow_march.wgsl", include_str!("../../../shaders/shadow_march.wgsl")),
+            ("shadow_taa.wgsl", include_str!("../../../shaders/shadow_taa.wgsl")),
+            ("ssr_fallback.wgsl", include_str!("../../../shaders/ssr_fallback.wgsl")),
         ] {
             naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
@@ -93,5 +102,28 @@ mod tests {
     fn frame_uniform_size_matches_shader_layout() {
         let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4;
         assert_eq!(floats * 4, resources::FRAME_UNIFORM_SIZE as usize);
+    }
+
+    /// Раскладка storage-буферов фазы 5 согласована с шейдерами
+    /// (Object в cull/mesh.wgsl = 256 байт; cull-буфер = 28 + 3·MAX слов).
+    #[test]
+    fn gpu_driven_buffer_layouts_match_shaders() {
+        assert_eq!(resources::INSTANCE_RECORD_SIZE, 256);
+        // 3 mat4 (48 float) + albedo + params + bounds + meta (16 float).
+        assert_eq!(64 * 4, resources::INSTANCE_RECORD_SIZE as usize);
+        assert_eq!(resources::CULL_BUFFER_SIZE, (64 + 3 * 4096) * 4);
+        assert_eq!(resources::CULL_LIST_BASE, 64);
+        assert_eq!(resources::CULL_ARGS_STRIDE, 8);
+        // Регионы списков выровнены на 256 байт (требование динамических
+        // offset'ов storage-биндинга).
+        for m in 0..3usize {
+            let offset = (resources::CULL_LIST_BASE + m as u64 * 4096) * 4;
+            assert_eq!(offset % 256, 0, "mesh {m}: offset не выровнен");
+        }
+        // Смещение аргументов меша 2: (4 + 2·8)·4 байта.
+        assert_eq!(
+            resources::FrameResources::indirect_args_offset(2),
+            (4 + 2 * 8) * 4
+        );
     }
 }

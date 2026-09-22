@@ -2,6 +2,9 @@
 // + бинарный рефайн; цвет — из LightBuffer (сцена до тумана). Выход:
 // reflect = scene + отражение (френель по f0/metal из GBuffer2).
 // Roughness-гейт: отражают только гладкие поверхности (< 0.35).
+// Фаза 5c (Tiny Glade §9): вторым таргетом пишется маска промахов —
+// compute-компакция собирает их в список, и BVH-фолбэк трассирует только
+// промахи (см. ssr_fallback.wgsl).
 
 struct Frame {
     view_proj: mat4x4f,
@@ -70,20 +73,31 @@ fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
     return out;
 }
 
+struct SsOut {
+    @location(0) color: vec4f,   // reflect = scene + отражение
+    @location(1) miss: f32,      // маска промахов для BVH-фолбэка
+};
+
 @fragment
-fn fs_ssr(in: VsOut) -> @location(0) vec4f {
+fn fs_ssr(in: VsOut) -> SsOut {
+    var out: SsOut;
+    out.color = vec4f(0.0);
+    out.miss = 0.0;
+
     let color = textureSampleLevel(scene, linear_sampler, in.uv, 0).rgb;
     let dims = textureDimensions(g_depth);
     let pix = vec2i(in.uv * vec2f(dims));
     let depth = textureLoad(g_depth, pix, 0);
     if (depth >= 1.0 || frame.post.y < 0.5) {
-        return vec4f(color, 1.0); // небо/выключен: passthrough
+        out.color = vec4f(color, 1.0);
+        return out; // небо/выключен: passthrough
     }
 
     let g1 = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0);
     let rough = clamp(g1.z, 0.045, 1.0);
     if (rough > 0.35) {
-        return vec4f(color, 1.0); // шероховатое не отражает (v1 без блюра)
+        out.color = vec4f(color, 1.0);
+        return out; // шероховатое не отражает
     }
 
     let p_view = view_pos(in.uv, depth);
@@ -91,7 +105,10 @@ fn fs_ssr(in: VsOut) -> @location(0) vec4f {
     let v_dir = normalize(-p_view);
     let r_dir = normalize(reflect(-v_dir, n_view));
     if (r_dir.z > -0.05) {
-        return vec4f(color, 1.0); // отражённый луч от камеры — мимо экрана
+        // Отражённый луч от камеры — кандидат на BVH-фолбэк.
+        out.color = vec4f(color, 1.0);
+        out.miss = 1.0;
+        return out;
     }
 
     // Мапч: квадратичный шаг; толщина полосы попадания растёт с дистанцией.
@@ -143,7 +160,9 @@ fn fs_ssr(in: VsOut) -> @location(0) vec4f {
     }
 
     var reflection = vec3f(0.0);
+    out.miss = 1.0; // марч не нашёл попадание — фолбэк разберётся
     if (hit_uv.x >= 0.0) {
+        out.miss = 0.0;
         let g2 = textureSampleLevel(g_metal, linear_sampler, in.uv, 0);
         let metal = g2.r;
         let f0 = mix(vec3f(0.04), vec3f(1.0), metal);
@@ -157,5 +176,6 @@ fn fs_ssr(in: VsOut) -> @location(0) vec4f {
         reflection = reflected * fresnel * edge;
     }
 
-    return vec4f(color + reflection, 1.0);
+    out.color = vec4f(color + reflection, 1.0);
+    return out;
 }

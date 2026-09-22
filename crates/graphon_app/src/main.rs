@@ -33,10 +33,18 @@ struct App {
 
 impl App {
     fn new() -> Self {
+        let mut world = World::new();
+        // Стресс-тест фазы 5: GRAPHON_ROCKS=N — поле из N «камней»
+        // (GPU-driven indirect-батчи + BVH GI-прокси).
+        if let Ok(n) = std::env::var("GRAPHON_ROCKS") {
+            if let Ok(n) = n.parse::<usize>() {
+                world.populate_rocks(n);
+            }
+        }
         Self {
             window: None,
             render: None,
-            world: World::new(),
+            world,
             last_frame: Instant::now(),
         }
     }
@@ -71,7 +79,7 @@ impl ApplicationHandler for App {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("GraphonEngine — фаза 4 (рендер-поток)")
+                        .with_title("GraphonEngine — фаза 5 (GPU-driven)")
                         .with_inner_size(winit::dpi::PhysicalSize::new(
                             INITIAL_SIZE.0,
                             INITIAL_SIZE.1,

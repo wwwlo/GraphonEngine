@@ -25,13 +25,19 @@ struct Frame {
 struct Object {
     model: mat4x4f,
     normal_mat: mat4x4f,
+    prev_model: mat4x4f, // трансформация прошлого кадра (velocity)
     albedo: vec4f,
     params: vec4f,      // roughness, metalness, emissive_intensity, checker
-    prev_model: mat4x4f, // трансформация прошлого кадра (velocity)
+    bounds: vec4f,      // center.xyz, radius — только для куллинга
+    info: vec4f,        // x = индекс меша — только для куллинга
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(1) @binding(0) var<uniform> object: Object;
+// GPU-driven (фаза 5): инстансы в storage, видимая компактируется списком.
+@group(1) @binding(0) var<storage, read> instances: array<Object>;
+@group(1) @binding(1) var<storage, read> cull: array<u32>;
+
+// Смещение на регион меша своего дро задаёт динамический offset биндинга.
 
 // Октаэдральная упаковка нормали в RG (Unigine-style compressed normals).
 fn oct_encode(v: vec3f) -> vec2f {
@@ -56,10 +62,13 @@ struct VsOut {
     @location(1) normal: vec3f,
     @location(2) clip_now: vec4f,
     @location(3) clip_prev: vec4f,
+    @location(4) @interpolate(flat) obj: u32, // индекс инстанса (материал в FS)
 };
 
 @vertex
-fn vs_mesh(in: VsIn) -> VsOut {
+fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOut {
+    let oi = cull[ii];
+    let object = instances[oi];
     let world = object.model * vec4f(in.pos, 1.0);
     var out: VsOut;
     out.pos = frame.view_proj * world;
@@ -67,6 +76,7 @@ fn vs_mesh(in: VsIn) -> VsOut {
     out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);
+    out.obj = oi;
     return out;
 }
 
@@ -81,6 +91,7 @@ struct GBufferOut {
 
 @fragment
 fn fs_gbuffer(in: VsOut) -> GBufferOut {
+    let object = instances[in.obj];
     var albedo = object.albedo.rgb;
     if (object.params.w > 0.5) {
         // Процедурная шахматка по world XZ (земля тест-сцены).

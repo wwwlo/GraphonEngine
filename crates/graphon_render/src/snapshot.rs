@@ -105,8 +105,9 @@ pub struct RenderSnapshot {
 /// кластера (битовая маска 32 огня на кластер 16×16×16).
 pub const MAX_POINT_LIGHTS: usize = 32;
 
-/// Максимум инстансов (пул uniform-буферов фазы 1).
-pub const MAX_INSTANCES: usize = 64;
+/// Максимум инстансов (storage-буфер фазы 5; GPU-куллинг снимает смысл капа,
+/// размер буфера — единственное ограничение).
+pub const MAX_INSTANCES: usize = 4096;
 
 /// Максимум декалей (тот же пул uniform-буферов).
 pub const MAX_DECALS: usize = 16;

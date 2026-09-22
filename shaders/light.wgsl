@@ -38,7 +38,7 @@ struct PointLight {
 @group(1) @binding(3) var g_depth: texture_depth_2d;
 @group(1) @binding(4) var shadow_atlas: texture_depth_2d;
 @group(1) @binding(5) var linear_sampler: sampler;
-@group(1) @binding(6) var shadow_sampler: sampler_comparison;
+@group(1) @binding(6) var shadow_vis: texture_2d<f32>; // накопленный теневой TAA
 @group(1) @binding(7) var ssao_tex: texture_2d<f32>;
 
 fn oct_decode(enc: vec2f) -> vec3f {
@@ -66,10 +66,11 @@ fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
     return out;
 }
 
-// 4-tap PCF по каскадному атласу 2×2 (Unigine: до 4 каскадов).
+// Тени — Tiny Glade (фаза 5b): марч и накопление живут в стадии shadow_taa
+// (экранное разрешение); здесь одна билинейная выборка накопленного поля.
 // debug_out: xy = uv внутри каскада, z = pos.z, w = индекс каскада.
-fn sample_shadow(world: vec3f, n: vec3f, view_dist: f32, debug_out: ptr<function, vec4f>) -> f32 {
-    // Выбор каскада (if-chain — предсказуемо для всех бэкендов).
+fn sample_shadow(screen_uv: vec2f, world: vec3f, view_dist: f32, debug_out: ptr<function, vec4f>) -> f32 {
+    // Выбор каскада — только для диагностики (uv/каскад).
     var idx = 3;
     if (view_dist <= frame.csm_splits.x) { idx = 0; }
     else if (view_dist <= frame.csm_splits.y) { idx = 1; }
@@ -79,35 +80,10 @@ fn sample_shadow(world: vec3f, n: vec3f, view_dist: f32, debug_out: ptr<function
     if (idx == 1) { vp = frame.csm[1]; }
     if (idx == 2) { vp = frame.csm[2]; }
     if (idx == 3) { vp = frame.csm[3]; }
+    let pos = vp * vec4f(world, 1.0);
+    *debug_out = vec4f(pos.xy * 0.5 + 0.5, pos.z, f32(idx));
 
-    var tile = vec2f(0.0);
-    if (idx == 1) { tile = vec2f(0.5, 0.0); }
-    if (idx == 2) { tile = vec2f(0.0, 0.5); }
-    if (idx == 3) { tile = vec2f(0.5, 0.5); }
-
-    let radii = frame.csm_radii;
-    let texel_world = 2.0 * radii[idx] / 1024.0;
-    // Normal-offset против self-shadow acne (крупные каскады — крупнее сдвиг).
-    let shifted = world + n * texel_world * 1.2;
-
-    let pos = vp * vec4f(shifted, 1.0);
-    // v-флип: NDC y=+1 ↔ верх тайла (viewport v-down), как в фуллскрин-пассах.
-    let uv = pos.xy * 0.5 + 0.5;
-    // Vulkan/WGSL семантика textureSampleCompare: `ref OP texel`.
-    // Less → 1.0 когда ref < texel, т.е. пиксель ВИДЕН (не перекрыт).
-    // Биас углубляет ref против self-shadow acne.
-    let z_ref = pos.z + 0.0015;
-
-    *debug_out = vec4f(uv, pos.z, f32(idx));
-
-    let texel = 1.0 / 2048.0;
-    let uv_tile = uv * 0.5 + tile;
-    var visibility = 0.0;
-    visibility += textureSampleCompare(shadow_atlas, shadow_sampler, uv_tile, z_ref);
-    visibility += textureSampleCompare(shadow_atlas, shadow_sampler, uv_tile + vec2f(texel, 0.0), z_ref);
-    visibility += textureSampleCompare(shadow_atlas, shadow_sampler, uv_tile + vec2f(0.0, texel), z_ref);
-    visibility += textureSampleCompare(shadow_atlas, shadow_sampler, uv_tile + vec2f(texel, texel), z_ref);
-    return visibility * 0.25;
+    return textureSampleLevel(shadow_vis, linear_sampler, screen_uv, 0.0).r;
 }
 
 // GGX: D — Trowbridge-Reitz, V — Smith separable, F — Schlick.
@@ -172,7 +148,7 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
     if (frame.sun_dir.w > 0.0) {
         let l = normalize(frame.sun_dir.xyz);
         var shadow_debug_pos = vec4f(0.0);
-        let shadow = sample_shadow(world, n, view_dist, &shadow_debug_pos);
+        let shadow = sample_shadow(in.uv, world, view_dist, &shadow_debug_pos);
         // Диагностика (misc.w): 1 — видимость, 2 — каскадный z, 3 — uv/каскад.
         let dbg = frame.misc.w;
         if (dbg > 0.5 && dbg < 1.5) {

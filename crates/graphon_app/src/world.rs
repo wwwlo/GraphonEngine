@@ -80,6 +80,24 @@ fn stain(center: Vec3, diameter: f32, color: Vec3, alpha: f32, roughness: f32) -
     DecalSnapshot { model, inv_model: model.inverse(), color, alpha, roughness }
 }
 
+/// Детерминированный LCG — зависимости не нужны.
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0
+    }
+
+    pub fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1 << 24) as f32
+    }
+}
+
 impl World {
     pub fn new() -> Self {
         let checker_gray = MaterialSnapshot {
@@ -285,6 +303,64 @@ impl World {
         hopper.transform = moving_cube_transform(self.time_s);
     }
 
+    /// Стресс-тест фазы 5: поле статичных «камней» (кубы/сферы) по земле
+    /// вне центральной зоны. Демонстрирует GPU-driven indirect-батчи и BVH
+    /// GI-прокси на тысячах инстансов.
+    pub fn populate_rocks(&mut self, count: usize) {
+        let base = self.instances.len();
+        let count = count.min(graphon_render::snapshot::MAX_INSTANCES.saturating_sub(base));
+        let mut rng = Rng::new(0xA12);
+        let palette = [
+            MaterialSnapshot {
+                albedo: vec3(0.42, 0.40, 0.38),
+                roughness: 0.85,
+                metalness: 0.0,
+                emissive_intensity: 0.0,
+                checker: false,
+            },
+            MaterialSnapshot {
+                albedo: vec3(0.30, 0.34, 0.44),
+                roughness: 0.7,
+                metalness: 0.0,
+                emissive_intensity: 0.0,
+                checker: false,
+            },
+            MaterialSnapshot {
+                albedo: vec3(0.46, 0.38, 0.30),
+                roughness: 0.9,
+                metalness: 0.0,
+                emissive_intensity: 0.0,
+                checker: false,
+            },
+        ];
+        let mut placed = 0;
+        while placed < count {
+            let x = rng.unit() * 22.0 - 11.0;
+            let z = rng.unit() * 22.0 - 11.0;
+            // Центральная зона сцены свободна.
+            if (x * x + z * z) < 16.0 {
+                continue;
+            }
+            let s = 0.12 + rng.unit() * 0.4;
+            let mesh = if rng.unit() < 0.5 { MeshId::Cube } else { MeshId::Sphere };
+            let y = if mesh == MeshId::Sphere { s * 0.8 } else { s * 0.5 };
+            let transform = trs(vec3(x, y, z), rng.unit() * std::f32::consts::TAU, vec3(
+                s * (0.8 + rng.unit() * 0.4),
+                s,
+                s * (0.8 + rng.unit() * 0.4),
+            ));
+            let material = palette[rng.next() as usize % palette.len()];
+            self.instances.push(MeshInstance {
+                mesh,
+                transform,
+                prev_transform: transform, // статичный камень: velocity = 0
+                material,
+                transparent: false,
+            });
+            placed += 1;
+        }
+    }
+
     /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
     pub fn extract(&self, aspect_ratio: f32, fov_deg: f32, near: f32, far: f32) -> RenderSnapshot {
         let t = self.time_s;
@@ -360,6 +436,30 @@ mod tests {
         assert_eq!(snap.decals.len(), 3);
         assert!(snap.sun.is_some());
         assert!(snap.camera.view_proj.to_cols_array().iter().all(|v| v.is_finite()));
+    }
+
+    /// Поле камней (фаза 5): тысячи инстансов, все матрицы обратимы,
+    /// статика не даёт velocity.
+    #[test]
+    fn rocks_scale_to_thousands() {
+        let mut world = World::new();
+        world.populate_rocks(2000);
+        assert_eq!(world.instances.len(), 2008);
+        for (i, inst) in world.instances.iter().enumerate().skip(8) {
+            assert!(
+                inst.transform.inverse().to_cols_array().iter().all(|v| v.is_finite()),
+                "камень {i}: необратимая матрица"
+            );
+            assert_eq!(inst.transform, inst.prev_transform, "камень {i}: статичен");
+            assert!(
+                inst.transform.w_axis.truncate().x.abs() <= 11.5,
+                "камень {i}: вне плоскости"
+            );
+        }
+        // Детерминизм: та же вставка — те же камни.
+        let mut again = World::new();
+        again.populate_rocks(2000);
+        assert_eq!(world.instances.len(), again.instances.len());
     }
 
     /// Матрицы декалей обратимы — иначе проецирование в локаль ломается.

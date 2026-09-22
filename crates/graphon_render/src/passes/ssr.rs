@@ -1,29 +1,84 @@
-//! `ssr` — screen-space отражения (фаза 3).
+//! `ssr` — screen-space отражения (фаза 3) + BVH-фолбэк с компакцией
+//! промахов (фаза 5c, Tiny Glade).
 //!
-//! Читает LightBuffer (сцена до тумана), мапчит отражённый луч по глубине
-//! с бинарным рефайном, френель по f0/metal; пишет `reflect` = сцена +
-//! отражения. Гейт по roughness (< 0.35), затухание к краям экрана.
-//! Временной накопитель — фаза 3+ (урок Unigine: у каждого SS-эффекта свой).
+//! 1. Фрагмент-пасс: мапч по глубине; попадания пишут отражение в
+//!    `reflect`, промахи помечаются в маске R8.
+//! 2. `cs_zero`/`cs_compact`: атомарная компакция промахов в список.
+//! 3. `cs_fallback`: трасса промахов по прокси-BVH (тот же буфер, что у
+//!    GI-фолбэка), результат — storage-записью в `reflect`. Тяжёлый
+//!    трейсинг выполняют только потоки-промахи.
 
-use crate::stage::FrameContext;
+use crate::stage::{CULL_WORKGROUP, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
-    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("ssr"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &ctx.resources.rt.reflect,
-            resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    {
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ssr"),
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &ctx.resources.rt.reflect,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &ctx.resources.rt.ssr_miss,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                }),
+            ],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&ctx.resources.ssr_pipeline);
+        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+        pass.set_bind_group(1, ctx.resources.ssr_group(), &[]);
+        pass.draw(0..3, 0..1);
+    }
 
-    pass.set_pipeline(&ctx.resources.ssr_pipeline);
-    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    pass.set_bind_group(1, ctx.resources.ssr_group(), &[]);
-    pass.draw(0..3, 0..1);
+    let pixels = ctx.target_size.0 * ctx.target_size.1;
+    let workgroups = pixels.div_ceil(CULL_WORKGROUP);
+
+    // Обнуление счётчика списка.
+    {
+        let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ssr zero"),
+            timestamp_writes: None,
+        });
+        c.set_pipeline(&ctx.resources.ssr_zero_pipeline);
+        c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+        c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
+        c.dispatch_workgroups(1, 1, 1);
+    }
+
+    // Компакция промахов.
+    {
+        let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ssr compact"),
+            timestamp_writes: None,
+        });
+        c.set_pipeline(&ctx.resources.ssr_compact_pipeline);
+        c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+        c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
+        c.dispatch_workgroups(workgroups, 1, 1);
+    }
+
+    // BVH-фолбэк только для промахов.
+    let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some("ssr fallback"),
+        timestamp_writes: None,
+    });
+    c.set_pipeline(&ctx.resources.ssr_fallback_pipeline);
+    c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+    c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
+    c.dispatch_workgroups(workgroups, 1, 1);
 }

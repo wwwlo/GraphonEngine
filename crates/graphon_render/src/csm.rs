@@ -7,8 +7,9 @@ use glam::{Mat4, Vec3, vec3, vec4};
 
 use crate::draw_list::SHADOW_CASCADES;
 
-/// Размер атласа теней (2×2 тайла по 1024).
-pub const SHADOW_ATLAS_SIZE: u32 = 2048;
+/// Размер атласа теней (2×2 тайла по 2048; фаза 5b: выше разрешение —
+/// точнее поле дистанций для рей-марча полутеней).
+pub const SHADOW_ATLAS_SIZE: u32 = 4096;
 /// Размер одного тайла-каскада в атласе.
 pub const SHADOW_TILE_SIZE: u32 = SHADOW_ATLAS_SIZE / 2;
 

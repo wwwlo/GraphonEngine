@@ -14,6 +14,10 @@ pub enum MeshId {
 
 pub const MESHES: [MeshId; 3] = [MeshId::Plane, MeshId::Cube, MeshId::Sphere];
 
+/// Число индексов каждого меша из [`MESHES`] — статическая часть
+/// indirect-аргументов (см. resources::CULL_ARGS_BASE). Защищено тестом.
+pub const MESH_INDEX_COUNTS: [u32; 3] = [6, 36, 4608];
+
 /// Геометрия в CPU-памяти, готовая к загрузке.
 pub struct CpuMesh {
     pub vertices: Vec<[f32; 6]>, // pos.xyz, normal.xyz
@@ -163,6 +167,17 @@ mod tests {
                 .vertices
                 .iter()
                 .all(|v| v.iter().all(|c| c.is_finite())), "{id:?}: без NaN");
+        }
+    }
+
+    #[test]
+    fn index_counts_match_indirect_args() {
+        for (i, id) in MESHES.iter().enumerate() {
+            assert_eq!(
+                MESH_INDEX_COUNTS[i] as usize,
+                cpu_mesh(*id).indices.len(),
+                "{id:?}: расхождение с indirect-аргументами"
+            );
         }
     }
 

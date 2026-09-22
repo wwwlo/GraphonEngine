@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent, BlendState, Buffer,
-    BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
-    CompareFunction, DepthStencilState, Device, Extent3d, FilterMode, FragmentState,
+    BufferBinding, BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState,
+    ColorWrites, CompareFunction, DepthStencilState, Device, Extent3d, FilterMode, FragmentState,
     MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
     ShaderModuleDescriptor, ShaderSource, Texture, TextureDescriptor, TextureDimension,
@@ -35,10 +35,22 @@ pub const CLUSTER_SLICES: u32 = 16;
 /// Битмаски кластеров: u32 на кластер (до 32 огней).
 pub const CLUSTER_BUFFER_SIZE: u64 =
     (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * 4) as u64;
-/// Прокси сцены для GI-фолбэка: заголовок + до 64 сфер + до 64 OBB.
+/// Прокси сцены для GI-фолбэка: заголовок + сферы + OBB + узлы BVH (фаза 5).
+/// Буфер растёт динамически — см. `ensure_gi_proxy_capacity`.
 pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
-/// Per-object uniform: model + normal_mat + albedo + params.
-pub const OBJECT_UNIFORM_SIZE: u64 = 224;
+/// Запись инстанса в storage-буфере: 3 mat4 + 4 vec4 (фаза 5).
+pub const INSTANCE_RECORD_SIZE: u64 = 256;
+/// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl):
+/// [0..4] счётчики и паддинг, [4..28] indirect-аргументы (по 8 слов на меш),
+/// [64..64+3·MAX] скомпакченные списки видимых инстансов. База списков
+/// выровнена на 256 байт, шаг региона кратен — биндинг списка использует
+/// динамическое смещение (min_storage_buffer_offset_alignment).
+pub const CULL_ARGS_BASE: u64 = 4;
+pub const CULL_ARGS_STRIDE: u64 = 8;
+pub const CULL_LIST_BASE: u64 = 64;
+pub const CULL_BUFFER_SIZE: u64 = (CULL_LIST_BASE + 3 * MAX_INSTANCES as u64) * 4;
+/// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
+pub const SSR_MISS_CAP: u64 = 2_073_600;
 /// Cascade view-proj: одна mat4.
 pub const SHADOW_VP_SIZE: u64 = 64;
 /// Декаль: model + inv_model + color_alpha.
@@ -112,6 +124,8 @@ fn fog_volume(device: &Device, size: (u32, u32)) -> (Texture, TextureView, (u32,
 /// Цветные/depth таргеты кадра (пересоздаются при ресайзе).
 pub struct RenderTargets {
     pub size: (u32, u32),
+    /// Полный размер вывода (свопчейн); отличается от size при апскейле.
+    pub full_size: (u32, u32),
     pub light_buffer: TextureView,
     pub gbuffer0: TextureView,
     pub gbuffer1: TextureView,
@@ -129,8 +143,16 @@ pub struct RenderTargets {
     pub gi: TextureView,
     /// Сцена с SSR + GI (вход тумана).
     pub gi_applied: TextureView,
-    /// Результат композита после CAS (вход blit).
+    /// Результат композита после CAS/RCAS (вход FSR EASU при апскейле).
     pub sharpened: TextureView,
+    /// Апскейл полного размера (фаза 5: выход FSR EASU, вход RCAS).
+    pub upscaled: TextureView,
+    /// Маска SSR-промахов для BVH-фолбэка (фаза 5c).
+    pub ssr_miss: TextureView,
+    /// Мягкие тени Tiny Glade (фаза 5b): сырой марч и ping-pong истории.
+    pub shadow_vis: TextureView,
+    pub shadow_hist_a: TextureView,
+    pub shadow_hist_b: TextureView,
     /// Сцена с туманом — вход TAA.
     pub fogged: TextureView,
     /// TAA ping-pong (RGBA16F ×2).
@@ -143,14 +165,21 @@ pub struct RenderTargets {
 }
 
 impl RenderTargets {
-    fn new(device: &Device, target_format: TextureFormat, size: (u32, u32)) -> Self {
-        let mut keep_alive = Vec::with_capacity(10);
-        let mut make = |label: &str, format: TextureFormat| {
-            let (texture, view) =
-                rt_texture(device, label, format, size, TextureUsages::empty());
-            keep_alive.push(texture);
-            view
-        };
+    fn new(
+        device: &Device,
+        target_format: TextureFormat,
+        internal: (u32, u32),
+        full: (u32, u32),
+    ) -> Self {
+        let mut keep_alive = Vec::with_capacity(12);
+        let mut make_at =
+            |label: &str, format: TextureFormat, size: (u32, u32)| {
+                let (texture, view) =
+                    rt_texture(device, label, format, size, TextureUsages::empty());
+                keep_alive.push(texture);
+                view
+            };
+        let mut make = |label: &str, format: TextureFormat| make_at(label, format, internal);
         let light_buffer = make("light buffer", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let gbuffer0 = make("gbuffer0", gbuffer_spec::GBUFFER_FORMATS[0]);
         let gbuffer1 = make("gbuffer1", gbuffer_spec::GBUFFER_FORMATS[1]);
@@ -159,26 +188,40 @@ impl RenderTargets {
         let ssao = make("ssao", TextureFormat::R8Unorm);
         let velocity = make("velocity", gbuffer_spec::VELOCITY_FORMAT);
         let mask = make("material mask", TextureFormat::R32Uint);
-        let reflect = make("reflect", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let fogged = make("fogged", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let taa_a = make("taa a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let taa_b = make("taa b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let intermediate = make("intermediate", target_format);
         let sharpened = make("sharpened", target_format);
+        let ssr_miss = make("ssr miss", TextureFormat::R8Unorm);
+        let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
+        let shadow_hist_a = make("shadow hist a", TextureFormat::R8Unorm);
+        let shadow_hist_b = make("shadow hist b", TextureFormat::R8Unorm);
+        // Апскейл-таргет — полного размера окна (фаза 5, FSR EASU).
+        let upscaled = make_at("upscaled", target_format, full);
+        // reflect: рендер-таргет SSR и storage-запись BVH-фолбэка (фаза 5c).
+        let (reflect_tex, reflect) = rt_texture(
+            device,
+            "reflect",
+            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
+        keep_alive.push(reflect_tex);
         // GI: ¼-разрешение (замыкание make уже неактивно).
         let (gi, gi_applied) = {
             let (gi_tex, gi_view) = rt_texture(
                 device,
                 "gi irradiance",
                 gbuffer_spec::LIGHT_BUFFER_FORMAT,
-                (size.0.max(4) / 4, size.1.max(4) / 4),
+                (internal.0.max(4) / 4, internal.1.max(4) / 4),
                 TextureUsages::empty(),
             );
             let (ap_tex, ap_view) = rt_texture(
                 device,
                 "gi applied",
                 gbuffer_spec::LIGHT_BUFFER_FORMAT,
-                size,
+                internal,
                 TextureUsages::empty(),
             );
             keep_alive.push(gi_tex);
@@ -186,7 +229,8 @@ impl RenderTargets {
             (gi_view, ap_view)
         };
         Self {
-            size,
+            size: internal,
+            full_size: full,
             light_buffer,
             gbuffer0,
             gbuffer1,
@@ -203,6 +247,11 @@ impl RenderTargets {
             taa_b,
             intermediate,
             sharpened,
+            upscaled,
+            ssr_miss,
+            shadow_vis,
+            shadow_hist_a,
+            shadow_hist_b,
             keep_alive,
         }
     }
@@ -210,7 +259,8 @@ impl RenderTargets {
 
 /// Бинд-группы, зависящие от таргетов (пересоздаются вместе с ними).
 struct RtGroups {
-    light: BindGroup,
+    light_a: BindGroup,
+    light_b: BindGroup,
     sky: BindGroup,
     ssao: BindGroup,
     ssr: BindGroup,
@@ -230,6 +280,18 @@ struct RtGroups {
     /// Композит читает выход TAA = A (пари 1).
     composite_b: BindGroup,
     blit: BindGroup,
+    /// FSR EASU: читает sharpened (фаза 5).
+    easu: BindGroup,
+    /// FSR RCAS: читает upscaled (фаза 5).
+    rcas: BindGroup,
+    /// Теневой марч Tiny Glade (фаза 5b): чтение атласа.
+    shadow_march: BindGroup,
+    /// Теневой TAA: история в A → выход B.
+    shadow_taa_a: BindGroup,
+    /// Теневой TAA: история в B → выход A.
+    shadow_taa_b: BindGroup,
+    /// SSR-фолбэк (фаза 5c): маска/список/сцена/прокси/reflect-storage.
+    ssr_fallback: BindGroup,
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -246,12 +308,20 @@ struct RtLayouts<'a> {
     gi_trace: &'a BindGroupLayout,
     gi_apply: &'a BindGroupLayout,
     cas: &'a BindGroupLayout,
+    easu: &'a BindGroupLayout,
+    rcas: &'a BindGroupLayout,
+    march: &'a BindGroupLayout,
+    shadow_taa: &'a BindGroupLayout,
+    ssr_fallback: &'a BindGroupLayout,
 }
 
 pub struct FrameResources {
     // Лейауты (публичные используются тестами/расширениями).
     pub bgl_frame: BindGroupLayout,
-    pub bgl_object: BindGroupLayout,
+    #[allow(dead_code)]
+    bgl_geometry: BindGroupLayout,
+    #[allow(dead_code)]
+    bgl_cull_compute: BindGroupLayout,
     #[allow(dead_code)]
     bgl_light: BindGroupLayout,
     bgl_sky: BindGroupLayout,
@@ -269,6 +339,11 @@ pub struct FrameResources {
     bgl_gi_trace: BindGroupLayout,
     bgl_gi_apply: BindGroupLayout,
     bgl_cas: BindGroupLayout,
+    bgl_easu: BindGroupLayout,
+    bgl_rcas: BindGroupLayout,
+    bgl_shadow_march: BindGroupLayout,
+    bgl_shadow_taa: BindGroupLayout,
+    bgl_ssr_fallback: BindGroupLayout,
 
     pub shadow_pipeline: RenderPipeline,
     pub gbuffer_pipeline: RenderPipeline,
@@ -285,15 +360,34 @@ pub struct FrameResources {
     pub gi_trace_pipeline: RenderPipeline,
     pub gi_apply_pipeline: RenderPipeline,
     pub cas_pipeline: RenderPipeline,
+    /// Куллинг фазы 5: обнуление счётчиков и фрустум-компакция.
+    pub cull_zero_pipeline: wgpu::ComputePipeline,
+    pub cull_pipeline: wgpu::ComputePipeline,
+    /// FSR 1.0 (фаза 5): апскейл EASU и шарпенинг RCAS.
+    pub easu_pipeline: RenderPipeline,
+    pub rcas_pipeline: RenderPipeline,
+    /// Мягкие тени Tiny Glade (фаза 5b): марч и накопление.
+    pub shadow_march_pipeline: RenderPipeline,
+    pub shadow_taa_pipeline: RenderPipeline,
+    /// SSR-фолбэк (фаза 5c): компакция промахов + BVH-трасса.
+    pub ssr_compact_pipeline: wgpu::ComputePipeline,
+    pub ssr_zero_pipeline: wgpu::ComputePipeline,
+    pub ssr_fallback_pipeline: wgpu::ComputePipeline,
 
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
     pub cluster_buffer: Buffer,
     pub gi_proxy_buffer: Buffer,
+    /// Вместимость gi_proxy_buffer (байт); растёт по требованию.
+    gi_proxy_capacity: u64,
+    pub instances_buffer: Buffer,
+    pub cull_buffer: Buffer,
+    pub ssr_miss_buffer: Buffer,
     frame_group: BindGroup,
     frame_group_compute: BindGroup,
-    object_buffers: Vec<Buffer>,
-    object_groups: Vec<BindGroup>,
+    /// Геометрия по мешу: динамический offset на регион списка видимых.
+    geometry_groups: Vec<BindGroup>,
+    cull_group: BindGroup,
     decal_buffers: Vec<Buffer>,
     decal_groups: Vec<BindGroup>,
     shadow_vp_buffers: Vec<Buffer>,
@@ -301,6 +395,7 @@ pub struct FrameResources {
 
     pub shadow_atlas: Texture,
     pub shadow_atlas_view: TextureView,
+
 
     pub fog_volume: Texture,
     pub fog_volume_view: TextureView,
@@ -317,7 +412,12 @@ pub struct FrameResources {
 }
 
 impl FrameResources {
-    pub fn new(device: &Device, target_format: TextureFormat, size: (u32, u32)) -> Self {
+    pub fn new(
+        device: &Device,
+        target_format: TextureFormat,
+        size: (u32, u32),
+        full: (u32, u32),
+    ) -> Self {
         // --- Лейауты -----------------------------------------------------
         let bgl_frame = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl frame"),
@@ -384,18 +484,59 @@ impl FrameResources {
             ],
         });
 
-        let bgl_object = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("bgl object"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: BufferSize::new(OBJECT_UNIFORM_SIZE),
+        // Геометрия (фаза 5): storage-инстансы + cull-буфер для vertex-пуллинга.
+        let bgl_geometry = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl geometry"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        // Смещение на регион списка видимых своего меша.
+                        has_dynamic_offset: true,
+                        min_binding_size: BufferSize::new(4),
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        // Тот же набор с записью для compute-куллинга.
+        let bgl_cull_compute = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl cull compute"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(4),
+                    },
+                    count: None,
+                },
+            ],
         });
 
         let bgl_shadow_vp = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -457,10 +598,15 @@ impl FrameResources {
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Накопленная видимость теней (фаза 5b), экранное разрешение.
                 BindGroupLayoutEntry {
                     binding: 6,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     count: None,
                 },
                 color_tex(7, true), // ssao
@@ -636,6 +782,54 @@ impl FrameResources {
             ],
         });
 
+        // FSR 1.0 (фаза 5): EASU читает текстуру сэмплером, RCAS — texelFetch.
+        let bgl_easu = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl easu"),
+            entries: &[
+                color_tex(0, true),
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let bgl_rcas = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl rcas"),
+            entries: &[color_tex(0, true)],
+        });
+
+        // Мягкие тени Tiny Glade (фаза 5b): марч читает атлас, TAA — массивы.
+        let bgl_shadow_march = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl shadow march"),
+            entries: &[
+                depth_tex(0),       // главная глубина (приёмник)
+                depth_tex(1),       // теневой атлас (поле блокеров)
+                color_tex(2, true), // нормали (normal-offset приёмника)
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let bgl_shadow_taa = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl shadow taa"),
+            entries: &[
+                color_tex(0, true), // сырая видимость марча
+                color_tex(1, true), // история (prev)
+                depth_tex(2),
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
         let bgl_gi_trace = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl gi trace"),
             entries: &[
@@ -661,6 +855,73 @@ impl FrameResources {
             ],
         });
 
+        // SSR-фолбэк (фаза 5c): компакция промахов + трасса по прокси-BVH.
+        let compute_tex = |binding: u32, filterable: bool| BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let bgl_ssr_fallback = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl ssr fallback"),
+            entries: &[
+                compute_tex(0, false), // маска промахов
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(4),
+                    },
+                    count: None,
+                },
+                compute_tex(2, true), // scene (LightBuffer)
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Depth,
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                compute_tex(4, true), // нормали+roughness
+                compute_tex(5, true), // metal/f0
+                BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
         let bgl_gi_apply = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl gi apply"),
             entries: &[
@@ -674,6 +935,8 @@ impl FrameResources {
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
+                color_tex(5, true), // нормали+roughness (BRDF-lobe радиус)
+                color_tex(6, true), // SSAO (гид денойзера)
             ],
         });
 
@@ -719,7 +982,7 @@ impl FrameResources {
 
         let shadow_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("shadow depth"),
-            layout: Some(&pl(&[Some(&bgl_shadow_vp), Some(&bgl_object)])),
+            layout: Some(&pl(&[Some(&bgl_shadow_vp), Some(&bgl_geometry)])),
             vertex: VertexState {
                 module: &shadow_shader,
                 entry_point: Some("vs_shadow"),
@@ -750,7 +1013,7 @@ impl FrameResources {
         ];
         let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer"),
-            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_object)])),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_geometry)])),
             vertex: VertexState {
                 module: &mesh_shader,
                 entry_point: Some("vs_mesh"),
@@ -1029,11 +1292,19 @@ impl FrameResources {
             fragment: Some(FragmentState {
                 module: &ssr_shader,
                 entry_point: Some("fs_ssr"),
-                targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
+                targets: &[
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    // Маска промахов для BVH-фолбэка (фаза 5c).
+                    Some(ColorTargetState {
+                        format: TextureFormat::R8Unorm,
+                        blend: None,
+                        write_mask: ColorWrites::RED,
+                    }),
+                ],
                 compilation_options: Default::default(),
             }),
             primitive: PrimitiveState::default(),
@@ -1050,6 +1321,125 @@ impl FrameResources {
             fragment: Some(FragmentState {
                 module: &cas_shader,
                 entry_point: Some("fs_cas"),
+                targets: &[Some(ColorTargetState {
+                    format: target_format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Мягкие тени Tiny Glade (фаза 5b): марч по атласу и накопление.
+        let shadow_march_shader =
+            shader(device, "shadow_march.wgsl", include_str!("../../../shaders/shadow_march.wgsl"));
+        let shadow_taa_shader =
+            shader(device, "shadow_taa.wgsl", include_str!("../../../shaders/shadow_taa.wgsl"));
+        let shadow_r8 = || {
+            Some(ColorTargetState {
+                format: TextureFormat::R8Unorm,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })
+        };
+        let shadow_march_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("shadow march"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_shadow_march)])),
+            vertex: fullscreen_vertex_state(&shadow_march_shader),
+            fragment: Some(FragmentState {
+                module: &shadow_march_shader,
+                entry_point: Some("fs_march"),
+                targets: &[shadow_r8()],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let shadow_taa_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("shadow taa"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_shadow_taa)])),
+            vertex: fullscreen_vertex_state(&shadow_taa_shader),
+            fragment: Some(FragmentState {
+                module: &shadow_taa_shader,
+                entry_point: Some("fs_resolve"),
+                targets: &[shadow_r8()],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // SSR-фолбэк (фаза 5c): компакция промахов и трасса по BVH.
+        let ssr_fallback_shader =
+            shader(device, "ssr_fallback.wgsl", include_str!("../../../shaders/ssr_fallback.wgsl"));
+        let ssr_compact_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("ssr compact"),
+                layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)])),
+                module: &ssr_fallback_shader,
+                entry_point: Some("cs_compact"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        let ssr_zero_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("ssr zero"),
+                layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)])),
+                module: &ssr_fallback_shader,
+                entry_point: Some("cs_zero"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        let ssr_fallback_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("ssr fallback"),
+                layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)])),
+                module: &ssr_fallback_shader,
+                entry_point: Some("cs_fallback"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+
+        // FSR 1.0 (фаза 5): EASU (sharpened → upscaled) и RCAS (upscaled →
+        // вывод). Оба в формате таргета; шарпénинг только при апскейле.
+        let easu_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("fsr easu"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_easu)])),
+            vertex: fullscreen_vertex_state(&blit_shader),
+            fragment: Some(FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_easu"),
+                targets: &[Some(ColorTargetState {
+                    format: target_format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let rcas_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("fsr rcas"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_rcas)])),
+            vertex: fullscreen_vertex_state(&blit_shader),
+            fragment: Some(FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_rcas"),
                 targets: &[Some(ColorTargetState {
                     format: target_format,
                     blend: None,
@@ -1106,6 +1496,26 @@ impl FrameResources {
             cache: None,
         });
 
+        // Куллинг (фаза 5): обнуление и фрустум-компакция — один модуль.
+        let cull_shader = shader(device, "cull.wgsl", include_str!("../../../shaders/cull.wgsl"));
+        let cull_zero_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("cull zero"),
+                layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_cull_compute)])),
+                module: &cull_shader,
+                entry_point: Some("cs_zero"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        let cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cull"),
+            layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_cull_compute)])),
+            module: &cull_shader,
+            entry_point: Some("cs_cull"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
         // --- Uniform-буферы и группы --------------------------------------
         let frame_buffer = uniform_buffer(device, "frame uniform", FRAME_UNIFORM_SIZE);
         let lights_buffer = uniform_buffer(device, "lights uniform", LIGHTS_UNIFORM_SIZE);
@@ -1119,6 +1529,30 @@ impl FrameResources {
             label: Some("gi proxies"),
             size: GI_PROXY_BUFFER_SIZE,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Инстансы (фаза 5): один storage-буфер записей по 256 байт.
+        let instances_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("instances storage"),
+            size: INSTANCE_RECORD_SIZE * MAX_INSTANCES as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Cull-буфер: счётчики + indirect-аргументы + списки видимых.
+        // INDIRECT — draw_indexed_indirect читает аргументы отсюда же.
+        let cull_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("cull buffer"),
+            size: CULL_BUFFER_SIZE,
+            usage: BufferUsages::STORAGE
+                | BufferUsages::INDIRECT
+                | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Список SSR-промахов: слово 0 — счётчик, дальше упакованные пиксели.
+        let ssr_miss_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("ssr miss list"),
+            size: (1 + SSR_MISS_CAP) * 4,
+            usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
         let frame_group = device.create_bind_group(&BindGroupDescriptor {
@@ -1138,21 +1572,40 @@ impl FrameResources {
                 BindGroupEntry { binding: 1, resource: lights_buffer.as_entire_binding() },
             ],
         });
-
-        let object_buffers: Vec<Buffer> = (0..MAX_INSTANCES)
-            .map(|i| uniform_buffer(device, &format!("object {i}"), OBJECT_UNIFORM_SIZE))
-            .collect();
-        let object_groups: Vec<BindGroup> = object_buffers
-            .iter()
-            .enumerate()
-            .map(|(i, buffer)| {
+        // По группе на меш: динамический offset ведёт на регион списка
+        // видимых инстансов этого меша (256-байтное выравнивание соблюдено).
+        let geometry_groups: Vec<BindGroup> = (0..3usize)
+            .map(|m| {
                 device.create_bind_group(&BindGroupDescriptor {
-                    label: Some(&format!("object group {i}")),
-                    layout: &bgl_object,
-                    entries: &[BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+                    label: Some(&format!("geometry group {m}")),
+                    layout: &bgl_geometry,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: instances_buffer.as_entire_binding(),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::Buffer(BufferBinding {
+                                buffer: &cull_buffer,
+                                offset: 0,
+                                // Регион списка одного меша; смещение задаёт
+                                // set_bind_group (динамический offset).
+                                size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                            }),
+                        },
+                    ],
                 })
             })
             .collect();
+        let cull_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("cull group"),
+            layout: &bgl_cull_compute,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: instances_buffer.as_entire_binding() },
+                BindGroupEntry { binding: 1, resource: cull_buffer.as_entire_binding() },
+            ],
+        });
 
         let shadow_vp_buffers: Vec<Buffer> = (0..SHADOW_CASCADES)
             .map(|i| uniform_buffer(device, &format!("cascade vp {i}"), SHADOW_VP_SIZE))
@@ -1218,13 +1671,14 @@ impl FrameResources {
             ..Default::default()
         });
 
-        let rt = RenderTargets::new(device, target_format, size);
+        let rt = RenderTargets::new(device, target_format, size, full);
         let groups = Self::build_rt_groups(
             device,
             &rt,
             &shadow_atlas_view,
             &fog_volume_view,
             &gi_proxy_buffer,
+            &ssr_miss_buffer,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -1238,13 +1692,19 @@ impl FrameResources {
                 gi_trace: &bgl_gi_trace,
                 gi_apply: &bgl_gi_apply,
                 cas: &bgl_cas,
+                easu: &bgl_easu,
+                rcas: &bgl_rcas,
+                march: &bgl_shadow_march,
+                shadow_taa: &bgl_shadow_taa,
+                ssr_fallback: &bgl_ssr_fallback,
             },
             (&linear_sampler, &comparison_sampler),
         );
 
         Self {
             bgl_frame,
-            bgl_object,
+            bgl_geometry,
+            bgl_cull_compute,
             bgl_light,
             bgl_sky,
             bgl_composite,
@@ -1258,6 +1718,11 @@ impl FrameResources {
             bgl_gi_trace,
             bgl_gi_apply,
             bgl_cas,
+            bgl_easu,
+            bgl_rcas,
+            bgl_shadow_march,
+            bgl_shadow_taa,
+            bgl_ssr_fallback,
             shadow_pipeline,
             gbuffer_pipeline,
             light_pipeline,
@@ -1273,14 +1738,27 @@ impl FrameResources {
             gi_trace_pipeline,
             gi_apply_pipeline,
             cas_pipeline,
+            cull_zero_pipeline,
+            cull_pipeline,
+            easu_pipeline,
+            rcas_pipeline,
+            shadow_march_pipeline,
+            shadow_taa_pipeline,
+            ssr_compact_pipeline,
+            ssr_zero_pipeline,
+            ssr_fallback_pipeline,
             frame_buffer,
             lights_buffer,
             cluster_buffer,
             gi_proxy_buffer,
+            gi_proxy_capacity: GI_PROXY_BUFFER_SIZE,
+            instances_buffer,
+            cull_buffer,
+            ssr_miss_buffer,
             frame_group,
             frame_group_compute,
-            object_buffers,
-            object_groups,
+            geometry_groups,
+            cull_group,
             decal_buffers,
             decal_groups,
             shadow_vp_buffers,
@@ -1299,12 +1777,14 @@ impl FrameResources {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_rt_groups(
         device: &Device,
         rt: &RenderTargets,
         atlas: &TextureView,
         fog_volume_view: &TextureView,
         gi_proxy: &Buffer,
+        ssr_miss_buffer: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -1321,24 +1801,81 @@ impl FrameResources {
             gi_trace,
             gi_apply,
             cas,
+            easu,
+            rcas,
+            march,
+            shadow_taa,
+            ssr_fallback,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
             BindingResource::TextureView(view)
         }
 
-        let light = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("light pass group"),
-            layout: light,
-            entries: &[
-                BindGroupEntry { binding: 0, resource: tex(&rt.gbuffer0) },
-                BindGroupEntry { binding: 1, resource: tex(&rt.gbuffer1) },
-                BindGroupEntry { binding: 2, resource: tex(&rt.gbuffer2) },
-                BindGroupEntry { binding: 3, resource: tex(&rt.depth) },
+        #[allow(clippy::too_many_arguments)]
+        fn light_entries<'a>(
+            gbuffer0: &'a TextureView,
+            gbuffer1: &'a TextureView,
+            gbuffer2: &'a TextureView,
+            depth: &'a TextureView,
+            atlas: &'a TextureView,
+            linear: &'a Sampler,
+            hist: &'a TextureView,
+            ssao: &'a TextureView,
+        ) -> Vec<BindGroupEntry<'a>> {
+            vec![
+                BindGroupEntry { binding: 0, resource: tex(gbuffer0) },
+                BindGroupEntry { binding: 1, resource: tex(gbuffer1) },
+                BindGroupEntry { binding: 2, resource: tex(gbuffer2) },
+                BindGroupEntry { binding: 3, resource: tex(depth) },
                 BindGroupEntry { binding: 4, resource: tex(atlas) },
                 BindGroupEntry { binding: 5, resource: BindingResource::Sampler(linear) },
-                BindGroupEntry { binding: 6, resource: BindingResource::Sampler(comparison) },
-                BindGroupEntry { binding: 7, resource: tex(&rt.ssao) },
+                BindGroupEntry { binding: 6, resource: tex(hist) },
+                BindGroupEntry { binding: 7, resource: tex(ssao) },
+            ]
+        }
+        let light_entries = |hist| {
+            light_entries(&rt.gbuffer0, &rt.gbuffer1, &rt.gbuffer2, &rt.depth, atlas, linear, hist, &rt.ssao)
+        };
+        // Пари 0 пишет историю A → свет читает A; пари 1 — B.
+        let light_a = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("light pass group (hist a)"),
+            layout: light,
+            entries: &light_entries(&rt.shadow_hist_a),
+        });
+        let light_b = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("light pass group (hist b)"),
+            layout: light,
+            entries: &light_entries(&rt.shadow_hist_b),
+        });
+        let shadow_march = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow march group"),
+            layout: march,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 1, resource: tex(atlas) },
+                BindGroupEntry { binding: 2, resource: tex(&rt.gbuffer1) },
+                BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
+            ],
+        });
+        let shadow_taa_a = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow taa group (hist b→a)"),
+            layout: shadow_taa,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.shadow_vis) },
+                BindGroupEntry { binding: 1, resource: tex(&rt.shadow_hist_b) },
+                BindGroupEntry { binding: 2, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
+            ],
+        });
+        let shadow_taa_b = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow taa group (hist a→b)"),
+            layout: shadow_taa,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.shadow_vis) },
+                BindGroupEntry { binding: 1, resource: tex(&rt.shadow_hist_a) },
+                BindGroupEntry { binding: 2, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
             ],
         });
         let sky = device.create_bind_group(&BindGroupDescriptor {
@@ -1388,17 +1925,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 4, resource: BindingResource::Sampler(linear) },
             ],
         });
-        let gi_trace = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("gi trace group"),
-            layout: gi_trace,
-            entries: &[
-                BindGroupEntry { binding: 0, resource: tex(&rt.reflect) },
-                BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
-                BindGroupEntry { binding: 2, resource: tex(&rt.gbuffer1) },
-                BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
-                BindGroupEntry { binding: 4, resource: BindingResource::Buffer(gi_proxy.as_entire_buffer_binding()) },
-            ],
-        });
+        let gi_trace = Self::build_gi_trace_group(device, gi_trace, rt, gi_proxy, linear);
         let gi_apply = device.create_bind_group(&BindGroupDescriptor {
             label: Some("gi apply group"),
             layout: gi_apply,
@@ -1408,6 +1935,8 @@ impl FrameResources {
                 BindGroupEntry { binding: 2, resource: tex(&rt.gbuffer0) },
                 BindGroupEntry { binding: 3, resource: tex(&rt.depth) },
                 BindGroupEntry { binding: 4, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry { binding: 5, resource: tex(&rt.gbuffer1) },
+                BindGroupEntry { binding: 6, resource: tex(&rt.ssao) },
             ],
         });
         let cas = device.create_bind_group(&BindGroupDescriptor {
@@ -1506,8 +2035,37 @@ impl FrameResources {
                 BindGroupEntry { binding: 1, resource: BindingResource::Sampler(linear) },
             ],
         });
+        let easu = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("easu group"),
+            layout: easu,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.sharpened) },
+                BindGroupEntry { binding: 1, resource: BindingResource::Sampler(linear) },
+            ],
+        });
+        let rcas = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("rcas group"),
+            layout: rcas,
+            entries: &[BindGroupEntry { binding: 0, resource: tex(&rt.upscaled) }],
+        });
+        let ssr_fallback_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("ssr fallback group"),
+            layout: ssr_fallback,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.ssr_miss) },
+                BindGroupEntry { binding: 1, resource: ssr_miss_buffer.as_entire_binding() },
+                BindGroupEntry { binding: 2, resource: tex(&rt.light_buffer) },
+                BindGroupEntry { binding: 3, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 4, resource: tex(&rt.gbuffer1) },
+                BindGroupEntry { binding: 5, resource: tex(&rt.gbuffer2) },
+                BindGroupEntry { binding: 6, resource: gi_proxy.as_entire_binding() },
+                BindGroupEntry { binding: 7, resource: BindingResource::TextureView(&rt.reflect) },
+                BindGroupEntry { binding: 8, resource: BindingResource::Sampler(linear) },
+            ],
+        });
         RtGroups {
-            light,
+            light_a,
+            light_b,
             sky,
             ssao,
             ssr,
@@ -1521,14 +2079,73 @@ impl FrameResources {
             composite_a,
             composite_b,
             blit,
+            easu,
+            rcas,
+            shadow_march,
+            shadow_taa_a,
+            shadow_taa_b,
+            ssr_fallback: ssr_fallback_group,
         }
     }
 
-    /// Пересоздаёт таргеты, если размер кадра изменился.
-    pub fn ensure_size(&mut self, device: &Device, size: (u32, u32)) {
-        if self.rt.size != size {
-            self.rt = RenderTargets::new(device, self.target_format, size);
-            let (vol, view, grid) = fog_volume(device, size);
+    /// Группа gi_trace (фаза 5: выделена — пересоздаётся при росте
+    /// GI-прокси буфера).
+    fn build_gi_trace_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        rt: &RenderTargets,
+        gi_proxy: &Buffer,
+        linear: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gi trace group"),
+            layout,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&rt.reflect) },
+                BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&rt.depth) },
+                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&rt.gbuffer1) },
+                BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Buffer(gi_proxy.as_entire_buffer_binding()),
+                },
+            ],
+        })
+    }
+
+    /// Гарантирует вместимость буфера GI-прокси (BVH растёт со сценой).
+    pub fn ensure_gi_proxy_capacity(&mut self, device: &Device, size: u64) {
+        if size <= self.gi_proxy_capacity {
+            return;
+        }
+        // Округление до 4 КБ — пересоздание не на каждый кадр.
+        let capacity = (size + 4095) & !4095;
+        log::info!(
+            "GI-прокси буфер: {} → {} байт (рост сцены)",
+            self.gi_proxy_capacity,
+            capacity
+        );
+        self.gi_proxy_capacity = capacity;
+        self.gi_proxy_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("gi proxies"),
+            size: capacity,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.groups.gi_trace = Self::build_gi_trace_group(
+            device,
+            &self.bgl_gi_trace,
+            &self.rt,
+            &self.gi_proxy_buffer,
+            &self.linear_sampler,
+        );
+    }
+
+    /// Пересоздаёт таргеты, если размеры кадров изменились.
+    pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) {
+        if self.rt.size != internal || self.rt.full_size != full {
+            self.rt = RenderTargets::new(device, self.target_format, internal, full);
+            let (vol, view, grid) = fog_volume(device, internal);
             self.fog_volume = vol;
             self.fog_volume_view = view;
             self.fog_grid = grid;
@@ -1538,6 +2155,7 @@ impl FrameResources {
                 &self.shadow_atlas_view,
                 &self.fog_volume_view,
                 &self.gi_proxy_buffer,
+                &self.ssr_miss_buffer,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
@@ -1551,6 +2169,11 @@ impl FrameResources {
                     gi_trace: &self.bgl_gi_trace,
                     gi_apply: &self.bgl_gi_apply,
                     cas: &self.bgl_cas,
+                    easu: &self.bgl_easu,
+                    rcas: &self.bgl_rcas,
+                    march: &self.bgl_shadow_march,
+                    shadow_taa: &self.bgl_shadow_taa,
+                    ssr_fallback: &self.bgl_ssr_fallback,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -1561,17 +2184,35 @@ impl FrameResources {
         &self.frame_group
     }
 
-    /// Frame-группа с compute-видимостью (fog scatter).
+    /// Frame-группа с compute-видимостью (fog scatter, куллинг).
     pub fn frame_group_compute(&self) -> &BindGroup {
         &self.frame_group_compute
     }
 
-    pub fn object(&self, index: usize) -> &BindGroup {
-        &self.object_groups[index]
+    /// Геометрия кадра: storage-инстансы + cull-буфер по мешу (фаза 5).
+    /// Второй элемент — динамический offset на список видимых этого меша.
+    pub fn geometry(&self, mesh_index: usize) -> (&BindGroup, u32) {
+        let offset = (CULL_LIST_BASE + mesh_index as u64 * MAX_INSTANCES as u64) * 4;
+        (&self.geometry_groups[mesh_index], offset as u32)
     }
 
-    pub fn object_buffer(&self, index: usize) -> &Buffer {
-        &self.object_buffers[index]
+    /// Группа compute-куллинга (чтение инстансов, запись cull-буфера).
+    pub fn cull_group(&self) -> &BindGroup {
+        &self.cull_group
+    }
+
+    pub fn instances_buffer(&self) -> &Buffer {
+        &self.instances_buffer
+    }
+
+    /// Cull-буфер: indirect-аргументы читаются draw_indexed_indirect'ом.
+    pub fn cull_buffer(&self) -> &Buffer {
+        &self.cull_buffer
+    }
+
+    /// Indirect-аргументы меша: смещение в cull-буфере (байты).
+    pub fn indirect_args_offset(mesh_index: usize) -> u64 {
+        (CULL_ARGS_BASE + mesh_index as u64 * CULL_ARGS_STRIDE) * 4
     }
 
     pub fn shadow_vp(&self, cascade: usize) -> (&BindGroup, &Buffer) {
@@ -1615,9 +2256,41 @@ impl FrameResources {
         &self.shadow_atlas
     }
 
-    pub fn light_group(&self) -> &BindGroup {
-        &self.groups.light
+
+
+    /// Свет-группа по паритету: читает историю теней, записанную в этом кадре.
+    pub fn light_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.light_a
+        } else {
+            &self.groups.light_b
+        }
     }
+
+    /// Группа марча теней (атлас + сэмплер).
+    pub fn shadow_march_group(&self) -> &BindGroup {
+        &self.groups.shadow_march
+    }
+
+    /// Группа SSR-фолбэка (маска, список, сцена, прокси, reflect-storage).
+    pub fn ssr_fallback_group(&self) -> &BindGroup {
+        &self.groups.ssr_fallback
+    }
+
+    pub fn ssr_miss_buffer(&self) -> &Buffer {
+        &self.ssr_miss_buffer
+    }
+
+    /// Группа теневого TAA по паритету (0: история B → выход A).
+    pub fn shadow_taa_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.shadow_taa_a
+        } else {
+            &self.groups.shadow_taa_b
+        }
+    }
+
+
 
     pub fn sky_group(&self) -> &BindGroup {
         &self.groups.sky
@@ -1656,5 +2329,15 @@ impl FrameResources {
 
     pub fn blit_group(&self) -> &BindGroup {
         &self.groups.blit
+    }
+
+    /// FSR EASU: читает sharpened (фаза 5).
+    pub fn easu_group(&self) -> &BindGroup {
+        &self.groups.easu
+    }
+
+    /// FSR RCAS: читает upscaled (фаза 5).
+    pub fn rcas_group(&self) -> &BindGroup {
+        &self.groups.rcas
     }
 }

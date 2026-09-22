@@ -33,6 +33,7 @@ struct Frame {
 @group(1) @binding(6) var ssao_tex: texture_2d<f32>;
 @group(1) @binding(7) var velocity_tex: texture_2d<f32>;
 @group(1) @binding(8) var mask_tex: texture_2d<u32>;
+@group(1) @binding(9) var gi_tex: texture_2d<f32>;  // косинус-иррадианс ¼-res
 
 // ACES fitted (Stephen Hill, fit for RRT+ODT). Матрицы записаны столбцами
 // транспонированной (исходной строчной) формы для column-major WGSL.
@@ -121,10 +122,13 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         // velocity — |NDC-дельта| ×8 (движущийся куб светится).
         let vel = textureSampleLevel(velocity_tex, linear_sampler, in.uv, 0).xy;
         color = vec3f(clamp(abs(vel) * 8.0, vec2f(0.0), vec2f(1.0)), 0.0);
-    } else {
-        // mode 10: Material Mask (биты юзерских пост-эффектов).
+    } else if (mode == 10) {
+        // Material Mask (биты юзерских пост-эффектов).
         let m = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
         color = vec3f(f32(m & 1u));
+    } else {
+        // mode 11: SSRTGI-иррадианс (¼-res, усилен для читаемости).
+        color = textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb * 4.0;
     }
     return vec4f(color, 1.0);
 }

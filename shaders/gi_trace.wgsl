@@ -30,8 +30,13 @@ struct Frame {
 @group(1) @binding(2) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(3) var linear_sampler: sampler;
 @group(1) @binding(4) var<storage, read> proxies: array<vec4f>;
-// Раскладка: [0] = (num_spheres, num_boxes, 0, 0); сферы по 1 vec4
-// (xyz центр, w радиус); боксы по 4 vec4 (inv_model, column-major).
+// Раскладка (фаза 5, зеркалит build_gi_scene):
+//   [0]                  заголовок (num_spheres, num_boxes, num_nodes, 0)
+//   [1 .. 1+ns]          сферы (xyz центр, w радиус)
+//   [1+ns .. 1+ns+4nb]   боксы: по 4 vec4 (inv_model, column-major)
+//   далее                узлы BVH: интерьер [min, left], [max, right];
+//                        лист [min, -1], [max, count], [id0..id3], [пад]
+// id прокси < ns → сфера, иначе бокс (id−ns). Земля — плоскость y=0.
 
 fn oct_decode(enc: vec2f) -> vec3f {
     var p = enc * 2.0 - 1.0;
@@ -173,8 +178,8 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     return vec4f(radiance, 1.0);
 }
 
-// Аналитические прокси: земля (y=0), сферы, OBB. Возврат: xyz позиция,
-// w = t (>0 — попадание).
+// Пересечение с прокси-сценой через BVH (фаза 5). Возврат: xyz позиция,
+// w = t (>0 — попадание). Земля-плоскость y=0 проверяется до обхода.
 fn trace_proxies(ro_v: vec3f, rd_v: vec3f) -> vec4f {
     // ro/rd в МИР (прокси в мировых координатах).
     let ro = (frame.inv_view * vec4f(ro_v, 1.0)).xyz;
@@ -190,52 +195,103 @@ fn trace_proxies(ro_v: vec3f, rd_v: vec3f) -> vec4f {
         }
     }
 
-    let counts = vec4u(proxies[0]);
-    let num_spheres = counts.x;
-    let num_boxes = counts.y;
-    let box_base = 1u + num_spheres;
+    let header = proxies[0];
+    let num_spheres = u32(header.x);
+    let num_boxes = u32(header.y);
+    let num_nodes = u32(header.z);
+    let node_base = 1u + num_spheres + num_boxes * 4u;
 
-    for (var i = 0u; i < num_spheres; i++) {
-        let sph = proxies[1u + i];
-        let oc = ro - sph.xyz;
-        let b = dot(oc, rd);
-        let c = dot(oc, oc) - sph.w * sph.w;
-        let disc = b * b - c;
-        if (disc < 0.0) {
-            continue;
-        }
-        let t = -b - sqrt(disc);
-        if (t > 0.01 && (best_t < 0.0 || t < best_t)) {
-            best_t = t;
-        }
+    let inv_rd = vec3f(
+        select(1.0 / rd.x, 1e30, abs(rd.x) < 1e-9),
+        select(1.0 / rd.y, 1e30, abs(rd.y) < 1e-9),
+        select(1.0 / rd.z, 1e30, abs(rd.z) < 1e-9),
+    );
+
+    var stack: array<u32, 48>;
+    var sp = 0u;
+    if (num_nodes > 0u) {
+        stack[0] = 0u;
+        sp = 1u;
     }
+    while (sp > 0u) {
+        sp -= 1u;
+        let n = stack[sp];
+        let v0 = proxies[node_base + n * 2u];
+        let v1 = proxies[node_base + n * 2u + 1u];
 
-    for (var j = 0u; j < num_boxes; j++) {
-        let base = box_base + j * 4u;
-        let inv = mat4x4<f32>(
-            proxies[base], proxies[base + 1u], proxies[base + 2u], proxies[base + 3u],
-        );
-        // Луч в локаль бокса; t без нормализации направления — мировой.
-        let lo = (inv * vec4f(ro, 1.0)).xyz;
-        let ld = (inv * vec4f(rd, 0.0)).xyz;
-        var t_min = -1e30;
-        var t_max = 1e30;
-        var ok = true;
+        // Slab-тест узла против текущего best_t.
+        var t_min = 0.0;
+        var t_max = select(best_t, 1e30, best_t < 0.0);
+        var hit_aabb = true;
         for (var a = 0; a < 3; a++) {
-            let o = lo[a];
-            let d = ld[a];
-            if (abs(d) < 1e-8) {
-                if (abs(o) > 0.5) { ok = false; }
-                continue;
-            }
-            let t0 = (-0.5 - o) / d;
-            let t1 = (0.5 - o) / d;
+            let t0 = (v0[a] - ro[a]) * inv_rd[a];
+            let t1 = (v1[a] - ro[a]) * inv_rd[a];
             t_min = max(t_min, min(t0, t1));
             t_max = min(t_max, max(t0, t1));
+            if (t_min > t_max) {
+                hit_aabb = false;
+                break;
+            }
         }
-        if (ok && t_max >= max(t_min, 0.01) && (best_t < 0.0 || t_min < best_t)) {
-            let t = max(t_min, 0.01);
-            best_t = t;
+        if (!hit_aabb) {
+            continue;
+        }
+
+        if (v0.w < 0.0) {
+            // Лист: сферы/боксы по инлайн-id.
+            let count = u32(v1.w);
+            let ids = proxies[node_base + n * 2u + 2u];
+            for (var k = 0u; k < count; k++) {
+                let id = u32(ids[k]);
+                if (id < num_spheres) {
+                    let sph = proxies[1u + id];
+                    let oc = ro - sph.xyz;
+                    let b = dot(oc, rd);
+                    let c = dot(oc, oc) - sph.w * sph.w;
+                    let disc = b * b - c;
+                    if (disc < 0.0) {
+                        continue;
+                    }
+                    let t = -b - sqrt(disc);
+                    if (t > 0.01 && (best_t < 0.0 || t < best_t)) {
+                        best_t = t;
+                    }
+                } else {
+                    let base = 1u + num_spheres + (id - num_spheres) * 4u;
+                    let inv = mat4x4<f32>(
+                        proxies[base], proxies[base + 1u], proxies[base + 2u], proxies[base + 3u],
+                    );
+                    let lo = (inv * vec4f(ro, 1.0)).xyz;
+                    let ld = (inv * vec4f(rd, 0.0)).xyz;
+                    var b_min = -1e30;
+                    var b_max = 1e30;
+                    var ok = true;
+                    for (var a = 0; a < 3; a++) {
+                        let o = lo[a];
+                        let d = ld[a];
+                        if (abs(d) < 1e-8) {
+                            if (abs(o) > 0.5) { ok = false; }
+                            continue;
+                        }
+                        let t0 = (-0.5 - o) / d;
+                        let t1 = (0.5 - o) / d;
+                        b_min = max(b_min, min(t0, t1));
+                        b_max = min(b_max, max(t0, t1));
+                    }
+                    if (ok && b_max >= max(b_min, 0.01)) {
+                        let t = max(b_min, 0.01);
+                        if (best_t < 0.0 || t < best_t) {
+                            best_t = t;
+                        }
+                    }
+                }
+            }
+        } else {
+            // Интерьер: правый в стек первым — левый обработается раньше.
+            stack[sp] = u32(v1.w);
+            sp += 1u;
+            stack[sp] = u32(v0.w);
+            sp += 1u;
         }
     }
 
