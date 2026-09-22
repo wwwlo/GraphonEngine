@@ -42,16 +42,19 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_scissor_rect(x as u32, y as u32, SHADOW_TILE_SIZE, SHADOW_TILE_SIZE);
 
         pass.set_pipeline(&ctx.resources.shadow_pipeline);
-        pass.set_bind_group(0, vp_group, &[]);
         let (geometry, list_offset) = ctx.resources.geometry(0);
         pass.set_bind_group(1, geometry, &[list_offset]);
 
         // Тени — ВСЕ инстансы прямым дро (identity: vs_shadow берёт
         // instance_index напрямую): кастеры за фрустумом камеры тоже
         // отбрасывают тень, culled-аргументы здесь неприменимы.
+        // Динамический оффсет выбирает id меша — vs_shadow отбрасывает
+        // инстансы чужих мешей (без фильтра атлас заполняли «линзы»:
+        // матрица земли на сфер/куб-мешах).
         let instance_count = ctx.snapshot.instances.len().min(crate::snapshot::MAX_INSTANCES) as u32;
-        for mesh in crate::mesh::MESHES.iter() {
+        for (mesh_i, mesh) in crate::mesh::MESHES.iter().enumerate() {
             let gpu = &ctx.resources.meshes[mesh];
+            pass.set_bind_group(0, vp_group, &[(mesh_i as u32) * 256]);
             pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
             pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..gpu.index_count, 0, 0..instance_count);

@@ -1,0 +1,357 @@
+//! Диагностика теней: облёт сцены камерой с замером яркости в фиксированных
+//! мировых точках тени глиняного куба. Тень статики не должна зависеть от
+//! позы камеры; межпозовая вариация = «тень уезжает/пропадает».
+//! Запуск: `cargo run -p graphon_app --bin shadow_probe` (PNG — в artifacts/).
+
+use std::sync::mpsc;
+
+use glam::{Mat4, Vec3, vec2, vec3};
+use graphon_app::world::World;
+use graphon_render::mesh::MeshId;
+use graphon_render::Renderer;
+
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
+const FOV_DEG: f32 = 50.0;
+const NEAR: f32 = 0.1;
+const FAR: f32 = 80.0;
+/// Кадров прогрева на позу: истории TAA/теневого TAA сходятся (0.85^40 < 0.1%).
+const SETTLE_FRAMES: usize = 40;
+
+/// Точки пробы — верх плашек-приёмников вдоль тени куба (солнце ≈
+/// (-0.42, 0.78, 0.46), тень верха куба тянется до d≈2.4 от центра).
+const POINTS: [(&str, Vec3); 3] = [
+    ("плашка в тени  d=1.5", vec3(1.0125, 0.02, -1.1085)),
+    ("плашка в тени  d=2.0", vec3(1.35, 0.02, -1.478)),
+    ("контроль свет  d=3.0", vec3(2.025, 0.02, -2.217)),
+];
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .expect("нет GPU-адаптера");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("shadow probe device"),
+        required_limits: wgpu::Limits {
+            max_color_attachment_bytes_per_sample: 64,
+            ..Default::default()
+        },
+        ..Default::default()
+    }))
+    .expect("нет устройства");
+
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("probe target"),
+        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("probe readback"),
+        size: (WIDTH * HEIGHT * 4) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    let out_dir = std::path::Path::new("artifacts");
+    std::fs::create_dir_all(out_dir).expect("не удалось создать artifacts/");
+
+    let taa_on = std::env::var("GRAPHON_TAA").as_deref() != Ok("0");
+
+    // Облёт: 12 ракурсов по орбите (радиус/высота демо-сцены), взгляд в центр.
+    let poses: Vec<(Vec3, Vec3)> = (0..12)
+        .map(|i| {
+            let a = i as f32 / 12.0 * std::f32::consts::TAU;
+            (vec3(a.cos() * 9.5, 4.4, a.sin() * 9.5), vec3(0.0, 0.9, 0.0))
+        })
+        .collect();
+
+    let aspect = WIDTH as f32 / HEIGHT as f32;
+    let mut samples: Vec<[f32; POINTS.len()]> = Vec::new();
+
+    for (pi, (pos, look_at)) in poses.iter().enumerate() {
+        let mut world = World::new();
+        // Статичная сцена: фиксированный момент без дальнейшего update() —
+        // прыгающий куб и огни заморожены, любая вариация = артефакт камеры.
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        world.taa_enabled = taa_on;
+        world.fog_enabled = false;
+        // Плашки-приёмники в зоне тени куба: тонкие кубики 0.3×0.01×0.3,
+        // видимые из всех поз (замерный луч бьёт в их верх без перекрытий).
+        // d=1.5 и 2.0 — внутри тени куба (кончик ~2.4), d=3.0 — свет.
+        {
+            let dir = vec3(0.675, 0.0, -0.739);
+            for d in [1.5f32, 2.0, 3.0] {
+                let c = vec3(0.0, 0.8, 0.0) + dir * d;
+                let m = Mat4::from_translation(vec3(c.x, 0.005, c.z))
+                    * Mat4::from_scale(vec3(0.3, 0.01, 0.3));
+                world.instances.push(graphon_app::world::MeshInstance {
+                    mesh: MeshId::Cube,
+                    transform: m,
+                    prev_transform: m,
+                    material: graphon_render::snapshot::MaterialSnapshot {
+                        albedo: vec3(0.2, 0.2, 0.2),
+                        roughness: 0.9,
+                        metalness: 0.0,
+                        emissive_intensity: 0.0,
+                        checker: false,
+                    },
+                    transparent: false,
+                });
+            }
+        }
+        // По умолчанию — финальная картинка; GRAPHON_SHADOW_DEBUG=1 включает
+        // чистый теневой вердикт light.wgsl (misc.w: 1 видимость, 2 z, 3 uv).
+        if std::env::var("GRAPHON_SHADOW_DEBUG").as_deref() == Ok("1") {
+            world.shadow_debug = true;
+            world.shadow_debug_level = std::env::var("GRAPHON_SHADOW_LEVEL")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(1.0);
+        }
+        world.set_free_camera(*pos, *look_at);
+
+        for _ in 0..SETTLE_FRAMES {
+            let snapshot = world.extract(aspect, FOV_DEG, NEAR, FAR);
+            let commands =
+                renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+            queue.submit([commands]);
+        }
+        let snapshot = world.extract(aspect, FOV_DEG, NEAR, FAR);
+        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(WIDTH * 4),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        );
+        queue.submit([commands, encoder.finish()]);
+        let (tx, rx) = mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().expect("map callback").expect("map failed");
+        let data = readback.slice(..).get_mapped_range().expect("map failed");
+
+        let mut frame_samples = [0.0f32; POINTS.len()];
+        for (si, (_, world_point)) in POINTS.iter().enumerate() {
+            let clip = snapshot.camera.view_proj * world_point.extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            let uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+            let px = (
+                ((uv.x * WIDTH as f32) as i32).clamp(0, WIDTH as i32 - 1) as u32,
+                ((uv.y * HEIGHT as f32) as i32).clamp(0, HEIGHT as i32 - 1) as u32,
+            );
+            let off = ((px.1 * WIDTH + px.0) * 4) as usize;
+            // BGRA → яркость максимумом по каналам.
+            frame_samples[si] = data[off]
+                .max(data[off + 1])
+                .max(data[off + 2]) as f32
+                / 255.0;
+        }
+        samples.push(frame_samples);
+
+        save_png(
+            &out_dir.join(format!("shadow_probe_pose_{pi:02}.png")),
+            &data,
+        );
+        drop(data);
+        readback.unmap();
+
+        // Атлас — для пары контрастных поз (сломанная 03, рабочая 09):
+        // дамп + CPU-реплей математики марша.
+        if pi == 3 || pi == 9 {
+            let atlas = dump_atlas(&device, &queue, &renderer, out_dir, pi);
+            cpu_replay(&world, &snapshot, &atlas, pi);
+        }
+
+        log::info!(
+            "поза {pi:02} yaw {:+.2}: {}",
+            (look_at - *pos).z.atan2((look_at - *pos).x),
+            POINTS
+                .iter()
+                .zip(frame_samples)
+                .map(|((name, _), b)| format!("{name}={b:.3}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+        );
+    }
+
+    // Вердикт: у стабильной тени межпозовая вариация мала.
+    log::info!("=== вердикт (taa={}) ===", if taa_on { "on" } else { "off" });
+    for (si, (name, _)) in POINTS.iter().enumerate() {
+        let col: Vec<f32> = samples.iter().map(|s| s[si]).collect();
+        let mn = col.iter().cloned().fold(f32::MAX, f32::min);
+        let mx = col.iter().cloned().fold(f32::MIN, f32::max);
+        let spread = if mx > 1e-4 { (mx - mn) / mx } else { 0.0 };
+        log::info!("{name}: min {mn:.3} max {mx:.3} разброс {:.0}%", spread * 100.0);
+    }
+}
+
+/// Дамп теневого атласа (depth → серое по min/max, 1.0 = пусто) + возврат
+/// глубин для CPU-реплея.
+fn dump_atlas(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &Renderer,
+    out_dir: &std::path::Path,
+    pose: usize,
+) -> Vec<f32> {
+    use graphon_render::csm::SHADOW_ATLAS_SIZE;
+    let size = SHADOW_ATLAS_SIZE;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("atlas readback"),
+        size: (size * size * 4) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: renderer.shadow_atlas(),
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::DepthOnly,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = mpsc::channel();
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).expect("приёмник жив");
+    });
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    rx.recv().expect("map callback").expect("map failed");
+    let data = slice.get_mapped_range().expect("map failed");
+    let mut mins = f32::MAX;
+    let mut maxs = f32::MIN;
+    let depths: Vec<f32> = data
+        .chunks_exact(4)
+        .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+        .inspect(|&d| {
+            if d < mins {
+                mins = d;
+            }
+            if d > maxs {
+                maxs = d;
+            }
+        })
+        .collect();
+    let range = (maxs - mins).max(1e-6);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    for (px, &d) in rgba.chunks_exact_mut(4).zip(depths.iter()) {
+        let v = (((d - mins) / range) * 255.0) as u8;
+        px[0] = v;
+        px[1] = v;
+        px[2] = v;
+        px[3] = 255;
+    }
+    drop(data);
+    buf.unmap();
+    let path = out_dir.join(format!("shadow_atlas_pose_{pose:02}.png"));
+    let file = std::fs::File::create(&path).expect("создать атлас");
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), size, size);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().expect("png header").write_image_data(&rgba).expect("png данные");
+    log::info!("атлас позы {pose}: depth {mins:.3}..{maxs:.3} → {}", path.display());
+    depths
+}
+
+/// CPU-реплей математики марша (shadow_march.wgsl) для точек на сцене:
+/// каскад, z, uv, сэмпл атласа, зазор. Расхождение с GPU-вердиктом = баг
+/// шейдера; совпадение с «пусто» там, где должна быть тень = кастеры не
+/// попали в атлас.
+fn cpu_replay(world: &World, snapshot: &graphon_render::RenderSnapshot, atlas: &[f32], pose: usize) {
+    use graphon_render::csm::fit_cascades;
+    let cam = &snapshot.camera;
+    let sun = snapshot.sun.unwrap().dir_to_light;
+    let csm = fit_cascades(cam.inv_view_proj, sun, NEAR, FAR);
+    let atlas_size = 4096usize;
+    let sample = |uv_tile: glam::Vec2| -> f32 {
+        let x = ((uv_tile.x * atlas_size as f32) as usize).clamp(0, atlas_size - 1);
+        let y = ((uv_tile.y * atlas_size as f32) as usize).clamp(0, atlas_size - 1);
+        atlas[y * atlas_size + x]
+    };
+    let probe = |name: &str, p: Vec3| {
+        let view_dist = -(cam.view * p.extend(1.0)).z;
+        let mut k = 3usize;
+        for (i, c) in csm.iter().enumerate().take(3) {
+            if view_dist <= c.split_far {
+                k = i;
+                break;
+            }
+        }
+        let c4 = csm[k].view_proj * p.extend(1.0);
+        let z = c4.z;
+        let ndc = c4.truncate() / c4.w;
+        let uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        let uv_tile = uv * 0.5 + vec2((k % 2) as f32, (k / 2) as f32) * 0.5;
+        let d_atlas = sample(uv_tile);
+        let depth_scale = 1.0 / csm[k].view_proj.to_cols_array()[10].abs();
+        let gap = (d_atlas - z) * depth_scale;
+        log::info!(
+            "реплей позы {pose} {name}: k={k} vd={view_dist:.1} z={z:.4} uv=({:.2},{:.2}) d_атл={d_atlas:.4} зазор={gap:+.3}",
+            uv.x, uv.y
+        );
+    };
+    log::info!(
+        "реплей позы {pose}: радиусы {:?} сплиты {:?}",
+        csm.iter().map(|c| (c.radius * 100.0).round() / 100.0).collect::<Vec<_>>(),
+        csm.iter().map(|c| (c.split_far * 100.0).round() / 100.0).collect::<Vec<_>>(),
+    );
+    probe("плашка d=1.5  ", vec3(1.0125, 0.02, -1.1085));
+    probe("плашка d=2.0  ", vec3(1.35, 0.02, -1.478));
+    probe("контроль d=3.0", vec3(2.025, 0.02, -2.217));
+}
+
+fn save_png(path: &std::path::Path, rgba_bgra: &[u8]) {
+    let mut rgba = rgba_bgra.to_vec();
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let file = std::fs::File::create(path).expect("создать файл");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), WIDTH, HEIGHT);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    writer.write_image_data(&rgba).expect("png данные");
+}

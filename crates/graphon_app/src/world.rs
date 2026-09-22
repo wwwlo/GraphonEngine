@@ -400,6 +400,16 @@ impl World {
         self.free_cam = true;
     }
 
+    /// Инструментам (screenshot/probe): жёстко задать свободную камеру
+    /// позицией и точкой взгляда.
+    pub fn set_free_camera(&mut self, pos: Vec3, look_at: Vec3) {
+        let dir = (look_at - pos).normalize_or_zero();
+        self.free_cam_pos = pos;
+        self.free_cam_yaw = dir.z.atan2(dir.x);
+        self.free_cam_pitch = dir.y.clamp(-1.0, 1.0).asin();
+        self.free_cam = true;
+    }
+
     /// Диагностика свободной камеры: (позиция, yaw, pitch).
     pub fn free_cam_debug(&self) -> (Vec3, f32, f32) {
         (self.free_cam_pos, self.free_cam_yaw, self.free_cam_pitch)

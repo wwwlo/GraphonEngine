@@ -337,6 +337,8 @@ pub struct Renderer {
     warned_instances: bool,
     /// Static-часть indirect-аргументов (indexCount) пишется один раз.
     args_initialized: bool,
+    /// id мешей для фильтра vs_shadow пишутся один раз.
+    shadow_mesh_ids_written: bool,
     /// view_proj прошлого кадра (с джиттером) для репроекции TAA.
     prev_view_proj: Option<Mat4>,
     /// Каскады прошлого кадра (репроекция теневого TAA, фаза 5b).
@@ -368,6 +370,7 @@ impl Renderer {
             frame_index: 0,
             warned_instances: false,
             args_initialized: false,
+            shadow_mesh_ids_written: false,
             prev_view_proj: None,
             prev_csm: None,
             render_scale: scale,
@@ -524,6 +527,17 @@ impl Renderer {
                 cluster_bytes(&args),
             );
             self.args_initialized = true;
+        }
+
+        // id мешей для фильтра vs_shadow — один раз: слоты по 256 Б,
+        // x = mesh_index (0 plane, 1 cube, 2 sphere).
+        if !self.shadow_mesh_ids_written {
+            let mut ids = vec![0u32; 4 * 64];
+            for (m, slot) in ids.chunks_exact_mut(64).enumerate() {
+                slot[0] = m as u32;
+            }
+            queue.write_buffer(self.resources.shadow_mesh_ids(), 0, cluster_bytes(&ids));
+            self.shadow_mesh_ids_written = true;
         }
 
         for (i, decal) in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS).enumerate() {

@@ -391,6 +391,7 @@ pub struct FrameResources {
     decal_buffers: Vec<Buffer>,
     decal_groups: Vec<BindGroup>,
     shadow_vp_buffers: Vec<Buffer>,
+    shadow_mesh_ids: Buffer,
     shadow_vp_groups: Vec<BindGroup>,
 
     pub shadow_atlas: Texture,
@@ -541,16 +542,31 @@ impl FrameResources {
 
         let bgl_shadow_vp = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl shadow vp"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: BufferSize::new(SHADOW_VP_SIZE),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(SHADOW_VP_SIZE),
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                // id рисуемого меша (динамический оффсет, слоты по 256 Б):
+                // без фильтра в vs_shadow каждый меш рисовался с матрицей
+                // КАЖДОГО инстанса — гигантские «линзы»-блокеры в атласе.
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+            ],
         });
 
         let color_tex = |binding: u32, filterable: bool| BindGroupLayoutEntry {
@@ -1610,6 +1626,8 @@ impl FrameResources {
         let shadow_vp_buffers: Vec<Buffer> = (0..SHADOW_CASCADES)
             .map(|i| uniform_buffer(device, &format!("cascade vp {i}"), SHADOW_VP_SIZE))
             .collect();
+        // 4 слота по 256 Б: [0] plane, [1] cube, [2] sphere (u32 в x).
+        let shadow_mesh_ids: Buffer = uniform_buffer(device, "shadow mesh ids", 4 * 256);
         let shadow_vp_groups: Vec<BindGroup> = shadow_vp_buffers
             .iter()
             .enumerate()
@@ -1617,7 +1635,17 @@ impl FrameResources {
                 device.create_bind_group(&BindGroupDescriptor {
                     label: Some(&format!("cascade vp group {i}")),
                     layout: &bgl_shadow_vp,
-                    entries: &[BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+                    entries: &[
+                        BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::Buffer(BufferBinding {
+                                buffer: &shadow_mesh_ids,
+                                offset: 0,
+                                size: BufferSize::new(16),
+                            }),
+                        },
+                    ],
                 })
             })
             .collect();
@@ -1762,6 +1790,7 @@ impl FrameResources {
             decal_buffers,
             decal_groups,
             shadow_vp_buffers,
+            shadow_mesh_ids,
             shadow_vp_groups,
             shadow_atlas,
             shadow_atlas_view,
@@ -2217,6 +2246,11 @@ impl FrameResources {
 
     pub fn shadow_vp(&self, cascade: usize) -> (&BindGroup, &Buffer) {
         (&self.shadow_vp_groups[cascade], &self.shadow_vp_buffers[cascade])
+    }
+
+    /// Буфер id мешей для динамического оффсета теневого пасса.
+    pub fn shadow_mesh_ids(&self) -> &Buffer {
+        &self.shadow_mesh_ids
     }
 
     pub fn decal(&self, index: usize) -> &BindGroup {
