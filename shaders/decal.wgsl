@@ -20,6 +20,7 @@ struct Frame {
     prev_view_proj: mat4x4f,
     taa: vec4f,
     fog: vec4f,         // density, height_falloff, tan_half_fov, 0
+    post: vec4f,        // cas_strength, ssr, 0, 0
 }
 
 struct Decal {
@@ -33,13 +34,15 @@ struct Decal {
 @group(1) @binding(0) var<uniform> decal: Decal;
 
 struct GBufferOut {
-    // light_buffer/velocity не пишутся (write_mask empty), но MRT-сигнатура
-    // 5-таргетная. gbuffer1: пишется только канал B (roughness, blend по альфе).
+    // light_buffer/velocity не пишутся (write_mask empty), MRT 6-таргетная.
+    // gbuffer1: мокрые нормали (к 0.5,0.5) + roughness — blend по альфе.
+    // mask: R32U бит 0 — «аномальная поверхность» (Unigine: юзерские биты).
     @location(0) unused0: vec4f,
     @location(1) gbuffer0: vec4f,
     @location(2) gbuffer1: vec4f,
     @location(3) unused3: vec4f,
     @location(4) unused4: vec4f,
+    @location(5) mask: vec4u,
 }
 
 struct VsIn {
@@ -71,11 +74,16 @@ fn fs_decal(in: VsOut) -> GBufferOut {
     // протяжённость и так ограничена геометрией.
     let r = length(local.xz) * 2.0;
     let alpha = decal.color_alpha.a * clamp(1.0 - r, 0.0, 1.0);
+    // Хвост пятна не рисуем: не засоряем Material Mask и экономим блендинг.
+    if (alpha < 0.04) {
+        discard;
+    }
 
     var out: GBufferOut;
     out.gbuffer0 = vec4f(decal.color_alpha.rgb, alpha);
-    // Канал B GBuffer1: lerp(roughness_сцены, roughness_декали, alpha).
-    out.gbuffer1 = vec4f(0.0, 0.0, clamp(decal.params.x, 0.045, 1.0), alpha);
+    // Мокрые нормали: тянем к view-вертикали (0.5,0.5 = octa от (0,0,1)).
+    out.gbuffer1 = vec4f(0.5, 0.5, clamp(decal.params.x, 0.045, 1.0), alpha);
+    out.mask = vec4u(1u);
     return out;
 }
 

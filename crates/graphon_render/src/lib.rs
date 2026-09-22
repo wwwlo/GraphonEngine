@@ -19,6 +19,7 @@ pub mod passes {
     pub mod shadow;
     pub mod sky;
     pub mod ssao;
+    pub mod ssr;
     pub mod taa;
     pub mod volumetric_fog;
 }
@@ -48,6 +49,7 @@ mod tests {
                 "ssao",
                 "deferred_light",
                 "sky",
+                "ssr",
                 "volumetric_fog",
                 "forward_transparent",
                 "taa",
@@ -70,6 +72,8 @@ mod tests {
             ("composite.wgsl", include_str!("../../../shaders/composite.wgsl")),
             ("ssao.wgsl", include_str!("../../../shaders/ssao.wgsl")),
             ("taa.wgsl", include_str!("../../../shaders/taa.wgsl")),
+            ("ssr.wgsl", include_str!("../../../shaders/ssr.wgsl")),
+            ("cas.wgsl", include_str!("../../../shaders/cas.wgsl")),
             ("decal.wgsl", include_str!("../../../shaders/decal.wgsl")),
             ("fog_scatter.wgsl", include_str!("../../../shaders/fog_scatter.wgsl")),
             ("fog_apply.wgsl", include_str!("../../../shaders/fog_apply.wgsl")),
@@ -79,10 +83,10 @@ mod tests {
     }
 
     /// Frame-uniform: смещения и размер побайтно согласованы со шейдерами.
-    /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev mat4 + taa + fog = 188 флоатов = 752 байта.
+    /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev + taa + fog + post = 192 флоата = 768 байт.
     #[test]
     fn frame_uniform_size_matches_shader_layout() {
-        let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4;
+        let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4;
         assert_eq!(floats * 4, resources::FRAME_UNIFORM_SIZE as usize);
     }
 }

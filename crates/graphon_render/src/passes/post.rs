@@ -6,8 +6,8 @@
 
 use crate::stage::FrameContext;
 
-/// Один композитный пасс: exposure + ACES + виньетка / debug views.
-/// Источник HDR — выход TAA текущего паритета.
+/// Один композитный пасс: exposure + ACES + виньетка + пульс аномалий
+/// (Material Mask) / debug views. Источник HDR — выход TAA текущего паритета.
 pub fn run_composite(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -30,7 +30,25 @@ pub fn run_composite(ctx: &mut FrameContext) {
     pass.draw(0..3, 0..1);
 }
 
-/// Contrast Adaptive Sharpening (фаза 3, Flax).
-pub fn run_cas(_ctx: &mut FrameContext) {
-    // Фаза 3: AMD CAS между композитом и выводом.
+/// Contrast Adaptive Sharpening (AMD CAS, Flax): intermediate → sharpened.
+/// При выключенном CAS strength=0 в uniform — passthrough.
+pub fn run_cas(ctx: &mut FrameContext) {
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("cas sharpen"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &ctx.resources.rt.sharpened,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+
+    pass.set_pipeline(&ctx.resources.cas_pipeline);
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    pass.set_bind_group(1, ctx.resources.cas_group(), &[]);
+    pass.draw(0..3, 0..1);
 }

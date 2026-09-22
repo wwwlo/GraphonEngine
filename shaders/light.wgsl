@@ -19,7 +19,8 @@ struct Frame {
     csm: array<mat4x4f, 4>,
     prev_view_proj: mat4x4f,
     taa: vec4f,
-    fog: vec4f,         // density, height_falloff, tan_half_fov, 0         // blend_alpha, reset, 0, 0
+    fog: vec4f,         // density, height_falloff, tan_half_fov, 0
+    post: vec4f,        // cas_strength, ssr, 0, 0         // blend_alpha, reset, 0, 0
 }
 
 struct PointLight {

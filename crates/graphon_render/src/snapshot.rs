@@ -92,6 +92,10 @@ pub struct RenderSnapshot {
     pub taa_enabled: bool,
     /// Froxel-туман включён.
     pub fog_enabled: bool,
+    /// SSR включён (фаза 3).
+    pub ssr_enabled: bool,
+    /// CAS-шарпенинг включён (фаза 3).
+    pub cas_enabled: bool,
 }
 
 /// Максимум одновременных точечных света (uniform-массив фазы 1;

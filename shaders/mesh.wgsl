@@ -19,6 +19,7 @@ struct Frame {
     prev_view_proj: mat4x4f,
     taa: vec4f,
     fog: vec4f,         // density, height_falloff, tan_half_fov, 0
+    post: vec4f,        // cas_strength, ssr, 0, 0
 }
 
 struct Object {
@@ -75,6 +76,7 @@ struct GBufferOut {
     @location(2) gbuffer1: vec4f,   // octa-нормаль(view) + roughness
     @location(3) gbuffer2: vec4f,   // metalness, f0, shading model
     @location(4) velocity: vec4f,   // NDC-дельта для TAA (RG16F)
+    @location(5) mask: vec4u,       // Material Mask R32U: биты пост-эффектов
 };
 
 @fragment
@@ -99,5 +101,6 @@ fn fs_gbuffer(in: VsOut) -> GBufferOut {
     out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(object.params.x, 0.045, 1.0), 1.0);
     out.gbuffer2 = vec4f(clamp(object.params.y, 0.0, 1.0), 0.04, 0.0, 1.0);
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
+    out.mask = vec4u(0u);
     return out;
 }

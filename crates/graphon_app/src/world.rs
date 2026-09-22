@@ -46,6 +46,10 @@ pub struct World {
     pub taa_enabled: bool,
     /// Froxel-туман.
     pub fog_enabled: bool,
+    /// SSR (фаза 3).
+    pub ssr_enabled: bool,
+    /// CAS-шарпенинг (фаза 3).
+    pub cas_enabled: bool,
     /// Аномальные пятна (deferred-декали).
     pub decals: Vec<DecalSnapshot>,
 }
@@ -208,6 +212,8 @@ impl World {
             shadow_debug_level: 1.0,
             taa_enabled: true,
             fog_enabled: true,
+            ssr_enabled: true,
+            cas_enabled: true,
             decals: vec![
                 // Аномальные пятна на земле: бирюзовая, ржавая, лиловая.
                 stain(vec3(3.4, 0.03, 2.6), 3.2, vec3(0.05, 0.65, 0.55), 0.85, 0.15),
@@ -278,6 +284,8 @@ impl World {
             shadow_debug_level: self.shadow_debug_level,
             taa_enabled: self.taa_enabled,
             fog_enabled: self.fog_enabled,
+            ssr_enabled: self.ssr_enabled,
+            cas_enabled: self.cas_enabled,
         }
     }
 }

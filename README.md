@@ -25,24 +25,24 @@ cargo run --release -p graphon_app
 
 ## Статус
 
-**Фаза 2c (velocity + roughness-декали)**: конвейер из 13 стадий — GBuffer из
-**5 MRT** (LightBuffer RGBA16F, GBuffer0..2 RGBA8, **velocity RG16F**),
-deferred-декали (albedo + **roughness-override** в канал B GBuffer1), SSAO,
-deferred-свет (GGX, направленный + 8 точечных), CSM 4 каскада с PCF,
-процедурное небо, froxel-туман (compute + интеграция, атмосферная
-перспектива), **TAA по velocity-буферу** (движущаяся геометрия репроецируется
-через velocity, небо — через prev_view_proj; в сцене прыгающий куб),
-композит (ACES-fit + виньетка), 10 debug views (`Tab`, включая `velocity`).
+**Фаза 2 ЗАКРЫТА; фаза 3 начата (CAS + SSR).** Конвейер из **14 стадий**:
+shadow_csm → depth_prepass → gbuffer (6 MRT: LightBuffer, GBuffer0..2,
+velocity, **Material Mask R32U**) → decals (albedo + roughness + **мокрые
+нормали** + биты маски) → ssao → deferred_light → sky → **ssr** →
+volumetric_fog → forward_transparent → taa → post_composite → **cas_sharpen**
+→ blit.
 
-Примечание: для 5-MRT GBuffer запрашивается лимит
-`max_color_attachment_bytes_per_sample = 64` (валидатор wgpu считает RGBA8
-за 8 байт/сэмпл; дефолт 32 рассчитан на 4 MRT).
+- **Material Mask R32U**: бит 0 ставят декали; потребитель — пульс аномалий
+  в композите (приём Unigine: юзерские биты для пост-эффектов).
+- **SSR** (фаза 3): мапч отражённого луча по глубине со сменой знака
+  пересечения + бинарный рефайн, френель Шлика по f0/metal, гейт roughness
+  < 0.35, затухание к краям; вывод в `reflect` перед туманом.
+- **CAS** (фаза 3): AMD CAS между композитом и выводом, strength 0.6,
+  passthrough при 0 (GRAPHON_CAS=0).
+- TAA по velocity (прыгающий куб), froxel-туман, CSM 4×PCF, SSAO,
+  ACES-fit, 11 debug views (`Tab`).
+- Кубмапа-небо срезана (процедурного неба достаточно до контент-пайплайна).
 
-Проверки: `cargo test` (17 тестов), `cargo clippy` — чисто. Визуальная
-проверка:
-```bash
-cargo run -p graphon_app --bin screenshot   # artifacts/phase1_*.png (10 видов)
-GRAPHON_FOG=0 / GRAPHON_DECALS=0            # A/B тумана и декалей
-GRAPHON_TAA=0 / GRAPHON_SUN=0               # A/B TAA и теней
-GRAPHON_DUMP_ATLAS=1 / GRAPHON_SHADOW_DEBUG # диагностика теней
-```
+Проверки: `cargo test` (17), `cargo clippy` — чисто; ~80 FPS в окне.
+A/B-флаги скриншот-бина: `GRAPHON_{FOG,DECALS,TAA,SUN,SSR,CAS}=0`,
+`GRAPHON_DUMP_ATLAS`, `GRAPHON_SHADOW_DEBUG`.

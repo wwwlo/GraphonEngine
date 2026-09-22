@@ -91,6 +91,12 @@ fn main() {
         if std::env::var("GRAPHON_DECALS").as_deref() == Ok("0") {
             world.decals.clear();
         }
+        if std::env::var("GRAPHON_SSR").as_deref() == Ok("0") {
+            world.ssr_enabled = false;
+        }
+        if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
+            world.cas_enabled = false;
+        }
         // Диагностический режим: GRAPHON_SHADOW_DEBUG=1|2|3|4 — теневая диагностика.
         if let Ok(level) = std::env::var("GRAPHON_SHADOW_DEBUG") {
             world.shadow_debug = true;

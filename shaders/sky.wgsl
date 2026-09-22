@@ -20,6 +20,7 @@ struct Frame {
     prev_view_proj: mat4x4f,
     taa: vec4f,
     fog: vec4f,         // density, height_falloff, tan_half_fov, 0
+    post: vec4f,        // cas_strength, ssr, 0, 0
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

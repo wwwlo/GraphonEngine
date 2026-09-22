@@ -26,7 +26,7 @@ use crate::snapshot::{MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog vec4.
-pub const FRAME_UNIFORM_SIZE: u64 = 752;
+pub const FRAME_UNIFORM_SIZE: u64 = 768;
 /// Uniform-массив точечного света: 8 × { vec4 pos_radius, vec4 color }.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 32) as u64;
 /// Per-object uniform: model + normal_mat + albedo + params.
@@ -113,6 +113,12 @@ pub struct RenderTargets {
     pub ssao: TextureView,
     /// Velocity (RG16F): NDC-дельта кадра, вход TAA.
     pub velocity: TextureView,
+    /// Material Mask (R32U): биты юзерских пост-эффектов (Unigine).
+    pub mask: TextureView,
+    /// Сцена с SSR (вход тумана).
+    pub reflect: TextureView,
+    /// Результат композита после CAS (вход blit).
+    pub sharpened: TextureView,
     /// Сцена с туманом — вход TAA.
     pub fogged: TextureView,
     /// TAA ping-pong (RGBA16F ×2).
@@ -140,10 +146,13 @@ impl RenderTargets {
         let depth = make("depth", gbuffer_spec::DEPTH_FORMAT);
         let ssao = make("ssao", TextureFormat::R8Unorm);
         let velocity = make("velocity", gbuffer_spec::VELOCITY_FORMAT);
+        let mask = make("material mask", TextureFormat::R32Uint);
+        let reflect = make("reflect", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let fogged = make("fogged", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let taa_a = make("taa a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let taa_b = make("taa b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let intermediate = make("intermediate", target_format);
+        let sharpened = make("sharpened", target_format);
         Self {
             size,
             light_buffer,
@@ -153,10 +162,13 @@ impl RenderTargets {
             depth,
             ssao,
             velocity,
+            mask,
+            reflect,
             fogged,
             taa_a,
             taa_b,
             intermediate,
+            sharpened,
             keep_alive,
         }
     }
@@ -167,6 +179,8 @@ struct RtGroups {
     light: BindGroup,
     sky: BindGroup,
     ssao: BindGroup,
+    ssr: BindGroup,
+    cas: BindGroup,
     /// Рассеяние тумана (compute → объём).
     fog_scatter: BindGroup,
     /// Интеграция тумана (LightBuffer → fogged).
@@ -192,6 +206,8 @@ struct RtLayouts<'a> {
     taa: &'a BindGroupLayout,
     fog_scatter: &'a BindGroupLayout,
     fog_apply: &'a BindGroupLayout,
+    ssr: &'a BindGroupLayout,
+    cas: &'a BindGroupLayout,
 }
 
 pub struct FrameResources {
@@ -206,11 +222,13 @@ pub struct FrameResources {
     bgl_ssao: BindGroupLayout,
     bgl_taa: BindGroupLayout,
     #[allow(dead_code)]
+    #[allow(dead_code)]
     bgl_decal: BindGroupLayout, // используется decal_pipeline
     #[allow(dead_code)]
     bgl_fog_scatter: BindGroupLayout,
-    #[allow(dead_code)]
     bgl_fog_apply: BindGroupLayout,
+    bgl_ssr: BindGroupLayout,
+    bgl_cas: BindGroupLayout,
 
     pub shadow_pipeline: RenderPipeline,
     pub gbuffer_pipeline: RenderPipeline,
@@ -223,6 +241,8 @@ pub struct FrameResources {
     pub decal_pipeline: RenderPipeline,
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
     pub fog_apply_pipeline: RenderPipeline,
+    pub ssr_pipeline: RenderPipeline,
+    pub cas_pipeline: RenderPipeline,
 
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
@@ -412,6 +432,16 @@ impl FrameResources {
                 },
                 color_tex(6, true),  // ssao
                 color_tex(7, true),  // velocity
+                BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Uint,
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -519,6 +549,35 @@ impl FrameResources {
             ],
         });
 
+        let bgl_ssr = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl ssr"),
+            entries: &[
+                color_tex(0, true), // scene (light_buffer)
+                depth_tex(1),
+                color_tex(2, true), // normal+rough
+                color_tex(3, true), // metal/f0
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let bgl_cas = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl cas"),
+            entries: &[
+                color_tex(0, true),
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
         // --- Шейдеры и пайплайны -----------------------------------------
         let mesh_shader = shader(device, "mesh.wgsl", include_str!("../../../shaders/mesh.wgsl"));
         let shadow_shader =
@@ -536,6 +595,8 @@ impl FrameResources {
             shader(device, "fog_scatter.wgsl", include_str!("../../../shaders/fog_scatter.wgsl"));
         let fog_apply_shader =
             shader(device, "fog_apply.wgsl", include_str!("../../../shaders/fog_apply.wgsl"));
+        let ssr_shader = shader(device, "ssr.wgsl", include_str!("../../../shaders/ssr.wgsl"));
+        let cas_shader = shader(device, "cas.wgsl", include_str!("../../../shaders/cas.wgsl"));
 
         let pl = |layouts: &[Option<&BindGroupLayout>]| {
             device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -576,12 +637,13 @@ impl FrameResources {
             cache: None,
         });
 
-        let gbuffer_targets: [Option<ColorTargetState>; 5] = [
+        let gbuffer_targets: [Option<ColorTargetState>; 6] = [
             Some(ColorTargetState { format: gbuffer_spec::LIGHT_BUFFER_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
             Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[0], blend: None, write_mask: ColorWrites::ALL }),
             Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[1], blend: None, write_mask: ColorWrites::ALL }),
             Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[2], blend: None, write_mask: ColorWrites::ALL }),
             Some(ColorTargetState { format: gbuffer_spec::VELOCITY_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
+            Some(ColorTargetState { format: TextureFormat::R32Uint, blend: None, write_mask: ColorWrites::ALL }),
         ];
         let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer"),
@@ -777,7 +839,7 @@ impl FrameResources {
                 entry_point: Some("fs_decal"),
                 targets: &[
                     // MRT0 light_buffer — декали его не пишут, но пасс связан
-                    // с 5-таргетным фреймбуфером.
+                    // с 6-таргетным фреймбуфером.
                     Some(ColorTargetState {
                         format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
                         blend: None,
@@ -788,11 +850,11 @@ impl FrameResources {
                         blend: Some(decal_alpha),
                         write_mask: ColorWrites::ALL,
                     }),
-                    // gbuffer1: только канал B (roughness), lerp по альфе.
+                    // gbuffer1: мокрые нормали (RG) + roughness (B), lerp по альфе.
                     Some(ColorTargetState {
                         format: gbuffer_spec::GBUFFER_FORMATS[1],
                         blend: Some(decal_alpha),
-                        write_mask: ColorWrites::BLUE,
+                        write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
                     }),
                     Some(ColorTargetState {
                         format: gbuffer_spec::GBUFFER_FORMATS[2],
@@ -803,6 +865,12 @@ impl FrameResources {
                         format: gbuffer_spec::VELOCITY_FORMAT,
                         blend: None,
                         write_mask: ColorWrites::empty(),
+                    }),
+                    // Material Mask: uint-таргет без блендинга — пишем бит поверх.
+                    Some(ColorTargetState {
+                        format: TextureFormat::R32Uint,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
                     }),
                 ],
                 compilation_options: Default::default(),
@@ -839,6 +907,48 @@ impl FrameResources {
                 entry_point: Some("fs_fog_apply"),
                 targets: &[Some(ColorTargetState {
                     format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let ssr_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("ssr"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_ssr)])),
+            vertex: fullscreen_vertex_state(&ssr_shader),
+            fragment: Some(FragmentState {
+                module: &ssr_shader,
+                entry_point: Some("fs_ssr"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let cas_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("cas"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_cas)])),
+            vertex: fullscreen_vertex_state(&cas_shader),
+            fragment: Some(FragmentState {
+                module: &cas_shader,
+                entry_point: Some("fs_cas"),
+                targets: &[Some(ColorTargetState {
+                    format: target_format,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -965,6 +1075,8 @@ impl FrameResources {
                 taa: &bgl_taa,
                 fog_scatter: &bgl_fog_scatter,
                 fog_apply: &bgl_fog_apply,
+                ssr: &bgl_ssr,
+                cas: &bgl_cas,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -981,6 +1093,8 @@ impl FrameResources {
             bgl_decal,
             bgl_fog_scatter,
             bgl_fog_apply,
+            bgl_ssr,
+            bgl_cas,
             shadow_pipeline,
             gbuffer_pipeline,
             light_pipeline,
@@ -992,6 +1106,8 @@ impl FrameResources {
             decal_pipeline,
             fog_scatter_pipeline,
             fog_apply_pipeline,
+            ssr_pipeline,
+            cas_pipeline,
             frame_buffer,
             lights_buffer,
             frame_group,
@@ -1024,7 +1140,18 @@ impl FrameResources {
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
-        let RtLayouts { light, sky, composite, blit, ssao, taa, fog_scatter, fog_apply } = layouts;
+        let RtLayouts {
+            light,
+            sky,
+            composite,
+            blit,
+            ssao,
+            taa,
+            fog_scatter,
+            fog_apply,
+            ssr,
+            cas,
+        } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
             BindingResource::TextureView(view)
@@ -1077,7 +1204,26 @@ impl FrameResources {
                 BindGroupEntry { binding: 0, resource: tex(fog_volume_view) },
                 BindGroupEntry { binding: 1, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry { binding: 2, resource: tex(&rt.depth) },
-                BindGroupEntry { binding: 3, resource: tex(&rt.light_buffer) },
+                BindGroupEntry { binding: 3, resource: tex(&rt.reflect) },
+            ],
+        });
+        let ssr = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("ssr group"),
+            layout: ssr,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.light_buffer) },
+                BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 2, resource: tex(&rt.gbuffer1) },
+                BindGroupEntry { binding: 3, resource: tex(&rt.gbuffer2) },
+                BindGroupEntry { binding: 4, resource: BindingResource::Sampler(linear) },
+            ],
+        });
+        let cas = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("cas group"),
+            layout: cas,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.intermediate) },
+                BindGroupEntry { binding: 1, resource: BindingResource::Sampler(linear) },
             ],
         });
         let taa_a = device.create_bind_group(&BindGroupDescriptor {
@@ -1107,6 +1253,7 @@ impl FrameResources {
             view: &'a TextureView,
             ssao: &'a TextureView,
             velocity: &'a TextureView,
+            mask: &'a TextureView,
             depth: &'a TextureView,
             g0: &'a TextureView,
             g1: &'a TextureView,
@@ -1122,6 +1269,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 5, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry { binding: 6, resource: tex(ssao) },
                 BindGroupEntry { binding: 7, resource: tex(velocity) },
+                BindGroupEntry { binding: 8, resource: tex(mask) },
             ]
         }
         let composite_a = device.create_bind_group(&BindGroupDescriptor {
@@ -1131,6 +1279,7 @@ impl FrameResources {
                 &rt.taa_b,
                 &rt.ssao,
                 &rt.velocity,
+                &rt.mask,
                 &rt.depth,
                 &rt.gbuffer0,
                 &rt.gbuffer1,
@@ -1145,6 +1294,7 @@ impl FrameResources {
                 &rt.taa_a,
                 &rt.ssao,
                 &rt.velocity,
+                &rt.mask,
                 &rt.depth,
                 &rt.gbuffer0,
                 &rt.gbuffer1,
@@ -1156,7 +1306,7 @@ impl FrameResources {
             label: Some("blit group"),
             layout: blit,
             entries: &[
-                BindGroupEntry { binding: 0, resource: tex(&rt.intermediate) },
+                BindGroupEntry { binding: 0, resource: tex(&rt.sharpened) },
                 BindGroupEntry { binding: 1, resource: BindingResource::Sampler(linear) },
             ],
         });
@@ -1164,6 +1314,8 @@ impl FrameResources {
             light,
             sky,
             ssao,
+            ssr,
+            cas,
             fog_scatter,
             fog_apply,
             taa_a,
@@ -1196,6 +1348,8 @@ impl FrameResources {
                     taa: &self.bgl_taa,
                     fog_scatter: &self.bgl_fog_scatter,
                     fog_apply: &self.bgl_fog_apply,
+                    ssr: &self.bgl_ssr,
+                    cas: &self.bgl_cas,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -1237,6 +1391,14 @@ impl FrameResources {
 
     pub fn fog_apply_group(&self) -> &BindGroup {
         &self.groups.fog_apply
+    }
+
+    pub fn ssr_group(&self) -> &BindGroup {
+        &self.groups.ssr
+    }
+
+    pub fn cas_group(&self) -> &BindGroup {
+        &self.groups.cas
     }
 
     /// Теневой атлас (диагностика).

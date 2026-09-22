@@ -51,6 +51,7 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "ssao", run: crate::passes::ssao::run },
         Stage { name: "deferred_light", run: crate::passes::light::run },
         Stage { name: "sky", run: crate::passes::sky::run },
+        Stage { name: "ssr", run: crate::passes::ssr::run },
         Stage { name: "volumetric_fog", run: crate::passes::volumetric_fog::run },
         Stage { name: "forward_transparent", run: crate::passes::forward::run },
         Stage { name: "taa", run: crate::passes::taa::run },
@@ -130,6 +131,10 @@ fn build_frame_uniform(
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
     let fog_density = if snapshot.fog_enabled { FOG_DENSITY } else { 0.0 };
     v4(&mut u, fog_density, FOG_HEIGHT_FALLOFF, tan_half_fov, 0.0);
+    // post: CAS strength, SSR, 0, 0.
+    let cas_strength = if snapshot.cas_enabled { 0.6 } else { 0.0 };
+    let ssr_on = if snapshot.ssr_enabled { 1.0 } else { 0.0 };
+    v4(&mut u, cas_strength, ssr_on, 0.0, 0.0);
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }
@@ -404,5 +409,6 @@ fn debug_view_uniform_index(view: DebugView) -> f32 {
         DebugView::GBuffer2 => 7.0,
         DebugView::Ssao => 8.0,
         DebugView::Velocity => 9.0,
+        DebugView::MaterialMask => 10.0,
     }
 }

@@ -19,6 +19,7 @@ struct Frame {
     prev_view_proj: mat4x4f,
     taa: vec4f,
     fog: vec4f,         // density, height_falloff, tan_half_fov, 0
+    post: vec4f,        // cas_strength, ssr, 0, 0
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -31,6 +32,7 @@ struct Frame {
 @group(1) @binding(5) var linear_sampler: sampler;
 @group(1) @binding(6) var ssao_tex: texture_2d<f32>;
 @group(1) @binding(7) var velocity_tex: texture_2d<f32>;
+@group(1) @binding(8) var mask_tex: texture_2d<u32>;
 
 // ACES fitted (Stephen Hill, fit for RRT+ODT). Матрицы записаны столбцами
 // транспонированной (исходной строчной) формы для column-major WGSL.
@@ -80,10 +82,17 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
 
     var color = vec3f(0.0);
     if (mode == 0) {
-        // final: exposure → ACES → виньетка (только для финального вида).
+        // final: exposure → ACES → виньетка → пульс аномалий по Material Mask.
         color = tonemap_aces(hdr * exposure);
         let r = length((in.uv - 0.5) * vec2f(1.0, 0.85));
         color *= 1.0 - 0.22 * r * r;
+
+        let mask = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
+        if ((mask & 1u) != 0u) {
+            // Аномальный пульс: медленное дыхание яркости на помеченных пикселях.
+            let pulse = 1.0 + 0.06 * sin(frame.params.x * 3.0 + in.uv.x * 12.0 + in.uv.y * 8.0);
+            color *= pulse;
+        }
     } else if (mode == 1) {
         color = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0).rgb; // unlit
     } else if (mode == 2) {
@@ -108,10 +117,14 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         color = textureSampleLevel(g_metal, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 8) {
         color = vec3f(textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r);
-    } else {
-        // mode 9: velocity — |NDC-дельта| ×8 (движущийся куб светится).
+    } else if (mode == 9) {
+        // velocity — |NDC-дельта| ×8 (движущийся куб светится).
         let vel = textureSampleLevel(velocity_tex, linear_sampler, in.uv, 0).xy;
         color = vec3f(clamp(abs(vel) * 8.0, vec2f(0.0), vec2f(1.0)), 0.0);
+    } else {
+        // mode 10: Material Mask (биты юзерских пост-эффектов).
+        let m = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
+        color = vec3f(f32(m & 1u));
     }
     return vec4f(color, 1.0);
 }
