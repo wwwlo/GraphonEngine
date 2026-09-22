@@ -25,7 +25,7 @@ cargo run --release -p graphon_app
 
 ## Статус
 
-**Фазы 0–3 ЗАКРЫТЫ.** Конвейер из **16 стадий**:
+**Фазы 0–3 ЗАКРЫТЫ; фаза 4 начата.** Конвейер из **16 стадий**:
 shadow_csm → depth_prepass → gbuffer (6 MRT: LightBuffer, GBuffer0..2,
 velocity, **Material Mask R32U**) → decals (albedo + roughness + **мокрые
 нормали** + биты маски) → ssao → deferred_light → sky → **ssr** →
@@ -42,6 +42,13 @@ volumetric_fog → forward_transparent → taa → post_composite → **cas_shar
   (irradiance × albedo); шум вращается по кадру — дожимает TAA. Debug view `gi`.
 - **Апскейл**: `GRAPHON_SCALE=0.5..1.0` — внутренние таргеты масштабируются,
   blit растягивает билинейно (FSR — фаза 4).
+- **Рендер-поток** (фаза 4, приём Bevy «pipelined rendering»): симуляция и
+  extract на главном потоке, GPU-цикл (acquire → encode → submit → present)
+  в отдельном потоке; связь — канал owned-заданий. Surface обязан рождаться
+  на главном потоке (winit 0.30 не отдаёт raw-хендлы из воркера).
+- **Reference path tracer** (фаза 4, методология Tiny Glade): CPU-эталон
+  тест-сцены для валидации GI — `cargo run -r -p graphon_app --bin
+  pathtrace` → artifacts/reference.png (0.2 с, 16 spp, многопоточно).
 - **CAS** (фаза 3): AMD CAS между композитом и выводом, strength 0.6,
   passthrough при 0 (GRAPHON_CAS=0).
 - **Кластеризация света** (фаза 3, приём Bevy): сетка 16×16×16 кластеров,

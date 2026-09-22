@@ -69,7 +69,7 @@ fn trs(translation: Vec3, rotation_y: f32, scale: Vec3) -> Mat4 {
 }
 
 /// Траектория прыгающего куба (движущийся объект для velocity/TAA).
-fn moving_cube_transform(t: f32) -> Mat4 {
+pub fn moving_cube_transform(t: f32) -> Mat4 {
     let p = vec3(2.2 * (0.9 * t).sin(), 0.85 + 0.65 * (2.2 * t).sin().abs(), 1.6 * (0.9 * t).cos());
     trs(p, t, vec3(0.9, 0.9, 0.9))
 }

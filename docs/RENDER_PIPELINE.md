@@ -144,9 +144,11 @@ GBuffer0 → GBuffer1 → GBuffer2 → Final`. Реализация — пере
   дожимает TAA), апскейл (внутренние таргеты × scale, билинейный blit;
   `GRAPHON_SCALE`). Срезано с обоснованием: SSR-temporal (марш
   детерминированный, шум копит основной TAA; вернуть при стохастичности).
-- **Фаза 4 (следующая)**: рендер-поток (pipelined), GPU-driven батчи,
-  reference-режим path tracer'а, BVH-фолбэк GI и depth-aware фильтрация,
-  FSR-апсемплер.
+- **Фаза 4 (текущая)**: reference path tracer (CPU-эталон тест-сцены,
+  `cargo run -p graphon_app --bin pathtrace` → artifacts/reference.png) и
+  рендер-поток (surface рождается на главном, GPU-цикл в воркере) — готово.
+  Далее: FSR-апсемплер, BVH-фолбэк GI, depth-aware фильтрация, GPU-driven
+  батчи.
 - **Фаза 3**: SSRTGI (ray march → софт-BVH), SSR с компакцией промахов под
   будущий RT (Tiny Glade), кластеризация света (Bevy), CAS, апскейл.
 - **Фаза 4**: рендер-поток (pipelined), GPU-driven батчи, reference-режим

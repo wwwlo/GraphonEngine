@@ -19,17 +19,27 @@ pub struct Gfx {
 }
 
 impl Gfx {
-    /// Инициализация GPU под конкретное окно.
-    ///
-    /// Выбирает high-performance адаптер, совместимый с поверхностью окна,
-    /// и настраивает sRGB-свопчейн с FIFO-презентацией (детерминированный
-    /// vsync — правильная база для будущего TAA).
-    pub fn new(window: impl Into<wgpu::SurfaceTarget<'static>>, width: u32, height: u32) -> Self {
+    /// Шаг 1 (только главный поток): surface требует raw-хендлов окна,
+    /// которых winit 0.30 вне главного потока не отдаёт. Готовый Surface
+    /// потокобезопасен и уезжает в рендер-поток.
+    pub fn create_surface(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+    ) -> (wgpu::Instance, Surface<'static>) {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(window)
             .expect("не удалось создать wgpu-поверхность окна");
+        (instance, surface)
+    }
+
+    /// Шаг 2 (любой поток): адаптер/устройство/свопчейн по готовой поверхности.
+    pub fn new(
+        instance: wgpu::Instance,
+        surface: Surface<'static>,
+        width: u32,
+        height: u32,
+    ) -> Self {
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
