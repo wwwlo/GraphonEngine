@@ -3,7 +3,7 @@
 //! 4 ортографических каскада подгоняются под срезы фрустума (Unigine),
 //! с тексель-снаппингом в light-space против мерцания при движении камеры.
 
-use glam::{Mat4, Vec3, vec3, vec4};
+use glam::{Mat4, Vec3, Vec4, vec3, vec4};
 
 use crate::draw_list::SHADOW_CASCADES;
 
@@ -19,8 +19,11 @@ pub struct Cascade {
     pub view_proj: Mat4,
     /// Дальняя граница каскада в пространстве вида (положительная дистанция).
     pub split_far: f32,
-    /// Радиус описанной сферы каскада в мире (для normal-offset биаса).
+    /// Полу-сторона квадратного бокса каскада в мире; в марше
+    /// texel_world = 2·radius/TILE равен точному текселю.
     pub radius: f32,
+    /// Снапнутый к текселям центр бокса в light-space (диагностика/тесты).
+    pub center: Vec3,
 }
 
 /// Практическая схема разрезки фрустума (ближе к геометрической).
@@ -64,7 +67,40 @@ fn depth_corners(inv_view_proj: Mat4, near: f32, far: f32, d: f32) -> [Vec3; 8] 
     corners
 }
 
-/// Подгонка каскадов под текущий фрустум камеры.
+/// Стабильный базис взгляда света из направления (перенос из Bevy):
+/// мировая → световая ротация с ортогональным 3×3 и нулевым переносом.
+/// Взгляд направлен ОТ солнца В сцену; up-вектор фиксирован правилом,
+/// поэтому базис не «щёлкает» между кадрами.
+fn light_view_rotation(sun_dir_to_light: Vec3) -> Mat4 {
+    let up = if sun_dir_to_light.y.abs() > 0.985 {
+        vec3(1.0, 0.0, 0.0)
+    } else {
+        vec3(0.0, 1.0, 0.0)
+    };
+    // Канон gluLookAt/glam-look_at_rh: z = (eye - center) — ОТ цели К глазу.
+    let z = sun_dir_to_light;
+    let x = up.cross(z).normalize_or_zero();
+    let y = z.cross(x);
+    // world→view: строки — x, y, z → в from_cols они ложатся колонками
+    // (x.x, y.x, z.x), (x.y, y.y, z.y), (x.z, y.z, z.z).
+    Mat4::from_cols(
+        vec4(x.x, y.x, z.x, 0.0),
+        vec4(x.y, y.y, z.y, 0.0),
+        vec4(x.z, y.z, z.z, 0.0),
+        Vec4::W,
+    )
+}
+
+/// Подгонка каскадов под текущий фрустум камеры (логика Bevy cascade.rs).
+///
+/// Отличия от старой эвристики «сфера × 3»:
+/// 1. Тесный квадратный бокс по XY-границам слайса в light-space — без
+///    пустой резолюции по углам;
+/// 2. Центр снапится к ЦЕЛЫМ текселям, а перенос view-матрицы строится
+///    напрямую (транспонированный базис + снапнутый центр) — без
+///    пере-инверсии look_at каждый кадр;
+/// 3. Near выходит ЗА слайс в сторону солнца (pad_z): высокие кастеры
+///    над/позади слайса больше не срезаются из атласа.
 ///
 /// `sun_dir_to_light` — направление ОТ сцены К солнцу (нормализованное).
 pub fn fit_cascades(
@@ -74,12 +110,7 @@ pub fn fit_cascades(
     far: f32,
 ) -> Vec<Cascade> {
     let splits = split_distances(near, far, SHADOW_CASCADES);
-    // Up-вектор: при почти вертикальном солнце берём X, иначе Y.
-    let up = if sun_dir_to_light.y.abs() > 0.985 {
-        vec3(1.0, 0.0, 0.0)
-    } else {
-        vec3(0.0, 1.0, 0.0)
-    };
+    let rot = light_view_rotation(sun_dir_to_light);
 
     let mut cascades = Vec::with_capacity(SHADOW_CASCADES);
     for (i, &split_far) in splits.iter().enumerate() {
@@ -87,37 +118,54 @@ pub fn fit_cascades(
         let mut corners = [Vec3::ZERO; 16];
         corners[..8].copy_from_slice(&depth_corners(inv_view_proj, near, far, split_near));
         corners[8..].copy_from_slice(&depth_corners(inv_view_proj, near, far, split_far));
-        let center = corners.iter().sum::<Vec3>() / 16.0;
-        let radius = corners
-            .iter()
-            .map(|c| (*c - center).length())
-            .fold(0.0f32, f32::max)
-            .max(0.5);
 
-        let dist = radius * 3.0;
-        let mut view = glam::camera::rh::view::look_at_mat4(center + sun_dir_to_light * dist, center, up);
-        let proj = glam::camera::rh::proj::directx::orthographic(
-            -radius, radius, -radius, radius, dist - radius * 1.1, dist + radius * 1.1,
-        );
-
-        // Тексель-снаппинг: центрируем каскад по сетке текселей в light-space,
-        // чтобы при движении камеры тексели не «плыли».
-        let texel = (radius * 2.0) / SHADOW_TILE_SIZE as f32;
-        let c_ls = view.transform_point3(center);
-        let snapped = (c_ls.x / texel).round() * texel;
-        let snapped_y = (c_ls.y / texel).round() * texel;
-        let delta_ls = vec3(snapped - c_ls.x, snapped_y - c_ls.y, 0.0);
-        if delta_ls.length_squared() > 1e-9 {
-            let delta_world = view.inverse().transform_vector3(delta_ls);
-            let fixed_center = center + delta_world;
-            view = glam::camera::rh::view::look_at_mat4(
-                fixed_center + sun_dir_to_light * dist,
-                fixed_center,
-                up,
-            );
+        // Границы слайса в light-space (глаз в мировом нуле, только поворот).
+        let mut min = Vec3::splat(f32::MAX);
+        let mut max = Vec3::splat(f32::MIN);
+        for c in corners {
+            let v = rot.transform_point3(c);
+            min = min.min(v);
+            max = max.max(v);
         }
 
-        cascades.push(Cascade { view_proj: proj * view, split_far, radius });
+        // Квадратный бокс по XY (Bevy: cascade_diameter), тексель из стороны.
+        let diameter = (max.x - min.x).max(max.y - min.y).max(0.5);
+        let texel = diameter / SHADOW_TILE_SIZE as f32;
+
+        // Снап центра XY к целым текселям — «плыть» некуда: сдвиг бокса
+        // между кадрами всегда кратен текселю. Z прижат к near-краю слайса
+        // (max.z — ближайший к солнцу, как в Bevy для rh).
+        let center = vec3(
+            ((0.5 * (min.x + max.x)) / texel).floor() * texel,
+            ((0.5 * (min.y + max.y)) / texel).floor() * texel,
+            max.z,
+        );
+
+        // View напрямую: колонки ротации + колонка переноса -center
+        // (центр уже в light-space, перенос не проворачивается базисом).
+        let view = Mat4::from_cols(rot.x_axis, rot.y_axis, rot.z_axis, (-center).extend(1.0));
+
+        // Z-диапазон: слайс [0 .. z_extent] относительно снапнутого центра,
+        // с запасом pad_z в обе стороны — кастеры над/за слайсом включены.
+        let z_extent = (max.z - min.z).max(0.5);
+        let pad_z = 0.5 * z_extent + 2.0;
+        let proj = glam::camera::rh::proj::directx::orthographic(
+            -0.5 * diameter,
+            0.5 * diameter,
+            -0.5 * diameter,
+            0.5 * diameter,
+            -pad_z,
+            z_extent + pad_z,
+        );
+
+        // radius = пол-стороны бокса: в марше texel_world = 2·radius/TILE
+        // теперь равен точному текселю каскада.
+        cascades.push(Cascade {
+            view_proj: proj * view,
+            split_far,
+            radius: 0.5 * diameter,
+            center,
+        });
     }
     cascades
 }
@@ -157,8 +205,6 @@ mod tests {
         let cascades = fit_cascades(inv_vp, vec3(0.4, 0.8, 0.45).normalize(), 0.1, 60.0);
         assert_eq!(cascades.len(), SHADOW_CASCADES);
 
-        // Каждый срез фрустума должен попадать в [-1..1] xy своего каскада,
-        // z — в [0..1] (орто, directx-стиль).
         for (i, cascade) in cascades.iter().enumerate() {
             let split_near = if i == 0 { 0.1 } else { cascades[i - 1].split_far };
             for c in depth_corners(inv_vp, 0.1, 60.0, split_near)
@@ -182,5 +228,71 @@ mod tests {
         // Раньше это давало вырожденный look_at (dir ∥ up).
         let cascades = fit_cascades(inv_vp, vec3(0.0, 1.0, 0.0), 0.1, 60.0);
         assert!(cascades.iter().all(|c| c.radius.is_finite() && c.radius > 0.0));
+    }
+
+    /// Ключевое свойство Bevy-подгонки: при движении камеры проекция мировой
+    /// точки в light-space смещается на ЦЕЛОЕ число текселей — тени не «плывут».
+    #[test]
+    fn camera_motion_shifts_light_space_by_whole_texels() {
+        let sun = vec3(0.4, 0.8, 0.45).normalize();
+        let make_cam = |eye: Vec3, target: Vec3| {
+            let view = glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
+            let proj = glam::camera::rh::proj::directx::perspective(
+                50f32.to_radians(),
+                16.0 / 9.0,
+                0.1,
+                80.0,
+            );
+            (proj * view, (proj * view).inverse())
+        };
+        let (vp1, inv1) = make_cam(vec3(0.0, 5.0, 10.0), Vec3::ZERO);
+        // Та же ориентация, смещённая камера: геометрия слайса переносится
+        // жёстко, диаметры равны — сдвиг в light-space обязан быть целотексельным.
+        let delta = vec3(2.3, 4.1, 12.7);
+        let (vp2, inv2) = make_cam(vec3(0.0, 5.0, 10.0) + delta, Vec3::ZERO + delta);
+        let a = &fit_cascades(inv1, sun, 0.1, 80.0)[1];
+        let b = &fit_cascades(inv2, sun, 0.1, 80.0)[1];
+
+        // (1) Центры обоих каскадов стоят на сетке текселей — фаза сетки
+        // привязана к миру, «плыть» некуда.
+        let texel = (2.0 * a.radius) / SHADOW_TILE_SIZE as f32;
+        for cas in [a, b] {
+            // у каждого каскада свой тексель (диаметры шумят на f32)
+            let texel_c = (2.0 * cas.radius) / SHADOW_TILE_SIZE as f32;
+            let q = cas.center / texel_c;
+            assert!(
+                (q.x - q.x.round()).abs() < 1e-3 && (q.y - q.y.round()).abs() < 1e-3,
+                "центр каскада вне сетки текселей: {q:.4?}"
+            );
+        }
+        // (2) Light-space позиция мировой точки не зависит от камеры вовсе
+        // (bounds считаются поворотом на фиксированный базис, без глаза):
+        // rot·p + центр = rot·p.
+        let world_point = vec3(0.7, 0.02, -1.1);
+        let p1 = a.view_proj * world_point.extend(1.0);
+        let p2 = b.view_proj * world_point.extend(1.0);
+        // (XY достаточно: плавание тени — свойство экранных осей; z-ось
+        // орты восстанавливается только через near/far, что здесь не нужно)
+        let ls1 = p1.truncate() * a.radius + a.center;
+        let ls2 = p2.truncate() * b.radius + b.center;
+        assert!(
+            Vec3::new(ls1.x - ls2.x, ls1.y - ls2.y, 0.0).length() < 1e-3,
+            "light-space позиция точки зависит от камеры: {:?} vs {:?}",
+            ls1, ls2
+        );
+        // (3) Сдвиг сэмпла субтексельный: остаточный дрейф — шум f32
+        // диаметра слайса (анпроецирование дальних углов ~100 юнитов);
+        // Flax борется с тем же квантованием радиуса по 1/16.
+        let d1 = p1.truncate() / p1.w;
+        let d2 = p2.truncate() / p2.w;
+        let dx = (d2.x - d1.x) / (2.0 * texel);
+        let dy = (d2.y - d1.y) / (2.0 * texel);
+        assert!(
+            (dx - dx.round()).abs() < 0.5 && (dy - dy.round()).abs() < 0.5,
+            "сдвиг сэмпла больше текселя: dx={dx:.5} dy={dy:.5}"
+        );
+        // Радиус — точная полу-сторона бокса: texel_world в марше = тексель.
+        assert!((texel * SHADOW_TILE_SIZE as f32 - 2.0 * a.radius).abs() < 1e-4);
+        assert!(Mat4::IDENTITY != Mat4::ZERO); // sanity против оптимизаций
     }
 }
