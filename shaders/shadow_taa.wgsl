@@ -56,8 +56,9 @@ fn fs_resolve(in: VsOut) -> @location(0) f32 {
         return 1.0; // небо — тень не накапливается
     }
 
-    // Репроекция приёмника в прошлый кадр.
-    let ndc = vec3f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, depth * 2.0 - 1.0);
+    // Репроекция приёмника в прошлый кадр. NDC z в WebGPU уже [0,1] —
+    // без GL-ремапа depth*2-1 (иначе история сэмплится со сдвигом вдоль луча).
+    let ndc = vec3f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, depth);
     let p4 = frame.inv_view_proj * vec4f(ndc, 1.0);
     let world = p4.xyz / p4.w;
     let pc = frame.prev_view_proj * vec4f(world, 1.0);

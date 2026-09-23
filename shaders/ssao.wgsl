@@ -59,8 +59,9 @@ fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
 }
 
 // Реконструкция view-позиции пикселя (uv флипнут — переводим в NDC).
+// NDC z в WebGPU уже [0,1] — без GL-ремапа depth*2-1.
 fn view_pos(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x, 1.0 - uv.y, depth * 2.0 - 1.0);
+    let ndc = vec3f(uv.x, 1.0 - uv.y, depth);
     let p = frame.inv_view_proj * vec4f(ndc, 1.0);
     let world = p.xyz / p.w;
     return (frame.view * vec4f(world, 1.0)).xyz;

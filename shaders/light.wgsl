@@ -121,8 +121,9 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
     }
 
     // Реконструкция NDC: uv флипнут (текстурная ориентация), переводим обратно.
+    // NDC z в WebGPU уже [0,1] — без GL-ремапа depth*2-1.
     let ndc_uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-    let ndc = vec3f(ndc_uv * 2.0 - 1.0, depth * 2.0 - 1.0);
+    let ndc = vec3f(ndc_uv * 2.0 - 1.0, depth);
     let p4 = frame.inv_view_proj * vec4f(ndc, 1.0);
     let world = p4.xyz / p4.w;
 

@@ -196,7 +196,8 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
     if (depth >= 1.0) {
         return;
     }
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0);
+    // NDC z в WebGPU уже [0,1] — без GL-ремапа depth*2-1.
+    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth);
     let p4 = frame.inv_view_proj * vec4f(ndc, 1.0);
     let world = p4.xyz / p4.w;
 
