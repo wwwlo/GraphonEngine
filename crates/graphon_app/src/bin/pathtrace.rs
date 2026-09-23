@@ -266,7 +266,8 @@ fn lights() -> Vec<PointLight> {
 }
 
 fn sun() -> (Vec3, Vec3, f32) {
-    (vec3(-0.42, 0.78, 0.46).normalize(), vec3(1.0, 0.94, 0.86), 3.4)
+    // Как в world.rs: утреннее солнце 10:00, высота ≈29°, юго-восток.
+    (vec3(0.500, 0.487, 0.716).normalize(), vec3(1.0, 0.94, 0.86), 3.4)
 }
 
 fn sky_radiance(dir: Vec3) -> Vec3 {

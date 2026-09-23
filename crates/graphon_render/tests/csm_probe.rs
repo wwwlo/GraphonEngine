@@ -9,7 +9,7 @@ fn probe_cascade_projections() {
     );
     let proj = glam::camera::rh::proj::directx::perspective(50f32.to_radians(), 1280.0/720.0, 0.1, 80.0);
     let vp = proj * view;
-    let cascades = graphon_render::csm::fit_cascades(vp.inverse(), glam::vec3(-0.42, 0.78, 0.46).normalize(), 0.1, 80.0);
+    let cascades = graphon_render::csm::fit_cascades(vp.inverse(), glam::vec3(0.500, 0.487, 0.716).normalize(), 0.1, 80.0);
     let points = [
         ("origin", glam::vec3(0.0, 0.0, 0.0)),
         ("cube_top", glam::vec3(0.0, 1.6, 0.0)),

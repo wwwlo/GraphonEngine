@@ -18,12 +18,13 @@ const FAR: f32 = 80.0;
 /// Кадров прогрева на позу: истории TAA/теневого TAA сходятся (0.85^40 < 0.1%).
 const SETTLE_FRAMES: usize = 40;
 
-/// Точки пробы — верх плашек-приёмников вдоль тени куба (солнце ≈
-/// (-0.42, 0.78, 0.46), тень верха куба тянется до d≈2.4 от центра).
+/// Точки пробы — верх плашек-приёмников вдоль тени куба (солнце 10:00 ≈
+/// (0.500, 0.487, 0.716), высота ~29°; кончик тени куба ~d≈3.9 от центра —
+/// с учётом вылета углов верхней грани, повёрнутой на 0.6 рад).
 const POINTS: [(&str, Vec3); 3] = [
-    ("плашка в тени  d=1.5", vec3(1.0125, 0.02, -1.1085)),
-    ("плашка в тени  d=2.0", vec3(1.35, 0.02, -1.478)),
-    ("контроль свет  d=3.0", vec3(2.025, 0.02, -2.217)),
+    ("плашка в тени  d=1.5", vec3(-0.859, 0.02, -1.230)),
+    ("плашка в тени  d=2.0", vec3(-1.146, 0.02, -1.640)),
+    ("контроль свет  d=4.6", vec3(-2.636, 0.02, -3.772)),
 ];
 
 fn main() {
@@ -102,10 +103,11 @@ fn main() {
         }
         // Плашки-приёмники в зоне тени куба: тонкие кубики 0.3×0.01×0.3,
         // видимые из всех поз (замерный луч бьёт в их верх без перекрытий).
-        // d=1.5 и 2.0 — внутри тени куба (кончик ~2.4), d=3.0 — свет.
+        // d=1.5 и 2.0 — внутри тени куба (кончик ~3.9), d=4.6 — свет.
+        let scene_instance_count = world.instances.len();
         {
-            let dir = vec3(0.675, 0.0, -0.739);
-            for d in [1.5f32, 2.0, 3.0] {
+            let dir = vec3(-0.573, 0.0, -0.820);
+            for d in [1.5f32, 2.0, 4.6] {
                 let c = vec3(0.0, 0.8, 0.0) + dir * d;
                 let m = Mat4::from_translation(vec3(c.x, 0.005, c.z))
                     * Mat4::from_scale(vec3(0.3, 0.01, 0.3));
@@ -175,6 +177,13 @@ fn main() {
 
         let mut frame_samples = [0.0f32; POINTS.len()];
         for (si, (_, world_point)) in POINTS.iter().enumerate() {
+            // Луч замера может быть перекрыт геометрией сцены (плашки с
+            // подветренной стороны): в пиксель попадает чужая грань, а не
+            // плашка — такое измерение помечается NaN и вердикт не участвует.
+            if segment_blocked(&world, scene_instance_count, *pos, *world_point) {
+                frame_samples[si] = f32::NAN;
+                continue;
+            }
             let clip = snapshot.camera.view_proj * world_point.extend(1.0);
             let ndc = clip.truncate() / clip.w;
             let uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -211,21 +220,83 @@ fn main() {
             POINTS
                 .iter()
                 .zip(frame_samples)
-                .map(|((name, _), b)| format!("{name}={b:.3}"))
+                .map(|((name, _), b)| if b.is_nan() {
+                    format!("{name}=перекрыт")
+                } else {
+                    format!("{name}={b:.3}")
+                })
                 .collect::<Vec<_>>()
                 .join("  ")
         );
     }
 
-    // Вердикт: у стабильной тени межпозовая вариация мала.
+    // Вердикт: у стабильной тени межпозовая вариация мала (перекрытые
+    // измерения NaN не участвуют).
     log::info!("=== вердикт (taa={}) ===", if taa_on { "on" } else { "off" });
     for (si, (name, _)) in POINTS.iter().enumerate() {
-        let col: Vec<f32> = samples.iter().map(|s| s[si]).collect();
+        let col: Vec<f32> = samples
+            .iter()
+            .map(|s| s[si])
+            .filter(|v| v.is_finite())
+            .collect();
+        if col.is_empty() {
+            log::info!("{name}: все позы перекрыты — точки не видны с орбиты");
+            continue;
+        }
         let mn = col.iter().cloned().fold(f32::MAX, f32::min);
         let mx = col.iter().cloned().fold(f32::MIN, f32::max);
         let spread = if mx > 1e-4 { (mx - mn) / mx } else { 0.0 };
-        log::info!("{name}: min {mn:.3} max {mx:.3} разброс {:.0}%", spread * 100.0);
+        log::info!(
+            "{name}: min {mn:.3} max {mx:.3} разброс {:.0}% (поз {})",
+            spread * 100.0,
+            col.len()
+        );
     }
+}
+
+/// Перекрыт ли отрезок камера→точка геометрией сцены до `base_count`
+/// инстансов (плашки-приёмники и земля-плоскость не считаются): кубы —
+/// слагб-тест в локальном пространстве инстанса, сферы — квадратика.
+fn segment_blocked(world: &World, base_count: usize, eye: Vec3, point: Vec3) -> bool {
+    world.instances[..base_count].iter().enumerate().any(|(i, inst)| {
+        if i == 0 || inst.mesh == MeshId::Plane {
+            return false; // горизонтальная земля отрезок сверху не ловит
+        }
+        let inv = inst.transform.inverse();
+        let a = inv.transform_point3(eye);
+        let d = inv.transform_point3(point) - a;
+        match inst.mesh {
+            MeshId::Plane => false,
+            MeshId::Cube => {
+                let (mut t_min, mut t_max) = (0.0f32, 1.0f32);
+                for ax in 0..3 {
+                    let (o, dir) = (a[ax], d[ax]);
+                    if dir.abs() < 1e-9 {
+                        if o.abs() > 0.5 {
+                            return false;
+                        }
+                    } else {
+                        let (t0, t1) = ((-0.5 - o) / dir, (0.5 - o) / dir);
+                        t_min = t_min.max(t0.min(t1));
+                        t_max = t_max.min(t0.max(t1));
+                    }
+                }
+                t_min <= t_max
+            }
+            MeshId::Sphere => {
+                let dd = d.dot(d);
+                let b = a.dot(d);
+                let c = a.dot(a) - 1.0; // юнит-сфера
+                let disc = b * b - dd * c;
+                if disc < 0.0 {
+                    return false;
+                }
+                let sq = disc.sqrt();
+                let (t0, t1) = ((-b - sq) / dd, (-b + sq) / dd);
+                t1 >= 0.0 && t0 <= 1.0
+            }
+        }
+    })
 }
 
 /// Дамп теневого атласа (depth → серое по min/max, 1.0 = пусто) + возврат
@@ -353,9 +424,9 @@ fn cpu_replay(world: &World, snapshot: &graphon_render::RenderSnapshot, atlas: &
         csm.iter().map(|c| (c.radius * 100.0).round() / 100.0).collect::<Vec<_>>(),
         csm.iter().map(|c| (c.split_far * 100.0).round() / 100.0).collect::<Vec<_>>(),
     );
-    probe("плашка d=1.5  ", vec3(1.0125, 0.02, -1.1085));
-    probe("плашка d=2.0  ", vec3(1.35, 0.02, -1.478));
-    probe("контроль d=3.0", vec3(2.025, 0.02, -2.217));
+    probe("плашка d=1.5  ", vec3(-0.859, 0.02, -1.230));
+    probe("плашка d=2.0  ", vec3(-1.146, 0.02, -1.640));
+    probe("контроль d=4.6", vec3(-2.636, 0.02, -3.772));
 }
 
 fn save_png(path: &std::path::Path, rgba_bgra: &[u8]) {
