@@ -18,11 +18,12 @@
 
 // Тени — Tiny Glade (фаза 5b): марч и накопление живут в стадии shadow_taa
 // (экранное разрешение); здесь одна билинейная выборка накопленного поля.
-// debug_out: xy = uv внутри каскада, z = pos.z, w = индекс каскада.
+// debug_out: xy = uv внутри каскада (v = 0.5 − 0.5·ndc.y — конвенция атласа),
+// z = pos.z, w = индекс каскада.
 fn sample_shadow(screen_uv: vec2f, world: vec3f, view_dist: f32, debug_out: ptr<function, vec4f>) -> f32 {
     let idx = cascade_index(view_dist);
     let pos = frame.csm[idx] * vec4f(world, 1.0);
-    *debug_out = vec4f(pos.xy * 0.5 + 0.5, pos.z, f32(idx));
+    *debug_out = vec4f(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5, pos.z, f32(idx));
 
     return textureSampleLevel(shadow_vis, linear_sampler, screen_uv, 0.0).r;
 }

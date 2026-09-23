@@ -135,6 +135,22 @@ fn cascade_tile(k: u32) -> vec2f {
     return vec2f(f32(k % 2u), f32(k / 2u)) * 0.5;
 }
 
+// Дальняя/ближняя граница интервала каскада k в view-дистанции.
+// Крайние берутся из near/far камеры (misc.xy) — они же заполняют
+// csm_splits при отсутствующем солнце.
+fn cascade_split_far(k: u32) -> f32 {
+    if (k == 0u) { return frame.csm_splits.x; }
+    if (k == 1u) { return frame.csm_splits.y; }
+    if (k == 2u) { return frame.csm_splits.z; }
+    return frame.misc.y;
+}
+fn cascade_split_near(k: u32) -> f32 {
+    if (k == 0u) { return frame.misc.x; }
+    if (k == 1u) { return frame.csm_splits.x; }
+    if (k == 2u) { return frame.csm_splits.y; }
+    return frame.csm_splits.z;
+}
+
 // === Свет ===================================================================
 
 // Квадратичное затухание точечного света внутри радиуса.

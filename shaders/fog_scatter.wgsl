@@ -43,7 +43,10 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
         if (frame.sun_dir.w > 0.0) {
             let idx = cascade_index(view_z);
             let pos = frame.csm[idx] * vec4f(world, 1.0);
-            let uv_tile = (pos.xy * 0.5 + 0.5) * 0.5 + cascade_tile(idx);
+            // v = 0.5 − 0.5·ndc.y (строка 0 атласа = light-ndc y=+1), как в
+            // project_to_uv — иначе атлас читается зеркально по вертикали.
+            let uv_tile = vec2f(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5) * 0.5
+                + cascade_tile(idx);
             let z_ref = pos.z + 0.0015;
             let shadow = textureSampleCompareLevel(shadow_atlas, shadow_sampler, uv_tile, z_ref);
 

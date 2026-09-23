@@ -1,7 +1,7 @@
-//! `shadow_csm` — каскадные тени солнца в атлас 2048² (2×2 тайла).
+//! `shadow_csm` — каскадные тени солнца в атлас 4096² (2×2 тайла по 2048).
 //!
 //! Каждый каскад — свой depth-only пасс со своим вьюпортом-тайлом и своей
-//! матрицей cascade_vp (группа 0). PCF-сэмплинг — в light.wgsl.
+//! матрицей cascade_vp (группа 0). Сэмплинг атласа — в shadow_march.wgsl.
 
 use crate::csm::SHADOW_TILE_SIZE;
 use crate::stage::FrameContext;

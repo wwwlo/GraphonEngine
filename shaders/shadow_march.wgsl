@@ -17,6 +17,7 @@ const TILE: f32 = 2048.0;     // тайл каскада в атласе 2×2
 const TAPS: u32 = 12u;        // тапов полутени на пиксель
 const SOFT: f32 = 0.14;       // tan(угловой радиус солнца): полутень ∝ дистанции
 const GOLDEN: f32 = 2.399963;
+const BLEND: f32 = 0.15;      // хвост интервала каскада с блендом со следующим
 
 // «Линейный» сэмпл глубины атласа: билинейка вручную (textureSample
 // запрещён в неструктурном потоке, textureSampleLevel не работает с depth).
@@ -35,22 +36,10 @@ fn atlas_bilinear(uv_tile: vec2f) -> f32 {
     return mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
 }
 
-@fragment
-fn fs_march(in: VsOut) -> @location(0) f32 {
-    let dims = vec2f(textureDimensions(g_depth));
-    let pix = vec2i(in.uv * dims);
-    let depth = textureLoad(g_depth, pix, 0);
-    if (depth >= 1.0) {
-        return 1.0; // небо
-    }
-
-    // Приёмник из главной глубины (NDC z уже [0,1] — см. common.wgsl).
-    let world = world_pos(in.uv, depth);
-    let n = oct_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).xy);
-
-    // Выбор каскада — как в light.wgsl.
-    let view_dist = -(frame.view * vec4f(world, 1.0)).z;
-    let k = cascade_index(view_dist);
+// Вердикт каскада k для приёмника world с нормалью n.
+// Все сэмплы зажаты в СВОЙ тайл: у края тайла в билинейку и тапы иначе
+// подмешивались бы тексели соседнего каскада (тапы гуляют до ~50 текселей).
+fn march_cascade(world: vec3f, n: vec3f, k: u32, seed: f32) -> f32 {
     let vp = frame.csm[k];
 
     let radius = frame.csm_radii[k];
@@ -60,14 +49,21 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
 
     let c = vp * vec4f(shifted, 1.0);
     let z_r = c.z;
-    let uv = c.xy * 0.5 + 0.5;
-    let uv_tile = uv * 0.5 + cascade_tile(k);
+    // v = 0.5 − 0.5·ndc.y: строка 0 тайла хранит light-ndc y = +1 — та же
+    // конвенция, что project_to_uv; без переворота атлас читается зеркально.
+    let uv_tile = vec2f(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * 0.5 + cascade_tile(k);
+
+    // Границы своего тайла с отступом в полтекселя.
+    let half_tex = 0.5 / (TILE * 2.0);
+    let tile_lo = cascade_tile(k) + vec2f(half_tex);
+    let tile_hi = cascade_tile(k) + vec2f(0.5 - half_tex);
+    let uv_c = clamp(uv_tile, tile_lo, tile_hi);
     let depth_scale = 1.0 / abs(vp[2][2]);
 
     // Дуэт: линейный сэмпл — гладкая глубина блокера...
-    let d_lin = atlas_bilinear(uv_tile);
+    let d_lin = atlas_bilinear(uv_c);
     // ...point — вердикт о реальной геометрии в текселе (анти-acne).
-    let atlas_px = vec2i(uv_tile * vec2f(TILE * 2.0));
+    let atlas_px = vec2i(uv_c * vec2f(TILE * 2.0));
     let d_pnt = textureLoad(shadow_atlas, atlas_px, 0);
 
     // Блокер ближе приёмника по лучу → зазор отрицательный → тень.
@@ -89,14 +85,11 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
         return 1.0; // диск меньше текселя — блокер далеко/нет
     }
 
-    let texel_atlas = 1.0 / (TILE * 2.0);
     // Наклон приёмника относительно света: тап в стороне от приёмника лежит
     // на плоскости глубже/ближе — порог обязан расти с дистанцией тапа
     // (экстраполяция плоскости приёмника — суть дуэта линейный+point).
     let nl = clamp(dot(n, normalize(frame.sun_dir.xyz)), 0.2, 1.0);
     let tan_slope = sqrt(1.0 - nl * nl) / nl;
-    let seed = hash12(vec2f(f32(pix.x), f32(pix.y))
-        + vec2f(frame.params.x * 7.0, -frame.params.x * 13.0));
     let ang0 = seed * 6.2831853;
 
     var occluded = 0.0;
@@ -105,8 +98,7 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
         let ang = ang0 + fi * GOLDEN;
         let rr = sqrt((fi + seed * 0.5) / f32(TAPS)) * r_uv;
         let offset = vec2f(cos(ang), sin(ang)) * rr * 0.5;
-        let tap_uv = uv_tile + offset;
-        let d_tap = atlas_bilinear(clamp(tap_uv, vec2f(0.5 * texel_atlas), vec2f(1.0 - 0.5 * texel_atlas)));
+        let d_tap = atlas_bilinear(clamp(uv_tile + offset, tile_lo, tile_hi));
         // Ожидаемый порог:(world-шаг тапа) × наклон + тексельный минимум.
         let world_step = length(offset) * 2.0 * radius;
         let bias_tap = world_step * tan_slope + texel_world * 0.8;
@@ -115,4 +107,38 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
         }
     }
     return 1.0 - occluded / f32(TAPS);
+}
+
+@fragment
+fn fs_march(in: VsOut) -> @location(0) f32 {
+    let dims = vec2f(textureDimensions(g_depth));
+    let pix = vec2i(in.uv * dims);
+    let depth = textureLoad(g_depth, pix, 0);
+    if (depth >= 1.0) {
+        return 1.0; // небо
+    }
+
+    // Приёмник из главной глубины (NDC z уже [0,1] — см. common.wgsl).
+    let world = world_pos(in.uv, depth);
+    let n = oct_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).xy);
+
+    // Выбор каскада — как в light.wgsl.
+    let view_dist = -(frame.view * vec4f(world, 1.0)).z;
+    let k = cascade_index(view_dist);
+    let seed = hash12(vec2f(f32(pix.x), f32(pix.y))
+        + vec2f(frame.params.x * 7.0, -frame.params.x * 13.0));
+
+    var vis = march_cascade(world, n, k, seed);
+    // Хвост интервала каскада — плавный бленд со следующим: жёсткий
+    // переключатель виден линией (скачок плотности текселей ~2× и биаса).
+    // Оба вердикта с одним seed — шум в бленде коррелирован, TAA дожимает.
+    if (k < 3u) {
+        let far_k = cascade_split_far(k);
+        let band = BLEND * (far_k - cascade_split_near(k));
+        if (band > 0.0 && view_dist > far_k - band) {
+            let t = smoothstep(0.0, 1.0, (view_dist - (far_k - band)) / band);
+            vis = mix(vis, march_cascade(world, n, k + 1u, seed), t);
+        }
+    }
+    return vis;
 }
