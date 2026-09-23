@@ -1,0 +1,297 @@
+//! Дебаг-проба координат (клавиша `C`): точка под курсором (или в центре
+//! экрана при захваченной камере) во всех пространствах конвейера —
+//! `world`, `absolute world`, `object`, `screen`, `clip`.
+//!
+//! Проба — CPU-рейкаст по треугольникам процедурных мешей (`mesh::cpu_mesh`),
+//! то есть по той же геометрии, что рисует opaque-пасс: world-точка пробы
+//! обязана совпасть с картинкой. Иерархии трансформов и origin-shift в
+//! движке пока нет, поэтому absolute world всегда равна world — поле
+//! разойдётся с появлением parenting / camera-relative rendering.
+
+use glam::{Vec3, vec2, vec3};
+
+use graphon_render::mesh::{MeshId, cpu_mesh};
+
+use super::world::World;
+
+/// Результат пробы: одна точка во всех пространствах рендер-конвейера.
+pub struct CoordProbe {
+    /// Есть попадание в геометрию (мимо — точки не определены, см. `screen`).
+    pub hit: bool,
+    /// Индекс инстанса в `World::instances` (тот же порядок, что в extract).
+    pub object_index: usize,
+    /// Мировая позиция точки попадания.
+    pub world: Vec3,
+    /// Абсолютно-мировая позиция: без иерархии/origin-shift совпадает с
+    /// `world`; хранится отдельно — поля обязаны разъехаться одновременно
+    /// с появлением родителей у трансформов.
+    pub absolute_world: Vec3,
+    /// Точка в локальном пространстве объекта (`inv_model × world`).
+    pub object: Vec3,
+    /// Пиксель экрана, куда проецируется точка: физические пиксели, Y вниз.
+    /// Обратная проверка трансформов: совпадает с пикселем запроса.
+    pub screen: (f32, f32),
+    /// NDC после clip-деления: x, y ∈ [-1,1], z ∈ [0,1] (WebGPU).
+    pub clip: Vec3,
+}
+
+impl World {
+    /// Проба координат: луч из камеры через пиксель `pixel` (физические
+    /// пиксели окна, Y вниз) → ближайшее пересечение с инстансами.
+    /// Камера строится тем же кодом, что и в [`World::extract`].
+    pub fn probe(
+        &self,
+        pixel: (f32, f32),
+        size: (u32, u32),
+        fov_deg: f32,
+        near: f32,
+        far: f32,
+    ) -> CoordProbe {
+        let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
+        let (origin, view, proj) = self.camera(w / h, fov_deg, near, far);
+        let view_proj = proj * view;
+
+        // Пиксель → NDC: экранный Y растёт вниз, NDC — вверх.
+        let ndc = vec2(pixel.0 / w * 2.0 - 1.0, 1.0 - pixel.1 / h * 2.0);
+        // Неклипированные точки луча на near/far-плоскостях (z: 0 и 1).
+        // Деление на w вручную: glam::transform_point3 не делит (и требует
+        // аффинную матрицу, которой inv_view_proj не является).
+        let inv_view_proj = view_proj.inverse();
+        let p_near = unproject(inv_view_proj, ndc.extend(0.0));
+        let p_far = unproject(inv_view_proj, ndc.extend(1.0));
+        let dir = (p_far - p_near).normalize_or_zero();
+
+        let miss = CoordProbe {
+            hit: false,
+            object_index: usize::MAX,
+            world: Vec3::ZERO,
+            absolute_world: Vec3::ZERO,
+            object: Vec3::ZERO,
+            screen: (pixel.0, pixel.1),
+            clip: Vec3::ZERO,
+        };
+        let Some((t, object_index)) = self.pick(origin, dir) else {
+            return miss;
+        };
+
+        let world = origin + dir * t;
+        let clip4 = view_proj * world.extend(1.0);
+        let clip = vec3(clip4.x / clip4.w, clip4.y / clip4.w, clip4.z / clip4.w);
+        CoordProbe {
+            hit: true,
+            object_index,
+            world,
+            absolute_world: world,
+            object: self.instances[object_index].transform.inverse().transform_point3(world),
+            screen: ((clip.x + 1.0) * 0.5 * w, (1.0 - clip.y) * 0.5 * h),
+            clip,
+        }
+    }
+
+    /// Ближайшее пересечение луча с инстансами: bounding-сфера отсекает
+    /// дальние объекты, треугольники (Мёллер–Трумбор) уточняют.
+    /// Возвращает (t вдоль луча, индекс инстанса).
+    fn pick(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
+        let mut best: Option<(f32, usize)> = None;
+        for (index, inst) in self.instances.iter().enumerate() {
+            let model = inst.transform;
+            let center = model.transform_point3(Vec3::ZERO);
+            let radius = mesh_bounds_radius(inst.mesh) * max_column_norm(model);
+            // Дискриминант луч-сферы < 0 — луч гарантированно мимо.
+            let oc = origin - center;
+            let b = oc.dot(dir);
+            let c = oc.length_squared() - radius * radius;
+            if b * b < c {
+                continue;
+            }
+            // Луч в локаль без нормализации направления — t остаётся в
+            // мировых единицах и сравним между инстансами.
+            let inv = model.inverse();
+            let local_o = inv.transform_point3(origin);
+            let local_d = inv.transform_vector3(dir);
+            let mesh = cpu_mesh(inst.mesh);
+            for tri in mesh.indices.chunks_exact(3) {
+                let a = position(&mesh.vertices[tri[0] as usize]);
+                let v1 = position(&mesh.vertices[tri[1] as usize]);
+                let v2 = position(&mesh.vertices[tri[2] as usize]);
+                if let Some(t) = ray_triangle(local_o, local_d, a, v1, v2) {
+                    if best.is_none_or(|(best_t, _)| t < best_t) {
+                        best = Some((t, index));
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+fn position(vertex: &[f32; 6]) -> Vec3 {
+    vec3(vertex[0], vertex[1], vertex[2])
+}
+
+/// Обратное проецирование точки NDC в мир: полное 4D-умножение + деление на w.
+fn unproject(m: glam::Mat4, ndc: Vec3) -> Vec3 {
+    let p = m * ndc.extend(1.0);
+    p.truncate() / p.w
+}
+
+/// Радиус описывающей сферы меша в локальном пространстве (до модель-матрицы).
+fn mesh_bounds_radius(mesh: MeshId) -> f32 {
+    match mesh {
+        MeshId::Plane => 0.5f32.hypot(0.5), // квад ±0.5 по XZ
+        MeshId::Cube => (0.75f32).sqrt(),   // ребро 1: √3/2
+        MeshId::Sphere => 1.0,
+    }
+}
+
+/// Консервативный масштаб единичной сферы модель-матрицей — норма самой
+/// «растягивающей» колонны 3×3 (оценка сверху макс. сингулярного числа).
+fn max_column_norm(model: glam::Mat4) -> f32 {
+    model
+        .x_axis
+        .truncate()
+        .length()
+        .max(model.y_axis.truncate().length())
+        .max(model.z_axis.truncate().length())
+}
+
+/// Мёллер–Трумбор, двусторонний. `dir` может быть ненормализован —
+/// t считается в единицах его длины.
+fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-9 {
+        return None; // луч параллелен плоскости треугольника
+    }
+    let inv_det = 1.0 / det;
+    let s = o - a;
+    let u = s.dot(p) * inv_det;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = d.dot(q) * inv_det;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(q) * inv_det;
+    (t > 1e-4).then_some(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CoordProbe;
+    use crate::world::World;
+    use glam::vec3;
+
+    const FOV: f32 = 50.0;
+    const NEAR: f32 = 0.1;
+    const FAR: f32 = 80.0;
+    const SIZE: (u32, u32) = (1280, 720);
+    const CENTER: (f32, f32) = (640.0, 360.0);
+
+    fn probe_at(world: &World, pixel: (f32, f32)) -> CoordProbe {
+        world.probe(pixel, SIZE, FOV, NEAR, FAR)
+    }
+
+    /// Луч в центр сцены: попадание в землю (прыгающий куб заранее уведён
+    /// установкой времени), world в плоскости y=0, absolute = world,
+    /// screen возвращается в пиксель запроса, clip в границах NDC.
+    #[test]
+    fn center_ray_hits_ground() {
+        let mut world = World::new();
+        world.time_s = 1.15; // прыгающий куб уходит из центра кадра
+        world.update(1.0 / 60.0);
+        world.set_free_camera(vec3(4.0, 5.0, 8.0), vec3(4.0, 0.0, 2.0));
+
+        let probe = probe_at(&world, CENTER);
+        assert!(probe.hit, "луч в центр сцены обязан попасть в землю");
+        assert_eq!(probe.object_index, 0, "первым на пути — земля");
+        assert!(probe.world.y.abs() < 1e-4, "world на плоскости: {:?}", probe.world);
+        assert_eq!(probe.absolute_world, probe.world, "иерархии нет — abs = world");
+        // Локаль земли: квад ±0.5, растянутый на 24 по XZ.
+        assert!(probe.object.x.abs() <= 0.5 && probe.object.z.abs() <= 0.5);
+        assert!(probe.object.y.abs() < 1e-5, "локальный Y земли — 0");
+        assert!(
+            (probe.screen.0 - CENTER.0).abs() < 0.5 && (probe.screen.1 - CENTER.1).abs() < 0.5,
+            "кругосветка world→screen обязана вернуть пиксель запроса: {:?}",
+            probe.screen
+        );
+        assert!((-1.0..=1.0).contains(&probe.clip.x));
+        assert!((-1.0..=1.0).contains(&probe.clip.y));
+        assert!((0.0..=1.0).contains(&probe.clip.z), "WebGPU: z ∈ [0,1]");
+    }
+
+    /// Точка на кубе: локальные координаты лежат на грани (одна компонента
+    /// = ±0.5), остальные внутри.
+    #[test]
+    fn cube_hit_is_on_local_face() {
+        let mut world = World::new();
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        // Взгляд по -Z ровно на куб (инстанс 1) в его центре по Y.
+        world.set_free_camera(vec3(0.0, 0.8, 5.0), vec3(0.0, 0.8, 0.0));
+
+        let probe = probe_at(&world, CENTER);
+        assert_eq!(probe.object_index, 1, "глиняный куб в центре кадра");
+        let l = probe.object;
+        assert!(
+            ((l.abs().max_element()) - 0.5).abs() < 1e-3,
+            "точка обязана лежать на грани: {l:?}"
+        );
+        assert!(l.abs().max_element() <= 0.5 + 1e-3, "внутри куба: {l:?}");
+    }
+
+    /// Произвольный пиксель: world→screen замыкается в тот же пиксель.
+    #[test]
+    fn screen_roundtrip_any_pixel() {
+        let mut world = World::new();
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        world.set_free_camera(vec3(4.0, 5.0, 8.0), vec3(4.0, 0.0, 2.0));
+
+        for pixel in [(400.0, 250.0), (900.0, 500.0), (1279.0, 719.0)] {
+            let probe = probe_at(&world, pixel);
+            assert!(probe.hit, "пиксель {pixel:?}: земля занимает весь низ кадра");
+            assert!(
+                (probe.screen.0 - pixel.0).abs() < 0.5 && (probe.screen.1 - pixel.1).abs() < 0.5,
+                "пиксель {pixel:?} → screen {:?}",
+                probe.screen
+            );
+        }
+    }
+
+    /// Луч в небо: попадания нет, все точки не определены, screen = запрос.
+    #[test]
+    fn sky_ray_misses() {
+        let mut world = World::new();
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        // Строго вверх look_at'у нельзя (dir ∥ up → вырожденная матрица),
+        // поэтому почти вертикальный луч; стартуем выше куба (его верх 1.6).
+        world.set_free_camera(vec3(0.0, 2.5, 0.0), vec3(0.1, 30.0, 0.0));
+
+        let probe = probe_at(&world, CENTER);
+        assert!(!probe.hit);
+        assert_eq!(probe.screen, CENTER);
+    }
+
+    /// Ближайшее пересечение побеждает: луч сквозь эмиттер к земле —
+    /// Hit по эмиттеру (инстанс 4), а не по земле за ним.
+    #[test]
+    fn nearest_hit_wins() {
+        let mut world = World::new();
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        // Эмиттер в (0.4, 0.35, 2.7): взгляд на него сверху-спереди
+        // (строго вниз нельзя — dir ∥ up вырождает look_at).
+        world.set_free_camera(vec3(0.4, 2.5, 3.3), vec3(0.4, 0.35, 2.7));
+
+        let probe = probe_at(&world, CENTER);
+        assert!(probe.hit);
+        assert_eq!(probe.object_index, 4, "эмиттер ближе земли");
+        assert!(probe.world.y > 0.4, "точка на сфере, не на земле: {:?}", probe.world);
+    }
+}

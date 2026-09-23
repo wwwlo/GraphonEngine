@@ -6,28 +6,8 @@
 // (радиус ∝ дистанции приёмник-блокер — контактное затвердевание).
 // Шум тапов вращается по кадру — дожимает теневой TAA (shadow_taa.wgsl).
 
-struct Frame {
-    view_proj: mat4x4f,
-    inv_view_proj: mat4x4f,
-    view: mat4x4f,
-    inv_view: mat4x4f,
-    camera_pos: vec4f,
-    params: vec4f,
-    misc: vec4f,
-    sun_dir: vec4f,
-    sun_color: vec4f,
-    ambient_sky: vec4f,
-    ambient_ground: vec4f,
-    csm_splits: vec4f,
-    csm_radii: vec4f,
-    csm: array<mat4x4f, 4>,
-    prev_view_proj: mat4x4f,
-    taa: vec4f,         // w = вес истории теневого TAA
-    fog: vec4f,
-    post: vec4f,
-}
+#import "common.wgsl"
 
-@group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var g_depth: texture_depth_2d;
 @group(1) @binding(1) var shadow_atlas: texture_depth_2d;
 @group(1) @binding(2) var g_normal_rough: texture_2d<f32>;
@@ -37,22 +17,6 @@ const TILE: f32 = 2048.0;     // тайл каскада в атласе 2×2
 const TAPS: u32 = 12u;        // тапов полутени на пиксель
 const SOFT: f32 = 0.14;       // tan(угловой радиус солнца): полутень ∝ дистанции
 const GOLDEN: f32 = 2.399963;
-
-fn oct_decode(enc: vec2f) -> vec3f {
-    var p = enc * 2.0 - 1.0;
-    var z = 1.0 - abs(p.x) - abs(p.y);
-    if (z < 0.0) {
-        p = (vec2f(1.0) - abs(vec2f(p.y, p.x)))
-            * vec2f(select(1.0, -1.0, p.x < 0.0), select(1.0, -1.0, p.y < 0.0));
-    }
-    return normalize(vec3f(p, z));
-}
-
-fn hash12(p: vec2f) -> f32 {
-    var p3 = fract(vec3f(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
 
 // «Линейный» сэмпл глубины атласа: билинейка вручную (textureSample
 // запрещён в неструктурном потоке, textureSampleLevel не работает с depth).
@@ -71,21 +35,6 @@ fn atlas_bilinear(uv_tile: vec2f) -> f32 {
     return mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
 }
 
-struct VsOut {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
-};
-
-@vertex
-fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
-    var p = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
-    let xy = p[vi];
-    var out: VsOut;
-    out.pos = vec4f(xy, 0.0, 1.0);
-    out.uv = vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
-    return out;
-}
-
 @fragment
 fn fs_march(in: VsOut) -> @location(0) f32 {
     let dims = vec2f(textureDimensions(g_depth));
@@ -95,22 +44,13 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
         return 1.0; // небо
     }
 
-    // Приёмник из главной глубины. WebGPU NDC z уже в [0,1] — НЕ GL-овский
-    // depth*2-1: из-за него точка уезжала вдоль луча и тени «пропадали».
-    let ndc = vec3f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, depth);
-    let p4 = frame.inv_view_proj * vec4f(ndc, 1.0);
-    let world = p4.xyz / p4.w;
-
-    let g1 = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0);
-    let n_view = oct_decode(g1.xy);
-    let n = normalize((frame.inv_view * vec4f(n_view, 0.0)).xyz);
+    // Приёмник из главной глубины (NDC z уже [0,1] — см. common.wgsl).
+    let world = world_pos(in.uv, depth);
+    let n = oct_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).xy);
 
     // Выбор каскада — как в light.wgsl.
     let view_dist = -(frame.view * vec4f(world, 1.0)).z;
-    var k = 3u;
-    if (view_dist <= frame.csm_splits.x) { k = 0u; }
-    else if (view_dist <= frame.csm_splits.y) { k = 1u; }
-    else if (view_dist <= frame.csm_splits.z) { k = 2u; }
+    let k = cascade_index(view_dist);
     let vp = frame.csm[k];
 
     let radius = frame.csm_radii[k];
@@ -121,8 +61,7 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
     let c = vp * vec4f(shifted, 1.0);
     let z_r = c.z;
     let uv = c.xy * 0.5 + 0.5;
-    let tile = vec2f(f32(k % 2u), f32(k / 2u)) * 0.5;
-    let uv_tile = uv * 0.5 + tile;
+    let uv_tile = uv * 0.5 + cascade_tile(k);
     let depth_scale = 1.0 / abs(vp[2][2]);
 
     // Дуэт: линейный сэмпл — гладкая глубина блокера...

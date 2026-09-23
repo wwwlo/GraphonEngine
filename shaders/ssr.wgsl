@@ -6,73 +6,13 @@
 // compute-компакция собирает их в список, и BVH-фолбэк трассирует только
 // промахи (см. ssr_fallback.wgsl).
 
-struct Frame {
-    view_proj: mat4x4f,
-    inv_view_proj: mat4x4f,
-    view: mat4x4f,
-    inv_view: mat4x4f,
-    camera_pos: vec4f,
-    params: vec4f,
-    misc: vec4f,        // near, far, aspect, shadow_debug
-    sun_dir: vec4f,
-    sun_color: vec4f,
-    ambient_sky: vec4f,
-    ambient_ground: vec4f,
-    csm_splits: vec4f,
-    csm_radii: vec4f,
-    csm: array<mat4x4f, 4>,
-    prev_view_proj: mat4x4f,
-    taa: vec4f,
-    fog: vec4f,
-    post: vec4f,        // x = cas_strength, y = ssr
-}
+#import "common.wgsl"
 
-@group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var scene: texture_2d<f32>;
 @group(1) @binding(1) var g_depth: texture_depth_2d;
 @group(1) @binding(2) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(3) var g_metal: texture_2d<f32>;
 @group(1) @binding(4) var linear_sampler: sampler;
-
-fn oct_decode(enc: vec2f) -> vec3f {
-    var p = enc * 2.0 - 1.0;
-    var z = 1.0 - abs(p.x) - abs(p.y);
-    if (z < 0.0) {
-        p = (vec2f(1.0) - abs(vec2f(p.y, p.x)))
-            * vec2f(select(1.0, -1.0, p.x < 0.0), select(1.0, -1.0, p.y < 0.0));
-    }
-    return normalize(vec3f(p, z));
-}
-
-// NDC z в WebGPU уже [0,1] — без GL-ремапа depth*2-1.
-fn view_pos(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x, 1.0 - uv.y, depth);
-    let p = frame.inv_view_proj * vec4f(ndc, 1.0);
-    let world = p.xyz / p.w;
-    return (frame.view * vec4f(world, 1.0)).xyz;
-}
-
-// Проекция view-точки в экранные uv (текстурная ориентация, v вниз).
-fn project_to_uv(view_p: vec3f) -> vec2f {
-    let clip = frame.view_proj * frame.inv_view * vec4f(view_p, 1.0);
-    let ndc = clip.xy / clip.w;
-    return vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-}
-
-struct VsOut {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
-};
-
-@vertex
-fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
-    var p = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
-    let xy = p[vi];
-    var out: VsOut;
-    out.pos = vec4f(xy, 0.0, 1.0);
-    out.uv = vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
-    return out;
-}
 
 struct SsOut {
     @location(0) color: vec4f,   // reflect = scene + отражение
@@ -169,12 +109,10 @@ fn fs_ssr(in: VsOut) -> SsOut {
         let f0 = mix(vec3f(0.04), vec3f(1.0), metal);
         // Френель Шлика по углу взгляда.
         let cos_theta = clamp(dot(n_view, v_dir), 0.0, 1.0);
-        let fresnel = f0 + (vec3f(1.0) - f0) * pow(1.0 - cos_theta, 5.0);
+        let fresnel = fresnel_schlick(cos_theta, f0);
 
         let reflected = textureSampleLevel(scene, linear_sampler, hit_uv, 0).rgb;
-        // Затухание к краям экрана (промахи за кадром дают швы).
-        let edge = clamp(min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y)) * 6.0, 0.0, 1.0);
-        reflection = reflected * fresnel * edge;
+        reflection = reflected * fresnel * edge_fade(hit_uv, 6.0);
     }
 
     out.color = vec4f(color + reflection, 1.0);

@@ -20,10 +20,17 @@ pub enum DebugView {
     Velocity,
     MaterialMask,
     Gi,
+    /// Накопленное теневое поле (выход shadow_taa): 0 = тень, 1 = свет.
+    ShadowVis,
+    /// Каскадные полосы (k→цвет) × затенённость — границы каскадов и тень разом.
+    ShadowCascades,
+    /// Path-трассировщик (webray-style): прогрессивное накопление, тени и
+    /// затенение из light transport. Сходимость при неподвижной камере.
+    PathTrace,
 }
 
 impl DebugView {
-    pub const ALL: [DebugView; 12] = [
+    pub const ALL: [DebugView; 15] = [
         DebugView::Final,
         DebugView::Unlit,
         DebugView::Depth,
@@ -36,6 +43,9 @@ impl DebugView {
         DebugView::Velocity,
         DebugView::MaterialMask,
         DebugView::Gi,
+        DebugView::ShadowVis,
+        DebugView::ShadowCascades,
+        DebugView::PathTrace,
     ];
 
     pub fn next(self) -> Self {
@@ -57,6 +67,9 @@ impl DebugView {
             DebugView::Velocity => "velocity",
             DebugView::MaterialMask => "material_mask",
             DebugView::Gi => "gi",
+            DebugView::ShadowVis => "shadow_vis",
+            DebugView::ShadowCascades => "shadow_cascades",
+            DebugView::PathTrace => "path_trace",
         }
     }
 }

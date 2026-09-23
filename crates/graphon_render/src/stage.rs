@@ -62,6 +62,7 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "volumetric_fog", run: crate::passes::volumetric_fog::run },
         Stage { name: "forward_transparent", run: crate::passes::forward::run },
         Stage { name: "taa", run: crate::passes::taa::run },
+        Stage { name: "path_trace", run: crate::passes::pathtrace::run },
         Stage { name: "post_composite", run: crate::passes::post::run_composite },
         Stage { name: "cas_sharpen", run: crate::passes::post::run_cas },
         Stage { name: "blit_to_swapchain", run: crate::passes::blit::run },
@@ -69,11 +70,13 @@ pub fn default_stages() -> Vec<Stage> {
 }
 
 /// Плотность тумана у земли и высотный спад (фаза 2b, глобальные настройки).
-pub const FOG_DENSITY: f32 = 0.012;
+/// 0.012→0.004: туман рассеивает солнце, и с intensity 8.0 его инскаттер
+/// заливал контраст тень/свет розовой дымкой (0.012 — исходная плотность).
+pub const FOG_DENSITY: f32 = 0.004;
 pub const FOG_HEIGHT_FALLOFF: f32 = 0.15;
 
 /// Собирает Frame-uniform в f32-массив (побайтно зеркалит Frame в shaders/*.wgsl;
-/// 192 × f32 = 768 байт — см. resources::FRAME_UNIFORM_SIZE).
+/// 196 × f32 = 784 байт — см. resources::FRAME_UNIFORM_SIZE).
 #[allow(clippy::too_many_arguments)]
 fn build_frame_uniform(
     snapshot: &RenderSnapshot,
@@ -88,6 +91,8 @@ fn build_frame_uniform(
     output_size: (u32, u32),
     cas_enabled: bool,
     shadow_history: bool,
+    frame_index: u64,
+    pt_reset: bool,
 ) -> Vec<f32> {
     let mut u = Vec::with_capacity(320);
     fn mat(u: &mut Vec<f32>, m: &Mat4) {
@@ -155,6 +160,16 @@ fn build_frame_uniform(
     let gi_on = if snapshot.gi_enabled { 1.0 } else { 0.0 };
     let rcas = if cas_enabled && !native { RCAS_SHARPNESS } else { 0.0 };
     v4(&mut u, cas_strength, ssr_on, gi_on, rcas);
+    // shadows: x = сила тени (фототест A/B: 0 = без тени, свет тот же);
+    // y = номер кадра (сид RNG path tracer'а), z = reset накопления PT.
+    let shadow_strength = if snapshot.shadows_enabled { 1.0 } else { 0.0 };
+    v4(
+        &mut u,
+        shadow_strength,
+        frame_index as f32,
+        if pt_reset { 1.0 } else { 0.0 },
+        0.0,
+    );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }
@@ -218,59 +233,107 @@ fn build_instance_record(instance: &InstanceSnapshot, mesh: MeshId) -> Vec<f32> 
     u
 }
 
-/// Сцена для GI-фолбэка (фаза 5): прокси + BVH в одном f32-плоском буфере.
+/// Сцена для GI-фолбэка и path-трассировщика (фаза 5): прокси + BVH +
+/// материалы в одном f32-плоском буфере.
 /// Раскладка (vec4-слоты): [0] заголовок (ns, nb, num_nodes, 0); сферы по
 /// 1 vec4; OBB по 4 vec4 (inv_model, column-major); узлы BVH — интерьер 2
 /// vec4 `[min, left], [max, right]`, лист 4 vec4 `[min, -1], [max, count],
-/// [id0..id3], [пад]`. id < ns → сфера, иначе OBB (id−ns). Земля — неявная
-/// плоскость y=0 в шейдере. Раскладка зеркалится в shaders/gi_trace.wgsl.
+/// [id0..id3], [пад]`; далее материалы — по 2 vec4 на прокси в порядке
+/// геометрии (сначала ns сфер, потом nb боксов): `[albedo.rgb, metal]`,
+/// `[albedo·emissive_intensity, 0]`. База секции материалов — в заголовке
+/// `[0].w` (узлы BVH разного размера — из счётчиков её не вывести).
+/// id < ns → сфера, иначе OBB (id−ns).
+/// Земля — неявная плоскость y=0 в шейдере (шахматка — там же).
+/// Раскладка зеркалится в shaders/gi_trace.wgsl и shaders/proxies.wgsl.
 pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
+    // Два прохода — сначала все сферы, затем все боксы: id прокси в BVH
+    // обязан совпадать с секциями буфера (id < ns → сфера, иначе бокс
+    // id−ns). Порядок инстансов сцены смешан, поэтому один проход давал
+    // чужие id (латентный баг GI/SSR-фолбэков — path tracer его вскрыл).
     let mut spheres: Vec<[f32; 4]> = Vec::new();
+    let mut sphere_mats: Vec<[f32; 4]> = Vec::new();
     let mut boxes: Vec<[f32; 4]> = Vec::new();
+    let mut box_mats: Vec<[f32; 4]> = Vec::new();
     let mut aabbs: Vec<Aabb> = Vec::new();
 
+    // Материальная пара прокси: [albedo, metal], [emissive, 0]
+    // (emissive = albedo × интенсивность, как пишет GBuffer-пасс).
+    let material_of = |inst: &InstanceSnapshot| {
+        (
+            [
+                inst.material.albedo.x,
+                inst.material.albedo.y,
+                inst.material.albedo.z,
+                inst.material.metalness,
+            ],
+            [
+                inst.material.albedo.x * inst.material.emissive_intensity,
+                inst.material.albedo.y * inst.material.emissive_intensity,
+                inst.material.albedo.z * inst.material.emissive_intensity,
+                0.0,
+            ],
+        )
+    };
+
     for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
-        match inst.mesh {
-            MeshId::Sphere => {
-                let c = (inst.model.w_axis).truncate();
-                let r = inst.model.x_axis.length();
-                spheres.push([c.x, c.y, c.z, r]);
-                aabbs.push(Aabb {
-                    min: [c.x - r, c.y - r, c.z - r],
-                    max: [c.x + r, c.y + r, c.z + r],
-                });
-            }
-            MeshId::Cube => {
-                let inv = inst.model.inverse();
-                let mut aabb = Aabb { min: [f32::MAX; 3], max: [f32::MIN; 3] };
-                for x in [-0.5f32, 0.5] {
-                    for y in [-0.5f32, 0.5] {
-                        for z in [-0.5f32, 0.5] {
-                            let p = inv * vec4(x, y, z, 1.0);
-                            let p = p.truncate() / p.w;
-                            for a in 0..3 {
-                                aabb.min[a] = aabb.min[a].min(p[a]);
-                                aabb.max[a] = aabb.max[a].max(p[a]);
-                            }
-                        }
+        if inst.mesh != MeshId::Sphere {
+            continue;
+        }
+        let (mat, em) = material_of(inst);
+        let c = (inst.model.w_axis).truncate();
+        let r = inst.model.x_axis.length();
+        spheres.push([c.x, c.y, c.z, r]);
+        sphere_mats.push(mat);
+        sphere_mats.push(em);
+        aabbs.push(Aabb {
+            min: [c.x - r, c.y - r, c.z - r],
+            max: [c.x + r, c.y + r, c.z + r],
+        });
+    }
+
+    for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+        if inst.mesh != MeshId::Cube {
+            continue;
+        }
+        let (mat, em) = material_of(inst);
+        // Мировой AABB куба: углы единичного меша через model (не inverse —
+        // инвертированная матрица давала вырожденный бокс не на месте,
+        // узлы BVH не содержали реальный куб и лучи его промахивались).
+        let mut aabb = Aabb { min: [f32::MAX; 3], max: [f32::MIN; 3] };
+        for x in [-0.5f32, 0.5] {
+            for y in [-0.5f32, 0.5] {
+                for z in [-0.5f32, 0.5] {
+                    let p = inst.model * vec4(x, y, z, 1.0);
+                    let p = p.truncate() / p.w;
+                    for a in 0..3 {
+                        aabb.min[a] = aabb.min[a].min(p[a]);
+                        aabb.max[a] = aabb.max[a].max(p[a]);
                     }
                 }
-                boxes.extend_from_slice(&inv.to_cols_array_2d().map(|c| [c[0], c[1], c[2], c[3]]));
-                aabbs.push(aabb);
             }
-            MeshId::Plane => {}
         }
+        boxes.extend_from_slice(&inst.model.inverse().to_cols_array_2d().map(|c| [c[0], c[1], c[2], c[3]]));
+        box_mats.push(mat);
+        box_mats.push(em);
+        aabbs.push(aabb);
     }
 
     let tree = bvh::build(&aabbs);
-    let mut v = Vec::with_capacity(4 + spheres.len() + boxes.len() + tree.nodes.len() * 4);
+    let mut v = Vec::with_capacity(
+        4 + spheres.len() + boxes.len() + tree.nodes.len()
+            + sphere_mats.len() + box_mats.len(),
+    );
     v.push(spheres.len() as f32);
     v.push(boxes.len() as f32 / 4.0);
     v.push(tree.node_count() as f32);
+    // База секции материалов в vec4-слотах: узлы BVH разного размера
+    // (интерьер 2 vec4, лист 4), из заголовка её не вывести — пишем явно.
     v.push(0.0);
     v.extend(spheres.iter().flat_map(|s| s.iter().copied()));
     v.extend(boxes.iter().flat_map(|b| b.iter().copied()));
     v.extend(tree.nodes.iter().flat_map(|n| n.iter().copied()));
+    v[3] = (v.len() / 4) as f32;
+    v.extend(sphere_mats.iter().chain(box_mats.iter()).flat_map(|m| m.iter().copied()));
     v
 }
 
@@ -343,6 +406,8 @@ pub struct Renderer {
     prev_view_proj: Option<Mat4>,
     /// Каскады прошлого кадра (репроекция теневого TAA, фаза 5b).
     prev_csm: Option<[Mat4; 4]>,
+    /// Ключ кадра для reset накопления path tracer'а: камера + режим.
+    pt_prev_key: Option<u64>,
     /// Масштаб внутреннего рендера (фаза 3: апскейл; 1.0 = натив).
     render_scale: f32,
 }
@@ -373,6 +438,7 @@ impl Renderer {
             shadow_mesh_ids_written: false,
             prev_view_proj: None,
             prev_csm: None,
+            pt_prev_key: None,
             render_scale: scale,
         }
     }
@@ -452,6 +518,13 @@ impl Renderer {
             1.0
         };
 
+        // Path tracer: reset накопления при движении камеры и при входе в
+        // режим (анимация сцены не сбрасывает — сойдшийся кадр показывает
+        // «призраки» траекторий, см. комментарий pathtrace.wgsl).
+        let pt_key = pt_scene_key(snapshot);
+        let pt_reset = self.pt_prev_key != Some(pt_key);
+        self.pt_prev_key = Some(pt_key);
+
         let frame_uniform = build_frame_uniform(
             snapshot,
             &csm,
@@ -465,6 +538,8 @@ impl Renderer {
             target_size,
             snapshot.cas_enabled,
             self.prev_csm.is_some(),
+            self.frame_index,
+            pt_reset,
         );
         if self.frame_index == 0 {
             log::info!(
@@ -619,6 +694,16 @@ impl Renderer {
         self.resources.shadow_atlas_texture()
     }
 
+    /// Главная глубина (диагностика: CPU-реплей SSAO).
+    pub fn main_depth(&self) -> &wgpu::Texture {
+        &self.resources.rt.depth_tex
+    }
+
+    /// GBuffer1 (нормали, диагностика CPU-реплея).
+    pub fn main_gbuffer1(&self) -> &wgpu::Texture {
+        &self.resources.rt.gbuffer1_tex
+    }
+
 
 }
 
@@ -660,5 +745,109 @@ fn debug_view_uniform_index(view: DebugView) -> f32 {
         DebugView::Velocity => 9.0,
         DebugView::MaterialMask => 10.0,
         DebugView::Gi => 11.0,
+        DebugView::ShadowVis => 12.0,
+        DebugView::ShadowCascades => 13.0,
+        DebugView::PathTrace => 14.0,
+    }
+}
+
+/// Ключ сброса накопления path tracer'а: камера + режим просмотра.
+/// Анимация объектов сознательно не входит — см. pathtrace.wgsl.
+fn pt_scene_key(snapshot: &RenderSnapshot) -> u64 {
+    // FNV-1a по битам матрицы камеры и индексу режима.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    fn mix(h: &mut u64, v: u64) {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for col in snapshot.camera.view.to_cols_array() {
+        mix(&mut h, col.to_bits() as u64);
+    }
+    mix(&mut h, debug_view_uniform_index(snapshot.debug_view).to_bits() as u64);
+    h
+}
+
+#[cfg(test)]
+mod pt_scene_tests {
+    use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot, RenderSnapshot};
+    use crate::debug_view::DebugView;
+    use glam::{Mat4, Vec3};
+
+    fn snap_with_cube(model: Mat4) -> RenderSnapshot {
+        let material = MaterialSnapshot {
+            albedo: Vec3::ONE,
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive_intensity: 0.0,
+            checker: false,
+        };
+        RenderSnapshot {
+            time_s: 0.0,
+            camera: CameraSnapshot {
+                position: Vec3::ZERO,
+                view: Mat4::IDENTITY,
+                inv_view: Mat4::IDENTITY,
+                proj: Mat4::IDENTITY,
+                view_proj: Mat4::IDENTITY,
+                inv_view_proj: Mat4::IDENTITY,
+                near: 0.1,
+                far: 100.0,
+            },
+            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::Cube, model, prev_model: model, material }],
+            decals: vec![],
+            sun: None,
+            ambient_sky: Vec3::ZERO,
+            ambient_ground: Vec3::ZERO,
+            lights: vec![],
+            debug_view: DebugView::Final,
+            shadow_debug: false,
+            shadow_debug_level: 0.0,
+            shadows_enabled: true,
+            taa_enabled: true,
+            fog_enabled: false,
+            ssr_enabled: true,
+            cas_enabled: true,
+            gi_enabled: true,
+        }
+    }
+
+    /// AABB куба в BVH обязан содержать реальный куб в мире: центр (0,0.8,0),
+    /// полуразмер 0.8. Луч сверху вниз в куб не должен промахиваться по узлу.
+    #[test]
+    fn cube_proxy_aabb_contains_actual_cube() {
+        let model = Mat4::from_translation(Vec3::new(0.0, 0.8, 0.0))
+            * Mat4::from_scale(Vec3::splat(1.6));
+        let scene = super::build_gi_scene(&snap_with_cube(model));
+        // Заголовок: ns=0, nb=1 (бокс), nodes≥1, mat_base.
+        let mat_base = scene[3] as usize;
+        assert_eq!(scene[1], 1.0, "nb = 1 бокс");
+        // Первый узел — корень (лист): v0 = [min, -1], v1 = [max, count].
+        // scene — плоский f32; слот k = f32 [k*4 .. k*4+4).
+        let node_base = 1 + 0 + 4;
+        let s0 = node_base * 4;
+        let s1 = (node_base + 1) * 4;
+        let min = [scene[s0], scene[s0 + 1], scene[s0 + 2]];
+        let max = [scene[s1], scene[s1 + 1], scene[s1 + 2]];
+        // Куб: x,z ∈ [−0.8, 0.8], y ∈ [0, 1.6] — AABB обязан совпасть.
+        let expect_min = [-0.8, 0.0, -0.8];
+        let expect_max = [0.8, 1.6, 0.8];
+        for a in 0..3 {
+            assert!(
+                (min[a] - expect_min[a]).abs() < 1e-4,
+                "axis {a}: min {} ≠ {}",
+                min[a],
+                expect_min[a]
+            );
+            assert!(
+                (max[a] - expect_max[a]).abs() < 1e-4,
+                "axis {a}: max {} ≠ {}",
+                max[a],
+                expect_max[a]
+            );
+        }
+        // Раскладка точна: 1 слот заголовка + 0 сфер + 4 слота бокса +
+        // 1 лист (4 слота) = mat_base 9; материалы — 1 пара = 2 слота.
+        assert_eq!(mat_base, 9, "база материалов в vec4-слотах");
+        assert_eq!(scene.len(), mat_base * 4 + 8, "2 мат. vec4 = 8 f32 в хвосте");
     }
 }

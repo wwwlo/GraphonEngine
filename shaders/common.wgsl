@@ -1,0 +1,176 @@
+// Общий модуль шейдеров GraphonEngine — подключается директивой
+//   #import "common.wgsl"
+// (раскрытие — resolve_imports в resources.rs; include-once).
+// Единый источник Frame-uniform, фуллскрин-треугольника, упаковки нормалей,
+// реконструкции позиций из глубины, каскадов теней, процедурного неба и хэшей.
+//
+// Конвенции движка (docs/RENDER_PIPELINE.md):
+//   • мир Y-up, правая тройка; view-пространство смотрит вдоль −Z;
+//   • NDC z ∈ [0,1] (WebGPU) — GL-ремап depth*2-1 запрещён: ломает
+//     реконструкцию мира (SSAO/SSR/GI/тени);
+//   • uv текстурные: origin сверху-слева, v вниз; NDC xy = (2u−1, 1−2v).
+
+struct Frame {
+    view_proj: mat4x4f,
+    inv_view_proj: mat4x4f,
+    view: mat4x4f,
+    inv_view: mat4x4f,
+    camera_pos: vec4f,  // xyz = позиция камеры
+    params: vec4f,      // time, debug_view, exposure, num_point_lights
+    misc: vec4f,        // near, far, aspect, shadow_debug
+    sun_dir: vec4f,     // xyz = к солнцу (to-light), w = интенсивность
+    sun_color: vec4f,
+    ambient_sky: vec4f,
+    ambient_ground: vec4f,
+    csm_splits: vec4f,  // дальние границы каскадов ×4
+    csm_radii: vec4f,   // полурадиусы каскадов (размер текселя в мире)
+    csm: array<mat4x4f, 4>,
+    prev_view_proj: mat4x4f,
+    taa: vec4f,         // x = alpha смешения, yz = масштаб EASU (in/out),
+                        // w = вес истории shadow TAA (0.15 обычно, 1.0 — первый кадр)
+    fog: vec4f,         // density, height_falloff, tan_half_fov, render_scale
+    post: vec4f,        // cas (натив), ssr, gi, rcas (апскейл, стопы)
+    shadows: vec4f,     // x = сила тени (1 норма, 0 = выкл — фототест A/B); yzw — резерв
+}
+
+struct PointLight {
+    pos_radius: vec4f,  // xyz позиция, w радиус
+    color: vec4f,       // rgb = цвет × интенсивность
+}
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+
+// === Фуллскрин-треугольник ==================================================
+
+struct VsOut {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f, // текстурные (v вниз)
+};
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
+    var p = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
+    let xy = p[vi];
+    var out: VsOut;
+    out.pos = vec4f(xy, 0.0, 1.0);
+    out.uv = vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
+    return out;
+}
+
+// === Октаэдральная упаковка нормалей (Unigine-style) ========================
+
+// Нормаль → [0,1]² (GBuffer1.rg).
+fn oct_encode(v: vec3f) -> vec2f {
+    let l1 = abs(v.x) + abs(v.y) + abs(v.z);
+    let p = v / vec3f(l1);
+    var xy = p.xy;
+    if (p.z < 0.0) {
+        xy = (vec2f(1.0) - abs(vec2f(p.y, p.x)))
+            * vec2f(select(1.0, -1.0, p.x < 0.0), select(1.0, -1.0, p.y < 0.0));
+    }
+    return xy * 0.5 + 0.5;
+}
+
+// [0,1]² → нормаль.
+fn oct_decode(enc: vec2f) -> vec3f {
+    var p = enc * 2.0 - 1.0;
+    var z = 1.0 - abs(p.x) - abs(p.y);
+    if (z < 0.0) {
+        p = (vec2f(1.0) - abs(vec2f(p.y, p.x)))
+            * vec2f(select(1.0, -1.0, p.x < 0.0), select(1.0, -1.0, p.y < 0.0));
+    }
+    return normalize(vec3f(p, z));
+}
+
+// Нормаль из GBuffer1.rg сразу в мир (частый паттерн эффектов).
+fn oct_normal_world(enc: vec2f) -> vec3f {
+    return normalize((frame.inv_view * vec4f(oct_decode(enc), 0.0)).xyz);
+}
+
+// === Глубина и реконструкция позиций ========================================
+
+// Линейная view-глубина из буфера глубины.
+fn linear_depth(d: f32) -> f32 {
+    return frame.misc.x * frame.misc.y
+        / max(frame.misc.y - d * (frame.misc.y - frame.misc.x), 1e-5);
+}
+
+// Мировая позиция пикселя по текстурному uv и глубине.
+// NDC xy = (2u−1, 1−2v); z уже [0,1].
+fn world_pos(uv: vec2f, depth: f32) -> vec3f {
+    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth);
+    let p = frame.inv_view_proj * vec4f(ndc, 1.0);
+    return p.xyz / p.w;
+}
+
+// View-позиция пикселя (−Z вперёд).
+fn view_pos(uv: vec2f, depth: f32) -> vec3f {
+    return (frame.view * vec4f(world_pos(uv, depth), 1.0)).xyz;
+}
+
+// Проекция view-точки в текстурные uv (обратна view_pos).
+fn project_to_uv(view_p: vec3f) -> vec2f {
+    let clip = frame.view_proj * vec4f(view_p, 1.0);
+    let ndc = clip.xy / clip.w;
+    return vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+}
+
+// Затухание сэмплов к краям экрана: промахи за кадром дают швы.
+fn edge_fade(uv: vec2f, k: f32) -> f32 {
+    return clamp(min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) * k, 0.0, 1.0);
+}
+
+// === Каскадные тени =========================================================
+
+// Индекс каскада по view-дистанции (0 ближний … 3 дальний).
+fn cascade_index(view_dist: f32) -> u32 {
+    if (view_dist <= frame.csm_splits.x) { return 0u; }
+    if (view_dist <= frame.csm_splits.y) { return 1u; }
+    if (view_dist <= frame.csm_splits.z) { return 2u; }
+    return 3u;
+}
+
+// Смещение тайла каскада в атласе 2×2.
+fn cascade_tile(k: u32) -> vec2f {
+    return vec2f(f32(k % 2u), f32(k / 2u)) * 0.5;
+}
+
+// === Свет ===================================================================
+
+// Квадратичное затухание точечного света внутри радиуса.
+fn point_light_falloff(dist: f32, radius: f32) -> f32 {
+    let x = 1.0 - (dist / radius) * (dist / radius);
+    return x * x;
+}
+
+// Френель Шлика.
+fn fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
+    return f0 + (vec3f(1.0) - f0) * pow(1.0 - cos_theta, 5.0);
+}
+
+// === Небо ===================================================================
+
+// Процедурное небо: градиент + диск и гало солнца (единственный источник
+// правды о цветах неба — sky.wgsl рисует им, GI/SSR-фолбэки досэмплируют).
+// sun_scale: sky.wgsl рисует диск без ослабления (1.0), эффекты берут
+// frame.sun_dir.w * 0.2.
+fn sky_radiance(dir: vec3f, sun_scale: f32) -> vec3f {
+    let t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    // Базовый градиент приглушён вдвое (было 0.72/0.16): слишком яркое небо
+    // заливало тени отскоком (sky ≈ 80% солнца — тень читалась светом).
+    var color = mix(vec3f(0.36, 0.40, 0.45), vec3f(0.08, 0.18, 0.36), pow(t, 0.65));
+    let sun = normalize(frame.sun_dir.xyz);
+    let ca = max(dot(dir, sun), 0.0);
+    color += frame.sun_color.rgb * (pow(ca, 420.0) * 24.0 + pow(ca, 10.0) * 0.06) * sun_scale;
+    return color;
+}
+
+// === Хэши ===================================================================
+
+// hash12 Дэйва Хоскинса: float-хэш без sin — стабилен на этих диапазонах
+// координат (для per-frame дизеринга/вращения шума).
+fn hash12(p: vec2f) -> f32 {
+    var p3 = fract(vec3f(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}

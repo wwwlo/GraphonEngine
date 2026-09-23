@@ -13,8 +13,9 @@ use graphon_render::{RenderSnapshot, Renderer};
 
 /// Задание рендер-потоку.
 pub enum Job {
-    /// Кадр: owned-снапшот (extract уже сделан на главном потоке).
-    Frame(Box<RenderSnapshot>),
+    /// Кадр: owned-снапшот (extract уже сделан на главном потоке); `photo` —
+    /// сохранить кадр в PNG (фототест теней, клавиши P/T).
+    Frame { snapshot: Box<RenderSnapshot>, photo: Option<std::path::PathBuf> },
     /// Окно изменило размер.
     Resize(u32, u32),
     /// Завершение.
@@ -98,7 +99,7 @@ fn run(
                 window.request_redraw();
             }
             Job::Exit => return,
-            Job::Frame(snapshot) => {
+            Job::Frame { snapshot, photo } => {
                 let frame = match gfx.acquire_frame() {
                     wgpu::CurrentSurfaceTexture::Success(f)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -126,6 +127,16 @@ fn run(
                 encode_ms += t0.elapsed().as_secs_f32() * 1e3;
                 encode_n += 1;
                 gfx.queue.submit(Some(commands));
+                // Фото — копия показанного кадра (финальный композит с CAS).
+                // Копия обязана уйти в очередь до present: после present
+                // текстура свопчейна невалидна.
+                if let Some(path) = photo {
+                    let bgra = matches!(
+                        gfx.surface_format(),
+                        wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Bgra8Unorm
+                    );
+                    capture_png(&gfx.device, &gfx.queue, &frame.texture, size, bgra, &path);
+                }
                 gfx.queue.present(frame);
                 // Кадр на экране — можно готовить следующий: темп кадра
                 // задаёт vsync, очередь в канале не растёт.
@@ -145,4 +156,78 @@ fn run(
             }
         }
     }
+}
+
+/// Захват кадра в PNG (фототест теней): копия текстуры свопчейна в буфер,
+/// выгрузка на CPU и запись файла. Блокирует рендер-поток на время сохранения
+/// — фото редки (клавиши P/T), пропуск одного кадра не виден.
+fn capture_png(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    size: (u32, u32),
+    bgra: bool,
+    path: &std::path::Path,
+) {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let row = w * 4;
+    // Строки COPY-буфера выровнены на 256 байт (ширина окна произвольная).
+    let bpr = (row + 255) / 256 * 256;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("photo readback"),
+        size: (bpr * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr as u32),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            tx.send(result).expect("приёмник жив");
+        });
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    rx.recv().expect("map callback").expect("map failed");
+    let data = readback.slice(..).get_mapped_range().expect("map failed");
+
+    // Снятие выравнивания строк + BGRA → RGBA.
+    let mut rgba = vec![0u8; row * h];
+    for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bpr)) {
+        dst.copy_from_slice(&src[..row]);
+    }
+    drop(data);
+    readback.unmap();
+    if bgra {
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+    }
+
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let file = std::fs::File::create(path).expect("создать фото");
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), size.0, size.1);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().expect("png header").write_image_data(&rgba).expect("png данные");
+    log::info!("фото: {}", path.display());
 }

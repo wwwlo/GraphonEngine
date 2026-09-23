@@ -2,26 +2,7 @@
 // Пишет только GBuffer0 (albedo) с alpha-blend; нормали/roughness не трогает.
 // Раскладка GBuffer — docs/RENDER_PIPELINE.md §5.
 
-struct Frame {
-    view_proj: mat4x4f,
-    inv_view_proj: mat4x4f,
-    view: mat4x4f,
-    inv_view: mat4x4f,
-    camera_pos: vec4f,
-    params: vec4f,
-    misc: vec4f,
-    sun_dir: vec4f,
-    sun_color: vec4f,
-    ambient_sky: vec4f,
-    ambient_ground: vec4f,
-    csm_splits: vec4f,
-    csm_radii: vec4f,
-    csm: array<mat4x4f, 4>,
-    prev_view_proj: mat4x4f,
-    taa: vec4f,
-    fog: vec4f,         // density, height_falloff, tan_half_fov, 0
-    post: vec4f,        // cas_strength, ssr, 0, 0
-}
+#import "common.wgsl"
 
 struct Decal {
     model: mat4x4f,
@@ -30,7 +11,6 @@ struct Decal {
     params: vec4f,      // x = roughness override, yzw — резерв
 }
 
-@group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> decal: Decal;
 
 struct GBufferOut {
@@ -50,22 +30,22 @@ struct VsIn {
     @location(1) normal: vec3f,
 };
 
-struct VsOut {
+struct VsOutDecal {
     @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
 };
 
 @vertex
-fn vs_decal(in: VsIn) -> VsOut {
+fn vs_decal(in: VsIn) -> VsOutDecal {
     let world = decal.model * vec4f(in.pos, 1.0);
-    var out: VsOut;
+    var out: VsOutDecal;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     return out;
 }
 
 @fragment
-fn fs_decal(in: VsOut) -> GBufferOut {
+fn fs_decal(in: VsOutDecal) -> GBufferOut {
     // Локальные координаты в объёме декали: бокс [-0.5, 0.5].
     let local = (decal.inv_model * vec4f(in.world, 1.0)).xyz;
 
@@ -86,4 +66,3 @@ fn fs_decal(in: VsOut) -> GBufferOut {
     out.mask = vec4u(1u);
     return out;
 }
-

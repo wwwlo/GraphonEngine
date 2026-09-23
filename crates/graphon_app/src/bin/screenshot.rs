@@ -61,6 +61,12 @@ fn main() {
     let out_dir = std::path::Path::new("artifacts");
     std::fs::create_dir_all(out_dir).expect("не удалось создать artifacts/");
 
+    // Path tracer: сколько кадров копить перед дампом (сходимость).
+    let pt_frames = std::env::var("GRAPHON_PT_FRAMES")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(256);
+
     let make_world = |view: DebugView| {
         let mut world = World::new();
         // Стресс-тест фазы 5: GRAPHON_ROCKS=N — поле из N «камней».
@@ -130,27 +136,36 @@ fn main() {
         let world = make_world(view);
 
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
-
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(WIDTH * 4),
-                    rows_per_image: None,
+        // PathTrace копит сэмплы по кадрам — рендерим сцену pt_frames раз,
+        // копируем только последний (первый кадр режима уходит на reset).
+        let frames = if view == DebugView::PathTrace { pt_frames.max(2) } else { 1 };
+        for i in 0..frames {
+            let commands =
+                renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+            if i + 1 < frames {
+                queue.submit([commands]);
+                continue;
+            }
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &target,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
                 },
-            },
-            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
-        );
-        queue.submit([commands, encoder.finish()]);
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(WIDTH * 4),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            );
+            queue.submit([commands, encoder.finish()]);
+        }
 
         let (tx, rx) = mpsc::channel();
         readback

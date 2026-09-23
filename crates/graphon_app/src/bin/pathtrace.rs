@@ -262,18 +262,25 @@ fn lights() -> Vec<PointLight> {
         let c = l[i].color;
         l[i].color = c.normalize() * base * (0.8 + 0.2 * (TIME * 2.0 + i as f32).sin());
     }
+    // Зеркало world.rs: огни приглушены против солнца 8.0 (POINT_LIGHT_GAIN).
+    for light in &mut l {
+        light.color *= graphon_app::world::POINT_LIGHT_GAIN;
+        light.radius *= graphon_app::world::POINT_LIGHT_RADIUS_GAIN;
+    }
     l
 }
 
 fn sun() -> (Vec3, Vec3, f32) {
-    // Как в world.rs: утреннее солнце 10:00, высота ≈29°, юго-восток.
-    (vec3(0.500, 0.487, 0.716).normalize(), vec3(1.0, 0.94, 0.86), 3.4)
+    // Как в world.rs: утреннее солнце 10:00, высота ≈29°, юго-восток,
+    // интенсивность 8 — явный контраст тень/свет.
+    (vec3(0.500, 0.487, 0.716).normalize(), vec3(1.0, 0.94, 0.86), 8.0)
 }
 
 fn sky_radiance(dir: Vec3) -> Vec3 {
     let sun_dir = sun().0;
     let t = (dir.y * 0.5 + 0.5).clamp(0.0, 1.0);
-    let mut color = mix3(vec3(0.72, 0.80, 0.90), vec3(0.16, 0.36, 0.72), t.powf(0.65));
+    // Зеркало common.wgsl sky_radiance: градиент приглушён вдвое.
+    let mut color = mix3(vec3(0.36, 0.40, 0.45), vec3(0.08, 0.18, 0.36), t.powf(0.65));
     let ca = dir.dot(sun_dir).max(0.0);
     let (_, sun_color, intensity) = sun();
     color += sun_color * (ca.powf(420.0) * 24.0 + ca.powf(10.0) * 0.06) * intensity * 0.2;
@@ -364,7 +371,8 @@ fn trace(scene: &Scene, lights: &[PointLight], mut ro: Vec3, mut rd: Vec3, rng: 
         }
 
         // Полусферный ambient (в рендере — через SSAO; эталон без AO).
-        let hemi = mix3(vec3(0.32, 0.26, 0.20) * 0.30, vec3(0.34, 0.46, 0.66) * 0.45, n.y * 0.5 + 0.5);
+        // Константы зеркалят world.rs (ambient_sky/ambient_ground).
+        let hemi = mix3(vec3(0.32, 0.26, 0.20) * 0.08, vec3(0.34, 0.46, 0.66) * 0.12, n.y * 0.5 + 0.5);
         radiance += throughput * hemi * albedo;
 
         // Бонс: металлы отражают, диффуз — косинус.

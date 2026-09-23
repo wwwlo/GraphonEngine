@@ -7,10 +7,19 @@
 //! цикл спит — очередь заданий не растёт, extract идёт по свежим данным.
 //!
 //! Управление: `ЛКМ` — захват камеры (свободный полёт), `WASD` — полёт,
-//! мышь — взгляд, `Esc` — отпустить курсор / выход, `Tab` — debug view modes.
+//! мышь — взгляд, `Esc` — отпустить курсор / выход, `Tab` — debug view modes,
+//! `C` — координаты пробы (world/absolute world/object/screen/clip) в заголовке.
+//!
+//! Фототест теней: `стрелки` — дискретный сдвиг камеры 0.5, `N` — тени
+//! вкл/выкл, `Space` — пауза анимаций, `P` — фото в artifacts/, `T` —
+//! авто-серия (тень вкл/выкл + 4 сдвига с фото после каждого).
 
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
+
+use glam::vec3;
 
 use graphon_app::render_thread::{Job, RenderThread};
 use graphon_app::world::World;
@@ -28,6 +37,29 @@ const NEAR: f32 = 0.1;
 const FAR: f32 = 80.0;
 /// Чувствительность мыши (радиан на пиксель).
 const MOUSE_SENS: f64 = 0.0022;
+
+/// Шаг дискретного сдвига камеры фототеста (стрелки), юнитов.
+const SHIFT_UNITS: f32 = 0.5;
+/// Кадров стабилизации перед фото в авто-серии: истории TAA и теневого TAA
+/// сходятся (0.85^40 < 0.1% остатка).
+const SETTLE_FRAMES: u32 = 40;
+
+/// Шаг авто-серии фототеста (клавиша T).
+enum SeqStep {
+    /// Пропустить N кадров (сходимость TAA после смены позы/тени).
+    Settle(u32),
+    /// Снять кадр с именем-сценарием.
+    Photo(&'static str),
+    /// Тени вкл/выкл.
+    Shadows(bool),
+    /// Дискретный сдвиг камеры: (вперёд, вбок) в юнитах.
+    Shift(f32, f32),
+}
+
+/// Папка снимков фототеста (общая с offscreen-бинками).
+fn artifacts_path(name: &str) -> PathBuf {
+    std::path::Path::new("artifacts").join(name)
+}
 
 /// Режим захвата курсора. Определяет, откуда брать дельты мыши.
 #[derive(Clone, Copy, PartialEq)]
@@ -55,8 +87,21 @@ struct App {
     /// Накопленная дельта мыши с прошлого кадра.
     mouse_delta: (f64, f64),
     cursor_last: Option<(f64, f64)>,
+    /// Позиция свободного курсора (прицел пробы координат C). При Locked
+    /// курсор зажат в точке и молчит — прицелом служит центр экрана.
+    cursor_pos: Option<(f64, f64)>,
     /// Чтобы не спамить лог на каждом кадре главного цикла.
     log_throttle: f32,
+    /// Показ координат камеры в заголовке (клавиша C).
+    show_coords: bool,
+    /// Таймер обновления заголовка с координатами (10 Гц).
+    title_timer: f32,
+    /// Счётчик ручных фото (P) для имён файлов.
+    photo_counter: u32,
+    /// Фото, заказанное клавишей P, — уйдёт с ближайшим Job::Frame.
+    pending_photo: Option<PathBuf>,
+    /// Авто-серия (T): очередь шагов + счётчик кадров ожидания.
+    photo_seq: Option<(VecDeque<SeqStep>, u32)>,
 }
 
 impl App {
@@ -78,18 +123,96 @@ impl App {
             grab: Grab::None,
             mouse_delta: (0.0, 0.0),
             cursor_last: None,
+            cursor_pos: None,
             log_throttle: 0.0,
+            show_coords: false,
+            title_timer: 0.0,
+            photo_counter: 0,
+            pending_photo: None,
+            photo_seq: None,
         }
+    }
+
+    /// Заголовок окна отражает активные режимы отладки — видно, что на экране,
+    /// без заглядывания в лог терминала.
+    fn update_title(&self) {
+        let Some(window) = &self.window else { return };
+        let mut title = format!(
+            "GraphonEngine · ЛКМ: камера, WASD: полёт, Tab: debug view ({}) · тени: {}",
+            self.world.debug_view.as_str(),
+            if self.world.shadows_enabled { "вкл" } else { "выкл" },
+        );
+        if self.world.paused {
+            title.push_str(" · пауза");
+        }
+        if self.photo_seq.is_some() {
+            title.push_str(" · съёмка…");
+        }
+        if self.world.shadow_debug {
+            title.push_str(&format!(
+                " · V: shadow debug {:.1}",
+                self.world.shadow_debug_level
+            ));
+        }
+        if self.show_coords {
+            let p = self.world.camera_position();
+            title.push_str(&format!(" · C: cam ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z));
+            // Прицел пробы: свободный курсор, а при захваченной камере
+            // (курсор спрятан) — центр экрана.
+            let size = window.inner_size();
+            let (w, h) = (size.width.max(1), size.height.max(1));
+            let pixel = self
+                .cursor_pos
+                .map_or((w as f32 * 0.5, h as f32 * 0.5), |(x, y)| (x as f32, y as f32));
+            let probe = self.world.probe(pixel, (w, h), FOV_DEG, NEAR, FAR);
+            if probe.hit {
+                title.push_str(&format!(
+                    " → [{}] world({:.2}, {:.2}, {:.2}) abs({:.2}, {:.2}, {:.2}) obj({:.2}, {:.2}, {:.2}) px({}, {}) clip({:.3}, {:.3}, {:.3})",
+                    probe.object_index,
+                    probe.world.x, probe.world.y, probe.world.z,
+                    probe.absolute_world.x, probe.absolute_world.y, probe.absolute_world.z,
+                    probe.object.x, probe.object.y, probe.object.z,
+                    probe.screen.0.round() as i32, probe.screen.1.round() as i32,
+                    probe.clip.x, probe.clip.y, probe.clip.z,
+                ));
+            } else {
+                title.push_str(&format!(
+                    " → мимо (px {}, {})",
+                    pixel.0 as i32, pixel.1 as i32
+                ));
+            }
+        }
+        window.set_title(&title);
     }
 
     /// Кадр главного потока: симуляция → extract → задание рендер-потоку.
     fn frame(&mut self) {
-        let Some(window) = &self.window else { return };
+        // Arc-клон вместо заёма: тик серии ниже берёт &mut self целиком.
+        let Some(window) = self.window.clone() else { return };
 
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         self.world.update(dt);
+
+        // Авто-серия фототеста: тик по кадрам главного цикла.
+        let (seq_photo, seq_done) = self.photo_seq_tick();
+        if seq_done {
+            self.photo_seq = None;
+            self.world.paused = false;
+            log::info!("фотосерия готова: artifacts/photo_1_shadow_on … photo_6_right.png");
+            self.update_title();
+        }
+        let photo = self.pending_photo.take().or(seq_photo);
+
+        // Координаты в заголовке — обновление 10 раз в секунду (живой полёт).
+        if self.show_coords {
+            self.title_timer -= dt;
+            if self.title_timer <= 0.0 {
+                self.title_timer = 0.1;
+                self.update_title();
+            }
+        }
 
         // Свободная камера: дельта мыши → взгляд, WASD → полёт.
         // Ввод применяется только при активном захвате курсора.
@@ -117,10 +240,105 @@ impl App {
         let snapshot = self.world.extract(aspect, FOV_DEG, NEAR, FAR);
 
         if let Some(render) = &self.render {
-            render.send(Job::Frame(Box::new(snapshot)));
+            render.send(Job::Frame { snapshot: Box::new(snapshot), photo });
         }
         // Без request_redraw(): следующий кадр закажет рендер-поток после
         // present (render-driven пейсинг) — главный цикл спит до тех пор.
+    }
+
+    /// Тик авто-серии фототеста: применяет шаги, чьё время пришло.
+    /// Возвращает (путь фото на этом кадре, серия завершена).
+    fn photo_seq_tick(&mut self) -> (Option<PathBuf>, bool) {
+        let Some((steps, wait)) = &mut self.photo_seq else {
+            return (None, false);
+        };
+        if steps.is_empty() && *wait == 0 {
+            // Хвост серии (возврат камеры) доеден на прошлом тике.
+            return (None, true);
+        }
+        if *wait > 0 {
+            *wait -= 1;
+            return (None, false);
+        }
+        let mut photo = None;
+        while let Some(step) = steps.pop_front() {
+            match step {
+                SeqStep::Settle(n) => {
+                    *wait = n;
+                    break;
+                }
+                SeqStep::Photo(name) => {
+                    photo = Some(artifacts_path(name));
+                    break;
+                }
+                SeqStep::Shadows(on) => self.world.shadows_enabled = on,
+                SeqStep::Shift(fwd, strafe) => self.world.shift_camera(fwd, strafe),
+            }
+        }
+        (photo, false)
+    }
+
+    /// Ручное фото (P): путь цепляется к ближайшему Job::Frame.
+    fn manual_photo(&mut self) {
+        let name = format!("photo_manual_{:02}.png", self.photo_counter);
+        self.photo_counter += 1;
+        self.pending_photo = Some(artifacts_path(&name));
+        log::info!("фото заказано: artifacts/{name}");
+    }
+
+    /// Авто-серия фототеста (T): сценарий «с тенью / без тени / 4 сдвига
+    /// по 0.5 от базовой позиции». Мир ставится на паузу (иначе прыгающий
+    /// куб уезжает между снимками), камера после каждого сдвига возвращается.
+    fn start_photo_series(&mut self) {
+        if !self.world.free_cam {
+            log::warn!("фототест: сначала возьмите камеру (ЛКМ) и наведите ракурс на куб");
+            return;
+        }
+        if self.photo_seq.is_some() {
+            log::warn!("фототест: серия уже идёт");
+            return;
+        }
+        use SeqStep::{Photo, Settle, Shift, Shadows};
+        let s = SHIFT_UNITS;
+        // Серия независима от предыстории: каноническая поза (старт орбиты,
+        // взгляд на куб) и тени включены принудительно — клавиша N могла быть
+        // нажата до этого, в любом состоянии.
+        self.world.set_free_camera(vec3(9.5, 4.4, 0.0), vec3(0.0, 0.9, 0.0));
+        let steps = VecDeque::from([
+            Shadows(true),
+            Settle(SETTLE_FRAMES),
+            Photo("photo_1_shadow_on.png"),
+            Shadows(false),
+            Settle(SETTLE_FRAMES),
+            Photo("photo_2_shadow_off.png"),
+            Shadows(true),
+            // Каждый сдвиг — от базовой позиции: сместились, сняли, вернулись.
+            Shift(s, 0.0), // вперёд
+            Settle(SETTLE_FRAMES),
+            Photo("photo_3_fwd.png"),
+            Shift(-s, 0.0),
+            Shift(-s, 0.0), // назад
+            Settle(SETTLE_FRAMES),
+            Photo("photo_4_back.png"),
+            Shift(s, 0.0),
+            Shift(0.0, -s), // влево
+            Settle(SETTLE_FRAMES),
+            Photo("photo_5_left.png"),
+            Shift(0.0, s),
+            Shift(0.0, s), // вправо
+            Settle(SETTLE_FRAMES),
+            Photo("photo_6_right.png"),
+            Shift(0.0, -s),
+        ]);
+        self.world.paused = true;
+        self.photo_seq = Some((steps, 0));
+        log::info!(
+            "серия: каноническая поза камеры, пауза мира, тени вкл → выкл → сдвиги вперёд/назад/влево/вправо по {s} → 6 фото (TAA-пауза {SETTLE_FRAMES} кадров перед каждым)"
+        );
+        log::info!(
+            "что смотреть: пара 1/2 различается только тенью; на 3–6 тень прижата к кубу — не плывёт, не мигает, не пропадает"
+        );
+        self.update_title();
     }
 
     fn release_cursor(window: &Window, app: &mut Self) {
@@ -167,6 +385,7 @@ impl ApplicationHandler for App {
 
         self.window = Some(window);
         self.render = Some(render);
+        self.update_title();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -194,8 +413,41 @@ impl ApplicationHandler for App {
                     PhysicalKey::Code(KeyCode::KeyD) => self.keys[3] = pressed,
                     _ => {}
                 }
-                if pressed {
-                    match key {
+                    if pressed {
+                        // C — проба координат в заголовке: точка под курсором
+                        // (при захваченной камере — в центре экрана) во всех
+                        // пространствах конвейера.
+                        if physical_key == PhysicalKey::Code(KeyCode::KeyC) {
+                            self.show_coords = !self.show_coords;
+                            self.title_timer = 0.0;
+                            log::info!(
+                                "coords: {} (world, absolute world, object, screen, clip)",
+                                if self.show_coords { "вкл" } else { "выкл" }
+                            );
+                            self.update_title();
+                        }
+                        // V — цикл дебагов теней light.wgsl (misc.w): физический
+                        // код, чтобы работать в любой раскладке.
+                        if physical_key == PhysicalKey::Code(KeyCode::KeyV) {
+                            let level = if self.world.shadow_debug {
+                                self.world.shadow_debug_level
+                            } else {
+                                0.0
+                            };
+                            let (debug, next, name) = match level {
+                                0.0 => (true, 1.0, "1: видимость (сырой марч)"),
+                                1.0 => (true, 2.0, "2: каскадный z"),
+                                2.0 => (true, 3.0, "3: uv/каскад"),
+                                3.0 => (true, 3.5, "3.5: каскады = матрица камеры"),
+                                _ => (false, 0.0, "выкл"),
+                            };
+                            self.world.shadow_debug = debug;
+                            self.world.shadow_debug_level = next;
+                            log::info!("shadow debug: {name}");
+                            self.update_title();
+                            return;
+                        }
+                        match key {
                         Key::Named(NamedKey::Escape) => {
                             if self.grab != Grab::None {
                                 if let Some(window) = self.window.clone() {
@@ -209,10 +461,55 @@ impl ApplicationHandler for App {
                         Key::Named(NamedKey::Tab) => {
                             self.world.debug_view = self.world.debug_view.next();
                             log::info!("debug view: {}", self.world.debug_view.as_str());
+                            self.update_title();
                         }
                         _ => {}
                     }
-                }
+                        // Фототест теней: физические коды — раскладконезависимо.
+                        // Стрелки работают только со свободной камерой (после
+                        // захвата ЛКМ), как и WASD-полёт.
+                        if self.grab != Grab::None {
+                            match physical_key {
+                                PhysicalKey::Code(KeyCode::ArrowUp) => {
+                                    self.world.shift_camera(SHIFT_UNITS, 0.0);
+                                }
+                                PhysicalKey::Code(KeyCode::ArrowDown) => {
+                                    self.world.shift_camera(-SHIFT_UNITS, 0.0);
+                                }
+                                PhysicalKey::Code(KeyCode::ArrowLeft) => {
+                                    self.world.shift_camera(0.0, -SHIFT_UNITS);
+                                }
+                                PhysicalKey::Code(KeyCode::ArrowRight) => {
+                                    self.world.shift_camera(0.0, SHIFT_UNITS);
+                                }
+                                _ => {}
+                            }
+                        }
+                        match physical_key {
+                            // N — тени вкл/выкл (свет солнца не трогается).
+                            PhysicalKey::Code(KeyCode::KeyN) => {
+                                self.world.shadows_enabled = !self.world.shadows_enabled;
+                                log::info!(
+                                    "тени: {}",
+                                    if self.world.shadows_enabled { "вкл" } else { "выкл" }
+                                );
+                                self.update_title();
+                            }
+                            // Space — пауза анимаций (фото A/B сравнимы).
+                            PhysicalKey::Code(KeyCode::Space) => {
+                                self.world.paused = !self.world.paused;
+                                log::info!(
+                                    "пауза анимаций: {}",
+                                    if self.world.paused { "вкл" } else { "выкл" }
+                                );
+                                self.update_title();
+                            }
+                            // P — ручное фото, T — авто-серия.
+                            PhysicalKey::Code(KeyCode::KeyP) => self.manual_photo(),
+                            PhysicalKey::Code(KeyCode::KeyT) => self.start_photo_series(),
+                            _ => {}
+                        }
+                    }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
@@ -231,25 +528,28 @@ impl ApplicationHandler for App {
                         if self.grab != Grab::None {
                             window.set_cursor_visible(false);
                             self.cursor_last = None;
+                            self.cursor_pos = None;
                             self.world.enable_free_camera();
                         }
                     }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                // Позиции курсора полезны только когда он реально бегает по
-                // окну; при Locked он зажат в точке и молчит.
-                if self.grab != Grab::Confined {
-                    return;
+                // Позиция свободного курсора — прицел пробы координат (C);
+                // нужна всегда, пока курсор бегает по окну. При Locked он
+                // зажат в точке и молчит — прицелом служит центр экрана.
+                if self.grab != Grab::Locked {
+                    self.cursor_pos = Some((position.x, position.y));
                 }
-                match self.cursor_last {
-                    Some(last) => {
+                // Дельты для камеры — только в фолбэке Confined: основной
+                // путь (Locked) берёт дельты из raw input.
+                if self.grab == Grab::Confined {
+                    if let Some(last) = self.cursor_last {
                         self.mouse_delta.0 += position.x - last.0;
                         self.mouse_delta.1 += position.y - last.1;
                     }
-                    None => {}
+                    self.cursor_last = Some((position.x, position.y));
                 }
-                self.cursor_last = Some((position.x, position.y));
             }
             WindowEvent::Focused(false) => {
                 // Alt-tab при захваченной камере: ОС уже сняла зажим —
@@ -277,6 +577,14 @@ impl ApplicationHandler for App {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    // Памятка фототеста теней (подробный чек-лист — по клавише T).
+    log::info!(
+        "фототест теней: ЛКМ+мышь — наводка, стрелки — сдвиг 0.5, N — тени вкл/выкл, Space — пауза, P — фото, T — авто-серия; PNG в artifacts/"
+    );
+    log::info!(
+        "дебаг: Tab — debug views, C — координаты точки (world/abs/object/screen/clip) в заголовке, V — диагностика теней"
+    );
 
     let event_loop = EventLoop::new().expect("не удалось создать event loop");
     let mut app = App::new();

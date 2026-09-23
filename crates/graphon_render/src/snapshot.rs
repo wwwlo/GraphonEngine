@@ -88,6 +88,8 @@ pub struct RenderSnapshot {
     pub shadow_debug: bool,
     /// Уровень теневой диагностики (1 видимость, 2 каскадный z, 3 uv/каскад).
     pub shadow_debug_level: f32,
+    /// Тени от солнца (фототест A/B: выкл = shadow-фактор 1, свет тот же).
+    pub shadows_enabled: bool,
     /// TAA включён (первый кадр и диагностика выключают).
     pub taa_enabled: bool,
     /// Froxel-туман включён.

@@ -8,15 +8,7 @@
 // «линзу»-блокер высотой ~0.5 над всей сценой: тени плыли и пропадали
 // при движении камеры.
 
-struct Object {
-    model: mat4x4f,
-    normal_mat: mat4x4f,
-    prev_model: mat4x4f,
-    albedo: vec4f,
-    params: vec4f,
-    bounds: vec4f,
-    info: vec4f, // x = mesh_index (0 plane, 1 cube, 2 sphere)
-}
+#import "objects.wgsl"
 
 @group(0) @binding(0) var<uniform> cascade_vp: mat4x4f;
 @group(0) @binding(1) var<uniform> mesh_sel: u32;

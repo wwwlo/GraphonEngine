@@ -1,28 +1,7 @@
 // Композитный пост-пасс (урок Flax: всё в один фуллскрин-блит):
 // exposure → ACES-fit (Stephen Hill) → виньетка. Он же — источник debug views.
 
-struct Frame {
-    view_proj: mat4x4f,
-    inv_view_proj: mat4x4f,
-    view: mat4x4f,
-    inv_view: mat4x4f,
-    camera_pos: vec4f,
-    params: vec4f,      // time, debug_view, exposure, num_point_lights
-    misc: vec4f,        // near, far, aspect, 0
-    sun_dir: vec4f,
-    sun_color: vec4f,
-    ambient_sky: vec4f,
-    ambient_ground: vec4f,
-    csm_splits: vec4f,
-    csm_radii: vec4f,
-    csm: array<mat4x4f, 4>,
-    prev_view_proj: mat4x4f,
-    taa: vec4f,
-    fog: vec4f,         // density, height_falloff, tan_half_fov, 0
-    post: vec4f,        // cas_strength, ssr, 0, 0
-}
-
-@group(0) @binding(0) var<uniform> frame: Frame;
+#import "common.wgsl"
 
 @group(1) @binding(0) var light_buffer: texture_2d<f32>;
 @group(1) @binding(1) var g_depth: texture_depth_2d;
@@ -34,6 +13,8 @@ struct Frame {
 @group(1) @binding(7) var velocity_tex: texture_2d<f32>;
 @group(1) @binding(8) var mask_tex: texture_2d<u32>;
 @group(1) @binding(9) var gi_tex: texture_2d<f32>;  // косинус-иррадианс ¼-res
+@group(1) @binding(10) var shadow_vis: texture_2d<f32>; // накопленное поле теней
+@group(1) @binding(11) var pt_display: texture_2d<f32>; // HDR-среднее path tracer'а
 
 // ACES fitted (Stephen Hill, fit for RRT+ODT). Матрицы записаны столбцами
 // транспонированной (исходной строчной) формы для column-major WGSL.
@@ -58,21 +39,6 @@ fn tonemap_aces(color: vec3f) -> vec3f {
     var c = ACES_IN * color;
     c = rrt_odt_fit(c);
     return clamp(ACES_OUT * c, vec3f(0.0), vec3f(1.0));
-}
-
-struct VsOut {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
-};
-
-@vertex
-fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
-    var p = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
-    let xy = p[vi];
-    var out: VsOut;
-    out.pos = vec4f(xy, 0.0, 1.0);
-    out.uv = vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
-    return out;
 }
 
 @fragment
@@ -101,10 +67,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         let dims = textureDimensions(g_depth);
         let pix = vec2i(in.uv * vec2f(dims));
         let d = textureLoad(g_depth, pix, 0);
-        let near = frame.misc.x;
-        let far = frame.misc.y;
-        let lin = near * far / max(far - d * (far - near), 1e-5);
-        let v = clamp(1.0 - lin / far, 0.0, 1.0);
+        let v = clamp(1.0 - linear_depth(d) / frame.misc.y, 0.0, 1.0);
         color = vec3f(v);
     } else if (mode == 3) {
         color = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).rgb; // normals
@@ -126,9 +89,39 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         // Material Mask (биты юзерских пост-эффектов).
         let m = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
         color = vec3f(f32(m & 1u));
-    } else {
+    } else if (mode != 12 && mode != 13) {
         // mode 11: SSRTGI-иррадианс (¼-res, усилен для читаемости).
         color = textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb * 4.0;
+    }
+    if (mode == 12) {
+        // shadow_vis: накопленное теневое поле (shadow TAA). 0 = тень, 1 = свет.
+        color = vec3f(textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r);
+    } else if (mode == 13) {
+        // Каскадные полосы: k=0 красный, 1 зелёный, 2 синий, 3 жёлтый;
+        // умножены на затенённость — границы каскадов видны прямо в тени.
+        let dims = textureDimensions(g_depth);
+        let pix = vec2i(in.uv * vec2f(dims));
+        let depth = textureLoad(g_depth, pix, 0);
+        if (depth >= 1.0) {
+            color = vec3f(0.02); // небо
+        } else {
+            let world = world_pos(in.uv, depth);
+            let view_dist = -(frame.view * vec4f(world, 1.0)).z;
+            let k = cascade_index(view_dist);
+            var rgb = vec3f(1.0, 0.25, 0.25);
+            if (k == 1u) { rgb = vec3f(0.25, 1.0, 0.25); }
+            if (k == 2u) { rgb = vec3f(0.35, 0.55, 1.0); }
+            if (k == 3u) { rgb = vec3f(1.0, 0.9, 0.3); }
+            let vis = textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r;
+            color = rgb * (0.3 + 0.7 * vis);
+        }
+    } else if (mode == 14) {
+        // path_trace: сойдшийся кадр path-трассировщика — тот же тонмаппинг,
+        // что и final (без пульса масок), для сравнения с финалом и reference.png.
+        let hdr = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
+        color = tonemap_aces(hdr * exposure);
+        let r = length((in.uv - 0.5) * vec2f(1.0, 0.85));
+        color *= 1.0 - 0.22 * r * r;
     }
     return vec4f(color, 1.0);
 }

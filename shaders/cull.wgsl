@@ -10,38 +10,9 @@
 //            firstIndex, baseVertex, firstInstance, паддинг×3}
 //   [64..64+3*MAX]  скомпакченные списки, меш m с базы 64 + m*MAX
 
-struct Frame {
-    view_proj: mat4x4f,
-    inv_view_proj: mat4x4f,
-    view: mat4x4f,
-    inv_view: mat4x4f,
-    camera_pos: vec4f,
-    params: vec4f,
-    misc: vec4f,
-    sun_dir: vec4f,
-    sun_color: vec4f,
-    ambient_sky: vec4f,
-    ambient_ground: vec4f,
-    csm_splits: vec4f,
-    csm_radii: vec4f,
-    csm: array<mat4x4f, 4>,
-    prev_view_proj: mat4x4f,
-    taa: vec4f,
-    fog: vec4f,
-    post: vec4f,
-}
+#import "common.wgsl"
+#import "objects.wgsl"
 
-struct Object {
-    model: mat4x4f,
-    normal_mat: mat4x4f,
-    prev_model: mat4x4f,
-    albedo: vec4f,
-    params: vec4f,      // roughness, metalness, emissive, checker
-    bounds: vec4f,      // center.xyz, radius (консервативная сфера)
-    info: vec4f,        // x = индекс меша
-}
-
-@group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 @group(1) @binding(1) var<storage, read_write> cull: array<atomic<u32>>;
 

@@ -18,6 +18,7 @@ pub mod passes {
     pub mod gbuffer;
     pub mod gi;
     pub mod light;
+    pub mod pathtrace;
     pub mod post;
     pub mod shadow;
     pub mod shadow_taa;
@@ -61,6 +62,7 @@ mod tests {
                 "volumetric_fog",
                 "forward_transparent",
                 "taa",
+                "path_trace",
                 "post_composite",
                 "cas_sharpen",
                 "blit_to_swapchain",
@@ -69,9 +71,14 @@ mod tests {
     }
 
     /// WGSL-шейдеры обязаны парситься naga (ловим опечатки без запуска GPU).
+    /// Парсим ПОСЛЕ раскрытия #import — как это делает shader() в resources.rs;
+    /// общие модули (common/objects/proxies) проверяем и сами по себе.
     #[test]
     fn wgsl_shaders_parse() {
         for (name, src) in [
+            ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
+            ("objects.wgsl", include_str!("../../../shaders/objects.wgsl")),
+            ("proxies.wgsl", include_str!("../../../shaders/proxies.wgsl")),
             ("blit.wgsl", include_str!("../../../shaders/blit.wgsl")),
             ("mesh.wgsl", include_str!("../../../shaders/mesh.wgsl")),
             ("shadow.wgsl", include_str!("../../../shaders/shadow.wgsl")),
@@ -91,16 +98,19 @@ mod tests {
             ("shadow_march.wgsl", include_str!("../../../shaders/shadow_march.wgsl")),
             ("shadow_taa.wgsl", include_str!("../../../shaders/shadow_taa.wgsl")),
             ("ssr_fallback.wgsl", include_str!("../../../shaders/ssr_fallback.wgsl")),
+            ("pathtrace.wgsl", include_str!("../../../shaders/pathtrace.wgsl")),
         ] {
-            naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let resolved = resources::resolve_imports(src);
+            naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
 
     /// Frame-uniform: смещения и размер побайтно согласованы со шейдерами.
-    /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev + taa + fog + post = 192 флоата = 768 байт.
+    /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev + taa + fog + post + shadows
+    /// = 196 флоатов = 784 байта.
     #[test]
     fn frame_uniform_size_matches_shader_layout() {
-        let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4;
+        let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4;
         assert_eq!(floats * 4, resources::FRAME_UNIFORM_SIZE as usize);
     }
 

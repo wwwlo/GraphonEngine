@@ -7,28 +7,8 @@
 //    складки), а само AO примешивается к непрямому свету — плотный
 //    стабильный окклюдер дополняет слепой к мелочи 1-луч.
 
-struct Frame {
-    view_proj: mat4x4f,
-    inv_view_proj: mat4x4f,
-    view: mat4x4f,
-    inv_view: mat4x4f,
-    camera_pos: vec4f,
-    params: vec4f,
-    misc: vec4f,
-    sun_dir: vec4f,
-    sun_color: vec4f,
-    ambient_sky: vec4f,
-    ambient_ground: vec4f,
-    csm_splits: vec4f,
-    csm_radii: vec4f,
-    csm: array<mat4x4f, 4>,
-    prev_view_proj: mat4x4f,
-    taa: vec4f,
-    fog: vec4f,         // x = плотность
-    post: vec4f,        // x = cas_strength, y = ssr, z = gi
-}
+#import "common.wgsl"
 
-@group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var scene: texture_2d<f32>;   // reflect
 @group(1) @binding(1) var gi: texture_2d<f32>;      // ¼ res иррадианс
 @group(1) @binding(2) var g_albedo: texture_2d<f32>;
@@ -37,22 +17,6 @@ struct Frame {
 @group(1) @binding(5) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(6) var ssao_tex: texture_2d<f32>;
 
-fn oct_decode(enc: vec2f) -> vec3f {
-    var p = enc * 2.0 - 1.0;
-    var z = 1.0 - abs(p.x) - abs(p.y);
-    if (z < 0.0) {
-        p = (vec2f(1.0) - abs(vec2f(p.y, p.x)))
-            * vec2f(select(1.0, -1.0, p.x < 0.0), select(1.0, -1.0, p.y < 0.0));
-    }
-    return normalize(vec3f(p, z));
-}
-
-// Линейная глубина по depth-буферу (для билатерального веса).
-fn view_z_of(d: f32) -> f32 {
-    return frame.misc.x * frame.misc.y
-        / max(frame.misc.y - d * (frame.misc.y - frame.misc.x), 1e-5);
-}
-
 // Фильтр апсемпла ¼-буфера (фаза 5c): ядро 3×3 в ¼-текселях, радиус
 // масштабируется BRDF-лобой (roughness), веса — глубина, нормаль (лоба),
 // SSAO (гид-стоппер).
@@ -60,7 +24,7 @@ fn gi_filter(uv: vec2f, depth: f32, n_c: vec3f, ao_c: f32, rough: f32) -> vec3f 
     let gi_dims = vec2f(textureDimensions(gi));
     let texel = 1.0 / gi_dims;
     let d_dims = vec2f(textureDimensions(g_depth));
-    let z_c = view_z_of(depth);
+    let z_c = linear_depth(depth);
     let lobe = mix(0.6, 2.4, rough);
 
     var sum = vec3f(0.0);
@@ -71,7 +35,7 @@ fn gi_filter(uv: vec2f, depth: f32, n_c: vec3f, ao_c: f32, rough: f32) -> vec3f 
             let tap = textureSampleLevel(gi, linear_sampler, tap_uv, 0).rgb;
 
             let d_tap = textureLoad(g_depth, vec2i(tap_uv * d_dims), 0);
-            let w_depth = 1.0 - clamp(abs(view_z_of(d_tap) - z_c) / (0.15 * max(z_c, 0.5)), 0.0, 1.0);
+            let w_depth = 1.0 - clamp(abs(linear_depth(d_tap) - z_c) / (0.15 * max(z_c, 0.5)), 0.0, 1.0);
 
             let g1_t = textureSampleLevel(g_normal_rough, linear_sampler, tap_uv, 0);
             let n_t = oct_decode(g1_t.xy);
@@ -89,21 +53,6 @@ fn gi_filter(uv: vec2f, depth: f32, n_c: vec3f, ao_c: f32, rough: f32) -> vec3f 
         return textureSampleLevel(gi, linear_sampler, uv, 0).rgb;
     }
     return sum / total;
-}
-
-struct VsOut {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
-};
-
-@vertex
-fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> VsOut {
-    var p = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
-    let xy = p[vi];
-    var out: VsOut;
-    out.pos = vec4f(xy, 0.0, 1.0);
-    out.uv = vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
-    return out;
 }
 
 @fragment
@@ -128,7 +77,9 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     // Косинус-боссинг: k объединяет 1/π и интенсивность одного луча.
     // post.z — общий выключатель GI (GRAPHON_GI=0). AO-гид: непрямой свет
     // в окклюдированных складках темнее (1-луч их не видит).
-    let indirect = irradiance * albedo * 0.35 * frame.post.z * mix(1.0, ao, 0.4);
+    // 0.35→0.2: при солнце 8.0 LightBuffer пробивает clamp 1.5 почти везде,
+    // GI превращался в равномерную тёплую заливку поверх контраста тень/свет.
+    let indirect = irradiance * albedo * 0.2 * frame.post.z * mix(1.0, ao, 0.4);
 
     return vec4f(color + indirect, 1.0);
 }

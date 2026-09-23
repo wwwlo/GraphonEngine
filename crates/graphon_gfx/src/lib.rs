@@ -79,7 +79,8 @@ impl Gfx {
             .expect("поверхность не поддерживает рендер в текстуру");
         let config = SurfaceConfiguration {
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // COPY_SRC — захват кадра фототестом теней (P/T → PNG в artifacts/).
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             present_mode: wgpu::PresentMode::Fifo,
             ..config
         };

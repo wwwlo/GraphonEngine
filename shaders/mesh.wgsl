@@ -1,62 +1,20 @@
 // GBuffer-пасс: геометрия → MRT { LightBuffer(emissive), GBuffer0..2 }.
 // Раскладка — docs/RENDER_PIPELINE.md §5.
 
-struct Frame {
-    view_proj: mat4x4f,
-    inv_view_proj: mat4x4f,
-    view: mat4x4f,
-    inv_view: mat4x4f,
-    camera_pos: vec4f,
-    params: vec4f,      // time, debug_view, exposure, num_point_lights
-    misc: vec4f,        // near, far, aspect, 0
-    sun_dir: vec4f,     // xyz = to-light, w = intensity
-    sun_color: vec4f,
-    ambient_sky: vec4f,
-    ambient_ground: vec4f,
-    csm_splits: vec4f,  // split_far ×4
-    csm_radii: vec4f,
-    csm: array<mat4x4f, 4>,
-    prev_view_proj: mat4x4f,
-    taa: vec4f,
-    fog: vec4f,         // density, height_falloff, tan_half_fov, 0
-    post: vec4f,        // cas_strength, ssr, 0, 0
-}
+#import "common.wgsl"
+#import "objects.wgsl"
 
-struct Object {
-    model: mat4x4f,
-    normal_mat: mat4x4f,
-    prev_model: mat4x4f, // трансформация прошлого кадра (velocity)
-    albedo: vec4f,
-    params: vec4f,      // roughness, metalness, emissive_intensity, checker
-    bounds: vec4f,      // center.xyz, radius — только для куллинга
-    info: vec4f,        // x = индекс меша — только для куллинга
-}
-
-@group(0) @binding(0) var<uniform> frame: Frame;
-// GPU-driven (фаза 5): инстансы в storage, видимая компактируется списком.
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 @group(1) @binding(1) var<storage, read> cull: array<u32>;
 
 // Смещение на регион меша своего дро задаёт динамический offset биндинга.
-
-// Октаэдральная упаковка нормали в RG (Unigine-style compressed normals).
-fn oct_encode(v: vec3f) -> vec2f {
-    let l1 = abs(v.x) + abs(v.y) + abs(v.z);
-    let p = v / vec3f(l1);
-    var xy = p.xy;
-    if (p.z < 0.0) {
-        xy = (vec2f(1.0) - abs(vec2f(p.y, p.x)))
-            * vec2f(select(1.0, -1.0, p.x < 0.0), select(1.0, -1.0, p.y < 0.0));
-    }
-    return xy * 0.5 + 0.5;
-}
 
 struct VsIn {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
 };
 
-struct VsOut {
+struct VsOutGBuffer {
     @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
@@ -66,11 +24,11 @@ struct VsOut {
 };
 
 @vertex
-fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOut {
+fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     let oi = cull[ii];
     let object = instances[oi];
     let world = object.model * vec4f(in.pos, 1.0);
-    var out: VsOut;
+    var out: VsOutGBuffer;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
@@ -90,7 +48,7 @@ struct GBufferOut {
 };
 
 @fragment
-fn fs_gbuffer(in: VsOut) -> GBufferOut {
+fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let object = instances[in.obj];
     var albedo = object.albedo.rgb;
     if (object.params.w > 0.5) {

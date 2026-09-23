@@ -26,6 +26,12 @@ pub struct PointLight {
     pub radius: f32,
 }
 
+/// Баланс огней-аномалий против солнца (intensity 8.0): исходные цвета ×5-8
+/// с радиусами до 8 заливали весь пол цветным светом — солнечные тени не
+/// читались. Приглушение применяется в extract() и зеркалится в pathtrace.rs.
+pub const POINT_LIGHT_GAIN: f32 = 0.4;
+pub const POINT_LIGHT_RADIUS_GAIN: f32 = 0.75;
+
 /// Игровой мир: симуляция.
 pub struct World {
     pub time_s: f32,
@@ -47,6 +53,11 @@ pub struct World {
     pub shadow_debug: bool,
     /// Уровень теневой диагностики (1 видимость, 2 z, 3 uv).
     pub shadow_debug_level: f32,
+    /// Тени от солнца (фототест: N — вкл/выкл; свет солнца не трогается).
+    pub shadows_enabled: bool,
+    /// Пауза анимаций (Space): прыгающий куб и огни замерзают — фото A/B
+    /// сравнимы между собой.
+    pub paused: bool,
     /// TAA (выключается диагностикой и первым кадром).
     pub taa_enabled: bool,
     /// Froxel-туман.
@@ -288,13 +299,20 @@ impl World {
                 // Оси сцены: +X — восток, +Z — юг.
                 dir_to_light: vec3(0.500, 0.487, 0.716).normalize(),
                 color: vec3(1.0, 0.94, 0.86),
-                intensity: 3.4,
+                // 8.0 при высоте 29°: яркий утренний свет с явным контрастом —
+                // заполняющий свет (ambient/огни/небо) заметно слабее прямого
+                // солнца, тень читается тенью. Зеркало: pathtrace.rs sun().
+                intensity: 8.0,
             },
-            ambient_sky: vec3(0.34, 0.46, 0.66) * 0.45,
-            ambient_ground: vec3(0.32, 0.26, 0.20) * 0.30,
+            // Заполняющий свет приглушён в ~4 раза относительно исходных
+            // 0.45/0.30 (те заливали тень до ~60% яркости света).
+            ambient_sky: vec3(0.34, 0.46, 0.66) * 0.12,
+            ambient_ground: vec3(0.32, 0.26, 0.20) * 0.08,
             debug_view: DebugView::Final,
             shadow_debug: false,
             shadow_debug_level: 1.0,
+            shadows_enabled: true,
+            paused: false,
             taa_enabled: true,
             fog_enabled: true,
             ssr_enabled: true,
@@ -310,7 +328,11 @@ impl World {
     }
 
     /// Шаг симуляции: орбита камеры, орбита тёплого света, прыжки куба.
+    /// На паузе время и анимации заморожены — кадр рендерится как есть.
     pub fn update(&mut self, dt: f32) {
+        if self.paused {
+            return;
+        }
         // Прыгающий куб: prev — точка траектории прошлого кадра
         // (честная скорость и в окне, и в offscreen-прогоне).
         let hopper = &mut self.instances[7];
@@ -418,6 +440,19 @@ impl World {
         (self.free_cam_pos, self.free_cam_yaw, self.free_cam_pitch)
     }
 
+    /// Текущая позиция глаза камеры (орбита или свободная) — дебаг-вывод.
+    pub fn camera_position(&self) -> Vec3 {
+        if self.free_cam {
+            self.free_cam_pos
+        } else {
+            vec3(
+                self.time_s.cos() * self.camera_orbit_radius,
+                self.camera_height,
+                self.time_s.sin() * self.camera_orbit_radius,
+            )
+        }
+    }
+
     /// Поворот взгляда мышью (радианы).
     pub fn rotate_camera(&mut self, dyaw: f32, dpitch: f32) {        if !self.free_cam {
             return;
@@ -442,9 +477,32 @@ impl World {
         self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
     }
 
-    /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
-    pub fn extract(&self, aspect_ratio: f32, fov_deg: f32, near: f32, far: f32) -> RenderSnapshot {
-        let t = self.time_s;
+    /// Дискретный сдвиг камеры ровно на заданные юниты (стрелки фототеста):
+    /// горизонтальный вперёд по взгляду и вбок, без тангажа — воспроизводимые
+    /// смещения для сравнения фото «тень не плывёт».
+    pub fn shift_camera(&mut self, forward_units: f32, strafe_units: f32) {
+        if !self.free_cam {
+            return;
+        }
+        let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+        let fwd_h = vec3(f.x, 0.0, f.z);
+        let fwd_h = if fwd_h.length_squared() > 1e-8 { fwd_h.normalize() } else { fwd_h };
+        // Вбок — перпендикуляр горизонтального вперёд-вектора (единичный):
+        // от наклонного взгляда он вышел бы длиной cos(pitch).
+        let right = vec3(-fwd_h.z, 0.0, fwd_h.x);
+        self.free_cam_pos += fwd_h * forward_units + right * strafe_units;
+        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
+    }
+
+    /// Камера extract/пробы координат: (глаз, view, proj) — единая точка
+    /// правды, чтобы probe() видела ровно ту же камеру, что и кадр.
+    pub(crate) fn camera(
+        &self,
+        aspect_ratio: f32,
+        fov_deg: f32,
+        near: f32,
+        far: f32,
+    ) -> (Vec3, Mat4, Mat4) {
         let (position, view) = if self.free_cam {
             let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
             let v = glam::camera::rh::view::look_at_mat4(
@@ -455,14 +513,20 @@ impl World {
             (self.free_cam_pos, v)
         } else {
             let position = vec3(
-                t.cos() * self.camera_orbit_radius,
+                self.time_s.cos() * self.camera_orbit_radius,
                 self.camera_height,
-                t.sin() * self.camera_orbit_radius,
+                self.time_s.sin() * self.camera_orbit_radius,
             );
             let v = glam::camera::rh::view::look_at_mat4(position, self.camera_target, Vec3::Y);
             (position, v)
         };
         let proj = glam::camera::rh::proj::directx::perspective(fov_deg.to_radians(), aspect_ratio, near, far);
+        (position, view, proj)
+    }
+
+    /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
+    pub fn extract(&self, aspect_ratio: f32, fov_deg: f32, near: f32, far: f32) -> RenderSnapshot {
+        let (position, view, proj) = self.camera(aspect_ratio, fov_deg, near, far);
 
         RenderSnapshot {
             time_s: self.time_s,
@@ -494,11 +558,19 @@ impl World {
             lights: self
                 .lights
                 .iter()
-                .map(|l| LightSnapshot { position: l.position, color: l.color, radius: l.radius })
+                .map(|l| LightSnapshot {
+                    position: l.position,
+                    // Баланс против солнца 8.0: цвета ×5-8 с радиусами до 8
+                    // заливали весь пол цветным светом — тени не читались.
+                    // Огни остаются цветными акцентами, не основным светом.
+                    color: l.color * POINT_LIGHT_GAIN,
+                    radius: l.radius * POINT_LIGHT_RADIUS_GAIN,
+                })
                 .collect(),
             debug_view: self.debug_view,
             shadow_debug: self.shadow_debug,
             shadow_debug_level: self.shadow_debug_level,
+            shadows_enabled: self.shadows_enabled,
             taa_enabled: self.taa_enabled,
             fog_enabled: self.fog_enabled,
             ssr_enabled: self.ssr_enabled,
@@ -582,6 +654,56 @@ mod tests {
             .to_cols_array()
             .iter()
             .all(|v| v.is_finite()));
+    }
+
+    /// Дискретный сдвиг камеры фототеста: ровно заданные юниты по
+    /// горизонтали взгляда и вбок; до включения свободной камеры — no-op.
+    #[test]
+    fn shift_camera_moves_by_exact_units() {
+        let mut world = World::new();
+        let before = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.position;
+        world.shift_camera(1.0, 0.0); // ещё не свободная — сдвига нет
+        assert_eq!(world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.position, before);
+
+        world.enable_free_camera();
+        // Взгляд из орбитальной точки (9.5, 4.4, 0) на центр — горизонтальная
+        // составляющая вперёд; сдвиг обязан сместить глаз ровно на юниты.
+        let eye = world.camera_position();
+        world.shift_camera(2.0, -1.0);
+        let moved = world.camera_position() - eye;
+        assert!((moved.length() - 5.0f32.sqrt()).abs() < 1e-4, "сдвиг {moved:?} не 2/-1");
+        assert!(moved.y.abs() < 1e-5, "сдвиг фототеста горизонтальный");
+        assert!(world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.view_proj
+            .to_cols_array().iter().all(|v| v.is_finite()));
+    }
+
+    /// Пауза мира: время и траектория прыгающего куба заморожены.
+    #[test]
+    fn pause_freezes_simulation() {
+        let mut world = World::new();
+        world.update(1.0 / 60.0);
+        world.paused = true;
+        let t = world.time_s;
+        let hopper = world.instances[7].transform;
+        world.update(1.0 / 60.0);
+        world.update(1.0);
+        assert_eq!(world.time_s, t, "время на паузе не идёт");
+        assert_eq!(world.instances[7].transform, hopper, "куб на паузе стоит");
+    }
+
+    /// Тени переключаются без побочных эффектов: флаг доходит до снапшота,
+    /// солнце не трогается (фототест A/B — одинаковый свет, разная тень).
+    #[test]
+    fn shadows_toggle_keeps_sun() {
+        let mut world = World::new();
+        let sun = world.sun;
+        world.shadows_enabled = false;
+        assert!(!world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).shadows_enabled);
+        world.shadows_enabled = true;
+        assert!(world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).shadows_enabled);
+        assert_eq!(world.sun.dir_to_light, sun.dir_to_light, "солнце не трогается");
+        assert_eq!(world.sun.color, sun.color, "солнце не трогается");
+        assert_eq!(world.sun.intensity, sun.intensity, "солнце не трогается");
     }
 
     /// Матрицы декалей обратимы — иначе проецирование в локаль ломается.

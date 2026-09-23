@@ -25,8 +25,8 @@ use crate::mesh::{self, GpuMesh, MeshId, vertex_layout};
 use crate::snapshot::{MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
-/// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog vec4.
-pub const FRAME_UNIFORM_SIZE: u64 = 768;
+/// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post + shadows.
+pub const FRAME_UNIFORM_SIZE: u64 = 784;
 /// Uniform-массив точечного света: 32 × { vec4 pos_radius, vec4 color }.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 32) as u64;
 /// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
@@ -51,6 +51,12 @@ pub const CULL_LIST_BASE: u64 = 64;
 pub const CULL_BUFFER_SIZE: u64 = (CULL_LIST_BASE + 3 * MAX_INSTANCES as u64) * 4;
 /// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
 pub const SSR_MISS_CAP: u64 = 2_073_600;
+/// Workgroup path tracer'а (зеркалит shaders/pathtrace.wgsl).
+pub const PT_WORKGROUP: u32 = 8;
+/// Размер накопителя path tracer'а: пиксель = vec4f (rgb-сумма, счётчик).
+pub fn pt_accum_size(internal: (u32, u32)) -> u64 {
+    internal.0.max(1) as u64 * internal.1.max(1) as u64 * 16
+}
 /// Cascade view-proj: одна mat4.
 pub const SHADOW_VP_SIZE: u64 = 64;
 /// Декаль: model + inv_model + color_alpha.
@@ -60,10 +66,47 @@ pub const FOG_SLICES: u32 = 64;
 /// Экранных пикселей на фроксель по XY.
 pub const FOG_TILE: u32 = 16;
 
+/// Модули, доступные шейдерам для `#import "имя.wgsl"` (имя → исходник).
+/// Общие структуры/функции живут в shaders/common.wgsl; здесь они лишь
+/// вкомпиливаются в бинарник — wgpu не имеет своего include-механизма.
+const SHADER_MODULES: &[(&str, &str)] = &[
+    ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
+    ("objects.wgsl", include_str!("../../../shaders/objects.wgsl")),
+    ("proxies.wgsl", include_str!("../../../shaders/proxies.wgsl")),
+];
+
+/// Разрешает директивы `#import "имя.wgsl"`: подставляет текст модуля вместо
+/// строки директивы. Include-once — повторный импорт того же файла
+/// пропускается (это же разрывает циклы). Раскрытие рекурсивное.
+pub(crate) fn resolve_imports(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() * 2);
+    expand_imports(src, &mut out, &mut std::collections::HashSet::new());
+    out
+}
+
+fn expand_imports(src: &str, out: &mut String, seen: &mut std::collections::HashSet<&'static str>) {
+    for line in src.lines() {
+        let Some(name) = line.trim_start().strip_prefix("#import ") else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let name = name.trim().trim_matches('"');
+        let (module_name, module_src) = SHADER_MODULES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("shader #import: неизвестный модуль {name:?}"));
+        if seen.insert(module_name) {
+            expand_imports(module_src, out, seen);
+        }
+    }
+}
+
 fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
+    let resolved = resolve_imports(src);
     device.create_shader_module(ShaderModuleDescriptor {
         label: Some(label),
-        source: ShaderSource::Wgsl(std::borrow::Cow::Borrowed(src)),
+        source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolved)),
     })
 }
 
@@ -129,8 +172,12 @@ pub struct RenderTargets {
     pub light_buffer: TextureView,
     pub gbuffer0: TextureView,
     pub gbuffer1: TextureView,
+    /// Текстура gbuffer1 (диагностика: CPU-реплей SSAO).
+    pub gbuffer1_tex: Texture,
     pub gbuffer2: TextureView,
     pub depth: TextureView,
+    /// Текстура главной глубины (диагностика: CPU-реплей SSAO).
+    pub depth_tex: Texture,
     /// SSAO (R8).
     pub ssao: TextureView,
     /// Velocity (RG16F): NDC-дельта кадра, вход TAA.
@@ -153,6 +200,9 @@ pub struct RenderTargets {
     pub shadow_vis: TextureView,
     pub shadow_hist_a: TextureView,
     pub shadow_hist_b: TextureView,
+    /// Path tracer (фаза 5d): HDR-среднее кадра — storage-запись кернела,
+    /// чтение композита (mode 14).
+    pub pt_display: TextureView,
     /// Сцена с туманом — вход TAA.
     pub fogged: TextureView,
     /// TAA ping-pong (RGBA16F ×2).
@@ -182,9 +232,25 @@ impl RenderTargets {
         let mut make = |label: &str, format: TextureFormat| make_at(label, format, internal);
         let light_buffer = make("light buffer", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let gbuffer0 = make("gbuffer0", gbuffer_spec::GBUFFER_FORMATS[0]);
-        let gbuffer1 = make("gbuffer1", gbuffer_spec::GBUFFER_FORMATS[1]);
+        // GBuffer1 напрямую: нужна ручка текстуры для дампа нормалей.
+        let (gbuffer1_tex, gbuffer1) = rt_texture(
+            device,
+            "gbuffer1",
+            gbuffer_spec::GBUFFER_FORMATS[1],
+            internal,
+            TextureUsages::COPY_SRC,
+        );
         let gbuffer2 = make("gbuffer2", gbuffer_spec::GBUFFER_FORMATS[2]);
-        let depth = make("depth", gbuffer_spec::DEPTH_FORMAT);
+        // Глубина создаётся напрямую (не через make): нужна ручка текстуры
+        // для дампа/CPU-реплея, а make отдаёт только view. Живёт в поле
+        // depth_tex, keep_alive не нужен.
+        let (depth_tex, depth) = rt_texture(
+            device,
+            "depth",
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_SRC,
+        );
         let ssao = make("ssao", TextureFormat::R8Unorm);
         let velocity = make("velocity", gbuffer_spec::VELOCITY_FORMAT);
         let mask = make("material mask", TextureFormat::R32Uint);
@@ -197,8 +263,17 @@ impl RenderTargets {
         let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
         let shadow_hist_a = make("shadow hist a", TextureFormat::R8Unorm);
         let shadow_hist_b = make("shadow hist b", TextureFormat::R8Unorm);
+        // Path tracer: storage-запись + сэмплирование композитом.
+        let (pt_display_tex, pt_display) = rt_texture(
+            device,
+            "pt display",
+            TextureFormat::Rgba16Float,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
         // Апскейл-таргет — полного размера окна (фаза 5, FSR EASU).
         let upscaled = make_at("upscaled", target_format, full);
+        keep_alive.push(pt_display_tex);
         // reflect: рендер-таргет SSR и storage-запись BVH-фолбэка (фаза 5c).
         let (reflect_tex, reflect) = rt_texture(
             device,
@@ -234,8 +309,10 @@ impl RenderTargets {
             light_buffer,
             gbuffer0,
             gbuffer1,
+            gbuffer1_tex,
             gbuffer2,
             depth,
+            depth_tex,
             ssao,
             velocity,
             mask,
@@ -252,6 +329,7 @@ impl RenderTargets {
             shadow_vis,
             shadow_hist_a,
             shadow_hist_b,
+            pt_display,
             keep_alive,
         }
     }
@@ -292,6 +370,8 @@ struct RtGroups {
     shadow_taa_b: BindGroup,
     /// SSR-фолбэк (фаза 5c): маска/список/сцена/прокси/reflect-storage.
     ssr_fallback: BindGroup,
+    /// Path tracer (фаза 5d): accum-буфер + HDR-таргет + прокси.
+    pt: BindGroup,
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -313,6 +393,7 @@ struct RtLayouts<'a> {
     march: &'a BindGroupLayout,
     shadow_taa: &'a BindGroupLayout,
     ssr_fallback: &'a BindGroupLayout,
+    pt: &'a BindGroupLayout,
 }
 
 pub struct FrameResources {
@@ -344,6 +425,7 @@ pub struct FrameResources {
     bgl_shadow_march: BindGroupLayout,
     bgl_shadow_taa: BindGroupLayout,
     bgl_ssr_fallback: BindGroupLayout,
+    bgl_pt: BindGroupLayout,
 
     pub shadow_pipeline: RenderPipeline,
     pub gbuffer_pipeline: RenderPipeline,
@@ -373,6 +455,8 @@ pub struct FrameResources {
     pub ssr_compact_pipeline: wgpu::ComputePipeline,
     pub ssr_zero_pipeline: wgpu::ComputePipeline,
     pub ssr_fallback_pipeline: wgpu::ComputePipeline,
+    /// Path tracer (фаза 5d): прогрессивное накопление сэмплов.
+    pub pt_pipeline: wgpu::ComputePipeline,
 
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
@@ -383,6 +467,8 @@ pub struct FrameResources {
     pub instances_buffer: Buffer,
     pub cull_buffer: Buffer,
     pub ssr_miss_buffer: Buffer,
+    /// Path tracer: накопитель sum/count (слот = пиксель, 16 байт).
+    pub pt_accum: Buffer,
     frame_group: BindGroup,
     frame_group_compute: BindGroup,
     /// Геометрия по мешу: динамический offset на регион списка видимых.
@@ -651,6 +737,8 @@ impl FrameResources {
                 color_tex(6, true),  // ssao
                 color_tex(7, true),  // velocity
                 color_tex(9, true),  // gi (¼ res)
+                color_tex(10, true), // shadow_vis (накопленное поле теней)
+                color_tex(11, true), // pt_display (HDR-среднее path tracer'а)
                 BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -859,7 +947,9 @@ impl FrameResources {
                     count: None,
                 },
                 BindGroupLayoutEntry {
-                    binding: 4,
+                    // Прокси-сцена: слот общий с ssr_fallback — объявление
+                    // буфера живёт в shaders/proxies.wgsl (binding 9).
+                    binding: 9,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Storage { read_only: true },
@@ -910,7 +1000,9 @@ impl FrameResources {
                 compute_tex(4, true), // нормали+roughness
                 compute_tex(5, true), // metal/f0
                 BindGroupLayoutEntry {
-                    binding: 6,
+                    // Прокси-сцена: слот общий с gi_trace — объявление
+                    // буфера живёт в shaders/proxies.wgsl (binding 9).
+                    binding: 9,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Storage { read_only: true },
@@ -953,6 +1045,46 @@ impl FrameResources {
                 },
                 color_tex(5, true), // нормали+roughness (BRDF-lobe радиус)
                 color_tex(6, true), // SSAO (гид денойзера)
+            ],
+        });
+
+        // Path tracer (фаза 5d): compute — accum read_write, HDR-таргет write,
+        // прокси на слоте 9 (конвенция proxies.wgsl).
+        let bgl_pt = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl pathtrace"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: TextureFormat::Rgba16Float,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    // Прокси-сцена: слот общий с gi_trace/ssr_fallback —
+                    // объявление буфера живёт в shaders/proxies.wgsl.
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -1427,6 +1559,18 @@ impl FrameResources {
                 cache: None,
             });
 
+        // Path tracer (фаза 5d, webray-style): прогрессивное накопление.
+        let pt_shader =
+            shader(device, "pathtrace.wgsl", include_str!("../../../shaders/pathtrace.wgsl"));
+        let pt_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("pathtrace"),
+            layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_pt)])),
+            module: &pt_shader,
+            entry_point: Some("cs_main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
         // FSR 1.0 (фаза 5): EASU (sharpened → upscaled) и RCAS (upscaled →
         // вывод). Оба в формате таргета; шарпénинг только при апскейле.
         let easu_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -1571,6 +1715,13 @@ impl FrameResources {
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        // Накопитель path tracer'а: слот на пиксель (rgb-сумма, счётчик).
+        let pt_accum = device.create_buffer(&BufferDescriptor {
+            label: Some("pt accumulation"),
+            size: pt_accum_size(size),
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let frame_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group"),
             layout: &bgl_frame,
@@ -1707,6 +1858,7 @@ impl FrameResources {
             &fog_volume_view,
             &gi_proxy_buffer,
             &ssr_miss_buffer,
+            &pt_accum,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -1725,6 +1877,7 @@ impl FrameResources {
                 march: &bgl_shadow_march,
                 shadow_taa: &bgl_shadow_taa,
                 ssr_fallback: &bgl_ssr_fallback,
+                pt: &bgl_pt,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -1751,6 +1904,7 @@ impl FrameResources {
             bgl_shadow_march,
             bgl_shadow_taa,
             bgl_ssr_fallback,
+            bgl_pt,
             shadow_pipeline,
             gbuffer_pipeline,
             light_pipeline,
@@ -1775,6 +1929,7 @@ impl FrameResources {
             ssr_compact_pipeline,
             ssr_zero_pipeline,
             ssr_fallback_pipeline,
+            pt_pipeline,
             frame_buffer,
             lights_buffer,
             cluster_buffer,
@@ -1783,6 +1938,7 @@ impl FrameResources {
             instances_buffer,
             cull_buffer,
             ssr_miss_buffer,
+            pt_accum,
             frame_group,
             frame_group_compute,
             geometry_groups,
@@ -1814,6 +1970,7 @@ impl FrameResources {
         fog_volume_view: &TextureView,
         gi_proxy: &Buffer,
         ssr_miss_buffer: &Buffer,
+        pt_accum: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -1835,6 +1992,7 @@ impl FrameResources {
             march,
             shadow_taa,
             ssr_fallback,
+            pt,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
@@ -2009,6 +2167,8 @@ impl FrameResources {
             g0: &'a TextureView,
             g1: &'a TextureView,
             g2: &'a TextureView,
+            shadow_hist: &'a TextureView,
+            pt_display: &'a TextureView,
             linear: &'a Sampler,
         ) -> Vec<BindGroupEntry<'a>> {
             vec![
@@ -2022,8 +2182,12 @@ impl FrameResources {
                 BindGroupEntry { binding: 7, resource: tex(velocity) },
                 BindGroupEntry { binding: 9, resource: tex(gi) },
                 BindGroupEntry { binding: 8, resource: tex(mask) },
+                BindGroupEntry { binding: 10, resource: tex(shadow_hist) },
+                BindGroupEntry { binding: 11, resource: tex(pt_display) },
             ]
         }
+        // Теневая история — та же, что читает light-пасс этого паритета:
+        // пари 0 пишет A → свет и композит читают A; пари 1 — B.
         let composite_a = device.create_bind_group(&BindGroupDescriptor {
             label: Some("composite group (taa=out b)"),
             layout: composite,
@@ -2037,6 +2201,8 @@ impl FrameResources {
                 &rt.gbuffer0,
                 &rt.gbuffer1,
                 &rt.gbuffer2,
+                &rt.shadow_hist_a,
+                &rt.pt_display,
                 linear,
             ),
         });
@@ -2053,6 +2219,8 @@ impl FrameResources {
                 &rt.gbuffer0,
                 &rt.gbuffer1,
                 &rt.gbuffer2,
+                &rt.shadow_hist_b,
+                &rt.pt_display,
                 linear,
             ),
         });
@@ -2087,9 +2255,18 @@ impl FrameResources {
                 BindGroupEntry { binding: 3, resource: tex(&rt.depth) },
                 BindGroupEntry { binding: 4, resource: tex(&rt.gbuffer1) },
                 BindGroupEntry { binding: 5, resource: tex(&rt.gbuffer2) },
-                BindGroupEntry { binding: 6, resource: gi_proxy.as_entire_binding() },
+                BindGroupEntry { binding: 9, resource: gi_proxy.as_entire_binding() },
                 BindGroupEntry { binding: 7, resource: BindingResource::TextureView(&rt.reflect) },
                 BindGroupEntry { binding: 8, resource: BindingResource::Sampler(linear) },
+            ],
+        });
+        let pt_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("pathtrace group"),
+            layout: pt,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: pt_accum.as_entire_binding() },
+                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&rt.pt_display) },
+                BindGroupEntry { binding: 9, resource: gi_proxy.as_entire_binding() },
             ],
         });
         RtGroups {
@@ -2114,6 +2291,7 @@ impl FrameResources {
             shadow_taa_a,
             shadow_taa_b,
             ssr_fallback: ssr_fallback_group,
+            pt: pt_group,
         }
     }
 
@@ -2135,7 +2313,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&rt.gbuffer1) },
                 BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry {
-                    binding: 4,
+                    binding: 9,
                     resource: BindingResource::Buffer(gi_proxy.as_entire_buffer_binding()),
                 },
             ],
@@ -2168,6 +2346,33 @@ impl FrameResources {
             &self.gi_proxy_buffer,
             &self.linear_sampler,
         );
+        self.groups.pt = Self::build_pt_group(
+            device,
+            &self.bgl_pt,
+            &self.pt_accum,
+            &self.rt,
+            &self.gi_proxy_buffer,
+        );
+    }
+
+    /// Группа path tracer'а (пересоздаётся при росте прокси-буфера и ресайзе).
+    #[allow(clippy::too_many_arguments)]
+    fn build_pt_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        pt_accum: &Buffer,
+        rt: &RenderTargets,
+        gi_proxy: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("pathtrace group"),
+            layout,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: pt_accum.as_entire_binding() },
+                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&rt.pt_display) },
+                BindGroupEntry { binding: 9, resource: gi_proxy.as_entire_binding() },
+            ],
+        })
     }
 
     /// Пересоздаёт таргеты, если размеры кадров изменились.
@@ -2178,6 +2383,14 @@ impl FrameResources {
             self.fog_volume = vol;
             self.fog_volume_view = view;
             self.fog_grid = grid;
+            // Накопитель PT следует размеру внутреннего кадра (сброс при
+            // ресайзе допустим: счётчик обнулится вместе с буфером).
+            self.pt_accum = device.create_buffer(&BufferDescriptor {
+                label: Some("pt accumulation"),
+                size: pt_accum_size(internal),
+                usage: BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
             self.groups = Self::build_rt_groups(
                 device,
                 &self.rt,
@@ -2185,6 +2398,7 @@ impl FrameResources {
                 &self.fog_volume_view,
                 &self.gi_proxy_buffer,
                 &self.ssr_miss_buffer,
+                &self.pt_accum,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
@@ -2203,6 +2417,7 @@ impl FrameResources {
                     march: &self.bgl_shadow_march,
                     shadow_taa: &self.bgl_shadow_taa,
                     ssr_fallback: &self.bgl_ssr_fallback,
+                    pt: &self.bgl_pt,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -2309,6 +2524,11 @@ impl FrameResources {
     /// Группа SSR-фолбэка (маска, список, сцена, прокси, reflect-storage).
     pub fn ssr_fallback_group(&self) -> &BindGroup {
         &self.groups.ssr_fallback
+    }
+
+    /// Группа path tracer'а (accum + HDR-таргет + прокси).
+    pub fn pt_group(&self) -> &BindGroup {
+        &self.groups.pt
     }
 
     pub fn ssr_miss_buffer(&self) -> &Buffer {
