@@ -95,8 +95,9 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
         return 1.0; // небо
     }
 
-    // Приёмник из главной глубины.
-    let ndc = vec3f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, depth * 2.0 - 1.0);
+    // Приёмник из главной глубины. WebGPU NDC z уже в [0,1] — НЕ GL-овский
+    // depth*2-1: из-за него точка уезжала вдоль луча и тени «пропадали».
+    let ndc = vec3f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, depth);
     let p4 = frame.inv_view_proj * vec4f(ndc, 1.0);
     let world = p4.xyz / p4.w;
 

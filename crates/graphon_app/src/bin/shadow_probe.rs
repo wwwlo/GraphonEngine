@@ -70,13 +70,18 @@ fn main() {
 
     let taa_on = std::env::var("GRAPHON_TAA").as_deref() != Ok("0");
 
-    // Облёт: 12 ракурсов по орбите (радиус/высота демо-сцены), взгляд в центр.
-    let poses: Vec<(Vec3, Vec3)> = (0..12)
+    // GRAPHON_TOPDOWN=1 — референс-сценарий «Blender»: камера вертикально
+    // над кубом, солнце 45°, тень должна лечь вплотную тёмным квадратом.
+    let poses: Vec<(Vec3, Vec3)> = if std::env::var("GRAPHON_TOPDOWN").as_deref() == Ok("1") {
+        vec![(vec3(-0.14, 8.0, 0.0), vec3(0.0, 0.0, 0.0))]
+    } else {
+    (0..12)
         .map(|i| {
             let a = i as f32 / 12.0 * std::f32::consts::TAU;
-            (vec3(a.cos() * 9.5, 4.4, a.sin() * 9.5), vec3(0.0, 0.9, 0.0))
+                (vec3(a.cos() * 9.5, 4.4, a.sin() * 9.5), vec3(0.0, 0.9, 0.0))
         })
-        .collect();
+        .collect()
+    };
 
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let mut samples: Vec<[f32; POINTS.len()]> = Vec::new();
@@ -89,6 +94,12 @@ fn main() {
         world.update(1.0 / 60.0);
         world.taa_enabled = taa_on;
         world.fog_enabled = false;
+        // Чистый вердикт: экранные эффекты загружают debug-выход цветом.
+        if std::env::var("GRAPHON_SHADOW_DEBUG").as_deref() == Ok("1") {
+            world.gi_enabled = false;
+            world.ssr_enabled = false;
+            world.cas_enabled = false;
+        }
         // Плашки-приёмники в зоне тени куба: тонкие кубики 0.3×0.01×0.3,
         // видимые из всех поз (замерный луч бьёт в их верх без перекрытий).
         // d=1.5 и 2.0 — внутри тени куба (кончик ~2.4), d=3.0 — свет.
@@ -189,7 +200,7 @@ fn main() {
 
         // Атлас — для пары контрастных поз (сломанная 03, рабочая 09):
         // дамп + CPU-реплей математики марша.
-        if pi == 3 || pi == 9 {
+        if pi == 0 || pi == 3 || pi == 9 {
             let atlas = dump_atlas(&device, &queue, &renderer, out_dir, pi);
             cpu_replay(&world, &snapshot, &atlas, pi);
         }
@@ -328,9 +339,13 @@ fn cpu_replay(world: &World, snapshot: &graphon_render::RenderSnapshot, atlas: &
         let d_atlas = sample(uv_tile);
         let depth_scale = 1.0 / csm[k].view_proj.to_cols_array()[10].abs();
         let gap = (d_atlas - z) * depth_scale;
+        // Экранный uv (для сверки с PNG-пикселем debug-выхода).
+        let sc = snapshot.camera.view_proj * p.extend(1.0);
+        let sndc = sc.truncate() / sc.w;
+        let suv = vec2(sndc.x * 0.5 + 0.5, 0.5 - sndc.y * 0.5);
         log::info!(
-            "реплей позы {pose} {name}: k={k} vd={view_dist:.1} z={z:.4} uv=({:.2},{:.2}) d_атл={d_atlas:.4} зазор={gap:+.3}",
-            uv.x, uv.y
+            "реплей позы {pose} {name}: k={k} vd={view_dist:.1} z={z:.4} uv=({:.2},{:.2}) d_атл={d_atlas:.4} зазор={gap:+.3} экран=({:.3},{:.3})",
+            uv.x, uv.y, suv.x, suv.y
         );
     };
     log::info!(
