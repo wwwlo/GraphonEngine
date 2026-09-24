@@ -15,6 +15,7 @@
 @group(1) @binding(9) var gi_tex: texture_2d<f32>;  // косинус-иррадианс ¼-res
 @group(1) @binding(10) var shadow_vis: texture_2d<f32>; // накопленное поле теней
 @group(1) @binding(11) var pt_display: texture_2d<f32>; // HDR-среднее path tracer'а
+@group(1) @binding(12) var gi_applied_tex: texture_2d<f32>; // сцена + indirect (полное разрешение)
 
 // ACES fitted (Stephen Hill, fit for RRT+ODT). Матрицы записаны столбцами
 // транспонированной (исходной строчной) формы для column-major WGSL.
@@ -89,11 +90,11 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         // Material Mask (биты юзерских пост-эффектов).
         let m = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
         color = vec3f(f32(m & 1u));
-    } else if (mode != 12 && mode != 13) {
-        // mode 11: SSRTGI-иррадианс (¼-res, усилен для читаемости).
-        color = textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb * 4.0;
-    }
-    if (mode == 12) {
+    } else if (mode == 11) {
+        // gi: SSRTGI-иррадианс (¼-res HDR). Тонмап для читаемости — прежний
+        // ×4 клипал освещённые тексели в белый почти по всему кадру.
+        color = tonemap_aces(textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb * exposure);
+    } else if (mode == 12) {
         // shadow_vis: накопленное теневое поле (shadow TAA). 0 = тень, 1 = свет.
         color = vec3f(textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r);
     } else if (mode == 13) {
@@ -122,6 +123,18 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         color = tonemap_aces(hdr * exposure);
         let r = length((in.uv - 0.5) * vec2f(1.0, 0.85));
         color *= 1.0 - 0.22 * r * r;
+    } else if (mode == 15 || mode == 16 || mode == 17) {
+        // gi_hits / gi_rays / gi_scene: готовые viz-цвета из gi_trace
+        // (пишутся прямо в ¼-буфер).
+        color = textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb;
+    } else if (mode == 18 || mode == 19) {
+        // gi_indirect / gi_raw: вклад GI из gi_apply (полное разрешение).
+        color = textureSampleLevel(gi_applied_tex, linear_sampler, in.uv, 0).rgb;
+    } else if (mode == 20) {
+        // indirect: изолированный вклад webray-непрямого освещения
+        // (pathtrace.wgsl, mode ≠ PathTrace — накопитель копит только его).
+        let hdr = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
+        color = tonemap_aces(hdr * exposure);
     }
     return vec4f(color, 1.0);
 }

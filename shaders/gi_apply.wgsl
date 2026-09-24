@@ -6,6 +6,10 @@
 //  • SSAO-гид: разрыв окклюзии останавливает фильтр (не мажем через
 //    складки), а само AO примешивается к непрямому свету — плотный
 //    стабильный окклюдер дополняет слепой к мелочи 1-луч.
+//
+// Расширенный дебаг (пишется в gi_applied, composite показывает как есть):
+//   18 gi_indirect — изолированный вклад GI (×2 для читаемости);
+//   19 gi_raw      — тот же вклад без 3×3-фильтра апсемпла.
 
 #import "common.wgsl"
 
@@ -16,6 +20,20 @@
 @group(1) @binding(4) var linear_sampler: sampler;
 @group(1) @binding(5) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(6) var ssao_tex: texture_2d<f32>;
+
+// Интенсивность одного косинус-луча. С мягким коленом (gi_trace) радианс
+// освещённых поверхностей ~3–4 вместо зажатого клампом 1.5, поэтому 0.2 →
+// 0.12: прежний уровень заливки, но отношения тень/свет возвращаются.
+const GI_INTENSITY = 0.12;
+// Доля, с которой SSAO затемняет непрямой свет (1-луч слеп к мелкой окклюзии).
+const AO_GUIDE = 0.4;
+
+// Косинус-боссинг: k объединяет 1/π и интенсивность одного луча.
+// post.z — общий выключатель GI (GRAPHON_GI=0). AO-гид: непрямой свет
+// в окклюдированных складках темнее.
+fn gi_bossing(irradiance: vec3f, albedo: vec3f, ao: f32) -> vec3f {
+    return irradiance * albedo * GI_INTENSITY * frame.post.z * mix(1.0, ao, AO_GUIDE);
+}
 
 // Фильтр апсемпла ¼-буфера (фаза 5c): ядро 3×3 в ¼-текселях, радиус
 // масштабируется BRDF-лобой (roughness), веса — глубина, нормаль (лоба),
@@ -57,12 +75,14 @@ fn gi_filter(uv: vec2f, depth: f32, n_c: vec3f, ao_c: f32, rough: f32) -> vec3f 
 
 @fragment
 fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
+    let mode = i32(frame.params.y + 0.5);
     let color = textureSampleLevel(scene, linear_sampler, in.uv, 0).rgb;
     let dims = textureDimensions(g_depth);
     let pix = vec2i(in.uv * vec2f(dims));
     let depth = textureLoad(g_depth, pix, 0);
     if (depth >= 1.0) {
-        return vec4f(color, 1.0); // небо не боссится
+        // Небо не боссится; в дебаге indirect на небе нулевой.
+        return vec4f(select(vec3f(0.0), color, mode < 18), 1.0);
     }
 
     let albedo = textureSampleLevel(g_albedo, linear_sampler, in.uv, 0).rgb;
@@ -71,15 +91,17 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     let rough = clamp(g1.z, 0.045, 1.0);
     let ao = textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r;
 
+    if (mode == 19) {
+        // gi_raw: без 3×3-фильтра — видно, что фильтр добавляет.
+        let raw = textureSampleLevel(gi, linear_sampler, in.uv, 0).rgb;
+        return vec4f(gi_bossing(raw, albedo, ao) * 2.0, 1.0);
+    }
+
     // Depth-aware апсемпл с лоба-радиусом и AO-гидом (фаза 5c).
-    let irradiance = gi_filter(in.uv, depth, n_c, ao, rough);
+    let indirect = gi_bossing(gi_filter(in.uv, depth, n_c, ao, rough), albedo, ao);
 
-    // Косинус-боссинг: k объединяет 1/π и интенсивность одного луча.
-    // post.z — общий выключатель GI (GRAPHON_GI=0). AO-гид: непрямой свет
-    // в окклюдированных складках темнее (1-луч их не видит).
-    // 0.35→0.2: при солнце 8.0 LightBuffer пробивает clamp 1.5 почти везде,
-    // GI превращался в равномерную тёплую заливку поверх контраста тень/свет.
-    let indirect = irradiance * albedo * 0.2 * frame.post.z * mix(1.0, ao, 0.4);
-
+    if (mode == 18) {
+        return vec4f(indirect * 2.0, 1.0); // изолированный вклад GI
+    }
     return vec4f(color + indirect, 1.0);
 }

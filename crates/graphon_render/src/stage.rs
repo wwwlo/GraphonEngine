@@ -55,6 +55,7 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "ssao", run: crate::passes::ssao::run },
         Stage { name: "shadow_taa", run: crate::passes::shadow_taa::run },
         Stage { name: "deferred_light", run: crate::passes::light::run },
+        Stage { name: "indirect_apply", run: crate::passes::indirect::run },
         Stage { name: "sky", run: crate::passes::sky::run },
         Stage { name: "ssr", run: crate::passes::ssr::run },
         Stage { name: "gi_trace", run: crate::passes::gi::run_trace },
@@ -748,6 +749,12 @@ fn debug_view_uniform_index(view: DebugView) -> f32 {
         DebugView::ShadowVis => 12.0,
         DebugView::ShadowCascades => 13.0,
         DebugView::PathTrace => 14.0,
+        DebugView::GiHits => 15.0,
+        DebugView::GiRays => 16.0,
+        DebugView::GiScene => 17.0,
+        DebugView::GiIndirect => 18.0,
+        DebugView::GiRaw => 19.0,
+        DebugView::Indirect => 20.0,
     }
 }
 
@@ -808,6 +815,7 @@ mod pt_scene_tests {
             ssr_enabled: true,
             cas_enabled: true,
             gi_enabled: true,
+            indirect_enabled: true,
         }
     }
 

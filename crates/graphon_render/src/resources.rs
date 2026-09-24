@@ -372,6 +372,8 @@ struct RtGroups {
     ssr_fallback: BindGroup,
     /// Path tracer (фаза 5d): accum-буфер + HDR-таргет + прокси.
     pt: BindGroup,
+    /// Непрямое освещение (фаза 5e): накопленное + глубина + сэмплер.
+    indirect_apply: BindGroup,
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -394,6 +396,7 @@ struct RtLayouts<'a> {
     shadow_taa: &'a BindGroupLayout,
     ssr_fallback: &'a BindGroupLayout,
     pt: &'a BindGroupLayout,
+    indirect_apply: &'a BindGroupLayout,
 }
 
 pub struct FrameResources {
@@ -426,6 +429,8 @@ pub struct FrameResources {
     bgl_shadow_taa: BindGroupLayout,
     bgl_ssr_fallback: BindGroupLayout,
     bgl_pt: BindGroupLayout,
+    #[allow(dead_code)]
+    bgl_indirect_apply: BindGroupLayout,
 
     pub shadow_pipeline: RenderPipeline,
     pub gbuffer_pipeline: RenderPipeline,
@@ -457,6 +462,8 @@ pub struct FrameResources {
     pub ssr_fallback_pipeline: wgpu::ComputePipeline,
     /// Path tracer (фаза 5d): прогрессивное накопление сэмплов.
     pub pt_pipeline: wgpu::ComputePipeline,
+    /// Непрямое освещение (фаза 5e): аддитивное применение к LightBuffer.
+    pub indirect_apply_pipeline: RenderPipeline,
 
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
@@ -739,6 +746,7 @@ impl FrameResources {
                 color_tex(9, true),  // gi (¼ res)
                 color_tex(10, true), // shadow_vis (накопленное поле теней)
                 color_tex(11, true), // pt_display (HDR-среднее path tracer'а)
+                color_tex(12, true), // gi_applied (сцена + indirect, полное разрешение)
                 BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1083,6 +1091,24 @@ impl FrameResources {
                         has_dynamic_offset: false,
                         min_binding_size: BufferSize::new(16),
                     },
+                    count: None,
+                },
+                depth_tex_compute(3),  // главная глубина (приёмник непрямого)
+                compute_tex(4, false), // gbuffer0: albedo
+                compute_tex(5, false), // gbuffer1: нормаль+roughness
+            ],
+        });
+
+        // Аддитивное применение непрямого света (indirect_apply.wgsl).
+        let bgl_indirect_apply = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl indirect apply"),
+            entries: &[
+                color_tex(0, true), // pt_display (накопленное непрямое)
+                depth_tex(1),
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -1571,6 +1597,34 @@ impl FrameResources {
             cache: None,
         });
 
+        // Непрямое освещение (фаза 5e): аддитивное применение накопленного
+        // терма к LightBuffer — тот же аддитивный блендинг, что у deferred_light.
+        let indirect_apply_shader = shader(
+            device,
+            "indirect_apply.wgsl",
+            include_str!("../../../shaders/indirect_apply.wgsl"),
+        );
+        let indirect_apply_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("indirect apply"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_indirect_apply)])),
+            vertex: fullscreen_vertex_state(&indirect_apply_shader),
+            fragment: Some(FragmentState {
+                module: &indirect_apply_shader,
+                entry_point: Some("fs_indirect_apply"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: Some(additive),
+                    write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // FSR 1.0 (фаза 5): EASU (sharpened → upscaled) и RCAS (upscaled →
         // вывод). Оба в формате таргета; шарпénинг только при апскейле.
         let easu_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -1878,6 +1932,7 @@ impl FrameResources {
                 shadow_taa: &bgl_shadow_taa,
                 ssr_fallback: &bgl_ssr_fallback,
                 pt: &bgl_pt,
+                indirect_apply: &bgl_indirect_apply,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -1905,6 +1960,7 @@ impl FrameResources {
             bgl_shadow_taa,
             bgl_ssr_fallback,
             bgl_pt,
+            bgl_indirect_apply,
             shadow_pipeline,
             gbuffer_pipeline,
             light_pipeline,
@@ -1930,6 +1986,7 @@ impl FrameResources {
             ssr_zero_pipeline,
             ssr_fallback_pipeline,
             pt_pipeline,
+            indirect_apply_pipeline,
             frame_buffer,
             lights_buffer,
             cluster_buffer,
@@ -1993,6 +2050,7 @@ impl FrameResources {
             shadow_taa,
             ssr_fallback,
             pt,
+            indirect_apply,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
@@ -2162,6 +2220,7 @@ impl FrameResources {
             ssao: &'a TextureView,
             velocity: &'a TextureView,
             gi: &'a TextureView,
+            gi_applied: &'a TextureView,
             mask: &'a TextureView,
             depth: &'a TextureView,
             g0: &'a TextureView,
@@ -2181,6 +2240,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 6, resource: tex(ssao) },
                 BindGroupEntry { binding: 7, resource: tex(velocity) },
                 BindGroupEntry { binding: 9, resource: tex(gi) },
+                BindGroupEntry { binding: 12, resource: tex(gi_applied) },
                 BindGroupEntry { binding: 8, resource: tex(mask) },
                 BindGroupEntry { binding: 10, resource: tex(shadow_hist) },
                 BindGroupEntry { binding: 11, resource: tex(pt_display) },
@@ -2196,6 +2256,7 @@ impl FrameResources {
                 &rt.ssao,
                 &rt.velocity,
                 &rt.gi,
+                &rt.gi_applied,
                 &rt.mask,
                 &rt.depth,
                 &rt.gbuffer0,
@@ -2214,6 +2275,7 @@ impl FrameResources {
                 &rt.ssao,
                 &rt.velocity,
                 &rt.gi,
+                &rt.gi_applied,
                 &rt.mask,
                 &rt.depth,
                 &rt.gbuffer0,
@@ -2267,6 +2329,18 @@ impl FrameResources {
                 BindGroupEntry { binding: 0, resource: pt_accum.as_entire_binding() },
                 BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&rt.pt_display) },
                 BindGroupEntry { binding: 9, resource: gi_proxy.as_entire_binding() },
+                BindGroupEntry { binding: 3, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 4, resource: tex(&rt.gbuffer0) },
+                BindGroupEntry { binding: 5, resource: tex(&rt.gbuffer1) },
+            ],
+        });
+        let indirect_apply = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("indirect apply group"),
+            layout: indirect_apply,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.pt_display) },
+                BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
             ],
         });
         RtGroups {
@@ -2292,6 +2366,7 @@ impl FrameResources {
             shadow_taa_b,
             ssr_fallback: ssr_fallback_group,
             pt: pt_group,
+            indirect_apply,
         }
     }
 
@@ -2371,6 +2446,9 @@ impl FrameResources {
                 BindGroupEntry { binding: 0, resource: pt_accum.as_entire_binding() },
                 BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&rt.pt_display) },
                 BindGroupEntry { binding: 9, resource: gi_proxy.as_entire_binding() },
+                BindGroupEntry { binding: 3, resource: BindingResource::TextureView(&rt.depth) },
+                BindGroupEntry { binding: 4, resource: BindingResource::TextureView(&rt.gbuffer0) },
+                BindGroupEntry { binding: 5, resource: BindingResource::TextureView(&rt.gbuffer1) },
             ],
         })
     }
@@ -2418,6 +2496,7 @@ impl FrameResources {
                     shadow_taa: &self.bgl_shadow_taa,
                     ssr_fallback: &self.bgl_ssr_fallback,
                     pt: &self.bgl_pt,
+                    indirect_apply: &self.bgl_indirect_apply,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -2529,6 +2608,11 @@ impl FrameResources {
     /// Группа path tracer'а (accum + HDR-таргет + прокси).
     pub fn pt_group(&self) -> &BindGroup {
         &self.groups.pt
+    }
+
+    /// Группа аддитивного применения непрямого света (фаза 5e).
+    pub fn indirect_apply_group(&self) -> &BindGroup {
+        &self.groups.indirect_apply
     }
 
     pub fn ssr_miss_buffer(&self) -> &Buffer {

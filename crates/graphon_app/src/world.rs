@@ -68,6 +68,9 @@ pub struct World {
     pub cas_enabled: bool,
     /// SSRTGI (фаза 3).
     pub gi_enabled: bool,
+    /// Webray-непрямое освещение (фаза 5e): KeyG вкл/выкл; когда активно,
+    /// SSRTGI пропускается (анти-двойной-учёт).
+    pub indirect_enabled: bool,
     /// Аномальные пятна (deferred-декали).
     pub decals: Vec<DecalSnapshot>,
 }
@@ -318,6 +321,7 @@ impl World {
             ssr_enabled: true,
             cas_enabled: true,
             gi_enabled: true,
+            indirect_enabled: true,
             decals: vec![
                 // Аномальные пятна на земле: бирюзовая, ржавая, лиловая.
                 stain(vec3(3.4, 0.03, 2.6), 3.2, vec3(0.05, 0.65, 0.55), 0.85, 0.15),
@@ -575,7 +579,11 @@ impl World {
             fog_enabled: self.fog_enabled,
             ssr_enabled: self.ssr_enabled,
             cas_enabled: self.cas_enabled,
-            gi_enabled: self.gi_enabled,
+            // Webray-непрямое подавляет вклад SSRTGI (frame.post.z = 0),
+            // сами стадии gi_trace/gi_apply идут: вторая — ещё и проход
+            // сцены в gi_applied, её пропуск ломал туман (тёмный «мрак»).
+            gi_enabled: self.gi_enabled && !self.indirect_enabled,
+            indirect_enabled: self.indirect_enabled,
         }
     }
 }

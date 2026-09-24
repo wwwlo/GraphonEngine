@@ -27,10 +27,25 @@ pub enum DebugView {
     /// Path-трассировщик (webray-style): прогрессивное накопление, тени и
     /// затенение из light transport. Сходимость при неподвижной камере.
     PathTrace,
+    /// SSRTGI-дебаг: класс попадания луча (зелёный = экран, синий = прокси,
+    /// красный = небо), тепловой оттенок = дистанция.
+    GiHits,
+    /// SSRTGI-дебаг: направления косинус-лучей как нормали (базис/шум).
+    GiRays,
+    /// SSRTGI-дебаг: сырой радианс попадания (Рейнхард-превью) — светлячки
+    /// и экранность сэмплинга.
+    GiScene,
+    /// SSRTGI-дебаг: изолированный вклад GI на полном разрешении (после фильтра).
+    GiIndirect,
+    /// SSRTGI-дебаг: вклад GI без 3×3-фильтра апсемпла (сравнение с GiIndirect).
+    GiRaw,
+    /// Изолированный вклад webray-непрямого освещения (фаза 5e): в этом
+    /// режиме накопитель pathtrace.wgsl копит только непрямое.
+    Indirect,
 }
 
 impl DebugView {
-    pub const ALL: [DebugView; 15] = [
+    pub const ALL: [DebugView; 21] = [
         DebugView::Final,
         DebugView::Unlit,
         DebugView::Depth,
@@ -46,6 +61,12 @@ impl DebugView {
         DebugView::ShadowVis,
         DebugView::ShadowCascades,
         DebugView::PathTrace,
+        DebugView::GiHits,
+        DebugView::GiRays,
+        DebugView::GiScene,
+        DebugView::GiIndirect,
+        DebugView::GiRaw,
+        DebugView::Indirect,
     ];
 
     pub fn next(self) -> Self {
@@ -70,6 +91,12 @@ impl DebugView {
             DebugView::ShadowVis => "shadow_vis",
             DebugView::ShadowCascades => "shadow_cascades",
             DebugView::PathTrace => "path_trace",
+            DebugView::GiHits => "gi_hits",
+            DebugView::GiRays => "gi_rays",
+            DebugView::GiScene => "gi_scene",
+            DebugView::GiIndirect => "gi_indirect",
+            DebugView::GiRaw => "gi_raw",
+            DebugView::Indirect => "indirect",
         }
     }
 }

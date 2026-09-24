@@ -23,8 +23,15 @@
 
 // Накопитель: rgb = сумма радиансей, a = счётчик сэмплов (пиксель = 1 слот).
 @group(1) @binding(0) var<storage, read_write> accum: array<vec4f>;
-// HDR-среднее для композита (тонмаппится в composite.wgsl, mode 14).
+// HDR-среднее для композита (тонмаппится в composite.wgsl, mode 14/15)
+// и аддитивного применения непрямого света (indirect_apply.wgsl).
 @group(1) @binding(2) var pt_display: texture_storage_2d<rgba16float, write>;
+
+// GBuffer-приёмник для ветки непрямого освещения (mode ≠ PathTrace):
+// позиция из глубины, нормаль и albedo видимой поверхности.
+@group(1) @binding(3) var g_depth: texture_depth_2d;
+@group(1) @binding(4) var g_albedo_ao: texture_2d<f32>;
+@group(1) @binding(5) var g_normal_rough: texture_2d<f32>;
 
 const PT_WORKGROUP: u32 = 8u;
 // Как в pathtrace.rs: первичный луч + 2 бонса.
@@ -122,6 +129,57 @@ fn hit_scene(ro: vec3f, rd: vec3f) -> PtHit {
 
 // === Интегратор (зеркало pathtrace.rs) ======================================
 
+// Прямая подсветка точки попадания: emissive + NEE солнца + NEE огней +
+// полусферный ambient. Общая для полного трассировщика и ветки непрямого
+// света; surface — точка попадания.
+fn direct_light(hit: PtHit, surface: vec3f) -> vec3f {
+    var result = hit.emissive;
+
+    let n = hit.n;
+    let shadow_origin = surface + n * 0.01;
+
+    // Солнце: NEE с теневым лучом.
+    // !proxy_visible: true = блокер на пути (не путать с CPU visible()).
+    if (frame.sun_dir.w > 0.0) {
+        let l = normalize(frame.sun_dir.xyz);
+        if (!proxy_visible(shadow_origin, l, 1e30)) {
+            let ndotl = max(dot(n, l), 0.0);
+            result += (hit.albedo / PI) * frame.sun_color.rgb * frame.sun_dir.w * ndotl;
+        }
+    }
+
+    // Точечные огни: NEE, квадратичное затухание (как light.wgsl).
+    let num_lights = u32(frame.params.w + 0.5);
+    for (var j = 0u; j < num_lights; j++) {
+        let pl = point_lights[j];
+        let to_light = pl.pos_radius.xyz - surface;
+        let dist = length(to_light);
+        let r = pl.pos_radius.w;
+        if (dist >= r) {
+            continue;
+        }
+        let l = to_light / dist;
+        let ndotl = max(dot(n, l), 0.0);
+        if (ndotl <= 0.0) {
+            continue;
+        }
+        if (!proxy_visible(shadow_origin, l, dist)) {
+            continue;
+        }
+        result += (hit.albedo / PI) * ndotl * pl.color.rgb * point_light_falloff(dist, r);
+    }
+
+    // Полусферный ambient — константы эталона pathtrace.rs (не frame:
+    // эталон «без SSAO» фиксирует свои числа; зеркало world.rs ambient).
+    let hemi = mix(
+        vec3f(0.32, 0.26, 0.20) * 0.08,
+        vec3f(0.34, 0.46, 0.66) * 0.12,
+        n.y * 0.5 + 0.5,
+    );
+    result += hemi * hit.albedo;
+    return result;
+}
+
 fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
     var ro = ro0;
     var rd = rd0;
@@ -136,62 +194,32 @@ fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
             break;
         }
 
-        radiance += throughput * hit.emissive;
-
-        let n = hit.n;
-        let shadow_origin = ro + rd * hit.t + n * 0.01;
-
-        // Солнце: NEE с теневым лучом.
-        // !proxy_visible: true = блокер на пути (не путать с CPU visible()).
-        if (frame.sun_dir.w > 0.0) {
-            let l = normalize(frame.sun_dir.xyz);
-            if (!proxy_visible(shadow_origin, l, 1e30)) {
-                let ndotl = max(dot(n, l), 0.0);
-                radiance += throughput * (hit.albedo / PI)
-                    * frame.sun_color.rgb * frame.sun_dir.w * ndotl;
-            }
-        }
-
-        // Точечные огни: NEE, квадратичное затухание (как light.wgsl).
-        let num_lights = u32(frame.params.w + 0.5);
-        for (var j = 0u; j < num_lights; j++) {
-            let pl = point_lights[j];
-            let to_light = pl.pos_radius.xyz - (ro + rd * hit.t);
-            let dist = length(to_light);
-            let r = pl.pos_radius.w;
-            if (dist >= r) {
-                continue;
-            }
-            let l = to_light / dist;
-            let ndotl = max(dot(n, l), 0.0);
-            if (ndotl <= 0.0) {
-                continue;
-            }
-            if (!proxy_visible(shadow_origin, l, dist)) {
-                continue;
-            }
-            radiance += throughput * (hit.albedo / PI) * ndotl
-                * pl.color.rgb * point_light_falloff(dist, r);
-        }
-
-        // Полусферный ambient — константы эталона pathtrace.rs (не frame:
-        // эталон «без SSAO» фиксирует свои числа; зеркало world.rs ambient).
-        let hemi = mix(
-            vec3f(0.32, 0.26, 0.20) * 0.08,
-            vec3f(0.34, 0.46, 0.66) * 0.12,
-            n.y * 0.5 + 0.5,
-        );
-        radiance += throughput * hemi * hit.albedo;
+        let surface = ro + rd * hit.t;
+        radiance += throughput * direct_light(hit, surface);
 
         // Бонс: металл — зеркало, диффуз — косинус (cosθ/π · PDF cosθ/π = 1).
         throughput *= hit.albedo;
-        rd = select(cosine_hemisphere(n, state), normalize(reflect(rd, n)), hit.metal > 0.5);
-        ro = shadow_origin;
+        rd = select(cosine_hemisphere(hit.n, state), normalize(reflect(rd, hit.n)), hit.metal > 0.5);
+        ro = surface + hit.n * 0.01;
         if (max(throughput.x, max(throughput.y, throughput.z)) < 0.01) {
             break;
         }
     }
     return radiance;
+}
+
+// Непрямое освещение (webray-style MC, отдельно от SSRTGI): один
+// косинус-бонс от видимой поверхности; точка удара — прямая подсветка
+// (direct_light), промах — небо (часть небесного света приходит косвенно).
+// Результат = albedo × радианс (cosθ/π · PDF cosθ/π = 1). 1 сэмпл/кадр,
+// накопление — в cs_main.
+fn indirect_term(pos: vec3f, n: vec3f, albedo: vec3f, state: ptr<function, u32>) -> vec3f {
+    let dir = cosine_hemisphere(n, state);
+    let hit = hit_scene(pos + n * 0.01, dir);
+    if (hit.t < 0.0) {
+        return albedo * sky_radiance(dir, frame.sun_dir.w * 0.2);
+    }
+    return albedo * direct_light(hit, pos + dir * hit.t);
 }
 
 @compute @workgroup_size(PT_WORKGROUP, PT_WORKGROUP)
@@ -205,16 +233,34 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     // Сид PCG32: пиксель + кадр (каждый кадр — новый квази-МК сэмпл).
     var rng: u32 = (px.x * 1973u + px.y * 9277u + u32(frame.shadows.y + 0.5) * 26699u) | 1u;
 
-    // Камерный луч с джиттером ±0.5 текселя (sample_square из webray).
-    let jitter = vec2f(random_float(&rng), random_float(&rng)) - vec2f(0.5);
-    let uv = (vec2f(px) + jitter) / vec2f(dims);
-    let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let near_p = (frame.inv_view_proj * vec4f(ndc, 0.0, 1.0)).xyz
-        / (frame.inv_view_proj * vec4f(ndc, 0.0, 1.0)).w;
-    let far_clip = frame.inv_view_proj * vec4f(ndc, 1.0, 1.0);
-    let far_p = far_clip.xyz / far_clip.w;
-
-    var radiance = trace_path(near_p, normalize(far_p - near_p), &rng);
+    // Ветка по режиму: 14 (PathTrace) — полный трассировщик от камеры;
+    // остальные режимы — непрямое освещение от видимой поверхности
+    // (аддитивно в LightBuffer через indirect_apply.wgsl).
+    var radiance: vec3f;
+    if (u32(frame.params.y + 0.5) == 14u) {
+        // Камерный луч с джиттером ±0.5 текселя (sample_square из webray).
+        let jitter = vec2f(random_float(&rng), random_float(&rng)) - vec2f(0.5);
+        let uv = (vec2f(px) + jitter) / vec2f(dims);
+        let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        let near_clip = frame.inv_view_proj * vec4f(ndc, 0.0, 1.0);
+        let near_p = near_clip.xyz / near_clip.w;
+        let far_clip = frame.inv_view_proj * vec4f(ndc, 1.0, 1.0);
+        let far_p = far_clip.xyz / far_clip.w;
+        radiance = trace_path(near_p, normalize(far_p - near_p), &rng);
+    } else {
+        let depth = textureLoad(g_depth, vec2i(px), 0);
+        if (depth >= 1.0) {
+            radiance = vec3f(0.0); // небо — непрямого вклада нет
+        } else {
+            // Центр текселя (без джиттера — точка приёмника стабильна по кадрам).
+            let uv = (vec2f(px) + vec2f(0.5)) / vec2f(dims);
+            let world = world_pos(uv, depth);
+            let g0 = textureLoad(g_albedo_ao, vec2i(px), 0);
+            let g1 = textureLoad(g_normal_rough, vec2i(px), 0);
+            let n = oct_normal_world(g1.xy);
+            radiance = indirect_term(world, n, g0.rgb, &rng);
+        }
+    }
     if (any(radiance != radiance)) {
         radiance = vec3f(0.0); // NaN-защита накопителя
     }

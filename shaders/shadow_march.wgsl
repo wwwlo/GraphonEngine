@@ -125,8 +125,12 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
     // Выбор каскада — как в light.wgsl.
     let view_dist = -(frame.view * vec4f(world, 1.0)).z;
     let k = cascade_index(view_dist);
-    let seed = hash12(vec2f(f32(pix.x), f32(pix.y))
-        + vec2f(frame.params.x * 7.0, -frame.params.x * 13.0));
+    // Зерно диска тапов привязано к МИРУ (те же плоскости, что в SSAO):
+    // экранный pix заставлял полутень ползти по поверхности при движении.
+    let seed = hash12(vec2f(
+        dot(world, vec3f(0.9873, 0.1618, 0.5492)),
+        dot(world, vec3f(0.3998, 0.8341, 0.2743)),
+    ) + vec2f(frame.params.x * 7.0, -frame.params.x * 13.0));
 
     var vis = march_cascade(world, n, k, seed);
     // Хвост интервала каскада — плавный бленд со следующим: жёсткий

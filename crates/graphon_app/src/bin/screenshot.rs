@@ -67,6 +67,13 @@ fn main() {
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(256);
 
+    // Прогрев temporal-цепочек (TAA, теневая история) до стеди-стейта:
+    // GRAPHON_WARMUP=N кадров тем же видом перед снимком (по умолчанию 2).
+    let warmup_frames = std::env::var("GRAPHON_WARMUP")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(2);
+
     let make_world = |view: DebugView| {
         let mut world = World::new();
         // Стресс-тест фазы 5: GRAPHON_ROCKS=N — поле из N «камней».
@@ -76,7 +83,11 @@ fn main() {
             }
         }
         // Фиксированный момент: орбита камеры в хорошем ракурсе, тёплый свет сбоку.
-        world.time_s = 1.15;
+        // GRAPHON_TIME=N — другой момент орбиты (другая поза) для A/B-сравнений.
+        world.time_s = std::env::var("GRAPHON_TIME")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(1.15);
         world.update(1.0 / 60.0);
         world.debug_view = view;
         // Диагностический режим: GRAPHON_SUN=0 — рендер без солнца (проверка теней).
@@ -102,6 +113,10 @@ fn main() {
         }
         if std::env::var("GRAPHON_GI").as_deref() == Ok("0") {
             world.gi_enabled = false;
+        }
+        // GRAPHON_INDIRECT=0 — webray-непрямое выкл (возвращается SSRTGI).
+        if std::env::var("GRAPHON_INDIRECT").as_deref() == Ok("0") {
+            world.indirect_enabled = false;
         }
         // GRAPHON_LIGHTS=N — обрезать число точечных света (A/B кластеризации).
         if let Ok(n) = std::env::var("GRAPHON_LIGHTS") {
@@ -138,7 +153,13 @@ fn main() {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         // PathTrace копит сэмплы по кадрам — рендерим сцену pt_frames раз,
         // копируем только последний (первый кадр режима уходит на reset).
-        let frames = if view == DebugView::PathTrace { pt_frames.max(2) } else { 1 };
+        // Остальные виды прогреваем warmup_frames, чтобы TAA/тени вышли
+        // на стеди-стейт, а не снимались после одного кадра.
+        let frames = if view == DebugView::PathTrace {
+            pt_frames.max(2)
+        } else {
+            warmup_frames.max(1)
+        };
         for i in 0..frames {
             let commands =
                 renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));

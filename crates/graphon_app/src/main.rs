@@ -138,9 +138,10 @@ impl App {
     fn update_title(&self) {
         let Some(window) = &self.window else { return };
         let mut title = format!(
-            "GraphonEngine · ЛКМ: камера, WASD: полёт, Tab: debug view ({}) · тени: {}",
+            "GraphonEngine · ЛКМ: камера, WASD: полёт, Tab: debug view ({}) · тени: {} · непрямое: {}",
             self.world.debug_view.as_str(),
             if self.world.shadows_enabled { "вкл" } else { "выкл" },
+            if self.world.indirect_enabled { "webray" } else { "SSRTGI" },
         );
         if self.world.paused {
             title.push_str(" · пауза");
@@ -492,6 +493,16 @@ impl ApplicationHandler for App {
                                 log::info!(
                                     "тени: {}",
                                     if self.world.shadows_enabled { "вкл" } else { "выкл" }
+                                );
+                                self.update_title();
+                            }
+                            // G — webray-непрямое освещение вкл/выкл (SSRTGI
+                            // при этом возвращается — см. passes/gi.rs).
+                            PhysicalKey::Code(KeyCode::KeyG) => {
+                                self.world.indirect_enabled = !self.world.indirect_enabled;
+                                log::info!(
+                                    "непрямое (webray): {}",
+                                    if self.world.indirect_enabled { "вкл" } else { "выкл" }
                                 );
                                 self.update_title();
                             }

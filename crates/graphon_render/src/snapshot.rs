@@ -100,6 +100,10 @@ pub struct RenderSnapshot {
     pub cas_enabled: bool,
     /// SSRTGI включён (фаза 3).
     pub gi_enabled: bool,
+    /// Webray-непрямое освещение (фаза 5e, path tracing по прокси-BVH).
+    /// Взаимоисключимо с SSRTGI: когда включено, gi_trace/gi_apply
+    /// пропускаются (анти-двойной-учёт).
+    pub indirect_enabled: bool,
 }
 
 /// Максимум одновременных точечных света. Кластеризация (фаза 3, приём

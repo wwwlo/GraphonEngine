@@ -17,6 +17,7 @@ pub mod passes {
     pub mod forward;
     pub mod gbuffer;
     pub mod gi;
+    pub mod indirect;
     pub mod light;
     pub mod pathtrace;
     pub mod post;
@@ -55,6 +56,7 @@ mod tests {
                 "ssao",
                 "shadow_taa",
                 "deferred_light",
+                "indirect_apply",
                 "sky",
                 "ssr",
                 "gi_trace",
@@ -99,6 +101,7 @@ mod tests {
             ("shadow_taa.wgsl", include_str!("../../../shaders/shadow_taa.wgsl")),
             ("ssr_fallback.wgsl", include_str!("../../../shaders/ssr_fallback.wgsl")),
             ("pathtrace.wgsl", include_str!("../../../shaders/pathtrace.wgsl")),
+            ("indirect_apply.wgsl", include_str!("../../../shaders/indirect_apply.wgsl")),
         ] {
             let resolved = resources::resolve_imports(src);
             naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| panic!("{name}: {e}"));

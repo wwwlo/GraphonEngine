@@ -9,6 +9,12 @@
 
 use crate::stage::FrameContext;
 
+// Webray-непрямое освещение (фаза 5e) живёт в отдельной ветке
+// pathtrace.wgsl + стадии indirect_apply; подавление двойного учёта SSRTGI —
+// через extract() (gi_enabled && !indirect_enabled → frame.post.z = 0),
+// сами стадии gi_trace/gi_apply всегда идут: gi_apply — ещё и проход
+// сцены в gi_applied (вход тумана), его пропуск ломает цепочку.
+
 pub fn run_trace(ctx: &mut FrameContext) {
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
