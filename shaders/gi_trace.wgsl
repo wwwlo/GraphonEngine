@@ -2,10 +2,14 @@
 // на тексель ¼-разрешения, мапч по глубине с бисекцией и честной толщиной
 // (band ≥ шаг марша — стены между сэмплами не проскакивают); лестницы
 // depth-квантования отсеиваются парой point+bilinear (приём из гиста автора
-// Tiny Glade, raymarch.hlsl). Попадание — радианс LightBuffer (прямой свет
-// + emissive) через мягкое колено: жёсткий кламп 1.5 пробивался солнцем
-// почти везде, и GI вырождался в равномерную тёплую заливку без контраста.
-// Промах экрана — BVH-прокси сцены, затем процедурное небо.
+// Tiny Glade, raymarch.hlsl). Эталон светопередачи — pathtrace.wgsl (webray):
+// попадание в экран — радианс LightBuffer (прямой свет + emissive); промах —
+// физическая подсветка точки прокси-попадания (NEE солнца/огней + ambient,
+// то же direct_light, что в pathtrace.wgsl) — перепроецирование прокси-хита
+// в экран брало радианс ЧУЖОГО пикселя (штрихи и соль-перец в gi_scene);
+// далее процедурное небо в полную силу градиента (без диска солнца: 24×-пик
+// даёт светлячки при 1 сэмпле; диск солнца в GI не нужен — прямое солнце
+// уже в LightBuffer).
 // Зерно шума привязано к МИРУ (экранный pix заставлял шум ползти по
 // поверхности при движении камеры), фаза вращается золотым углом — дожимает TAA.
 //
@@ -20,6 +24,9 @@
 
 #import "common.wgsl"
 #import "proxies.wgsl"
+
+// Огни — та же uniform-раскладка, что в light.wgsl/pathtrace.wgsl (bgl_frame).
+@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
 
 @group(1) @binding(0) var scene: texture_2d<f32>;      // reflect (сцена + SSR)
 @group(1) @binding(1) var g_depth: texture_depth_2d;
@@ -41,8 +48,10 @@ const RAY_MAX = RAY_STEP0 * f32(MARCH_STEPS * MARCH_STEPS); // ~15.7 м
 const RAY_THICKNESS = 0.25;
 // Мягкое колено радианса: ниже KNEE_START — линейно (контраст тень/свет
 // живёт), выше — экспоненциальное сжатие к KNEE_CEILING (светлячки гаснут).
-const KNEE_START = 1.5;
-const KNEE_CEILING = 4.0;
+// Старт выше прямосолнечной яркости (~2.4 при sun=8, albedo 0.85) — основной
+// транспорт (солнце/небо/огни до ~6) идёт без искажений, режется лишь хвост.
+const KNEE_START = 2.5;
+const KNEE_CEILING = 6.0;
 // Затухание сэмплов у краёв экрана.
 const EDGE_FADE = 5.0;
 
@@ -192,16 +201,110 @@ fn knee(color: vec3f) -> vec3f {
     return vec3f(knee1(color.r), knee1(color.g), knee1(color.b));
 }
 
-// Обёртка BVH-трейса: принимает view-луч, возвращает xyz точки попадания
-// (view) и w = t (>0 — есть попадание).
-fn trace_proxies(ro_v: vec3f, rd_v: vec3f) -> vec4f {
-    let ro = (frame.inv_view * vec4f(ro_v, 1.0)).xyz;
-    let rd = normalize((frame.inv_view * vec4f(rd_v, 0.0)).xyz);
-    let t = proxy_trace(ro, rd);
+// === Прокси-ветка: светопередача — зеркало pathtrace.wgsl (webray) ==========
+
+const PI: f32 = 3.14159265;
+
+struct ProxyHit {
+    t: f32,
+    n: vec3f,
+    albedo: vec3f,
+    emissive: vec3f,
+}
+
+// Шахматка земли 1.5 — как в pathtrace.wgsl (эталон един).
+fn plane_albedo(pos: vec3f) -> vec3f {
+    let c = floor(pos.x * 1.5) + floor(pos.z * 1.5);
+    let k = select(0.32, 0.85, fract(c * 0.5) < 0.5);
+    return vec3f(k);
+}
+
+// Ближайшее попадание по прокси-сцене (мир); t ≤ 0 — промах. Нормали и
+// материалы — те же формулы, что в pathtrace.wgsl, иначе GI расходится
+// с эталоном на одних и тех же поверхностях.
+fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
+    var hit_id: u32;
+    let t = proxy_trace_id(ro, rd, &hit_id);
     if (t < 0.0) {
-        return vec4f(0.0);
+        return ProxyHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0));
     }
-    return vec4f(ro_v + rd_v * t, t);
+    let p = ro + rd * t;
+    if (hit_id == PROXY_PLANE_ID) {
+        return ProxyHit(t, vec3f(0.0, 1.0, 0.0), plane_albedo(p), vec3f(0.0));
+    }
+
+    let header = proxies[0];
+    let num_spheres = u32(header.x);
+    let mat = proxy_material(hit_id);
+    if (hit_id < num_spheres) {
+        let sph = proxies[1u + hit_id];
+        let n = (p - sph.xyz) / sph.w;
+        return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb);
+    }
+
+    // OBB: нормаль — локальная ось входа (доминанта локальной точки).
+    let num_boxes = u32(header.y);
+    let base = 1u + num_spheres + hit_id * 4u;
+    let inv = mat4x4<f32>(proxies[base], proxies[base + 1u], proxies[base + 2u], proxies[base + 3u]);
+    let lp = (inv * vec4f(p, 1.0)).xyz;
+    var axis = 0u;
+    var val = abs(lp.x);
+    if (abs(lp.y) > val) { axis = 1u; val = abs(lp.y); }
+    if (abs(lp.z) > val) { axis = 2u; val = abs(lp.z); }
+    let axis_comp = select(lp.x, select(lp.y, lp.z, axis == 2u), axis == 1u);
+    let sgn = select(-1.0, 1.0, axis_comp > 0.0);
+    var nl = vec3f(0.0);
+    if (axis == 0u) { nl.x = sgn; }
+    if (axis == 1u) { nl.y = sgn; }
+    if (axis == 2u) { nl.z = sgn; }
+    let n = normalize((transpose(inv) * vec4f(nl, 0.0)).xyz);
+    return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb);
+}
+
+// Прямая подсветка точки прокси-попадания: emissive + NEE солнца + NEE огней +
+// полусферный ambient — построчно то же direct_light, что в pathtrace.wgsl
+// (константы ambient — эталон pathtrace.rs, не frame).
+fn proxy_direct_light(hit: ProxyHit, surface: vec3f) -> vec3f {
+    var result = hit.emissive;
+
+    let n = hit.n;
+    let shadow_origin = surface + n * 0.01;
+
+    if (frame.sun_dir.w > 0.0) {
+        let l = normalize(frame.sun_dir.xyz);
+        if (!proxy_visible(shadow_origin, l, 1e30)) {
+            let ndotl = max(dot(n, l), 0.0);
+            result += (hit.albedo / PI) * frame.sun_color.rgb * frame.sun_dir.w * ndotl;
+        }
+    }
+
+    let num_lights = u32(frame.params.w + 0.5);
+    for (var j = 0u; j < num_lights; j++) {
+        let pl = point_lights[j];
+        let to_light = pl.pos_radius.xyz - surface;
+        let dist = length(to_light);
+        let r = pl.pos_radius.w;
+        if (dist >= r) {
+            continue;
+        }
+        let l = to_light / dist;
+        let ndotl = max(dot(n, l), 0.0);
+        if (ndotl <= 0.0) {
+            continue;
+        }
+        if (!proxy_visible(shadow_origin, l, dist)) {
+            continue;
+        }
+        result += (hit.albedo / PI) * ndotl * pl.color.rgb * point_light_falloff(dist, r);
+    }
+
+    let hemi = mix(
+        vec3f(0.32, 0.26, 0.20) * 0.08,
+        vec3f(0.34, 0.46, 0.66) * 0.12,
+        n.y * 0.5 + 0.5,
+    );
+    result += hemi * hit.albedo;
+    return result;
 }
 
 // Дебаг gi_hits: зелёный — экранное попадание, синий — прокси, красный —
@@ -231,29 +334,23 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     let dir = hemisphere_direction(n_world, p_view);
     let dir_view = normalize((frame.view * vec4f(dir, 0.0)).xyz);
 
-    // Экранный марш; промах — аналитические прокси сцены, если и те мимо
-    // (или хит за экраном) — процедурное небо.
+    // Экранный марш; промах — физическая подсветка прокси-попадания
+    // (зеркало pathtrace.wgsl), и только полный промах — небо.
     var hit = march_screen(p_view, dir_view);
+    var raw_radiance = sky_radiance(dir, 0.0);
     if (hit.uv.x >= 0.0) {
         hit.source = HIT_SCREEN;
-    } else {
-        let proxy = trace_proxies(p_view, dir_view);
-        if (proxy.w > 0.0) {
-            let uv = project_to_uv(proxy.xyz);
-            if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
-                hit = TraceHit(uv, proxy.w, HIT_PROXY);
-            }
-        }
-    }
-
-    // Радианс: экран/прокси — HDR LightBuffer у попадания, промах — небо.
-    // Диск солнца в GI не нужен (прямое солнце уже в LightBuffer): 24×-диск
-    // из sky_radiance при sun=8 даёт ~38 и превращает редкие небесные промахи
-    // в белые светлячки-точки на полу.
-    var raw_radiance = sky_radiance(dir, 0.0) * 0.6;
-    if (hit.source != HIT_SKY) {
         raw_radiance = textureSampleLevel(scene, linear_sampler, hit.uv, 0).rgb
             * edge_fade(hit.uv, EDGE_FADE);
+    } else {
+        let ro = (frame.inv_view * vec4f(p_view, 1.0)).xyz + n_world * 0.01;
+        let rd = normalize((frame.inv_view * vec4f(dir_view, 0.0)).xyz);
+        let proxy = hit_proxies(ro, rd);
+        if (proxy.t > 0.0) {
+            hit.source = HIT_PROXY;
+            hit.dist = proxy.t;
+            raw_radiance = proxy_direct_light(proxy, ro + rd * proxy.t);
+        }
     }
 
     // Расширенный дебаг: визуализация вместо радианса.
