@@ -13,14 +13,15 @@
 // Зерно шума привязано к МИРУ (экранный pix заставлял шум ползти по
 // поверхности при движении камеры), фаза вращается золотым углом — дожимает TAA.
 //
-// Расширенный дебаг (15–17 пишут визуализацию прямо в ¼-таргет, composite
-// показывает как есть; 18/19 пишет gi_apply на полном кадре):
-//   15 gi_hits     — класс попадания (зелёный = экран, синий = прокси,
+// Расширенный дебаг (mode 12–14 пишут визуализацию прямо в ¼-таргет, composite
+// показывает как есть; 15/16 пишет gi_apply на полном кадре):
+//   12 gi_hits     — класс попадания (зелёный = экран, синий = прокси,
 //                    красный = небо) и дистанция до него;
-//   16 gi_rays     — направления косинус-лучей как нормали (базис/шум);
-//   17 gi_scene    — сырой радианс попадания (Рейнхард) — светлячки и экранность;
-//   18 gi_indirect — вклад GI изолированно (полное разрешение, ×2);
-//   19 gi_raw      — то же без 3×3-фильтра апсемпла (что даёт фильтр).
+//   13 gi_rays     — направления косинус-лучей как нормали (базис/шум);
+//   14 gi_scene    — сырой радианс попадания (Рейнхард) — светлячки и экранность;
+//   15 gi_indirect — вклад GI изолированно (полное разрешение, ×2);
+//   16 gi_raw      — то же без 3×3-фильтра апсемпла (что даёт фильтр).
+// Нумерация — из debug_view.rs (DebugView::mode).
 
 #import "common.wgsl"
 #import "proxies.wgsl"
@@ -221,7 +222,9 @@ fn plane_albedo(pos: vec3f) -> vec3f {
 
 // Ближайшее попадание по прокси-сцене (мир); t ≤ 0 — промах. Нормали и
 // материалы — те же формулы, что в pathtrace.wgsl, иначе GI расходится
-// с эталоном на одних и тех же поверхностях.
+// с эталоном на одних и тех же поверхностях. Прозрачные прокси GI-луч
+// не трассирует насквозь (там 1 косинус-луч, не МК): стекло подсвечивается
+// как обычная поверхность своим direct_light.
 fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
     var hit_id: u32;
     let t = proxy_trace_id(ro, rd, &hit_id);
@@ -238,7 +241,10 @@ fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
     let mat = proxy_material(hit_id);
     if (hit_id < num_spheres) {
         let sph = proxies[1u + hit_id];
-        let n = (p - sph.xyz) / sph.w;
+        var n = (p - sph.xyz) / sph.w;
+        if (dot(n, rd) > 0.0) {
+            n = -n;
+        }
         return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb);
     }
 
@@ -257,7 +263,10 @@ fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
     if (axis == 0u) { nl.x = sgn; }
     if (axis == 1u) { nl.y = sgn; }
     if (axis == 2u) { nl.z = sgn; }
-    let n = normalize((transpose(inv) * vec4f(nl, 0.0)).xyz);
+    var n = normalize((transpose(inv) * vec4f(nl, 0.0)).xyz);
+    if (dot(n, rd) > 0.0) {
+        n = -n;
+    }
     return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb);
 }
 
@@ -354,13 +363,13 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     }
 
     // Расширенный дебаг: визуализация вместо радианса.
-    if (mode == 15) {
+    if (mode == 12) {
         return vec4f(hit_viz(hit), 1.0);
     }
-    if (mode == 16) {
+    if (mode == 13) {
         return vec4f(0.5 + 0.5 * dir, 1.0);
     }
-    if (mode == 17) {
+    if (mode == 14) {
         return vec4f(raw_radiance / (vec3f(1.0) + raw_radiance), 1.0); // Рейнхард-превью
     }
 

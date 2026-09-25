@@ -29,6 +29,24 @@ pub struct MaterialSnapshot {
     pub emissive_intensity: f32,
     /// Процедурная шахматка по world XZ (для земли).
     pub checker: bool,
+    /// Доля пропуска (webray диэлектрик): >0.5 — луч преломляется, не красится.
+    pub transmission: f32,
+    /// Показатель преломления (относительный на границе воздух→материал).
+    pub ior: f32,
+}
+
+impl Default for MaterialSnapshot {
+    fn default() -> Self {
+        MaterialSnapshot {
+            albedo: Vec3::ONE,
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive_intensity: 0.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+        }
+    }
 }
 
 /// Один отрисовываемый объект сцены.
@@ -39,6 +57,8 @@ pub struct InstanceSnapshot {
     /// Трансформация прошлого кадра (velocity для TAA; у статики = model).
     pub prev_model: Mat4,
     pub material: MaterialSnapshot,
+    /// Прозрачный (стекло): уходит в forward-списки куллинга, GBuffer не пишет.
+    pub transparent: bool,
 }
 
 /// Deferred-декаль: проецируется вдоль локальной Y на геометрию (пятно).
@@ -104,6 +124,18 @@ pub struct RenderSnapshot {
     /// Взаимоисключимо с SSRTGI: когда включено, gi_trace/gi_apply
     /// пропускаются (анти-двойной-учёт).
     pub indirect_enabled: bool,
+    /// Реалтайм-стекло (forward-пасс прозрачных, webray-диэлектрик).
+    pub glass_enabled: bool,
+    /// Temporal-накопление webray (структура Unigine: эффект → свой
+    /// накопитель с репроекцией). Выключено → история сбрасывается при
+    /// движении камеры (поведение до фикса 2026-09-24).
+    pub pt_temporal_enabled: bool,
+    /// Счётчик мутаций контента (редактор, этап 3): входит в ключ сброса
+    /// PT/GI-накопления — правки сцены не оставляют гостинг.
+    pub scene_version: u64,
+    /// Выделенный объект редактора (инверсный хулл поверх кадра). None —
+    /// выделения нет, стадия editor_outline не рисует. Индекс инстанса.
+    pub selected: Option<u32>,
 }
 
 /// Максимум одновременных точечных света. Кластеризация (фаза 3, приём

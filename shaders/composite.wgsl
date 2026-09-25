@@ -17,17 +17,18 @@
 @group(1) @binding(11) var pt_display: texture_2d<f32>; // HDR-среднее path tracer'а
 @group(1) @binding(12) var gi_applied_tex: texture_2d<f32>; // сцена + indirect (полное разрешение)
 
-// ACES fitted (Stephen Hill, fit for RRT+ODT). Матрицы записаны столбцами
-// транспонированной (исходной строчной) формы для column-major WGSL.
+// ACES fitted (Stephen Hill, fit for RRT+ODT). Аргументы mat3x3f — столбцы
+// GLSL-листинга Hill: сумма столбцов = (1,1,1), серое остаётся серым на всех
+// уровнях. Транспонированная запись давала белый → маджента («картинка розовит»).
 const ACES_IN = mat3x3f(
-    vec3f(0.59719, 0.35458, 0.04823),
-    vec3f(0.07600, 0.90834, 0.01566),
-    vec3f(0.02840, 0.13383, 0.83777),
+    vec3f(0.59719, 0.07600, 0.02840),
+    vec3f(0.35458, 0.90834, 0.01566),
+    vec3f(0.04823, 0.01566, 0.83777),
 );
 const ACES_OUT = mat3x3f(
-    vec3f(1.60475, -0.53108, -0.07367),
-    vec3f(-0.10208, 1.10813, -0.00605),
-    vec3f(-0.00327, -0.07276, 1.07602),
+    vec3f(1.60475, -0.10208, -0.00327),
+    vec3f(-0.53108, 1.10813, -0.07276),
+    vec3f(-0.07367, -0.00605, 1.07602),
 );
 
 fn rrt_odt_fit(v: vec3f) -> vec3f {
@@ -44,13 +45,15 @@ fn tonemap_aces(color: vec3f) -> vec3f {
 
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4f {
+    // mode — frame.params.y; нумерация задана в debug_view.rs (DebugView::mode):
+    //   Кадр 0–5, Геометрия 6–8, Тени 9–10, GI 11–16, Трассировка 17–18.
     let mode = i32(frame.params.y + 0.5);
     let exposure = frame.params.z;
     let hdr = textureSampleLevel(light_buffer, linear_sampler, in.uv, 0).rgb;
 
     var color = vec3f(0.0);
     if (mode == 0) {
-        // final: exposure → ACES → виньетка → пульс аномалий по Material Mask.
+        // final (Кадр): exposure → ACES → виньетка → пульс аномалий по маске.
         color = tonemap_aces(hdr * exposure);
         let r = length((in.uv - 0.5) * vec2f(1.0, 0.85));
         color *= 1.0 - 0.22 * r * r;
@@ -62,43 +65,40 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
             color *= pulse;
         }
     } else if (mode == 1) {
-        color = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0).rgb; // unlit
+        // unlit (Кадр): альбедо+AO без света (GBuffer0).
+        color = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 2) {
-        // линейная глубина (DX-стиль z∈[0,1]).
+        // light_buffer (Кадр): HDR-превью света тем же ACES, без виньетки.
+        color = tonemap_aces(hdr * exposure);
+    } else if (mode == 3) {
+        // ssao (Кадр).
+        color = vec3f(textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r);
+    } else if (mode == 4) {
+        // velocity (Кадр): |NDC-дельта| ×8 (движущийся куб светится).
+        let vel = textureSampleLevel(velocity_tex, linear_sampler, in.uv, 0).xy;
+        color = vec3f(clamp(abs(vel) * 8.0, vec2f(0.0), vec2f(1.0)), 0.0);
+    } else if (mode == 5) {
+        // material_mask (Кадр): биты юзерских пост-эффектов.
+        let m = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
+        color = vec3f(f32(m & 1u));
+    } else if (mode == 6) {
+        // depth (Геометрия): линейная глубина (DX-стиль z∈[0,1]).
         let dims = textureDimensions(g_depth);
         let pix = vec2i(in.uv * vec2f(dims));
         let d = textureLoad(g_depth, pix, 0);
         let v = clamp(1.0 - linear_depth(d) / frame.misc.y, 0.0, 1.0);
         color = vec3f(v);
-    } else if (mode == 3) {
-        color = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).rgb; // normals
-    } else if (mode == 4) {
-        color = tonemap_aces(hdr * exposure); // light buffer (LDR-превью)
-    } else if (mode == 5) {
-        color = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0).rgb;
-    } else if (mode == 6) {
-        color = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 7) {
-        color = textureSampleLevel(g_metal, linear_sampler, in.uv, 0).rgb;
+        // normals (Геометрия): окта-нормали view (GBuffer1).
+        color = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 8) {
-        color = vec3f(textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r);
+        // metal_f0 (Геометрия): metalness/f0/shading model (GBuffer2).
+        color = textureSampleLevel(g_metal, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 9) {
-        // velocity — |NDC-дельта| ×8 (движущийся куб светится).
-        let vel = textureSampleLevel(velocity_tex, linear_sampler, in.uv, 0).xy;
-        color = vec3f(clamp(abs(vel) * 8.0, vec2f(0.0), vec2f(1.0)), 0.0);
-    } else if (mode == 10) {
-        // Material Mask (биты юзерских пост-эффектов).
-        let m = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
-        color = vec3f(f32(m & 1u));
-    } else if (mode == 11) {
-        // gi: SSRTGI-иррадианс (¼-res HDR). Тонмап для читаемости — прежний
-        // ×4 клипал освещённые тексели в белый почти по всему кадру.
-        color = tonemap_aces(textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb * exposure);
-    } else if (mode == 12) {
-        // shadow_vis: накопленное теневое поле (shadow TAA). 0 = тень, 1 = свет.
+        // shadow_vis (Тени): накопленное теневое поле. 0 = тень, 1 = свет.
         color = vec3f(textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r);
-    } else if (mode == 13) {
-        // Каскадные полосы: k=0 красный, 1 зелёный, 2 синий, 3 жёлтый;
+    } else if (mode == 10) {
+        // shadow_cascades (Тени): k=0 красный, 1 зелёный, 2 синий, 3 жёлтый;
         // умножены на затенённость — границы каскадов видны прямо в тени.
         let dims = textureDimensions(g_depth);
         let pix = vec2i(in.uv * vec2f(dims));
@@ -116,25 +116,28 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
             let vis = textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r;
             color = rgb * (0.3 + 0.7 * vis);
         }
-    } else if (mode == 14) {
-        // path_trace: сойдшийся кадр path-трассировщика — тот же тонмаппинг,
-        // что и final (без пульса масок), для сравнения с финалом и reference.png.
-        let hdr = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
-        color = tonemap_aces(hdr * exposure);
-        let r = length((in.uv - 0.5) * vec2f(1.0, 0.85));
-        color *= 1.0 - 0.22 * r * r;
-    } else if (mode == 15 || mode == 16 || mode == 17) {
-        // gi_hits / gi_rays / gi_scene: готовые viz-цвета из gi_trace
+    } else if (mode == 11) {
+        // gi (GI): SSRTGI-иррадианс (¼-res HDR) через ACES.
+        color = tonemap_aces(textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb * exposure);
+    } else if (mode == 12 || mode == 13 || mode == 14) {
+        // gi_hits / gi_rays / gi_scene (GI): готовые viz-цвета из gi_trace
         // (пишутся прямо в ¼-буфер).
         color = textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb;
-    } else if (mode == 18 || mode == 19) {
-        // gi_indirect / gi_raw: вклад GI из gi_apply (полное разрешение).
+    } else if (mode == 15 || mode == 16) {
+        // gi_indirect / gi_raw (GI): вклад GI из gi_apply (полное разрешение).
         color = textureSampleLevel(gi_applied_tex, linear_sampler, in.uv, 0).rgb;
-    } else if (mode == 20) {
-        // indirect: изолированный вклад webray-непрямого освещения
-        // (pathtrace.wgsl, mode ≠ PathTrace — накопитель копит только его).
-        let hdr = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
-        color = tonemap_aces(hdr * exposure);
+    } else if (mode == 17) {
+        // indirect (Трассировка): изолированный вклад webray-непрямого —
+        // накопитель pathtrace.wgsl копит только его (тонмап без виньетки).
+        let pt_hdr = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
+        color = tonemap_aces(pt_hdr * exposure);
+    } else if (mode == 18) {
+        // path_trace (Трассировка): сойдшийся кадр path-трассировщика — тот же
+        // тонмаппинг, что и final (без пульса масок), для сравнения с эталоном.
+        let pt_hdr = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
+        color = tonemap_aces(pt_hdr * exposure);
+        let r = length((in.uv - 0.5) * vec2f(1.0, 0.85));
+        color *= 1.0 - 0.22 * r * r;
     }
     return vec4f(color, 1.0);
 }

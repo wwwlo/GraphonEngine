@@ -14,7 +14,8 @@ const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
 const SPP: u32 = 16;
 const TIME: f32 = 1.16;
-const MAX_BOUNCES: u32 = 2;
+// webray 对齐：玻璃占用了 2 次弹射（入射 + 出射）+ Schlick 反射。
+const MAX_BOUNCES: u32 = 4;
 
 // --- Сцена (зеркало world.rs) -------------------------------------------------
 
@@ -22,8 +23,14 @@ const MAX_BOUNCES: u32 = 2;
 struct Material {
     albedo: Vec3,
     emissive: Vec3,
-    /// metal=1 → зеркальное отражение; иначе ламберт.
+    /// metal=1 → 镜面反射（模糊：反射 + roughness·random_unit，webray）；否则为 Lambert 模型。
     metal: f32,
+    /// transmission=1 → 介电体（Snell + TIR + Schlick，webray）。
+    transmission: f32,
+    /// 镜面模糊（webray KMetalMat.roughness）。
+    roughness: f32,
+    /// 折射率（webray KDielectricMat.ior）。
+    ior: f32,
 }
 
 struct Sphere {
@@ -44,15 +51,20 @@ struct Scene {
 }
 
 fn clay() -> Material {
-    Material { albedo: vec3(0.78, 0.36, 0.20), emissive: Vec3::ZERO, metal: 0.0 }
+    Material { albedo: vec3(0.78, 0.36, 0.20), emissive: Vec3::ZERO, metal: 0.0, transmission: 0.0, roughness: 1.0, ior: 1.5 }
 }
 
 fn rough_blue() -> Material {
-    Material { albedo: vec3(0.18, 0.42, 0.85), emissive: Vec3::ZERO, metal: 0.0 }
+    Material { albedo: vec3(0.18, 0.42, 0.85), emissive: Vec3::ZERO, metal: 0.0, transmission: 0.0, roughness: 1.0, ior: 1.5 }
 }
 
 fn metal_mat() -> Material {
-    Material { albedo: vec3(0.95, 0.93, 0.90), emissive: Vec3::ZERO, metal: 1.0 }
+    Material { albedo: vec3(0.95, 0.93, 0.90), emissive: Vec3::ZERO, metal: 1.0, transmission: 0.0, roughness: 0.22, ior: 1.5 }
+}
+
+fn glass() -> Material {
+    // webray KDielectricMat: только ior; аттенюация белая.
+    Material { albedo: Vec3::ONE, emissive: Vec3::ZERO, metal: 0.0, transmission: 1.0, roughness: 0.05, ior: 1.5 }
 }
 
 fn scene() -> Scene {
@@ -60,6 +72,9 @@ fn scene() -> Scene {
         albedo: vec3(1.0, 0.45, 0.10),
         emissive: vec3(1.0, 0.45, 0.10) * 6.0,
         metal: 0.0,
+        transmission: 0.0,
+        roughness: 1.0,
+        ior: 1.5,
     };
     // Земля-шахматка — особый случай пересечения с плоскостью y=0.
     let mut spheres = vec![];
@@ -106,6 +121,12 @@ fn scene() -> Scene {
         radius: 0.28,
         material: glowing,
     });
+    // Стеклянная сфера (webray-диэлектрик) — зеркало world.rs.
+    spheres.push(Sphere {
+        center: vec3(-1.2, 0.85, 3.2),
+        radius: 0.85,
+        material: glass(),
+    });
 
     Scene { spheres, boxes }
 }
@@ -138,7 +159,10 @@ fn hit_sphere(sphere: &Sphere, ro: Vec3, rd: Vec3, t_max: f32) -> Option<Hit> {
     if disc < 0.0 {
         return None;
     }
-    let t = -b - disc.sqrt();
+    // Изнутри (стекло) луч бьёт в дальний корень — иначе луч никогда
+    // не выйдет из сферы.
+    let sqrt_disc = disc.sqrt();
+    let t = (-b - sqrt_disc).max(-b + sqrt_disc);
     if t < 1e-4 || t > t_max {
         return None;
     }
@@ -207,7 +231,14 @@ fn hit_scene(scene: &Scene, ro: Vec3, rd: Vec3, t_max: f32) -> Option<Hit> {
                 t,
                 pos,
                 normal: vec3(0.0, 1.0, 0.0),
-                material: Material { albedo: vec3(k, k, k), emissive: Vec3::ZERO, metal: 0.0 },
+                material: Material {
+                    albedo: vec3(k, k, k),
+                    emissive: Vec3::ZERO,
+                    metal: 0.0,
+                    transmission: 0.0,
+                    roughness: 1.0,
+                    ior: 1.5,
+                },
             });
             closest = t;
         }
@@ -316,6 +347,14 @@ impl Rng {
         let bitangent = n.cross(tangent);
         (tangent * (r1.cos() * r) + bitangent * (r1.sin() * r) + n * (1.0 - r2).sqrt()).normalize()
     }
+
+    /// Случайный единичный вектор (fuzz металла webray).
+    fn random_unit_vector(&mut self) -> Vec3 {
+        let z = self.next_f32() * 2.0 - 1.0;
+        let phi = self.next_f32() * std::f32::consts::TAU;
+        let r = (1.0 - z * z).max(0.0).sqrt();
+        vec3(r * phi.cos(), r * phi.sin(), z)
+    }
 }
 
 fn visible(scene: &Scene, from: Vec3, dir: Vec3, max_t: f32) -> bool {
@@ -336,10 +375,35 @@ fn trace(scene: &Scene, lights: &[PointLight], mut ro: Vec3, mut rd: Vec3, rng: 
             }
         };
 
+        // Диэлектрик (webray): луч проходит насквозь, без NEE; η = 1/ior
+        // при входе, ior при выходе (фронт по знаку dot(rd, n)); TIR или
+        // Шлик → зеркало, иначе преломление. Самопересечение отсекает
+        // t > 1e-4 в hit_* (аналог Interval(0.001) webray).
+        if hit.material.transmission > 0.5 {
+            let unit_rd = rd.normalize();
+            let eta = if unit_rd.dot(hit.normal) > 0.0 {
+                hit.material.ior
+            } else {
+                1.0 / hit.material.ior
+            };
+            let cos_theta = (-unit_rd).dot(hit.normal).min(1.0);
+            let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+            let cannot_refract = eta * sin_theta > 1.0;
+            let refl_prob = schlick_reflectance(cos_theta, eta);
+            if cannot_refract || refl_prob > rng.next_f32() {
+                rd = (unit_rd - 2.0 * unit_rd.dot(hit.normal) * hit.normal).normalize();
+            } else {
+                rd = dielectric_refract(unit_rd, hit.normal, eta);
+            }
+            ro = hit.pos;
+            continue;
+        }
+
         // Emissive.
         radiance += throughput * hit.material.emissive;
 
         let n = hit.normal;
+        let n = if rd.dot(n) > 0.0 { -n } else { n };
             let albedo = hit.material.albedo;
 
         // Солнце (NEE с теневым лучом).
@@ -375,10 +439,11 @@ fn trace(scene: &Scene, lights: &[PointLight], mut ro: Vec3, mut rd: Vec3, rng: 
         let hemi = mix3(vec3(0.32, 0.26, 0.20) * 0.08, vec3(0.34, 0.46, 0.66) * 0.12, n.y * 0.5 + 0.5);
         radiance += throughput * hemi * albedo;
 
-        // Бонс: металлы отражают, диффуз — косинус.
+        // Бонс: металлы отражают с fuzz (webray), диффуз — косинус.
         if hit.material.metal > 0.5 {
             throughput *= albedo;
-            rd = (rd - 2.0 * rd.dot(n) * n).normalize();
+            let reflected = (rd - 2.0 * rd.dot(n) * n).normalize();
+            rd = (reflected + hit.material.roughness * rng.random_unit_vector()).normalize();
             ro = hit.pos + n * 0.01;
         } else {
             throughput *= albedo;
@@ -392,18 +457,35 @@ fn trace(scene: &Scene, lights: &[PointLight], mut ro: Vec3, mut rd: Vec3, rng: 
     radiance
 }
 
+/// Снелл (webray.wgsl refract): uv — единичный падающий, n — против луча.
+fn dielectric_refract(uv: Vec3, n: Vec3, etai_over_etat: f32) -> Vec3 {
+    let cos_theta = (-uv).dot(n).min(1.0);
+    let r_out_perp = etai_over_etat * (uv + cos_theta * n);
+    let r_out_para = -(1.0 - r_out_perp.length_squared()).abs().sqrt() * n;
+    r_out_perp + r_out_para
+}
+
+/// Schlick reflectance (webray.wgsl).
+fn schlick_reflectance(cosine: f32, refraction_ratio: f32) -> f32 {
+    let mut r0 = (1.0 - refraction_ratio) / (1.0 + refraction_ratio);
+    r0 = r0 * r0;
+    r0 + (1.0 - r0) * (1.0 - cosine).powf(5.0)
+}
+
 // --- Тонмаппинг (те же матрицы ACES-fit, что в composite.wgsl) -----------------
 
 fn aces(color: Vec3) -> Vec3 {
+    // Строки = GLSL-столбцы Hill (сумма столбцов = 1 — серое нейтрально);
+    // зеркалит ACES_IN/ACES_OUT из composite.wgsl.
     let aces_in = Mat3Rows([
-        [0.59719, 0.07600, 0.02840],
-        [0.35458, 0.90834, 0.13383],
-        [0.04823, 0.01566, 0.83777],
+        [0.59719, 0.35458, 0.04823],
+        [0.07600, 0.90834, 0.01566],
+        [0.02840, 0.13383, 0.83777],
     ]);
     let aces_out = Mat3Rows([
-        [1.60475, -0.10208, -0.00327],
-        [-0.53108, 1.10813, -0.07276],
-        [-0.07367, -0.00605, 1.07602],
+        [1.60475, -0.53108, -0.07367],
+        [-0.10208, 1.10813, -0.00605],
+        [-0.00327, -0.07276, 1.07602],
     ]);
     let c = aces_in.mul_vec3(color);
     let a = c * (c + 0.0245786) - 0.000090537;

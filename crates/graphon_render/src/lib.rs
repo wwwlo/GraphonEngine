@@ -19,6 +19,7 @@ pub mod passes {
     pub mod gi;
     pub mod indirect;
     pub mod light;
+    pub mod outline;
     pub mod pathtrace;
     pub mod post;
     pub mod shadow;
@@ -63,6 +64,7 @@ mod tests {
                 "gi_apply",
                 "volumetric_fog",
                 "forward_transparent",
+                "editor_outline",
                 "taa",
                 "path_trace",
                 "post_composite",
@@ -102,6 +104,8 @@ mod tests {
             ("ssr_fallback.wgsl", include_str!("../../../shaders/ssr_fallback.wgsl")),
             ("pathtrace.wgsl", include_str!("../../../shaders/pathtrace.wgsl")),
             ("indirect_apply.wgsl", include_str!("../../../shaders/indirect_apply.wgsl")),
+            ("glass.wgsl", include_str!("../../../shaders/glass.wgsl")),
+            ("outline.wgsl", include_str!("../../../shaders/outline.wgsl")),
         ] {
             let resolved = resources::resolve_imports(src);
             naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -110,10 +114,10 @@ mod tests {
 
     /// Frame-uniform: смещения и размер побайтно согласованы со шейдерами.
     /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev + taa + fog + post + shadows
-    /// = 196 флоатов = 784 байта.
+    /// + pt_temporal = 200 флоатов = 800 байт.
     #[test]
     fn frame_uniform_size_matches_shader_layout() {
-        let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4;
+        let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4;
         assert_eq!(floats * 4, resources::FRAME_UNIFORM_SIZE as usize);
     }
 
@@ -121,10 +125,12 @@ mod tests {
     /// (Object в cull/mesh.wgsl = 256 байт; cull-буфер = 28 + 3·MAX слов).
     #[test]
     fn gpu_driven_buffer_layouts_match_shaders() {
-        assert_eq!(resources::INSTANCE_RECORD_SIZE, 256);
-        // 3 mat4 (48 float) + albedo + params + bounds + meta (16 float).
-        assert_eq!(64 * 4, resources::INSTANCE_RECORD_SIZE as usize);
-        assert_eq!(resources::CULL_BUFFER_SIZE, (64 + 3 * 4096) * 4);
+        assert_eq!(resources::INSTANCE_RECORD_SIZE, 272);
+        // 3 mat4 (48 float) + albedo + params + params2 + bounds + meta (20 f).
+        assert_eq!(68 * 4, resources::INSTANCE_RECORD_SIZE as usize);
+        assert_eq!(resources::CULL_BUFFER_SIZE, (64 + 6 * 4096) * 4);
+        assert_eq!(resources::CULL_TRANS_ARGS_BASE, 28);
+        assert_eq!(resources::CULL_TRANS_LIST_BASE, 64 + 3 * 4096);
         assert_eq!(resources::CULL_LIST_BASE, 64);
         assert_eq!(resources::CULL_ARGS_STRIDE, 8);
         // Регионы списков выровнены на 256 байт (требование динамических
@@ -133,10 +139,14 @@ mod tests {
             let offset = (resources::CULL_LIST_BASE + m as u64 * 4096) * 4;
             assert_eq!(offset % 256, 0, "mesh {m}: offset не выровнен");
         }
-        // Смещение аргументов меша 2: (4 + 2·8)·4 байта.
+        // Смещение аргументов меша 2: (4 + 2·8)·4 байта; transparent — база 28.
         assert_eq!(
-            resources::FrameResources::indirect_args_offset(2),
+            resources::FrameResources::indirect_args_offset(2, false),
             (4 + 2 * 8) * 4
+        );
+        assert_eq!(
+            resources::FrameResources::indirect_args_offset(2, true),
+            (28 + 2 * 8) * 4
         );
     }
 }

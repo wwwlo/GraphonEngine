@@ -11,11 +11,18 @@ use winit::window::Window;
 use graphon_gfx::Gfx;
 use graphon_render::{RenderSnapshot, Renderer};
 
+use crate::editor::UiFrame;
+
 /// Задание рендер-потоку.
 pub enum Job {
     /// Кадр: owned-снапшот (extract уже сделан на главном потоке); `photo` —
-    /// сохранить кадр в PNG (фототест теней, клавиши P/T).
-    Frame { snapshot: Box<RenderSnapshot>, photo: Option<std::path::PathBuf> },
+    /// сохранить кадр в PNG (фототест теней, клавиши P/T); `ui` — готовые
+    /// примитивы панели редактора (этап 2), рисуются поверх сцены.
+    Frame {
+        snapshot: Box<RenderSnapshot>,
+        photo: Option<std::path::PathBuf>,
+        ui: Option<UiFrame>,
+    },
     /// Окно изменило размер.
     Resize(u32, u32),
     /// Завершение.
@@ -74,6 +81,14 @@ fn run(
     // Surface создан на главном потоке; адаптер/устройство — уже здесь.
     let mut gfx = Gfx::new(instance, surface, initial.0, initial.1);
     let mut renderer = Renderer::new(&gfx.device, gfx.surface_format(), initial, render_scale);
+    // Оверлей панели редактора (этап 2): low-level рендерер egui-wgpu.
+    // Формат — формат свопчейна (sRGB): внутри он выбирает entry point с
+    // конверсией гамма→линейное, аппаратный sRGB-таргет кодирует обратно.
+    let mut egui_renderer = egui_wgpu::Renderer::new(
+        &gfx.device,
+        gfx.surface_format(),
+        egui_wgpu::RendererOptions::default(),
+    );
 
     log::info!(
         "рендер-поток: GPU {} ({:?}), backend {:?}",
@@ -99,7 +114,7 @@ fn run(
                 window.request_redraw();
             }
             Job::Exit => return,
-            Job::Frame { snapshot, photo } => {
+            Job::Frame { snapshot, photo, ui } => {
                 let frame = match gfx.acquire_frame() {
                     wgpu::CurrentSurfaceTexture::Success(f)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -129,13 +144,20 @@ fn run(
                 gfx.queue.submit(Some(commands));
                 // Фото — копия показанного кадра (финальный композит с CAS).
                 // Копия обязана уйти в очередь до present: после present
-                // текстура свопчейна невалидна.
+                // текстура свопчейна невалидна. Копия идёт ДО оверлея egui —
+                // фототесты получают чистый кадр без панели.
                 if let Some(path) = photo {
                     let bgra = matches!(
                         gfx.surface_format(),
                         wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Bgra8Unorm
                     );
                     capture_png(&gfx.device, &gfx.queue, &frame.texture, size, bgra, &path);
+                }
+                // Оверлей панели редактора: рисуется ПОСЛЕ submit'а сцены —
+                // submission'ы одной очереди исполняются по порядку, UI
+                // ложится поверх кадра (LoadOp::Load, без очистки).
+                if let Some(ui) = ui {
+                    paint_ui(&mut egui_renderer, &gfx, &target, size, ui);
                 }
                 gfx.queue.present(frame);
                 // Кадр на экране — можно готовить следующий: темп кадра
@@ -156,6 +178,66 @@ fn run(
             }
         }
     }
+}
+
+/// Отрисовка примитивов панели редактора поверх кадра (этап 2). Текстуры
+/// (атлас шрифтов) обновляются через очередь сразу, вершины/индексы и
+/// render pass идут одним encoder'ом; submit выполняет вызывающий код —
+/// после submit'а сцены, до present (порядок = UI поверх картинки).
+fn paint_ui(
+    renderer: &mut egui_wgpu::Renderer,
+    gfx: &Gfx,
+    target: &wgpu::TextureView,
+    size: (u32, u32),
+    ui: UiFrame,
+) {
+    // Дельты текстур (первый кадр — атлас шрифтов): upload через очередь.
+    // set — SmallVec на TextureId: патчи могут приходить кусочками.
+    for (id, deltas) in &ui.textures_delta.set {
+        for delta in deltas {
+            renderer.update_texture(&gfx.device, &gfx.queue, *id, delta);
+        }
+    }
+    for id in &ui.textures_delta.free {
+        renderer.free_texture(id);
+    }
+    if ui.primitives.is_empty() {
+        return;
+    }
+
+    let screen = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [size.0, size.1],
+        pixels_per_point: ui.pixels_per_point,
+    };
+    let mut encoder = gfx
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("egui overlay") });
+    let user_cmds = renderer.update_buffers(&gfx.device, &gfx.queue, &mut encoder, &ui.primitives, &screen);
+    // LoadOp::Load — не очищаем кадр, рисуем поверх сцены. forget_lifetime:
+    // render() egui-wgpu требует RenderPass<'static> (ресурсы держит сам).
+    let mut rpass = encoder
+        .begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("egui overlay"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+        .forget_lifetime();
+    renderer.render(&mut rpass, &ui.primitives, &screen);
+    drop(rpass);
+    let mut cmds = user_cmds;
+    cmds.push(encoder.finish());
+    gfx.queue.submit(cmds);
 }
 
 /// Захват кадра в PNG (фототест теней): копия текстуры свопчейна в буфер,

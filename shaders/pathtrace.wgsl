@@ -1,18 +1,34 @@
-// Path-трассировщик в стиле webray (github.com/BLaZeKiLL/webray, MIT):
-// compute-кернел с прогрессивным накоплением сэмплов по кадрам — 1 сэмпл
-// на пиксель за диспетч, сходимость при неподвижной камере, сброс при
-// движении. RNG — PCG32 из webray.
+// Path-трассировщик в стиле webray (github.com/BLaZeKiLL/webray, MIT).
+//
+// ДВА кернела — структура Unigine «эффект → собственный temporal-фильтр»:
+//   cs_trace   — 1 сэмпл на пиксель за кадр в pt_raw (чистый генератор);
+//   cs_resolve — временной накопитель: репроекция истории по velocity
+//                (небо/без velocity — по prev_view_proj), ЧТЕНИЕ истории по
+//                репроецированному пикселю, валидация по глубине ПРОШЛОГО
+//                кадра (information lost → сброс ПИКСЕЛЯ, не кадра),
+//                укорачивание истории для быстрых пикселей, детектор смены
+//                распределения по накопленному E[X²] (SVGF-style, k = 0 —
+//                выкл: измерение показало, что без денойза он ловит либо
+//                файлфлаи, либо ничего — см. docs) и EMA с капом
+//                frame.pt_temporal.x кадров.
+// Параметры (frame.pt_temporal): max_frames, depth_threshold, velocity_px,
+// clamp_margin — числа Unigine 2.22 (см. stage.rs). x <= 0 → temporal
+// выключен: старое поведение (накопление на месте + сброс по pt_scene_key,
+// который в этом режиме снова учитывает движение камеры).
+// RNG — PCG32 из webray.
 //
 // Светопередача — точное зеркало CPU-эталона crates/graphon_app/src/bin/
 // pathtrace.rs (фаза 4): NEE-теневые лучи к солнцу и точечным огням,
 // emissive, металл-зеркало, косинус-бонсы, полусферный ambient, шахматный
 // пол, небо common.wgsl. Диэлектрик/преломления webray не переносились —
 // в движке нет прозрачной геометрии. Анимированные объекты (прыгающий
-// куб, пульс огней) не сбрасывают накопление — на сойдшемся кадре они
-// выглядят полупрозрачным «призраком» по траектории (сознательный компромисс).
+// куб, пульс огней) не сбрасывают накопление ЦЕЛИКОМ: за движущимся
+// объектом дисокклюзия ловится валидацией по глубине прошлого кадра
+// (свежий шум вместо шлейфа), а освещение его поверхности сглаживается
+// по velocity-репроекции.
 //
 // Режим DebugView::PathTrace: результат копозита — sum/count в pt_display
-// (HDR), тонмаппинг делает composite.wgsl (mode 14) — тем же ACES, что и
+// (HDR), тонмаппинг делает composite.wgsl (mode 18) — тем же ACES, что и
 // финал, для прямого сравнения с финальным кадром и reference.png.
 
 #import "common.wgsl"
@@ -21,22 +37,54 @@
 // Огни — та же uniform-раскладка, что в light.wgsl (group 0, bgl_frame_compute).
 @group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
 
-// Накопитель: rgb = сумма радиансей, a = счётчик сэмплов (пиксель = 1 слот).
+// История RGB-сэмплов (rgb = сумма, a = счётчик). Ping-pong: кадр читает
+// историю из `accum` (прошлый кадр) и пишет результат в `accum_out` — иначе
+// один буфер и читался бы, и писался, и история оказывалась бы на два кадра
+// устаревшей при репроекции по скорости за ОДИН кадр (рассинхрон).
 @group(1) @binding(0) var<storage, read_write> accum: array<vec4f>;
-// HDR-среднее для композита (тонмаппится в composite.wgsl, mode 14/15)
+@group(1) @binding(10) var<storage, read_write> accum_out: array<vec4f>;
+// HDR-среднее для композита (тонмаппится в composite.wgsl, mode 17/18)
 // и аддитивного применения непрямого света (indirect_apply.wgsl).
 @group(1) @binding(2) var pt_display: texture_storage_2d<rgba16float, write>;
 
-// GBuffer-приёмник для ветки непрямого освещения (mode ≠ PathTrace):
+// GBuffer-приёмник для ветки непрямого освещения (mode ≠ 18):
 // позиция из глубины, нормаль и albedo видимой поверхности.
 @group(1) @binding(3) var g_depth: texture_depth_2d;
 @group(1) @binding(4) var g_albedo_ao: texture_2d<f32>;
 @group(1) @binding(5) var g_normal_rough: texture_2d<f32>;
+// Сэмпл текущего кадра (выход cs_trace, вход cs_resolve). Хранится
+// БУФЕРОМ, а не текстурой: wgpu запрещает читать и писать одну текстуру в
+// одном кадре (STORAGE_WRITE_ONLY эксклюзивен), а storage-буфер читается
+// индексами — и кламп 3×3 становится обычной адресацией.
+// velocity — для репроекции истории.
+@group(1) @binding(6) var<storage, read_write> pt_sample: array<vec4f>;
+@group(1) @binding(7) var velocity_tex: texture_2d<f32>;
+// История глубины: глубина ПРОШЛОГО кадра (снимок g_depth в конце кадра —
+// passes/pathtrace.rs). Валидация истории сравнивает глубину прошлого кадра
+// в репроецированном пикселе: сравнение с текущим кадром не ловит
+// дисокклюзию за движущимся объектом (под ним уже «виден» фон, проверка
+// проходит всегда) — верификация фазы 5g показала шлейф-призрак за
+// прыгающим кубом.
+@group(1) @binding(11) var pt_depth_hist: texture_depth_2d;
+// Вторые моменты сэмплов (суммы квадратов; ping-pong синхронно с accum 0/10,
+// тот же EMA-вес): var = E[X²] − E[X]² даёт σ распределения пикселя для
+// статистического теста несовместимости истории (SVGF-style,
+// frame.pt_temporal.w = число сигм).
+@group(1) @binding(12) var<storage, read_write> sq_in: array<vec4f>;
+@group(1) @binding(13) var<storage, read_write> sq_out: array<vec4f>;
 
 const PT_WORKGROUP: u32 = 8u;
-// Как в pathtrace.rs: первичный луч + 2 бонса.
-const MAX_BOUNCES: u32 = 2u;
+// Первичный луч + бонсы (стекло съедает 2 на вход/выход + Шлик-отражения).
+const MAX_BOUNCES: u32 = 4u;
 const PI: f32 = 3.14159265;
+// Длина истории для «быстрых» пикселей (Frames By Velocity): число
+// `frame_count_grazing` временного фильтра непрямого Unigine.
+const PT_FAST_FRAMES: f32 = 4.0;
+// Сколько кадров ПОДРЯД должен повториться статистический сдвиг, чтобы окно
+// истории укоротилось. Одиночное превышение — файл-флай/шум (статика их
+// переживает: шум независим между кадрами, серия случайных нарушений почти
+// невозможна); устойчивый сдвиг (огонь уехал) повторяется каждый кадр.
+const PT_OUTLIER_STREAK: f32 = 3.0;
 
 // === PCG32 (webray, MIT) ====================================================
 
@@ -55,6 +103,14 @@ fn random_float(state: ptr<function, u32>) -> f32 {
     return f32(pcg32(state)) / 4294967295.0;
 }
 
+// Случайный единичный вектор (fuzz металла webray: reflect + roughness·u).
+fn random_unit_vector(state: ptr<function, u32>) -> vec3f {
+    let z = random_float(state) * 2.0 - 1.0;
+    let phi = random_float(state) * 6.2831853;
+    let r = sqrt(max(0.0, 1.0 - z * z));
+    return vec3f(r * cos(phi), r * sin(phi), z);
+}
+
 // Косинус-сэмплинг полусферы (mirror pathtrace.rs cosine_hemisphere).
 fn cosine_hemisphere(n: vec3f, state: ptr<function, u32>) -> vec3f {
     let r1 = random_float(state) * 6.2831853;
@@ -68,6 +124,24 @@ fn cosine_hemisphere(n: vec3f, state: ptr<function, u32>) -> vec3f {
     );
 }
 
+// === webray: преломление и Шлик (RTIOW, MIT) ================================
+
+// Снелл (webray.wgsl refract): uv — единичный падающий, n — единичная
+// нормаль ПРОТИВ луча, etai_over_etat — отношение IOR.
+fn dielectric_refract(uv: vec3f, n: vec3f, etai_over_etat: f32) -> vec3f {
+    let cos_theta = min(dot(-uv, n), 1.0);
+    let r_out_perp = etai_over_etat * (uv + cos_theta * n);
+    let r_out_para = -sqrt(abs(1.0 - dot(r_out_perp, r_out_perp))) * n;
+    return r_out_perp + r_out_para;
+}
+
+// Schlick reflectance (webray.wgsl): вероятность отражения вместо преломления.
+fn schlick_reflectance(cosine: f32, refraction_ratio: f32) -> f32 {
+    var r0 = (1.0 - refraction_ratio) / (1.0 + refraction_ratio);
+    r0 = r0 * r0;
+    return r0 + (1.0 - r0) * pow(1.0 - cosine, 5.0);
+}
+
 // === Сцена ==================================================================
 
 struct PtHit {
@@ -76,6 +150,9 @@ struct PtHit {
     albedo: vec3f,
     emissive: vec3f,
     metal: f32,
+    transmission: f32,
+    roughness: f32,
+    ior: f32,
 }
 
 // Шахматка земли 1.5 (как mesh.wgsl и pathtrace.rs).
@@ -86,15 +163,19 @@ fn plane_albedo(pos: vec3f) -> vec3f {
 }
 
 // Ближайшее попадание по прокси-сцене; земля — плоскость y=0.
+// Прозрачные прокси (стекло): луч изнутри (ближний корень ≤ 0.01) бьёт в
+// дальний корень — луч должен выйти наружу; нормаль при попадании изнутри
+// разворачивается против луча (front_face-логика webray: eta и refract
+// требуют нормаль навстречу).
 fn hit_scene(ro: vec3f, rd: vec3f) -> PtHit {
     var hit_id: u32;
     let t = proxy_trace_id(ro, rd, &hit_id);
     if (t < 0.0) {
-        return PtHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0);
+        return PtHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 0.0, 0.0, 1.0);
     }
     let p = ro + rd * t;
     if (hit_id == PROXY_PLANE_ID) {
-        return PtHit(t, vec3f(0.0, 1.0, 0.0), plane_albedo(p), vec3f(0.0), 0.0);
+        return PtHit(t, vec3f(0.0, 1.0, 0.0), plane_albedo(p), vec3f(0.0), 0.0, 0.0, 1.0, 1.0);
     }
 
     let header = proxies[0];
@@ -102,8 +183,13 @@ fn hit_scene(ro: vec3f, rd: vec3f) -> PtHit {
     let mat = proxy_material(hit_id);
     if (hit_id < num_spheres) {
         let sph = proxies[1u + hit_id];
-        let n = (p - sph.xyz) / sph.w;
-        return PtHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, mat.albedo_metal.w);
+        var n = (p - sph.xyz) / sph.w;
+        let inside = dot(n, rd) > 0.0;
+        if (inside) {
+            n = -n;
+        }
+        return PtHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, mat.albedo_metal.w,
+            mat.emissive.w, mat.ext.x, mat.ext.y);
     }
 
     // OBB: нормаль — локальная ось входа; на поверхности бокса одна
@@ -118,13 +204,17 @@ fn hit_scene(ro: vec3f, rd: vec3f) -> PtHit {
     if (abs(lp.y) > val) { axis = 1u; val = abs(lp.y); }
     if (abs(lp.z) > val) { axis = 2u; val = abs(lp.z); }
     let axis_comp = select(lp.x, select(lp.y, lp.z, axis == 2u), axis == 1u);
-    let sgn = select(-1.0, 1.0, axis_comp > 0.0);
+    var sgn = select(-1.0, 1.0, axis_comp > 0.0);
     var nl = vec3f(0.0);
     if (axis == 0u) { nl.x = sgn; }
     if (axis == 1u) { nl.y = sgn; }
     if (axis == 2u) { nl.z = sgn; }
-    let n = normalize((transpose(inv) * vec4f(nl, 0.0)).xyz);
-    return PtHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, mat.albedo_metal.w);
+    var n = normalize((transpose(inv) * vec4f(nl, 0.0)).xyz);
+    if (dot(n, rd) > 0.0) {
+        n = -n;
+    }
+    return PtHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, mat.albedo_metal.w,
+        mat.emissive.w, mat.ext.x, mat.ext.y);
 }
 
 // === Интегратор (зеркало pathtrace.rs) ======================================
@@ -195,12 +285,42 @@ fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
         }
 
         let surface = ro + rd * hit.t;
+
+        // Диэлектрик (webray): луч проходит насквозь — direct_light не
+        // добавляется, аттенюация белая. η = 1/ior при входе, ior при выходе
+        // (нормаль уже развёрнута против луча — front_face из знака dot).
+        // TIR или Шлик → зеркало, иначе преломление. Самопересечение
+        // отсекает min_t = 0.01 в proxy_trace (аналог Interval(0.001) webray).
+        if (hit.transmission > 0.5) {
+            let unit_rd = normalize(rd);
+            let eta = select(1.0 / hit.ior, hit.ior, dot(unit_rd, hit.n) > 0.0);
+            let cos_theta = min(dot(-unit_rd, hit.n), 1.0);
+            let sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+            let cannot_refract = eta * sin_theta > 1.0;
+            let refl_prob = schlick_reflectance(cos_theta, eta);
+            if (cannot_refract || refl_prob > random_float(state)) {
+                rd = reflect(unit_rd, hit.n);
+            } else {
+                rd = dielectric_refract(unit_rd, hit.n, eta);
+            }
+            ro = surface;
+            continue;
+        }
+
         radiance += throughput * direct_light(hit, surface);
 
-        // Бонс: металл — зеркало, диффуз — косинус (cosθ/π · PDF cosθ/π = 1).
-        throughput *= hit.albedo;
-        rd = select(cosine_hemisphere(hit.n, state), normalize(reflect(rd, hit.n)), hit.metal > 0.5);
-        ro = surface + hit.n * 0.01;
+        // Бонс: металл — зеркало с fuzz (webray: reflect + roughness·random_unit),
+        // диффуз — косинус (cosθ/π · PDF cosθ/π = 1).
+        if (hit.metal > 0.5) {
+            throughput *= hit.albedo;
+            let reflected = reflect(normalize(rd), hit.n);
+            rd = normalize(reflected + hit.roughness * random_unit_vector(state));
+            ro = surface + hit.n * 0.01;
+        } else {
+            throughput *= hit.albedo;
+            rd = cosine_hemisphere(hit.n, state);
+            ro = surface + hit.n * 0.01;
+        }
         if (max(throughput.x, max(throughput.y, throughput.z)) < 0.01) {
             break;
         }
@@ -209,21 +329,68 @@ fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
 }
 
 // Непрямое освещение (webray-style MC, отдельно от SSRTGI): один
-// косинус-бонс от видимой поверхности; точка удара — прямая подсветка
-// (direct_light), промах — небо (часть небесного света приходит косвенно).
+// косинус-бонс от видимой поверхности; оставшийся бюджет бонсов честно
+// трассируется trace_path (стекло пропускает свет, металл зеркалит),
+// промах — небо (часть небесного света приходит косвенно).
 // Результат = albedo × радианс (cosθ/π · PDF cosθ/π = 1). 1 сэмпл/кадр,
 // накопление — в cs_main.
 fn indirect_term(pos: vec3f, n: vec3f, albedo: vec3f, state: ptr<function, u32>) -> vec3f {
     let dir = cosine_hemisphere(n, state);
-    let hit = hit_scene(pos + n * 0.01, dir);
-    if (hit.t < 0.0) {
-        return albedo * sky_radiance(dir, frame.sun_dir.w * 0.2);
-    }
-    return albedo * direct_light(hit, pos + dir * hit.t);
+    let bounce = max(MAX_BOUNCES, 1u) - 1u;
+    return albedo * trace_path_budget(pos + n * 0.01, dir, state, bounce);
 }
 
+// Трасса с ограниченным бюджетом бонсов (indirect-ветка не должна сходить
+// с ума по цене — ядро то же, что у камеры).
+fn trace_path_budget(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>, budget: u32) -> vec3f {
+    var ro = ro0;
+    var rd = rd0;
+    var throughput = vec3f(1.0);
+    var radiance = vec3f(0.0);
+
+    for (var bounce = 0u; bounce <= budget; bounce++) {
+        let hit = hit_scene(ro, rd);
+        if (hit.t < 0.0) {
+            radiance += throughput * sky_radiance(rd, frame.sun_dir.w * 0.2);
+            break;
+        }
+        let surface = ro + rd * hit.t;
+        if (hit.transmission > 0.5) {
+            let unit_rd = normalize(rd);
+            let eta = select(1.0 / hit.ior, hit.ior, dot(unit_rd, hit.n) > 0.0);
+            let cos_theta = min(dot(-unit_rd, hit.n), 1.0);
+            let sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+            let cannot_refract = eta * sin_theta > 1.0;
+            let refl_prob = schlick_reflectance(cos_theta, eta);
+            if (cannot_refract || refl_prob > random_float(state)) {
+                rd = reflect(unit_rd, hit.n);
+            } else {
+                rd = dielectric_refract(unit_rd, hit.n, eta);
+            }
+            ro = surface;
+            continue;
+        }
+        radiance += throughput * direct_light(hit, surface);
+        if (hit.metal > 0.5) {
+            throughput *= hit.albedo;
+            let reflected = reflect(normalize(rd), hit.n);
+            rd = normalize(reflected + hit.roughness * random_unit_vector(state));
+            ro = surface + hit.n * 0.01;
+        } else {
+            throughput *= hit.albedo;
+            rd = cosine_hemisphere(hit.n, state);
+            ro = surface + hit.n * 0.01;
+        }
+        if (max(throughput.x, max(throughput.y, throughput.z)) < 0.01) {
+            break;
+        }
+    }
+    return radiance;
+}
+
+// Сэмпл-генератор: один трассированный сэмпл в pt_raw. Накопления здесь нет.
 @compute @workgroup_size(PT_WORKGROUP, PT_WORKGROUP)
-fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
+fn cs_trace(@builtin(global_invocation_id) gid: vec3u) {
     let dims = vec2u(textureDimensions(pt_display));
     if (gid.x >= dims.x || gid.y >= dims.y) {
         return;
@@ -233,11 +400,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     // Сид PCG32: пиксель + кадр (каждый кадр — новый квази-МК сэмпл).
     var rng: u32 = (px.x * 1973u + px.y * 9277u + u32(frame.shadows.y + 0.5) * 26699u) | 1u;
 
-    // Ветка по режиму: 14 (PathTrace) — полный трассировщик от камеры;
+    // Ветка по режиму: 18 (PathTrace) — полный трассировщик от камеры;
     // остальные режимы — непрямое освещение от видимой поверхности
     // (аддитивно в LightBuffer через indirect_apply.wgsl).
     var radiance: vec3f;
-    if (u32(frame.params.y + 0.5) == 14u) {
+    if (u32(frame.params.y + 0.5) == 18u) {
         // Камерный луч с джиттером ±0.5 текселя (sample_square из webray).
         let jitter = vec2f(random_float(&rng), random_float(&rng)) - vec2f(0.5);
         let uv = (vec2f(px) + jitter) / vec2f(dims);
@@ -262,15 +429,203 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
     if (any(radiance != radiance)) {
-        radiance = vec3f(0.0); // NaN-защита накопителя
+        radiance = vec3f(0.0); // NaN-защита (светлячки/битые лучи)
+    }
+    pt_sample[px.y * dims.x + px.x] = vec4f(radiance, 1.0);
+}
+
+// === Временной накопитель (структура Unigine: у эффекта свой TAA) ===========
+
+// Пиксельная скорость (в пикселях экрана) из velocity-буфера: magnitude
+// NDC-дельты, пересчитанная в пиксели. Небо velocity не пишет — считаем
+// движение камерой (parallax по prev_view_proj), это делает resolve.
+fn velocity_px(px: vec2i) -> f32 {
+    let dims = vec2i(textureDimensions(g_depth));
+    if (any(px < vec2i(0)) || any(px >= dims)) {
+        return 1e9;
+    }
+    let v = textureLoad(velocity_tex, px, 0).xy;
+    return length(v * 0.5 * vec2f(dims));
+}
+
+@compute @workgroup_size(PT_WORKGROUP, PT_WORKGROUP)
+fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
+    let dims = vec2u(textureDimensions(pt_display));
+    if (gid.x >= dims.x || gid.y >= dims.y) {
+        return;
+    }
+    let px = vec2i(gid.xy);
+    let uv = (vec2f(gid.xy) + vec2f(0.5)) / vec2f(dims);
+
+    let idx = gid.y * dims.x + gid.x;
+    let cur = pt_sample[idx].rgb;
+    let prev_here = accum[idx];
+
+    // Кап истории и пороги — из frame.pt_temporal (числа Unigine).
+    let max_frames = frame.pt_temporal.x;
+
+    // temporal выключен (GRAPHON_PT_TEMPORAL=0) — ПРЕЖНЕЕ поведение движка:
+    // накопление в том же пикселе без репроекции, полный сброс по
+    // frame.shadows.z (тогда он взводится движением камеры, см. stage.rs).
+    if (max_frames <= 0.5) {
+        let reset = frame.shadows.z > 0.5;
+        let c = select(u32(prev_here.w + 0.5) + 1u, 1u, reset);
+        let sum_prev = select(prev_here.rgb + cur, cur, reset);
+        accum_out[idx] = vec4f(sum_prev, f32(c));
+        textureStore(pt_display, px, vec4f(sum_prev / f32(c), 1.0));
+        return;
+    }
+    let depth_thr = frame.pt_temporal.y;
+    let vel_thr = frame.pt_temporal.z;
+    // .w — резерв (был margin цветового клампа; кламп снят, см. ниже).
+
+    // --- Репроекция истории: velocity для геометрии, prev_view_proj — иначе --
+    let depth = textureLoad(g_depth, px, 0);
+    let z_here = select(0.0, linear_depth(depth), depth < 1.0);
+
+    var prev_px = vec2i(-1);
+    if (depth < 1.0) {
+        // Непрозрачная геометрия: ndc_prev = ndc_now − velocity (как taa.wgsl).
+        let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        let ndc_prev = ndc - textureLoad(velocity_tex, px, 0).xy;
+        let uv_prev = vec2f(ndc_prev.x * 0.5 + 0.5, 0.5 - ndc_prev.y * 0.5);
+        prev_px = vec2i(uv_prev * vec2f(dims));
+    } else {
+        // Небо: репроекция дальней точки камерой прошлого кадра.
+        let world = world_pos(uv, 1.0);
+        let pc = frame.prev_view_proj * vec4f(world, 1.0);
+        if (pc.w > 0.0) {
+            let p = pc.xyz / pc.w;
+            let uv_prev = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+            prev_px = vec2i(uv_prev * vec2f(dims));
+        }
     }
 
-    // Накопление: reset игнорирует прошлую историю без очистки буфера.
-    let reset = frame.shadows.z > 0.5;
-    let idx = px.y * dims.x + px.x;
-    let prev = accum[idx];
-    let count = select(u32(prev.w + 0.5) + 1u, 1u, reset);
-    let sum = select(prev.rgb + radiance, radiance, reset);
-    accum[idx] = vec4f(sum, f32(count));
-    textureStore(pt_display, vec2i(px), vec4f(sum / f32(count), 1.0));
+    // Валидация истории (Unigine: information lost).
+    //
+    // Сравнивать глубины «в лоб» нельзя: репроекция дрожания TAA попадает на
+    // СОСЕДНИЙ пиксель, а на склоне/вдали глубина соседа законно отличается
+    // на десятки процентов — наивный относительный порог 0.1 выбивал там
+    // валидную историю (пол под скользящим углом шумел), а у неба глубина 0
+    // отвергала историю всегда. Поэтому: (1) небо — отдельный класс (смена
+    // класса = разрыв; небо↔небо валидно); (2) допуск растёт со скоростью
+    // пикселя: чем больше сдвиг репроекции, тем больше ожидаемая разница.
+    var history_valid = prev_here.w >= 0.5;
+    // История берётся по РЕПРОЕЦИРОВАННОМУ пикселю (иначе в движении это
+    // история чужой точки поверхности: валидация проходила, а значение —
+    // нет). Здесь же — фолбэк на текущий пиксель. Второй момент читается из
+    // того же репроецированного пикселя (окно σ совпадает с окном среднего).
+    var prev = prev_here;
+    var prev_sq = sq_in[idx];
+    if (history_valid) {
+        let in_screen = all(prev_px >= vec2i(0)) && all(prev_px < vec2i(dims));
+        if (!in_screen) {
+            history_valid = false;
+        } else {
+            // Глубина ПРОШЛОГО кадра в репроецированном пикселе (information
+            // lost). Она ровно та глубина, которую «видела» история: если там
+            // стоял другой объект (дисокклюзия за движущимся кубом), разрыв
+            // замечен и история сброшена. Глубина ТЕКУЩЕГО кадра здесь не
+            // годится — фон за объектом уже «виден», проверка всегда проходит,
+            // и живёт шлейф-призрак. d >= 1.0 — небо в прошлом кадре.
+            let d_prev = textureLoad(pt_depth_hist, prev_px, 0);
+            let z_prev = select(0.0, linear_depth(d_prev), d_prev < 1.0);
+            let cur_sky = z_here <= 0.0;
+            let prev_sky = z_prev <= 0.0;
+            if (cur_sky != prev_sky) {
+                history_valid = false; // небо ↔ геометрия = настоящий разрыв
+            } else if (!cur_sky) {
+                let vel = min(velocity_px(px), 32.0);
+                let tol = depth_thr * z_here * (1.0 + vel);
+                if (abs(z_prev - z_here) > tol) {
+                    history_valid = false;
+                }
+            }
+            if (history_valid) {
+                let ridx = u32(prev_px.y) * dims.x + u32(prev_px.x);
+                prev = accum[ridx];
+                prev_sq = sq_in[ridx];
+            }
+            // (Скорость пикселя сама по себе историю НЕ сбрасывает:
+            // репроекция по velocity точна для статики даже при быстрой
+            // камере. Она лишь укорачивает историю — см. frame_cap.)
+        }
+    }
+
+    // Unigine «Frames By Velocity»: быстрое движение не рвёт историю, а
+    // укорачивает её (быстрый пиксель → меньше кадров, чтобы не смазать).
+    let fast = velocity_px(px) > vel_thr;
+    let frame_cap = select(max_frames, PT_FAST_FRAMES, fast);
+
+    // --- Статистическая несовместимость истории (SVGF-style) ----------------
+    //
+    // Цветовой кламп окрестности (Unigine color clamping) здесь СОЗНАТЕЛЬНО
+    // не делается: кламп к диапазону шумного 1-сэмпла смещает матожидание
+    // (E[clamp(X)] ≠ E[X]) — A/B статики давал 12.6% RMSE. Вместо клампа
+    // ЗНАЧЕНИЯ — детектор СМЕНЫ РАСПРЕДЕЛЕНИЯ: свежий сэмпл c против среднего
+    // истории h и её σ (из накопленного E[X²], то же окно). Сдвиг > k·σ_h,
+    // повторённый PT_OUTLIER_STREAK кадров ПОДРЯД (счётчик серии в sq.w),
+    // означает смену распределения — окно укорачивается до PT_FAST_FRAMES, и
+    // EMA забывает источник за несколько кадров. Значение при этом НЕ
+    // клампится: статика (шум независим между кадрами, серия случайных
+    // нарушений почти невозможна) сходится unbiased, как и без теста.
+    //
+    // ВНИМАНИЕ: тест ВЫКЛЮЧЕН по умолчанию (k = 0), и это измеренный
+    // результат, а не заглушка (см. docs/RENDER_PIPELINE.md §7). Детектор
+    // честен для статики и ловит КРУПНЫЕ скачки радианса, но шлейф
+    // ДВИЖУЩЕГОСЯ ОГНЯ — сдвиг ~1·σ_h на фоне файлфлай-хвостов 1-spp
+    // Монте-Карло: порог, который его видит, рвёт статические границы теней
+    // (сдвиг среднего окрестности там доходит до 2.9·σ_n), порог, который
+    // бережёт статику, шлейф пропускает. Обе версии (пространственная по
+    // 3×3-окрестности и временная) измерены в фазе 5g. Разделить сдвиг и шум
+    // без пространственного ДЕНОЙЗА свежего кадра (то, что у Unigine стоит
+    // ПЕРЕД temporal-фильтром) статистически невозможно.
+    let outlier_k = frame.pt_temporal.w;
+    var keep = select(0.0, min(prev.w, frame_cap - 1.0), history_valid);
+    // Серия нарушений хранится в sq.w (ping-pong синхронно с историей).
+    var streak = 0.0;
+    if (history_valid && outlier_k > 0.5) {
+        let hist_avg = prev.rgb / max(prev.w, 1.0);
+        let sq_avg = prev_sq.rgb / max(prev.w, 1.0);
+        let var_h = max(sq_avg - hist_avg * hist_avg, vec3f(0.0));
+        let sigma_h = sqrt(dot(var_h, vec3f(1.0)) / 3.0);
+        // Абсолютный пол: у детерминированных пикселей σ → 0, а c и h
+        // совпадают только с точностью флоата.
+        let eps = 1e-3 * (1.0 + dot(hist_avg, vec3f(1.0)) / 3.0);
+        if (length(cur - hist_avg) > outlier_k * sigma_h + eps) {
+            streak = prev_sq.w + 1.0;
+            if (streak >= PT_OUTLIER_STREAK) {
+                keep = min(keep, PT_FAST_FRAMES - 1.0);
+            }
+        }
+    }
+
+    // --- Накопление: EMA по репроецированной истории ------------------------
+    var sum: vec3f;
+    var count: f32;
+    var sq_sum: vec3f;
+    if (history_valid) {
+        let hist_avg = prev.rgb / max(prev.w, 1.0);
+        sum = hist_avg * keep + cur;
+        count = keep + 1.0;
+        // Второй момент тем же весом, что и среднее: окно σ совпадает с окном μ.
+        let sq_avg = prev_sq.rgb / max(prev.w, 1.0);
+        sq_sum = sq_avg * keep + cur * cur;
+    } else {
+        sum = cur;
+        count = 1.0;
+        sq_sum = cur * cur;
+    }
+
+    // Полный сброс (смена режима/первый кадр) — отключает temporal на кадр.
+    if (frame.shadows.z > 0.5) {
+        sum = cur;
+        count = 1.0;
+        sq_sum = cur * cur;
+    }
+
+    accum_out[idx] = vec4f(sum, count);
+    // .w sq-буфера — счётчик серии нарушений (см. статистический тест).
+    sq_out[idx] = vec4f(sq_sum, select(streak, 0.0, frame.shadows.z > 0.5));
+    textureStore(pt_display, px, vec4f(sum / count, 1.0));
 }

@@ -11,9 +11,9 @@ use wgpu::{CommandBuffer, CommandEncoder, Device, Queue, TextureView};
 
 use crate::bvh::{self, Aabb};
 use crate::csm::fit_cascades;
-use crate::debug_view::DebugView;
 use crate::mesh::{MeshId, MESH_INDEX_COUNTS};
 use crate::resources::{CLUSTER_SLICES, CLUSTER_TILES, CULL_ARGS_BASE, CULL_ARGS_STRIDE, FrameResources};
+use crate::debug_view::DebugView;
 use crate::snapshot::{MAX_INSTANCES, MAX_POINT_LIGHTS, InstanceSnapshot, RenderSnapshot};
 
 /// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
@@ -62,6 +62,9 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "gi_apply", run: crate::passes::gi::run_apply },
         Stage { name: "volumetric_fog", run: crate::passes::volumetric_fog::run },
         Stage { name: "forward_transparent", run: crate::passes::forward::run },
+        // Оверлей редактора (этап 3): силуэт выделенного объекта. До TAA —
+        // сглаживается ею же; материалы инстансов не трогает.
+        Stage { name: "editor_outline", run: crate::passes::outline::run },
         Stage { name: "taa", run: crate::passes::taa::run },
         Stage { name: "path_trace", run: crate::passes::pathtrace::run },
         Stage { name: "post_composite", run: crate::passes::post::run_composite },
@@ -94,6 +97,7 @@ fn build_frame_uniform(
     shadow_history: bool,
     frame_index: u64,
     pt_reset: bool,
+    pt_temporal: bool,
 ) -> Vec<f32> {
     let mut u = Vec::with_capacity(320);
     fn mat(u: &mut Vec<f32>, m: &Mat4) {
@@ -114,7 +118,7 @@ fn build_frame_uniform(
     v4(
         &mut u,
         snapshot.time_s,
-        debug_view_uniform_index(snapshot.debug_view),
+        snapshot.debug_view.mode() as f32,
         EXPOSURE,
         num_lights as f32,
     );
@@ -171,9 +175,60 @@ fn build_frame_uniform(
         if pt_reset { 1.0 } else { 0.0 },
         0.0,
     );
+    // pt_temporal: временной накопитель webray. x <= 0 выключает temporal
+    // (тогда ключом сброса снова становится движение камеры — см. Renderer).
+    // w = число сигм статистического теста несовместимости истории
+    // (SVGF-style; 0 — тест выключен).
+    let (pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k) = if pt_temporal {
+        (
+            PT_TEMPORAL_MAX_FRAMES,
+            PT_TEMPORAL_DEPTH_THRESHOLD,
+            PT_TEMPORAL_VELOCITY_PX,
+            PT_TEMPORAL_OUTLIER_K,
+        )
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    v4(&mut u, pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k);
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }
+
+/// Кап истории temporal-накопителя webray. У Unigine `frame_count` = 50
+/// (`render_indirect_diffuse_temporal_filtering_frame_count`), но у них это
+/// фильтр ПОВЕРХ денойза и цветового клампа; у нас накапливается сырой
+/// радианс, поэтому окно 50 срезало сходимость статики (A/B: пол расходился
+/// с прежним неограниченным счётчиком на 11%). Кап нужен лишь чтобы история
+/// не «застыла» совсем — практически это прежний неограниченный счётчик.
+pub const PT_TEMPORAL_MAX_FRAMES: f32 = 1000.0;
+/// Порог расхождения глубины при репроекции (information lost) —
+/// `render_taa_information_lost_depth_threshold` Unigine.
+pub const PT_TEMPORAL_DEPTH_THRESHOLD: f32 = 0.1;
+/// Порог «быстрого» пикселя в пикселях экрана (`Frames By Velocity`): выше
+/// — история укорачивается до `PT_FAST_FRAMES`. Порог низкий намеренно:
+/// история с длинным окном при движении камеры «застывает» (старые сэмплы из
+/// прошлых поз не дают адаптироваться), поэтому любое реальное движение
+/// переводит пиксель на короткое окно. Дрожание TAA даёт ~0.5–1 px, оно
+/// порог не перебивает.
+pub const PT_TEMPORAL_VELOCITY_PX: f32 = 2.0;
+/// Порог детектора смены распределения истории в сигмах (SVGF-style:
+/// variance-guided rejection вместо цветового клампа). Свежий сэмпл,
+/// отклонившийся от среднего истории больше чем на `k·σ_h` (σ — из
+/// накопленного второго момента E[X²]) PT_OUTLIER_STREAK кадров подряд
+/// (счётчик в sq.w), укорачивает окно истории до PT_FAST_FRAMES: EMA быстро
+/// забывает источник, статика же (шум независим между кадрами) сходится
+/// unbiased — значение истории не клампится.
+///
+/// ВЫКЛЮЧЕНО ПО УМОЛЧАНИЮ (0.0) — измеренный результат фазы 5g, не заглушка:
+/// шлейф движущегося огня — сдвиг ~1·σ_h на фоне файлфлай-хвостов 1-spp
+/// Монте-Карло. Вариант по 3×3-окрестности (σ_n/√n) рвал статические границы
+/// теней уже при k=4: асимметричная смесь тапов на ступенчатом разрыве
+/// радианса даёт сдвиг до ~2.9·σ_n/√9 — конфликт с чувствительностью
+/// неустраним никаким k. Временной вариант (сэмпл против истории) корректен
+/// для статики, но шлейф огня пропускает при любом безопасном k. Разделить
+/// сдвиг и шум без пространственного денойза свежего кадра (слой Unigine
+/// ПЕРЕД temporal-фильтром) статистически невозможно; включать осознанно.
+pub const PT_TEMPORAL_OUTLIER_K: f32 = 0.0;
 
 /// Резкость RCAS в «стопах» (0 = максимум; FsrRcasCon, фаза 5).
 pub const RCAS_SHARPNESS: f32 = 0.2;
@@ -228,8 +283,15 @@ fn build_instance_record(instance: &InstanceSnapshot, mesh: MeshId) -> Vec<f32> 
         instance.material.emissive_intensity,
         if instance.material.checker { 1.0 } else { 0.0 },
     ]);
+    // params2 (webray-материалы): transmission, ior — резерв.
+    u.extend_from_slice(&[instance.material.transmission, instance.material.ior, 0.0, 0.0]);
     u.extend_from_slice(&[center.x, center.y, center.z, scale * bound * 1.05]);
-    u.extend_from_slice(&[mesh_index(mesh) as f32, 0.0, 0.0, 0.0]);
+    u.extend_from_slice(&[
+        mesh_index(mesh) as f32,
+        0.0,
+        if instance.transparent { 1.0 } else { 0.0 },
+        0.0,
+    ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
 }
@@ -239,10 +301,11 @@ fn build_instance_record(instance: &InstanceSnapshot, mesh: MeshId) -> Vec<f32> 
 /// Раскладка (vec4-слоты): [0] заголовок (ns, nb, num_nodes, 0); сферы по
 /// 1 vec4; OBB по 4 vec4 (inv_model, column-major); узлы BVH — интерьер 2
 /// vec4 `[min, left], [max, right]`, лист 4 vec4 `[min, -1], [max, count],
-/// [id0..id3], [пад]`; далее материалы — по 2 vec4 на прокси в порядке
+/// [id0..id3], [пад]`; далее материалы — по 3 vec4 на прокси в порядке
 /// геометрии (сначала ns сфер, потом nb боксов): `[albedo.rgb, metal]`,
-/// `[albedo·emissive_intensity, 0]`. База секции материалов — в заголовке
-/// `[0].w` (узлы BVH разного размера — из счётчиков её не вывести).
+/// `[albedo·emissive_intensity, transmission]`, `[roughness, ior, 0, 0]`.
+/// База секции материалов — в заголовке `[0].w` (узлы BVH разного размера —
+/// из счётчиков её не вывести).
 /// id < ns → сфера, иначе OBB (id−ns).
 /// Земля — неявная плоскость y=0 в шейдере (шахматка — там же).
 /// Раскладка зеркалится в shaders/gi_trace.wgsl и shaders/proxies.wgsl.
@@ -257,7 +320,8 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     let mut box_mats: Vec<[f32; 4]> = Vec::new();
     let mut aabbs: Vec<Aabb> = Vec::new();
 
-    // Материальная пара прокси: [albedo, metal], [emissive, 0]
+    // Материальная тройка прокси (webray-материалы, 2026-09-24):
+    // [albedo, metal], [albedo·emissive, transmission], [roughness, ior, 0, 0]
     // (emissive = albedo × интенсивность, как пишет GBuffer-пасс).
     let material_of = |inst: &InstanceSnapshot| {
         (
@@ -271,8 +335,9 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
                 inst.material.albedo.x * inst.material.emissive_intensity,
                 inst.material.albedo.y * inst.material.emissive_intensity,
                 inst.material.albedo.z * inst.material.emissive_intensity,
-                0.0,
+                inst.material.transmission,
             ],
+            [inst.material.roughness, inst.material.ior, 0.0, 0.0],
         )
     };
 
@@ -280,12 +345,13 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         if inst.mesh != MeshId::Sphere {
             continue;
         }
-        let (mat, em) = material_of(inst);
+        let (mat, em, ext) = material_of(inst);
         let c = (inst.model.w_axis).truncate();
         let r = inst.model.x_axis.length();
         spheres.push([c.x, c.y, c.z, r]);
         sphere_mats.push(mat);
         sphere_mats.push(em);
+        sphere_mats.push(ext);
         aabbs.push(Aabb {
             min: [c.x - r, c.y - r, c.z - r],
             max: [c.x + r, c.y + r, c.z + r],
@@ -296,7 +362,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         if inst.mesh != MeshId::Cube {
             continue;
         }
-        let (mat, em) = material_of(inst);
+        let (mat, em, ext) = material_of(inst);
         // Мировой AABB куба: углы единичного меша через model (не inverse —
         // инвертированная матрица давала вырожденный бокс не на месте,
         // узлы BVH не содержали реальный куб и лучи его промахивались).
@@ -316,6 +382,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         boxes.extend_from_slice(&inst.model.inverse().to_cols_array_2d().map(|c| [c[0], c[1], c[2], c[3]]));
         box_mats.push(mat);
         box_mats.push(em);
+        box_mats.push(ext);
         aabbs.push(aabb);
     }
 
@@ -522,7 +589,7 @@ impl Renderer {
         // Path tracer: reset накопления при движении камеры и при входе в
         // режим (анимация сцены не сбрасывает — сойдшийся кадр показывает
         // «призраки» траекторий, см. комментарий pathtrace.wgsl).
-        let pt_key = pt_scene_key(snapshot);
+        let pt_key = pt_scene_key(snapshot, snapshot.pt_temporal_enabled);
         let pt_reset = self.pt_prev_key != Some(pt_key);
         self.pt_prev_key = Some(pt_key);
 
@@ -541,6 +608,7 @@ impl Renderer {
             self.prev_csm.is_some(),
             self.frame_index,
             pt_reset,
+            snapshot.pt_temporal_enabled,
         );
         if self.frame_index == 0 {
             log::info!(
@@ -593,9 +661,11 @@ impl Renderer {
 
         // Статика indirect-аргументов (indexCount мешей) — один раз.
         if !self.args_initialized {
-            let mut args = vec![0u32; (CULL_ARGS_STRIDE * 3) as usize];
+            // 6 наборов аргументов: opaque (база 4) и transparent (база 28).
+            let mut args = vec![0u32; (CULL_ARGS_STRIDE * 6) as usize];
             for (m, count) in MESH_INDEX_COUNTS.iter().enumerate() {
                 args[m * CULL_ARGS_STRIDE as usize] = *count;
+                args[(3 + m) * CULL_ARGS_STRIDE as usize] = *count;
             }
             queue.write_buffer(
                 self.resources.cull_buffer(),
@@ -731,46 +801,38 @@ fn f32_bytes(data: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
 }
 
-/// Итерация DebugView → uniform-индекс (для params.y).
-fn debug_view_uniform_index(view: DebugView) -> f32 {
-    match view {
-        DebugView::Final => 0.0,
-        DebugView::Unlit => 1.0,
-        DebugView::Depth => 2.0,
-        DebugView::Normals => 3.0,
-        DebugView::LightBuffer => 4.0,
-        DebugView::GBuffer0 => 5.0,
-        DebugView::GBuffer1 => 6.0,
-        DebugView::GBuffer2 => 7.0,
-        DebugView::Ssao => 8.0,
-        DebugView::Velocity => 9.0,
-        DebugView::MaterialMask => 10.0,
-        DebugView::Gi => 11.0,
-        DebugView::ShadowVis => 12.0,
-        DebugView::ShadowCascades => 13.0,
-        DebugView::PathTrace => 14.0,
-        DebugView::GiHits => 15.0,
-        DebugView::GiRays => 16.0,
-        DebugView::GiScene => 17.0,
-        DebugView::GiIndirect => 18.0,
-        DebugView::GiRaw => 19.0,
-        DebugView::Indirect => 20.0,
-    }
-}
-
-/// Ключ сброса накопления path tracer'а: камера + режим просмотра.
-/// Анимация объектов сознательно не входит — см. pathtrace.wgsl.
-fn pt_scene_key(snapshot: &RenderSnapshot) -> u64 {
-    // FNV-1a по битам матрицы камеры и индексу режима.
+/// Ключ ПОЛНОГО сброса накопителя webray.
+///
+/// Смена режима просмотра сбрасывает всегда (плюс первый кадр). Движение
+/// камеры сбрасывает накопитель в двух случаях:
+///   1) temporal выключен — история накапливается «на месте», без
+///      репроекции, поэтому смена ракурса обязана её обесценивать;
+///   2) режим `PathTrace` — там накапливается значение, зависящее от
+///      камеры (радианс вдоль луча камеры). Усреднять его между разными
+///      ракурсами физически неверно: это не денойз, а смаз (у Unigine так же:
+///      динамические отражения рендерятся «missing TAA»).
+/// В режиме `Indirect` (webray-непрямое) накапливается ИРРАДИАНС приёмника —
+/// величина от ракурса не зависит, поэтому движение камеры историю не рвёт,
+/// а temporal её репроецирует (структура Unigine: у эффекта свой фильтр).
+/// Анимация объектов не входит в ключ ни в одном режиме: на уровне пикселя
+/// это решает velocity (disocclusion сбрасывает конкретный пиксель).
+fn pt_scene_key(snapshot: &RenderSnapshot, temporal: bool) -> u64 {
+    // FNV-1a по режиму (и по матрице камеры, если temporal выключен).
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     fn mix(h: &mut u64, v: u64) {
         *h ^= v;
         *h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    for col in snapshot.camera.view.to_cols_array() {
-        mix(&mut h, col.to_bits() as u64);
+    mix(&mut h, snapshot.debug_view.mode() as u64);
+    // Мутация контента (редактор, этап 3): правка трансформа/материала
+    // инстанса инвалидирует накопитель во всех режимах — старая история
+    // описывает другую геометрию/радианс.
+    mix(&mut h, snapshot.scene_version);
+    if !temporal || snapshot.debug_view == DebugView::PathTrace {
+        for col in snapshot.camera.view.to_cols_array() {
+            mix(&mut h, col.to_bits() as u64);
+        }
     }
-    mix(&mut h, debug_view_uniform_index(snapshot.debug_view).to_bits() as u64);
     h
 }
 
@@ -787,6 +849,7 @@ mod pt_scene_tests {
             metalness: 0.0,
             emissive_intensity: 0.0,
             checker: false,
+            ..Default::default()
         };
         RenderSnapshot {
             time_s: 0.0,
@@ -800,7 +863,7 @@ mod pt_scene_tests {
                 near: 0.1,
                 far: 100.0,
             },
-            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::Cube, model, prev_model: model, material }],
+            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::Cube, model, prev_model: model, material, transparent: false }],
             decals: vec![],
             sun: None,
             ambient_sky: Vec3::ZERO,
@@ -816,10 +879,175 @@ mod pt_scene_tests {
             cas_enabled: true,
             gi_enabled: true,
             indirect_enabled: true,
+            glass_enabled: true,
+            pt_temporal_enabled: true,
+            scene_version: 0,
+            selected: None,
+        }
+    }
+
+    /// Ключ полного сброса temporal-накопителя webray: движение камеры его
+    /// НЕ меняет (иначе история обнулялась бы в 1 spp шум при каждом повороте),
+    /// а смена режима просмотра — меняет.
+    #[test]
+    fn pt_scene_key_ignores_camera_motion() {
+        use crate::debug_view::DebugView;
+        let mut a = snap_with_cube(Mat4::IDENTITY);
+        a.camera.view = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let mut b = snap_with_cube(Mat4::IDENTITY);
+        b.camera.view = Mat4::from_translation(Vec3::new(-4.0, 0.5, 9.0));
+        assert_eq!(
+            super::pt_scene_key(&a, true),
+            super::pt_scene_key(&b, true),
+            "с temporal движение камеры не должно сбрасывать историю"
+        );
+        // Без temporal — прежнее поведение: смена ракурса обесценивает историю.
+        assert_ne!(
+            super::pt_scene_key(&a, false),
+            super::pt_scene_key(&b, false),
+            "без temporal смена ракурса обязана сбрасывать накопитель"
+        );
+
+        let mut c = snap_with_cube(Mat4::IDENTITY);
+        c.debug_view = DebugView::PathTrace;
+        assert_ne!(
+            super::pt_scene_key(&a, true),
+            super::pt_scene_key(&c, true),
+            "смена режима обязана сбросить накопитель"
+        );
+
+        // PathTrace усредняет зависящее от камеры значение (радианс луча):
+        // движение камеры там сбрасывает накопитель даже с temporal.
+        let mut d = snap_with_cube(Mat4::IDENTITY);
+        d.debug_view = DebugView::PathTrace;
+        d.camera.view = Mat4::from_translation(Vec3::new(3.0, 1.0, -2.0));
+        assert_ne!(
+            super::pt_scene_key(&c, true),
+            super::pt_scene_key(&d, true),
+            "в режиме PathTrace смена ракурса обязана сбрасывать"
+        );
+
+        // Indirect (иррадианс приёмника) — не сбрасывает: ракурс не важен.
+        let mut e = snap_with_cube(Mat4::IDENTITY);
+        e.debug_view = DebugView::Indirect;
+        let mut f = snap_with_cube(Mat4::IDENTITY);
+        f.debug_view = DebugView::Indirect;
+        f.camera.view = Mat4::from_translation(Vec3::new(-2.0, 0.0, 5.0));
+        assert_eq!(
+            super::pt_scene_key(&e, true),
+            super::pt_scene_key(&f, true),
+            "в режиме Indirect ракурс историю не рвёт"
+        );
+    }
+
+    /// Мутация контента (этап 3, scene_version) инвалидирует ключ сброса
+    /// во всех режимах: старая история описывает другую сцену.
+    #[test]
+    fn scene_version_busts_reset_key() {
+        let a = snap_with_cube(Mat4::IDENTITY);
+        let mut b = snap_with_cube(Mat4::IDENTITY);
+        b.scene_version = 7;
+        assert_ne!(
+            super::pt_scene_key(&a, true),
+            super::pt_scene_key(&b, true),
+            "temporal: правка сцены обязана сбросить накопитель"
+        );
+        assert_ne!(
+            super::pt_scene_key(&a, false),
+            super::pt_scene_key(&b, false),
+            "без temporal: правка сцены обязана сбросить накопитель"
+        );
+    }
+
+    /// Поле pt_temporal в uniform: temporal вкл → кап истории и пороги из
+    /// констант Unigine; выкл → нули (x <= 0 выключает накопитель в шейдере).
+    #[test]
+    fn frame_uniform_pt_temporal_reflects_flag() {
+        let snap = snap_with_cube(Mat4::IDENTITY);
+        let csm = crate::csm::fit_cascades(
+            snap.camera.inv_view_proj,
+            Vec3::Y,
+            snap.camera.near,
+            snap.camera.far,
+        );
+        let base = |pt_temporal: bool| {
+            super::build_frame_uniform(
+                &snap,
+                &csm,
+                0,
+                1.0,
+                &snap.camera.view_proj,
+                &snap.camera.inv_view_proj,
+                &snap.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                pt_temporal,
+            )
+        };
+        // pt_temporal — последний vec4 (после shadows): 196..200 флоаты.
+        let idx = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4;
+        let on = base(true);
+        let off = base(false);
+        assert_eq!(on[idx], super::PT_TEMPORAL_MAX_FRAMES);
+        assert_eq!(on[idx + 1], super::PT_TEMPORAL_DEPTH_THRESHOLD);
+        assert_eq!(on[idx + 2], super::PT_TEMPORAL_VELOCITY_PX);
+        assert_eq!(on[idx + 3], super::PT_TEMPORAL_OUTLIER_K);
+        assert_eq!(off[idx], 0.0, "temporal выкл → кап истории 0");
+        assert_eq!(off[idx + 3], 0.0, "temporal выкл → σ-тест выключен");
+        assert_eq!(off[idx + 1], 0.0);
+    }
+
+    /// params.y собранного Frame-uniform равен `DebugView::mode()` — это
+    /// контракт с ветками composite/gi/pathtrace (номер приходит ТОЛЬКО из
+    /// debug_view.rs; раньше дублировался таблицей в stage.rs).
+    #[test]
+    fn frame_uniform_params_y_is_debug_mode() {
+        use crate::debug_view::DebugView;
+        // Смещение params: 4 mat4 (64 f32) + camera_pos (4) → params at 68,
+        // params.y = 69-й флоат.
+        let params_y = 4 * 16 + 4 + 1;
+        for view in DebugView::ALL {
+            let mut snap = snap_with_cube(Mat4::IDENTITY);
+            snap.debug_view = view;
+            let csm = crate::csm::fit_cascades(
+                snap.camera.inv_view_proj,
+                Vec3::Y,
+                snap.camera.near,
+                snap.camera.far,
+            );
+            let u = super::build_frame_uniform(
+                &snap,
+                &csm,
+                0,
+                1.0,
+                &snap.camera.view_proj,
+                &snap.camera.inv_view_proj,
+                &snap.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                true,
+            );
+            assert_eq!(
+                u[params_y] as u32,
+                view.mode(),
+                "{}: params.y ≠ mode",
+                view.as_str()
+            );
         }
     }
 
     /// AABB куба в BVH обязан содержать реальный куб в мире: центр (0,0.8,0),
+
     /// полуразмер 0.8. Луч сверху вниз в куб не должен промахиваться по узлу.
     #[test]
     fn cube_proxy_aabb_contains_actual_cube() {
@@ -854,8 +1082,8 @@ mod pt_scene_tests {
             );
         }
         // Раскладка точна: 1 слот заголовка + 0 сфер + 4 слота бокса +
-        // 1 лист (4 слота) = mat_base 9; материалы — 1 пара = 2 слота.
+        // 1 лист (4 слота) = mat_base 9; материалы — 1 тройка = 12 f32 в хвосте.
         assert_eq!(mat_base, 9, "база материалов в vec4-слотах");
-        assert_eq!(scene.len(), mat_base * 4 + 8, "2 мат. vec4 = 8 f32 в хвосте");
+        assert_eq!(scene.len(), mat_base * 4 + 12, "3 мат. vec4 = 12 f32 в хвосте");
     }
 }

@@ -8,8 +8,9 @@
 //    стабильный окклюдер дополняет слепой к мелочи 1-луч.
 //
 // Расширенный дебаг (пишется в gi_applied, composite показывает как есть):
-//   18 gi_indirect — изолированный вклад GI (×2 для читаемости);
-//   19 gi_raw      — тот же вклад без 3×3-фильтра апсемпла.
+//   15 gi_indirect — изолированный вклад GI (×2 для читаемости);
+//   16 gi_raw      — тот же вклад без 3×3-фильтра апсемпла.
+// Нумерация — из debug_view.rs (DebugView::mode).
 
 #import "common.wgsl"
 
@@ -83,7 +84,7 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     let depth = textureLoad(g_depth, pix, 0);
     if (depth >= 1.0) {
         // Небо не боссится; в дебаге indirect на небе нулевой.
-        return vec4f(select(vec3f(0.0), color, mode < 18), 1.0);
+        return vec4f(select(vec3f(0.0), color, mode < 15), 1.0);
     }
 
     let albedo = textureSampleLevel(g_albedo, linear_sampler, in.uv, 0).rgb;
@@ -92,7 +93,7 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     let rough = clamp(g1.z, 0.045, 1.0);
     let ao = textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r;
 
-    if (mode == 19) {
+    if (mode == 16) {
         // gi_raw: без 3×3-фильтра — видно, что фильтр добавляет.
         let raw = textureSampleLevel(gi, linear_sampler, in.uv, 0).rgb;
         return vec4f(gi_bossing(raw, albedo, ao) * 2.0, 1.0);
@@ -101,7 +102,7 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     // Depth-aware апсемпл с лоба-радиусом и AO-гидом (фаза 5c).
     let indirect = gi_bossing(gi_filter(in.uv, depth, n_c, ao, rough), albedo, ao);
 
-    if (mode == 18) {
+    if (mode == 15) {
         return vec4f(indirect * 2.0, 1.0); // изолированный вклад GI
     }
     return vec4f(color + indirect, 1.0);

@@ -3,7 +3,7 @@
 
 use std::sync::mpsc;
 
-use graphon_app::world::World;
+use graphon_app::world::{GiMode, World};
 use graphon_render::{DebugView, Renderer};
 
 const WIDTH: u32 = 1280; // bytes_per_row = 5120, кратно 256 (требование COPY)
@@ -111,12 +111,31 @@ fn main() {
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
         }
-        if std::env::var("GRAPHON_GI").as_deref() == Ok("0") {
-            world.gi_enabled = false;
+        // GRAPHON_GI_MODE=webray|ssrtgi|off — прямой выбор непрямого
+        // осветителя (parные флаги ниже — совместимость).
+        if let Ok(mode) = std::env::var("GRAPHON_GI_MODE") {
+            match GiMode::parse(&mode) {
+                Some(m) => world.gi_mode = m,
+                None => log::warn!("GRAPHON_GI_MODE: неизвестное значение {mode:?}"),
+            }
         }
-        // GRAPHON_INDIRECT=0 — webray-непрямое выкл (возвращается SSRTGI).
-        if std::env::var("GRAPHON_INDIRECT").as_deref() == Ok("0") {
-            world.indirect_enabled = false;
+        // Гранулярные выключатели: GRAPHON_GI=0 — SSRTGI выкл,
+        // GRAPHON_INDIRECT=0 — webray выкл; оба нуля = тип Off.
+        let gi_off = std::env::var("GRAPHON_GI").as_deref() == Ok("0");
+        let indirect_off = std::env::var("GRAPHON_INDIRECT").as_deref() == Ok("0");
+        if indirect_off {
+            world.gi_mode = if gi_off { GiMode::Off } else { GiMode::Ssrtgi };
+        } else if gi_off {
+            world.gi_mode = GiMode::Webray;
+        }
+        // GRAPHON_GLASS=0 — forward-пасс стекла выкл (A/B).
+        if std::env::var("GRAPHON_GLASS").as_deref() == Ok("0") {
+            world.glass_enabled = false;
+        }
+        // GRAPHON_PT_TEMPORAL=0 — temporal-накопление трассировщика выкл
+        // (возврат к сбросу истории при движении камеры) — A/B шума.
+        if std::env::var("GRAPHON_PT_TEMPORAL").as_deref() == Ok("0") {
+            world.pt_temporal_enabled = false;
         }
         // GRAPHON_LIGHTS=N — обрезать число точечных света (A/B кластеризации).
         if let Ok(n) = std::env::var("GRAPHON_LIGHTS") {
@@ -147,20 +166,30 @@ fn main() {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
 
-    for view in DebugView::ALL {
-        let world = make_world(view);
+    // GRAPHON_PT_SWEEP=1 — прогревать кадр ДВИЖУЩЕЙСЯ камерой: снапшот
+    // пересобирается каждый кадр (орбита едет). Так проверяется temporal-
+    // накопитель трассировщика: без репроекции кадр в движении — 1 spp шум.
+    let sweep = std::env::var("GRAPHON_PT_SWEEP").as_deref() == Ok("1");
 
-        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        // PathTrace копит сэмплы по кадрам — рендерим сцену pt_frames раз,
-        // копируем только последний (первый кадр режима уходит на reset).
-        // Остальные виды прогреваем warmup_frames, чтобы TAA/тени вышли
-        // на стеди-стейт, а не снимались после одного кадра.
-        let frames = if view == DebugView::PathTrace {
+    for view in DebugView::ALL {
+        let mut world = make_world(view);
+
+        let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        // Накопительные режимы (PathTrace, Indirect — MC-сэмплинг по кадрам)
+        // рендерим pt_frames раз и копируем последний: с 2 кадрами кадр
+        // снимается несошедшимся (шум). Остальные виды прогреваем
+        // warmup_frames, чтобы TAA/тени вышли на стеди-стейт.
+        let frames = if view.is_accumulating() {
             pt_frames.max(2)
         } else {
             warmup_frames.max(1)
         };
         for i in 0..frames {
+            if sweep && i > 0 {
+                // Камера едет: история должна репроецироваться, а не сбрасываться.
+                world.update(1.0 / 60.0);
+                snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+            }
             let commands =
                 renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
             if i + 1 < frames {
@@ -199,6 +228,16 @@ fn main() {
 
         let data = readback.slice(..).get_mapped_range().expect("map failed");
         let path = out_dir.join(format!("phase1_{}.png", view.as_str()));
+        let (cat, i, n) = view.position();
+        log::info!(
+            "  [{} {}/{}] {} — mode {}, кадров {}",
+            cat.as_key(),
+            i + 1,
+            n,
+            view.as_str(),
+            view.mode(),
+            frames
+        );
         write_png(&path, &data);
         drop(data);
         readback.unmap();

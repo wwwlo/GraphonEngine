@@ -1,0 +1,551 @@
+//! Сцена как данные (этап редактора 1): RON-файл ↔ [`SceneData`].
+//!
+//! Файл описывает сцену в авторском TRS-виде — позиция + поворот вокруг Y +
+//! масштаб, — а мир собирает из них матрицы тем же [`crate::world::trs`],
+//! что и прежний захардкоженный код: значения совпадают бит-в-бит (тест
+//! `demo_ron_matches_builtin_demo`). Сериализуемые типы — зеркала типов
+//! приложения/рендера, а не они сами: graphon_render остаётся без
+//! serde-зависимости, формат же остаётся авторским (цвет огня = RGB ×
+//! intensity, направление солнца — не обязано быть нормализованным).
+//!
+//! Генерация эталонного файла — бином `scenedump` (из корня репозитория).
+
+use std::fs;
+use std::path::Path;
+
+use glam::vec3;
+use serde::{Deserialize, Serialize};
+
+use graphon_render::mesh::MeshId;
+use graphon_render::snapshot::{
+    DecalSnapshot, DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES,
+    MAX_POINT_LIGHTS,
+};
+
+use crate::world::{MeshInstance, PointLight, stain, trs};
+
+/// Сцена по умолчанию (путь относительно CWD; переопределяется
+/// переменной `GRAPHON_SCENE`).
+pub const DEFAULT_SCENE_PATH: &str = "assets/scenes/demo.ron";
+
+/// Имя прыгающего куба: мир находит его анимацию по имени, а не по индексу
+/// (индекс 8 стал хрупким ровно в тот момент, когда сцена стала данными).
+pub const HOPPER_NAME: &str = "Прыгающий куб";
+
+/// Сцена: объекты, свет, солнце, окружение и стартовая камера.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneData {
+    pub name: String,
+    /// Стартовая орбитальная камера демо-режима.
+    pub camera: SceneCamera,
+    #[serde(default)]
+    pub objects: Vec<SceneObject>,
+    #[serde(default)]
+    pub lights: Vec<SceneLight>,
+    pub sun: SceneSun,
+    pub ambient: SceneAmbient,
+    #[serde(default)]
+    pub decals: Vec<SceneDecal>,
+}
+
+/// Геометрия объекта. Растёт вместе с ассет-системой (glTF — этап 7).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SceneMesh {
+    Plane,
+    Cube,
+    Sphere,
+}
+
+impl From<SceneMesh> for MeshId {
+    fn from(value: SceneMesh) -> Self {
+        match value {
+            SceneMesh::Plane => MeshId::Plane,
+            SceneMesh::Cube => MeshId::Cube,
+            SceneMesh::Sphere => MeshId::Sphere,
+        }
+    }
+}
+
+/// Объект сцены: TRS-трансформация + материал.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneObject {
+    pub name: String,
+    pub mesh: SceneMesh,
+    pub pos: [f32; 3],
+    /// Поворот вокруг Y в радианах (движок строит повороты только по Y;
+    /// полный кватернион появится вместе с rotate-гизмо редактора).
+    #[serde(default)]
+    pub rot_y: f32,
+    pub scale: [f32; 3],
+    pub material: SceneMaterial,
+    /// Прозрачный (стекло): рисуется в forward-пассе.
+    #[serde(default)]
+    pub transparent: bool,
+}
+
+/// Материал объекта (зеркало [`MaterialSnapshot`] в авторском виде).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneMaterial {
+    pub albedo: [f32; 3],
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    #[serde(default)]
+    pub metalness: f32,
+    /// Emissive = albedo × emissive.
+    #[serde(default)]
+    pub emissive: f32,
+    /// Процедурная шахматка по world XZ.
+    #[serde(default)]
+    pub checker: bool,
+    /// Доля пропуска (webray-диэлектрик): > 0.5 — стекло.
+    #[serde(default)]
+    pub transmission: f32,
+    #[serde(default = "default_ior")]
+    pub ior: f32,
+}
+
+fn default_roughness() -> f32 {
+    1.0
+}
+
+fn default_ior() -> f32 {
+    1.5
+}
+
+/// Точечный свет: цвет хранится до умножения на intensity — слайдеры
+/// редактора двигают их независимо.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneLight {
+    pub name: String,
+    pub pos: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub radius: f32,
+}
+
+/// Солнце. `dir` — от сцены К солнцу, нормализуется при сборке мира.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneSun {
+    pub dir: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
+}
+
+/// Заполняющий свет: цвет × gain (приглушение — часть баланса сцены).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneAmbient {
+    pub sky: [f32; 3],
+    pub sky_gain: f32,
+    pub ground: [f32; 3],
+    pub ground_gain: f32,
+}
+
+/// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneDecal {
+    pub center: [f32; 3],
+    pub diameter: f32,
+    pub color: [f32; 3],
+    pub alpha: f32,
+    pub roughness: f32,
+}
+
+/// Стартовая орбитальная камера.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneCamera {
+    pub orbit_radius: f32,
+    pub height: f32,
+    pub target: [f32; 3],
+}
+
+impl SceneData {
+    /// Демо-сцена фазы 1 — точный порт сцены, жившей кодом в `World::new`.
+    /// Значения бит-в-бит совпадают с прежними (см. тесты ниже), поэтому
+    /// откат на встроенную сцену при недоступности файла не меняет картинку.
+    pub fn demo() -> Self {
+        let checker_gray = SceneMaterial {
+            albedo: [0.7, 0.7, 0.7],
+            roughness: 0.9,
+            metalness: 0.0,
+            emissive: 0.0,
+            checker: true,
+            transmission: 0.0,
+            ior: 1.5,
+        };
+        let clay = SceneMaterial {
+            albedo: [0.78, 0.36, 0.20],
+            roughness: 0.5,
+            metalness: 0.0,
+            emissive: 0.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+        };
+        let rough_blue = SceneMaterial {
+            albedo: [0.18, 0.42, 0.85],
+            roughness: 0.55,
+            metalness: 0.0,
+            emissive: 0.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+        };
+        let metal = SceneMaterial {
+            albedo: [0.95, 0.93, 0.90],
+            roughness: 0.22,
+            metalness: 1.0,
+            emissive: 0.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+        };
+        let glowing = SceneMaterial {
+            albedo: [1.0, 0.45, 0.10],
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive: 6.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+        };
+        // webray KDielectricMat: прозрачность, ior 1.5 (стекло).
+        let glass = SceneMaterial {
+            albedo: [1.0, 1.0, 1.0],
+            roughness: 0.05,
+            metalness: 0.0,
+            emissive: 0.0,
+            checker: false,
+            transmission: 1.0,
+            ior: 1.5,
+        };
+        let obj = |name: &str, mesh: SceneMesh, pos: [f32; 3], rot_y: f32, scale: [f32; 3], material: SceneMaterial, transparent: bool| {
+            SceneObject {
+                name: name.to_string(),
+                mesh,
+                pos,
+                rot_y,
+                scale,
+                material,
+                transparent,
+            }
+        };
+        let light = |name: &str, pos: [f32; 3], color: [f32; 3], intensity: f32, radius: f32| {
+            SceneLight {
+                name: name.to_string(),
+                pos,
+                color,
+                intensity,
+                radius,
+            }
+        };
+
+        Self {
+            name: "Демо-сцена фазы 1".to_string(),
+            camera: SceneCamera {
+                orbit_radius: 9.5,
+                height: 4.4,
+                target: [0.0, 0.9, 0.0],
+            },
+            objects: vec![
+                // Земля-шахматка.
+                obj("Пол", SceneMesh::Plane, [0.0, 0.0, 0.0], 0.0, [24.0, 1.0, 24.0], checker_gray, false),
+                // Глиняный куб.
+                obj("Глиняный куб", SceneMesh::Cube, [0.0, 0.8, 0.0], 0.6, [1.6, 1.6, 1.6], clay, false),
+                // Грубая синяя сфера.
+                obj("Синяя сфера", SceneMesh::Sphere, [2.3, 1.0, 1.4], 0.0, [1.0, 1.0, 1.0], rough_blue, false),
+                // Металлическая сфера.
+                obj("Металлическая сфера", SceneMesh::Sphere, [-2.4, 1.0, 0.9], 0.0, [1.0, 1.0, 1.0], metal, false),
+                // Эмиттер (светится через MRT0 LightBuffer — приём Flax).
+                obj("Эмиттер", SceneMesh::Sphere, [0.4, 0.35, 2.7], 0.0, [0.28, 0.28, 0.28], glowing, false),
+                // Стеклянная сфера (webray-диэлектрик): realtime — forward-пасс,
+                // прокси/path tracer — transmission=1, ior 1.5.
+                obj("Стеклянная сфера", SceneMesh::Sphere, [-1.2, 0.85, 3.2], 0.0, [0.85, 0.85, 0.85], glass, true),
+                // Дальняя стена из кубов — показывает каскады теней вдали.
+                obj("Дальний куб (запад)", SceneMesh::Cube, [-7.0, 1.25, -6.5], 0.25, [2.5, 2.5, 2.5], clay, false),
+                obj("Дальний куб (восток)", SceneMesh::Cube, [6.5, 1.0, -7.5], -0.4, [2.0, 2.0, 2.0], rough_blue, false),
+                // Прыгающий куб — движущийся объект для velocity/TAA. Стартовая
+                // поза = moving_cube_transform(0.0): (0, 0.85, 1.6), yaw 0.
+                obj(HOPPER_NAME, SceneMesh::Cube, [0.0, 0.85, 1.6], 0.0, [0.9, 0.9, 0.9], clay, false),
+            ],
+            lights: vec![
+                // Статичный холодный.
+                light("Холодный статичный", [3.5, 0.5, -2.6], [0.10, 0.55, 0.85], 7.0, 7.0),
+                // Тёплый, орбитальный (живое доказательство динамического света).
+                light("Тёплый орбитальный", [0.0, 0.0, 0.0], [1.0, 0.55, 0.18], 8.0, 8.0),
+                // Аномальные огни (кластеризация сняла кап в 8 — их 10).
+                light("Аномальная бирюза", [3.4, 0.4, 2.6], [0.05, 0.75, 0.62], 6.0, 4.5),
+                light("Аномальная ржавая", [-3.8, 0.4, 3.1], [0.75, 0.28, 0.06], 6.0, 4.5),
+                light("Аномальная лиловая", [0.2, 0.4, -4.4], [0.45, 0.12, 0.65], 6.0, 4.5),
+                light("Западная синяя", [-6.0, 0.5, 5.5], [0.10, 0.55, 0.85], 5.0, 5.0),
+                light("Восточная красная", [6.8, 0.5, 4.8], [0.85, 0.12, 0.30], 5.0, 5.0),
+                light("Западная лаймовая", [-5.5, 0.6, -3.0], [0.55, 0.75, 0.10], 5.0, 5.0),
+                light("Восточная янтарная", [7.5, 0.6, -3.5], [0.80, 0.60, 0.10], 5.0, 5.0),
+                light("Северная пурпурная", [0.0, 0.5, -8.0], [0.55, 0.10, 0.80], 5.0, 5.0),
+            ],
+            sun: SceneSun {
+                // Солнце в 10:00: 55.75° с.ш., равноденствие (δ≈0), часовой
+                // угол −30° → высота ≈29°, азимут ≈145° (юго-восток).
+                // Оси сцены: +X — восток, +Z — юг. Ненормализован —
+                // нормализуется при сборке мира.
+                dir: [0.500, 0.487, 0.716],
+                color: [1.0, 0.94, 0.86],
+                // 8.0 при высоте 29°: яркий утренний свет с явным контрастом —
+                // заполняющий свет (ambient/огни/небо) заметно слабее прямого
+                // солнца, тень читается тенью. Зеркало: pathtrace.rs sun().
+                intensity: 8.0,
+            },
+            // Заполняющий свет приглушён в ~4 раза относительно исходных
+            // 0.45/0.30 (те заливали тень до ~60% яркости света).
+            ambient: SceneAmbient {
+                sky: [0.34, 0.46, 0.66],
+                sky_gain: 0.12,
+                ground: [0.32, 0.26, 0.20],
+                ground_gain: 0.08,
+            },
+            decals: vec![
+                // Аномальные пятна на земле: бирюзовая, ржавая, лиловая.
+                SceneDecal { center: [3.4, 0.03, 2.6], diameter: 3.2, color: [0.05, 0.65, 0.55], alpha: 0.85, roughness: 0.15 },
+                SceneDecal { center: [-3.8, 0.03, 3.1], diameter: 4.0, color: [0.60, 0.22, 0.05], alpha: 0.9, roughness: 0.85 },
+                SceneDecal { center: [0.2, 0.03, -4.4], diameter: 3.6, color: [0.38, 0.10, 0.55], alpha: 0.8, roughness: 0.40 },
+            ],
+        }
+    }
+
+    /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.objects.len() > MAX_INSTANCES {
+            return Err(format!(
+                "объектов {} — кап рендера {MAX_INSTANCES}",
+                self.objects.len()
+            ));
+        }
+        if self.lights.len() > MAX_POINT_LIGHTS {
+            return Err(format!(
+                "огней {} — кап рендера {MAX_POINT_LIGHTS}",
+                self.lights.len()
+            ));
+        }
+        if self.decals.len() > MAX_DECALS {
+            return Err(format!(
+                "декалей {} — кап рендера {MAX_DECALS}",
+                self.decals.len()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Красивый RON (авторский формат, diff-friendly).
+    pub fn to_ron_pretty(&self) -> Result<String, String> {
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+            .map_err(|e| format!("сериализация RON: {e}"))
+    }
+
+    /// Разбор RON + валидация капов.
+    pub fn from_ron(src: &str) -> Result<Self, String> {
+        let scene: Self = ron::from_str(src).map_err(|e| format!("разбор RON: {e}"))?;
+        scene.validate()?;
+        Ok(scene)
+    }
+
+    /// Загрузка из файла (ошибка уже содержит путь).
+    pub fn load(path: &str) -> Result<Self, String> {
+        let src = fs::read_to_string(path).map_err(|e| format!("чтение {path}: {e}"))?;
+        Self::from_ron(&src).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// Запись в файл (родительский каталог создаётся).
+    pub fn save(&self, path: &str) -> Result<(), String> {
+        let body = self.to_ron_pretty()?;
+        if let Some(parent) = Path::new(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| format!("создание {parent:?}: {e}"))?;
+            }
+        }
+        fs::write(path, body).map_err(|e| format!("запись {path}: {e}"))
+    }
+
+    /// Именованные инстансы мира: TRS-сборка тем же `trs()`, что и раньше,
+    /// поэтому матрицы совпадают с прежним захардкоженным кодом бит-в-бит.
+    pub fn to_instances(&self) -> Vec<(String, MeshInstance)> {
+        self.objects
+            .iter()
+            .map(|o| {
+                let transform =
+                    trs(vec3(o.pos[0], o.pos[1], o.pos[2]), o.rot_y, vec3(o.scale[0], o.scale[1], o.scale[2]));
+                (
+                    o.name.clone(),
+                    MeshInstance {
+                        mesh: o.mesh.into(),
+                        transform,
+                        prev_transform: transform,
+                        material: o.material.to_material(),
+                        transparent: o.transparent,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Огни мира: цвет × intensity (как в прежнем коде, бит-в-бит).
+    pub fn to_point_lights(&self) -> Vec<PointLight> {
+        self.lights
+            .iter()
+            .map(|l| PointLight {
+                position: vec3(l.pos[0], l.pos[1], l.pos[2]),
+                color: vec3(l.color[0], l.color[1], l.color[2]) * l.intensity,
+                radius: l.radius,
+            })
+            .collect()
+    }
+
+    /// Солнце: нормализация направления — на сборке мира, как и раньше.
+    pub fn to_sun(&self) -> DirectionalSnapshot {
+        DirectionalSnapshot {
+            dir_to_light: vec3(self.sun.dir[0], self.sun.dir[1], self.sun.dir[2]).normalize(),
+            color: vec3(self.sun.color[0], self.sun.color[1], self.sun.color[2]),
+            intensity: self.sun.intensity,
+        }
+    }
+
+    /// Заполняющий свет неба (цвет × gain).
+    pub fn ambient_sky(&self) -> glam::Vec3 {
+        vec3(self.ambient.sky[0], self.ambient.sky[1], self.ambient.sky[2]) * self.ambient.sky_gain
+    }
+
+    /// Заполняющий свет земли (цвет × gain).
+    pub fn ambient_ground(&self) -> glam::Vec3 {
+        vec3(
+            self.ambient.ground[0],
+            self.ambient.ground[1],
+            self.ambient.ground[2],
+        ) * self.ambient.ground_gain
+    }
+
+    /// Декали мира (модель + inverse собирает `stain()`, как и раньше).
+    pub fn to_decals(&self) -> Vec<DecalSnapshot> {
+        self.decals
+            .iter()
+            .map(|d| {
+                stain(
+                    vec3(d.center[0], d.center[1], d.center[2]),
+                    d.diameter,
+                    vec3(d.color[0], d.color[1], d.color[2]),
+                    d.alpha,
+                    d.roughness,
+                )
+            })
+            .collect()
+    }
+}
+
+impl SceneMaterial {
+    /// Материал рендера из авторской записи.
+    fn to_material(self) -> MaterialSnapshot {
+        MaterialSnapshot {
+            albedo: vec3(self.albedo[0], self.albedo[1], self.albedo[2]),
+            roughness: self.roughness,
+            metalness: self.metalness,
+            emissive_intensity: self.emissive,
+            checker: self.checker,
+            transmission: self.transmission,
+            ior: self.ior,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Демо-сцена переживает round-trip RON → строка → RON без изменений.
+    #[test]
+    fn demo_round_trips_through_ron() {
+        let demo = SceneData::demo();
+        let text = demo.to_ron_pretty().unwrap();
+        assert_eq!(SceneData::from_ron(&text).unwrap(), demo);
+    }
+
+    /// Путь до файла сцены от корня репозитория (тесты выполняются с CWD
+    /// пакета crates/graphon_app — поднимаемся до workspace-корня).
+    fn repo_scene_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join(DEFAULT_SCENE_PATH)
+    }
+
+    /// Файл assets/scenes/demo.ron — тот же порт, что встроенный demo().
+    /// Файл генерируется бином scenedump; расхождение = кто-то поправил
+    /// одну из сторон и забыл про вторую.
+    #[test]
+    fn demo_ron_matches_builtin_demo() {
+        let path = repo_scene_path();
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!(
+                "{}: {e} — сгенерируй: cargo run --bin scenedump",
+                path.display()
+            )
+        });
+        assert_eq!(SceneData::from_ron(&text).unwrap(), SceneData::demo());
+    }
+
+    /// Капы рендера валидируются при загрузке.
+    #[test]
+    fn validate_enforces_render_caps() {
+        let mut scene = SceneData::demo();
+        scene.objects = (0..=MAX_INSTANCES)
+            .map(|i| SceneObject {
+                name: format!("Камень {i}"),
+                mesh: SceneMesh::Cube,
+                pos: [0.0; 3],
+                rot_y: 0.0,
+                scale: [1.0; 3],
+                material: SceneMaterial {
+                    albedo: [0.5; 3],
+                    roughness: 1.0,
+                    metalness: 0.0,
+                    emissive: 0.0,
+                    checker: false,
+                    transmission: 0.0,
+                    ior: 1.5,
+                },
+                transparent: false,
+            })
+            .collect();
+        assert!(scene.validate().is_err(), "перебор объектов ловится");
+
+        scene.objects.clear();
+        scene.lights = (0..=MAX_POINT_LIGHTS)
+            .map(|i| SceneLight {
+                name: format!("Огонь {i}"),
+                pos: [0.0; 3],
+                color: [1.0; 3],
+                intensity: 1.0,
+                radius: 1.0,
+            })
+            .collect();
+        assert!(scene.validate().is_err(), "перебор огней ловится");
+
+        scene.lights.clear();
+        scene.decals = vec![
+            SceneDecal {
+                center: [0.0; 3],
+                diameter: 1.0,
+                color: [1.0; 3],
+                alpha: 1.0,
+                roughness: 0.5,
+            };
+            MAX_DECALS + 1
+        ];
+        assert!(scene.validate().is_err(), "перебор декалей ловится");
+    }
+
+    /// Битый RON даёт внятную ошибку, а не панику.
+    #[test]
+    fn broken_ron_reports_error() {
+        let err = SceneData::from_ron("( objects: [ обрыв").unwrap_err();
+        assert!(!err.is_empty(), "ошибка не пустая");
+    }
+}

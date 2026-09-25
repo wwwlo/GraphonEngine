@@ -10,6 +10,8 @@ use graphon_render::snapshot::{
 };
 use graphon_render::DebugView;
 
+use crate::scene::{DEFAULT_SCENE_PATH, HOPPER_NAME, SceneData};
+
 pub struct MeshInstance {
     pub mesh: MeshId,
     pub transform: Mat4,
@@ -17,6 +19,13 @@ pub struct MeshInstance {
     pub prev_transform: Mat4,
     pub material: MaterialSnapshot,
     pub transparent: bool,
+}
+
+/// Объект мира: именованная обёртка инстанса. Имя приходит из файла сцены
+/// и служит ключом анимаций (прыгун) и будущих панелей редактора.
+pub struct WorldObject {
+    pub name: String,
+    pub instance: MeshInstance,
 }
 
 /// Точечный свет мира.
@@ -32,8 +41,66 @@ pub struct PointLight {
 pub const POINT_LIGHT_GAIN: f32 = 0.4;
 pub const POINT_LIGHT_RADIUS_GAIN: f32 = 0.75;
 
+/// Какой из двух непрямых осветителей активен (KeyG циклит по кругу).
+///
+/// Движок рендера получает это состояние двумя bool-флагами снапшота
+/// (`gi_enabled` / `indirect_enabled`) — контракт рендера не меняется, но в
+/// мире источник правды ОДИН: раньше два независимых поля давали
+/// недостижимое «оба выключены» и врали в заголовке (он читал сырой
+/// gi_enabled, хотя extract его уже гасил при webray).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GiMode {
+    /// Webray-непрямое освещение: 1 MC-бонс по прокси-BVH (фаза 5e).
+    Webray,
+    /// SSRTGI «полный картофель» Tiny Glade: 1 косинус-луч на ¼-тексель.
+    Ssrtgi,
+    /// Непрямой свет выключен вовсе.
+    Off,
+}
+
+impl GiMode {
+    /// Цикл клавишей G: webray → SSRTGI → выкл → webray.
+    pub fn next(self) -> Self {
+        match self {
+            GiMode::Webray => GiMode::Ssrtgi,
+            GiMode::Ssrtgi => GiMode::Off,
+            GiMode::Off => GiMode::Webray,
+        }
+    }
+
+    /// Имя для заголовка окна/лога.
+    pub fn name_ru(self) -> &'static str {
+        match self {
+            GiMode::Webray => "webray",
+            GiMode::Ssrtgi => "SSRTGI",
+            GiMode::Off => "выкл",
+        }
+    }
+
+    /// Ключ для env (`GRAPHON_GI_MODE=`).
+    pub fn as_key(self) -> &'static str {
+        match self {
+            GiMode::Webray => "webray",
+            GiMode::Ssrtgi => "ssrtgi",
+            GiMode::Off => "off",
+        }
+    }
+
+    /// Разбор env-значения (`GRAPHON_GI_MODE`); регистр не важен.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "webray" | "indirect" | "1" => Some(GiMode::Webray),
+            "ssrtgi" | "gi" => Some(GiMode::Ssrtgi),
+            "off" | "none" | "0" => Some(GiMode::Off),
+            _ => None,
+        }
+    }
+}
+
 /// Игровой мир: симуляция.
 pub struct World {
+    /// Имя сцены (из RON/демо) — панель и заголовок редактора.
+    pub scene_name: String,
     pub time_s: f32,
     camera_orbit_radius: f32,
     camera_height: f32,
@@ -43,7 +110,13 @@ pub struct World {
     free_cam_pos: Vec3,
     free_cam_yaw: f32,
     free_cam_pitch: f32,
-    pub instances: Vec<MeshInstance>,
+    pub instances: Vec<WorldObject>,
+    /// Индекс прыгающего куба — по имени из сцены ([`HOPPER_NAME`]); None,
+    /// если сцена без прыгуна: анимации нет, update не паникует.
+    pub(crate) hopper_index: Option<usize>,
+    /// Счётчик мутаций контента (двигание/добавление/удаление). Этап 3
+    /// редактора подключит его к сбросу PT/GI-накопления (pt_scene_key).
+    pub scene_version: u64,
     pub lights: Vec<PointLight>,
     pub sun: DirectionalSnapshot,
     pub ambient_sky: Vec3,
@@ -66,17 +139,26 @@ pub struct World {
     pub ssr_enabled: bool,
     /// CAS-шарпенинг (фаза 3).
     pub cas_enabled: bool,
-    /// SSRTGI (фаза 3).
-    pub gi_enabled: bool,
-    /// Webray-непрямое освещение (фаза 5e): KeyG вкл/выкл; когда активно,
-    /// SSRTGI пропускается (анти-двойной-учёт).
-    pub indirect_enabled: bool,
+    /// Активный непрямой осветитель (webray / SSRTGI / выкл), KeyG циклит.
+    pub gi_mode: GiMode,
+    /// Реалтайм-стекло (forward-пасс прозрачных).
+    pub glass_enabled: bool,
+    /// Temporal-накопление webray (репроекция истории вместо сброса при
+    /// движении камеры), KeyY. Default — вкл (как temporal-фильтры Unigine).
+    pub pt_temporal_enabled: bool,
     /// Аномальные пятна (deferred-декали).
     pub decals: Vec<DecalSnapshot>,
 }
 
 /// Скорость полёта камеры, мировых единиц в секунду.
 const CAMERA_SPEED: f32 = 6.0;
+
+/// Вертикальный FOV и клип-плоскости камеры — единая точка правды для окна,
+/// пробы (probe) и гизмо редактора: камера пробы обязана совпадать с камерой
+/// кадра (extract/профиль в main.rs использует эти же константы).
+pub const FOV_DEG: f32 = 50.0;
+pub const NEAR: f32 = 0.1;
+pub const FAR: f32 = 80.0;
 
 /// Направление взгляда свободной камеры по yaw/pitch.
 fn camera_dir(yaw: f32, pitch: f32) -> Vec3 {
@@ -87,7 +169,7 @@ fn camera_dir(yaw: f32, pitch: f32) -> Vec3 {
     )
 }
 
-fn trs(translation: Vec3, rotation_y: f32, scale: Vec3) -> Mat4 {
+pub(crate) fn trs(translation: Vec3, rotation_y: f32, scale: Vec3) -> Mat4 {
     // T · R(y) · S — без кватернионов glam-scale-axis-angle для читаемости.
     let (s, c) = rotation_y.sin_cos();
     let rot = Mat4::from_cols_array_2d(&[
@@ -106,7 +188,13 @@ pub fn moving_cube_transform(t: f32) -> Mat4 {
 }
 
 /// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).
-fn stain(center: Vec3, diameter: f32, color: Vec3, alpha: f32, roughness: f32) -> DecalSnapshot {
+pub(crate) fn stain(
+    center: Vec3,
+    diameter: f32,
+    color: Vec3,
+    alpha: f32,
+    roughness: f32,
+) -> DecalSnapshot {
     let model = Mat4::from_translation(center) * Mat4::from_scale(vec3(diameter, 0.08, diameter));
     DecalSnapshot { model, inv_model: model.inverse(), color, alpha, roughness }
 }
@@ -130,187 +218,64 @@ impl Rng {
 }
 
 impl World {
+    /// Мир по умолчанию: сцена из файла (`GRAPHON_SCENE` или
+    /// assets/scenes/demo.ron); при ошибке — встроенная демо-сцена.
     pub fn new() -> Self {
-        let checker_gray = MaterialSnapshot {
-            albedo: vec3(0.7, 0.7, 0.7),
-            roughness: 0.9,
-            metalness: 0.0,
-            emissive_intensity: 0.0,
-            checker: true,
-        };
-        let clay = MaterialSnapshot {
-            albedo: vec3(0.78, 0.36, 0.20),
-            roughness: 0.5,
-            metalness: 0.0,
-            emissive_intensity: 0.0,
-            checker: false,
-        };
-        let rough_blue = MaterialSnapshot {
-            albedo: vec3(0.18, 0.42, 0.85),
-            roughness: 0.55,
-            metalness: 0.0,
-            emissive_intensity: 0.0,
-            checker: false,
-        };
-        let metal = MaterialSnapshot {
-            albedo: vec3(0.95, 0.93, 0.90),
-            roughness: 0.22,
-            metalness: 1.0,
-            emissive_intensity: 0.0,
-            checker: false,
-        };
-        let glowing = MaterialSnapshot {
-            albedo: vec3(1.0, 0.45, 0.10),
-            roughness: 1.0,
-            metalness: 0.0,
-            emissive_intensity: 6.0,
-            checker: false,
-        };
+        let path = std::env::var("GRAPHON_SCENE")
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_SCENE_PATH.to_string());
+        match SceneData::load(&path) {
+            Ok(scene) => {
+                log::info!(
+                    "Сцена «{}» из {path}: {} объектов, {} огней, {} декалей",
+                    scene.name,
+                    scene.objects.len(),
+                    scene.lights.len(),
+                    scene.decals.len()
+                );
+                Self::from_scene(&scene)
+            }
+            Err(e) => {
+                log::warn!("Сцена {path}: {e} — откат на встроенную демо-сцену");
+                Self::from_scene(&SceneData::demo())
+            }
+        }
+    }
 
+    /// Мир из данных сцены: контент (объекты/свет/солнце/окружение/камера)
+    /// — из сцены, режимы рендера — дефолты. Анимации (прыгун, орбиты
+    /// огней) остаются частью симуляции — см. `update()`.
+    pub fn from_scene(scene: &SceneData) -> Self {
+        let instances: Vec<WorldObject> = scene
+            .to_instances()
+            .into_iter()
+            .map(|(name, instance)| WorldObject { name, instance })
+            .collect();
+        let hopper_index = instances.iter().position(|o| o.name == HOPPER_NAME);
         Self {
+            scene_name: scene.name.clone(),
             time_s: 0.0,
-            camera_orbit_radius: 9.5,
-            camera_height: 4.4,
-            camera_target: vec3(0.0, 0.9, 0.0),
+            camera_orbit_radius: scene.camera.orbit_radius,
+            camera_height: scene.camera.height,
+            camera_target: vec3(
+                scene.camera.target[0],
+                scene.camera.target[1],
+                scene.camera.target[2],
+            ),
             free_cam: false,
             free_cam_pos: Vec3::ZERO,
             free_cam_yaw: 0.0,
             free_cam_pitch: 0.0,
-            instances: vec![
-                // Земля-шахматка.
-                MeshInstance {
-                    mesh: MeshId::Plane,
-                    transform: Mat4::from_translation(vec3(0.0, 0.0, 0.0)) * Mat4::from_scale(vec3(24.0, 1.0, 24.0)),
-                    prev_transform: Mat4::from_translation(vec3(0.0, 0.0, 0.0)) * Mat4::from_scale(vec3(24.0, 1.0, 24.0)),
-                    material: checker_gray,
-                    transparent: false,
-                },
-                // Глиняный куб.
-                MeshInstance {
-                    mesh: MeshId::Cube,
-                    transform: trs(vec3(0.0, 0.8, 0.0), 0.6, vec3(1.6, 1.6, 1.6)),
-                    prev_transform: trs(vec3(0.0, 0.8, 0.0), 0.6, vec3(1.6, 1.6, 1.6)),
-                    material: clay,
-                    transparent: false,
-                },
-                // Грубая синяя сфера.
-                MeshInstance {
-                    mesh: MeshId::Sphere,
-                    transform: trs(vec3(2.3, 1.0, 1.4), 0.0, vec3(1.0, 1.0, 1.0)),
-                    prev_transform: trs(vec3(2.3, 1.0, 1.4), 0.0, vec3(1.0, 1.0, 1.0)),
-                    material: rough_blue,
-                    transparent: false,
-                },
-                // Металлическая сфера.
-                MeshInstance {
-                    mesh: MeshId::Sphere,
-                    transform: trs(vec3(-2.4, 1.0, 0.9), 0.0, vec3(1.0, 1.0, 1.0)),
-                    prev_transform: trs(vec3(-2.4, 1.0, 0.9), 0.0, vec3(1.0, 1.0, 1.0)),
-                    material: metal,
-                    transparent: false,
-                },
-                // Эмиттер (светится через MRT0 LightBuffer — приём Flax).
-                MeshInstance {
-                    mesh: MeshId::Sphere,
-                    transform: trs(vec3(0.4, 0.35, 2.7), 0.0, vec3(0.28, 0.28, 0.28)),
-                    prev_transform: trs(vec3(0.4, 0.35, 2.7), 0.0, vec3(0.28, 0.28, 0.28)),
-                    material: glowing,
-                    transparent: false,
-                },
-                // Дальняя стена из кубов — показывает каскады теней вдали.
-                MeshInstance {
-                    mesh: MeshId::Cube,
-                    transform: trs(vec3(-7.0, 1.25, -6.5), 0.25, vec3(2.5, 2.5, 2.5)),
-                    prev_transform: trs(vec3(-7.0, 1.25, -6.5), 0.25, vec3(2.5, 2.5, 2.5)),
-                    material: clay,
-                    transparent: false,
-                },
-                MeshInstance {
-                    mesh: MeshId::Cube,
-                    transform: trs(vec3(6.5, 1.0, -7.5), -0.4, vec3(2.0, 2.0, 2.0)),
-                    prev_transform: trs(vec3(6.5, 1.0, -7.5), -0.4, vec3(2.0, 2.0, 2.0)),
-                    material: rough_blue,
-                    transparent: false,
-                },
-                // Прыгающий куб — движущийся объект для velocity/TAA.
-                MeshInstance {
-                    mesh: MeshId::Cube,
-                    transform: moving_cube_transform(0.0),
-                    prev_transform: moving_cube_transform(0.0),
-                    material: clay,
-                    transparent: false,
-                },
-            ],
-            lights: vec![
-                // Статичный холодный.
-                PointLight {
-                    position: vec3(3.5, 0.5, -2.6),
-                    color: vec3(0.10, 0.55, 0.85) * 7.0,
-                    radius: 7.0,
-                },
-                // Тёплый, орбитальный (живой доказательство динамического света).
-                PointLight {
-                    position: Vec3::ZERO,
-                    color: vec3(1.0, 0.55, 0.18) * 8.0,
-                    radius: 8.0,
-                },
-                // Аномальные огни (кластеризация сняла кап в 8 — их 10).
-                PointLight {
-                    position: vec3(3.4, 0.4, 2.6),
-                    color: vec3(0.05, 0.75, 0.62) * 6.0,
-                    radius: 4.5,
-                },
-                PointLight {
-                    position: vec3(-3.8, 0.4, 3.1),
-                    color: vec3(0.75, 0.28, 0.06) * 6.0,
-                    radius: 4.5,
-                },
-                PointLight {
-                    position: vec3(0.2, 0.4, -4.4),
-                    color: vec3(0.45, 0.12, 0.65) * 6.0,
-                    radius: 4.5,
-                },
-                PointLight {
-                    position: vec3(-6.0, 0.5, 5.5),
-                    color: vec3(0.10, 0.55, 0.85) * 5.0,
-                    radius: 5.0,
-                },
-                PointLight {
-                    position: vec3(6.8, 0.5, 4.8),
-                    color: vec3(0.85, 0.12, 0.30) * 5.0,
-                    radius: 5.0,
-                },
-                PointLight {
-                    position: vec3(-5.5, 0.6, -3.0),
-                    color: vec3(0.55, 0.75, 0.10) * 5.0,
-                    radius: 5.0,
-                },
-                PointLight {
-                    position: vec3(7.5, 0.6, -3.5),
-                    color: vec3(0.80, 0.60, 0.10) * 5.0,
-                    radius: 5.0,
-                },
-                PointLight {
-                    position: vec3(0.0, 0.5, -8.0),
-                    color: vec3(0.55, 0.10, 0.80) * 5.0,
-                    radius: 5.0,
-                },
-            ],
-            sun: DirectionalSnapshot {
-                // Солнце в 10:00: 55.75° с.ш., равноденствие (δ≈0), часовой
-                // угол −30° → высота ≈29°, азимут ≈145° (юго-восток).
-                // Оси сцены: +X — восток, +Z — юг.
-                dir_to_light: vec3(0.500, 0.487, 0.716).normalize(),
-                color: vec3(1.0, 0.94, 0.86),
-                // 8.0 при высоте 29°: яркий утренний свет с явным контрастом —
-                // заполняющий свет (ambient/огни/небо) заметно слабее прямого
-                // солнца, тень читается тенью. Зеркало: pathtrace.rs sun().
-                intensity: 8.0,
-            },
-            // Заполняющий свет приглушён в ~4 раза относительно исходных
-            // 0.45/0.30 (те заливали тень до ~60% яркости света).
-            ambient_sky: vec3(0.34, 0.46, 0.66) * 0.12,
-            ambient_ground: vec3(0.32, 0.26, 0.20) * 0.08,
+            hopper_index,
+            scene_version: 0,
+            instances,
+            lights: scene.to_point_lights(),
+            // Солнце и приглушённый заполняющий свет — часть сцены
+            // (баланс и комментарии — в scene.rs::demo).
+            sun: scene.to_sun(),
+            ambient_sky: scene.ambient_sky(),
+            ambient_ground: scene.ambient_ground(),
             debug_view: DebugView::Final,
             shadow_debug: false,
             shadow_debug_level: 1.0,
@@ -320,14 +285,10 @@ impl World {
             fog_enabled: true,
             ssr_enabled: true,
             cas_enabled: true,
-            gi_enabled: true,
-            indirect_enabled: true,
-            decals: vec![
-                // Аномальные пятна на земле: бирюзовая, ржавая, лиловая.
-                stain(vec3(3.4, 0.03, 2.6), 3.2, vec3(0.05, 0.65, 0.55), 0.85, 0.15),
-                stain(vec3(-3.8, 0.03, 3.1), 4.0, vec3(0.60, 0.22, 0.05), 0.9, 0.85),
-                stain(vec3(0.2, 0.03, -4.4), 3.6, vec3(0.38, 0.10, 0.55), 0.8, 0.40),
-            ],
+            gi_mode: GiMode::Webray,
+            glass_enabled: true,
+            pt_temporal_enabled: true,
+            decals: scene.to_decals(),
         }
     }
 
@@ -338,19 +299,41 @@ impl World {
             return;
         }
         // Прыгающий куб: prev — точка траектории прошлого кадра
-        // (честная скорость и в окне, и в offscreen-прогоне).
-        let hopper = &mut self.instances[7];
-        hopper.prev_transform = moving_cube_transform(self.time_s);
+        // (честная скорость и в окне, и в offscreen-прогоне). Индекс —
+        // по имени из сцены; сцена без прыгуна просто не анимируется.
+        let now = self.time_s;
+        if let Some(obj) = self.hopper() {
+            obj.instance.prev_transform = moving_cube_transform(now);
+        }
 
         self.time_s += dt;
         let t = self.time_s;
-        self.lights[1].position = vec3(t.cos() * 3.4, 1.6 + t.sin() * 0.5, t.sin() * 3.4);
-        // Пульс трёх аномальных огней (дыхание).
-        for (i, base) in [(2usize, 6.0f32), (3, 6.0), (4, 6.0)] {
-            self.lights[i].color = self.lights[i].color.normalize()
-                * base * (0.8 + 0.2 * (t * 2.0 + i as f32).sin());
+        // Тёплый орбитальный свет; у кастомных сцен огней может не быть.
+        if let Some(light) = self.lights.get_mut(1) {
+            light.position = vec3(t.cos() * 3.4, 1.6 + t.sin() * 0.5, t.sin() * 3.4);
         }
-        hopper.transform = moving_cube_transform(self.time_s);
+        // Пульс трёх аномальных огней (дыхание) — прежние индексы 2-4.
+        for (i, base) in [(2usize, 6.0f32), (3, 6.0), (4, 6.0)] {
+            if let Some(light) = self.lights.get_mut(i) {
+                light.color = light.color.normalize()
+                    * base * (0.8 + 0.2 * (t * 2.0 + i as f32).sin());
+            }
+        }
+        if let Some(obj) = self.hopper() {
+            obj.instance.transform = moving_cube_transform(t);
+        }
+    }
+
+    /// Прыгун по имени из сцены (см. [`HOPPER_NAME`]).
+    fn hopper(&mut self) -> Option<&mut WorldObject> {
+        let idx = self.hopper_index?;
+        self.instances.get_mut(idx)
+    }
+
+    /// Регистрация мутации контента (двигание/добавление/удаление). Этап 3
+    /// редактора подключит счётчик к сбросу PT/GI-накопления.
+    pub fn touch(&mut self) {
+        self.scene_version = self.scene_version.wrapping_add(1);
     }
 
     /// Стресс-тест фазы 5: поле статичных «камней» (кубы/сферы) по земле
@@ -367,6 +350,8 @@ impl World {
                 metalness: 0.0,
                 emissive_intensity: 0.0,
                 checker: false,
+                transmission: 0.0,
+                ior: 1.5,
             },
             MaterialSnapshot {
                 albedo: vec3(0.30, 0.34, 0.44),
@@ -374,6 +359,8 @@ impl World {
                 metalness: 0.0,
                 emissive_intensity: 0.0,
                 checker: false,
+                transmission: 0.0,
+                ior: 1.5,
             },
             MaterialSnapshot {
                 albedo: vec3(0.46, 0.38, 0.30),
@@ -381,6 +368,8 @@ impl World {
                 metalness: 0.0,
                 emissive_intensity: 0.0,
                 checker: false,
+                transmission: 0.0,
+                ior: 1.5,
             },
         ];
         let mut placed = 0;
@@ -400,15 +389,19 @@ impl World {
                 s * (0.8 + rng.unit() * 0.4),
             ));
             let material = palette[rng.next() as usize % palette.len()];
-            self.instances.push(MeshInstance {
-                mesh,
-                transform,
-                prev_transform: transform, // статичный камень: velocity = 0
-                material,
-                transparent: false,
+            self.instances.push(WorldObject {
+                name: format!("Камень {}", base + placed),
+                instance: MeshInstance {
+                    mesh,
+                    transform,
+                    prev_transform: transform, // статичный камень: velocity = 0
+                    material,
+                    transparent: false,
+                },
             });
             placed += 1;
         }
+        self.touch();
     }
 
     /// Включает свободную камеру: позиция и углы наследуются от текущего
@@ -547,12 +540,12 @@ impl World {
             instances: self
                 .instances
                 .iter()
-                .filter(|i| !i.transparent)
-                .map(|i| InstanceSnapshot {
-                    mesh: i.mesh,
-                    model: i.transform,
-                    prev_model: i.prev_transform,
-                    material: i.material,
+                .map(|o| InstanceSnapshot {
+                    mesh: o.instance.mesh,
+                    model: o.instance.transform,
+                    prev_model: o.instance.prev_transform,
+                    material: o.instance.material,
+                    transparent: o.instance.transparent,
                 })
                 .collect(),
             decals: self.decals.clone(),
@@ -582,8 +575,14 @@ impl World {
             // Webray-непрямое подавляет вклад SSRTGI (frame.post.z = 0),
             // сами стадии gi_trace/gi_apply идут: вторая — ещё и проход
             // сцены в gi_applied, её пропуск ломал туман (тёмный «мрак»).
-            gi_enabled: self.gi_enabled && !self.indirect_enabled,
-            indirect_enabled: self.indirect_enabled,
+            gi_enabled: self.gi_mode == GiMode::Ssrtgi,
+            indirect_enabled: self.gi_mode == GiMode::Webray,
+            glass_enabled: self.glass_enabled,
+            pt_temporal_enabled: self.pt_temporal_enabled,
+            // Редактор (этап 3): версия сцены — в ключ сброса PT/GI,
+            // выделение подставляет App (живёт в EditorUi).
+            scene_version: self.scene_version,
+            selected: None,
         }
     }
 }
@@ -598,12 +597,60 @@ impl Default for World {
 mod tests {
     use super::World;
 
+    /// Цикл G: webray → SSRTGI → выкл → webray (без пропусков и залипаний).
+    #[test]
+    fn gi_mode_cycles_through_three_states() {
+        use super::GiMode;
+        assert_eq!(GiMode::Webray.next(), GiMode::Ssrtgi);
+        assert_eq!(GiMode::Ssrtgi.next(), GiMode::Off);
+        assert_eq!(GiMode::Off.next(), GiMode::Webray);
+        // Все три состояния различимы и названы.
+        let names: Vec<&str> = [GiMode::Webray, GiMode::Ssrtgi, GiMode::Off]
+            .iter()
+            .map(|m| m.name_ru())
+            .collect();
+        assert_eq!(names, vec!["webray", "SSRTGI", "выкл"]);
+    }
+
+    /// Снапшот получает РОВНО один активный осветитель: webray → indirect,
+    /// SSRTGI → gi, выкл → ни один (раньше «оба выключены» было недостижимо).
+    #[test]
+    fn extract_maps_gi_mode_to_flags() {
+        use super::GiMode;
+        let expected = [
+            (GiMode::Webray, true, false),
+            (GiMode::Ssrtgi, false, true),
+            (GiMode::Off, false, false),
+        ];
+        for (mode, indirect, gi) in expected {
+            let mut world = World::new();
+            world.gi_mode = mode;
+            let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+            assert_eq!(snap.indirect_enabled, indirect, "{:?}: indirect", mode);
+            assert_eq!(snap.gi_enabled, gi, "{:?}: gi", mode);
+        }
+    }
+
+    /// Разбор env-ключа GRAPHON_GI_MODE.
+    #[test]
+    fn gi_mode_parses_env_keys() {
+        use super::GiMode;
+        assert_eq!(GiMode::parse("webray"), Some(GiMode::Webray));
+        assert_eq!(GiMode::parse(" SSRTGI "), Some(GiMode::Ssrtgi));
+        assert_eq!(GiMode::parse("off"), Some(GiMode::Off));
+        assert_eq!(GiMode::parse("нет такого"), None);
+    }
+
     /// Снапшот — чистая функция мира; сцена фазы 1 населена как в спеке.
     #[test]
     fn extract_matches_phase1_scene() {
         let world = World::new();
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
-        assert_eq!(snap.instances.len(), 8);
+        // 8 инстансов фазы 1 + стеклянная сфера (transparent: true) —
+        // extract больше не фильтрует: прозрачные уходят в forward-списки.
+        assert_eq!(snap.instances.len(), 9);
+        assert!(snap.instances[5].transparent, "стекло — 5-й инстанс");
+        assert!(snap.instances[5].material.transmission > 0.5);
         assert_eq!(snap.lights.len(), 10);
         assert_eq!(snap.decals.len(), 3);
         assert!(snap.sun.is_some());
@@ -616,15 +663,15 @@ mod tests {
     fn rocks_scale_to_thousands() {
         let mut world = World::new();
         world.populate_rocks(2000);
-        assert_eq!(world.instances.len(), 2008);
+        assert_eq!(world.instances.len(), 2009); // 8 фазы 1 + стекло + 2000 камней
         for (i, inst) in world.instances.iter().enumerate().skip(8) {
             assert!(
-                inst.transform.inverse().to_cols_array().iter().all(|v| v.is_finite()),
+                inst.instance.transform.inverse().to_cols_array().iter().all(|v| v.is_finite()),
                 "камень {i}: необратимая матрица"
             );
-            assert_eq!(inst.transform, inst.prev_transform, "камень {i}: статичен");
+            assert_eq!(inst.instance.transform, inst.instance.prev_transform, "камень {i}: статичен");
             assert!(
-                inst.transform.w_axis.truncate().x.abs() <= 11.5,
+                inst.instance.transform.w_axis.truncate().x.abs() <= 11.5,
                 "камень {i}: вне плоскости"
             );
         }
@@ -692,11 +739,12 @@ mod tests {
         world.update(1.0 / 60.0);
         world.paused = true;
         let t = world.time_s;
-        let hopper = world.instances[7].transform;
+        let idx = world.hopper_index.expect("в демо-сцене есть прыгун");
+        let hopper = world.instances[idx].instance.transform;
         world.update(1.0 / 60.0);
         world.update(1.0);
         assert_eq!(world.time_s, t, "время на паузе не идёт");
-        assert_eq!(world.instances[7].transform, hopper, "куб на паузе стоит");
+        assert_eq!(world.instances[idx].instance.transform, hopper, "куб на паузе стоит");
     }
 
     /// Тени переключаются без побочных эффектов: флаг доходит до снапшота,
@@ -727,12 +775,50 @@ mod tests {
     #[test]
     fn instance_matrices_are_invertible() {
         let world = World::new();
-        for (i, instance) in world.instances.iter().enumerate() {
-            let inv = instance.transform.inverse();
+        for (i, obj) in world.instances.iter().enumerate() {
+            let inv = obj.instance.transform.inverse();
             assert!(
                 inv.to_cols_array().iter().all(|v| v.is_finite()),
                 "инстанс {i}: необратимая матрица"
             );
         }
+    }
+
+    /// Прыгун находится по имени из сцены: перемещение/переупорядочивание
+    /// объектов больше не ломает анимацию (раньше был захардкожен индекс 8).
+    #[test]
+    fn hopper_found_by_name_not_index() {
+        use crate::scene::{HOPPER_NAME, SceneData};
+        let mut scene = SceneData::demo();
+        scene.objects.truncate(3); // пол, глина, синяя сфера
+        scene.objects[2].name = HOPPER_NAME.to_string();
+        let mut world = World::from_scene(&scene);
+        assert_eq!(world.hopper_index, Some(2));
+
+        let before = world.instances[2].instance.transform;
+        world.update(0.1);
+        assert_ne!(world.instances[2].instance.transform, before, "прыгун анимируется");
+    }
+
+    /// Кастомная сцена без огней и без прыгуна не роняет симуляцию.
+    #[test]
+    fn update_survives_minimal_scene() {
+        use crate::scene::SceneData;
+        let mut scene = SceneData::demo();
+        scene.lights.clear();
+        scene.objects.truncate(1); // только пол
+        let mut world = World::from_scene(&scene);
+        world.update(1.0 / 60.0);
+        assert_eq!(world.instances.len(), 1);
+    }
+
+    /// Мутации контента двигают счётчик версии сцены (хук сброса
+    /// PT/GI-накопления подключится на этапе 3 редактора).
+    #[test]
+    fn populate_rocks_bumps_scene_version() {
+        let mut world = World::new();
+        let v = world.scene_version;
+        world.populate_rocks(10);
+        assert_ne!(world.scene_version, v);
     }
 }

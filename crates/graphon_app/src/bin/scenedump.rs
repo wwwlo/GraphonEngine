@@ -1,0 +1,26 @@
+//! Генерация RON-сцены: пишет встроенную демо-сцену в файл. Дефолт —
+//! assets/scenes/demo.ron (запускать из корня репозитория), путь можно
+//! передать аргументом. Формат меняется — перегенерировать и заодно
+//! смотреть живой пример авторской записи.
+
+use graphon_app::scene::{DEFAULT_SCENE_PATH, SceneData};
+
+fn main() {
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_SCENE_PATH.to_string());
+    let scene = SceneData::demo();
+    match scene.save(&path) {
+        Ok(()) => println!(
+            "Сцена «{}» записана в {path}: {} объектов, {} огней, {} декалей.",
+            scene.name,
+            scene.objects.len(),
+            scene.lights.len(),
+            scene.decals.len()
+        ),
+        Err(e) => {
+            eprintln!("Ошибка записи {path}: {e}");
+            std::process::exit(1);
+        }
+    }
+}

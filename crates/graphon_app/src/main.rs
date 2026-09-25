@@ -7,7 +7,14 @@
 //! цикл спит — очередь заданий не растёт, extract идёт по свежим данным.
 //!
 //! Управление: `ЛКМ` — захват камеры (свободный полёт), `WASD` — полёт,
-//! мышь — взгляд, `Esc` — отпустить курсор / выход, `Tab` — debug view modes,
+//! мышь — взгляд, `Esc` — отпустить курсор / выход. Короткий клик ЛКМ —
+//! выбор объекта под курсором (этап 3, оранжевый силуэт) / снятие выделения.
+//! `F1` — панель редактора (этап 2): статистика, debug-навигация кнопками,
+//! тумблеры эффектов; клик по панели не захватывает камеру.
+//! `G` — цикл непрямого освещения (webray → SSRTGI → выкл), `Y` — временной
+//! накопитель трассировщика (репроекция истории вместо сброса на движении).
+//! Debug views (группы из debug_view.rs): `Tab` — следующий режим группы,
+//! `Shift+Tab` — предыдущий, `B` — следующая группа, `H` — таблица в лог,
 //! `C` — координаты пробы (world/absolute world/object/screen/clip) в заголовке.
 //!
 //! Фототест теней: `стрелки` — дискретный сдвиг камеры 0.5, `N` — тени
@@ -22,24 +29,24 @@ use std::time::Instant;
 use glam::vec3;
 
 use graphon_app::render_thread::{Job, RenderThread};
-use graphon_app::world::World;
+use graphon_app::world::{FAR, FOV_DEG, NEAR, World};
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{KeyCode, Key, NamedKey, PhysicalKey},
+    keyboard::{KeyCode, Key, ModifiersState, NamedKey, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
 };
 
 const INITIAL_SIZE: (u32, u32) = (1280, 720);
-const FOV_DEG: f32 = 50.0;
-const NEAR: f32 = 0.1;
-const FAR: f32 = 80.0;
+// FOV_DEG / NEAR / FAR — в world.rs (общая точка правды с probe/гизмо).
 /// Чувствительность мыши (радиан на пиксель).
 const MOUSE_SENS: f64 = 0.0022;
 
 /// Шаг дискретного сдвига камеры фототеста (стрелки), юнитов.
 const SHIFT_UNITS: f32 = 0.5;
+/// Порог «клик vs драг» для выбора объекта (сумма |Δx|+|Δy| мыши за жест).
+const CLICK_MAX_DELTA: f64 = 4.0;
 /// Кадров стабилизации перед фото в авто-серии: истории TAA и теневого TAA
 /// сходятся (0.85^40 < 0.1% остатка).
 const SETTLE_FRAMES: u32 = 40;
@@ -77,6 +84,8 @@ enum Grab {
 struct App {
     window: Option<Arc<Window>>,
     render: Option<RenderThread>,
+    /// Панель редактора (этап 2): egui-контекст на главном потоке.
+    editor: Option<graphon_app::editor::EditorUi>,
     world: World,
     last_frame: Instant,
     /// Зажатые клавиши полёта: [W, A, S, D] — физические коды (раскладка
@@ -90,6 +99,12 @@ struct App {
     /// Позиция свободного курсора (прицел пробы координат C). При Locked
     /// курсор зажат в точке и молчит — прицелом служит центр экрана.
     cursor_pos: Option<(f64, f64)>,
+    /// Выбор кликом (этап 3): точка начала жеста ЛКМ (свободный курсор или
+    /// центр экрана при захвате) и накопленная дельта мыши за жест.
+    /// Жест с малой дельтой = клик → выбор/снятие выделения; с большой —
+    /// обычный вращение камеры, выделение не трогается.
+    click_origin: Option<(f64, f64)>,
+    click_delta: f64,
     /// Чтобы не спамить лог на каждом кадре главного цикла.
     log_throttle: f32,
     /// Показ координат камеры в заголовке (клавиша C).
@@ -102,6 +117,8 @@ struct App {
     pending_photo: Option<PathBuf>,
     /// Авто-серия (T): очередь шагов + счётчик кадров ожидания.
     photo_seq: Option<(VecDeque<SeqStep>, u32)>,
+    /// Текущие модификаторы клавиатуры (Shift+Tab — режим назад).
+    mods: ModifiersState,
 }
 
 impl App {
@@ -117,6 +134,7 @@ impl App {
         Self {
             window: None,
             render: None,
+            editor: None,
             world,
             last_frame: Instant::now(),
             keys: [false; 4],
@@ -124,24 +142,58 @@ impl App {
             mouse_delta: (0.0, 0.0),
             cursor_last: None,
             cursor_pos: None,
+            click_origin: None,
+            click_delta: 0.0,
             log_throttle: 0.0,
             show_coords: false,
             title_timer: 0.0,
             photo_counter: 0,
             pending_photo: None,
             photo_seq: None,
+            mods: ModifiersState::empty(),
         }
     }
 
-    /// Заголовок окна отражает активные режимы отладки — видно, что на экране,
-    /// без заглядывания в лог терминала.
+    /// Лог-строка о текущем debug-режиме: группа, позиция в ней, mode и метка.
+    fn log_debug_view(&self) {
+        let v = self.world.debug_view;
+        let (cat, i, n) = v.position();
+        log::info!(
+            "debug view: [{} {}/{}] {} (mode {}) — {}",
+            cat.name_ru(),
+            i + 1,
+            n,
+            v.as_str(),
+            v.mode(),
+            v.label()
+        );
+    }
+
+    /// Заголовок окна — сводка состояния кадра: режим отладки (группа,
+    /// позиция, mode), флаги эффектов, пауза/съёмка/координаты.
     fn update_title(&self) {
         let Some(window) = &self.window else { return };
+        let v = self.world.debug_view;
+        let (cat, i, n) = v.position();
+        let cat_no = graphon_render::debug_view::DebugCategory::ALL
+            .iter()
+            .position(|c| *c == cat)
+            .unwrap_or(0)
+            + 1;
+        let groups = graphon_render::debug_view::DebugCategory::ALL.len();
         let mut title = format!(
-            "GraphonEngine · ЛКМ: камера, WASD: полёт, Tab: debug view ({}) · тени: {} · непрямое: {}",
-            self.world.debug_view.as_str(),
+            "GraphonEngine · debug [{}/{} {} {}/{}] {} mode {} · Tab/Shift+Tab режим, B группа, H таблица | тени {} · непрямое {} (G) · стекло {} · TAA PT {} (Y)",
+            cat_no,
+            groups,
+            cat.name_ru(),
+            i + 1,
+            n,
+            v.as_str(),
+            v.mode(),
             if self.world.shadows_enabled { "вкл" } else { "выкл" },
-            if self.world.indirect_enabled { "webray" } else { "SSRTGI" },
+            self.world.gi_mode.name_ru(),
+            if self.world.glass_enabled { "вкл" } else { "выкл" },
+            if self.world.pt_temporal_enabled { "вкл" } else { "выкл" },
         );
         if self.world.paused {
             title.push_str(" · пауза");
@@ -238,10 +290,28 @@ impl App {
 
         let size = window.inner_size();
         let aspect = size.width as f32 / size.height.max(1) as f32;
-        let snapshot = self.world.extract(aspect, FOV_DEG, NEAR, FAR);
+
+        // Панель редактора: кнопки мутируют мир до extract — изменения
+        // (пауза, тени, debug-режим) уходят в рендер уже этим кадром.
+        // Захваченная камера скрывает гизмо (egui-указатель заморожен).
+        let ui = match (self.window.as_ref(), self.editor.as_mut()) {
+            (Some(window), Some(editor)) => {
+                Some(editor.build(window, &mut self.world, dt, self.grab != Grab::None))
+            }
+            _ => None,
+        };
+
+        let mut snapshot = self.world.extract(aspect, FOV_DEG, NEAR, FAR);
+        // Выделение редактора живёт в EditorUi — в снапшот на кадр.
+        snapshot.selected = self
+            .editor
+            .as_ref()
+            .and_then(|e| e.selected)
+            .filter(|i| *i < self.world.instances.len())
+            .map(|i| i as u32);
 
         if let Some(render) = &self.render {
-            render.send(Job::Frame { snapshot: Box::new(snapshot), photo });
+            render.send(Job::Frame { snapshot: Box::new(snapshot), photo, ui });
         }
         // Без request_redraw(): следующий кадр закажет рендер-поток после
         // present (render-driven пейсинг) — главный цикл спит до тех пор.
@@ -349,8 +419,31 @@ impl App {
         // недоразобранная дельта мыши не должны сработать после отпускания.
         app.keys = [false; 4];
         app.mouse_delta = (0.0, 0.0);
+        app.click_origin = None;
         let _ = window.set_cursor_grab(CursorGrabMode::None);
         window.set_cursor_visible(true);
+    }
+
+    /// Завершение жеста ЛКМ: короткий без дельты — клик по вьюпорту →
+    /// выбор объекта под точкой начала жеста (или снятие выделения, если
+    /// мимо геометрии). Длинный жест был вращением камеры — не трогаем.
+    fn finish_click(&mut self, window: Arc<Window>, origin: (f64, f64)) {
+        let size = window.inner_size();
+        let probe = self.world.probe(
+            (origin.0 as f32, origin.1 as f32),
+            (size.width, size.height),
+            FOV_DEG,
+            NEAR,
+            FAR,
+        );
+        let selected = probe.hit.then_some(probe.object_index);
+        if let Some(editor) = &mut self.editor {
+            editor.selected = selected;
+        }
+        match selected {
+            Some(i) => log::info!("выбран [{}] {}", i, self.world.instances[i].name),
+            None => log::info!("выделение снято (клик мимо геометрии)"),
+        }
     }
 }
 
@@ -384,18 +477,31 @@ impl ApplicationHandler for App {
         let render =
             RenderThread::spawn(surface, instance, window.clone(), INITIAL_SIZE, render_scale);
 
+        self.editor = Some(graphon_app::editor::EditorUi::new(&window));
         self.window = Some(window);
         self.render = Some(render);
         self.update_title();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Панель редактора первой: клик по окну UI съедается и не доходит
+        // до захвата камеры и хоткеев (клавиатура гейтится только при
+        // фокусе ввода — см. editor.rs, Tab у игры свой).
+        if let (Some(window), Some(editor)) = (self.window.as_ref(), self.editor.as_mut()) {
+            if editor.on_window_event(window, &event) {
+                return;
+            }
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.render = None; // Drop отправит Exit и дождётся потока
                 event_loop.exit();
             }
             WindowEvent::Destroyed => self.render = None,
+            // Модификаторы: нужен Shift для «режим назад» (Shift+Tab).
+            WindowEvent::ModifiersChanged(mods) => {
+                self.mods = mods.state();
+            }
             WindowEvent::Resized(size) => {
                 if let Some(render) = &self.render {
                     render.send(Job::Resize(size.width, size.height));
@@ -460,8 +566,14 @@ impl ApplicationHandler for App {
                             }
                         }
                         Key::Named(NamedKey::Tab) => {
-                            self.world.debug_view = self.world.debug_view.next();
-                            log::info!("debug view: {}", self.world.debug_view.as_str());
+                            // Групповая навигация: Tab — вперёд по группе,
+                            // Shift+Tab — назад (группы — debug_view.rs).
+                            self.world.debug_view = if self.mods.shift_key() {
+                                self.world.debug_view.prev_in_category()
+                            } else {
+                                self.world.debug_view.next_in_category()
+                            };
+                            self.log_debug_view();
                             self.update_title();
                         }
                         _ => {}
@@ -496,14 +608,30 @@ impl ApplicationHandler for App {
                                 );
                                 self.update_title();
                             }
-                            // G — webray-непрямое освещение вкл/выкл (SSRTGI
-                            // при этом возвращается — см. passes/gi.rs).
-                            PhysicalKey::Code(KeyCode::KeyG) => {
-                                self.world.indirect_enabled = !self.world.indirect_enabled;
+                            // B — следующая группа debug-режимов (первый режим).
+                            PhysicalKey::Code(KeyCode::KeyB) => {
+                                self.world.debug_view = self.world.debug_view.next_category_first();
+                                self.log_debug_view();
+                                self.update_title();
+                            }
+                            // Y — temporal-накопление webray (репроекция
+                            // истории вместо сброса при движении камеры).
+                            PhysicalKey::Code(KeyCode::KeyY) => {
+                                self.world.pt_temporal_enabled = !self.world.pt_temporal_enabled;
                                 log::info!(
-                                    "непрямое (webray): {}",
-                                    if self.world.indirect_enabled { "вкл" } else { "выкл" }
+                                    "temporal трассировщика: {}",
+                                    if self.world.pt_temporal_enabled { "вкл" } else { "выкл" }
                                 );
+                                self.update_title();
+                            }
+                            // H — полная таблица групп/режимов в лог.
+                            PhysicalKey::Code(KeyCode::KeyH) => {
+                                log::info!("{}", graphon_render::DebugView::table());
+                            }
+                            // G — цикл непрямого освещения: webray → SSRTGI → выкл.
+                            PhysicalKey::Code(KeyCode::KeyG) => {
+                                self.world.gi_mode = self.world.gi_mode.next();
+                                log::info!("непрямое освещение: {}", self.world.gi_mode.name_ru());
                                 self.update_title();
                             }
                             // Space — пауза анимаций (фото A/B сравнимы).
@@ -518,29 +646,68 @@ impl ApplicationHandler for App {
                             // P — ручное фото, T — авто-серия.
                             PhysicalKey::Code(KeyCode::KeyP) => self.manual_photo(),
                             PhysicalKey::Code(KeyCode::KeyT) => self.start_photo_series(),
+                            // F1 — панель редактора (этап 2).
+                            PhysicalKey::Code(KeyCode::F1) => {
+                                if let Some(editor) = &mut self.editor {
+                                    editor.visible = !editor.visible;
+                                    log::info!(
+                                        "панель редактора: {}",
+                                        if editor.visible { "вкл" } else { "выкл" }
+                                    );
+                                }
+                            }
                             _ => {}
                         }
                     }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let pressed = state == ElementState::Pressed;
-                if pressed && button == MouseButton::Left && self.grab == Grab::None {
-                    // Захват: свободная камера наследует текущий ракурс.
-                    if let Some(window) = self.window.clone() {
-                        // Locked — основной путь (Windows); Confined — фолбэк.
-                        self.grab = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
-                            Grab::Locked
-                        } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
-                            Grab::Confined
-                        } else {
-                            log::warn!("не удалось захватить курсор — свободная камера выключена");
-                            Grab::None
-                        };
-                        if self.grab != Grab::None {
-                            window.set_cursor_visible(false);
-                            self.cursor_last = None;
-                            self.cursor_pos = None;
-                            self.world.enable_free_camera();
+                if button != MouseButton::Left {
+                    return;
+                }
+                match state {
+                    ElementState::Pressed => {
+                        // Начало жеста: свободный курсор — точка будущего
+                        // выбора; при уже зажатом — центр экрана (прицел,
+                        // как у C-пробы). Дельта — с нуля.
+                        self.click_origin = Some(match self.cursor_pos {
+                            Some(p) => p,
+                            None => {
+                                let s = self.window.as_ref().map_or((0.0, 0.0), |w| {
+                                    let s = w.inner_size();
+                                    (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                                });
+                                s
+                            }
+                        });
+                        self.click_delta = 0.0;
+                        // Захват: свободная камера наследует текущий ракурс.
+                        if self.grab == Grab::None {
+                            if let Some(window) = self.window.clone() {
+                                // Locked — основной путь (Windows); Confined — фолбэк.
+                                self.grab = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+                                    Grab::Locked
+                                } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
+                                    Grab::Confined
+                                } else {
+                                    log::warn!("не удалось захватить курсор — свободная камера выключена");
+                                    Grab::None
+                                };
+                                if self.grab != Grab::None {
+                                    window.set_cursor_visible(false);
+                                    self.cursor_last = None;
+                                    self.cursor_pos = None;
+                                    self.world.enable_free_camera();
+                                }
+                            }
+                        }
+                    }
+                    ElementState::Released => {
+                        if let (Some(origin), Some(window)) =
+                            (self.click_origin.take(), self.window.clone())
+                        {
+                            if self.click_delta <= CLICK_MAX_DELTA {
+                                self.finish_click(window, origin);
+                            }
                         }
                     }
                 }
@@ -556,8 +723,10 @@ impl ApplicationHandler for App {
                 // путь (Locked) берёт дельты из raw input.
                 if self.grab == Grab::Confined {
                     if let Some(last) = self.cursor_last {
-                        self.mouse_delta.0 += position.x - last.0;
-                        self.mouse_delta.1 += position.y - last.1;
+                        let (dx, dy) = (position.x - last.0, position.y - last.1);
+                        self.mouse_delta.0 += dx;
+                        self.mouse_delta.1 += dy;
+                        self.click_delta += dx.abs() + dy.abs();
                     }
                     self.cursor_last = Some((position.x, position.y));
                 }
@@ -582,6 +751,7 @@ impl ApplicationHandler for App {
         if let (Grab::Locked, DeviceEvent::MouseMotion { delta: (dx, dy) }) = (self.grab, event) {
             self.mouse_delta.0 += dx;
             self.mouse_delta.1 += dy;
+            self.click_delta += dx.abs() + dy.abs();
         }
     }
 }
@@ -594,8 +764,9 @@ fn main() {
         "фототест теней: ЛКМ+мышь — наводка, стрелки — сдвиг 0.5, N — тени вкл/выкл, Space — пауза, P — фото, T — авто-серия; PNG в artifacts/"
     );
     log::info!(
-        "дебаг: Tab — debug views, C — координаты точки (world/abs/object/screen/clip) в заголовке, V — диагностика теней"
+        "дебаг: Tab/Shift+Tab — режимы внутри группы, B — следующая группа, H — таблица режимов, G — непрямое (webray/SSRTGI/выкл), Y — temporal трассировщика, C — координаты точки (world/abs/object/screen/clip) в заголовке, V — диагностика теней"
     );
+    log::info!("{}", graphon_render::DebugView::table());
 
     let event_loop = EventLoop::new().expect("не удалось создать event loop");
     let mut app = App::new();

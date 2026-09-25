@@ -1,74 +1,288 @@
 //! Debug view modes — режимы отладочного вывода (урок Flax: самый дешёвый
 //! инструмент отладки рендера, поэтому встроены с первого дня).
 //!
-//! `Tab` в graphon_app циклит режимы. Пока режим влияет только на лог/шейдер
-//! blit-пасса; с фазы 1 каждый режим переключает источник вывода
-//! (каналы GBuffer, глубина, LightBuffer и т.д.).
+//! Режимы СГРУППИРОВАНЫ по стадиям конвейера (`DebugCategory`): `Tab` листает
+//! внутри активной группы, `Shift+Tab` — назад, `B` — следующая группа,
+//! `H` печатает полную таблицу в лог. Номер режима (`mode()`) — это индекс в
+//! `frame.params.y`, который разбирает композит `composite.wgsl`; он живёт
+//! ЗДЕСЬ, рядом с вариантами enum, чтобы таблица «вариант → номер» не могла
+//! разойтись с вариантами (раньше она лежала в `stage.rs`).
+//!
+//! Нумерация — групповая и непрерывная: Кадр 0–5, Геометрия 6–8, Тени 9–10,
+//! GI 11–16, Трассировка 17–18. Дубли `GBuffer0`/`GBuffer1` (дословно
+//! повторяли `Unlit`/`Normals`) удалены; `GBuffer2` переименован в `MetalF0`.
+
+/// Группа debug-режимов: одна стадия/семейство конвейера.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DebugCategory {
+    /// Итоговый кадр и его основные буферы (LightBuffer, AO, velocity, маска).
+    Frame,
+    /// Геометрия: глубина, нормали, металличность.
+    Geometry,
+    /// Тени: накопленное поле и каскадные полосы.
+    Shadows,
+    /// SSRTGI Tiny Glade: иррадианс и расширенные визуализации лучей.
+    Gi,
+    /// Трассировка webray: непрямое освещение и полный path tracer.
+    Tracing,
+}
+
+impl DebugCategory {
+    /// Порядок обхода клавишей `B`.
+    pub const ALL: [DebugCategory; 5] = [
+        DebugCategory::Frame,
+        DebugCategory::Geometry,
+        DebugCategory::Shadows,
+        DebugCategory::Gi,
+        DebugCategory::Tracing,
+    ];
+
+    /// Короткое русское имя для заголовка окна.
+    pub fn name_ru(self) -> &'static str {
+        match self {
+            DebugCategory::Frame => "Кадр",
+            DebugCategory::Geometry => "Геометрия",
+            DebugCategory::Shadows => "Тени",
+            DebugCategory::Gi => "GI",
+            DebugCategory::Tracing => "Трассировка",
+        }
+    }
+
+    /// Английский ключ для лога/env-имён.
+    pub fn as_key(self) -> &'static str {
+        match self {
+            DebugCategory::Frame => "frame",
+            DebugCategory::Geometry => "geometry",
+            DebugCategory::Shadows => "shadows",
+            DebugCategory::Gi => "gi",
+            DebugCategory::Tracing => "tracing",
+        }
+    }
+
+    /// Режимы группы в порядке обхода (порядок совпадает с `ALL`).
+    pub fn members(self) -> &'static [DebugView] {
+        match self {
+            DebugCategory::Frame => &[
+                DebugView::Final,
+                DebugView::Unlit,
+                DebugView::LightBuffer,
+                DebugView::Ssao,
+                DebugView::Velocity,
+                DebugView::MaterialMask,
+            ],
+            DebugCategory::Geometry => {
+                &[DebugView::Depth, DebugView::Normals, DebugView::MetalF0]
+            }
+            DebugCategory::Shadows => &[DebugView::ShadowVis, DebugView::ShadowCascades],
+            DebugCategory::Gi => &[
+                DebugView::Gi,
+                DebugView::GiHits,
+                DebugView::GiRays,
+                DebugView::GiScene,
+                DebugView::GiIndirect,
+                DebugView::GiRaw,
+            ],
+            DebugCategory::Tracing => &[DebugView::Indirect, DebugView::PathTrace],
+        }
+    }
+
+    /// Следующая группа по кругу.
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|c| *c == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
 
 /// Режим отладочного просмотра кадра.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DebugView {
+    // --- Кадр (mode 0–5) ---
     Final,
     Unlit,
-    Depth,
-    Normals,
     LightBuffer,
-    GBuffer0,
-    GBuffer1,
-    GBuffer2,
     Ssao,
     Velocity,
     MaterialMask,
-    Gi,
+    // --- Геометрия (mode 6–8) ---
+    Depth,
+    Normals,
+    /// GBuffer2: металличность/f0 модели затенения.
+    MetalF0,
+    // --- Тени (mode 9–10) ---
     /// Накопленное теневое поле (выход shadow_taa): 0 = тень, 1 = свет.
     ShadowVis,
     /// Каскадные полосы (k→цвет) × затенённость — границы каскадов и тень разом.
     ShadowCascades,
+    // --- GI: SSRTGI (mode 11–16) ---
+    /// Тонмап ¼-разрешения иррадианса SSRTGI.
+    Gi,
+    /// Класс попадания луча: зелёный = экран, синий = прокси, красный = небо.
+    GiHits,
+    /// Направления косинус-лучей как нормали (базис/шум).
+    GiRays,
+    /// Сырой радианс попадания (Рейнхард-превью) — светлячки и экранность.
+    GiScene,
+    /// Изолированный вклад GI на полном разрешении (после фильтра).
+    GiIndirect,
+    /// Вклад GI без 3×3-фильтра апсемпла (сравнение с GiIndirect).
+    GiRaw,
+    // --- Трассировка webray (mode 17–18) ---
+    /// Изолированный вклад webray-непрямого освещения (MC-накопление).
+    Indirect,
     /// Path-трассировщик (webray-style): прогрессивное накопление, тени и
     /// затенение из light transport. Сходимость при неподвижной камере.
     PathTrace,
-    /// SSRTGI-дебаг: класс попадания луча (зелёный = экран, синий = прокси,
-    /// красный = небо), тепловой оттенок = дистанция.
-    GiHits,
-    /// SSRTGI-дебаг: направления косинус-лучей как нормали (базис/шум).
-    GiRays,
-    /// SSRTGI-дебаг: сырой радианс попадания (Рейнхард-превью) — светлячки
-    /// и экранность сэмплинга.
-    GiScene,
-    /// SSRTGI-дебаг: изолированный вклад GI на полном разрешении (после фильтра).
-    GiIndirect,
-    /// SSRTGI-дебаг: вклад GI без 3×3-фильтра апсемпла (сравнение с GiIndirect).
-    GiRaw,
-    /// Изолированный вклад webray-непрямого освещения (фаза 5e): в этом
-    /// режиме накопитель pathtrace.wgsl копит только непрямое.
-    Indirect,
 }
 
 impl DebugView {
-    pub const ALL: [DebugView; 21] = [
+    /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
+    pub const ALL: [DebugView; 19] = [
+        // Кадр
         DebugView::Final,
         DebugView::Unlit,
-        DebugView::Depth,
-        DebugView::Normals,
         DebugView::LightBuffer,
-        DebugView::GBuffer0,
-        DebugView::GBuffer1,
-        DebugView::GBuffer2,
         DebugView::Ssao,
         DebugView::Velocity,
         DebugView::MaterialMask,
-        DebugView::Gi,
+        // Геометрия
+        DebugView::Depth,
+        DebugView::Normals,
+        DebugView::MetalF0,
+        // Тени
         DebugView::ShadowVis,
         DebugView::ShadowCascades,
-        DebugView::PathTrace,
+        // GI
+        DebugView::Gi,
         DebugView::GiHits,
         DebugView::GiRays,
         DebugView::GiScene,
         DebugView::GiIndirect,
         DebugView::GiRaw,
+        // Трассировка
         DebugView::Indirect,
+        DebugView::PathTrace,
     ];
 
+    /// Группа режима.
+    pub fn category(self) -> DebugCategory {
+        match self {
+            DebugView::Final
+            | DebugView::Unlit
+            | DebugView::LightBuffer
+            | DebugView::Ssao
+            | DebugView::Velocity
+            | DebugView::MaterialMask => DebugCategory::Frame,
+            DebugView::Depth | DebugView::Normals | DebugView::MetalF0 => DebugCategory::Geometry,
+            DebugView::ShadowVis | DebugView::ShadowCascades => DebugCategory::Shadows,
+            DebugView::Gi
+            | DebugView::GiHits
+            | DebugView::GiRays
+            | DebugView::GiScene
+            | DebugView::GiIndirect
+            | DebugView::GiRaw => DebugCategory::Gi,
+            DebugView::Indirect | DebugView::PathTrace => DebugCategory::Tracing,
+        }
+    }
+
+    /// Индекс режима в `frame.params.y` — контракт с `composite.wgsl` и
+    /// ветками GI/трассировки. Единственное место, где номер задан.
+    pub fn mode(self) -> u32 {
+        match self {
+            DebugView::Final => 0,
+            DebugView::Unlit => 1,
+            DebugView::LightBuffer => 2,
+            DebugView::Ssao => 3,
+            DebugView::Velocity => 4,
+            DebugView::MaterialMask => 5,
+            DebugView::Depth => 6,
+            DebugView::Normals => 7,
+            DebugView::MetalF0 => 8,
+            DebugView::ShadowVis => 9,
+            DebugView::ShadowCascades => 10,
+            DebugView::Gi => 11,
+            DebugView::GiHits => 12,
+            DebugView::GiRays => 13,
+            DebugView::GiScene => 14,
+            DebugView::GiIndirect => 15,
+            DebugView::GiRaw => 16,
+            DebugView::Indirect => 17,
+            DebugView::PathTrace => 18,
+        }
+    }
+
+    /// Человекочитаемая метка для заголовка/таблицы.
+    pub fn label(self) -> &'static str {
+        match self {
+            DebugView::Final => "финальный кадр (ACES + виньетка)",
+            DebugView::Unlit => "альбедо+AO без света",
+            DebugView::LightBuffer => "LightBuffer (HDR, тонмап)",
+            DebugView::Ssao => "SSAO",
+            DebugView::Velocity => "velocity (|NDC-дельта|×8)",
+            DebugView::MaterialMask => "Material Mask (биты)",
+            DebugView::Depth => "линейная глубина",
+            DebugView::Normals => "нормали (view)",
+            DebugView::MetalF0 => "metal/f0 модели затенения",
+            DebugView::ShadowVis => "накопленное поле теней",
+            DebugView::ShadowCascades => "каскадные полосы × тень",
+            DebugView::Gi => "SSRTGI иррадианс (¼)",
+            DebugView::GiHits => "GI: класс попадания луча",
+            DebugView::GiRays => "GI: направления лучей",
+            DebugView::GiScene => "GI: сырой радианс попадания",
+            DebugView::GiIndirect => "GI: изолированный вклад (×2)",
+            DebugView::GiRaw => "GI: вклад без 3×3-фильтра",
+            DebugView::Indirect => "webray-непрямое (MC-накопление)",
+            DebugView::PathTrace => "path tracer (эталон)",
+        }
+    }
+
+    /// Позиция в группе: (группа, индекс с нуля, всего в группе).
+    pub fn position(self) -> (DebugCategory, usize, usize) {
+        let cat = self.category();
+        let members = cat.members();
+        let i = members.iter().position(|v| *v == self).unwrap_or(0);
+        (cat, i, members.len())
+    }
+
+    /// Следующий режим внутри группы (по кругу).
+    pub fn next_in_category(self) -> Self {
+        let members = self.category().members();
+        let i = members.iter().position(|v| *v == self).unwrap_or(0);
+        members[(i + 1) % members.len()]
+    }
+
+    /// Предыдущий режим внутри группы (по кругу).
+    pub fn prev_in_category(self) -> Self {
+        let members = self.category().members();
+        let i = members.iter().position(|v| *v == self).unwrap_or(0);
+        members[(i + members.len() - 1) % members.len()]
+    }
+
+    /// Первый режим следующей группы (клавиша `B`).
+    pub fn next_category_first(self) -> Self {
+        let next = self.category().next();
+        next.members()[0]
+    }
+
+    /// Режим накапливает MC-сэмплы по кадрам (скриншот-бина копит их
+    /// `GRAPHON_PT_FRAMES` кадров, а не пару прогрева).
+    pub fn is_accumulating(self) -> bool {
+        matches!(self, DebugView::PathTrace | DebugView::Indirect)
+    }
+
+    /// Полная таблица групп и режимов (клавиша `H`, старт приложения).
+    pub fn table() -> String {
+        let mut out = String::from("debug view modes:\n");
+        for cat in DebugCategory::ALL {
+            out.push_str(&format!("  {:<12} {}\n", format!("[{}]", cat.as_key()), cat.name_ru()));
+            for v in cat.members() {
+                out.push_str(&format!("    mode {:>2}  {:<14} {}\n", v.mode(), v.as_str(), v.label()));
+            }
+        }
+        out.push_str("  клавиши: Tab — след. режим группы, Shift+Tab — пред., B — след. группа, H — эта таблица");
+        out
+    }
+
+    /// Устаревшее: плоский обход всех режимов (оставлен для внешних вызовов).
     pub fn next(self) -> Self {
         let i = Self::ALL.iter().position(|v| *v == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
@@ -78,39 +292,103 @@ impl DebugView {
         match self {
             DebugView::Final => "final",
             DebugView::Unlit => "unlit",
-            DebugView::Depth => "depth",
-            DebugView::Normals => "normals",
             DebugView::LightBuffer => "light_buffer",
-            DebugView::GBuffer0 => "gbuffer0",
-            DebugView::GBuffer1 => "gbuffer1",
-            DebugView::GBuffer2 => "gbuffer2",
             DebugView::Ssao => "ssao",
             DebugView::Velocity => "velocity",
             DebugView::MaterialMask => "material_mask",
-            DebugView::Gi => "gi",
+            DebugView::Depth => "depth",
+            DebugView::Normals => "normals",
+            DebugView::MetalF0 => "metal_f0",
             DebugView::ShadowVis => "shadow_vis",
             DebugView::ShadowCascades => "shadow_cascades",
-            DebugView::PathTrace => "path_trace",
+            DebugView::Gi => "gi",
             DebugView::GiHits => "gi_hits",
             DebugView::GiRays => "gi_rays",
             DebugView::GiScene => "gi_scene",
             DebugView::GiIndirect => "gi_indirect",
             DebugView::GiRaw => "gi_raw",
             DebugView::Indirect => "indirect",
+            DebugView::PathTrace => "path_trace",
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DebugView;
+    use super::{DebugCategory, DebugView};
+    use std::collections::HashSet;
 
+    /// Номера режимов уникальны и покрывают 0..len без дыр: номер — это
+    /// контракт с композитом, дыра или дубль молча ломают ветку шейдера.
     #[test]
-    fn cycles_through_all_modes() {
-        let mut v = DebugView::Final;
-        for _ in 0..DebugView::ALL.len() {
-            v = v.next();
+    fn modes_are_unique_and_dense() {
+        let mut seen = HashSet::new();
+        for v in DebugView::ALL {
+            assert!(seen.insert(v.mode()), "дубль mode {} у {}", v.mode(), v.as_str());
         }
-        assert_eq!(v, DebugView::Final);
+        let mut modes: Vec<u32> = seen.into_iter().collect();
+        modes.sort_unstable();
+        assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
+        assert_eq!(DebugView::Final.mode(), 0);
+        assert_eq!(DebugView::ALL.len(), 19);
+    }
+
+    /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок
+    /// внутри группы совпадает с порядком в ALL.
+    #[test]
+    fn categories_partition_all() {
+        let mut flat = Vec::new();
+        for cat in DebugCategory::ALL {
+            flat.extend_from_slice(cat.members());
+        }
+        assert_eq!(flat, DebugView::ALL.to_vec());
+        assert_eq!(flat.len(), DebugView::ALL.len());
+    }
+
+    /// Навигация внутри группы замыкается и не выходит за её границы.
+    #[test]
+    fn navigation_stays_in_category() {
+        for v in DebugView::ALL {
+            let cat = v.category();
+            assert_eq!(v.next_in_category().category(), cat);
+            assert_eq!(v.prev_in_category().category(), cat);
+            // Полный обход группы возвращает исходный режим.
+            let mut cur = v;
+            for _ in 0..cat.members().len() {
+                cur = cur.next_in_category();
+            }
+            assert_eq!(cur, v);
+        }
+    }
+
+    /// `B` обходит все группы и возвращает исходную.
+    #[test]
+    fn category_cycle_covers_all_groups() {
+        let mut cat = DebugCategory::Frame;
+        let mut visited = vec![cat];
+        for _ in 1..DebugCategory::ALL.len() {
+            cat = cat.next();
+            visited.push(cat);
+        }
+        assert_eq!(cat.next(), DebugCategory::Frame);
+        visited.sort_by_key(|c| DebugCategory::ALL.iter().position(|x| x == c));
+        assert_eq!(visited.to_vec(), DebugCategory::ALL.to_vec());
+    }
+
+    /// `B` от режима переводит на первый режим следующей группы.
+    #[test]
+    fn next_category_first_lands_on_first_member() {
+        let v = DebugView::Final.next_category_first();
+        assert_eq!(v, DebugView::Depth);
+        assert_eq!(v.position().1, 0);
+    }
+
+    /// Таблица печатает все режимы (для клавиши H).
+    #[test]
+    fn table_lists_every_mode() {
+        let table = DebugView::table();
+        for v in DebugView::ALL {
+            assert!(table.contains(v.as_str()), "{} нет в таблице", v.as_str());
+        }
     }
 }

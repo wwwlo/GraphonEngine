@@ -9,8 +9,9 @@
 //   [1+ns .. 1+ns+4nb]   боксы: по 4 vec4 (inv_model, column-major)
 //   далее                узлы BVH: интерьер [min, left], [max, right];
 //                        лист [min, -1], [max, count], [id0..id3], [пад]
-//   [proxies[0].w ..]    материалы: по 2 vec4 на прокси (сначала ns сфер,
-//                        потом nb боксов): [albedo.rgb, metal], [emissive.rgb, 0]
+//   [proxies[0].w ..]    материалы: по 3 vec4 на прокси (сначала ns сфер,
+//                        потом nb боксов): [albedo.rgb, metal],
+//                        [emissive.rgb, transmission], [roughness, ior, 0, 0]
 // id прокси < ns → сфера, иначе бокс (id−ns). Земля — плоскость y=0.
 // База секции материалов хранится в заголовке proxies[0].w: узлы BVH
 // разного размера (интерьер 2 vec4, лист 4) — из счётчиков её не вывести.
@@ -151,21 +152,23 @@ fn proxy_trace(ro: vec3f, rd: vec3f) -> f32 {
     return proxy_trace_id(ro, rd, &id);
 }
 
-// База секции материалов прокси (2 vec4 на прокси, порядок сфер→боксов);
+// База секции материалов прокси (3 vec4 на прокси, порядок сфер→боксов);
 // хранится в заголовке [0].w — см. раскладку выше.
 fn proxy_mat_base() -> u32 {
     return u32(proxies[0].w + 0.5);
 }
 
-// Материалы прокси id: [albedo.rgb, metal] и [emissive.rgb, 0].
+// Материалы прокси id: [albedo.rgb, metal], [emissive.rgb, transmission],
+// [roughness, ior, 0, 0].
 struct ProxyMat {
     albedo_metal: vec4f,
     emissive: vec4f,
+    ext: vec4f,
 }
 
 fn proxy_material(id: u32) -> ProxyMat {
-    let base = proxy_mat_base() + id * 2u;
-    return ProxyMat(proxies[base], proxies[base + 1u]);
+    let base = proxy_mat_base() + id * 3u;
+    return ProxyMat(proxies[base], proxies[base + 1u], proxies[base + 2u]);
 }
 
 // Any-hit для теневых лучей (NEE): true — между 0.01 и t_max есть блокер.

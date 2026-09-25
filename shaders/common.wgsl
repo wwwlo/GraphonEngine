@@ -30,7 +30,15 @@ struct Frame {
                         // w = вес истории shadow TAA (0.15 обычно, 1.0 — первый кадр)
     fog: vec4f,         // density, height_falloff, tan_half_fov, render_scale
     post: vec4f,        // cas (натив), ssr, gi, rcas (апскейл, стопы)
-    shadows: vec4f,     // x = сила тени (1 норма, 0 = выкл — фототест A/B); yzw — резерв
+    shadows: vec4f,     // x = сила тени (1 = норма, 0 = выкл — фототест A/B);
+                        // y = номер кадра (сид RNG трассировщика), z = reset PT
+    pt_temporal: vec4f, // временной накопитель webray (структура Unigine):
+                        // x = max_frames (кап истории), y = depth_threshold
+                        // (information lost → сброс пикселя), z = velocity_px
+                        // (порог «быстрого» пикселя), w = число сигм
+                        // статистического теста несовместимости истории
+                        // (SVGF-style variance-guided rejection, 0 = выкл);
+                        // x <= 0 → temporal выключен (старый reset-на-движении)
 }
 
 struct PointLight {

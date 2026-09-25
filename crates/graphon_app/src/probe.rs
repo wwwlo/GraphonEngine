@@ -36,6 +36,23 @@ pub struct CoordProbe {
 }
 
 impl World {
+    /// Луч из камеры через пиксель (физические пиксели, Y вниз):
+    /// (origin, dir) с нормализованным направлением. Общая математика
+    /// пробы координат и гизмо редактора — камера та же, что в extract.
+    pub fn screen_ray(
+        &self,
+        pixel: (f32, f32),
+        size: (u32, u32),
+        fov_deg: f32,
+        near: f32,
+        far: f32,
+    ) -> (Vec3, Vec3) {
+        let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
+        let (origin, view, proj) = self.camera(w / h, fov_deg, near, far);
+        let dir = pixel_dir(w, h, proj * view, pixel);
+        (origin, dir)
+    }
+
     /// Проба координат: луч из камеры через пиксель `pixel` (физические
     /// пиксели окна, Y вниз) → ближайшее пересечение с инстансами.
     /// Камера строится тем же кодом, что и в [`World::extract`].
@@ -50,16 +67,7 @@ impl World {
         let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
         let (origin, view, proj) = self.camera(w / h, fov_deg, near, far);
         let view_proj = proj * view;
-
-        // Пиксель → NDC: экранный Y растёт вниз, NDC — вверх.
-        let ndc = vec2(pixel.0 / w * 2.0 - 1.0, 1.0 - pixel.1 / h * 2.0);
-        // Неклипированные точки луча на near/far-плоскостях (z: 0 и 1).
-        // Деление на w вручную: glam::transform_point3 не делит (и требует
-        // аффинную матрицу, которой inv_view_proj не является).
-        let inv_view_proj = view_proj.inverse();
-        let p_near = unproject(inv_view_proj, ndc.extend(0.0));
-        let p_far = unproject(inv_view_proj, ndc.extend(1.0));
-        let dir = (p_far - p_near).normalize_or_zero();
+        let dir = pixel_dir(w, h, view_proj, pixel);
 
         let miss = CoordProbe {
             hit: false,
@@ -82,7 +90,11 @@ impl World {
             object_index,
             world,
             absolute_world: world,
-            object: self.instances[object_index].transform.inverse().transform_point3(world),
+            object: self.instances[object_index]
+                .instance
+                .transform
+                .inverse()
+                .transform_point3(world),
             screen: ((clip.x + 1.0) * 0.5 * w, (1.0 - clip.y) * 0.5 * h),
             clip,
         }
@@ -93,10 +105,10 @@ impl World {
     /// Возвращает (t вдоль луча, индекс инстанса).
     fn pick(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
         let mut best: Option<(f32, usize)> = None;
-        for (index, inst) in self.instances.iter().enumerate() {
-            let model = inst.transform;
+        for (index, obj) in self.instances.iter().enumerate() {
+            let model = obj.instance.transform;
             let center = model.transform_point3(Vec3::ZERO);
-            let radius = mesh_bounds_radius(inst.mesh) * max_column_norm(model);
+            let radius = mesh_bounds_radius(obj.instance.mesh) * max_column_norm(model);
             // Дискриминант луч-сферы < 0 — луч гарантированно мимо.
             let oc = origin - center;
             let b = oc.dot(dir);
@@ -109,7 +121,7 @@ impl World {
             let inv = model.inverse();
             let local_o = inv.transform_point3(origin);
             let local_d = inv.transform_vector3(dir);
-            let mesh = cpu_mesh(inst.mesh);
+            let mesh = cpu_mesh(obj.instance.mesh);
             for tri in mesh.indices.chunks_exact(3) {
                 let a = position(&mesh.vertices[tri[0] as usize]);
                 let v1 = position(&mesh.vertices[tri[1] as usize]);
@@ -123,6 +135,18 @@ impl World {
         }
         best
     }
+}
+
+/// Пиксель → направление луча (нормализовано). Экранный Y растёт вниз,
+/// NDC — вверх; точки луча — на near/far-плоскостях (z: 0 и 1). Деление
+/// на w вручную: glam::transform_point3 не делит (и требует аффинную
+/// матрицу, которой inv_view_proj не является).
+fn pixel_dir(w: f32, h: f32, view_proj: glam::Mat4, pixel: (f32, f32)) -> Vec3 {
+    let ndc = vec2(pixel.0 / w * 2.0 - 1.0, 1.0 - pixel.1 / h * 2.0);
+    let inv = view_proj.inverse();
+    let p_near = unproject(inv, ndc.extend(0.0));
+    let p_far = unproject(inv, ndc.extend(1.0));
+    (p_far - p_near).normalize_or_zero()
 }
 
 fn position(vertex: &[f32; 6]) -> Vec3 {
@@ -232,7 +256,10 @@ mod tests {
         world.time_s = 1.15;
         world.update(1.0 / 60.0);
         // Взгляд по -Z ровно на куб (инстанс 1) в его центре по Y.
-        world.set_free_camera(vec3(0.0, 0.8, 5.0), vec3(0.0, 0.8, 0.0));
+        // Пришлось поднять камеру: со вставкой стеклянной сферы (инстанс 5,
+        // y-центр 0.85) луч по y=0.8 пересекал её треугольники раньше куба —
+        // сфера-меш крупнее прокси-сферы и ловит луч в полграни выше.
+        world.set_free_camera(vec3(0.0, 0.85, 5.0), vec3(0.0, 0.85, 0.0));
 
         let probe = probe_at(&world, CENTER);
         assert_eq!(probe.object_index, 1, "глиняный куб в центре кадра");

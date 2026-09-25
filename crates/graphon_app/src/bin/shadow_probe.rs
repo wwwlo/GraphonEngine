@@ -97,7 +97,7 @@ fn main() {
         world.fog_enabled = false;
         // Чистый вердикт: экранные эффекты загружают debug-выход цветом.
         if std::env::var("GRAPHON_SHADOW_DEBUG").as_deref() == Ok("1") {
-            world.gi_enabled = false;
+            world.gi_mode = graphon_app::world::GiMode::Off;
             world.ssr_enabled = false;
             world.cas_enabled = false;
         }
@@ -111,18 +111,23 @@ fn main() {
                 let c = vec3(0.0, 0.8, 0.0) + dir * d;
                 let m = Mat4::from_translation(vec3(c.x, 0.005, c.z))
                     * Mat4::from_scale(vec3(0.3, 0.01, 0.3));
-                world.instances.push(graphon_app::world::MeshInstance {
-                    mesh: MeshId::Cube,
-                    transform: m,
-                    prev_transform: m,
-                    material: graphon_render::snapshot::MaterialSnapshot {
-                        albedo: vec3(0.2, 0.2, 0.2),
-                        roughness: 0.9,
-                        metalness: 0.0,
-                        emissive_intensity: 0.0,
-                        checker: false,
+                world.instances.push(graphon_app::world::WorldObject {
+                    name: format!("Плашка {d}"),
+                    instance: graphon_app::world::MeshInstance {
+                        mesh: MeshId::Cube,
+                        transform: m,
+                        prev_transform: m,
+                        material: graphon_render::snapshot::MaterialSnapshot {
+                            albedo: vec3(0.2, 0.2, 0.2),
+                            roughness: 0.9,
+                            metalness: 0.0,
+                            emissive_intensity: 0.0,
+                            checker: false,
+                            transmission: 0.0,
+                            ior: 1.5,
+                        },
+                        transparent: false,
                     },
-                    transparent: false,
                 });
             }
         }
@@ -258,14 +263,14 @@ fn main() {
 /// инстансов (плашки-приёмники и земля-плоскость не считаются): кубы —
 /// слагб-тест в локальном пространстве инстанса, сферы — квадратика.
 fn segment_blocked(world: &World, base_count: usize, eye: Vec3, point: Vec3) -> bool {
-    world.instances[..base_count].iter().enumerate().any(|(i, inst)| {
-        if i == 0 || inst.mesh == MeshId::Plane {
+    world.instances[..base_count].iter().enumerate().any(|(i, obj)| {
+        if i == 0 || obj.instance.mesh == MeshId::Plane {
             return false; // горизонтальная земля отрезок сверху не ловит
         }
-        let inv = inst.transform.inverse();
+        let inv = obj.instance.transform.inverse();
         let a = inv.transform_point3(eye);
         let d = inv.transform_point3(point) - a;
-        match inst.mesh {
+        match obj.instance.mesh {
             MeshId::Plane => false,
             MeshId::Cube => {
                 let (mut t_min, mut t_max) = (0.0f32, 1.0f32);
