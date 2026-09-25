@@ -21,10 +21,12 @@ use winit::event::WindowEvent;
 use winit::window::Window;
 
 use graphon_render::mesh::MeshId;
-use graphon_render::snapshot::MaterialSnapshot;
+use graphon_render::snapshot::{MaterialSnapshot, MAX_POINT_LIGHTS};
 
 use crate::scene::{SceneData, SceneMesh, decompose_trs};
-use crate::world::{FAR, FOV_DEG, NEAR, MeshInstance, World, WorldObject, trs};
+use crate::world::{
+    FAR, FOV_DEG, NEAR, MeshInstance, World, WorldObject, sun_angles, sun_dir_from_angles, trs,
+};
 
 /// Готовые к отрисовке примитивы UI одного кадра: owned-данные (Send),
 /// ничего не ссылается на Context/State главного потока.
@@ -335,6 +337,93 @@ impl EditorUi {
                         session.undo.len(),
                         session.redo.len()
                     ));
+                });
+
+            // Освещение (этап 6): солнце (азимут/высота — позиция светила,
+            // «время суток»), заполняющий свет и точечные огни сцены
+            // (кап 32). Любая правка двигает scene_version — PT/GI-накопитель
+            // честно сбрасывается, гостинга нет.
+            egui::Window::new("Освещение")
+                .collapsible(false)
+                .default_width(250.0)
+                .default_pos([560.0, 24.0])
+                .show(ctx, |ui| {
+                    ui.label("Солнце");
+                    let (mut az, mut el) = sun_angles(world.sun.dir_to_light);
+                    let mut sun_color = srgb_of(world.sun.color);
+                    let mut sun_dirty = drag_f32(ui, "Азимут°", &mut az, 0.5);
+                    sun_dirty |= drag_f32(ui, "Высота°", &mut el, 0.5);
+                    sun_dirty |=
+                        drag_f32(ui, "Интенсивность", &mut world.sun.intensity, 0.1);
+                    ui.horizontal(|ui| {
+                        ui.label("Цвет");
+                        if ui.color_edit_button_srgb(&mut sun_color).changed() {
+                            sun_dirty = true;
+                        }
+                    });
+                    if sun_dirty {
+                        world.sun.dir_to_light = sun_dir_from_angles(az, el);
+                        world.sun.color = lin_of(sun_color);
+                        world.touch();
+                    }
+
+                    ui.separator();
+                    ui.label("Заполняющий свет");
+                    let mut sky = srgb_of(world.ambient_sky);
+                    let mut ground = srgb_of(world.ambient_ground);
+                    let mut amb_dirty = false;
+                    ui.horizontal(|ui| {
+                        ui.label("Небо");
+                        if ui.color_edit_button_srgb(&mut sky).changed() {
+                            amb_dirty = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Земля");
+                        if ui.color_edit_button_srgb(&mut ground).changed() {
+                            amb_dirty = true;
+                        }
+                    });
+                    if amb_dirty {
+                        world.ambient_sky = lin_of(sky);
+                        world.ambient_ground = lin_of(ground);
+                        world.touch();
+                    }
+
+                    ui.separator();
+                    ui.label(format!(
+                        "Точечные огни {}/{}",
+                        world.lights.len(),
+                        MAX_POINT_LIGHTS
+                    ));
+                    let mut lights_dirty = false;
+                    for (i, light) in world.lights.iter_mut().enumerate() {
+                        let header = format!(
+                            "Огонь {i} · ({:.1}, {:.1}, {:.1}) ×{:.0}",
+                            light.position.x,
+                            light.position.y,
+                            light.position.z,
+                            light.intensity
+                        );
+                        egui::CollapsingHeader::new(header).show(ui, |ui| {
+                            lights_dirty |=
+                                drag_vec3(ui, "Позиция", &mut light.position, 0.05);
+                            let mut c = srgb_of(light.color);
+                            ui.horizontal(|ui| {
+                                ui.label("Цвет");
+                                if ui.color_edit_button_srgb(&mut c).changed() {
+                                    light.color = lin_of(c);
+                                    lights_dirty = true;
+                                }
+                            });
+                            lights_dirty |=
+                                drag_f32(ui, "Интенсивность", &mut light.intensity, 0.1);
+                            lights_dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
+                        });
+                    }
+                    if lights_dirty {
+                        world.touch();
+                    }
                 });
 
             // Инспектор (этап 3): TRS + материал выделенного; правки
@@ -983,20 +1072,12 @@ fn inspect_object(
     // числовые поля.
     ui.separator();
     ui.label("Материал");
-    let mut albedo_srgb = [
-        (lin2srgb(mat.albedo.x).clamp(0.0, 1.0) * 255.0).round() as u8,
-        (lin2srgb(mat.albedo.y).clamp(0.0, 1.0) * 255.0).round() as u8,
-        (lin2srgb(mat.albedo.z).clamp(0.0, 1.0) * 255.0).round() as u8,
-    ];
+    let mut albedo_srgb = srgb_of(mat.albedo);
     ui.horizontal(|ui| {
         ui.label("Albedo");
         if ui.color_edit_button_srgb(&mut albedo_srgb).changed() {
             dirty_material = true;
-            mat.albedo = Vec3::new(
-                srgb2lin(albedo_srgb[0] as f32 / 255.0),
-                srgb2lin(albedo_srgb[1] as f32 / 255.0),
-                srgb2lin(albedo_srgb[2] as f32 / 255.0),
-            );
+            mat.albedo = lin_of(albedo_srgb);
         }
     });
     dirty_material |= drag_f32(ui, "Шероховатость", &mut mat.roughness, 0.01);
@@ -1037,6 +1118,24 @@ fn inspect_object(
         session.push_edit(idx, before, after);
         world.touch();
     }
+}
+
+/// sRGB-байты пикера → линейный цвет мира.
+fn lin_of(c: [u8; 3]) -> Vec3 {
+    Vec3::new(
+        srgb2lin(c[0] as f32 / 255.0),
+        srgb2lin(c[1] as f32 / 255.0),
+        srgb2lin(c[2] as f32 / 255.0),
+    )
+}
+
+/// Линейный цвет мира → sRGB-байты пикера.
+fn srgb_of(c: Vec3) -> [u8; 3] {
+    [
+        (lin2srgb(c.x).clamp(0.0, 1.0) * 255.0).round() as u8,
+        (lin2srgb(c.y).clamp(0.0, 1.0) * 255.0).round() as u8,
+        (lin2srgb(c.z).clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
 }
 
 /// Один DragValue для f32. Возвращает true при изменении.

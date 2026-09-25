@@ -181,6 +181,28 @@ fn camera_dir(yaw: f32, pitch: f32) -> Vec3 {
     )
 }
 
+/// Направление НА солнце из азимута и высоты (градусы). Конвенция сцены
+/// (world.rs/new комментарий): +X — восток, +Z — юг; азимут — от севера по
+/// часовой (145° ≈ юго-восток, 10:00 при широте 55.75°), высота — угол над
+/// горизонтом. Обратное преобразование — [`sun_angles`].
+pub fn sun_dir_from_angles(az_deg: f32, el_deg: f32) -> Vec3 {
+    let (az, el) = (az_deg.to_radians(), el_deg.to_radians());
+    vec3(az.sin() * el.cos(), el.sin(), -az.cos() * el.cos()).normalize()
+}
+
+/// Азимут/высота (градусы) из направления НА солнце. На зените (высота 90°)
+/// азимут вырожден — возвращается 0.
+pub fn sun_angles(dir: Vec3) -> (f32, f32) {
+    let d = dir.normalize_or_zero();
+    let el = d.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let az = if el >= 89.99 {
+        0.0
+    } else {
+        d.x.atan2(-d.z).to_degrees()
+    };
+    (az, el)
+}
+
 pub(crate) fn trs(translation: Vec3, rotation_y: f32, scale: Vec3) -> Mat4 {
     // T · R(y) · S — без кватернионов glam-scale-axis-angle для читаемости.
     let (s, c) = rotation_y.sin_cos();
@@ -620,7 +642,8 @@ impl Default for World {
 
 #[cfg(test)]
 mod tests {
-    use super::World;
+    use super::{World, sun_angles, sun_dir_from_angles};
+    use glam::{Vec3, vec3};
 
     /// Цикл G: webray → SSRTGI → выкл → webray (без пропусков и залипаний).
     #[test]
@@ -845,5 +868,35 @@ mod tests {
         let v = world.scene_version;
         world.populate_rocks(10);
         assert_ne!(world.scene_version, v);
+    }
+
+    /// Солнце: круговой перевод азимут/высота ↔ направление; демо-сцена
+    /// (10:00, широта 55.75°, равноденствие) — азимут ≈145° (юго-восток),
+    /// высота ≈29°.
+    #[test]
+    fn sun_angles_round_trip() {
+        let dir = vec3(0.500, 0.487, 0.716).normalize();
+        let (az, el) = sun_angles(dir);
+        assert!((az - 145.0).abs() < 0.2, "азимут {az}");
+        assert!((el - 29.0).abs() < 0.2, "высота {el}");
+
+        let back = sun_dir_from_angles(az, el);
+        assert!(back.abs_diff_eq(dir, 1e-5), "{back:?} vs {dir:?}");
+
+        for az in [-30.0f32, 0.0, 90.0, 145.0, 210.0] {
+            for el in [0.0f32, 10.0, 45.0, 80.0] {
+                let d = sun_dir_from_angles(az, el);
+                // atan2 возвращает (-180, 180] — 210° легитимно вернётся как
+                // -150°; сравниваем НАПРАВЛЕНИЯ, а не сырые углы.
+                let (a2, e2) = sun_angles(d);
+                let d2 = sun_dir_from_angles(a2, e2);
+                assert!(
+                    d.abs_diff_eq(d2, 1e-5),
+                    "az {az} el {el} → ({a2}, {e2})"
+                );
+            }
+        }
+        // Зенит: направление верное, азимут вырожден в 0.
+        assert!(sun_dir_from_angles(0.0, 90.0).abs_diff_eq(Vec3::Y, 1e-5));
     }
 }
