@@ -37,6 +37,7 @@ pub struct WorldObject {
 /// Точечный свет мира. Цвет — АВТОРСКИЙ (без интенсивности): правки
 /// редактора и сохранение сцены не теряют исходные данные, интенсивность
 /// умножается на extract (у пульса — отдельный множитель).
+#[derive(Clone, PartialEq, Debug)]
 pub struct PointLight {
     pub position: Vec3,
     pub color: Vec3,
@@ -123,6 +124,10 @@ pub struct World {
     pub time_s: f32,
     camera_orbit_radius: f32,
     camera_height: f32,
+    /// Азимут орбитальной камеры. Развязан от `time_s`: после старта камера
+    /// стоит на месте (автоворот убран, этап 8); двигают её только явные
+    /// позы фототестов (`set_demo_time`).
+    pub orbit_yaw: f32,
     pub camera_target: Vec3,
     /// Свободная камера (фаза 5: WASD + мышь). До захвата — орбитальное демо.
     pub free_cam: bool,
@@ -342,6 +347,7 @@ impl World {
             time_s: 0.0,
             camera_orbit_radius: scene.camera.orbit_radius,
             camera_height: scene.camera.height,
+            orbit_yaw: 0.0,
             camera_target: vec3(
                 scene.camera.target[0],
                 scene.camera.target[1],
@@ -504,15 +510,23 @@ impl World {
             return;
         }
         let eye = vec3(
-            self.time_s.cos() * self.camera_orbit_radius,
+            self.orbit_yaw.cos() * self.camera_orbit_radius,
             self.camera_height,
-            self.time_s.sin() * self.camera_orbit_radius,
+            self.orbit_yaw.sin() * self.camera_orbit_radius,
         );
         let dir = (self.camera_target - eye).normalize_or_zero();
         self.free_cam_pos = eye;
         self.free_cam_yaw = dir.z.atan2(dir.x);
         self.free_cam_pitch = dir.y.clamp(-1.0, 1.0).asin();
         self.free_cam = true;
+    }
+
+    /// Поза фототестов (screenshot/probe): время управляет анимациями,
+    /// азимут камеры — тем же числом, как было до развязки (бит-в-бит
+    /// прежние ракурсы GRAPHON_TIME).
+    pub fn set_demo_time(&mut self, t: f32) {
+        self.time_s = t;
+        self.orbit_yaw = t;
     }
 
     /// Инструментам (screenshot/probe): жёстко задать свободную камеру
@@ -586,9 +600,9 @@ impl World {
             self.free_cam_pos
         } else {
             vec3(
-                self.time_s.cos() * self.camera_orbit_radius,
+                self.orbit_yaw.cos() * self.camera_orbit_radius,
                 self.camera_height,
-                self.time_s.sin() * self.camera_orbit_radius,
+                self.orbit_yaw.sin() * self.camera_orbit_radius,
             )
         }
     }
@@ -653,9 +667,9 @@ impl World {
             (self.free_cam_pos, v)
         } else {
             let position = vec3(
-                self.time_s.cos() * self.camera_orbit_radius,
+                self.orbit_yaw.cos() * self.camera_orbit_radius,
                 self.camera_height,
-                self.time_s.sin() * self.camera_orbit_radius,
+                self.orbit_yaw.sin() * self.camera_orbit_radius,
             );
             let v = glam::camera::rh::view::look_at_mat4(position, self.camera_target, Vec3::Y);
             (position, v)
@@ -827,6 +841,22 @@ mod tests {
         let mut again = World::new();
         again.populate_rocks(2000);
         assert_eq!(world.instances.len(), again.instances.len());
+    }
+
+    /// Камера не вращается сама (этап 8): update() двигает время и анимации,
+    /// но орбитальный ракурс стоит, пока пользователь не взял камеру;
+    /// set_demo_time (позы фототестов) двигает ракурс как прежний time_s.
+    #[test]
+    fn camera_does_not_orbit_on_its_own() {
+        let mut world = World::new();
+        let eye0 = world.camera_position();
+        for _ in 0..60 {
+            world.update(1.0 / 60.0);
+        }
+        assert_eq!(world.camera_position(), eye0, "камера стоит после старта");
+
+        world.set_demo_time(1.15);
+        assert_ne!(world.camera_position(), eye0, "set_demo_time двигает ракурс");
     }
 
     /// Камерные жесты редактора (этап 8): колесо/панорама включают

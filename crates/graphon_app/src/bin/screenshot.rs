@@ -84,10 +84,12 @@ fn main() {
         }
         // Фиксированный момент: орбита камеры в хорошем ракурсе, тёплый свет сбоку.
         // GRAPHON_TIME=N — другой момент орбиты (другая поза) для A/B-сравнений.
-        world.time_s = std::env::var("GRAPHON_TIME")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(1.15);
+        world.set_demo_time(
+            std::env::var("GRAPHON_TIME")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(1.15),
+        );
         world.update(1.0 / 60.0);
         world.debug_view = view;
         // Диагностический режим: GRAPHON_SUN=0 — рендер без солнца (проверка теней).
@@ -157,7 +159,7 @@ fn main() {
     // сохраняемого вида.
     {
         let mut world = World::new();
-        world.time_s = 1.15;
+        world.set_demo_time(1.15);
         world.update(1.0 / 60.0);
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         let commands =

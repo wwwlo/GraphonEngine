@@ -466,7 +466,7 @@ impl ApplicationHandler for App {
                 .create_window(
                     Window::default_attributes()
                         .with_title(
-                            "GraphonEngine — редактор · ЛКМ: камера/выбор, колесо: зум, СКМ: панорама, F: фокус, WASD: полёт, Esc: выход",
+                            "GraphonEngine — редактор · ПКМ (удерживать): камера, ЛКМ: выбор, колесо: зум, СКМ: панорама, F: фокус, WASD: полёт, Esc: выход",
                         )
                         .with_inner_size(winit::dpi::PhysicalSize::new(
                             INITIAL_SIZE.0,
@@ -741,55 +741,65 @@ impl ApplicationHandler for App {
                     }
                     ElementState::Released => self.pan_last = None,
                 },
-                MouseButton::Left => {
-                    match state {
-                        ElementState::Pressed => {
-                            // Начало жеста: свободный курсор — точка будущего
-                            // выбора; при уже зажатом — центр экрана (прицел,
-                            // как у C-пробы). Дельта — с нуля.
-                            self.click_origin = Some(match self.cursor_pos {
-                                Some(p) => p,
-                                None => {
-                                    let s = self.window.as_ref().map_or((0.0, 0.0), |w| {
-                                        let s = w.inner_size();
-                                        (s.width as f64 * 0.5, s.height as f64 * 0.5)
-                                    });
-                                    s
-                                }
-                            });
-                            self.click_delta = 0.0;
-                            // Захват: свободная камера наследует текущий ракурс.
-                            if self.grab == Grab::None {
-                                if let Some(window) = self.window.clone() {
-                                    // Locked — основной путь (Windows); Confined — фолбэк.
-                                    self.grab = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
-                                        Grab::Locked
-                                    } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
-                                        Grab::Confined
-                                    } else {
-                                        log::warn!("не удалось захватить курсор — свободная камера выключена");
-                                        Grab::None
-                                    };
-                                    if self.grab != Grab::None {
-                                        window.set_cursor_visible(false);
-                                        self.cursor_last = None;
-                                        self.cursor_pos = None;
-                                        self.world.enable_free_camera();
-                                    }
-                                }
-                            }
-                        }
-                        ElementState::Released => {
-                            if let (Some(origin), Some(window)) =
-                                (self.click_origin.take(), self.window.clone())
-                            {
-                                if self.click_delta <= CLICK_MAX_DELTA {
-                                    self.finish_click(window, origin);
+                // ПКМ (удерживать) — вращение камеры (этап 8): захват при
+                // нажатии, освобождение при отпускании. Свободная камера
+                // наследует текущий ракурс при первом захвате.
+                MouseButton::Right => match state {
+                    ElementState::Pressed => {
+                        if self.grab == Grab::None {
+                            if let Some(window) = self.window.clone() {
+                                // Locked — основной путь (Windows); Confined — фолбэк.
+                                self.grab = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+                                    Grab::Locked
+                                } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
+                                    Grab::Confined
+                                } else {
+                                    log::warn!("не удалось захватить курсор — свободная камера выключена");
+                                    Grab::None
+                                };
+                                if self.grab != Grab::None {
+                                    window.set_cursor_visible(false);
+                                    self.cursor_last = None;
+                                    self.cursor_pos = None;
+                                    self.world.enable_free_camera();
                                 }
                             }
                         }
                     }
-                }
+                    ElementState::Released => {
+                        if self.grab != Grab::None {
+                            if let Some(window) = self.window.clone() {
+                                Self::release_cursor(&window, self);
+                            }
+                        }
+                    }
+                },
+                // ЛКМ — только жест выбора: короткий клик выбирает объект
+                // под курсором, камера не трогается (крутится ПКМ).
+                MouseButton::Left => match state {
+                    ElementState::Pressed => {
+                        self.click_origin = Some(match self.cursor_pos {
+                            Some(p) => p,
+                            None => {
+                                let s = self.window.as_ref().map_or((0.0, 0.0), |w| {
+                                    let s = w.inner_size();
+                                    (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                                });
+                                s
+                            }
+                        });
+                        self.click_delta = 0.0;
+                    }
+                    ElementState::Released => {
+                        if let (Some(origin), Some(window)) =
+                            (self.click_origin.take(), self.window.clone())
+                        {
+                            if self.click_delta <= CLICK_MAX_DELTA {
+                                self.finish_click(window, origin);
+                            }
+                        }
+                    }
+                },
                 _ => {}
             },
             // Колесо — приближение/отдаление вдоль взгляда (этап 8). Над

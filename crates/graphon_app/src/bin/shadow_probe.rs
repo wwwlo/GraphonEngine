@@ -91,7 +91,7 @@ fn main() {
         let mut world = World::new();
         // Статичная сцена: фиксированный момент без дальнейшего update() —
         // прыгающий куб и огни заморожены, любая вариация = артефакт камеры.
-        world.time_s = 1.15;
+        world.set_demo_time(1.15);
         world.update(1.0 / 60.0);
         world.taa_enabled = taa_on;
         world.fog_enabled = false;
