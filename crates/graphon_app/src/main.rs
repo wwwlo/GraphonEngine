@@ -302,11 +302,11 @@ impl App {
         };
 
         let mut snapshot = self.world.extract(aspect, FOV_DEG, NEAR, FAR);
-        // Выделение редактора живёт в EditorUi — в снапшот на кадр.
+        // Выделение редактора живёт в EditorSession — в снапшот на кадр.
         snapshot.selected = self
             .editor
             .as_ref()
-            .and_then(|e| e.selected)
+            .and_then(|e| e.session.selected)
             .filter(|i| *i < self.world.instances.len())
             .map(|i| i as u32);
 
@@ -438,7 +438,7 @@ impl App {
         );
         let selected = probe.hit.then_some(probe.object_index);
         if let Some(editor) = &mut self.editor {
-            editor.selected = selected;
+            editor.session.selected = selected;
         }
         match selected {
             Some(i) => log::info!("выбран [{}] {}", i, self.world.instances[i].name),
@@ -478,6 +478,14 @@ impl ApplicationHandler for App {
             RenderThread::spawn(surface, instance, window.clone(), INITIAL_SIZE, render_scale);
 
         self.editor = Some(graphon_app::editor::EditorUi::new(&window));
+        // Путь сохранения по умолчанию — откуда сцена загружена.
+        if let Some(editor) = &mut self.editor {
+            editor.session.scene_path = if self.world.scene_path.is_empty() {
+                "assets/scenes/scene.ron".to_string()
+            } else {
+                self.world.scene_path.clone()
+            };
+        }
         self.window = Some(window);
         self.render = Some(render);
         self.update_title();
@@ -512,13 +520,47 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let pressed = state == ElementState::Pressed;
-                // Физические коды — раскладонезависимо (W = KeyW и в ЙЦУКЕН).
-                match physical_key {
-                    PhysicalKey::Code(KeyCode::KeyW) => self.keys[0] = pressed,
-                    PhysicalKey::Code(KeyCode::KeyA) => self.keys[1] = pressed,
-                    PhysicalKey::Code(KeyCode::KeyS) => self.keys[2] = pressed,
-                    PhysicalKey::Code(KeyCode::KeyD) => self.keys[3] = pressed,
-                    _ => {}
+                // Полёт — без Ctrl: Ctrl+S/D и т.п. не должны вести камеру.
+                if !self.mods.control_key() {
+                    match physical_key {
+                        PhysicalKey::Code(KeyCode::KeyW) => self.keys[0] = pressed,
+                        PhysicalKey::Code(KeyCode::KeyA) => self.keys[1] = pressed,
+                        PhysicalKey::Code(KeyCode::KeyS) => self.keys[2] = pressed,
+                        PhysicalKey::Code(KeyCode::KeyD) => self.keys[3] = pressed,
+                        _ => {}
+                    }
+                } else if pressed {
+                    // Ctrl-комбинации редактора (этап 5) — и выход: обычные
+                    // хоткеи игры под Ctrl не срабатывают.
+                    match physical_key {
+                        PhysicalKey::Code(KeyCode::KeyS) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.save_scene(&mut self.world);
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyO) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.load_scene(&mut self.world);
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyZ) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.undo(&mut self.world);
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyY) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.redo(&mut self.world);
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyD) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.duplicate_selected(&mut self.world);
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
                 }
                     if pressed {
                         // C — проба координат в заголовке: точка под курсором
@@ -649,11 +691,17 @@ impl ApplicationHandler for App {
                             // F1 — панель редактора (этап 2).
                             PhysicalKey::Code(KeyCode::F1) => {
                                 if let Some(editor) = &mut self.editor {
-                                    editor.visible = !editor.visible;
+                                    editor.session.visible = !editor.session.visible;
                                     log::info!(
                                         "панель редактора: {}",
-                                        if editor.visible { "вкл" } else { "выкл" }
+                                        if editor.session.visible { "вкл" } else { "выкл" }
                                     );
+                                }
+                            }
+                            // Delete — удалить выделенный объект (этап 5).
+                            PhysicalKey::Code(KeyCode::Delete) => {
+                                if let Some(editor) = &mut self.editor {
+                                    editor.session.delete_selected(&mut self.world);
                                 }
                             }
                             _ => {}

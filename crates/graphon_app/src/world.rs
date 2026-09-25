@@ -12,6 +12,7 @@ use graphon_render::DebugView;
 
 use crate::scene::{DEFAULT_SCENE_PATH, HOPPER_NAME, SceneData};
 
+#[derive(Clone)]
 pub struct MeshInstance {
     pub mesh: MeshId,
     pub transform: Mat4,
@@ -23,16 +24,24 @@ pub struct MeshInstance {
 
 /// Объект мира: именованная обёртка инстанса. Имя приходит из файла сцены
 /// и служит ключом анимаций (прыгун) и будущих панелей редактора.
+/// Clone — снимки для undo/redo-команд редактора (этап 5).
+#[derive(Clone)]
 pub struct WorldObject {
     pub name: String,
     pub instance: MeshInstance,
 }
 
-/// Точечный свет мира.
+/// Точечный свет мира. Цвет — АВТОРСКИЙ (без интенсивности): правки
+/// редактора и сохранение сцены не теряют исходные данные, интенсивность
+/// умножается на extract (у пульса — отдельный множитель).
 pub struct PointLight {
     pub position: Vec3,
     pub color: Vec3,
+    /// Базовая интенсивность из сцены (у аномальных огней — база дыхания).
+    pub intensity: f32,
     pub radius: f32,
+    /// Дыхание аномальных огней (1.0 в статике; update() пишет волну).
+    pub pulse: f32,
 }
 
 /// Баланс огней-аномалий против солнца (intensity 8.0): исходные цвета ×5-8
@@ -101,6 +110,9 @@ impl GiMode {
 pub struct World {
     /// Имя сцены (из RON/демо) — панель и заголовок редактора.
     pub scene_name: String,
+    /// Путь, откуда загружена сцена (дефолт сохранения Ctrl+S); пусто,
+    /// если мир собран from_scene напрямую (тесты).
+    pub scene_path: String,
     pub time_s: f32,
     camera_orbit_radius: f32,
     camera_height: f32,
@@ -234,11 +246,15 @@ impl World {
                     scene.lights.len(),
                     scene.decals.len()
                 );
-                Self::from_scene(&scene)
+                let mut world = Self::from_scene(&scene);
+                world.scene_path = path;
+                world
             }
             Err(e) => {
                 log::warn!("Сцена {path}: {e} — откат на встроенную демо-сцену");
-                Self::from_scene(&SceneData::demo())
+                let mut world = Self::from_scene(&SceneData::demo());
+                world.scene_path = path;
+                world
             }
         }
     }
@@ -255,6 +271,7 @@ impl World {
         let hopper_index = instances.iter().position(|o| o.name == HOPPER_NAME);
         Self {
             scene_name: scene.name.clone(),
+            scene_path: String::new(),
             time_s: 0.0,
             camera_orbit_radius: scene.camera.orbit_radius,
             camera_height: scene.camera.height,
@@ -313,10 +330,11 @@ impl World {
             light.position = vec3(t.cos() * 3.4, 1.6 + t.sin() * 0.5, t.sin() * 3.4);
         }
         // Пульс трёх аномальных огней (дыхание) — прежние индексы 2-4.
-        for (i, base) in [(2usize, 6.0f32), (3, 6.0), (4, 6.0)] {
+        // Множитель отдельным полем: цвет остаётся авторским, сохранение
+        // сцены не захватывает момент анимации.
+        for i in [2usize, 3, 4] {
             if let Some(light) = self.lights.get_mut(i) {
-                light.color = light.color.normalize()
-                    * base * (0.8 + 0.2 * (t * 2.0 + i as f32).sin());
+                light.pulse = 0.8 + 0.2 * (t * 2.0 + i as f32).sin();
             }
         }
         if let Some(obj) = self.hopper() {
@@ -334,6 +352,11 @@ impl World {
     /// редактора подключит счётчик к сбросу PT/GI-накопления.
     pub fn touch(&mut self) {
         self.scene_version = self.scene_version.wrapping_add(1);
+    }
+
+    /// Стартовые параметры орбитальной камеры (для сохранения сцены).
+    pub fn orbit_camera(&self) -> (f32, f32, Vec3) {
+        (self.camera_orbit_radius, self.camera_height, self.camera_target)
     }
 
     /// Стресс-тест фазы 5: поле статичных «камней» (кубы/сферы) по земле
@@ -560,7 +583,9 @@ impl World {
                     // Баланс против солнца 8.0: цвета ×5-8 с радиусами до 8
                     // заливали весь пол цветным светом — тени не читались.
                     // Огни остаются цветными акцентами, не основным светом.
-                    color: l.color * POINT_LIGHT_GAIN,
+                    // (l.pulse = 1.0 в статике — множитель бит-в-бит равен
+                    // прежнему (raw×intensity)×GAIN.)
+                    color: (l.color * l.intensity) * (l.pulse * POINT_LIGHT_GAIN),
                     radius: l.radius * POINT_LIGHT_RADIUS_GAIN,
                 })
                 .collect(),

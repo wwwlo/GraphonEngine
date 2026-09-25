@@ -16,11 +16,15 @@
 
 use egui::{Context, ViewportId};
 use egui_winit::State;
-use glam::Vec3;
+use glam::{Vec3, vec3};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-use crate::world::{FAR, FOV_DEG, NEAR, World, trs};
+use graphon_render::mesh::MeshId;
+use graphon_render::snapshot::MaterialSnapshot;
+
+use crate::scene::{SceneData, SceneMesh, decompose_trs};
+use crate::world::{FAR, FOV_DEG, NEAR, MeshInstance, World, WorldObject, trs};
 
 /// Готовые к отрисовке примитивы UI одного кадра: owned-данные (Send),
 /// ничего не ссылается на Context/State главного потока.
@@ -44,13 +48,27 @@ impl UiFrame {
 pub struct EditorUi {
     ctx: Context,
     state: State,
+    /// Мутируемое состояние сессии — отдельный структур: замыкание run_ui
+    /// заимствует его ЦЕЛИКОМ (&mut session), не конфликтуя с self.ctx.
+    pub session: EditorSession,
+}
+
+/// Состояние сессии редактирования (этап 5): выделение, история, файл.
+pub struct EditorSession {
     /// Панель показана (F1 или крестик окна скрывают; Context жив всегда).
     pub visible: bool,
     /// Выделенный объект (индекс в World::instances) — выбор кликом по
     /// вьюпорту или строкой аутлайнера; пишет его и в snapshot.selected.
     pub selected: Option<usize>,
+    /// Путь файла сцены для Ctrl+S/Ctrl+O (инициализируется путём загрузки).
+    pub scene_path: String,
+    /// Счётчик заспавненных объектов — для имён «Куб N».
+    spawned: u32,
     /// Активный драг гизмо переноса (None — жеста нет).
     gizmo_drag: Option<GizmoDrag>,
+    /// История правок (undo) и отменённое (redo).
+    undo: Vec<Command>,
+    redo: Vec<Command>,
     /// FPS главного цикла (экспоненциальное среднее — для панели).
     fps_ema: f32,
 }
@@ -66,7 +84,20 @@ impl EditorUi {
             None,
             None,
         );
-        Self { ctx, state, visible: true, selected: None, gizmo_drag: None, fps_ema: 0.0 }
+        Self {
+            ctx,
+            state,
+            session: EditorSession {
+                visible: true,
+                selected: None,
+                scene_path: String::new(),
+                spawned: 0,
+                gizmo_drag: None,
+                undo: Vec::new(),
+                redo: Vec::new(),
+                fps_ema: 0.0,
+            },
+        }
     }
 
     /// Пропуск события через egui. Возвращает true, если событие съедено
@@ -98,10 +129,11 @@ impl EditorUi {
     ) -> UiFrame {
         // FPS: экспоненциальное среднее, при первом кадре — сразу значение.
         let fps = if dt > 1e-5 { 1.0 / dt } else { 0.0 };
-        self.fps_ema = if self.fps_ema <= 0.0 {
+        let session = &mut self.session;
+        session.fps_ema = if session.fps_ema <= 0.0 {
             fps
         } else {
-            self.fps_ema + (fps - self.fps_ema) * 0.05
+            session.fps_ema + (fps - session.fps_ema) * 0.05
         };
 
         let mut raw = self.state.take_egui_input(window);
@@ -110,34 +142,59 @@ impl EditorUi {
         // когда живёт TextEdit.)
         raw.events.retain(|e| !matches!(e, egui::Event::Key { .. }));
 
-        // Состояние драга гизмо вынесено в локальную переменную: замыкание
-        // run_ui не может заимствовать self целиком (self.ctx занят).
-        let mut gizmo_drag = self.gizmo_drag.take();
-        let gizmo_idx = self.selected.filter(|i| *i < world.instances.len()).filter(|i| {
-            // Анимированный (прыгун) не двигаем: update() перезаписывает
-            // transform каждый кадр — драг был бы бесполезен.
+        // Гизмо не двигаем у анимированного (прыгуна): update() перезаписывает
+        // transform каждый кадр — драг был бы бесполезен.
+        let gizmo_idx = session.selected.filter(|i| *i < world.instances.len()).filter(|i| {
             world.hopper_index != Some(*i)
         });
+        // Физический размер вьюпорта — точка спавна новых объектов (луч из
+        // центра экрана в землю). egui работает в points, мир — в пикселях.
+        let win_px = {
+            let s = window.inner_size();
+            (s.width as f32, s.height as f32)
+        };
 
         let full = self.ctx.run_ui(raw, |ctx| {
-            if !self.visible {
+            if !session.visible {
                 return;
             }
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
             if let Some(idx) = gizmo_idx.filter(|_| !camera_grabbed) {
-                gizmo_ui(ctx, world, idx, &mut gizmo_drag);
+                gizmo_ui(ctx, world, idx, session);
             }
+            // Крестик окна пишется в локальную копию: &mut session.visible в
+            // .open() конфликтовал бы с заимствованием session в замыкании.
+            let mut panel_open = session.visible;
             egui::Window::new("GraphonEngine")
-                .open(&mut self.visible)
+                .open(&mut panel_open)
                 .collapsible(false)
                 .default_width(280.0)
                 .show(ctx, |ui| {
                     ui.label(format!("Сцена: «{}»", world.scene_name));
                     ui.label(format!(
                         "{:.0} fps · t {:.1} с · правка сцены {}",
-                        self.fps_ema, world.time_s, world.scene_version
+                        session.fps_ema, world.time_s, world.scene_version
                     ));
+                    ui.separator();
+
+                    // Файл сцены: путь правится текстом (файловый диалог —
+                    // после M1), сохранение/загрузка теми же кнопками.
+                    ui.horizontal(|ui| {
+                        ui.label("Файл");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut session.scene_path)
+                                .desired_width(150.0),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("💾 Сохранить (Ctrl+S)").clicked() {
+                            session.save_scene(world);
+                        }
+                        if ui.button("📂 Открыть (Ctrl+O)").clicked() {
+                            session.load_scene(world);
+                        }
+                    });
                     ui.separator();
 
                     // Навигация debug-режимами — те же переходы, что Tab/B.
@@ -195,13 +252,42 @@ impl EditorUi {
                     ui.small("Tab/Shift+Tab — режим, B — группа, H — таблица");
                     ui.small("P — фото, T — серия, Esc — выход");
                 });
+            session.visible = panel_open;
 
-            // Аутлайнер (этап 3): список объектов, клик — выделение.
+            // Аутлайнер (этап 3) + структурные правки (этап 5).
             egui::Window::new("Объекты")
                 .collapsible(false)
                 .default_width(230.0)
                 .default_pos([300.0, 24.0])
                 .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("＋Куб").clicked() {
+                            session.add_object(world, win_px, SceneMesh::Cube);
+                        }
+                        if ui.button("＋Сфера").clicked() {
+                            session.add_object(world, win_px, SceneMesh::Sphere);
+                        }
+                        if ui.button("＋Пол").clicked() {
+                            session.add_object(world, win_px, SceneMesh::Plane);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let has_sel = session.selected.is_some();
+                        if ui
+                            .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
+                            .clicked()
+                        {
+                            session.duplicate_selected(world);
+                        }
+                        if ui
+                            .add_enabled(has_sel, egui::Button::new("🗑 Удалить"))
+                            .clicked()
+                        {
+                            session.delete_selected(world);
+                        }
+                    });
+                    ui.separator();
+
                     let row_h = ui.text_style_height(&egui::TextStyle::Body);
                     egui::ScrollArea::vertical()
                         .max_height(240.0)
@@ -209,36 +295,319 @@ impl EditorUi {
                             for i in range {
                                 let label = format!("[{}] {}", i, world.instances[i].name);
                                 if ui
-                                    .selectable_label(self.selected == Some(i), label)
+                                    .selectable_label(session.selected == Some(i), label)
                                     .clicked()
                                 {
-                                    self.selected = Some(i);
+                                    session.selected = Some(i);
                                 }
                             }
                         });
                 });
 
+            // История правок (этап 5): undo/redo.
+            egui::Window::new("История")
+                .collapsible(false)
+                .default_width(200.0)
+                .default_pos([24.0, 470.0])
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !session.undo.is_empty(),
+                                egui::Button::new("↶ Отменить (Ctrl+Z)"),
+                            )
+                            .clicked()
+                        {
+                            session.undo(world);
+                        }
+                        if ui
+                            .add_enabled(
+                                !session.redo.is_empty(),
+                                egui::Button::new("↷ Вернуть (Ctrl+Y)"),
+                            )
+                            .clicked()
+                        {
+                            session.redo(world);
+                        }
+                    });
+                    ui.label(format!(
+                        "шагов: {} назад, {} вперёд",
+                        session.undo.len(),
+                        session.redo.len()
+                    ));
+                });
+
             // Инспектор (этап 3): TRS + материал выделенного; правки
-            // мутируют инстанс и двигают scene_version (сброс PT/GI).
-            if let Some(idx) = self.selected {
+            // мутируют инстанс и уходят в историю (этап 5).
+            if let Some(idx) = session.selected {
                 if idx >= world.instances.len() {
-                    self.selected = None;
+                    session.selected = None;
                 } else {
                     egui::Window::new(format!("Инспектор [{}] ", idx))
                         .collapsible(false)
                         .default_width(260.0)
-                        .show(ctx, |ui| inspect_object(ui, world, idx));
+                        .show(ctx, |ui| inspect_object(ui, world, idx, session));
                 }
             }
         });
 
-        self.gizmo_drag = gizmo_drag;
         self.state.handle_platform_output(window, full.platform_output);
         let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
         UiFrame {
             pixels_per_point: full.pixels_per_point,
             textures_delta: full.textures_delta,
             primitives,
+        }
+    }
+}
+
+// ─── История правок и структурные действия (этап 5) ─────────────────────
+
+/// Команда undo/redo. Хранит полные снимки [`WorldObject`] — копия дешёвая
+/// (строка + матрицы + материал), зато разворачивается любая правка
+/// (трансформ, материал, имя) без знания её типа.
+#[derive(Clone)]
+enum Command {
+    /// Правка объекта: было → стало.
+    Edit { idx: usize, before: WorldObject, after: WorldObject },
+    /// Добавление (undo — удалить по индексу, redo — вставить обратно).
+    Add { idx: usize, obj: WorldObject },
+    /// Удаление (undo — вставить по индексу, redo — удалить).
+    Delete { idx: usize, obj: WorldObject },
+}
+
+/// Применение команды (undo=false) или её разворот (undo=true). Ошибки
+/// индексов не паникуют — история может ссылаться на мир после загрузки.
+///
+/// Консистентность индексов держится на LIFO-порядке: каждый разворот
+/// восстанавливает ровно то состояние, в котором записывался индекс
+/// следующей команды (структурные Add/Delete при развороте сдвигают
+/// индексы ровно обратно).
+fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
+    match *cmd {
+        Command::Edit { idx, ref before, ref after } => {
+            let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
+            *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::Add { idx, ref obj } => {
+            if undo {
+                if idx >= world.instances.len() {
+                    return Err("индекс вне сцены".into());
+                }
+                world.instances.remove(idx);
+            } else if idx > world.instances.len() {
+                return Err("индекс вне сцены".into());
+            } else {
+                world.instances.insert(idx, obj.clone());
+            }
+        }
+        Command::Delete { idx, ref obj } => {
+            if undo {
+                if idx > world.instances.len() {
+                    return Err("индекс вне сцены".into());
+                }
+                world.instances.insert(idx, obj.clone());
+            } else if idx >= world.instances.len() {
+                return Err("индекс вне сцены".into());
+            } else {
+                world.instances.remove(idx);
+            }
+        }
+    }
+    world.touch();
+    Ok(())
+}
+
+/// Имя по мешу для спавна.
+fn mesh_name_ru(mesh: SceneMesh) -> &'static str {
+    match mesh {
+        SceneMesh::Plane => "Плоскость",
+        SceneMesh::Cube => "Куб",
+        SceneMesh::Sphere => "Сфера",
+    }
+}
+
+impl EditorSession {
+    /// Обычная команда (структурная): история вперёд, redo сбрасывается.
+    fn push(&mut self, cmd: Command) {
+        self.undo.push(cmd);
+        self.redo.clear();
+    }
+
+    /// Правка объекта с ПОГЛОЩЕНИЕМ непрерывной цепочки: драг гизмо и
+    /// ползунки инспектора меняют объект каждый кадр — без слияния история
+    /// захлёбывается микрокомандами. Признак цепочки: та же правка «стало»
+    /// совпадает с «было» следующего шага (индекс, имя, трансформ).
+    fn push_edit(&mut self, idx: usize, before: WorldObject, after: WorldObject) {
+        if let Some(Command::Edit { idx: last_idx, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_idx == idx
+                && last_after.name == before.name
+                && last_after.instance.transform == before.instance.transform
+            {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::Edit { idx, before, after });
+    }
+
+    /// Отмена последней команды.
+    pub fn undo(&mut self, world: &mut World) {
+        let Some(cmd) = self.undo.pop() else {
+            log::info!("undo: история пуста");
+            return;
+        };
+        match apply_command(world, &cmd, true) {
+            Ok(()) => {
+                self.redo.push(cmd);
+                self.sync_selection(world);
+                log::info!("undo ({} назад, {} вперёд)", self.undo.len(), self.redo.len());
+            }
+            Err(e) => log::warn!("undo: {e}"),
+        }
+    }
+
+    /// Повтор отменённой команды.
+    pub fn redo(&mut self, world: &mut World) {
+        let Some(cmd) = self.redo.pop() else {
+            log::info!("redo: нечего возвращать");
+            return;
+        };
+        match apply_command(world, &cmd, false) {
+            Ok(()) => {
+                self.undo.push(cmd);
+                self.sync_selection(world);
+                log::info!("redo ({} назад, {} вперёд)", self.undo.len(), self.redo.len());
+            }
+            Err(e) => log::warn!("redo: {e}"),
+        }
+    }
+
+    /// Выделение могло указывать за пределы после структурных команд.
+    fn sync_selection(&mut self, world: &World) {
+        if let Some(i) = self.selected {
+            if i >= world.instances.len() {
+                self.selected = None;
+            }
+        }
+    }
+
+    /// Спавн объекта: в точку под ПРИЦЕЛОМ — луч из центра экрана в землю
+    /// (камера смотрит туда, куда смотрит); мимо (небо) — перед камерой.
+    /// Высота — так, чтобы объект стоял на земле (меш: квад ±0.5, куб 1,
+    /// сфера r=1).
+    pub fn add_object(&mut self, world: &mut World, viewport_px: (f32, f32), mesh: SceneMesh) {
+        let (ro, rd) = world.screen_ray(
+            (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
+            (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32),
+            FOV_DEG,
+            NEAR,
+            FAR,
+        );
+        let on_ground = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| {
+                // Луч в небо — точка перед камерой на уровне цели взгляда.
+                let eye = world.camera_position();
+                let dir = (world.camera_target - eye).normalize_or_zero();
+                eye + dir * 3.0
+            });
+        let y = match mesh {
+            SceneMesh::Plane => 0.0,
+            SceneMesh::Cube => 0.5,
+            SceneMesh::Sphere => 1.0,
+        };
+        let pos = vec3(on_ground.x, y, on_ground.z);
+
+        self.spawned += 1;
+        let name = format!("{} {}", mesh_name_ru(mesh), self.spawned);
+        let transform = trs(pos, 0.0, Vec3::ONE);
+        let obj = WorldObject {
+            name,
+            instance: MeshInstance {
+                mesh: MeshId::from(mesh),
+                transform,
+                prev_transform: transform,
+                material: MaterialSnapshot::default(),
+                transparent: false,
+            },
+        };
+        let idx = world.instances.len();
+        world.instances.push(obj.clone());
+        self.push(Command::Add { idx, obj });
+        self.selected = Some(idx);
+        world.touch();
+        log::info!("добавлен [{}] {} в {:?}", idx, world.instances[idx].name, pos);
+    }
+
+    /// Дублирование выделенного: копия со сдвигом +0.6 по XZ и «(копия)».
+    pub fn duplicate_selected(&mut self, world: &mut World) {
+        let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
+            log::info!("дублировать нечего — нет выделения");
+            return;
+        };
+        let mut obj = world.instances[idx].clone();
+        obj.name = format!("{} (копия)", obj.name);
+        let (pos, yaw, scale) = decompose_trs(obj.instance.transform);
+        let transform = trs(pos + Vec3::new(0.6, 0.0, 0.6), yaw, scale);
+        obj.instance.transform = transform;
+        obj.instance.prev_transform = transform;
+        let new_idx = idx + 1;
+        world.instances.insert(new_idx, obj.clone());
+        self.push(Command::Add { idx: new_idx, obj });
+        self.selected = Some(new_idx);
+        world.touch();
+        log::info!("дублирован [{}] → [{}] «{}»", idx, new_idx, world.instances[new_idx].name);
+    }
+
+    /// Удаление выделенного. Жест драга гизмо ссылается на индекс — сброс.
+    pub fn delete_selected(&mut self, world: &mut World) {
+        let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
+            log::info!("удалить нечего — нет выделения");
+            return;
+        };
+        self.gizmo_drag = None;
+        let obj = world.instances.remove(idx);
+        self.push(Command::Delete { idx, obj });
+        self.selected = None;
+        world.touch();
+        log::info!("удалён [{}]", idx);
+    }
+
+    /// Ctrl+S: сборка сцены из живого мира и запись в файл сессии.
+    pub fn save_scene(&mut self, world: &World) {
+        let scene = SceneData::from_world(world);
+        match scene.save(&self.scene_path) {
+            Ok(()) => log::info!(
+                "сцена сохранена: {} ({} объектов, {} огней)",
+                self.scene_path,
+                scene.objects.len(),
+                scene.lights.len()
+            ),
+            Err(e) => log::warn!("сохранение не удалось: {e}"),
+        }
+    }
+
+    /// Ctrl+O: загрузка файла сцены. Мир заменяется целиком; индексы и
+    /// история относятся к прежнему миру — выделение и undo/redo сбрасываются.
+    pub fn load_scene(&mut self, world: &mut World) {
+        match SceneData::load(&self.scene_path) {
+            Ok(scene) => {
+                *world = World::from_scene(&scene);
+                world.scene_path = self.scene_path.clone();
+                self.selected = None;
+                self.gizmo_drag = None;
+                self.undo.clear();
+                self.redo.clear();
+                log::info!(
+                    "сцена загружена: {} ({} объектов)",
+                    self.scene_path,
+                    world.instances.len()
+                );
+            }
+            Err(e) => log::warn!("загрузка не удалась: {e}"),
         }
     }
 }
@@ -289,14 +658,16 @@ const GIZMO_HIT_PX: f32 = 10.0;
 /// Шаг снапа при зажатом Ctrl, мировых единиц.
 const GIZMO_SNAP: f32 = 0.25;
 
-/// Активный драг: состояние на весь жест (этап 5 превратит его в команду undo
-/// «откуда — куда», пока драг просто пишет финальную позицию в инстанс).
+/// Активный драг: состояние на весь жест. `before` — снимок объекта на
+/// старте: при отпускании пара (before, стало) становится undo-командой
+/// (этап 5) — драг целиком одна команда, а не поток микрособытий.
 struct GizmoDrag {
     handle: GizmoHandle,
     /// Позиция объекта на старте драга — точка отсчёта всех дельт.
     origin0: Vec3,
     yaw: f32,
     scale: Vec3,
+    before: WorldObject,
 }
 
 /// Дельта вдоль оси из луча указателя: луч пересекает плоскость драга,
@@ -390,7 +761,7 @@ fn point_in_quad(p: egui::Pos2, quad: &[egui::Pos2; 4]) -> bool {
 /// пересечение (луч через [`World::screen_ray`], тот же, что у пробы).
 /// egui работает в points, вся гизмо-математика — в физических пикселях:
 /// на границе умножаем/делим на pixels_per_point.
-fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, drag: &mut Option<GizmoDrag>) {
+fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut EditorSession) {
     let ppp = ctx.pixels_per_point();
     // egui 0.36: экранная область — Option в raw input (вьюпорт-модель).
     let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return; };
@@ -427,7 +798,7 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, drag: &mut Optio
 
     let pointer = ctx.input(|i| i.pointer.hover_pos().map(|p| p * ppp));
     let ctrl = ctx.input(|i| i.modifiers.ctrl);
-    let dragging = drag.as_ref().map(|d| d.handle);
+    let dragging = session.gizmo_drag.as_ref().map(|d| d.handle);
 
     // Хит-тест: оси приоритетнее квада; активный драг всегда подсвечен.
     let hovered = pointer.and_then(|p| {
@@ -486,11 +857,19 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, drag: &mut Optio
                 let resp = ui.allocate_rect(rect, egui::Sense::drag());
                 if resp.drag_started() {
                     if let Some(h) = hovered {
-                        *drag = Some(GizmoDrag { handle: h, origin0: origin, yaw, scale });
+                        session.gizmo_drag = Some(GizmoDrag {
+                            handle: h,
+                            origin0: origin,
+                            yaw,
+                            scale,
+                            before: world.instances[idx].clone(),
+                        });
                     }
                 }
                 if resp.dragged() {
-                    if let (Some(d), Some(p)) = (drag.as_mut(), pointer) {
+                    if let (Some(d), Some(p)) =
+                        (session.gizmo_drag.as_mut(), pointer)
+                    {
                         let (ro, rd) =
                             world.screen_ray((p.x, p.y), (w as u32, h as u32), FOV_DEG, NEAR, FAR);
                         let new_pos = match d.handle {
@@ -513,23 +892,17 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, drag: &mut Optio
                     }
                 }
                 if resp.drag_stopped() {
-                    // Этап 5: здесь ляжет команда undo (origin0 → текущая).
-                    *drag = None;
+                    // Драг целиком — одна undo-команда «было → стало»
+                    // (клик без движения историю не засоряет).
+                    if let Some(d) = session.gizmo_drag.take() {
+                        let after = world.instances[idx].clone();
+                        if d.before.instance.transform != after.instance.transform {
+                            session.push_edit(idx, d.before, after);
+                        }
+                    }
                 }
             }
         });
-}
-
-/// TRS-разбор матрицы мира: (позиция, yaw в радианах, масштаб).
-///
-/// Движок строит повороты только вокруг Y ([`trs`]), поэтому из полного
-/// кватерниона достаётся только yaw (EulerRot::YXZ) — для всех сцен, собранных
-/// из файла, это точное обратное преобразование.
-pub fn decompose_trs(m: glam::Mat4) -> (Vec3, f32, Vec3) {
-    let (scale, rot, pos) = m.to_scale_rotation_translation();
-    // glam возвращает углы В ПОРЯДКЕ ИМЕНИ варианта: YXZ → (y, x, z).
-    let (yaw, _, _) = rot.to_euler(glam::EulerRot::YXZ);
-    (pos, yaw, scale)
 }
 
 /// Линейный канал → sRGB (для color picker egui, который оперирует
@@ -564,15 +937,22 @@ fn drag_vec3(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32) -> bool {
 }
 
 /// Инспектор объекта: правки собираются на локальных копиях, применяются
-/// одним &mut-заёмом мира (иначе borrow-конфликт с touch()).
-fn inspect_object(ui: &mut egui::Ui, world: &mut World, idx: usize) {
+/// одним &mut-заёмом мира (иначе borrow-конфликт с touch()) и уходят в
+/// историю undo (этап 5, со слиянием непрерывных цепочек ползунков).
+fn inspect_object(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    idx: usize,
+    session: &mut EditorSession,
+) {
     let Some(obj) = world.instances.get(idx) else { return };
-    // Снимок состояния (MaterialSnapshot Copy — копия дешёвая).
-    let name = obj.name.clone();
-    let (mut pos, yaw, mut scale) = decompose_trs(obj.instance.transform);
+    // Снимок «до» — и данные для полей, и заготовка undo-команды.
+    let before = obj.clone();
+    let name = before.name.clone();
+    let (mut pos, yaw, mut scale) = decompose_trs(before.instance.transform);
     let mut yaw_deg = yaw.to_degrees();
-    let mut mat = obj.instance.material;
-    let mut transparent = obj.instance.transparent;
+    let mut mat = before.instance.material;
+    let mut transparent = before.instance.transparent;
     let animated = world.hopper_index == Some(idx);
     drop(obj);
 
@@ -635,21 +1015,26 @@ fn inspect_object(ui: &mut egui::Ui, world: &mut World, idx: usize) {
         ui.small("⚠ объект анимируется — transform перезаписывается каждый кадр");
     }
 
-    // Применение: один &mut-заём, transform пересобирается целиком.
+    // Применение: один &mut-заём, transform пересобирается целиком;
+    // итог уходит в историю (непрерывные ползунки сливаются в один шаг).
     if dirty_name || dirty_transform || dirty_material {
-        let obj = &mut world.instances[idx];
-        if dirty_name && !name_edit.trim().is_empty() {
-            obj.name = name_edit;
+        {
+            let obj = &mut world.instances[idx];
+            if dirty_name && !name_edit.trim().is_empty() {
+                obj.name = name_edit;
+            }
+            if dirty_transform {
+                let transform = trs(pos, yaw_deg.to_radians(), scale);
+                obj.instance.transform = transform;
+                obj.instance.prev_transform = transform;
+            }
+            if dirty_material {
+                obj.instance.material = mat;
+                obj.instance.transparent = transparent;
+            }
         }
-        if dirty_transform {
-            let transform = trs(pos, yaw_deg.to_radians(), scale);
-            obj.instance.transform = transform;
-            obj.instance.prev_transform = transform;
-        }
-        if dirty_material {
-            obj.instance.material = mat;
-            obj.instance.transparent = transparent;
-        }
+        let after = world.instances[idx].clone();
+        session.push_edit(idx, before, after);
         world.touch();
     }
 }
@@ -667,8 +1052,10 @@ fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        UiFrame, axis_delta, decompose_trs, lin2srgb, plane_xz_delta, snap, srgb2lin, to_screen,
+        EditorSession, UiFrame, axis_delta, decompose_trs, lin2srgb, plane_xz_delta, snap,
+        srgb2lin, to_screen, trs,
     };
+    use crate::scene::SceneMesh;
     use crate::world::{FOV_DEG, World};
     use glam::Vec3;
 
@@ -771,5 +1158,122 @@ mod tests {
         let px = to_screen(proj * view, w, h, world.camera_target).expect("цель перед камерой");
         assert!((px.x - w / 2.0).abs() < 0.5, "x: {}", px.x);
         assert!((px.y - h / 2.0).abs() < 0.5, "y: {}", px.y);
+    }
+
+    /// Пустая сессия для командных тестов (конструктор требует окно —
+    /// egui_winit::State без winit не построить).
+    fn test_session() -> EditorSession {
+        EditorSession {
+            visible: true,
+            selected: None,
+            scene_path: String::new(),
+            spawned: 0,
+            gizmo_drag: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            fps_ema: 0.0,
+        }
+    }
+
+    /// Undo/redo (этап 5): Add → Edit → Delete полностью разворачиваются
+    /// в исходную сцену и повторяются заново (LIFO-консистентность индексов).
+    #[test]
+    fn commands_undo_redo_round_trip() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let original_len = world.instances.len();
+        let original_names: Vec<String> =
+            world.instances.iter().map(|o| o.name.clone()).collect();
+        let mut session = test_session();
+
+        // Add → Edit → Delete.
+        session.add_object(&mut world, (1280.0, 720.0), SceneMesh::Cube);
+        let added = session.selected.expect("новый объект выделен");
+        let before = world.instances[added].clone();
+        world.instances[added].instance.transform =
+            trs(Vec3::new(4.0, 0.5, 4.0), 0.0, Vec3::ONE);
+        let after = world.instances[added].clone();
+        session.push_edit(added, before, after);
+        session.selected = Some(0);
+        session.delete_selected(&mut world); // удалили [0] Пол
+
+        assert_eq!(
+            world.instances.len(),
+            original_len,
+            "добавление и удаление уравновесились"
+        );
+
+        // Полный undo — исходная сцена.
+        while !session.undo.is_empty() {
+            session.undo(&mut world);
+        }
+        assert_eq!(world.instances.len(), original_len);
+        let names: Vec<String> = world.instances.iter().map(|o| o.name.clone()).collect();
+        assert_eq!(names, original_names, "undo вернул исходную сцену");
+
+        // Полный redo — снова состояние после трёх шагов.
+        while !session.redo.is_empty() {
+            session.redo(&mut world);
+        }
+        assert_eq!(world.instances.len(), original_len);
+        assert_eq!(world.instances[0].name, "Глиняный куб", "Пол удалён");
+        assert_eq!(
+            world.instances.last().unwrap().name,
+            "Куб 1",
+            "заспавненный куб в конце списка"
+        );
+    }
+
+    /// Непрерывные правки (драг гизмо, ползунки) сливаются в одну команду:
+    /// серия push_edit с цепочкой «стало == было» даёт один шаг истории.
+    #[test]
+    fn push_edit_coalesces_continuous_edits() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let idx = 1;
+
+        let before1 = world.instances[idx].clone();
+        world.instances[idx].instance.transform = trs(Vec3::new(1.0, 0.8, 0.0), 0.6, Vec3::ONE);
+        let after1 = world.instances[idx].clone();
+        session.push_edit(idx, before1, after1);
+
+        let before2 = world.instances[idx].clone();
+        world.instances[idx].instance.transform = trs(Vec3::new(2.0, 0.8, 0.0), 0.6, Vec3::ONE);
+        let after2 = world.instances[idx].clone();
+        session.push_edit(idx, before2, after2);
+
+        assert_eq!(session.undo.len(), 1, "цепочка слита в одну команду");
+
+        // Один undo возвращает объект в исходное положение.
+        session.undo(&mut world);
+        let (pos, _, _) = decompose_trs(world.instances[idx].instance.transform);
+        assert_eq!(pos, Vec3::new(0.0, 0.8, 0.0), "один undo — исходная позиция");
+    }
+
+    /// Load сцены сбрасывает историю и выделение (индексы прежнего мира
+    /// недействительны).
+    #[test]
+    fn load_scene_resets_history_and_selection() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        session.selected = Some(0);
+        session.add_object(&mut world, (1280.0, 720.0), SceneMesh::Sphere);
+        assert!(!session.undo.is_empty());
+
+        session.scene_path = "nonexistent-scene.ron".into();
+        session.load_scene(&mut world); // файла нет — мир не заменяется
+        assert_eq!(session.undo.len(), 1, "неудачная загрузка историю не трогает");
+
+        // Успешная загрузка (файл демо-сцены из репозитория).
+        session.scene_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join(crate::scene::DEFAULT_SCENE_PATH)
+            .to_string_lossy()
+            .into_owned();
+        session.load_scene(&mut world);
+        assert!(session.undo.is_empty(), "история сброшена");
+        assert!(session.selected.is_none(), "выделение сброшено");
+        assert_eq!(world.instances.len(), 9, "демо-сцена без камней теста");
     }
 }

@@ -13,7 +13,7 @@
 use std::fs;
 use std::path::Path;
 
-use glam::vec3;
+use glam::{Mat4, vec3};
 use serde::{Deserialize, Serialize};
 
 use graphon_render::mesh::MeshId;
@@ -22,7 +22,7 @@ use graphon_render::snapshot::{
     MAX_POINT_LIGHTS,
 };
 
-use crate::world::{MeshInstance, PointLight, stain, trs};
+use crate::world::{MeshInstance, PointLight, World, stain, trs};
 
 /// Сцена по умолчанию (путь относительно CWD; переопределяется
 /// переменной `GRAPHON_SCENE`).
@@ -65,6 +65,29 @@ impl From<SceneMesh> for MeshId {
             SceneMesh::Sphere => MeshId::Sphere,
         }
     }
+}
+
+impl From<MeshId> for SceneMesh {
+    fn from(value: MeshId) -> Self {
+        match value {
+            MeshId::Plane => SceneMesh::Plane,
+            MeshId::Cube => SceneMesh::Cube,
+            MeshId::Sphere => SceneMesh::Sphere,
+        }
+    }
+}
+
+/// TRS-разбор матрицы мира: (позиция, yaw в радианах, масштаб).
+///
+/// Движок строит повороты только вокруг Y ([`trs`]), поэтому из полного
+/// кватерниона достаётся только yaw (EulerRot::YXZ) — для всех сцен, собранных
+/// из файла, это точное обратное преобразование.
+pub fn decompose_trs(m: Mat4) -> (glam::Vec3, f32, glam::Vec3) {
+    use glam::EulerRot;
+    let (scale, rot, pos) = m.to_scale_rotation_translation();
+    // glam возвращает углы В ПОРЯДКЕ ИМЕНИ варианта: YXZ → (y, x, z).
+    let (yaw, _, _) = rot.to_euler(EulerRot::YXZ);
+    (pos, yaw, scale)
 }
 
 /// Объект сцены: TRS-трансформация + материал.
@@ -393,8 +416,10 @@ impl SceneData {
             .iter()
             .map(|l| PointLight {
                 position: vec3(l.pos[0], l.pos[1], l.pos[2]),
-                color: vec3(l.color[0], l.color[1], l.color[2]) * l.intensity,
+                color: vec3(l.color[0], l.color[1], l.color[2]),
+                intensity: l.intensity,
                 radius: l.radius,
+                pulse: 1.0,
             })
             .collect()
     }
@@ -436,6 +461,91 @@ impl SceneData {
                 )
             })
             .collect()
+    }
+
+    /// Сборка сцены из живого мира (Ctrl+S редактора, этап 5).
+    ///
+    /// Контент снимается как есть: трансформы разбираются в TRS (объекты
+    /// собраны `trs()` — разбор точен), огни — в авторском виде (цвет без
+    /// интенсивности, пульс не захватывается: он в отдельном множителе).
+    /// Нюансы: имена огней не хранятся в мире — генерируются «Огонь N»;
+    /// ambient сохраняется с gain 1.0 (мир держит уже умноженный заполняющий
+    /// свет); направление солнца — уже нормализованное (допустимо: загрузка
+    /// нормализует повторно).
+    pub fn from_world(world: &World) -> Self {
+        let (orbit_radius, height, target) = world.orbit_camera();
+        Self {
+            name: world.scene_name.clone(),
+            camera: SceneCamera {
+                orbit_radius,
+                height,
+                target: [target.x, target.y, target.z],
+            },
+            objects: world
+                .instances
+                .iter()
+                .map(|o| {
+                    let (pos, yaw, scale) = decompose_trs(o.instance.transform);
+                    let m = o.instance.material;
+                    SceneObject {
+                        name: o.name.clone(),
+                        mesh: SceneMesh::from(o.instance.mesh),
+                        pos: [pos.x, pos.y, pos.z],
+                        rot_y: yaw,
+                        scale: [scale.x, scale.y, scale.z],
+                        material: SceneMaterial {
+                            albedo: [m.albedo.x, m.albedo.y, m.albedo.z],
+                            roughness: m.roughness,
+                            metalness: m.metalness,
+                            emissive: m.emissive_intensity,
+                            checker: m.checker,
+                            transmission: m.transmission,
+                            ior: m.ior,
+                        },
+                        transparent: o.instance.transparent,
+                    }
+                })
+                .collect(),
+            lights: world
+                .lights
+                .iter()
+                .enumerate()
+                .map(|(i, l)| SceneLight {
+                    name: format!("Огонь {i}"),
+                    pos: [l.position.x, l.position.y, l.position.z],
+                    color: [l.color.x, l.color.y, l.color.z],
+                    intensity: l.intensity,
+                    radius: l.radius,
+                })
+                .collect(),
+            sun: SceneSun {
+                dir: [world.sun.dir_to_light.x, world.sun.dir_to_light.y, world.sun.dir_to_light.z],
+                color: [world.sun.color.x, world.sun.color.y, world.sun.color.z],
+                intensity: world.sun.intensity,
+            },
+            ambient: SceneAmbient {
+                sky: [world.ambient_sky.x, world.ambient_sky.y, world.ambient_sky.z],
+                sky_gain: 1.0,
+                ground: [world.ambient_ground.x, world.ambient_ground.y, world.ambient_ground.z],
+                ground_gain: 1.0,
+            },
+            decals: world
+                .decals
+                .iter()
+                .map(|d| {
+                    // stain(): model = T(center)·S(d, 0.08, d) — центр из
+                    // колонки переноса, диаметр из длины X-колонны масштаба.
+                    let c = d.model.w_axis.truncate();
+                    SceneDecal {
+                        center: [c.x, c.y, c.z],
+                        diameter: d.model.x_axis.truncate().length(),
+                        color: [d.color.x, d.color.y, d.color.z],
+                        alpha: d.alpha,
+                        roughness: d.roughness,
+                    }
+                })
+                .collect(),
+        }
     }
 }
 
@@ -547,5 +657,80 @@ mod tests {
     fn broken_ron_reports_error() {
         let err = SceneData::from_ron("( objects: [ обрыв").unwrap_err();
         assert!(!err.is_empty(), "ошибка не пустая");
+    }
+
+    /// Мир → сцена → мир: контент бит-в-бит (этап 5, Ctrl+S/Ctrl+O).
+    /// Трансформы собраны trs() — декомпозиция в TRS точна; огни хранят
+    /// авторские цвет/интенсивность (пульс — отдельный множитель); декали
+    /// восстанавливаются из матриц; ambient — с gain 1.0 (см. from_world).
+    #[test]
+    fn world_to_scene_round_trip() {
+        let world = World::from_scene(&SceneData::demo());
+        let scene = SceneData::from_world(&world);
+        scene.validate().expect("сцена из мира в капах");
+        let back = World::from_scene(&scene);
+
+        assert_eq!(back.scene_name, world.scene_name);
+        assert_eq!(back.instances.len(), world.instances.len());
+        for (a, b) in world.instances.iter().zip(&back.instances) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.instance.mesh, b.instance.mesh);
+            // Декомпозиция кватерниона даёт ~1 ulp на синусах поворота —
+            // сравниваем с допуском (субпиксельно, картинка идентична).
+            assert!(
+                a.instance.transform.abs_diff_eq(b.instance.transform, 1e-4),
+                "{}: {:?} vs {:?}",
+                a.name,
+                a.instance.transform,
+                b.instance.transform
+            );
+            assert_eq!(
+                format!("{:?}", a.instance.material),
+                format!("{:?}", b.instance.material),
+                "{}",
+                a.name
+            );
+            assert_eq!(a.instance.transparent, b.instance.transparent);
+        }
+        assert_eq!(back.lights.len(), world.lights.len());
+        for (a, b) in world.lights.iter().zip(&back.lights) {
+            assert_eq!(a.position, b.position);
+            assert_eq!(a.color, b.color, "авторский цвет огня");
+            assert_eq!(a.intensity, b.intensity);
+            assert_eq!(a.radius, b.radius);
+        }
+        assert_eq!(back.sun.dir_to_light, world.sun.dir_to_light);
+        assert_eq!(back.sun.color, world.sun.color);
+        assert_eq!(back.ambient_sky, world.ambient_sky, "ambient не теряется");
+        assert_eq!(back.ambient_ground, world.ambient_ground);
+        assert_eq!(back.decals.len(), world.decals.len());
+        for (a, b) in world.decals.iter().zip(&back.decals) {
+            assert_eq!(a.model, b.model, "декаль восстановлена из матрицы");
+            assert_eq!(a.color, b.color);
+        }
+        assert_eq!(back.orbit_camera(), world.orbit_camera());
+    }
+
+    /// Сохранение живого мира в RON и загрузка обратно — файл читается и
+    /// совпадает со сборкой (инвариант Ctrl+S → перезапуск → Ctrl+O).
+    #[test]
+    fn saved_world_file_reload_identical() {
+        let world = World::from_scene(&SceneData::demo());
+        // Имитируем правку редактора: сдвиг объекта и новый цвет.
+        let mut world = world;
+        world.instances[2].instance.transform =
+            trs(glam::vec3(5.0, 2.0, -1.0), 0.7, glam::Vec3::ONE);
+        world.instances[2].instance.material.albedo = glam::vec3(0.9, 0.1, 0.2);
+
+        let scene = SceneData::from_world(&world);
+        let text = scene.to_ron_pretty().unwrap();
+        let reloaded = SceneData::from_ron(&text).unwrap();
+        let back = World::from_scene(&reloaded);
+
+        assert!(
+            back.instances[2].instance.transform.abs_diff_eq(world.instances[2].instance.transform, 1e-4),
+            "трансформ восстановлен (допуск 1 ulp кватерниона)"
+        );
+        assert_eq!(back.instances[2].instance.material.albedo, world.instances[2].instance.material.albedo);
     }
 }
