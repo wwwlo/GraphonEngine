@@ -1091,6 +1091,15 @@ fn inspect_object(
     if ui.checkbox(&mut transparent, "Прозрачный (стекло)").changed() {
         dirty_material = true;
     }
+    // Текстура пока только для чтения (путь задаётся в файле сцены).
+    ui.label(format!(
+        "Текстура: {}",
+        if mat.texture == 0 {
+            "нет".to_string()
+        } else {
+            world.textures.name_of(mat.texture).to_string()
+        }
+    ));
     if animated {
         ui.separator();
         ui.small("⚠ объект анимируется — transform перезаписывается каждый кадр");

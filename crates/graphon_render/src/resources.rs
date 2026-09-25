@@ -12,7 +12,7 @@ use wgpu::{
     BufferBinding, BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState,
     ColorWrites, CompareFunction, DepthStencilState, Device, Extent3d, FilterMode, FragmentState,
     MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, Queue,
     ShaderModuleDescriptor, ShaderSource, Texture, TextureDescriptor, TextureDimension,
     TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
     TextureViewDimension, VertexState,
@@ -551,6 +551,9 @@ pub struct FrameResources {
     /// Сэмпл текущего кадра (cs_trace → cs_resolve), слот = пиксель.
     pub pt_sample: Buffer,
     frame_group: BindGroup,
+    /// Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
+    material_tex: Texture,
+    textures_uploaded: usize,
     frame_group_compute: BindGroup,
     /// Геометрия по мешу: динамический offset на регион списка видимых.
     geometry_groups: Vec<BindGroup>,
@@ -620,6 +623,23 @@ impl FrameResources {
                         has_dynamic_offset: false,
                         min_binding_size: BufferSize::new(4),
                     },
+                    count: None,
+                },
+                // Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -2070,6 +2090,35 @@ impl FrameResources {
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        // Альбедо-текстуры материалов (этап 7b): массив MAX_TEXTURES слоёв
+        // одной размерности; заливка ленивая из библиотеки снапшота
+        // (ensure_textures), слой 0 инициализирован белым.
+        let material_tex = device.create_texture(&TextureDescriptor {
+            label: Some("material textures"),
+            size: Extent3d {
+                width: crate::textures::TEXTURE_SIZE,
+                height: crate::textures::TEXTURE_SIZE,
+                depth_or_array_layers: crate::textures::MAX_TEXTURES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let material_tex_view = material_tex.create_view(&TextureViewDescriptor {
+            label: Some("material textures view"),
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let material_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("material sampler"),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
         let frame_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group"),
             layout: &bgl_frame,
@@ -2077,6 +2126,8 @@ impl FrameResources {
                 BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
                 BindGroupEntry { binding: 1, resource: lights_buffer.as_entire_binding() },
                 BindGroupEntry { binding: 2, resource: cluster_buffer.as_entire_binding() },
+                BindGroupEntry { binding: 3, resource: BindingResource::TextureView(&material_tex_view) },
+                BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&material_sampler) },
             ],
         });
         let frame_group_compute = device.create_bind_group(&BindGroupDescriptor {
@@ -2308,6 +2359,8 @@ impl FrameResources {
             pt_sq_b,
             pt_sample,
             frame_group,
+            material_tex,
+            textures_uploaded: 0,
             frame_group_compute,
             geometry_groups,
             cull_group,
@@ -2939,6 +2992,34 @@ impl FrameResources {
     /// GPU-буферы меша (к моменту пассов `ensure_meshes` уже отработал).
     pub fn mesh(&self, id: MeshId) -> &GpuMesh {
         &self.meshes[&id]
+    }
+
+    /// Ленивая заливка слоёв текстурного массива из библиотеки снапшота
+    /// (этап 7b): слой = индекс записи (0 — белый, заливается как прочие).
+    pub fn ensure_textures(&mut self, queue: &Queue, library: &crate::textures::TextureLibrary) {
+        for i in self.textures_uploaded..library.len().min(crate::textures::MAX_TEXTURES) {
+            let rgba = &library.asset(i).rgba;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.material_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(crate::textures::TEXTURE_SIZE * 4),
+                    rows_per_image: Some(crate::textures::TEXTURE_SIZE),
+                },
+                Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.textures_uploaded = library.len().min(crate::textures::MAX_TEXTURES);
     }
 
     /// Группа compute-куллинга (чтение инстансов, запись cull-буфера).

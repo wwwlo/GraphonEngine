@@ -1,0 +1,126 @@
+//! Текстуры материалов (этап 7b): библиотека декодированных RGBA-изображений.
+//!
+//! Рендер держит ОДНУ texture_2d_array (слой 0 — белый «нет текстуры»,
+//! дальше — текстуры сцены); материал ссылается на слой через
+//! `MaterialSnapshot.texture` (поле info.w записи инстанса). Все слои одной
+//! размерности [`TEXTURE_SIZE`]² (текстурные массивы wgpu требуют одинаковых
+//! размеров — при загрузке делается nearest-ресемплинг), лимит слоёв —
+//! [`MAX_TEXTURES`]. Приложение декодирует файлы (PNG) и кладёт готовые
+//! RGBA-пиксели — graphon_render остаётся без кодеков.
+
+/// Сторона квадратной текстуры материала.
+pub const TEXTURE_SIZE: u32 = 512;
+/// Кап слоёв: слой 0 — служебный белый.
+pub const MAX_TEXTURES: usize = 16;
+
+/// Один текстурный ассет: RGBA8, уже [`TEXTURE_SIZE`]².
+pub struct TextureAsset {
+    /// Имя из сцены (путь файла) — ключ библиотеки.
+    pub name: String,
+    pub rgba: Vec<u8>,
+}
+
+/// Библиотека текстур: слой текстурного массива = индекс + 1 (0 — белый).
+#[derive(Default)]
+pub struct TextureLibrary {
+    assets: Vec<TextureAsset>,
+}
+
+impl TextureLibrary {
+    /// Библиотека со слоем 0 (белый) — материалы без текстуры ссылаются на него.
+    pub fn with_white_layer() -> Self {
+        Self {
+            assets: vec![TextureAsset {
+                name: "white".into(),
+                rgba: vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize],
+            }],
+        }
+    }
+
+    /// Добавляет текстуру (RGBA8 любого размера) с nearest-ресемплингом до
+    /// квадратной [`TEXTURE_SIZE`]. Возвращает номер слоя для материала.
+    pub fn push(&mut self, name: String, rgba: &[u8], w: u32, h: u32) -> u32 {
+        assert_eq!(w as usize * h as usize * 4, rgba.len(), "rgba размер");
+        let resized = if w == TEXTURE_SIZE && h == TEXTURE_SIZE {
+            rgba.to_vec()
+        } else {
+            resample_nearest(rgba, w, h, TEXTURE_SIZE, TEXTURE_SIZE)
+        };
+        self.assets.push(TextureAsset { name, rgba: resized });
+        self.assets.len() as u32 - 1
+    }
+
+    pub fn len(&self) -> usize {
+        self.assets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.assets.is_empty()
+    }
+
+    /// Пиксели слоя-записи (индексация как в библиотеке, слой = индекс).
+    pub fn asset(&self, index: usize) -> &TextureAsset {
+        &self.assets[index]
+    }
+
+    /// Имя по слою материала (0 = белый «нет текстуры»).
+    pub fn name_of(&self, layer: u32) -> &str {
+        self.assets
+            .get(layer as usize)
+            .map(|a| a.name.as_str())
+            .unwrap_or("white")
+    }
+
+    /// Слой по имени сцены; None — имя неизвестно.
+    pub fn id_of(&self, name: &str) -> Option<u32> {
+        self.assets.iter().position(|a| a.name == name).map(|i| i as u32)
+    }
+}
+
+/// Nearest-ресемплинг RGBA8 (без зависимостей; для альбедо-текстур
+/// редактора качества достаточно).
+fn resample_nearest(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((dw * dh * 4) as usize);
+    for y in 0..dh {
+        let sy = (y * sh / dh).min(sh - 1);
+        for x in 0..dw {
+            let sx = (x * sw / dw).min(sw - 1);
+            let s = ((sy * sw + sx) * 4) as usize;
+            out.extend_from_slice(&src[s..s + 4]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Слой 0 — белый; push возвращает слои по порядку; id_of/name_of согласованы.
+    #[test]
+    fn library_layers_are_stable() {
+        let mut lib = TextureLibrary::with_white_layer();
+        assert_eq!(lib.len(), 1);
+        assert_eq!(lib.name_of(0), "white");
+
+        // 1×1 красная текстура → ресемплинг до 512² слоя 1.
+        let red = [255u8, 0, 0, 255];
+        let layer = lib.push("red".into(), &red, 1, 1);
+        assert_eq!(layer, 1, "первый пользовательский слой = 1");
+        assert_eq!(lib.id_of("red"), Some(1));
+        assert_eq!(lib.name_of(1), "red");
+        assert_eq!(lib.id_of("нет"), None);
+
+        let pixels = lib.asset(0).rgba.len();
+        assert_eq!(pixels, (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize);
+        // Красный растянут: первая пиксельная четвёрка красная.
+        assert_eq!(&lib.asset(1).rgba[..4], &[255, 0, 0, 255]);
+    }
+
+    /// Ресемплинг: апскейл 1×1 → 2×2 дублирует пиксель.
+    #[test]
+    fn resample_nearest_scales() {
+        let out = resample_nearest(&[1, 2, 3, 255], 1, 1, 2, 2);
+        assert_eq!(out, vec![1u8, 2, 3, 255].repeat(4));
+    }
+}

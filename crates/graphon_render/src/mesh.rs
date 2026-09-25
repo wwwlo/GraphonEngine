@@ -27,7 +27,7 @@ impl MeshId {
 
 /// Геометрия в CPU-памяти, готовая к загрузке.
 pub struct CpuMesh {
-    pub vertices: Vec<[f32; 6]>, // pos.xyz, normal.xyz
+    pub vertices: Vec<[f32; 8]>, // pos.xyz, normal.xyz, uv.xy (этап 7b)
     pub indices: Vec<u32>,
 }
 
@@ -163,14 +163,15 @@ pub struct GpuMesh {
     pub index_count: u32,
 }
 
-/// Vertex-буферный лейаут: pos (loc0), normal (loc1).
+/// Vertex-буферный лейаут: pos (loc0), normal (loc1), uv (loc2, этап 7b).
 pub fn vertex_layout() -> VertexBufferLayout<'static> {
     VertexBufferLayout {
-        array_stride: 24,
+        array_stride: 32,
         step_mode: VertexStepMode::Vertex,
         attributes: &[
             VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
             VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
+            VertexAttribute { offset: 24, shader_location: 2, format: VertexFormat::Float32x2 },
         ],
     }
 }
@@ -179,10 +180,10 @@ pub fn vertex_layout() -> VertexBufferLayout<'static> {
 pub fn plane() -> CpuMesh {
     CpuMesh {
         vertices: vec![
-            [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0],
-            [0.5, 0.0, -0.5, 0.0, 1.0, 0.0],
-            [0.5, 0.0, 0.5, 0.0, 1.0, 0.0],
-            [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0],
+            [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0],
+            [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0],
+            [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0],
         ],
         indices: vec![0, 1, 2, 0, 2, 3],
     }
@@ -206,11 +207,14 @@ pub fn cube() -> CpuMesh {
 
     let mut vertices = Vec::with_capacity(24);
     let mut indices = Vec::with_capacity(36);
+    // UV грани: каждый квад разворачивается в 0..1 — текстуры кубов без
+    // атласа натягиваются на грань целиком.
+    let face_uv: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     for (quad, normal) in faces {
         let base = vertices.len() as u32;
-        for &i in &quad {
-            let p = positions[i];
-            vertices.push([p[0], p[1], p[2], normal[0], normal[1], normal[2]]);
+        for (i, &vi) in quad.iter().enumerate() {
+            let p = positions[vi];
+            vertices.push([p[0], p[1], p[2], normal[0], normal[1], normal[2], face_uv[i][0], face_uv[i][1]]);
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
@@ -229,7 +233,7 @@ pub fn sphere(segments: u32, rings: u32) -> CpuMesh {
             let theta = std::f32::consts::TAU * s as f32 / segments as f32;
             let (sin_t, cos_t) = theta.sin_cos();
             let n = [sin_p * cos_t, cos_p, sin_p * sin_t];
-            vertices.push([n[0], n[1], n[2], n[0], n[1], n[2]]);
+            vertices.push([n[0], n[1], n[2], n[0], n[1], n[2], s as f32 / segments as f32, r as f32 / rings as f32]);
         }
     }
     let mut indices = Vec::new();

@@ -6,7 +6,28 @@
 //! Отсутствующие нормали генерируются плоскими (по треугольникам, вершины
 //! дублируются) — flat-shading, честный фолбэк для нетекстурированных моделей.
 
-use graphon_render::mesh::{CpuMesh, MeshLibrary};
+use graphon_render::mesh::CpuMesh;
+
+/// Декодирование PNG в RGBA8 (текстуры материалов, этап 7b). Кодеков —
+/// минимум: PNG покрывает ассеты движка, JPG/базовые URI — позже.
+pub fn load_png_rgba(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("текстура {path}: {e}"))?;
+    let decoder = png::Decoder::new(std::io::BufReader::new(file));
+    let mut reader = decoder.read_info().map_err(|e| format!("текстура {path}: {e}"))?;
+    let mut buf = vec![0; reader.output_buffer_size().expect("размер буфера PNG")];
+    let info = reader.next_frame(&mut buf).map_err(|e| format!("текстура {path}: {e}"))?;
+    let (w, h) = (info.width, info.height);
+    let bytes = &buf[..info.buffer_size()];
+    match info.color_type {
+        png::ColorType::Rgba if info.bit_depth == png::BitDepth::Eight => {
+            Ok((bytes.to_vec(), w, h))
+        }
+        _ => Err(format!(
+            "текстура {path}: нужен RGBA8, получен {:?}/{:?}",
+            info.color_type, info.bit_depth
+        )),
+    }
+}
 
 /// Загрузка по сценовой ссылке "file:путь#имя". Возвращает (имя для
 /// библиотеки — полная ссылка, геометрия): round-trip сохранения сцены
@@ -35,6 +56,7 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String>
 
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut has_normals = true;
     for primitive in mesh.primitives() {
@@ -52,6 +74,11 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String>
                 normals.extend(std::iter::repeat([0.0, 1.0, 0.0]).take(prim_positions.len()));
             }
         }
+        // UV: TEXCOORD_0; отсутствие — (0,0) (текстура стянется в точку).
+        match reader.read_tex_coords(0) {
+            Some(t) => uvs.extend(t.into_f32()),
+            None => uvs.extend(std::iter::repeat([0.0, 0.0]).take(prim_positions.len())),
+        }
         match reader.read_indices() {
             Some(idx) => indices.extend(idx.into_u32().map(|i| i + base)),
             None => indices.extend(base..base + prim_positions.len() as u32),
@@ -65,7 +92,8 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String>
         vertices: positions
             .iter()
             .zip(&normals)
-            .map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]])
+            .zip(&uvs)
+            .map(|((p, n), t)| [p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1]])
             .collect(),
         indices,
     };
@@ -76,7 +104,8 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String>
 }
 
 /// Плоские нормали: вершины дублируются по треугольникам, нормаль = нормаль
-/// грани. Используется, когда в файле нормалей нет.
+/// грани. Используется, когда в файле нормалей нет. UV переносятся с
+/// исходных вершин.
 fn flat_shade(cpu: &CpuMesh) -> CpuMesh {
     let mut vertices = Vec::with_capacity(cpu.indices.len());
     let mut indices = Vec::with_capacity(cpu.indices.len());
@@ -95,7 +124,7 @@ fn flat_shade(cpu: &CpuMesh) -> CpuMesh {
         n = [n[0] / len, n[1] / len, n[2] / len];
         let base = vertices.len() as u32;
         for v in [a, b, c] {
-            vertices.push([v[0], v[1], v[2], n[0], n[1], n[2]]);
+            vertices.push([v[0], v[1], v[2], n[0], n[1], n[2], v[6], v[7]]);
         }
         indices.extend_from_slice(&[base, base + 1, base + 2]);
     }
@@ -105,6 +134,7 @@ fn flat_shade(cpu: &CpuMesh) -> CpuMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use graphon_render::mesh::MeshLibrary;
     use std::path::Path;
 
     /// Путь до ассета от корня репозитория (CWD тестов = crates/graphon_app).

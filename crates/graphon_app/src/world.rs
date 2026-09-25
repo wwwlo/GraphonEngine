@@ -6,6 +6,7 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3, vec3};
 
 use graphon_render::mesh::{MeshId, MeshLibrary, MAX_MESHES};
+use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, InstanceSnapshot, LightSnapshot,
     MaterialSnapshot, RenderSnapshot,
@@ -117,6 +118,8 @@ pub struct World {
     pub scene_path: String,
     /// Библиотека мешей сцены (этап 7): процедурные + файловые (glTF).
     pub meshes: Arc<MeshLibrary>,
+    /// Библиотека альбедо-текстур (этап 7b): слой 0 — белый.
+    pub textures: Arc<TextureLibrary>,
     pub time_s: f32,
     camera_orbit_radius: f32,
     camera_height: f32,
@@ -309,8 +312,24 @@ impl World {
                 Err(e) => log::warn!("{e} — объект получит куб-заглушку"),
             }
         }
+        // Текстуры материалов (этап 7b): белый слой 0 + PNG из сцены.
+        let mut textures = TextureLibrary::with_white_layer();
+        for tex_ref in scene.texture_refs() {
+            if textures.len() >= graphon_render::textures::MAX_TEXTURES {
+                log::warn!("кап текстур исчерпан — «{tex_ref}» пропущена");
+                continue;
+            }
+            match crate::gltf::load_png_rgba(tex_ref) {
+                Ok((rgba, w, h)) => {
+                    log::info!("текстура «{tex_ref}»: {w}×{h} → слой {}", textures.len());
+                    textures.push(tex_ref.to_string(), &rgba, w, h);
+                }
+                Err(e) => log::warn!("{e} — материал останется без текстуры"),
+            }
+        }
+        let textures = Arc::new(textures);
         let instances: Vec<WorldObject> = scene
-            .to_instances(&library)
+            .to_instances(&library, &textures)
             .into_iter()
             .map(|(name, instance)| WorldObject { name, instance })
             .collect();
@@ -319,6 +338,7 @@ impl World {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
             meshes: Arc::new(library),
+            textures,
             time_s: 0.0,
             camera_orbit_radius: scene.camera.orbit_radius,
             camera_height: scene.camera.height,
@@ -422,6 +442,7 @@ impl World {
                 checker: false,
                 transmission: 0.0,
                 ior: 1.5,
+                texture: 0,
             },
             MaterialSnapshot {
                 albedo: vec3(0.30, 0.34, 0.44),
@@ -431,6 +452,7 @@ impl World {
                 checker: false,
                 transmission: 0.0,
                 ior: 1.5,
+                texture: 0,
             },
             MaterialSnapshot {
                 albedo: vec3(0.46, 0.38, 0.30),
@@ -440,6 +462,7 @@ impl World {
                 checker: false,
                 transmission: 0.0,
                 ior: 1.5,
+                texture: 0,
             },
         ];
         let mut placed = 0;
@@ -598,6 +621,7 @@ impl World {
         RenderSnapshot {
             time_s: self.time_s,
             meshes: self.meshes.clone(),
+            textures: self.textures.clone(),
             camera: CameraSnapshot {
                 position,
                 view,

@@ -288,7 +288,7 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
         instance.mesh.0 as f32,
         0.0,
         if instance.transparent { 1.0 } else { 0.0 },
-        0.0,
+        instance.material.texture as f32,
     ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
@@ -651,7 +651,9 @@ impl Renderer {
 
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
+        // Текстурные слои — так же (этап 7b).
         self.resources.ensure_meshes(device, &snapshot.meshes);
+        self.resources.ensure_textures(queue, &snapshot.textures);
 
         // Кластерные битмаски света (фаза 3, приём Bevy).
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
@@ -861,6 +863,7 @@ mod pt_scene_tests {
         RenderSnapshot {
             time_s: 0.0,
             meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
+            textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             camera: CameraSnapshot {
                 position: Vec3::ZERO,
                 view: Mat4::IDENTITY,

@@ -11,5 +11,5 @@ struct Object {
     params: vec4f,      // roughness, metalness, emissive_intensity, checker
     params2: vec4f,     // transmission, ior — webray-материалы (резерв yz)
     bounds: vec4f,      // center.xyz, radius — консервативная сфера куллинга
-    info: vec4f,        // x = индекс меша, z = transparent (1 = forward-пасс)
+    info: vec4f,        // x = индекс меша, w = слой альбедо-текстуры, z = transparent (1 = forward-пасс)
 };

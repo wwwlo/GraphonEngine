@@ -8,6 +8,7 @@ use glam::{Mat4, Vec3};
 
 use crate::debug_view::DebugView;
 use crate::mesh::{MeshId, MeshLibrary};
+use crate::textures::TextureLibrary;
 
 /// Камера на момент кадра (все матрицы предвычислены — рендер не считает).
 pub struct CameraSnapshot {
@@ -35,6 +36,9 @@ pub struct MaterialSnapshot {
     pub transmission: f32,
     /// Показатель преломления (относительный на границе воздух→материал).
     pub ior: f32,
+    /// Слой альбедо-текстуры в material-массиве (этап 7b); 0 — без текстуры
+    /// (белый слой: albedo × 1).
+    pub texture: u32,
 }
 
 impl Default for MaterialSnapshot {
@@ -47,6 +51,7 @@ impl Default for MaterialSnapshot {
             checker: false,
             transmission: 0.0,
             ior: 1.5,
+            texture: 0,
         }
     }
 }
@@ -102,6 +107,9 @@ pub struct RenderSnapshot {
     /// Библиотека мешей сцены (этап 7): Arc — клонирование дешёвое, рендер
     /// лениво заливает GPU-буферы новых мешей.
     pub meshes: Arc<MeshLibrary>,
+    /// Библиотека текстур материалов (этап 7b): декодированные RGBA, рендер
+    /// лениво заливает слои массива.
+    pub textures: Arc<TextureLibrary>,
     pub instances: Vec<InstanceSnapshot>,
     pub decals: Vec<DecalSnapshot>,
     pub sun: Option<DirectionalSnapshot>,

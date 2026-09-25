@@ -17,6 +17,7 @@ use glam::{Mat4, vec3};
 use serde::{Deserialize, Serialize};
 
 use graphon_render::mesh::{MeshId, MeshLibrary, MAX_MESHES};
+use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
     DecalSnapshot, DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES,
     MAX_POINT_LIGHTS,
@@ -98,7 +99,7 @@ pub struct SceneObject {
 }
 
 /// Материал объекта (зеркало [`MaterialSnapshot`] в авторском виде).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SceneMaterial {
     pub albedo: [f32; 3],
     #[serde(default = "default_roughness")]
@@ -116,6 +117,9 @@ pub struct SceneMaterial {
     pub transmission: f32,
     #[serde(default = "default_ior")]
     pub ior: f32,
+    /// Путь к альбедо-текстуре (PNG RGBA8, этап 7b); None — без текстуры.
+    #[serde(default)]
+    pub texture: Option<String>,
 }
 
 fn default_roughness() -> f32 {
@@ -185,6 +189,7 @@ impl SceneData {
             checker: true,
             transmission: 0.0,
             ior: 1.5,
+        texture: None,
         };
         let clay = SceneMaterial {
             albedo: [0.78, 0.36, 0.20],
@@ -194,6 +199,7 @@ impl SceneData {
             checker: false,
             transmission: 0.0,
             ior: 1.5,
+        texture: None,
         };
         let rough_blue = SceneMaterial {
             albedo: [0.18, 0.42, 0.85],
@@ -203,6 +209,7 @@ impl SceneData {
             checker: false,
             transmission: 0.0,
             ior: 1.5,
+        texture: None,
         };
         let metal = SceneMaterial {
             albedo: [0.95, 0.93, 0.90],
@@ -212,6 +219,7 @@ impl SceneData {
             checker: false,
             transmission: 0.0,
             ior: 1.5,
+        texture: None,
         };
         let glowing = SceneMaterial {
             albedo: [1.0, 0.45, 0.10],
@@ -221,6 +229,7 @@ impl SceneData {
             checker: false,
             transmission: 0.0,
             ior: 1.5,
+        texture: None,
         };
         // webray KDielectricMat: прозрачность, ior 1.5 (стекло).
         let glass = SceneMaterial {
@@ -231,15 +240,16 @@ impl SceneData {
             checker: false,
             transmission: 1.0,
             ior: 1.5,
+        texture: None,
         };
-        let obj = |name: &str, mesh: &str, pos: [f32; 3], rot_y: f32, scale: [f32; 3], material: SceneMaterial, transparent: bool| {
+        let obj = |name: &str, mesh: &str, pos: [f32; 3], rot_y: f32, scale: [f32; 3], material: &SceneMaterial, transparent: bool| {
             SceneObject {
                 name: name.to_string(),
                 mesh: mesh.to_string(),
                 pos,
                 rot_y,
                 scale,
-                material,
+                material: material.clone(),
                 transparent,
             }
         };
@@ -262,24 +272,24 @@ impl SceneData {
             },
             objects: vec![
                 // Земля-шахматка.
-                obj("Пол", "plane", [0.0, 0.0, 0.0], 0.0, [24.0, 1.0, 24.0], checker_gray, false),
+                obj("Пол", "plane", [0.0, 0.0, 0.0], 0.0, [24.0, 1.0, 24.0], &checker_gray, false),
                 // Глиняный куб.
-                obj("Глиняный куб", "cube", [0.0, 0.8, 0.0], 0.6, [1.6, 1.6, 1.6], clay, false),
+                obj("Глиняный куб", "cube", [0.0, 0.8, 0.0], 0.6, [1.6, 1.6, 1.6], &clay, false),
                 // Грубая синяя сфера.
-                obj("Синяя сфера", "sphere", [2.3, 1.0, 1.4], 0.0, [1.0, 1.0, 1.0], rough_blue, false),
+                obj("Синяя сфера", "sphere", [2.3, 1.0, 1.4], 0.0, [1.0, 1.0, 1.0], &rough_blue, false),
                 // Металлическая сфера.
-                obj("Металлическая сфера", "sphere", [-2.4, 1.0, 0.9], 0.0, [1.0, 1.0, 1.0], metal, false),
+                obj("Металлическая сфера", "sphere", [-2.4, 1.0, 0.9], 0.0, [1.0, 1.0, 1.0], &metal, false),
                 // Эмиттер (светится через MRT0 LightBuffer — приём Flax).
-                obj("Эмиттер", "sphere", [0.4, 0.35, 2.7], 0.0, [0.28, 0.28, 0.28], glowing, false),
+                obj("Эмиттер", "sphere", [0.4, 0.35, 2.7], 0.0, [0.28, 0.28, 0.28], &glowing, false),
                 // Стеклянная сфера (webray-диэлектрик): realtime — forward-пасс,
                 // прокси/path tracer — transmission=1, ior 1.5.
-                obj("Стеклянная сфера", "sphere", [-1.2, 0.85, 3.2], 0.0, [0.85, 0.85, 0.85], glass, true),
+                obj("Стеклянная сфера", "sphere", [-1.2, 0.85, 3.2], 0.0, [0.85, 0.85, 0.85], &glass, true),
                 // Дальняя стена из кубов — показывает каскады теней вдали.
-                obj("Дальний куб (запад)", "cube", [-7.0, 1.25, -6.5], 0.25, [2.5, 2.5, 2.5], clay, false),
-                obj("Дальний куб (восток)", "cube", [6.5, 1.0, -7.5], -0.4, [2.0, 2.0, 2.0], rough_blue, false),
+                obj("Дальний куб (запад)", "cube", [-7.0, 1.25, -6.5], 0.25, [2.5, 2.5, 2.5], &clay, false),
+                obj("Дальний куб (восток)", "cube", [6.5, 1.0, -7.5], -0.4, [2.0, 2.0, 2.0], &rough_blue, false),
                 // Прыгающий куб — движущийся объект для velocity/TAA. Стартовая
                 // поза = moving_cube_transform(0.0): (0, 0.85, 1.6), yaw 0.
-                obj(HOPPER_NAME, "cube", [0.0, 0.85, 1.6], 0.0, [0.9, 0.9, 0.9], clay, false),
+                obj(HOPPER_NAME, "cube", [0.0, 0.85, 1.6], 0.0, [0.9, 0.9, 0.9], &clay, false),
             ],
             lights: vec![
                 // Статичный холодный.
@@ -326,12 +336,20 @@ impl SceneData {
     }
 
     /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали,
-    /// плюс файловые меши влезают в библиотеку (3 процедурных слота заняты).
+    /// файловые меши (3 процедурных слота заняты) и текстуры (белый слой
+    /// занят).
     pub fn validate(&self) -> Result<(), String> {
         let file_refs = self.file_mesh_refs().len();
         if file_refs > MAX_MESHES - 3 {
             return Err(format!(
                 "файловых мешей {file_refs} — procedural-слоты занимают 3 из {MAX_MESHES}"
+            ));
+        }
+        let tex_refs = self.texture_refs().len();
+        if tex_refs > graphon_render::textures::MAX_TEXTURES - 1 {
+            return Err(format!(
+                "текстур {tex_refs} — белый слой занимает 1 из {}",
+                graphon_render::textures::MAX_TEXTURES
             ));
         }
         if self.objects.len() > MAX_INSTANCES {
@@ -389,7 +407,11 @@ impl SceneData {
     /// поэтому матрицы совпадают с прежним захардкоженным кодом бит-в-бит.
     /// Ссылки на меш резолвятся в библиотеке (файловые уже зарегистрированы
     /// сборщиком мира).
-    pub fn to_instances(&self, library: &MeshLibrary) -> Vec<(String, MeshInstance)> {
+    pub fn to_instances(
+        &self,
+        library: &MeshLibrary,
+        textures: &TextureLibrary,
+    ) -> Vec<(String, MeshInstance)> {
         self.objects
             .iter()
             .map(|o| {
@@ -401,12 +423,26 @@ impl SceneData {
                         mesh: resolve_mesh(library, &o.mesh),
                         transform,
                         prev_transform: transform,
-                        material: o.material.to_material(),
+                        material: o.material.to_material(textures),
                         transparent: o.transparent,
                     },
                 )
             })
             .collect()
+    }
+
+    /// Уникальные ссылки на текстуры материалов (None не считается) —
+    /// по ним сборщик мира грузит PNG в библиотеку.
+    pub fn texture_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if let Some(t) = &o.material.texture {
+                if !out.contains(&t.as_str()) {
+                    out.push(t);
+                }
+            }
+        }
+        out
     }
 
     /// Уникальные файловые ссылки на меши ("file:...") в порядке появления —
@@ -512,6 +548,11 @@ impl SceneData {
                             checker: m.checker,
                             transmission: m.transmission,
                             ior: m.ior,
+                            texture: if m.texture == 0 {
+                                None
+                            } else {
+                                Some(world.textures.name_of(m.texture).to_string())
+                            },
                         },
                         transparent: o.instance.transparent,
                     }
@@ -562,7 +603,7 @@ impl SceneData {
 
 impl SceneMaterial {
     /// Материал рендера из авторской записи.
-    fn to_material(self) -> MaterialSnapshot {
+    fn to_material(&self, textures: &TextureLibrary) -> MaterialSnapshot {
         MaterialSnapshot {
             albedo: vec3(self.albedo[0], self.albedo[1], self.albedo[2]),
             roughness: self.roughness,
@@ -571,6 +612,11 @@ impl SceneMaterial {
             checker: self.checker,
             transmission: self.transmission,
             ior: self.ior,
+            texture: self
+                .texture
+                .as_deref()
+                .and_then(|name| textures.id_of(name))
+                .unwrap_or(0),
         }
     }
 }
@@ -631,6 +677,7 @@ mod tests {
                     checker: false,
                     transmission: 0.0,
                     ior: 1.5,
+                    texture: None,
                 },
                 transparent: false,
             })
@@ -668,6 +715,59 @@ mod tests {
     fn broken_ron_reports_error() {
         let err = SceneData::from_ron("( objects: [ обрыв").unwrap_err();
         assert!(!err.is_empty(), "ошибка не пустая");
+    }
+
+    /// Текстурная ссылка материала резолвится в слой библиотеки (этап 7b):
+    /// известное имя — слой, неизвестное — 0 (белый), рендер не падает.
+    #[test]
+    fn material_texture_resolves_to_layer() {
+        let scene_for = |tex: &str| {
+            SceneData::from_ron(&format!(
+                r#"(
+                    name: "т",
+                    camera: (orbit_radius: 9.5, height: 4.4, target: (0.0, 0.9, 0.0)),
+                    objects: [(
+                        name: "Куб",
+                        mesh: "cube",
+                        pos: (0.0, 0.0, 0.0),
+                        rot_y: 0.0,
+                        scale: (1.0, 1.0, 1.0),
+                        material: (
+                            albedo: (1.0, 1.0, 1.0),
+                            roughness: 0.5,
+                            metalness: 0.0,
+                            emissive: 0.0,
+                            checker: false,
+                            transmission: 0.0,
+                            ior: 1.5,
+                            texture: Some("{tex}"),
+                        ),
+                    )],
+                    sun: (dir: (0.5, 0.5, 0.7), color: (1.0, 0.94, 0.86), intensity: 8.0),
+                    ambient: (
+                        sky: (0.34, 0.46, 0.66),
+                        sky_gain: 0.12,
+                        ground: (0.32, 0.26, 0.2),
+                        ground_gain: 0.08,
+                    ),
+                )"#
+            ))
+            .expect("сцена с текстурой")
+        };
+
+        let scene = scene_for("assets/textures/grid.png");
+        assert_eq!(scene.texture_refs(), vec!["assets/textures/grid.png"]);
+
+        let mut textures = TextureLibrary::with_white_layer();
+        textures.push("assets/textures/grid.png".into(), &[1, 2, 3, 255], 1, 1);
+        let library = MeshLibrary::procedural();
+        let instances = scene.to_instances(&library, &textures);
+        assert_eq!(instances[0].1.material.texture, 1, "слой сетки");
+
+        // Неизвестное имя материала — белый слой (0).
+        let unknown = scene_for("нет такой текстуры");
+        let instances = unknown.to_instances(&library, &textures);
+        assert_eq!(instances[0].1.material.texture, 0, "фолбэк на белый");
     }
 
     /// Мир → сцена → мир: контент бит-в-бит (этап 5, Ctrl+S/Ctrl+O).

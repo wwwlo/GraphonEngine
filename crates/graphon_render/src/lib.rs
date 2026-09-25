@@ -33,6 +33,7 @@ pub mod passes {
 pub mod resources;
 pub mod snapshot;
 pub mod stage;
+pub mod textures;
 
 pub use debug_view::DebugView;
 pub use snapshot::RenderSnapshot;
