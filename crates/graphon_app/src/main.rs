@@ -47,6 +47,10 @@ const MOUSE_SENS: f64 = 0.0022;
 const SHIFT_UNITS: f32 = 0.5;
 /// Порог «клик vs драг» для выбора объекта (сумма |Δx|+|Δy| мыши за жест).
 const CLICK_MAX_DELTA: f64 = 4.0;
+/// Колесо мыши: юнитов полёта за одно «деление» (этап 8).
+const ZOOM_UNITS_PER_STEP: f32 = 1.0;
+/// Панорама средней кнопкой: юнитов сдвига на пиксель драга (этап 8).
+const PAN_UNITS_PER_PX: f64 = 0.02;
 /// Кадров стабилизации перед фото в авто-серии: истории TAA и теневого TAA
 /// сходятся (0.85^40 < 0.1% остатка).
 const SETTLE_FRAMES: u32 = 40;
@@ -105,6 +109,9 @@ struct App {
     /// обычный вращение камеры, выделение не трогается.
     click_origin: Option<(f64, f64)>,
     click_delta: f64,
+    /// Панорама камеры (этап 8): позиция курсора при зажатой средней
+    /// кнопке — дельты CursorMoved едут в `World::pan_camera`.
+    pan_last: Option<(f64, f64)>,
     /// Чтобы не спамить лог на каждом кадре главного цикла.
     log_throttle: f32,
     /// Показ координат камеры в заголовке (клавиша C).
@@ -144,6 +151,7 @@ impl App {
             cursor_pos: None,
             click_origin: None,
             click_delta: 0.0,
+            pan_last: None,
             log_throttle: 0.0,
             show_coords: false,
             title_timer: 0.0,
@@ -458,7 +466,7 @@ impl ApplicationHandler for App {
                 .create_window(
                     Window::default_attributes()
                         .with_title(
-                            "GraphonEngine — фаза 5 (GPU-driven) · ЛКМ: камера, WASD: полёт, Esc: выход",
+                            "GraphonEngine — редактор · ЛКМ: камера/выбор, колесо: зум, СКМ: панорама, F: фокус, WASD: полёт, Esc: выход",
                         )
                         .with_inner_size(winit::dpi::PhysicalSize::new(
                             INITIAL_SIZE.0,
@@ -527,6 +535,17 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::KeyA) => self.keys[1] = pressed,
                         PhysicalKey::Code(KeyCode::KeyS) => self.keys[2] = pressed,
                         PhysicalKey::Code(KeyCode::KeyD) => self.keys[3] = pressed,
+                        // F — фокус камеры на выбранном (этап 8): взгляд
+                        // сохраняется, камера отъезжает на 3 радиуса объекта.
+                        PhysicalKey::Code(KeyCode::KeyF) if pressed => {
+                            let selected = self.editor.as_ref().and_then(|e| e.session.selected);
+                            if let Some(idx) = selected.filter(|i| *i < self.world.instances.len())
+                            {
+                                if let Some((center, radius)) = self.world.instance_bounds(idx) {
+                                    self.world.focus_camera_on(center, radius);
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 } else if pressed {
@@ -708,57 +727,79 @@ impl ApplicationHandler for App {
                         }
                     }
             }
-            WindowEvent::MouseInput { state, button, .. } => {
-                if button != MouseButton::Left {
-                    return;
-                }
-                match state {
+            WindowEvent::MouseInput { state, button, .. } => match button {
+                // Средняя кнопка — панорама (этап 8): зажатие запоминает
+                // точку старта, дельты CursorMoved едут в pan_camera.
+                MouseButton::Middle => match state {
                     ElementState::Pressed => {
-                        // Начало жеста: свободный курсор — точка будущего
-                        // выбора; при уже зажатом — центр экрана (прицел,
-                        // как у C-пробы). Дельта — с нуля.
-                        self.click_origin = Some(match self.cursor_pos {
-                            Some(p) => p,
-                            None => {
-                                let s = self.window.as_ref().map_or((0.0, 0.0), |w| {
-                                    let s = w.inner_size();
-                                    (s.width as f64 * 0.5, s.height as f64 * 0.5)
-                                });
-                                s
-                            }
+                        self.pan_last = self.cursor_pos.or_else(|| {
+                            self.window.as_ref().map(|w| {
+                                let s = w.inner_size();
+                                (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                            })
                         });
-                        self.click_delta = 0.0;
-                        // Захват: свободная камера наследует текущий ракурс.
-                        if self.grab == Grab::None {
-                            if let Some(window) = self.window.clone() {
-                                // Locked — основной путь (Windows); Confined — фолбэк.
-                                self.grab = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
-                                    Grab::Locked
-                                } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
-                                    Grab::Confined
-                                } else {
-                                    log::warn!("не удалось захватить курсор — свободная камера выключена");
-                                    Grab::None
-                                };
-                                if self.grab != Grab::None {
-                                    window.set_cursor_visible(false);
-                                    self.cursor_last = None;
-                                    self.cursor_pos = None;
-                                    self.world.enable_free_camera();
+                    }
+                    ElementState::Released => self.pan_last = None,
+                },
+                MouseButton::Left => {
+                    match state {
+                        ElementState::Pressed => {
+                            // Начало жеста: свободный курсор — точка будущего
+                            // выбора; при уже зажатом — центр экрана (прицел,
+                            // как у C-пробы). Дельта — с нуля.
+                            self.click_origin = Some(match self.cursor_pos {
+                                Some(p) => p,
+                                None => {
+                                    let s = self.window.as_ref().map_or((0.0, 0.0), |w| {
+                                        let s = w.inner_size();
+                                        (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                                    });
+                                    s
+                                }
+                            });
+                            self.click_delta = 0.0;
+                            // Захват: свободная камера наследует текущий ракурс.
+                            if self.grab == Grab::None {
+                                if let Some(window) = self.window.clone() {
+                                    // Locked — основной путь (Windows); Confined — фолбэк.
+                                    self.grab = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+                                        Grab::Locked
+                                    } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
+                                        Grab::Confined
+                                    } else {
+                                        log::warn!("не удалось захватить курсор — свободная камера выключена");
+                                        Grab::None
+                                    };
+                                    if self.grab != Grab::None {
+                                        window.set_cursor_visible(false);
+                                        self.cursor_last = None;
+                                        self.cursor_pos = None;
+                                        self.world.enable_free_camera();
+                                    }
+                                }
+                            }
+                        }
+                        ElementState::Released => {
+                            if let (Some(origin), Some(window)) =
+                                (self.click_origin.take(), self.window.clone())
+                            {
+                                if self.click_delta <= CLICK_MAX_DELTA {
+                                    self.finish_click(window, origin);
                                 }
                             }
                         }
                     }
-                    ElementState::Released => {
-                        if let (Some(origin), Some(window)) =
-                            (self.click_origin.take(), self.window.clone())
-                        {
-                            if self.click_delta <= CLICK_MAX_DELTA {
-                                self.finish_click(window, origin);
-                            }
-                        }
-                    }
                 }
+                _ => {}
+            },
+            // Колесо — приближение/отдаление вдоль взгляда (этап 8). Над
+            // окном UI колесо съедается egui (гейт выше).
+            WindowEvent::MouseWheel { delta, .. } => {
+                let units = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                self.world.zoom_camera(units * ZOOM_UNITS_PER_STEP);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 // Позиция свободного курсора — прицел пробы координат (C);
@@ -766,6 +807,17 @@ impl ApplicationHandler for App {
                 // зажат в точке и молчит — прицелом служит центр экрана.
                 if self.grab != Grab::Locked {
                     self.cursor_pos = Some((position.x, position.y));
+                }
+                // Панорама (этап 8): драг с зажатой средней кнопкой. Эктанный
+                // Y растёт вниз, «вперёд» камеры — при тяге вниз (сцена
+                // следует за курсором); масштаб фиксированный, юнит/px.
+                if let Some(last) = self.pan_last.take() {
+                    let (dx, dy) = (position.x - last.0, position.y - last.1);
+                    self.pan_last = Some((position.x, position.y));
+                    self.world.pan_camera(
+                        (-dx * PAN_UNITS_PER_PX) as f32,
+                        (dy * PAN_UNITS_PER_PX) as f32,
+                    );
                 }
                 // Дельты для камеры — только в фолбэке Confined: основной
                 // путь (Locked) берёт дельты из raw input.

@@ -530,6 +530,56 @@ impl World {
         (self.free_cam_pos, self.free_cam_yaw, self.free_cam_pitch)
     }
 
+    /// Приближение/отдаление вдоль взгляда (колесо мыши, этап 8). В
+    /// орбитальном режиме камера сначала наследует текущий ракурс —
+    /// жест означает «пользователь взял камеру в руки», автоворот стоп.
+    pub fn zoom_camera(&mut self, units: f32) {
+        if units == 0.0 {
+            return;
+        }
+        self.enable_free_camera();
+        let dir = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+        self.free_cam_pos += dir * units;
+        // Под землю не ныряем (плоскость односторонняя).
+        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
+    }
+
+    /// Панорама: сдвиг камеры вбок/вперёд по экрану (ММД-драг, этап 8).
+    /// Горизонтальная плоскость — как у shift_camera: вертикальная
+    /// составляющая драга едет «вперёд по взгляду» без тангажа.
+    pub fn pan_camera(&mut self, right_units: f32, forward_units: f32) {
+        if right_units.abs() < 1e-6 && forward_units.abs() < 1e-6 {
+            return;
+        }
+        self.enable_free_camera();
+        self.shift_camera(forward_units, right_units);
+    }
+
+    /// Фокус на объекте (F, этап 8): направление взгляда сохраняется,
+    /// камера отъезжает на дистанцию от радиуса объекта.
+    pub fn focus_camera_on(&mut self, center: Vec3, radius: f32) {
+        self.enable_free_camera();
+        let dist = (radius * 3.0).max(2.0);
+        let dir = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+        self.free_cam_pos = center - dir * dist;
+        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
+    }
+
+    /// Центр и радиус описывающей сферы инстанса (фокус камеры, подсказка
+    /// UI): граница меша из библиотеки + масштаб инстанса.
+    pub fn instance_bounds(&self, index: usize) -> Option<(Vec3, f32)> {
+        let obj = self.instances.get(index)?;
+        let asset = self.meshes.asset(obj.instance.mesh);
+        let model = obj.instance.transform;
+        let center = model.transform_point3(Vec3::from(asset.bounds_center));
+        let scale = model
+            .x_axis
+            .length()
+            .max(model.y_axis.length())
+            .max(model.z_axis.length());
+        Some((center, asset.bounds_radius * scale))
+    }
+
     /// Текущая позиция глаза камеры (орбита или свободная) — дебаг-вывод.
     pub fn camera_position(&self) -> Vec3 {
         if self.free_cam {
@@ -692,7 +742,7 @@ impl Default for World {
 
 #[cfg(test)]
 mod tests {
-    use super::{World, sun_angles, sun_dir_from_angles};
+    use super::{World, camera_dir, sun_angles, sun_dir_from_angles};
     use glam::{Vec3, vec3};
 
     /// Цикл G: webray → SSRTGI → выкл → webray (без пропусков и залипаний).
@@ -777,6 +827,40 @@ mod tests {
         let mut again = World::new();
         again.populate_rocks(2000);
         assert_eq!(world.instances.len(), again.instances.len());
+    }
+
+    /// Камерные жесты редактора (этап 8): колесо/панорама включают
+    /// свободную камеру, наследуя ракурс; F-фокус ставит глаз на 3 радиуса
+    /// от центра объекта точно на линии взгляда; pan не крутит камеру.
+    #[test]
+    fn camera_gestures_zoom_pan_focus() {
+        let mut world = World::new();
+        let eye0 = world.camera_position();
+        world.zoom_camera(1.0);
+        assert!(world.free_cam, "колесо включает свободную камеру");
+        let eye1 = world.camera_position();
+        assert!((eye1 - eye0).length() > 0.5, "zoom сдвинул глаз");
+
+        let (_, yaw, pitch) = world.free_cam_debug();
+        let (center, radius) = world.instance_bounds(1).expect("инстанс есть");
+        world.focus_camera_on(center, radius);
+        let (pos, yaw_f, pitch_f) = world.free_cam_debug();
+        // Взгляд сохранён, глаз ровно на линии «центр - взгляд × дистанция».
+        assert_eq!(yaw, yaw_f);
+        assert_eq!(pitch, pitch_f);
+        let dir = camera_dir(yaw_f, pitch_f);
+        let dist = (radius * 3.0).max(2.0);
+        assert!((center - pos).length() - dist < 1e-3, "дистанция фокуса");
+        assert!(
+            (center - pos).normalize().dot(dir) > 0.9999,
+            "камера смотрит в центр объекта"
+        );
+
+        let (_, yaw, pitch) = world.free_cam_debug();
+        world.pan_camera(0.5, 0.25);
+        let (_, yaw_p, pitch_p) = world.free_cam_debug();
+        assert_eq!(yaw, yaw_p, "pan не крутит камеру");
+        assert_eq!(pitch, pitch_p);
     }
 
     /// Свободная камера: включение наследует орбиту, движение и поворот
