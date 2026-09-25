@@ -6,14 +6,16 @@
 // Прозрачные (стекло, objects.info.z = transmission-флаг) уходят в ОТДЕЛЬНЫЕ
 // per-mesh списки и аргументы forward-пасса — GBuffer их не рисует.
 //
-// Раскладка cull-буфера (в словах u32; зеркалится в resources.rs):
-//   [0..3]   счётчики mesh 0..2 (атомарные)
-//   [3]      паддинг
-//   [4..28]  indirect-аргументы, по 8 слов на меш: {indexCount, instanceCount,
+// Раскладка cull-буфера (в словах u32; зеркалится в resources.rs,
+// MAX_MESHES = 8 — этап 7, библиотека мешей):
+//   [0..4]   заголовок (паддинг; счётчик компакции живёт в instanceCount
+//            аргументов)
+//   [4..68]  indirect-аргументы, по 8 слов на меш: {indexCount, instanceCount,
 //            firstIndex, baseVertex, firstInstance, паддинг×3}
-//   [28..52] indirect-аргументы прозрачных (те же 8 слов × 3 меша)
-//   [64..64+3*MAX]   скомпакченные списки, меш m с базы 64 + m*MAX
-//   [64+3*MAX .. 64+6*MAX]  списки прозрачных, база TRANS_LIST_BASE
+//   [68..132] indirect-аргументы прозрачных (те же 8 слов × MAX_MESHES)
+//   [192..192+8*MAX]   скомпакченные списки, меш m с базы 192 + m*MAX
+//            (база выровнена на 256 Б — динамические offset'ы)
+//   [192+8*MAX ..]  списки прозрачных, база TRANS_LIST_BASE
 
 #import "common.wgsl"
 #import "objects.wgsl"
@@ -22,11 +24,12 @@
 @group(1) @binding(1) var<storage, read_write> cull: array<atomic<u32>>;
 
 const MAX_INSTANCES: u32 = 4096u;
-const LIST_BASE: u32 = 64u;
+const MAX_MESHES: u32 = 8u;
+const LIST_BASE: u32 = 192u;
 const ARGS_BASE: u32 = 4u;
 const ARGS_STRIDE: u32 = 8u;
-const TRANS_ARGS_BASE: u32 = 28u;   // 4 + 3*8 — аргументы forward-пасса
-const TRANS_LIST_BASE: u32 = 64u + 3u * MAX_INSTANCES;
+const TRANS_ARGS_BASE: u32 = ARGS_BASE + MAX_MESHES * ARGS_STRIDE; // 68
+const TRANS_LIST_BASE: u32 = LIST_BASE + MAX_MESHES * MAX_INSTANCES;
 
 // Строки матрицы (WGSL-матрицы колоночно-мажорные) для Gribb-Hartmann.
 fn row(m: mat4x4f, r: i32) -> vec4f {
@@ -35,13 +38,12 @@ fn row(m: mat4x4f, r: i32) -> vec4f {
 
 @compute @workgroup_size(64)
 fn cs_zero(@builtin(global_invocation_id) gid: vec3u) {
-    // Счётчики мешей и instanceCount всех шести аргументов (3 opaque + 3 trans).
-    var words = array<u32, 10>(0u, 1u, 2u,
-                              ARGS_BASE + 1u, ARGS_BASE + ARGS_STRIDE + 1u, ARGS_BASE + 2u * ARGS_STRIDE + 1u,
-                              TRANS_ARGS_BASE + 1u, TRANS_ARGS_BASE + ARGS_STRIDE + 1u, TRANS_ARGS_BASE + 2u * ARGS_STRIDE + 1u,
-                              3u);
-    if (gid.x < 10u) {
-        atomicStore(&cull[words[gid.x]], 0u);
+    // instanceCount всех 2*MAX_MESHES аргументов (opaque + transparent) —
+    // это и есть счётчики компакции.
+    if (gid.x < 2u * MAX_MESHES) {
+        let base = select(ARGS_BASE, TRANS_ARGS_BASE, gid.x >= MAX_MESHES);
+        let m = gid.x % MAX_MESHES;
+        atomicStore(&cull[base + m * ARGS_STRIDE + 1u], 0u);
     }
 }
 

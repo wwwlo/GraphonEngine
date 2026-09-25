@@ -10,8 +10,6 @@
 
 use glam::{Vec3, vec2, vec3};
 
-use graphon_render::mesh::{MeshId, cpu_mesh};
-
 use super::world::World;
 
 /// Результат пробы: одна точка во всех пространствах рендер-конвейера.
@@ -106,9 +104,12 @@ impl World {
     fn pick(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
         let mut best: Option<(f32, usize)> = None;
         for (index, obj) in self.instances.iter().enumerate() {
+            // Границы меша — из библиотеки (этап 7): центр описывающей
+            // сферы в локальных координатах + радиус.
+            let asset = self.meshes.asset(obj.instance.mesh);
             let model = obj.instance.transform;
-            let center = model.transform_point3(Vec3::ZERO);
-            let radius = mesh_bounds_radius(obj.instance.mesh) * max_column_norm(model);
+            let center = model.transform_point3(Vec3::from(asset.bounds_center));
+            let radius = asset.bounds_radius * max_column_norm(model);
             // Дискриминант луч-сферы < 0 — луч гарантированно мимо.
             let oc = origin - center;
             let b = oc.dot(dir);
@@ -121,7 +122,7 @@ impl World {
             let inv = model.inverse();
             let local_o = inv.transform_point3(origin);
             let local_d = inv.transform_vector3(dir);
-            let mesh = cpu_mesh(obj.instance.mesh);
+            let mesh = &asset.cpu;
             for tri in mesh.indices.chunks_exact(3) {
                 let a = position(&mesh.vertices[tri[0] as usize]);
                 let v1 = position(&mesh.vertices[tri[1] as usize]);
@@ -157,15 +158,6 @@ fn position(vertex: &[f32; 6]) -> Vec3 {
 fn unproject(m: glam::Mat4, ndc: Vec3) -> Vec3 {
     let p = m * ndc.extend(1.0);
     p.truncate() / p.w
-}
-
-/// Радиус описывающей сферы меша в локальном пространстве (до модель-матрицы).
-fn mesh_bounds_radius(mesh: MeshId) -> f32 {
-    match mesh {
-        MeshId::Plane => 0.5f32.hypot(0.5), // квад ±0.5 по XZ
-        MeshId::Cube => (0.75f32).sqrt(),   // ребро 1: √3/2
-        MeshId::Sphere => 1.0,
-    }
 }
 
 /// Консервативный масштаб единичной сферы модель-матрицей — норма самой

@@ -21,7 +21,7 @@ use wgpu::{
 use crate::csm::SHADOW_ATLAS_SIZE;
 use crate::draw_list::SHADOW_CASCADES;
 use crate::passes::gbuffer as gbuffer_spec;
-use crate::mesh::{self, GpuMesh, MeshId, vertex_layout};
+use crate::mesh::{GpuMesh, MeshId, MeshLibrary, vertex_layout};
 use crate::snapshot::{MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
@@ -41,20 +41,25 @@ pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
 /// Запись инстанса в storage-буфере: 3 mat4 + 5 vec4 (params2 = webray-
 /// материалы: transmission, ior). 68 f32 = 272 байта.
 pub const INSTANCE_RECORD_SIZE: u64 = 272;
-/// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl):
-/// [0..4] счётчики и паддинг, [4..28] indirect-аргументы (по 8 слов на меш),
-/// [64..64+3·MAX] скомпакченные списки видимых инстансов. База списков
-/// выровнена на 256 байт, шаг региона кратен — биндинг списка использует
-/// динамическое смещение (min_storage_buffer_offset_alignment).
+/// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl; этап 7 —
+/// библиотека мешей, кап [`MAX_MESHES`]): [0..4] паддинг, [4..68] indirect-
+/// аргументы (по 8 слов на меш), [68..132] аргументы прозрачных, списки
+/// видимых с базы 192. Базы выровнены на 256 байт, шаг региона кратен —
+/// биндинг списка использует динамическое смещение
+/// (min_storage_buffer_offset_alignment).
+pub const MAX_MESHES: usize = 8;
 pub const CULL_ARGS_BASE: u64 = 4;
 pub const CULL_ARGS_STRIDE: u64 = 8;
-/// Аргументы forward-пасса прозрачных (3 меша × 8 слов) сразу за opaque.
-pub const CULL_TRANS_ARGS_BASE: u64 = 28;
-pub const CULL_LIST_BASE: u64 = 64;
-/// Списки прозрачных — после opaque-списков (3 меша × MAX).
-pub const CULL_TRANS_LIST_BASE: u64 = CULL_LIST_BASE + 3 * MAX_INSTANCES as u64;
-/// Opaque-аргументы (4..28) + trans-аргументы (28..52) + списки ×6.
-pub const CULL_BUFFER_SIZE: u64 = (CULL_TRANS_LIST_BASE + 3 * MAX_INSTANCES as u64) * 4;
+/// Аргументы forward-пасса прозрачных (MAX_MESHES × 8 слов) сразу за opaque.
+pub const CULL_TRANS_ARGS_BASE: u64 = CULL_ARGS_BASE + MAX_MESHES as u64 * CULL_ARGS_STRIDE;
+/// База списков: конец trans-аргументов (132 слова), поднят до кратного
+/// 64 слов (256 Б) для динамических offset'ов.
+pub const CULL_LIST_BASE: u64 = 192;
+/// Списки прозрачных — после opaque-списков (MAX_MESHES × MAX).
+pub const CULL_TRANS_LIST_BASE: u64 = CULL_LIST_BASE + MAX_MESHES as u64 * MAX_INSTANCES as u64;
+/// Аргументы (opaque+trans) + списки ×2.
+pub const CULL_BUFFER_SIZE: u64 =
+    (CULL_TRANS_LIST_BASE + MAX_MESHES as u64 * MAX_INSTANCES as u64) * 4;
 /// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
 pub const SSR_MISS_CAP: u64 = 2_073_600;
 /// Workgroup path tracer'а (зеркалит shaders/pathtrace.wgsl).
@@ -2084,7 +2089,9 @@ impl FrameResources {
         });
         // По группе на меш: динамический offset ведёт на регион списка
         // видимых инстансов этого меша (256-байтное выравнивание соблюдено).
-        let geometry_groups: Vec<BindGroup> = (0..3usize)
+        // Группы идентичны (смещение задаёт set_bind_group) — по одной на
+        // слот библиотеки, ленивые меши используют свою группу сразу.
+        let geometry_groups: Vec<BindGroup> = (0..MAX_MESHES)
             .map(|m| {
                 device.create_bind_group(&BindGroupDescriptor {
                     label: Some(&format!("geometry group {m}")),
@@ -2120,8 +2127,10 @@ impl FrameResources {
         let shadow_vp_buffers: Vec<Buffer> = (0..SHADOW_CASCADES)
             .map(|i| uniform_buffer(device, &format!("cascade vp {i}"), SHADOW_VP_SIZE))
             .collect();
-        // 4 слота по 256 Б: [0] plane, [1] cube, [2] sphere (u32 в x).
-        let shadow_mesh_ids: Buffer = uniform_buffer(device, "shadow mesh ids", 4 * 256);
+        // MAX_MESHES слотов по 256 Б: слот m содержит id меша m — vs_shadow
+        // отбрасывает инстансы чужих мешей (без фильтра атлас заполняли
+        // «линзы»: матрица земли на сфер/куб-мешах).
+        let shadow_mesh_ids: Buffer = uniform_buffer(device, "shadow mesh ids", MAX_MESHES as u64 * 256);
         let shadow_vp_groups: Vec<BindGroup> = shadow_vp_buffers
             .iter()
             .enumerate()
@@ -2169,13 +2178,10 @@ impl FrameResources {
         );
         let (fog_volume, fog_volume_view, fog_grid) = fog_volume(device, size);
 
-        let meshes: HashMap<MeshId, GpuMesh> = mesh::MESHES
-            .iter()
-            .map(|&id| {
-                let cpu = mesh::cpu_mesh(id);
-                (id, cpu.build(device, &format!("mesh {id:?}")))
-            })
-            .collect();
+        // GPU-буферы мешей создаются ЛЕНИВО из библиотеки снапшота
+        // (см. ensure_meshes) — к первому кадру процедурные и файловые
+        // залиты одинаково.
+        let meshes: HashMap<MeshId, GpuMesh> = HashMap::new();
 
         let linear_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("linear"),
@@ -2914,6 +2920,25 @@ impl FrameResources {
     pub fn geometry(&self, mesh_index: usize) -> (&BindGroup, u32) {
         let offset = (CULL_LIST_BASE + mesh_index as u64 * MAX_INSTANCES as u64) * 4;
         (&self.geometry_groups[mesh_index], offset as u32)
+    }
+
+    /// Ленивое создание GPU-буферов мешей из библиотеки снапшота: новые
+    /// (файловые) меши заливаются при первом появлении, дальше — кэш по id.
+    pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) {
+        for i in 0..library.len().min(crate::mesh::MAX_MESHES) {
+            let id = MeshId(i as u32);
+            if self.meshes.contains_key(&id) {
+                continue;
+            }
+            let asset = library.asset(id);
+            let gpu = asset.cpu.build(device, &format!("mesh {}", asset.name));
+            self.meshes.insert(id, gpu);
+        }
+    }
+
+    /// GPU-буферы меша (к моменту пассов `ensure_meshes` уже отработал).
+    pub fn mesh(&self, id: MeshId) -> &GpuMesh {
+        &self.meshes[&id]
     }
 
     /// Группа compute-куллинга (чтение инстансов, запись cull-буфера).

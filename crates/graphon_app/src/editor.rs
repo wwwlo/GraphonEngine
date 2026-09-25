@@ -20,10 +20,9 @@ use glam::{Vec3, vec3};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-use graphon_render::mesh::MeshId;
 use graphon_render::snapshot::{MaterialSnapshot, MAX_POINT_LIGHTS};
 
-use crate::scene::{SceneData, SceneMesh, decompose_trs};
+use crate::scene::{SceneData, decompose_trs};
 use crate::world::{
     FAR, FOV_DEG, NEAR, MeshInstance, World, WorldObject, sun_angles, sun_dir_from_angles, trs,
 };
@@ -264,13 +263,13 @@ impl EditorUi {
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         if ui.button("＋Куб").clicked() {
-                            session.add_object(world, win_px, SceneMesh::Cube);
+                            session.add_object(world, win_px, "cube");
                         }
                         if ui.button("＋Сфера").clicked() {
-                            session.add_object(world, win_px, SceneMesh::Sphere);
+                            session.add_object(world, win_px, "sphere");
                         }
                         if ui.button("＋Пол").clicked() {
-                            session.add_object(world, win_px, SceneMesh::Plane);
+                            session.add_object(world, win_px, "plane");
                         }
                     });
                     ui.horizontal(|ui| {
@@ -508,11 +507,12 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
 }
 
 /// Имя по мешу для спавна.
-fn mesh_name_ru(mesh: SceneMesh) -> &'static str {
+fn mesh_name_ru(mesh: &str) -> &'static str {
     match mesh {
-        SceneMesh::Plane => "Плоскость",
-        SceneMesh::Cube => "Куб",
-        SceneMesh::Sphere => "Сфера",
+        "plane" => "Плоскость",
+        "cube" => "Куб",
+        "sphere" => "Сфера",
+        _ => "Меш",
     }
 }
 
@@ -587,7 +587,7 @@ impl EditorSession {
     /// (камера смотрит туда, куда смотрит); мимо (небо) — перед камерой.
     /// Высота — так, чтобы объект стоял на земле (меш: квад ±0.5, куб 1,
     /// сфера r=1).
-    pub fn add_object(&mut self, world: &mut World, viewport_px: (f32, f32), mesh: SceneMesh) {
+    pub fn add_object(&mut self, world: &mut World, viewport_px: (f32, f32), mesh: &str) {
         let (ro, rd) = world.screen_ray(
             (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
             (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32),
@@ -604,9 +604,9 @@ impl EditorSession {
                 eye + dir * 3.0
             });
         let y = match mesh {
-            SceneMesh::Plane => 0.0,
-            SceneMesh::Cube => 0.5,
-            SceneMesh::Sphere => 1.0,
+            "plane" => 0.0,
+            "sphere" => 1.0,
+            _ => 0.5,
         };
         let pos = vec3(on_ground.x, y, on_ground.z);
 
@@ -616,7 +616,7 @@ impl EditorSession {
         let obj = WorldObject {
             name,
             instance: MeshInstance {
-                mesh: MeshId::from(mesh),
+                mesh: crate::scene::resolve_mesh(&world.meshes, mesh),
                 transform,
                 prev_transform: transform,
                 material: MaterialSnapshot::default(),
@@ -859,7 +859,7 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
 
     let Some(obj) = world.instances.get(idx) else { return };
     let (origin, yaw, scale) = decompose_trs(obj.instance.transform);
-    drop(obj);
+
     let (_, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
     let vp = proj * view;
 
@@ -1043,7 +1043,7 @@ fn inspect_object(
     let mut mat = before.instance.material;
     let mut transparent = before.instance.transparent;
     let animated = world.hopper_index == Some(idx);
-    drop(obj);
+
 
     let mut dirty_name = false;
     let mut dirty_transform = false;
@@ -1154,7 +1154,7 @@ mod tests {
         EditorSession, UiFrame, axis_delta, decompose_trs, lin2srgb, plane_xz_delta, snap,
         srgb2lin, to_screen, trs,
     };
-    use crate::scene::SceneMesh;
+    use crate::scene::resolve_mesh;
     use crate::world::{FOV_DEG, World};
     use glam::Vec3;
 
@@ -1285,7 +1285,7 @@ mod tests {
         let mut session = test_session();
 
         // Add → Edit → Delete.
-        session.add_object(&mut world, (1280.0, 720.0), SceneMesh::Cube);
+        session.add_object(&mut world, (1280.0, 720.0), "cube");
         let added = session.selected.expect("новый объект выделен");
         let before = world.instances[added].clone();
         world.instances[added].instance.transform =
@@ -1355,7 +1355,7 @@ mod tests {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let mut session = test_session();
         session.selected = Some(0);
-        session.add_object(&mut world, (1280.0, 720.0), SceneMesh::Sphere);
+        session.add_object(&mut world, (1280.0, 720.0), "sphere");
         assert!(!session.undo.is_empty());
 
         session.scene_path = "nonexistent-scene.ron".into();

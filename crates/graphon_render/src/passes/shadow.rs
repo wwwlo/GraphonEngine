@@ -52,8 +52,8 @@ pub fn run(ctx: &mut FrameContext) {
         // инстансы чужих мешей (без фильтра атлас заполняли «линзы»:
         // матрица земли на сфер/куб-мешах).
         let instance_count = ctx.snapshot.instances.len().min(crate::snapshot::MAX_INSTANCES) as u32;
-        for (mesh_i, mesh) in crate::mesh::MESHES.iter().enumerate() {
-            let gpu = &ctx.resources.meshes[mesh];
+        for mesh_i in 0..ctx.snapshot.meshes.len().min(crate::mesh::MAX_MESHES) {
+            let gpu = ctx.resources.mesh(crate::mesh::MeshId(mesh_i as u32));
             pass.set_bind_group(0, vp_group, &[(mesh_i as u32) * 256]);
             pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
             pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);

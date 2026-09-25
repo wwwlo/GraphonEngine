@@ -114,7 +114,7 @@ fn main() {
                 world.instances.push(graphon_app::world::WorldObject {
                     name: format!("Плашка {d}"),
                     instance: graphon_app::world::MeshInstance {
-                        mesh: MeshId::Cube,
+                        mesh: MeshId::CUBE,
                         transform: m,
                         prev_transform: m,
                         material: graphon_render::snapshot::MaterialSnapshot {
@@ -262,45 +262,43 @@ fn main() {
 /// Перекрыт ли отрезок камера→точка геометрией сцены до `base_count`
 /// инстансов (плашки-приёмники и земля-плоскость не считаются): кубы —
 /// слагб-тест в локальном пространстве инстанса, сферы — квадратика.
+/// Файловые меши (этап 7) — как сферы по описывающему радиусу: приёмник —
+/// диагностический инструмент, консервативная аппроксимация допустима.
 fn segment_blocked(world: &World, base_count: usize, eye: Vec3, point: Vec3) -> bool {
     world.instances[..base_count].iter().enumerate().any(|(i, obj)| {
-        if i == 0 || obj.instance.mesh == MeshId::Plane {
+        if i == 0 || obj.instance.mesh == MeshId::PLANE {
             return false; // горизонтальная земля отрезок сверху не ловит
         }
         let inv = obj.instance.transform.inverse();
         let a = inv.transform_point3(eye);
         let d = inv.transform_point3(point) - a;
-        match obj.instance.mesh {
-            MeshId::Plane => false,
-            MeshId::Cube => {
-                let (mut t_min, mut t_max) = (0.0f32, 1.0f32);
-                for ax in 0..3 {
-                    let (o, dir) = (a[ax], d[ax]);
-                    if dir.abs() < 1e-9 {
-                        if o.abs() > 0.5 {
-                            return false;
-                        }
-                    } else {
-                        let (t0, t1) = ((-0.5 - o) / dir, (0.5 - o) / dir);
-                        t_min = t_min.max(t0.min(t1));
-                        t_max = t_max.min(t0.max(t1));
+        if obj.instance.mesh == MeshId::CUBE {
+            let (mut t_min, mut t_max) = (0.0f32, 1.0f32);
+            for ax in 0..3 {
+                let (o, dir) = (a[ax], d[ax]);
+                if dir.abs() < 1e-9 {
+                    if o.abs() > 0.5 {
+                        return false;
                     }
+                } else {
+                    let (t0, t1) = ((-0.5 - o) / dir, (0.5 - o) / dir);
+                    t_min = t_min.max(t0.min(t1));
+                    t_max = t_max.min(t0.max(t1));
                 }
-                t_min <= t_max
             }
-            MeshId::Sphere => {
-                let dd = d.dot(d);
-                let b = a.dot(d);
-                let c = a.dot(a) - 1.0; // юнит-сфера
-                let disc = b * b - dd * c;
-                if disc < 0.0 {
-                    return false;
-                }
-                let sq = disc.sqrt();
-                let (t0, t1) = ((-b - sq) / dd, (-b + sq) / dd);
-                t1 >= 0.0 && t0 <= 1.0
-            }
+            return t_min <= t_max;
         }
+        // Сферы и файловые меши: квадратика по юнит-сфере.
+        let dd = d.dot(d);
+        let b = a.dot(d);
+        let c = a.dot(a) - 1.0; // юнит-сфера
+        let disc = b * b - dd * c;
+        if disc < 0.0 {
+            return false;
+        }
+        let sq = disc.sqrt();
+        let (t0, t1) = ((-b - sq) / dd, (-b + sq) / dd);
+        t1 >= 0.0 && t0 <= 1.0
     })
 }
 

@@ -64,7 +64,7 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
 
     // Куб-геометрия общая, бинд-группа — на декаль.
-    let cube = &ctx.resources.meshes[&crate::mesh::MeshId::Cube];
+    let cube = ctx.resources.mesh(crate::mesh::MeshId::CUBE);
     pass.set_vertex_buffer(0, cube.vertex_buffer.slice(..));
     pass.set_index_buffer(cube.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
 

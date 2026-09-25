@@ -16,7 +16,7 @@ use std::path::Path;
 use glam::{Mat4, vec3};
 use serde::{Deserialize, Serialize};
 
-use graphon_render::mesh::MeshId;
+use graphon_render::mesh::{MeshId, MeshLibrary, MAX_MESHES};
 use graphon_render::snapshot::{
     DecalSnapshot, DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES,
     MAX_POINT_LIGHTS,
@@ -48,32 +48,19 @@ pub struct SceneData {
     pub decals: Vec<SceneDecal>,
 }
 
-/// Геометрия объекта. Растёт вместе с ассет-системой (glTF — этап 7).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum SceneMesh {
-    Plane,
-    Cube,
-    Sphere,
-}
-
-impl From<SceneMesh> for MeshId {
-    fn from(value: SceneMesh) -> Self {
-        match value {
-            SceneMesh::Plane => MeshId::Plane,
-            SceneMesh::Cube => MeshId::Cube,
-            SceneMesh::Sphere => MeshId::Sphere,
-        }
-    }
-}
-
-impl From<MeshId> for SceneMesh {
-    fn from(value: MeshId) -> Self {
-        match value {
-            MeshId::Plane => SceneMesh::Plane,
-            MeshId::Cube => SceneMesh::Cube,
-            MeshId::Sphere => SceneMesh::Sphere,
-        }
+/// Ссылка на меш: "plane" | "cube" | "sphere" — процедурные, либо
+/// "file:путь#имя" — glTF-меш из файла (этап 7; "#имя" опционально —
+/// берётся первый меш файла). Полная строка служит ключом в библиотеке.
+/// Разбор ссылки в хэндл — [`resolve_mesh`].
+pub(crate) fn resolve_mesh(library: &MeshLibrary, mesh: &str) -> MeshId {
+    match mesh {
+        "plane" => MeshId::PLANE,
+        "cube" => MeshId::CUBE,
+        "sphere" => MeshId::SPHERE,
+        _ => library.id_of(mesh).unwrap_or_else(|| {
+            log::warn!("меш «{mesh}» не найден в библиотеке — куб-заглушка");
+            MeshId::CUBE
+        }),
     }
 }
 
@@ -94,7 +81,10 @@ pub fn decompose_trs(m: Mat4) -> (glam::Vec3, f32, glam::Vec3) {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SceneObject {
     pub name: String,
-    pub mesh: SceneMesh,
+    /// Ссылка на меш: "plane" | "cube" | "sphere" — процедурные, либо
+    /// "file:путь#имя" — glTF-меш из файла (этап 7). Полная строка — ключ
+    /// в библиотеке мешей.
+    pub mesh: String,
     pub pos: [f32; 3],
     /// Поворот вокруг Y в радианах (движок строит повороты только по Y;
     /// полный кватернион появится вместе с rotate-гизмо редактора).
@@ -242,10 +232,10 @@ impl SceneData {
             transmission: 1.0,
             ior: 1.5,
         };
-        let obj = |name: &str, mesh: SceneMesh, pos: [f32; 3], rot_y: f32, scale: [f32; 3], material: SceneMaterial, transparent: bool| {
+        let obj = |name: &str, mesh: &str, pos: [f32; 3], rot_y: f32, scale: [f32; 3], material: SceneMaterial, transparent: bool| {
             SceneObject {
                 name: name.to_string(),
-                mesh,
+                mesh: mesh.to_string(),
                 pos,
                 rot_y,
                 scale,
@@ -272,24 +262,24 @@ impl SceneData {
             },
             objects: vec![
                 // Земля-шахматка.
-                obj("Пол", SceneMesh::Plane, [0.0, 0.0, 0.0], 0.0, [24.0, 1.0, 24.0], checker_gray, false),
+                obj("Пол", "plane", [0.0, 0.0, 0.0], 0.0, [24.0, 1.0, 24.0], checker_gray, false),
                 // Глиняный куб.
-                obj("Глиняный куб", SceneMesh::Cube, [0.0, 0.8, 0.0], 0.6, [1.6, 1.6, 1.6], clay, false),
+                obj("Глиняный куб", "cube", [0.0, 0.8, 0.0], 0.6, [1.6, 1.6, 1.6], clay, false),
                 // Грубая синяя сфера.
-                obj("Синяя сфера", SceneMesh::Sphere, [2.3, 1.0, 1.4], 0.0, [1.0, 1.0, 1.0], rough_blue, false),
+                obj("Синяя сфера", "sphere", [2.3, 1.0, 1.4], 0.0, [1.0, 1.0, 1.0], rough_blue, false),
                 // Металлическая сфера.
-                obj("Металлическая сфера", SceneMesh::Sphere, [-2.4, 1.0, 0.9], 0.0, [1.0, 1.0, 1.0], metal, false),
+                obj("Металлическая сфера", "sphere", [-2.4, 1.0, 0.9], 0.0, [1.0, 1.0, 1.0], metal, false),
                 // Эмиттер (светится через MRT0 LightBuffer — приём Flax).
-                obj("Эмиттер", SceneMesh::Sphere, [0.4, 0.35, 2.7], 0.0, [0.28, 0.28, 0.28], glowing, false),
+                obj("Эмиттер", "sphere", [0.4, 0.35, 2.7], 0.0, [0.28, 0.28, 0.28], glowing, false),
                 // Стеклянная сфера (webray-диэлектрик): realtime — forward-пасс,
                 // прокси/path tracer — transmission=1, ior 1.5.
-                obj("Стеклянная сфера", SceneMesh::Sphere, [-1.2, 0.85, 3.2], 0.0, [0.85, 0.85, 0.85], glass, true),
+                obj("Стеклянная сфера", "sphere", [-1.2, 0.85, 3.2], 0.0, [0.85, 0.85, 0.85], glass, true),
                 // Дальняя стена из кубов — показывает каскады теней вдали.
-                obj("Дальний куб (запад)", SceneMesh::Cube, [-7.0, 1.25, -6.5], 0.25, [2.5, 2.5, 2.5], clay, false),
-                obj("Дальний куб (восток)", SceneMesh::Cube, [6.5, 1.0, -7.5], -0.4, [2.0, 2.0, 2.0], rough_blue, false),
+                obj("Дальний куб (запад)", "cube", [-7.0, 1.25, -6.5], 0.25, [2.5, 2.5, 2.5], clay, false),
+                obj("Дальний куб (восток)", "cube", [6.5, 1.0, -7.5], -0.4, [2.0, 2.0, 2.0], rough_blue, false),
                 // Прыгающий куб — движущийся объект для velocity/TAA. Стартовая
                 // поза = moving_cube_transform(0.0): (0, 0.85, 1.6), yaw 0.
-                obj(HOPPER_NAME, SceneMesh::Cube, [0.0, 0.85, 1.6], 0.0, [0.9, 0.9, 0.9], clay, false),
+                obj(HOPPER_NAME, "cube", [0.0, 0.85, 1.6], 0.0, [0.9, 0.9, 0.9], clay, false),
             ],
             lights: vec![
                 // Статичный холодный.
@@ -335,8 +325,15 @@ impl SceneData {
         }
     }
 
-    /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали.
+    /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали,
+    /// плюс файловые меши влезают в библиотеку (3 процедурных слота заняты).
     pub fn validate(&self) -> Result<(), String> {
+        let file_refs = self.file_mesh_refs().len();
+        if file_refs > MAX_MESHES - 3 {
+            return Err(format!(
+                "файловых мешей {file_refs} — procedural-слоты занимают 3 из {MAX_MESHES}"
+            ));
+        }
         if self.objects.len() > MAX_INSTANCES {
             return Err(format!(
                 "объектов {} — кап рендера {MAX_INSTANCES}",
@@ -390,7 +387,9 @@ impl SceneData {
 
     /// Именованные инстансы мира: TRS-сборка тем же `trs()`, что и раньше,
     /// поэтому матрицы совпадают с прежним захардкоженным кодом бит-в-бит.
-    pub fn to_instances(&self) -> Vec<(String, MeshInstance)> {
+    /// Ссылки на меш резолвятся в библиотеке (файловые уже зарегистрированы
+    /// сборщиком мира).
+    pub fn to_instances(&self, library: &MeshLibrary) -> Vec<(String, MeshInstance)> {
         self.objects
             .iter()
             .map(|o| {
@@ -399,7 +398,7 @@ impl SceneData {
                 (
                     o.name.clone(),
                     MeshInstance {
-                        mesh: o.mesh.into(),
+                        mesh: resolve_mesh(library, &o.mesh),
                         transform,
                         prev_transform: transform,
                         material: o.material.to_material(),
@@ -408,6 +407,18 @@ impl SceneData {
                 )
             })
             .collect()
+    }
+
+    /// Уникальные файловые ссылки на меши ("file:...") в порядке появления —
+    /// по ним сборщик мира грузит glTF в библиотеку.
+    pub fn file_mesh_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if o.mesh.starts_with("file:") && !out.contains(&o.mesh.as_str()) {
+                out.push(&o.mesh);
+            }
+        }
+        out
     }
 
     /// Огни мира: цвет × intensity (как в прежнем коде, бит-в-бит).
@@ -489,7 +500,7 @@ impl SceneData {
                     let m = o.instance.material;
                     SceneObject {
                         name: o.name.clone(),
-                        mesh: SceneMesh::from(o.instance.mesh),
+                        mesh: world.meshes.name_of(o.instance.mesh).to_string(),
                         pos: [pos.x, pos.y, pos.z],
                         rot_y: yaw,
                         scale: [scale.x, scale.y, scale.z],
@@ -608,7 +619,7 @@ mod tests {
         scene.objects = (0..=MAX_INSTANCES)
             .map(|i| SceneObject {
                 name: format!("Камень {i}"),
-                mesh: SceneMesh::Cube,
+                mesh: "cube".to_string(),
                 pos: [0.0; 3],
                 rot_y: 0.0,
                 scale: [1.0; 3],

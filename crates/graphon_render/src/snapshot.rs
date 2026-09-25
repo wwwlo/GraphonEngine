@@ -2,10 +2,12 @@
 //! extract-снапшот из игрового мира). Симуляция и рендер разделены типами;
 //! рендер-поток и double-buffer миров добавятся в фазе 4 без смены контракта.
 
+use std::sync::Arc;
+
 use glam::{Mat4, Vec3};
 
 use crate::debug_view::DebugView;
-use crate::mesh::MeshId;
+use crate::mesh::{MeshId, MeshLibrary};
 
 /// Камера на момент кадра (все матрицы предвычислены — рендер не считает).
 pub struct CameraSnapshot {
@@ -97,6 +99,9 @@ pub struct LightSnapshot {
 pub struct RenderSnapshot {
     pub time_s: f32,
     pub camera: CameraSnapshot,
+    /// Библиотека мешей сцены (этап 7): Arc — клонирование дешёвое, рендер
+    /// лениво заливает GPU-буферы новых мешей.
+    pub meshes: Arc<MeshLibrary>,
     pub instances: Vec<InstanceSnapshot>,
     pub decals: Vec<DecalSnapshot>,
     pub sun: Option<DirectionalSnapshot>,

@@ -8,7 +8,7 @@
     objects: [
         (
             name: "Пол",
-            mesh: plane,
+            mesh: "plane",
             pos: (0.0, 0.0, 0.0),
             rot_y: 0.0,
             scale: (24.0, 1.0, 24.0),
@@ -25,7 +25,7 @@
         ),
         (
             name: "Глиняный куб",
-            mesh: cube,
+            mesh: "cube",
             pos: (0.0, 0.8, 0.0),
             rot_y: 0.6,
             scale: (1.6, 1.6, 1.6),
@@ -42,7 +42,7 @@
         ),
         (
             name: "Синяя сфера",
-            mesh: sphere,
+            mesh: "sphere",
             pos: (2.3, 1.0, 1.4),
             rot_y: 0.0,
             scale: (1.0, 1.0, 1.0),
@@ -59,7 +59,7 @@
         ),
         (
             name: "Металлическая сфера",
-            mesh: sphere,
+            mesh: "sphere",
             pos: (-2.4, 1.0, 0.9),
             rot_y: 0.0,
             scale: (1.0, 1.0, 1.0),
@@ -76,7 +76,7 @@
         ),
         (
             name: "Эмиттер",
-            mesh: sphere,
+            mesh: "sphere",
             pos: (0.4, 0.35, 2.7),
             rot_y: 0.0,
             scale: (0.28, 0.28, 0.28),
@@ -93,7 +93,7 @@
         ),
         (
             name: "Стеклянная сфера",
-            mesh: sphere,
+            mesh: "sphere",
             pos: (-1.2, 0.85, 3.2),
             rot_y: 0.0,
             scale: (0.85, 0.85, 0.85),
@@ -110,7 +110,7 @@
         ),
         (
             name: "Дальний куб (запад)",
-            mesh: cube,
+            mesh: "cube",
             pos: (-7.0, 1.25, -6.5),
             rot_y: 0.25,
             scale: (2.5, 2.5, 2.5),
@@ -127,7 +127,7 @@
         ),
         (
             name: "Дальний куб (восток)",
-            mesh: cube,
+            mesh: "cube",
             pos: (6.5, 1.0, -7.5),
             rot_y: -0.4,
             scale: (2.0, 2.0, 2.0),
@@ -144,7 +144,7 @@
         ),
         (
             name: "Прыгающий куб",
-            mesh: cube,
+            mesh: "cube",
             pos: (0.0, 0.85, 1.6),
             rot_y: 0.0,
             scale: (0.9, 0.9, 0.9),

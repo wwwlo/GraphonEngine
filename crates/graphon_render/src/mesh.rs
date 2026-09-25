@@ -1,27 +1,131 @@
-//! Процедурная геометрия тест-сцены (фаза 1; настоящий контент-пайплайн — позже).
+//! Геометрия: идентификаторы-хэндлы, библиотека мешей и процедурные примитивы.
 //!
-//! Формат вершины: position (vec3) + normal (vec3), f32, без интерливы экзотики.
+//! Этап 7 (ассеты): [`MeshId`] — индекс в [`MeshLibrary`], а не закрытый
+//! enum: процедурные меши (plane/cube/sphere) занимают слоты 0..3, меши из
+//! glTF-файлов добавляются в библиотеку под номерами дальше (кап
+//! [`MAX_MESHES`] — раскладка cull-буфера и слоты теней фиксированы).
+//! Библиотека живёт в мире, в снапшот уходит Arc'ом — рендер-поток лениво
+//! загружает GPU-буферы по мере появления.
 
 use wgpu::{Buffer, BufferUsages, Device, VertexBufferLayout, VertexAttribute, VertexFormat, VertexStepMode};
 
-/// Идентификаторы мешей — стабильные, GPU-сторона хранит их буферы.
+/// Кап числа мешей в библиотеке: раскладка cull-буфера (per-mesh списки и
+/// indirect-аргументы) и слоты теней (`shadow_mesh_ids`) фиксированы.
+pub const MAX_MESHES: usize = 8;
+
+/// Хэндл меша — индекс в [`MeshLibrary`]. Процедурные слоты стабильны:
+/// 0 = plane (земля-шахматка, неявная в прокси), 1 = cube (юнит-куб),
+/// 2 = sphere (юнит-сфера).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum MeshId {
-    Plane,
-    Cube,
-    Sphere,
+pub struct MeshId(pub u32);
+
+impl MeshId {
+    pub const PLANE: MeshId = MeshId(0);
+    pub const CUBE: MeshId = MeshId(1);
+    pub const SPHERE: MeshId = MeshId(2);
 }
-
-pub const MESHES: [MeshId; 3] = [MeshId::Plane, MeshId::Cube, MeshId::Sphere];
-
-/// Число индексов каждого меша из [`MESHES`] — статическая часть
-/// indirect-аргументов (см. resources::CULL_ARGS_BASE). Защищено тестом.
-pub const MESH_INDEX_COUNTS: [u32; 3] = [6, 36, 4608];
 
 /// Геометрия в CPU-памяти, готовая к загрузке.
 pub struct CpuMesh {
     pub vertices: Vec<[f32; 6]>, // pos.xyz, normal.xyz
     pub indices: Vec<u32>,
+}
+
+/// Один меш библиотеки: геометрия + предвычисленные границы.
+pub struct MeshAsset {
+    /// Имя из сцены (для процедурных — "plane"/"cube"/"sphere", для файловых
+    /// — полная ссылка "file:путь#имя").
+    pub name: String,
+    pub cpu: CpuMesh,
+    /// Центр описывающей сферы в ЛОКАЛЬНЫХ координатах меша.
+    pub bounds_center: [f32; 3],
+    /// Радиус описывающей сферы (локальный).
+    pub bounds_radius: f32,
+    /// Локальный AABB: min, max — для OBB-прокси GI/трассировки.
+    pub aabb_min: [f32; 3],
+    pub aabb_max: [f32; 3],
+}
+
+impl MeshAsset {
+    /// Число индексов — статическая часть indirect-аргументов.
+    pub fn index_count(&self) -> u32 {
+        self.cpu.indices.len() as u32
+    }
+}
+
+/// Библиотека мешей: упорядоченный список, [`MeshId`] = индекс.
+#[derive(Default)]
+pub struct MeshLibrary {
+    assets: Vec<MeshAsset>,
+}
+
+impl MeshLibrary {
+    /// Три процедурных меша — слоты 0..3, имена совпадают со строками сцены.
+    pub fn procedural() -> Self {
+        let mut lib = Self::default();
+        lib.push("plane".into(), plane());
+        lib.push("cube".into(), cube());
+        lib.push("sphere".into(), sphere(32, 24));
+        lib
+    }
+
+    /// Добавляет меш, вычисляя границы из геометрии. Возвращает хэндл.
+    pub fn push(&mut self, name: String, cpu: CpuMesh) -> MeshId {
+        let mut aabb_min = [f32::MAX; 3];
+        let mut aabb_max = [f32::MIN; 3];
+        for v in &cpu.vertices {
+            for a in 0..3 {
+                aabb_min[a] = aabb_min[a].min(v[a]);
+                aabb_max[a] = aabb_max[a].max(v[a]);
+            }
+        }
+        let center = std::array::from_fn(|a| (aabb_min[a] + aabb_max[a]) * 0.5);
+        // Радиус — от ЦЕНТРА AABB до самой дальней вершины (описывающая
+        // сфера вокруг центра, не вокруг origin — куллинг честный для
+        // мешей со смещённым origin).
+        let radius = cpu
+            .vertices
+            .iter()
+            .map(|v| {
+                let d = [v[0] - center[0], v[1] - center[1], v[2] - center[2]];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            })
+            .fold(0.0f32, f32::max)
+            .max(1e-4);
+        self.assets.push(MeshAsset {
+            name,
+            cpu,
+            bounds_center: center,
+            bounds_radius: radius,
+            aabb_min,
+            aabb_max,
+        });
+        MeshId(self.assets.len() as u32 - 1)
+    }
+
+    pub fn len(&self) -> usize {
+        self.assets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.assets.is_empty()
+    }
+
+    pub fn asset(&self, id: MeshId) -> &MeshAsset {
+        self.assets
+            .get(id.0 as usize)
+            .unwrap_or_else(|| panic!("mesh {id:?} вне библиотеки ({} мешей)", self.assets.len()))
+    }
+
+    /// Имя по хэндлу (для сохранения сцены и панелей).
+    pub fn name_of(&self, id: MeshId) -> &str {
+        &self.asset(id).name
+    }
+
+    /// Хэндл по имени сцены.
+    pub fn id_of(&self, name: &str) -> Option<MeshId> {
+        self.assets.iter().position(|a| a.name == name).map(|i| MeshId(i as u32))
+    }
 }
 
 impl CpuMesh {
@@ -40,6 +144,10 @@ impl CpuMesh {
             }),
             index_count: self.indices.len() as u32,
         }
+    }
+
+    pub fn index_count(&self) -> usize {
+        self.indices.len()
     }
 }
 
@@ -135,50 +243,56 @@ pub fn sphere(segments: u32, rings: u32) -> CpuMesh {
     CpuMesh { vertices, indices }
 }
 
-pub fn cpu_mesh(id: MeshId) -> CpuMesh {
-    match id {
-        MeshId::Plane => plane(),
-        MeshId::Cube => cube(),
-        MeshId::Sphere => sphere(32, 24),
-    }
-}
-
-impl CpuMesh {
-    pub fn index_count(&self) -> usize {
-        self.indices.len()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Процедурная библиотека: 3 меша, стабильные слоты, геометрия корректна.
     #[test]
-    fn meshes_are_well_formed() {
-        for id in MESHES {
-            let m = cpu_mesh(id);
-            assert_eq!(m.indices.len() % 3, 0, "{id:?}: треугольники");
+    fn procedural_library_is_well_formed() {
+        let lib = MeshLibrary::procedural();
+        assert_eq!(lib.len(), 3);
+        assert_eq!(lib.id_of("plane"), Some(MeshId::PLANE));
+        assert_eq!(lib.id_of("cube"), Some(MeshId::CUBE));
+        assert_eq!(lib.id_of("sphere"), Some(MeshId::SPHERE));
+        assert_eq!(lib.name_of(MeshId::CUBE), "cube");
+
+        for i in 0..lib.len() {
+            let asset = lib.asset(MeshId(i as u32));
+            let m = &asset.cpu;
+            assert_eq!(m.indices.len() % 3, 0, "{}: треугольники", asset.name);
             assert!(m.index_count() >= 6);
             assert!(m
                 .indices
                 .iter()
-                .all(|i| (*i as usize) < m.vertices.len()), "{id:?}: индексы в границах");
+                .all(|i| (*i as usize) < m.vertices.len()), "{}: индексы в границах", asset.name);
             assert!(m
                 .vertices
                 .iter()
-                .all(|v| v.iter().all(|c| c.is_finite())), "{id:?}: без NaN");
+                .all(|v| v.iter().all(|c| c.is_finite())), "{}: без NaN", asset.name);
+            // Границы согласованы: радиус конечен и положителен.
+            assert!(asset.bounds_radius.is_finite() && asset.bounds_radius > 0.0);
+        }
+        // Юнит-сфера: радиус ≈ 1, центр ≈ 0.
+        let s = lib.asset(MeshId::SPHERE);
+        assert!((s.bounds_radius - 1.0).abs() < 1e-3);
+        // Юнит-куб: полудиагональ √3/2, центр в нуле.
+        let c = lib.asset(MeshId::CUBE);
+        assert!((c.bounds_radius - (0.75f32).sqrt()).abs() < 1e-3);
+        for a in 0..3 {
+            assert!(c.bounds_center[a].abs() < 1e-6);
         }
     }
 
+    /// push возвращает последовательные хэндлы; id_of находит по имени.
     #[test]
-    fn index_counts_match_indirect_args() {
-        for (i, id) in MESHES.iter().enumerate() {
-            assert_eq!(
-                MESH_INDEX_COUNTS[i] as usize,
-                cpu_mesh(*id).indices.len(),
-                "{id:?}: расхождение с indirect-аргументами"
-            );
-        }
+    fn push_extends_library() {
+        let mut lib = MeshLibrary::procedural();
+        let id = lib.push("тест".into(), cube());
+        assert_eq!(id, MeshId(3));
+        assert_eq!(lib.len(), 4);
+        assert_eq!(lib.id_of("тест"), Some(id));
+        assert_eq!(lib.id_of("нет"), None);
     }
 
     #[test]

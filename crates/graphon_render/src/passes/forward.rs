@@ -68,8 +68,8 @@ pub fn run(ctx: &mut FrameContext) {
     });
     pass.set_pipeline(&ctx.resources.glass_pipeline);
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    for (m, mesh) in crate::mesh::MESHES.iter().enumerate() {
-        let gpu = &ctx.resources.meshes[mesh];
+    for m in 0..ctx.snapshot.meshes.len().min(crate::mesh::MAX_MESHES) {
+        let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
         pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_bind_group(

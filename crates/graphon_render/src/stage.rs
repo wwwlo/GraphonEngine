@@ -6,12 +6,12 @@
 
 use std::time::Instant;
 
-use glam::{Mat4, Vec3, Vec4, vec3, vec4};
+use glam::{Mat4, Vec3, vec3, vec4};
 use wgpu::{CommandBuffer, CommandEncoder, Device, Queue, TextureView};
 
 use crate::bvh::{self, Aabb};
 use crate::csm::fit_cascades;
-use crate::mesh::{MeshId, MESH_INDEX_COUNTS};
+use crate::mesh::{MeshId, MAX_MESHES, MeshLibrary};
 use crate::resources::{CLUSTER_SLICES, CLUSTER_TILES, CULL_ARGS_BASE, CULL_ARGS_STRIDE, FrameResources};
 use crate::debug_view::DebugView;
 use crate::snapshot::{MAX_INSTANCES, MAX_POINT_LIGHTS, InstanceSnapshot, RenderSnapshot};
@@ -247,26 +247,24 @@ fn halton(mut index: u32, base: u32) -> f32 {
 
 /// Запись инстанса в storage-буфер (256 байт, зеркалит Object в cull/mesh
 /// шейдерах): model, normal_mat, prev_model, albedo, params, bounds, info.
-fn build_instance_record(instance: &InstanceSnapshot, mesh: MeshId) -> Vec<f32> {
+/// Границы — из библиотеки мешей (этап 7): сфера границ вокруг ЛОКАЛЬНОГО
+/// центра описывающей сферы меша, радиус × максимальный масштаб модели.
+fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> Vec<f32> {
     let mut normal = instance.model.inverse().transpose();
     if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
         normal = Mat4::IDENTITY;
     }
-    // Консервативная сфера границ для GPU-куллинга: центр из модели,
-    // радиус = наибольшая ось × полудиагональ единичного меша × запас.
     let m = &instance.model;
     let scale = m
         .x_axis
         .length()
         .max(m.y_axis.length())
         .max(m.z_axis.length());
-    let bound = match mesh {
-        MeshId::Plane => std::f32::consts::FRAC_1_SQRT_2,
-        MeshId::Cube => 0.75f32.sqrt(),
-        MeshId::Sphere => 1.0,
-    };
-    let center = (*m * Vec4::W).truncate();
-
+    let asset = library.asset(instance.mesh);
+    let local_center = Vec3::from(asset.bounds_center);
+    let center4 = *m * local_center.extend(1.0);
+    let center = center4.truncate();
+    let radius = asset.bounds_radius * scale * 1.05;
     let mut u = Vec::with_capacity(64);
     u.extend_from_slice(&m.to_cols_array());
     u.extend_from_slice(&normal.to_cols_array());
@@ -285,9 +283,9 @@ fn build_instance_record(instance: &InstanceSnapshot, mesh: MeshId) -> Vec<f32> 
     ]);
     // params2 (webray-материалы): transmission, ior — резерв.
     u.extend_from_slice(&[instance.material.transmission, instance.material.ior, 0.0, 0.0]);
-    u.extend_from_slice(&[center.x, center.y, center.z, scale * bound * 1.05]);
+    u.extend_from_slice(&[center.x, center.y, center.z, radius]);
     u.extend_from_slice(&[
-        mesh_index(mesh) as f32,
+        instance.mesh.0 as f32,
         0.0,
         if instance.transparent { 1.0 } else { 0.0 },
         0.0,
@@ -342,7 +340,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     };
 
     for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
-        if inst.mesh != MeshId::Sphere {
+        if inst.mesh != MeshId::SPHERE {
             continue;
         }
         let (mat, em, ext) = material_of(inst);
@@ -359,18 +357,35 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     }
 
     for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
-        if inst.mesh != MeshId::Cube {
+        // Сферы — в сферный проход; процедурная земля — неявная плоскость
+        // y=0 в шейдере. Всё остальное (куб, файловые меши) — OBB.
+        if inst.mesh == MeshId::SPHERE || inst.mesh == MeshId::PLANE {
             continue;
         }
         let (mat, em, ext) = material_of(inst);
-        // Мировой AABB куба: углы единичного меша через model (не inverse —
-        // инвертированная матрица давала вырожденный бокс не на месте,
-        // узлы BVH не содержали реальный куб и лучи его промахивались).
+        // OBB-прокси: единичный куб, отображённый в ЛОКАЛЬНЫЙ AABB меша
+        // (T(center)·S(size)), затем моделью инстанса. Для юнит-куба local
+        // = identity — прокси совпадает с прежним поведением. Инвертировать
+        // надо proxy_model, НЕ model (урок фазы 5d: мировые углы — через
+        // прямую матрицу, иначе BVH не содержал реальные боксы).
+        let asset = snapshot.meshes.asset(inst.mesh);
+        let size = Vec3::new(
+            asset.aabb_max[0] - asset.aabb_min[0],
+            asset.aabb_max[1] - asset.aabb_min[1],
+            asset.aabb_max[2] - asset.aabb_min[2],
+        );
+        let local = Mat4::from_scale_rotation_translation(
+            size,
+            glam::Quat::IDENTITY,
+            Vec3::from(asset.bounds_center),
+        );
+        let proxy_model = inst.model * local;
+        // Мировой AABB прокси: углы единичного меша через proxy_model.
         let mut aabb = Aabb { min: [f32::MAX; 3], max: [f32::MIN; 3] };
         for x in [-0.5f32, 0.5] {
             for y in [-0.5f32, 0.5] {
                 for z in [-0.5f32, 0.5] {
-                    let p = inst.model * vec4(x, y, z, 1.0);
+                    let p = proxy_model * vec4(x, y, z, 1.0);
                     let p = p.truncate() / p.w;
                     for a in 0..3 {
                         aabb.min[a] = aabb.min[a].min(p[a]);
@@ -379,7 +394,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
                 }
             }
         }
-        boxes.extend_from_slice(&inst.model.inverse().to_cols_array_2d().map(|c| [c[0], c[1], c[2], c[3]]));
+        boxes.extend_from_slice(&proxy_model.inverse().to_cols_array_2d().map(|c| [c[0], c[1], c[2], c[3]]));
         box_mats.push(mat);
         box_mats.push(em);
         box_mats.push(ext);
@@ -466,10 +481,10 @@ pub struct Renderer {
     resources: FrameResources,
     frame_index: u64,
     warned_instances: bool,
-    /// Static-часть indirect-аргументов (indexCount) пишется один раз.
-    args_initialized: bool,
-    /// id мешей для фильтра vs_shadow пишутся один раз.
-    shadow_mesh_ids_written: bool,
+    /// Число мешей, для которых записаны static-аргументы и id-слоты теней:
+    /// не совпадает с длиной библиотеки — перезаписываем (первый кадр;
+    /// смена сцены с другим набором мешей).
+    meshes_initialized: usize,
     /// view_proj прошлого кадра (с джиттером) для репроекции TAA.
     prev_view_proj: Option<Mat4>,
     /// Каскады прошлого кадра (репроекция теневого TAA, фаза 5b).
@@ -502,8 +517,7 @@ impl Renderer {
             ),
             frame_index: 0,
             warned_instances: false,
-            args_initialized: false,
-            shadow_mesh_ids_written: false,
+            meshes_initialized: 0,
             prev_view_proj: None,
             prev_csm: None,
             pt_prev_key: None,
@@ -635,6 +649,10 @@ impl Renderer {
             frame_uniform_as_bytes(&lights_uniform),
         );
 
+        // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
+        // файловые меши заливаются при первом кадре с ними, дальше кэш.
+        self.resources.ensure_meshes(device, &snapshot.meshes);
+
         // Кластерные битмаски света (фаза 3, приём Bevy).
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
         queue.write_buffer(&self.resources.cluster_buffer, 0, cluster_bytes(&clusters));
@@ -649,7 +667,7 @@ impl Renderer {
         // Инстансы (фаза 5): одна запись на объект в общий storage-буфер.
         let mut instance_data = Vec::with_capacity(instance_count * 64);
         for instance in snapshot.instances.iter().take(instance_count) {
-            instance_data.extend_from_slice(&build_instance_record(instance, instance.mesh));
+            instance_data.extend_from_slice(&build_instance_record(instance, &snapshot.meshes));
         }
         if !instance_data.is_empty() {
             queue.write_buffer(
@@ -659,31 +677,28 @@ impl Renderer {
             );
         }
 
-        // Статика indirect-аргументов (indexCount мешей) — один раз.
-        if !self.args_initialized {
-            // 6 наборов аргументов: opaque (база 4) и transparent (база 28).
-            let mut args = vec![0u32; (CULL_ARGS_STRIDE * 6) as usize];
-            for (m, count) in MESH_INDEX_COUNTS.iter().enumerate() {
-                args[m * CULL_ARGS_STRIDE as usize] = *count;
-                args[(3 + m) * CULL_ARGS_STRIDE as usize] = *count;
+        // Статика indirect-аргументов (indexCount мешей) + id-слоты теней —
+        // при смене числа мешей в библиотеке (первый кадр; смена сцены).
+        if self.meshes_initialized != snapshot.meshes.len() {
+            let n = snapshot.meshes.len();
+            let mut args = vec![0u32; (CULL_ARGS_STRIDE * MAX_MESHES as u64 * 2) as usize];
+            for m in 0..n {
+                let count = snapshot.meshes.asset(MeshId(m as u32)).index_count();
+                args[m * CULL_ARGS_STRIDE as usize] = count;
+                args[(MAX_MESHES + m) * CULL_ARGS_STRIDE as usize] = count;
             }
             queue.write_buffer(
                 self.resources.cull_buffer(),
                 CULL_ARGS_BASE * 4,
                 cluster_bytes(&args),
             );
-            self.args_initialized = true;
-        }
-
-        // id мешей для фильтра vs_shadow — один раз: слоты по 256 Б,
-        // x = mesh_index (0 plane, 1 cube, 2 sphere).
-        if !self.shadow_mesh_ids_written {
-            let mut ids = vec![0u32; 4 * 64];
+            // Слоты фильтра vs_shadow: слот m = mesh m (identity), по 64 слова.
+            let mut ids = vec![0u32; MAX_MESHES * 64];
             for (m, slot) in ids.chunks_exact_mut(64).enumerate() {
                 slot[0] = m as u32;
             }
             queue.write_buffer(self.resources.shadow_mesh_ids(), 0, cluster_bytes(&ids));
-            self.shadow_mesh_ids_written = true;
+            self.meshes_initialized = n;
         }
 
         for (i, decal) in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS).enumerate() {
@@ -778,14 +793,6 @@ impl Renderer {
 
 }
 
-fn mesh_index(mesh: MeshId) -> u32 {
-    match mesh {
-        MeshId::Plane => 0,
-        MeshId::Cube => 1,
-        MeshId::Sphere => 2,
-    }
-}
-
 /// &[f32] → &[u8] (plain f32, без зависимостей).
 fn frame_uniform_as_bytes(data: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
@@ -853,6 +860,7 @@ mod pt_scene_tests {
         };
         RenderSnapshot {
             time_s: 0.0,
+            meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
             camera: CameraSnapshot {
                 position: Vec3::ZERO,
                 view: Mat4::IDENTITY,
@@ -863,7 +871,7 @@ mod pt_scene_tests {
                 near: 0.1,
                 far: 100.0,
             },
-            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::Cube, model, prev_model: model, material, transparent: false }],
+            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false }],
             decals: vec![],
             sun: None,
             ambient_sky: Vec3::ZERO,

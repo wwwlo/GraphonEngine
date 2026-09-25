@@ -1,9 +1,11 @@
 //! Игровой мир graphon_app: тест-сцена фазы 1 и extract-снапшот.
 //! Симуляция ничего не знает о GPU — рендер получает только `extract()`.
 
+use std::sync::Arc;
+
 use glam::{Mat4, Vec3, vec3};
 
-use graphon_render::mesh::MeshId;
+use graphon_render::mesh::{MeshId, MeshLibrary, MAX_MESHES};
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, InstanceSnapshot, LightSnapshot,
     MaterialSnapshot, RenderSnapshot,
@@ -113,6 +115,8 @@ pub struct World {
     /// Путь, откуда загружена сцена (дефолт сохранения Ctrl+S); пусто,
     /// если мир собран from_scene напрямую (тесты).
     pub scene_path: String,
+    /// Библиотека мешей сцены (этап 7): процедурные + файловые (glTF).
+    pub meshes: Arc<MeshLibrary>,
     pub time_s: f32,
     camera_orbit_radius: f32,
     camera_height: f32,
@@ -285,8 +289,28 @@ impl World {
     /// — из сцены, режимы рендера — дефолты. Анимации (прыгун, орбиты
     /// огней) остаются частью симуляции — см. `update()`.
     pub fn from_scene(scene: &SceneData) -> Self {
+        // Библиотека мешей (этап 7): процедурные слоты 0..3 + файловые из
+        // сцены (glTF). Неудачная загрузка — куб-заглушка с warn, мир живёт.
+        let mut library = MeshLibrary::procedural();
+        for mesh_ref in scene.file_mesh_refs() {
+            if library.len() >= MAX_MESHES {
+                log::warn!("кап {MAX_MESHES} мешей исчерпан — «{mesh_ref}» пропущен");
+                continue;
+            }
+            match crate::gltf::load_gltf_ref(mesh_ref) {
+                Ok((name, cpu)) => {
+                    log::info!(
+                        "меш «{name}»: {} вершин, {} индексов",
+                        cpu.vertices.len(),
+                        cpu.indices.len()
+                    );
+                    library.push(name, cpu);
+                }
+                Err(e) => log::warn!("{e} — объект получит куб-заглушку"),
+            }
+        }
         let instances: Vec<WorldObject> = scene
-            .to_instances()
+            .to_instances(&library)
             .into_iter()
             .map(|(name, instance)| WorldObject { name, instance })
             .collect();
@@ -294,6 +318,7 @@ impl World {
         Self {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
+            meshes: Arc::new(library),
             time_s: 0.0,
             camera_orbit_radius: scene.camera.orbit_radius,
             camera_height: scene.camera.height,
@@ -426,8 +451,8 @@ impl World {
                 continue;
             }
             let s = 0.12 + rng.unit() * 0.4;
-            let mesh = if rng.unit() < 0.5 { MeshId::Cube } else { MeshId::Sphere };
-            let y = if mesh == MeshId::Sphere { s * 0.8 } else { s * 0.5 };
+            let mesh = if rng.unit() < 0.5 { MeshId::CUBE } else { MeshId::SPHERE };
+            let y = if mesh == MeshId::SPHERE { s * 0.8 } else { s * 0.5 };
             let transform = trs(vec3(x, y, z), rng.unit() * std::f32::consts::TAU, vec3(
                 s * (0.8 + rng.unit() * 0.4),
                 s,
@@ -572,6 +597,7 @@ impl World {
 
         RenderSnapshot {
             time_s: self.time_s,
+            meshes: self.meshes.clone(),
             camera: CameraSnapshot {
                 position,
                 view,

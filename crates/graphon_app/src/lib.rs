@@ -2,6 +2,7 @@
 //! координат (переиспользуются offscreen-скриншот-бином).
 
 pub mod editor;
+pub mod gltf;
 pub mod probe;
 pub mod render_thread;
 pub mod scene;

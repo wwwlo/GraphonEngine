@@ -83,9 +83,9 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     // GPU-driven (фаза 5): один indirect-дро на меш; instanceCount и список
     // видимых подготовила стадия gpu_cull. Динамический offset ведёт биндинг
-    // на регион списка своего меша.
-    for (m, mesh) in crate::mesh::MESHES.iter().enumerate() {
-        let gpu = &ctx.resources.meshes[mesh];
+    // на регион списка своего меша. Число мешей — из библиотеки (этап 7).
+    for m in 0..ctx.snapshot.meshes.len().min(crate::mesh::MAX_MESHES) {
+        let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
         let (geometry, list_offset) = ctx.resources.geometry(m);
         pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
