@@ -20,11 +20,12 @@ use glam::{Vec3, vec3};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-use graphon_render::snapshot::{MaterialSnapshot, MAX_POINT_LIGHTS};
+use graphon_render::snapshot::{DirectionalSnapshot, MaterialSnapshot, MAX_POINT_LIGHTS};
 
 use crate::scene::{SceneData, decompose_trs};
 use crate::world::{
-    FAR, FOV_DEG, NEAR, MeshInstance, World, WorldObject, sun_angles, sun_dir_from_angles, trs,
+    FAR, FOV_DEG, NEAR, MeshInstance, PointLight, World, WorldObject, sun_angles,
+    sun_dir_from_angles, trs,
 };
 
 /// Готовые к отрисовке примитивы UI одного кадра: owned-данные (Send),
@@ -195,6 +196,9 @@ impl EditorUi {
                         if ui.button("📂 Открыть (Ctrl+O)").clicked() {
                             session.load_scene(world);
                         }
+                        if ui.button("…").on_hover_text("Файловый диалог выбора сцены").clicked() {
+                            session.browse_and_load_scene(world);
+                        }
                     });
                     ui.separator();
 
@@ -348,6 +352,9 @@ impl EditorUi {
                 .default_pos([560.0, 24.0])
                 .show(ctx, |ui| {
                     ui.label("Солнце");
+                    // Undo света (этап 8): снимок до правок кадра, push со
+                    // слиянием цепочки ползунков.
+                    let sun_before = world.sun;
                     let (mut az, mut el) = sun_angles(world.sun.dir_to_light);
                     let mut sun_color = srgb_of(world.sun.color);
                     let mut sun_dirty = drag_f32(ui, "Азимут°", &mut az, 0.5);
@@ -364,10 +371,13 @@ impl EditorUi {
                         world.sun.dir_to_light = sun_dir_from_angles(az, el);
                         world.sun.color = lin_of(sun_color);
                         world.touch();
+                        session.push_sun(sun_before, world.sun);
                     }
 
                     ui.separator();
                     ui.label("Заполняющий свет");
+                    let (sky_before, ground_before) =
+                        (world.ambient_sky, world.ambient_ground);
                     let mut sky = srgb_of(world.ambient_sky);
                     let mut ground = srgb_of(world.ambient_ground);
                     let mut amb_dirty = false;
@@ -387,6 +397,12 @@ impl EditorUi {
                         world.ambient_sky = lin_of(sky);
                         world.ambient_ground = lin_of(ground);
                         world.touch();
+                        session.push_ambient(
+                            sky_before,
+                            world.ambient_sky,
+                            ground_before,
+                            world.ambient_ground,
+                        );
                     }
 
                     ui.separator();
@@ -395,8 +411,9 @@ impl EditorUi {
                         world.lights.len(),
                         MAX_POINT_LIGHTS
                     ));
-                    let mut lights_dirty = false;
+                    let mut dirty_lights: Vec<usize> = Vec::new();
                     for (i, light) in world.lights.iter_mut().enumerate() {
+                        let light_before = light.clone();
                         let header = format!(
                             "Огонь {i} · ({:.1}, {:.1}, {:.1}) ×{:.0}",
                             light.position.x,
@@ -404,23 +421,30 @@ impl EditorUi {
                             light.position.z,
                             light.intensity
                         );
+                        // Авторские поля сравниваются вручную: pulse —
+                        // анимация, не правка (в историю не попадает).
+                        let mut light_dirty = false;
                         egui::CollapsingHeader::new(header).show(ui, |ui| {
-                            lights_dirty |=
+                            light_dirty |=
                                 drag_vec3(ui, "Позиция", &mut light.position, 0.05);
                             let mut c = srgb_of(light.color);
                             ui.horizontal(|ui| {
                                 ui.label("Цвет");
                                 if ui.color_edit_button_srgb(&mut c).changed() {
                                     light.color = lin_of(c);
-                                    lights_dirty = true;
+                                    light_dirty = true;
                                 }
                             });
-                            lights_dirty |=
+                            light_dirty |=
                                 drag_f32(ui, "Интенсивность", &mut light.intensity, 0.1);
-                            lights_dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
+                            light_dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
                         });
+                        if light_dirty {
+                            dirty_lights.push(i);
+                            session.push_light(i, light_before, light.clone());
+                        }
                     }
-                    if lights_dirty {
+                    if !dirty_lights.is_empty() {
                         world.touch();
                     }
                 });
@@ -458,6 +482,12 @@ impl EditorUi {
 enum Command {
     /// Правка объекта: было → стало.
     Edit { idx: usize, before: WorldObject, after: WorldObject },
+    /// Правка точечного огня (этап 8): было → стало.
+    Light { idx: usize, before: PointLight, after: PointLight },
+    /// Правка солнца (этап 8): было → стало.
+    Sun { before: DirectionalSnapshot, after: DirectionalSnapshot },
+    /// Правка заполняющего света (этап 8): было → стало.
+    Ambient { sky_before: Vec3, sky_after: Vec3, ground_before: Vec3, ground_after: Vec3 },
     /// Добавление (undo — удалить по индексу, redo — вставить обратно).
     Add { idx: usize, obj: WorldObject },
     /// Удаление (undo — вставить по индексу, redo — удалить).
@@ -476,6 +506,22 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
         Command::Edit { idx, ref before, ref after } => {
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
             *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::Light { idx, ref before, ref after } => {
+            let slot = world.lights.get_mut(idx).ok_or("огонь вне сцены")?;
+            *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::Sun { ref before, ref after } => {
+            world.sun = if undo { *before } else { *after };
+        }
+        Command::Ambient {
+            sky_before,
+            sky_after,
+            ground_before,
+            ground_after,
+        } => {
+            world.ambient_sky = if undo { sky_before } else { sky_after };
+            world.ambient_ground = if undo { ground_before } else { ground_after };
         }
         Command::Add { idx, ref obj } => {
             if undo {
@@ -540,6 +586,51 @@ impl EditorSession {
             }
         }
         self.push(Command::Edit { idx, before, after });
+    }
+
+    /// Правка огня с поглощением непрерывной цепочки (ползунки кадр за
+    /// кадром). Снимки нормализуют pulse=1.0 — дыхание огней анимируется
+    /// само и в историю не попадает.
+    fn push_light(&mut self, idx: usize, before: PointLight, after: PointLight) {
+        let (before, after) = (
+            PointLight { pulse: 1.0, ..before },
+            PointLight { pulse: 1.0, ..after },
+        );
+        if let Some(Command::Light { idx: last_idx, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_idx == idx {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::Light { idx, before, after });
+    }
+
+    /// Правка солнца с поглощением непрерывной цепочки.
+    fn push_sun(&mut self, before: DirectionalSnapshot, after: DirectionalSnapshot) {
+        if let Some(Command::Sun { after: last_after, .. }) = self.undo.last_mut() {
+            *last_after = after;
+            return;
+        }
+        self.push(Command::Sun { before, after });
+    }
+
+    /// Правка заполняющего света с поглощением непрерывной цепочки.
+    fn push_ambient(&mut self, sky_before: Vec3, sky_after: Vec3, ground_before: Vec3, ground_after: Vec3) {
+        if let Some(Command::Ambient { sky_after: last_sky, ground_after: last_ground, .. }) =
+            self.undo.last_mut()
+        {
+            *last_sky = sky_after;
+            *last_ground = ground_after;
+            return;
+        }
+        self.push(Command::Ambient {
+            sky_before,
+            sky_after,
+            ground_before,
+            ground_after,
+        });
     }
 
     /// Отмена последней команды.
@@ -698,6 +789,21 @@ impl EditorSession {
             }
             Err(e) => log::warn!("загрузка не удалась: {e}"),
         }
+    }
+
+    /// Файловый диалог (этап 8): выбор .ron-сцены, затем обычная загрузка.
+    /// Синхронный диалог блокирует GUI-поток — рендер-поток приостанавливает
+    /// заказ кадров (render-driven), после закрытия цикл продолжается.
+    pub fn browse_and_load_scene(&mut self, world: &mut World) {
+        let Some(file) = rfd::FileDialog::new()
+            .add_filter("Сцены GraphonEngine", &["ron"])
+            .set_title("Открыть сцену")
+            .pick_file()
+        else {
+            return;
+        };
+        self.scene_path = file.to_string_lossy().into_owned();
+        self.load_scene(world);
     }
 }
 
@@ -1355,6 +1461,50 @@ mod tests {
         session.undo(&mut world);
         let (pos, _, _) = decompose_trs(world.instances[idx].instance.transform);
         assert_eq!(pos, Vec3::new(0.0, 0.8, 0.0), "один undo — исходная позиция");
+    }
+
+    /// Undo света (этап 8): серия правок огня сливается в одну команду,
+    /// undo возвращает авторские поля, pulse (анимация) в историю не идёт.
+    #[test]
+    fn light_edit_undo_coalesces_and_restores() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let idx = 0;
+        let original = world.lights[idx].clone();
+
+        // Три «кадра» драга интенсивности — цепочка сливается.
+        for intensity in [7.0, 8.0, 9.0] {
+            let before = world.lights[idx].clone();
+            world.lights[idx].intensity = intensity;
+            session.push_light(idx, before, world.lights[idx].clone());
+        }
+        assert_eq!(session.undo.len(), 1, "цепочка слита в одну команду");
+
+        session.undo(&mut world);
+        assert_eq!(world.lights[idx], original, "undo вернул исходный огонь");
+
+        session.redo(&mut world);
+        assert_eq!(world.lights[idx].intensity, 9.0, "redo вернул правку");
+    }
+
+    /// Undo солнца и заполняющего света (этап 8).
+    #[test]
+    fn sun_ambient_undo_restores() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let sun_before = world.sun;
+        let (sky_before, ground_before) = (world.ambient_sky, world.ambient_ground);
+
+        world.sun.intensity = 12.0;
+        session.push_sun(sun_before, world.sun);
+        world.ambient_sky = Vec3::new(0.9, 0.9, 0.9);
+        session.push_ambient(sky_before, world.ambient_sky, ground_before, world.ambient_ground);
+
+        session.undo(&mut world);
+        assert_eq!(world.ambient_sky, sky_before, "undo вернул ambient");
+        assert_eq!(world.sun.intensity, 12.0, "правка солнца ещё жива (LIFO)");
+        session.undo(&mut world);
+        assert_eq!(world.sun.intensity, sun_before.intensity, "undo вернул солнце");
     }
 
     /// Load сцены сбрасывает историю и выделение (индексы прежнего мира

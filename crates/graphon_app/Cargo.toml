@@ -20,6 +20,7 @@ graphon_render = { version = "0.1.0", path = "../graphon_render" }
 log = "0.4.34"
 png = "0.18.1"
 pollster = "1.0.1"
+rfd = "0.15.4"
 ron = "0.12.2"
 serde = { version = "1.0.229", features = ["derive"] }
 wgpu = "30.0.1"
