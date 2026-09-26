@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3, vec3};
 
-use graphon_render::mesh::{MeshId, MeshLibrary, MAX_MESHES};
+use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, InstanceSnapshot, LightSnapshot,
@@ -299,12 +299,9 @@ impl World {
     pub fn from_scene(scene: &SceneData) -> Self {
         // Библиотека мешей (этап 7): процедурные слоты 0..3 + файловые из
         // сцены (glTF). Неудачная загрузка — куб-заглушка с warn, мир живёт.
+        // Капа числа мешей нет — раскладка рендера растёт с библиотекой.
         let mut library = MeshLibrary::procedural();
         for mesh_ref in scene.file_mesh_refs() {
-            if library.len() >= MAX_MESHES {
-                log::warn!("кап {MAX_MESHES} мешей исчерпан — «{mesh_ref}» пропущен");
-                continue;
-            }
             match crate::gltf::load_gltf_ref(mesh_ref) {
                 Ok((name, cpu)) => {
                     log::info!(
@@ -318,12 +315,9 @@ impl World {
             }
         }
         // Текстуры материалов (этап 7b): белый слой 0 + PNG из сцены.
+        // Капа числа текстур нет — массив слоёв растёт с библиотекой.
         let mut textures = TextureLibrary::with_white_layer();
         for tex_ref in scene.texture_refs() {
-            if textures.len() >= graphon_render::textures::MAX_TEXTURES {
-                log::warn!("кап текстур исчерпан — «{tex_ref}» пропущена");
-                continue;
-            }
             match crate::gltf::load_png_rgba(tex_ref) {
                 Ok((rgba, w, h)) => {
                     log::info!("текстура «{tex_ref}»: {w}×{h} → слой {}", textures.len());

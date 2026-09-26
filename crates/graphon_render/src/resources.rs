@@ -41,25 +41,40 @@ pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
 /// Запись инстанса в storage-буфере: 3 mat4 + 5 vec4 (params2 = webray-
 /// материалы: transmission, ior). 68 f32 = 272 байта.
 pub const INSTANCE_RECORD_SIZE: u64 = 272;
-/// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl; этап 7 —
-/// библиотека мешей, кап [`MAX_MESHES`]): [0..4] паддинг, [4..68] indirect-
-/// аргументы (по 8 слов на меш), [68..132] аргументы прозрачных, списки
-/// видимых с базы 192. Базы выровнены на 256 байт, шаг региона кратен —
-/// биндинг списка использует динамическое смещение
-/// (min_storage_buffer_offset_alignment).
-pub const MAX_MESHES: usize = 8;
+/// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl) —
+/// ДИНАМИЧЕСКАЯ, от фактического числа мешей библиотеки (кап снят): слово 0
+/// — заголовок с mesh_count, дальше indirect-аргументы (по 8 слов на меш,
+/// opaque затем прозрачные), за ними выровненные на 256 байт списки видимых.
+/// Биндинг списка использует динамическое смещение
+/// (min_storage_buffer_offset_alignment). Шейдер вычисляет те же базы из
+/// mesh_count заголовка — расхождение формул недопустимо.
 pub const CULL_ARGS_BASE: u64 = 4;
 pub const CULL_ARGS_STRIDE: u64 = 8;
-/// Аргументы forward-пасса прозрачных (MAX_MESHES × 8 слов) сразу за opaque.
-pub const CULL_TRANS_ARGS_BASE: u64 = CULL_ARGS_BASE + MAX_MESHES as u64 * CULL_ARGS_STRIDE;
-/// База списков: конец trans-аргументов (132 слова), поднят до кратного
-/// 64 слов (256 Б) для динамических offset'ов.
-pub const CULL_LIST_BASE: u64 = 192;
-/// Списки прозрачных — после opaque-списков (MAX_MESHES × MAX).
-pub const CULL_TRANS_LIST_BASE: u64 = CULL_LIST_BASE + MAX_MESHES as u64 * MAX_INSTANCES as u64;
+/// Начальная ёмкость cull-буфера и слотов теней в мешах (растёт с библиотекой).
+pub const INITIAL_MESH_CAPACITY: u64 = 8;
+/// Начальное число слоёв текстурного массива материалов (растёт с библиотекой).
+pub const INITIAL_TEXTURE_LAYERS: u32 = 16;
+/// Аргументы forward-пасса прозрачных (n × 8 слов) сразу за opaque.
+pub fn cull_trans_args_base(mesh_count: u64) -> u64 {
+    CULL_ARGS_BASE + mesh_count * CULL_ARGS_STRIDE
+}
+/// База списков: конец trans-аргументов, поднят до кратного 64 слов (256 Б)
+/// для динамических offset'ов.
+pub fn cull_list_base(mesh_count: u64) -> u64 {
+    (cull_trans_args_base(mesh_count) + mesh_count * CULL_ARGS_STRIDE + 63) & !63
+}
+/// Списки прозрачных — после opaque-списков (n × MAX_INSTANCES).
+pub fn cull_trans_list_base(mesh_count: u64) -> u64 {
+    cull_list_base(mesh_count) + mesh_count * MAX_INSTANCES as u64
+}
 /// Аргументы (opaque+trans) + списки ×2.
-pub const CULL_BUFFER_SIZE: u64 =
-    (CULL_TRANS_LIST_BASE + MAX_MESHES as u64 * MAX_INSTANCES as u64) * 4;
+pub fn cull_buffer_size(mesh_count: u64) -> u64 {
+    (cull_trans_list_base(mesh_count) + mesh_count * MAX_INSTANCES as u64) * 4
+}
+/// Слов в буфере до конца аргументов: заголовок + аргументы opaque+trans.
+pub fn cull_header_args_words(mesh_count: u64) -> u64 {
+    cull_trans_args_base(mesh_count) + mesh_count * CULL_ARGS_STRIDE
+}
 /// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
 pub const SSR_MISS_CAP: u64 = 2_073_600;
 /// Workgroup path tracer'а (зеркалит shaders/pathtrace.wgsl).
@@ -461,6 +476,7 @@ pub struct FrameResources {
     bgl_geometry: BindGroupLayout,
     #[allow(dead_code)]
     bgl_cull_compute: BindGroupLayout,
+    bgl_shadow_vp: BindGroupLayout,
     #[allow(dead_code)]
     bgl_light: BindGroupLayout,
     bgl_sky: BindGroupLayout,
@@ -507,7 +523,6 @@ pub struct FrameResources {
     pub gi_apply_pipeline: RenderPipeline,
     pub cas_pipeline: RenderPipeline,
     /// Куллинг фазы 5: обнуление счётчиков и фрустум-компакция.
-    pub cull_zero_pipeline: wgpu::ComputePipeline,
     pub cull_pipeline: wgpu::ComputePipeline,
     /// FSR 1.0 (фаза 5): апскейл EASU и шарпенинг RCAS.
     pub easu_pipeline: RenderPipeline,
@@ -535,6 +550,12 @@ pub struct FrameResources {
     gi_proxy_capacity: u64,
     pub instances_buffer: Buffer,
     pub cull_buffer: Buffer,
+    /// Вместимость cull-буфера и слотов теней в мешах; растёт с библиотекой
+    /// (`ensure_cull_capacity`).
+    cull_capacity: u64,
+    /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
+    /// него (шейдер берёт то же значение из заголовка буфера).
+    frame_mesh_count: u64,
     pub ssr_miss_buffer: Buffer,
     /// Path tracer: накопитель sum/count (слот = пиксель, 16 байт).
     /// Накопители webray-трассировщика: ping-pong (паритет frame_index % 2).
@@ -553,10 +574,15 @@ pub struct FrameResources {
     frame_group: BindGroup,
     /// Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
     material_tex: Texture,
+    material_sampler: Sampler,
+    /// Число слоёв material_tex; растёт с библиотекой (`ensure_textures`).
+    material_tex_layers: u32,
     textures_uploaded: usize,
     frame_group_compute: BindGroup,
-    /// Геометрия по мешу: динамический offset на регион списка видимых.
-    geometry_groups: Vec<BindGroup>,
+    /// Геометрия кадра: storage-инстансы + регион списка видимых (динамиче-
+    /// ский offset выбирает меш — группы всех мешей идентичны, поэтому
+    /// группа одна).
+    geometry_group: BindGroup,
     cull_group: BindGroup,
     decal_buffers: Vec<Buffer>,
     decal_groups: Vec<BindGroup>,
@@ -1996,17 +2022,10 @@ impl FrameResources {
             cache: None,
         });
 
-        // Куллинг (фаза 5): обнуление и фрустум-компакция — один модуль.
+        // Куллинг (фаза 5): фрустум-компакция. Счётчики обнуляет CPU
+        // (заголовок + аргументы перезаписываются каждый кадр) — cs_zero
+        // больше не нужен.
         let cull_shader = shader(device, "cull.wgsl", include_str!("../../../shaders/cull.wgsl"));
-        let cull_zero_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("cull zero"),
-                layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_cull_compute)])),
-                module: &cull_shader,
-                entry_point: Some("cs_zero"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
         let cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cull"),
             layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_cull_compute)])),
@@ -2040,9 +2059,10 @@ impl FrameResources {
         });
         // Cull-буфер: счётчики + indirect-аргументы + списки видимых.
         // INDIRECT — draw_indexed_indirect читает аргументы отсюда же.
+        // Раскладка зависит от числа мешей — растёт через ensure_cull_capacity.
         let cull_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("cull buffer"),
-            size: CULL_BUFFER_SIZE,
+            size: cull_buffer_size(INITIAL_MESH_CAPACITY),
             usage: BufferUsages::STORAGE
                 | BufferUsages::INDIRECT
                 | BufferUsages::COPY_DST,
@@ -2090,15 +2110,16 @@ impl FrameResources {
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        // Альбедо-текстуры материалов (этап 7b): массив MAX_TEXTURES слоёв
-        // одной размерности; заливка ленивая из библиотеки снапшота
-        // (ensure_textures), слой 0 инициализирован белым.
+        // Альбедо-текстуры материалов (этап 7b): массив слоёв одной
+        // размерности; заливка ленивая из библиотеки снапшота
+        // (ensure_textures), слой 0 инициализирован белым. Число слоёв
+        // растёт с библиотекой (кап снят, пересоздание при росте).
         let material_tex = device.create_texture(&TextureDescriptor {
             label: Some("material textures"),
             size: Extent3d {
                 width: crate::textures::TEXTURE_SIZE,
                 height: crate::textures::TEXTURE_SIZE,
-                depth_or_array_layers: crate::textures::MAX_TEXTURES as u32,
+                depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -2119,17 +2140,15 @@ impl FrameResources {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
-        let frame_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("frame group"),
-            layout: &bgl_frame,
-            entries: &[
-                BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
-                BindGroupEntry { binding: 1, resource: lights_buffer.as_entire_binding() },
-                BindGroupEntry { binding: 2, resource: cluster_buffer.as_entire_binding() },
-                BindGroupEntry { binding: 3, resource: BindingResource::TextureView(&material_tex_view) },
-                BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&material_sampler) },
-            ],
-        });
+        let frame_group = Self::build_frame_group(
+            device,
+            &bgl_frame,
+            &frame_buffer,
+            &lights_buffer,
+            &cluster_buffer,
+            &material_tex_view,
+            &material_sampler,
+        );
         let frame_group_compute = device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group compute"),
             layout: &bgl_frame_compute,
@@ -2138,69 +2157,42 @@ impl FrameResources {
                 BindGroupEntry { binding: 1, resource: lights_buffer.as_entire_binding() },
             ],
         });
-        // По группе на меш: динамический offset ведёт на регион списка
-        // видимых инстансов этого меша (256-байтное выравнивание соблюдено).
-        // Группы идентичны (смещение задаёт set_bind_group) — по одной на
-        // слот библиотеки, ленивые меши используют свою группу сразу.
-        let geometry_groups: Vec<BindGroup> = (0..MAX_MESHES)
-            .map(|m| {
-                device.create_bind_group(&BindGroupDescriptor {
-                    label: Some(&format!("geometry group {m}")),
-                    layout: &bgl_geometry,
-                    entries: &[
-                        BindGroupEntry {
-                            binding: 0,
-                            resource: instances_buffer.as_entire_binding(),
-                        },
-                        BindGroupEntry {
-                            binding: 1,
-                            resource: BindingResource::Buffer(BufferBinding {
-                                buffer: &cull_buffer,
-                                offset: 0,
-                                // Регион списка одного меша; смещение задаёт
-                                // set_bind_group (динамический offset).
-                                size: BufferSize::new(MAX_INSTANCES as u64 * 4),
-                            }),
-                        },
-                    ],
-                })
-            })
-            .collect();
-        let cull_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("cull group"),
-            layout: &bgl_cull_compute,
-            entries: &[
-                BindGroupEntry { binding: 0, resource: instances_buffer.as_entire_binding() },
-                BindGroupEntry { binding: 1, resource: cull_buffer.as_entire_binding() },
-            ],
-        });
+        // Геометрия кадра: одна группа на все меши — динамический offset
+        // ведёт биндинг на регион списка видимых своего меша (256-байтное
+        // выравнивание соблюдено), число мешей ограничено лишь ёмкостью
+        // cull-буфера (ensure_cull_capacity).
+        let geometry_group = Self::build_geometry_group(
+            device,
+            &bgl_geometry,
+            &instances_buffer,
+            &cull_buffer,
+        );
+        let cull_group = Self::build_cull_group(
+            device,
+            &bgl_cull_compute,
+            &instances_buffer,
+            &cull_buffer,
+        );
 
         let shadow_vp_buffers: Vec<Buffer> = (0..SHADOW_CASCADES)
             .map(|i| uniform_buffer(device, &format!("cascade vp {i}"), SHADOW_VP_SIZE))
             .collect();
-        // MAX_MESHES слотов по 256 Б: слот m содержит id меша m — vs_shadow
-        // отбрасывает инстансы чужих мешей (без фильтра атлас заполняли
-        // «линзы»: матрица земли на сфер/куб-мешах).
-        let shadow_mesh_ids: Buffer = uniform_buffer(device, "shadow mesh ids", MAX_MESHES as u64 * 256);
+        // Слоты по 256 Б (слот m содержит id меша m): vs_shadow отбрасывает
+        // инстансы чужих мешей (без фильтра атлас заполняли «линзы»: матрица
+        // земли на сфер/куб-мешах). Ёмкость растёт с библиотекой.
+        let shadow_mesh_ids: Buffer =
+            uniform_buffer(device, "shadow mesh ids", INITIAL_MESH_CAPACITY * 256);
         let shadow_vp_groups: Vec<BindGroup> = shadow_vp_buffers
             .iter()
             .enumerate()
             .map(|(i, buffer)| {
-                device.create_bind_group(&BindGroupDescriptor {
-                    label: Some(&format!("cascade vp group {i}")),
-                    layout: &bgl_shadow_vp,
-                    entries: &[
-                        BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                        BindGroupEntry {
-                            binding: 1,
-                            resource: BindingResource::Buffer(BufferBinding {
-                                buffer: &shadow_mesh_ids,
-                                offset: 0,
-                                size: BufferSize::new(16),
-                            }),
-                        },
-                    ],
-                })
+                Self::build_shadow_vp_group(
+                    device,
+                    &bgl_shadow_vp,
+                    buffer,
+                    &shadow_mesh_ids,
+                    i,
+                )
             })
             .collect();
 
@@ -2331,7 +2323,6 @@ impl FrameResources {
             gi_trace_pipeline,
             gi_apply_pipeline,
             cas_pipeline,
-            cull_zero_pipeline,
             cull_pipeline,
             easu_pipeline,
             rcas_pipeline,
@@ -2360,10 +2351,15 @@ impl FrameResources {
             pt_sample,
             frame_group,
             material_tex,
+            material_sampler,
+            material_tex_layers: INITIAL_TEXTURE_LAYERS,
             textures_uploaded: 0,
             frame_group_compute,
-            geometry_groups,
+            geometry_group,
             cull_group,
+            cull_capacity: INITIAL_MESH_CAPACITY,
+            frame_mesh_count: 0,
+            bgl_shadow_vp,
             decal_buffers,
             decal_groups,
             shadow_vp_buffers,
@@ -2716,24 +2712,14 @@ impl FrameResources {
             ],
         });
         // Стекло: список прозрачных — транзитный динамический оффсет (base).
-        let glass = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("glass group"),
-            layout: glass,
-            entries: &[
-                BindGroupEntry { binding: 0, resource: instances_buffer.as_entire_binding() },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: cull_buffer,
-                        offset: 0,
-                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
-                    }),
-                },
-                BindGroupEntry { binding: 2, resource: tex(&rt.scene_color) },
-                BindGroupEntry { binding: 3, resource: tex(&rt.depth) },
-                BindGroupEntry { binding: 4, resource: BindingResource::Sampler(linear) },
-            ],
-        });
+        let glass = Self::build_glass_group(
+            device,
+            glass,
+            instances_buffer,
+            cull_buffer,
+            &rt,
+            linear,
+        );
         let scene_color_copy = device.create_bind_group(&BindGroupDescriptor {
             label: Some("scene color copy group"),
             layout: blit_layout,
@@ -2836,6 +2822,194 @@ impl FrameResources {
         );
         self.groups.pt_a = pt_a;
         self.groups.pt_b = pt_b;
+    }
+
+    /// Гарантирует вместимость cull-буфера и слотов теней (библиотека мешей
+    /// растёт со сценой — кап снят). Пересоздаёт cull-буфер вместе с его
+    /// группами; содержимое перезаписывается загрузкой текущего кадра.
+    pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
+        if mesh_count <= self.cull_capacity {
+            return;
+        }
+        // Округление до 8 слотов — пересоздание не на каждый новый меш.
+        let capacity = (mesh_count + 7) & !7;
+        log::info!(
+            "cull-буфер: {} → {} слотов мешей (рост библиотеки)",
+            self.cull_capacity,
+            capacity
+        );
+        self.cull_capacity = capacity;
+        self.cull_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("cull buffer"),
+            size: cull_buffer_size(capacity),
+            usage: BufferUsages::STORAGE
+                | BufferUsages::INDIRECT
+                | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.geometry_group = Self::build_geometry_group(
+            device,
+            &self.bgl_geometry,
+            &self.instances_buffer,
+            &self.cull_buffer,
+        );
+        self.cull_group = Self::build_cull_group(
+            device,
+            &self.bgl_cull_compute,
+            &self.instances_buffer,
+            &self.cull_buffer,
+        );
+        // Стекло тоже биндит cull-буфер (список прозрачных) — пересборка.
+        self.groups.glass = Self::build_glass_group(
+            device,
+            &self.bgl_glass,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.rt,
+            &self.linear_sampler,
+        );
+        self.shadow_mesh_ids =
+            uniform_buffer(device, "shadow mesh ids", capacity * 256);
+        self.shadow_vp_groups = self
+            .shadow_vp_buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &self.bgl_shadow_vp,
+                    buffer,
+                    &self.shadow_mesh_ids,
+                    i,
+                )
+            })
+            .collect();
+    }
+
+    /// Число мешей текущего кадра — базы раскладки cull-буфера (вызывается
+    /// загрузкой сцены до пассов; шейдер берёт то же значение из заголовка).
+    pub fn set_frame_mesh_count(&mut self, mesh_count: usize) {
+        self.frame_mesh_count = mesh_count as u64;
+    }
+
+    fn build_geometry_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("geometry group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: cull,
+                        offset: 0,
+                        // Регион списка одного меша; смещение задаёт
+                        // set_bind_group (динамический offset).
+                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    }),
+                },
+            ],
+        })
+    }
+
+    fn build_cull_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("cull group"),
+            layout,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: instances.as_entire_binding() },
+                BindGroupEntry { binding: 1, resource: cull.as_entire_binding() },
+            ],
+        })
+    }
+
+    fn build_frame_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        frame: &Buffer,
+        lights: &Buffer,
+        cluster: &Buffer,
+        material_tex_view: &TextureView,
+        material_sampler: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("frame group"),
+            layout,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
+                BindGroupEntry { binding: 1, resource: lights.as_entire_binding() },
+                BindGroupEntry { binding: 2, resource: cluster.as_entire_binding() },
+                BindGroupEntry { binding: 3, resource: BindingResource::TextureView(material_tex_view) },
+                BindGroupEntry { binding: 4, resource: BindingResource::Sampler(material_sampler) },
+            ],
+        })
+    }
+
+    fn build_glass_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        rt: &RenderTargets,
+        linear: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("glass group"),
+            layout,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: instances.as_entire_binding() },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: cull,
+                        offset: 0,
+                        // Регион списка одного меша; смещение задаёт
+                        // set_bind_group (динамический offset).
+                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    }),
+                },
+                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&rt.scene_color) },
+                BindGroupEntry { binding: 3, resource: BindingResource::TextureView(&rt.depth) },
+                BindGroupEntry { binding: 4, resource: BindingResource::Sampler(linear) },
+            ],
+        })
+    }
+
+    fn build_shadow_vp_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        vp: &Buffer,
+        shadow_mesh_ids: &Buffer,
+        index: usize,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some(&format!("cascade vp group {index}")),
+            layout,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: vp.as_entire_binding() },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: shadow_mesh_ids,
+                        offset: 0,
+                        size: BufferSize::new(16),
+                    }),
+                },
+            ],
+        })
     }
 
     /// Группы path tracer'а по паритету (пересоздаются при росте прокси-
@@ -2968,17 +3142,20 @@ impl FrameResources {
         &self.frame_group_compute
     }
 
-    /// Геометрия кадра: storage-инстансы + cull-буфер по мешу (фаза 5).
+    /// Геометрия кадра: storage-инстансы + cull-буфер (фаза 5).
     /// Второй элемент — динамический offset на список видимых этого меша.
+    /// Группа одна на все меши (регион выбирает offset).
     pub fn geometry(&self, mesh_index: usize) -> (&BindGroup, u32) {
-        let offset = (CULL_LIST_BASE + mesh_index as u64 * MAX_INSTANCES as u64) * 4;
-        (&self.geometry_groups[mesh_index], offset as u32)
+        let offset = (cull_list_base(self.frame_mesh_count)
+            + mesh_index as u64 * MAX_INSTANCES as u64)
+            * 4;
+        (&self.geometry_group, offset as u32)
     }
 
     /// Ленивое создание GPU-буферов мешей из библиотеки снапшота: новые
     /// (файловые) меши заливаются при первом появлении, дальше — кэш по id.
     pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) {
-        for i in 0..library.len().min(crate::mesh::MAX_MESHES) {
+        for i in 0..library.len() {
             let id = MeshId(i as u32);
             if self.meshes.contains_key(&id) {
                 continue;
@@ -2996,8 +3173,63 @@ impl FrameResources {
 
     /// Ленивая заливка слоёв текстурного массива из библиотеки снапшота
     /// (этап 7b): слой = индекс записи (0 — белый, заливается как прочие).
-    pub fn ensure_textures(&mut self, queue: &Queue, library: &crate::textures::TextureLibrary) {
-        for i in self.textures_uploaded..library.len().min(crate::textures::MAX_TEXTURES) {
+    /// Рост библиотеки сверх ёмкости пересоздаёт массив (кап снят, верх —
+    /// лимит устройства на texture array).
+    pub fn ensure_textures(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        library: &crate::textures::TextureLibrary,
+    ) {
+        if library.len() as u32 > self.material_tex_layers {
+            let max_layers = device.limits().max_texture_array_layers;
+            // Округление до 8 слоёв — пересоздание не на каждую текстуру.
+            let capacity = ((library.len() as u32 + 7) & !7).min(max_layers);
+            if library.len() as u32 > max_layers {
+                log::warn!(
+                    "текстур {} — лимит устройства {max_layers}, лишние не попадут в рендер",
+                    library.len()
+                );
+            }
+            log::info!(
+                "текстурный массив: {} → {} слоёв (рост библиотеки)",
+                self.material_tex_layers,
+                capacity
+            );
+            self.material_tex = device.create_texture(&TextureDescriptor {
+                label: Some("material textures"),
+                size: Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: capacity,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8UnormSrgb,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = self.material_tex.create_view(&TextureViewDescriptor {
+                label: Some("material textures view"),
+                dimension: Some(TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            // Массив новый — заливать все слои заново.
+            self.textures_uploaded = 0;
+            self.material_tex_layers = capacity;
+            self.frame_group = Self::build_frame_group(
+                device,
+                &self.bgl_frame,
+                &self.frame_buffer,
+                &self.lights_buffer,
+                &self.cluster_buffer,
+                &view,
+                &self.material_sampler,
+            );
+        }
+        let capacity = self.material_tex_layers as usize;
+        for i in self.textures_uploaded..library.len().min(capacity) {
             let rgba = &library.asset(i).rgba;
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -3019,7 +3251,7 @@ impl FrameResources {
                 },
             );
         }
-        self.textures_uploaded = library.len().min(crate::textures::MAX_TEXTURES);
+        self.textures_uploaded = library.len().min(capacity);
     }
 
     /// Группа compute-куллинга (чтение инстансов, запись cull-буфера).
@@ -3037,15 +3269,21 @@ impl FrameResources {
     }
 
     /// Indirect-аргументы меша: смещение в cull-буфере (байты).
-    /// transparent=true — аргументы forward-пасса (CULL_TRANS_ARGS_BASE).
-    pub fn indirect_args_offset(mesh_index: usize, transparent: bool) -> u64 {
-        let base = if transparent { CULL_TRANS_ARGS_BASE } else { CULL_ARGS_BASE };
+    /// transparent=true — аргументы forward-пасса (за opaque-регионом).
+    pub fn indirect_args_offset(&self, mesh_index: usize, transparent: bool) -> u64 {
+        let base = if transparent {
+            cull_trans_args_base(self.frame_mesh_count)
+        } else {
+            CULL_ARGS_BASE
+        };
         (base + mesh_index as u64 * CULL_ARGS_STRIDE) * 4
     }
 
     /// Список прозрачных меша: динамический offset биндинга (байты).
-    pub fn trans_geometry_offset(mesh_index: usize) -> u32 {
-        ((CULL_TRANS_LIST_BASE + mesh_index as u64 * MAX_INSTANCES as u64) * 4) as u32
+    pub fn trans_geometry_offset(&self, mesh_index: usize) -> u32 {
+        ((cull_trans_list_base(self.frame_mesh_count)
+            + mesh_index as u64 * MAX_INSTANCES as u64)
+            * 4) as u32
     }
 
     /// Группа forward-пасса стекла.

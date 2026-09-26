@@ -16,7 +16,7 @@ use std::path::Path;
 use glam::{Mat4, vec3};
 use serde::{Deserialize, Serialize};
 
-use graphon_render::mesh::{MeshId, MeshLibrary, MAX_MESHES};
+use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
     DecalSnapshot, DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES,
@@ -335,23 +335,10 @@ impl SceneData {
         }
     }
 
-    /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали,
-    /// файловые меши (3 процедурных слота заняты) и текстуры (белый слой
-    /// занят).
+    /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали.
+    /// Меши и текстуры капа не имеют — раскладка рендера растёт с
+    /// библиотеками (ensure_cull_capacity / ensure_textures).
     pub fn validate(&self) -> Result<(), String> {
-        let file_refs = self.file_mesh_refs().len();
-        if file_refs > MAX_MESHES - 3 {
-            return Err(format!(
-                "файловых мешей {file_refs} — procedural-слоты занимают 3 из {MAX_MESHES}"
-            ));
-        }
-        let tex_refs = self.texture_refs().len();
-        if tex_refs > graphon_render::textures::MAX_TEXTURES - 1 {
-            return Err(format!(
-                "текстур {tex_refs} — белый слой занимает 1 из {}",
-                graphon_render::textures::MAX_TEXTURES
-            ));
-        }
         if self.objects.len() > MAX_INSTANCES {
             return Err(format!(
                 "объектов {} — кап рендера {MAX_INSTANCES}",

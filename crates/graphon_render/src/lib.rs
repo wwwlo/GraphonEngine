@@ -123,38 +123,43 @@ mod tests {
     }
 
     /// Раскладка storage-буферов фазы 5 согласована с шейдерами
-    /// (Object в cull/mesh.wgsl = 272 байта; cull-буфер — этап 7:
-    /// MAX_MESHES-регионов аргументов и списков, базы выровнены).
+    /// (Object в cull/mesh.wgsl = 272 байта; cull-буфер — динамическая
+    /// раскладка от числа мешей, базы выровнены; значения при n=8 —
+    /// регрессионный якорь исторической раскладки с капом 8).
     #[test]
     fn gpu_driven_buffer_layouts_match_shaders() {
         assert_eq!(resources::INSTANCE_RECORD_SIZE, 272);
         // 3 mat4 (48 float) + albedo + params + params2 + bounds + meta (20 f).
         assert_eq!(68 * 4, resources::INSTANCE_RECORD_SIZE as usize);
-        let mm = resources::MAX_MESHES as u64;
-        assert_eq!(mm, 8, "кап библиотеки мешей — зеркалит cull.wgsl");
-        assert_eq!(resources::CULL_TRANS_ARGS_BASE, 4 + mm * 8);
-        assert_eq!(resources::CULL_LIST_BASE, 192); // 132 → вверх до кратного 64 слов
-        assert_eq!(resources::CULL_LIST_BASE % 64, 0, "выравнивание 256 Б");
-        assert_eq!(resources::CULL_TRANS_LIST_BASE, 192 + mm * 4096);
-        assert_eq!(
-            resources::CULL_BUFFER_SIZE,
-            (192 + 2 * mm * 4096) * 4
-        );
         assert_eq!(resources::CULL_ARGS_STRIDE, 8);
-        // Регионы списков выровнены на 256 байт (требование динамических
-        // offset'ов storage-биндинга).
-        for m in 0..resources::MAX_MESHES {
-            let offset = (resources::CULL_LIST_BASE + m as u64 * 4096) * 4;
-            assert_eq!(offset % 256, 0, "mesh {m}: offset не выровнен");
+        // Историческая раскладка при 8 мешах: аргументы с базы 4, списки
+        // с 192 (конец аргументов 132 → вверх до кратного 64 слов).
+        let mm = 8;
+        assert_eq!(resources::cull_trans_args_base(mm), 4 + mm * 8);
+        assert_eq!(resources::cull_list_base(mm), 192);
+        assert_eq!(resources::cull_trans_list_base(mm), 192 + mm * 4096);
+        assert_eq!(resources::cull_buffer_size(mm), (192 + 2 * mm * 4096) * 4);
+        assert_eq!(resources::cull_header_args_words(mm), 4 + 2 * mm * 8);
+        // Инварианты при произвольном числе мешей (кап снят).
+        for n in [1u64, 2, 5, 8, 9, 17, 100, 103] {
+            let list = resources::cull_list_base(n);
+            assert_eq!(list % 64, 0, "n={n}: база списков не выровнена на 256 Б");
+            assert!(
+                list >= resources::cull_trans_args_base(n) + n * resources::CULL_ARGS_STRIDE,
+                "n={n}: списки наезжают на аргументы"
+            );
+            assert_eq!(resources::cull_trans_list_base(n) % 64, 0,
+                "n={n}: база trans-списков не выровнена на 256 Б");
+            // Регионы списков выровнены на 256 байт (требование динамических
+            // offset'ов storage-биндинга).
+            for m in [0u64, 1, n - 1] {
+                let offset = (list + m * 4096) * 4;
+                assert_eq!(offset % 256, 0, "n={n}, mesh {m}: offset не выровнен");
+            }
         }
-        // Смещение аргументов меша 2: (4 + 2·8)·4 байта; transparent — 68.
-        assert_eq!(
-            resources::FrameResources::indirect_args_offset(2, false),
-            (4 + 2 * 8) * 4
-        );
-        assert_eq!(
-            resources::FrameResources::indirect_args_offset(2, true),
-            ((4 + mm * 8) + 2 * 8) * 4
-        );
+        // Заголовок входит в буфер: размер слов ≥ конца аргументов.
+        for n in [1u64, 8, 100] {
+            assert!(resources::cull_buffer_size(n) / 4 >= resources::cull_header_args_words(n));
+        }
     }
 }

@@ -1,21 +1,21 @@
 // GPU-driven куллинг (фаза 5): фрустум-отсечение инстансов по сферам границ
 // и компакция видимых в per-mesh списки; instanceCount indirect-аргументов
-// пишется атомарно. Диспетчи: cs_zero (1 workgroup) обнуляет счётчики,
-// cs_cull (ceil(N/64)) работает по инстансу.
+// пишется атомарно. Один диспетч: cs_cull (ceil(N/64)) работает по инстансу;
+// счётчики обнуляет CPU перезаписью заголовка и аргументов каждый кадр.
 //
 // Прозрачные (стекло, objects.info.z = transmission-флаг) уходят в ОТДЕЛЬНЫЕ
 // per-mesh списки и аргументы forward-пасса — GBuffer их не рисует.
 //
-// Раскладка cull-буфера (в словах u32; зеркалится в resources.rs,
-// MAX_MESHES = 8 — этап 7, библиотека мешей):
-//   [0..4]   заголовок (паддинг; счётчик компакции живёт в instanceCount
-//            аргументов)
-//   [4..68]  indirect-аргументы, по 8 слов на меш: {indexCount, instanceCount,
-//            firstIndex, baseVertex, firstInstance, паддинг×3}
-//   [68..132] indirect-аргументы прозрачных (те же 8 слов × MAX_MESHES)
-//   [192..192+8*MAX]   скомпакченные списки, меш m с базы 192 + m*MAX
-//            (база выровнена на 256 Б — динамические offset'ы)
-//   [192+8*MAX ..]  списки прозрачных, база TRANS_LIST_BASE
+// Раскладка cull-буфера в словах u32 — ДИНАМИЧЕСКАЯ, от числа мешей
+// (зеркалит resources.rs; кап снят, слово 0 — заголовок с mesh_count):
+//   [0..1]   заголовок: mesh_count (шейдер считает базы отсюда)
+//   [4..4+2*n*8]  indirect-аргументы: opaque, затем прозрачные, по 8 слов
+//            на меш: {indexCount, instanceCount, firstIndex, baseVertex,
+//            firstInstance, паддинг×3}
+//   [далее]  списки видимых с базы list_base (конец аргументов, поднят до
+//            кратного 64 слов — 256 Б, динамические offset'ы), меш m с базы
+//            list_base + m*MAX_INSTANCES
+//   [trans_list_base]  списки прозрачных — те же формулы от тех же n
 
 #import "common.wgsl"
 #import "objects.wgsl"
@@ -24,27 +24,13 @@
 @group(1) @binding(1) var<storage, read_write> cull: array<atomic<u32>>;
 
 const MAX_INSTANCES: u32 = 4096u;
-const MAX_MESHES: u32 = 8u;
-const LIST_BASE: u32 = 192u;
 const ARGS_BASE: u32 = 4u;
 const ARGS_STRIDE: u32 = 8u;
-const TRANS_ARGS_BASE: u32 = ARGS_BASE + MAX_MESHES * ARGS_STRIDE; // 68
-const TRANS_LIST_BASE: u32 = LIST_BASE + MAX_MESHES * MAX_INSTANCES;
+const LIST_ALIGN: u32 = 64u; // 256 Б — шаг динамических offset'ов
 
 // Строки матрицы (WGSL-матрицы колоночно-мажорные) для Gribb-Hartmann.
 fn row(m: mat4x4f, r: i32) -> vec4f {
     return vec4f(m[0][r], m[1][r], m[2][r], m[3][r]);
-}
-
-@compute @workgroup_size(64)
-fn cs_zero(@builtin(global_invocation_id) gid: vec3u) {
-    // instanceCount всех 2*MAX_MESHES аргументов (opaque + transparent) —
-    // это и есть счётчики компакции.
-    if (gid.x < 2u * MAX_MESHES) {
-        let base = select(ARGS_BASE, TRANS_ARGS_BASE, gid.x >= MAX_MESHES);
-        let m = gid.x % MAX_MESHES;
-        atomicStore(&cull[base + m * ARGS_STRIDE + 1u], 0u);
-    }
 }
 
 @compute @workgroup_size(64)
@@ -72,12 +58,23 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 
+    // Базы раскладки — из заголовка буфера (CPU пишет перед диспетчем),
+    // формулы зеркалят cull_trans_args_base / cull_list_base /
+    // cull_trans_list_base в resources.rs.
+    let mesh_count = atomicLoad(&cull[0]);
     let mesh = u32(instances[i].info.x);
+    if (mesh >= mesh_count) {
+        return; // инстанс ссылается на меш вне библиотеки кадра
+    }
     let transparent = instances[i].info.z > 0.5;
-    // Само instanceCount indirect-аргумента — счётчик компакции: атомарное
+    let trans_args = ARGS_BASE + mesh_count * ARGS_STRIDE;
+    let list_base = (trans_args + mesh_count * ARGS_STRIDE + LIST_ALIGN - 1u)
+        & ~(LIST_ALIGN - 1u);
+    let trans_list = list_base + mesh_count * MAX_INSTANCES;
+    // Сам instanceCount indirect-аргумента — счётчик компакции: атомарное
     // добавление даёт и слот в списке, и финальное число инстансов.
-    let args_base = select(ARGS_BASE, TRANS_ARGS_BASE, transparent);
-    let list_base = select(LIST_BASE, TRANS_LIST_BASE, transparent);
+    let args_base = select(ARGS_BASE, trans_args, transparent);
+    let list = select(list_base, trans_list, transparent);
     let slot = atomicAdd(&cull[args_base + mesh * ARGS_STRIDE + 1u], 1u);
-    atomicStore(&cull[list_base + mesh * MAX_INSTANCES + slot], i);
+    atomicStore(&cull[list + mesh * MAX_INSTANCES + slot], i);
 }

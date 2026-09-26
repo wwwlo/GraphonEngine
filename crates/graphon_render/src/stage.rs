@@ -11,8 +11,11 @@ use wgpu::{CommandBuffer, CommandEncoder, Device, Queue, TextureView};
 
 use crate::bvh::{self, Aabb};
 use crate::csm::fit_cascades;
-use crate::mesh::{MeshId, MAX_MESHES, MeshLibrary};
-use crate::resources::{CLUSTER_SLICES, CLUSTER_TILES, CULL_ARGS_BASE, CULL_ARGS_STRIDE, FrameResources};
+use crate::mesh::{MeshId, MeshLibrary};
+use crate::resources::{
+    cull_header_args_words, CLUSTER_SLICES, CLUSTER_TILES, CULL_ARGS_BASE, CULL_ARGS_STRIDE,
+    FrameResources,
+};
 use crate::debug_view::DebugView;
 use crate::snapshot::{MAX_INSTANCES, MAX_POINT_LIGHTS, InstanceSnapshot, RenderSnapshot};
 
@@ -481,10 +484,11 @@ pub struct Renderer {
     resources: FrameResources,
     frame_index: u64,
     warned_instances: bool,
-    /// Число мешей, для которых записаны static-аргументы и id-слоты теней:
-    /// не совпадает с длиной библиотеки — перезаписываем (первый кадр;
-    /// смена сцены с другим набором мешей).
-    meshes_initialized: usize,
+    /// Число мешей, для которых записаны id-слоты теней: слоты — identity
+    /// (m = m), перезаписываются при росте библиотеки (первый кадр; смена
+    /// сцены с другим набором мешей). Аргументы cull-буфера пишутся каждый
+    /// кадр (заголовок с mesh_count + обнуление счётчиков).
+    shadow_ids_written: usize,
     /// view_proj прошлого кадра (с джиттером) для репроекции TAA.
     prev_view_proj: Option<Mat4>,
     /// Каскады прошлого кадра (репроекция теневого TAA, фаза 5b).
@@ -517,7 +521,7 @@ impl Renderer {
             ),
             frame_index: 0,
             warned_instances: false,
-            meshes_initialized: 0,
+            shadow_ids_written: 0,
             prev_view_proj: None,
             prev_csm: None,
             pt_prev_key: None,
@@ -653,7 +657,7 @@ impl Renderer {
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
         // Текстурные слои — так же (этап 7b).
         self.resources.ensure_meshes(device, &snapshot.meshes);
-        self.resources.ensure_textures(queue, &snapshot.textures);
+        self.resources.ensure_textures(device, queue, &snapshot.textures);
 
         // Кластерные битмаски света (фаза 3, приём Bevy).
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
@@ -679,28 +683,30 @@ impl Renderer {
             );
         }
 
-        // Статика indirect-аргументов (indexCount мешей) + id-слоты теней —
-        // при смене числа мешей в библиотеке (первый кадр; смена сцены).
-        if self.meshes_initialized != snapshot.meshes.len() {
-            let n = snapshot.meshes.len();
-            let mut args = vec![0u32; (CULL_ARGS_STRIDE * MAX_MESHES as u64 * 2) as usize];
-            for m in 0..n {
-                let count = snapshot.meshes.asset(MeshId(m as u32)).index_count();
-                args[m * CULL_ARGS_STRIDE as usize] = count;
-                args[(MAX_MESHES + m) * CULL_ARGS_STRIDE as usize] = count;
-            }
-            queue.write_buffer(
-                self.resources.cull_buffer(),
-                CULL_ARGS_BASE * 4,
-                cluster_bytes(&args),
-            );
-            // Слоты фильтра vs_shadow: слот m = mesh m (identity), по 64 слова.
-            let mut ids = vec![0u32; MAX_MESHES * 64];
+        // Cull-буфер: заголовок (mesh_count) + indirect-аргументы каждый
+        // кадр — indexCount статичен, instanceCount = 0 (обнуление счётчиков
+        // компакции; cs_zero упразднён). Раскладка динамическая — при росте
+        // библиотеки буфер и его группы пересоздаются (ensure_cull_capacity).
+        let mesh_count = snapshot.meshes.len();
+        self.resources.ensure_cull_capacity(device, mesh_count as u64);
+        self.resources.set_frame_mesh_count(mesh_count);
+        let mut args = vec![0u32; cull_header_args_words(mesh_count as u64) as usize];
+        args[0] = mesh_count as u32;
+        for m in 0..mesh_count {
+            let count = snapshot.meshes.asset(MeshId(m as u32)).index_count();
+            args[CULL_ARGS_BASE as usize + m * CULL_ARGS_STRIDE as usize] = count;
+            args[CULL_ARGS_BASE as usize + (mesh_count + m) * CULL_ARGS_STRIDE as usize] = count;
+        }
+        queue.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
+        // Слоты фильтра vs_shadow: слот m = mesh m (identity), по 64 слова —
+        // пишутся один раз на размер библиотеки.
+        if self.shadow_ids_written < mesh_count {
+            let mut ids = vec![0u32; mesh_count * 64];
             for (m, slot) in ids.chunks_exact_mut(64).enumerate() {
                 slot[0] = m as u32;
             }
             queue.write_buffer(self.resources.shadow_mesh_ids(), 0, cluster_bytes(&ids));
-            self.meshes_initialized = n;
+            self.shadow_ids_written = mesh_count;
         }
 
         for (i, decal) in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS).enumerate() {
