@@ -86,6 +86,10 @@ pub struct EditorSession {
     pub outliner: Outliner,
     /// Панель «Сведения» (этап 11): левый док со свойствами выделенного.
     pub details: crate::details::Details,
+    /// Плавающее окно «GraphonEngine» показано (иконка справа).
+    pub main_open: bool,
+    /// Плавающее окно «История» показано (иконка справа).
+    pub history_open: bool,
 }
 
 impl EditorUi {
@@ -116,6 +120,8 @@ impl EditorUi {
                 browser: Browser::default(),
                 outliner: Outliner::new(),
                 details: crate::details::Details::new(),
+                main_open: true,
+                history_open: true,
             },
         }
     }
@@ -204,16 +210,20 @@ impl EditorUi {
             // поверх панели забирает клики в своём углу.
             crate::outliner::toggle_ui(ctx, session);
             crate::details::toggle_ui(ctx, session);
+            // Иконки плавающих окон (правый край, под «Иерархией»).
+            window_toggles_ui(ctx, session);
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
             if let Some(idx) = gizmo_idx.filter(|_| !camera_grabbed) {
                 gizmo_ui(ctx, world, idx, session);
             }
-            // Крестик окна пишется в локальную копию: &mut session.visible в
-            // .open() конфликтовал бы с заимствованием session в замыкании.
-            let mut panel_open = session.visible;
+            // Крестик окна пишется в локальную копию: &mut в .open()
+            // конфликтовал бы с заимствованием session в замыкании.
+            // main_open — видимость ТОЛЬКО этого окна (иконка справа);
+            // session.visible (F1) прячет весь UI целиком.
+            let mut main_open = session.main_open;
             egui::Window::new("GraphonEngine")
-                .open(&mut panel_open)
+                .open(&mut main_open)
                 .collapsible(false)
                 .default_width(280.0)
                 .show(ctx, |ui| {
@@ -304,13 +314,15 @@ impl EditorUi {
                     ui.small("Tab/Shift+Tab — режим, B — группа, H — таблица");
                     ui.small("P — фото, T — серия, Esc — выход");
                 });
-            session.visible = panel_open;
+            session.main_open = main_open;
 
             // (Аутлайнер «Объекты» (этапы 3/5) заменён док-панелью
             // «Иерархия» — см. outliner.rs; кнопки спавна переехали в неё.)
 
-            // История правок (этап 5): undo/redo.
+            // История правок (этап 5): undo/redo. Видимость — иконка справа.
+            let mut history_open = session.history_open;
             egui::Window::new("История")
+                .open(&mut history_open)
                 .collapsible(false)
                 .default_width(200.0)
                 .default_pos([24.0, 470.0])
@@ -341,6 +353,7 @@ impl EditorUi {
                         session.redo.len()
                     ));
                 });
+            session.history_open = history_open;
 
             // Освещение (этап 6): солнце (азимут/высота — позиция светила,
             // «время суток»), заполняющий свет и точечные огни сцены
@@ -1312,6 +1325,76 @@ pub(crate) fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f32) 
     changed
 }
 
+// ─── Иконки плавающих окон (этап 12) ────────────────────────────────────────
+
+const WINDOW_TOGGLE_ACCENT: egui::Color32 = egui::Color32::from_rgb(0x38, 0xa0, 0xff);
+const WINDOW_TOGGLE_GHOST: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x8e, 0x96);
+const WINDOW_TOGGLE_HOVER: egui::Color32 = egui::Color32::from_rgb(0x37, 0x39, 0x3d);
+
+/// Столбик иконок справа (под иконкой «Иерархии»): показ/скрытие плавающих
+/// окон «GraphonEngine» и «История». Area — после всех панелей, поверх.
+fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
+    egui::Area::new(egui::Id::new("window_toggles"))
+        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 36.0))
+        .show(ctx, |ui| {
+            let mut toggle = |ui: &mut egui::Ui,
+                              open: bool,
+                              tooltip: &str,
+                              paint: &dyn Fn(&egui::Painter, egui::Rect, bool)|
+             -> bool {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                if resp.hovered() {
+                    ui.painter()
+                        .rect_filled(rect, 4.0, WINDOW_TOGGLE_HOVER);
+                }
+                if open {
+                    ui.painter().rect_stroke(
+                        rect,
+                        4.0,
+                        egui::Stroke::new(1.5, WINDOW_TOGGLE_ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                paint(ui.painter(), rect, open);
+                resp.on_hover_text(tooltip).clicked()
+            };
+            if toggle(ui, session.main_open, "GraphonEngine", &paint_window_icon) {
+                session.main_open = !session.main_open;
+            }
+            if toggle(ui, session.history_open, "История", &paint_history_icon) {
+                session.history_open = !session.history_open;
+            }
+        });
+}
+
+/// Окно-«монитор»: рамка с полосой заголовка.
+fn paint_window_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let body = rect.shrink(4.0);
+    p.rect_stroke(body, 2.0, egui::Stroke::new(1.5, color), egui::StrokeKind::Inside);
+    let bar = egui::Rect::from_min_max(
+        body.left_top(),
+        egui::pos2(body.right(), body.top() + 5.0),
+    );
+    p.rect_filled(bar, 0.0, color);
+}
+
+/// «История»: круг часов со стрелками.
+fn paint_history_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let c = rect.center();
+    p.circle_stroke(c, 7.0, egui::Stroke::new(1.5, color));
+    p.add(egui::Shape::line_segment(
+        [c, egui::pos2(c.x, c.y - 4.5)],
+        egui::Stroke::new(1.5, color),
+    ));
+    p.add(egui::Shape::line_segment(
+        [c, egui::pos2(c.x + 3.5, c.y + 1.5)],
+        egui::Stroke::new(1.5, color),
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1438,6 +1521,8 @@ mod tests {
             browser: crate::content_browser::Browser::default(),
             outliner: crate::outliner::Outliner::new(),
             details: crate::details::Details::new(),
+            main_open: true,
+            history_open: true,
         }
     }
 

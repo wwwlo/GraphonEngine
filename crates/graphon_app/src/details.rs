@@ -6,7 +6,7 @@
 //! или нет) — клик тогглит панель. Иконка рисуется ПОСЛЕ панели и потому
 //! забирает клики в своём углу.
 
-use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
+use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, vec2};
 
 use crate::editor::{EditorSession, inspect_object};
 use crate::world::World;
