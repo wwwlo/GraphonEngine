@@ -90,6 +90,8 @@ struct App {
     render: Option<RenderThread>,
     /// Панель редактора (этап 2): egui-контекст на главном потоке.
     editor: Option<graphon_app::editor::EditorUi>,
+    /// Звук (этап 11a): OpenAL Soft, живёт на главном потоке.
+    audio: graphon_audio::AudioSystem,
     world: World,
     last_frame: Instant,
     /// Зажатые клавиши полёта: [W, A, S, D] — физические коды (раскладка
@@ -142,6 +144,7 @@ impl App {
             window: None,
             render: None,
             editor: None,
+            audio: graphon_audio::AudioSystem::new(),
             world,
             last_frame: Instant::now(),
             keys: [false; 4],
@@ -308,6 +311,10 @@ impl App {
             }
             _ => None,
         };
+
+        // Звук: слушатель = камера этого же кадра (extract ниже), эмиттеры —
+        // этап 11b. Отсутствие устройства уже учтено внутри (холостой режим).
+        self.audio.update(&self.world.audio_frame());
 
         let mut snapshot = self.world.extract(aspect, FOV_DEG, NEAR, FAR);
         // Выделение редактора живёт в EditorSession — в снапшот на кадр.

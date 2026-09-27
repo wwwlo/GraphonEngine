@@ -846,6 +846,26 @@ impl World {
         (position, view, proj)
     }
 
+    /// Аудио-снимок кадра (этап 11): слушатель из камеры кадра — та же
+    /// точка зрения, что у extract (probe/гизмо/звук видят один мир).
+    /// Направление взгляда считается теми же данными, что в `camera()` —
+    /// колонки view-матрицы не читаем (вектор взгляда живёт в её ТРЕТЬЕЙ
+    /// СТРОКЕ, ловушка). Эмиттеры добавит sync 11b; настройки по умолчанию до 11c.
+    pub fn audio_frame(&self) -> graphon_audio::AudioFrame {
+        let (position, _, _) = self.camera(1.0, FOV_DEG, NEAR, FAR);
+        let forward = if self.free_cam {
+            camera_dir(self.free_cam_yaw, self.free_cam_pitch)
+        } else {
+            (self.camera_target - position).normalize_or_zero()
+        };
+        graphon_audio::AudioFrame {
+            listener_pos: position,
+            listener_forward: forward,
+            listener_up: Vec3::Y,
+            ..Default::default()
+        }
+    }
+
     /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
     pub fn extract(&self, aspect_ratio: f32, fov_deg: f32, near: f32, far: f32) -> RenderSnapshot {
         let (position, view, proj) = self.camera(aspect_ratio, fov_deg, near, far);
@@ -930,6 +950,34 @@ mod tests {
     use crate::scene::{SceneData, decompose_trs};
 
     const TOL: f32 = 1e-4;
+
+    /// Аудио-слушатель (этап 11a): forward из view-матрицы совпадает с
+    /// camera_dir свободной камеры, позиция — с camera_position; в орбите
+    /// взгляд смотрит на цель.
+    #[test]
+    fn audio_listener_matches_camera() {
+        let mut world = World::from_scene(&SceneData::demo());
+        // Орбита: позиция глаза, взгляд — на цель демо-сцены.
+        let frame = world.audio_frame();
+        assert_eq!(frame.listener_pos, world.camera_position());
+        let to_target = (world.camera_target - frame.listener_pos).normalize();
+        assert!(
+            frame.listener_forward.abs_diff_eq(to_target, 1e-4),
+            "орбита: взгляд на цель"
+        );
+
+        // Свободная камера: forward = camera_dir(yaw, pitch).
+        world.enable_free_camera();
+        world.rotate_camera(0.7, 0.3);
+        let frame = world.audio_frame();
+        assert_eq!(frame.listener_pos, world.camera_position());
+        assert!(
+            frame
+                .listener_forward
+                .abs_diff_eq(camera_dir(world.free_cam_yaw, world.free_cam_pitch), 1e-5),
+            "свободная камера: forward совпадает с camera_dir"
+        );
+    }
 
     /// Сдвиг объекта по мировому X (гизмо-путь: set_world_transform).
     fn move_x(w: &mut World, idx: usize, dx: f32) {
