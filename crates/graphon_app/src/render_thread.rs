@@ -219,10 +219,11 @@ fn paint_ui(
     gfx: &Gfx,
     target: &wgpu::TextureView,
     size: (u32, u32),
-    ui: UiFrame,
+    mut ui: UiFrame,
 ) {
-    // Дельты текстур (первый кадр — атлас шрифтов): upload через очередь.
-    // set — SmallVec на TextureId: патчи могут приходить кусочками.
+    // Дельты текстур (первый кадр — атлас шрифтов; браузер — превью и
+    // миниатюры): upload через очередь. set — SmallVec: патчи приходят
+    // кусочками.
     for (id, deltas) in &ui.textures_delta.set {
         for delta in deltas {
             renderer.update_texture(&gfx.device, &gfx.queue, *id, delta);
@@ -231,6 +232,9 @@ fn paint_ui(
     for id in &ui.textures_delta.free {
         renderer.free_texture(id);
     }
+    // egui 0.36: TexturesDelta паникует на Drop с необработанными дельтами —
+    // выше они применены, помечаем как поглощённые.
+    ui.textures_delta.clear();
     if ui.primitives.is_empty() {
         return;
     }

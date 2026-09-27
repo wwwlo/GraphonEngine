@@ -438,7 +438,7 @@ fn tree_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
     // Корень ассетов.
     ui.horizontal(|ui| {
         paint_folder_icon(ui);
-        ui.add_space(2.0);
+        ui.add_space(16.0);
         if ui.selectable_label(cwd.is_empty(), ROOT).clicked() {
             session.browser.navigate("");
         }
@@ -446,7 +446,7 @@ fn tree_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
     // Виртуальная папка процедурных мешей.
     ui.horizontal(|ui| {
         paint_cube_icon(ui);
-        ui.add_space(2.0);
+        ui.add_space(16.0);
         if ui.selectable_label(cwd == BUILTIN_REL, "Встроенные").clicked() {
             session.browser.navigate(BUILTIN_REL);
         }
@@ -479,7 +479,7 @@ fn tree_dir_rows(
                 }
             }
             paint_folder_icon(ui);
-            ui.add_space(2.0);
+            ui.add_space(16.0);
             if ui.selectable_label(cwd == *d, name).clicked() {
                 session.browser.navigate(d);
                 // Навигация по папке неявно раскрывает её ветку.

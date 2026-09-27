@@ -145,3 +145,40 @@ grid-пасс, rotate-гизмо (тогда кватернион в форма�
   через `CARGO_MANIFEST_DIR.ancestors().nth(2)`.
 - Build-скриптам нужен rustc в PATH:
   `export PATH="/c/Users/Lis/.rustup/toolchains/stable-x86_64-pc-windows-msvc/bin:$PATH"`.
+
+## Этап 9 — Content Browser (как в Unreal Engine) — готов
+
+Коммиты 9a/9b/9c + смоук-фикс. Нижняя док-панель (Ctrl+B, чекбокс «Ассеты»):
+слева дерево `assets/`, справа сетка тайлов 96 px, тулбар (Импорт, Обновить,
+поиск по всему дереву, breadcrumbs, счётчики «Меши N · Текстуры M» — капов
+нет). Виртуальная папка «Встроенные» — процедурные plane/cube/sphere.
+
+- **9a** `content_browser.rs`: сканер (gltf/glb/png/ron, служебные скрыты),
+  дерево с рисоваными иконками (глифы шрифта не гарантированы), кэш листинга
+  и имён мешей glTF (`gltf::Gltf::open` — JSON без буферов). egui 0.36:
+  панели прицепляются к корневому `Ui` (`Panel::bottom/left`, CentralPanel).
+  Клавиатура egui проходит только при живом фокусе ввода (флаг прошлого
+  кадра) — до этого Key-события отбрасывались всегда, TextEdit не работал.
+- **9b** импорт (rfd, копия в assets/{meshes,textures,scenes}, все меши
+  файла в MeshLibrary, PNG в TextureLibrary; без затирания `a_1.ext`, `#`
+  санитизируется); двойной клик: меш — спавн в центр, PNG — слой в материал
+  выделенного (авто-импорт), RON — загрузка сцены, папка — переход; DnD:
+  драг тайла → подсветка вьюпорта → дроп спавнит лучом в землю из точки
+  курсора; миниатюры PNG (nearest 128, кэш). `spawn_mesh_at` — обобщение
+  `add_object` на произвольную точку экрана. MeshLibrary/TextureLibrary
+  получили Clone (Arc::make_mut из редактора).
+- **9c** 3D-превью: `shaders/preview.wgsl` (view_proj + ламберт),
+  `graphon_render::preview` — оффскрин 128² Rgba8UnormSrgb+Depth24Plus,
+  орбита от bounds меша, readback RGBA8; `Renderer::render_preview` (ленивый
+  пайплайн). Транспорт: `PreviewStore` (Arc<Mutex<HashMap<имя, ColorImage>>>)
+  общий у EditorUi/рендер-потока; запросы в `Job::Frame::previews` (≤2/кадр,
+  без повторов). Тайл: превью → TextureHandle, до прихода — заглушка.
+  Зонд `bin/preview_probe.rs` — PNG куба/кристалла headless.
+
+**Ловушки смоука (новые):** egui 0.36 TexturesDelta паникует на Drop с
+необработанными дельтами — после применения в `paint_ui` вызывать
+`clear()`; `Context::screen_rect` удалён → `viewport_rect()`;
+`PrintWindow(PW_RENDERFULLCONTENT)` — пассивный захват окна без кражи
+фокуса (когда пользователь за машиной); GDI+ не сохраняет PNG в пути с
+кириллицей из PS-скрипта без BOM — сохранять в %TEMP%. 87 тестов
+(dev+release), смоук: панель/навигация/превью подтверждены скриншотами.
