@@ -22,6 +22,7 @@ use winit::window::Window;
 
 use graphon_render::snapshot::{DirectionalSnapshot, MaterialSnapshot, MAX_POINT_LIGHTS};
 
+use crate::content_browser::Browser;
 use crate::scene::{SceneData, decompose_trs};
 use crate::world::{
     FAR, FOV_DEG, NEAR, MeshInstance, PointLight, World, WorldObject, sun_angles,
@@ -53,6 +54,9 @@ pub struct EditorUi {
     /// Мутируемое состояние сессии — отдельный структур: замыкание run_ui
     /// заимствует его ЦЕЛИКОМ (&mut session), не конфликтуя с self.ctx.
     pub session: EditorSession,
+    /// Фокус ввода egui на ПРОШЛОМ кадре: пропуск Key-событий в egui
+    /// (текстовое поле поиска браузера) с лагом в один кадр.
+    wants_keyboard_prev: bool,
 }
 
 /// Состояние сессии редактирования (этап 5): выделение, история, файл.
@@ -73,6 +77,8 @@ pub struct EditorSession {
     redo: Vec<Command>,
     /// FPS главного цикла (экспоненциальное среднее — для панели).
     fps_ema: f32,
+    /// Content Browser (этап 9): нижняя док-панель ассетов.
+    pub browser: Browser,
 }
 
 impl EditorUi {
@@ -89,6 +95,7 @@ impl EditorUi {
         Self {
             ctx,
             state,
+            wants_keyboard_prev: false,
             session: EditorSession {
                 visible: true,
                 selected: None,
@@ -98,6 +105,7 @@ impl EditorUi {
                 undo: Vec::new(),
                 redo: Vec::new(),
                 fps_ema: 0.0,
+                browser: Browser::default(),
             },
         }
     }
@@ -139,10 +147,14 @@ impl EditorUi {
         };
 
         let mut raw = self.state.take_egui_input(window);
-        // Панель без текстового ввода: клавиатура egui не нужна вовсе.
-        // (Этап 3, инспектор: ослабить условие — пропускать Key-события,
-        // когда живёт TextEdit.)
-        raw.events.retain(|e| !matches!(e, egui::Event::Key { .. }));
+        // Панель без текстового ввода, ПОКА нет фокуса: клавиатура egui
+        // нужна только живому TextEdit (поиск браузера, путь сцены) — иначе
+        // Tab двигал бы фокус по кнопкам, а Space/Enter нажимали бы их.
+        // Флаг прошлого кадра: клик в поле ставит фокус этим же кадром,
+        // клавиши начинают проходить со следующего (лаг незаметен).
+        if !self.wants_keyboard_prev {
+            raw.events.retain(|e| !matches!(e, egui::Event::Key { .. }));
+        }
 
         // Гизмо не двигаем у анимированного (прыгуна): update() перезаписывает
         // transform каждый кадр — драг был бы бесполезен.
@@ -159,6 +171,13 @@ impl EditorUi {
         let full = self.ctx.run_ui(raw, |ctx| {
             if !session.visible {
                 return;
+            }
+            // Content Browser — нижняя док-панель (этап 9): резервирует низ
+            // ДО гизмо и окон, плавающие окна при перекрытии забирают клики.
+            // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
+            if session.browser.open {
+                session.browser.win_px = win_px;
+                crate::content_browser::browser_ui(ctx, world, session);
             }
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
@@ -229,6 +248,7 @@ impl EditorUi {
                     ui.checkbox(&mut world.pt_temporal_enabled, "Temporal PT (Y)");
                     ui.checkbox(&mut world.glass_enabled, "Стекло");
                     ui.checkbox(&mut world.ssr_enabled, "SSR");
+                    ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
                     if ui
                         .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))
                         .clicked()
@@ -464,6 +484,7 @@ impl EditorUi {
         });
 
         self.state.handle_platform_output(window, full.platform_output);
+        self.wants_keyboard_prev = self.ctx.egui_wants_keyboard_input();
         let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
         UiFrame {
             pixels_per_point: full.pixels_per_point,
@@ -1386,6 +1407,7 @@ mod tests {
             undo: Vec::new(),
             redo: Vec::new(),
             fps_ema: 0.0,
+            browser: crate::content_browser::Browser::default(),
         }
     }
 

@@ -577,6 +577,16 @@ impl ApplicationHandler for App {
                                 editor.session.duplicate_selected(&mut self.world);
                             }
                         }
+                        // B — Content Browser (этап 9): нижняя панель ассетов.
+                        PhysicalKey::Code(KeyCode::KeyB) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.browser.open = !editor.session.browser.open;
+                                log::info!(
+                                    "content browser: {}",
+                                    if editor.session.browser.open { "вкл" } else { "выкл" }
+                                );
+                            }
+                        }
                         _ => {}
                     }
                     return;
