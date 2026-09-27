@@ -98,12 +98,15 @@ pub mod consts {
     pub const AL_AUXILIARY_SEND_FILTER: i32 = 0x20006;
     pub const AL_EFFECTSLOT_EFFECT: i32 = 0x0001;
     pub const AL_EFFECTSLOT_GAIN: i32 = 0x0002;
+    pub const AL_EFFECTSLOT_NULL: i32 = 0x0000;
+    pub const AL_EFFECT_TYPE: i32 = 0x8001;
     pub const AL_EFFECT_NULL: i32 = 0x0000;
     pub const AL_EFFECT_REVERB: i32 = 0x0001;
     pub const AL_EFFECT_ECHO: i32 = 0x0004;
     pub const AL_EFFECT_EAXREVERB: i32 = 0x8000;
     pub const AL_FILTER_NULL: i32 = 0x0000;
     pub const AL_FILTER_LOWPASS: i32 = 0x0001;
+    pub const AL_FILTER_TYPE: i32 = 0x8001;
     pub const AL_LOWPASS_GAIN: i32 = 0x0001;
     pub const AL_LOWPASS_GAINHF: i32 = 0x0002;
     pub const AL_REVERB_DENSITY: i32 = 0x0001;

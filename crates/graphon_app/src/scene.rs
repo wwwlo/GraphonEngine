@@ -200,21 +200,66 @@ pub struct SceneAudioEmitter {
     pub reference_distance: f32,
     #[serde(default = "default_max_distance")]
     pub max_distance: f32,
+    /// Громкость сенда в реверб-слот (0..1).
+    #[serde(default = "default_send_reverb")]
+    pub send_reverb: f32,
+    /// Громкость сенда в эхо-слот (0..1).
+    #[serde(default = "default_send_echo")]
+    pub send_echo: f32,
+    /// Окклюзия прямого канала (0..1).
+    #[serde(default)]
+    pub occlusion: f32,
 }
 
 /// Глобальные настройки звука (зеркало graphon_audio::AudioSettings —
-/// graphon_audio остаётся без serde, как graphon_render).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+/// graphon_audio остаётся без serde, как graphon_render). Без Copy:
+/// ключ пресета — String.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SceneAudioSettings {
     #[serde(default = "default_audio_gain")]
     pub master_gain: f32,
     #[serde(default = "default_doppler")]
     pub doppler_factor: f32,
+    /// Пресет реверба: ключ строки ("off"/"room"/"hall"/"cave"/"stadium").
+    #[serde(default = "default_reverb_preset")]
+    pub reverb_preset: String,
+    #[serde(default = "default_reverb_wet")]
+    pub reverb_wet: f32,
+    /// «Мокрость» эхо-слота (0 — эхо выключено).
+    #[serde(default)]
+    pub echo_wet: f32,
+    #[serde(default)]
+    pub echo: SceneEchoParams,
+}
+
+/// Параметры эхо-слота (зеркало EchoParams).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneEchoParams {
+    /// Задержка отклика, с (0..0.207).
+    #[serde(default = "default_echo_delay")]
+    pub delay: f32,
+    #[serde(default = "default_echo_feedback")]
+    pub feedback: f32,
+    #[serde(default = "default_echo_damping")]
+    pub damping: f32,
+}
+
+impl Default for SceneEchoParams {
+    fn default() -> Self {
+        Self { delay: 0.09, feedback: 0.35, damping: 0.3 }
+    }
 }
 
 impl Default for SceneAudioSettings {
     fn default() -> Self {
-        Self { master_gain: 1.0, doppler_factor: 1.0 }
+        Self {
+            master_gain: 1.0,
+            doppler_factor: 1.0,
+            reverb_preset: "off".to_string(),
+            reverb_wet: 0.4,
+            echo_wet: 0.0,
+            echo: SceneEchoParams::default(),
+        }
     }
 }
 
@@ -240,6 +285,34 @@ fn default_max_distance() -> f32 {
 
 fn default_doppler() -> f32 {
     1.0
+}
+
+fn default_send_reverb() -> f32 {
+    0.7
+}
+
+fn default_send_echo() -> f32 {
+    0.0
+}
+
+fn default_reverb_preset() -> String {
+    "off".to_string()
+}
+
+fn default_reverb_wet() -> f32 {
+    0.4
+}
+
+fn default_echo_delay() -> f32 {
+    0.09
+}
+
+fn default_echo_feedback() -> f32 {
+    0.35
+}
+
+fn default_echo_damping() -> f32 {
+    0.3
 }
 
 /// Стартовая орбитальная камера.
@@ -421,6 +494,9 @@ impl SceneData {
                     looping: true,
                     reference_distance: 2.0,
                     max_distance: 40.0,
+                    send_reverb: 0.8,
+                    send_echo: 0.0,
+                    occlusion: 0.0,
                 },
                 SceneAudioEmitter {
                     name: "Гул запада".to_string(),
@@ -432,9 +508,21 @@ impl SceneData {
                     looping: true,
                     reference_distance: 1.5,
                     max_distance: 30.0,
+                    send_reverb: 0.6,
+                    // Эхо-демо: «гул отражается от дальней стены» — слышно,
+                    // что сенд эха пер-источниковый (радар в эхо не ходит).
+                    send_echo: 0.6,
+                    occlusion: 0.0,
                 },
             ],
-            audio_settings: SceneAudioSettings { master_gain: 1.0, doppler_factor: 1.0 },
+            audio_settings: SceneAudioSettings {
+                master_gain: 1.0,
+                doppler_factor: 1.0,
+                reverb_preset: "room".to_string(),
+                reverb_wet: 0.45,
+                echo_wet: 0.5,
+                echo: SceneEchoParams { delay: 0.09, feedback: 0.35, damping: 0.3 },
+            },
         }
     }
 
@@ -608,15 +696,36 @@ impl SceneData {
                 looping: e.looping,
                 reference_distance: e.reference_distance,
                 max_distance: e.max_distance,
+                send_reverb: e.send_reverb,
+                send_echo: e.send_echo,
+                occlusion: e.occlusion,
             })
             .collect()
     }
 
-    /// Настройки звука из сцены.
+    /// Настройки звука из сцены (неизвестный ключ пресета — Off с warn).
     pub fn audio_settings(&self) -> graphon_audio::AudioSettings {
+        let preset = graphon_audio::ReverbPreset::parse(&self.audio_settings.reverb_preset)
+            .unwrap_or_else(|| {
+                log::warn!(
+                    "сцена: реверб-пресет «{}» не известен — выкл (ключи: off/room/hall/cave/stadium)",
+                    self.audio_settings.reverb_preset
+                );
+                graphon_audio::ReverbPreset::Off
+            });
         graphon_audio::AudioSettings {
             master_gain: self.audio_settings.master_gain,
             doppler_factor: self.audio_settings.doppler_factor,
+            reverb_preset: preset,
+            reverb_wet: self.audio_settings.reverb_wet,
+            echo_wet: self.audio_settings.echo_wet,
+            echo: graphon_audio::EchoParams {
+                delay: self.audio_settings.echo.delay,
+                lr_delay: 0.01,
+                damping: self.audio_settings.echo.damping,
+                feedback: self.audio_settings.echo.feedback,
+                spread: 1.0,
+            },
         }
     }
 
@@ -786,11 +895,22 @@ impl SceneData {
                     looping: e.looping,
                     reference_distance: e.reference_distance,
                     max_distance: e.max_distance,
+                    send_reverb: e.send_reverb,
+                    send_echo: e.send_echo,
+                    occlusion: e.occlusion,
                 })
                 .collect(),
             audio_settings: SceneAudioSettings {
                 master_gain: world.audio.master_gain,
                 doppler_factor: world.audio.doppler_factor,
+                reverb_preset: world.audio.reverb_preset.as_key().to_string(),
+                reverb_wet: world.audio.reverb_wet,
+                echo_wet: world.audio.echo_wet,
+                echo: SceneEchoParams {
+                    delay: world.audio.echo.delay,
+                    feedback: world.audio.echo.feedback,
+                    damping: world.audio.echo.damping,
+                },
             },
         }
     }

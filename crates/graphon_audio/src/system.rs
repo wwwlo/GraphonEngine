@@ -7,33 +7,67 @@
 //! Нет устройства (нет аудиовыхода, `GRAPHON_AUDIO=off`) — update() работает
 //! вхолостую: движок полностью функционален, просто беззвучен.
 //!
-//! Синхронизация эмиттеров (этап 11b) — по имени: пришёл новый эмиттер —
-//! создаётся AL-источник и запускается; пропал — источник удаляется; у
-//! живых обновляются позиция/gain/pitch/дистанции. Буферы кэшируются по
-//! ключу ассета с инвалидацией по `AudioLibrary::version` (пере-импорт
-//! файла под тем же именем подменяет звук).
+//! Синхронизация эмиттеров — по имени: пришёл новый эмиттер — создаётся
+//! AL-источник и запускается; пропал — источник удаляется; у живых
+//! обновляются позиция/gain/pitch/дистанции. Буферы кэшируются по ключу
+//! ассета с инвалидацией по `AudioLibrary::version` (пере-импорт файла под
+//! тем же именем подменяет звук).
+//!
+//! EFX (этап 11c): два вспомогательных слота — реверб (пресет сцены) и эхо
+//! (задержка/обратная связь глобальны, громкость эха КАЖДОГО источника —
+//! его personal lowpass-фильтр в сенде). Окклюзия глушит прямой канал
+//! собственным lowpass-филтром источника. Настройки применяются к слотам
+//! только при изменении (диф по `PartialEq`), сенды/фильтры источников —
+//! каждый кадр (живые параметры).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::buffer::AudioLibrary;
+use crate::buffer::{AudioAsset, AudioLibrary};
 use crate::device::AudioDevice;
+use crate::effects::{EchoParams, ReverbPreset, ReverbParams};
 use crate::ffi::{self, consts};
 
-/// Глобальные настройки звука: панель «Звук» и сцена (11c добавит реверб).
+/// Глобальные настройки звука: панель «Звук» и сцена.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioSettings {
     /// Общая громкость (0 — тишина, 1 — по умолчанию).
     pub master_gain: f32,
     /// Доплер-фактор (источники скорость не пишут; 0 отключает эффект).
     pub doppler_factor: f32,
+    /// Реверб-слот: пресет + «мокрая» громкость слота (0..1).
+    pub reverb_preset: ReverbPreset,
+    pub reverb_wet: f32,
+    /// Эхо-слот: «мокрая» громкость (0 — слот без эффекта) + параметры.
+    pub echo_wet: f32,
+    pub echo: EchoParams,
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { master_gain: 1.0, doppler_factor: 1.0 }
+        Self {
+            master_gain: 1.0,
+            doppler_factor: 1.0,
+            reverb_preset: ReverbPreset::Off,
+            reverb_wet: 0.4,
+            echo_wet: 0.0,
+            echo: EchoParams::default(),
+        }
+    }
+}
+
+impl AudioSettings {
+    /// Кламп к диапазонам алгоритмов — единая точка: и аудиосистема, и диф
+    /// «применённых настроек» работают с приведёнными значениями.
+    pub fn clamped(mut self) -> Self {
+        self.master_gain = self.master_gain.clamp(0.0, 4.0);
+        self.doppler_factor = self.doppler_factor.max(0.0);
+        self.reverb_wet = self.reverb_wet.clamp(0.0, 1.0);
+        self.echo_wet = self.echo_wet.clamp(0.0, 1.0);
+        self.echo = self.echo.clamped();
+        self
     }
 }
 
@@ -81,11 +115,18 @@ pub struct EmitterFrame {
     pub reference_distance: f32,
     /// Дистанция полной тишины (кламп обратной модели).
     pub max_distance: f32,
+    /// Громкость сенда в реверб-слот (0..1); сенд = personal lowpass-фильтр
+    /// источника с LOWPASS_GAIN = значение.
+    pub send_reverb: f32,
+    /// Громкость сенда в эхо-слот (0..1) — так «эхо дерева громче/тише».
+    pub send_echo: f32,
+    /// Окклюзия 0..1: прямой канал глушится lowpass (11e сделает фактор
+    /// из raycast/BVH; сейчас — ручной ползунок редактора).
+    pub occlusion: f32,
 }
 
 impl EmitterFrame {
-    /// Нейтральные звуковые параметры (gain/pitch/дистанции) — мир задаёт
-    /// только имя, буфер и позицию.
+    /// Нейтральные звуковые параметры — мир задаёт только имя/буфер/позицию.
     pub fn neutral(name: String, buffer: String, pos: Vec3) -> Self {
         Self {
             name,
@@ -96,8 +137,28 @@ impl EmitterFrame {
             looping: true,
             reference_distance: 1.0,
             max_distance: 100.0,
+            send_reverb: 0.7,
+            send_echo: 0.0,
+            occlusion: 0.0,
         }
     }
+}
+
+/// EFX-объекты контекста: два слота (реверб/эхо) с их эффектами.
+struct FxSlots {
+    reverb_slot: ffi::ALuint,
+    reverb_effect: ffi::ALuint,
+    echo_slot: ffi::ALuint,
+    echo_effect: ffi::ALuint,
+}
+
+/// AL-объекты одного эмиттера: источник + персональные фильтры (создаются
+/// лениво, только когда сенд/окклюзия включены).
+struct SourceState {
+    al: ffi::ALuint,
+    reverb_filter: Option<ffi::ALuint>,
+    echo_filter: Option<ffi::ALuint>,
+    direct_filter: Option<ffi::ALuint>,
 }
 
 /// Аудиосистема: устройство + исполнитель кадра.
@@ -107,10 +168,14 @@ pub struct AudioSystem {
     library: Arc<AudioLibrary>,
     /// AL-буферы по ключу ассета; (поколение библиотеки, имя буфера).
     buffers: HashMap<String, (u64, ffi::ALuint)>,
-    /// AL-источники по имени эмиттера.
-    sources: HashMap<String, ffi::ALuint>,
+    /// AL-объекты по имени эмиттера.
+    sources: HashMap<String, SourceState>,
     /// Ключи с ненайденным буфером — warn один раз на ключ, не на кадр.
     missing_warned: HashSet<String>,
+    /// Слоты EFX (None — нет расширения/символов).
+    fx: Option<FxSlots>,
+    /// Последние ПРИМЕНЁННЫЕ настройки слотов: ре-конфиг только при смене.
+    applied: Option<AudioSettings>,
 }
 
 impl AudioSystem {
@@ -142,12 +207,21 @@ impl AudioSystem {
                 }
             }
         };
+        let fx = device
+            .as_ref()
+            .filter(|d| d.supports_efx)
+            .and_then(|_| FxSlots::create());
+        if device.is_some() && fx.is_none() {
+            log::warn!("аудио: EFX-слоты не создались — реверб/эхо недоступны");
+        }
         Self {
             device,
             library: Arc::new(AudioLibrary::default()),
             buffers: HashMap::new(),
             sources: HashMap::new(),
             missing_warned: HashSet::new(),
+            fx,
+            applied: None,
         }
     }
 
@@ -177,8 +251,8 @@ impl AudioSystem {
             Err(_) => return,
         };
         unsafe {
-            (api.alListenerf)(consts::AL_GAIN, frame.settings.master_gain.clamp(0.0, 4.0));
-            (api.alDopplerFactor)(frame.settings.doppler_factor.max(0.0));
+            (api.alListenerf)(consts::AL_GAIN, frame.settings.master_gain);
+            (api.alDopplerFactor)(frame.settings.doppler_factor);
             (api.alListener3f)(
                 consts::AL_POSITION,
                 frame.listener_pos.x,
@@ -195,12 +269,91 @@ impl AudioSystem {
             ];
             (api.alListenerfv)(consts::AL_ORIENTATION, orient.as_ptr());
         }
+        // Слоты переконфигурируются только при смене настроек (кадры без
+        // правок не трогают эффекты вовсе).
+        let settings = frame.settings.clone().clamped();
+        if self.applied.as_ref() != Some(&settings) {
+            self.apply_fx(&api, &settings);
+            self.applied = Some(settings);
+        }
         self.sync_emitters(&api, frame);
     }
 
-    /// Приведение AL-источников к эмиттерам кадра: создание/удаление/параметры.
+    /// Применение настроек к эффект-слотам (реверб-пресет + wet, эхо).
+    fn apply_fx(&mut self, api: &ffi::Api, s: &AudioSettings) {
+        let (Some(fx), Some(efx)) = (self.fx.as_ref(), ffi::efx()) else {
+            return;
+        };
+        unsafe {
+            match s.reverb_preset.params() {
+                Some(p) if s.reverb_wet > 0.0 => {
+                    (efx.alEffecti)(fx.reverb_effect, consts::AL_EFFECT_TYPE, consts::AL_EFFECT_REVERB);
+                    let ReverbParams {
+                        density,
+                        diffusion,
+                        gain,
+                        gain_hf,
+                        decay_time,
+                        decay_hf_ratio,
+                        reflections_gain,
+                        reflections_delay,
+                        late_gain,
+                        late_delay,
+                        air_absorption_hf,
+                        room_rolloff,
+                    } = p;
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_DENSITY, density);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_DIFFUSION, diffusion);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_GAIN, gain);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_GAINHF, gain_hf);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_DECAY_TIME, decay_time);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_DECAY_HFRATIO, decay_hf_ratio);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_REFLECTIONS_GAIN, reflections_gain);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_REFLECTIONS_DELAY, reflections_delay);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_LATE_REVERB_GAIN, late_gain);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_LATE_REVERB_DELAY, late_delay);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_AIR_ABSORPTION_GAINHF, air_absorption_hf);
+                    (efx.alEffectf)(fx.reverb_effect, consts::AL_REVERB_ROOM_ROLLOFF_FACTOR, room_rolloff);
+                    (efx.alAuxiliaryEffectSlotf)(fx.reverb_slot, consts::AL_EFFECTSLOT_GAIN, s.reverb_wet);
+                    (efx.alAuxiliaryEffectSloti)(fx.reverb_slot, consts::AL_EFFECTSLOT_EFFECT, fx.reverb_effect as i32);
+                }
+                _ => {
+                    // Preset Off или нулевая мокрость — слот без эффекта.
+                    (efx.alAuxiliaryEffectSloti)(
+                        fx.reverb_slot,
+                        consts::AL_EFFECTSLOT_EFFECT,
+                        consts::AL_EFFECTSLOT_NULL,
+                    );
+                }
+            }
+            if s.echo_wet > 0.0 {
+                (efx.alEffecti)(fx.echo_effect, consts::AL_EFFECT_TYPE, consts::AL_EFFECT_ECHO);
+                (efx.alEffectf)(fx.echo_effect, consts::AL_ECHO_DELAY, s.echo.delay);
+                (efx.alEffectf)(fx.echo_effect, consts::AL_ECHO_LRDELAY, s.echo.lr_delay);
+                (efx.alEffectf)(fx.echo_effect, consts::AL_ECHO_DAMPING, s.echo.damping);
+                (efx.alEffectf)(fx.echo_effect, consts::AL_ECHO_FEEDBACK, s.echo.feedback);
+                (efx.alEffectf)(fx.echo_effect, consts::AL_ECHO_SPREAD, s.echo.spread);
+                (efx.alAuxiliaryEffectSlotf)(fx.echo_slot, consts::AL_EFFECTSLOT_GAIN, s.echo_wet);
+                (efx.alAuxiliaryEffectSloti)(fx.echo_slot, consts::AL_EFFECTSLOT_EFFECT, fx.echo_effect as i32);
+            } else {
+                (efx.alAuxiliaryEffectSloti)(
+                    fx.echo_slot,
+                    consts::AL_EFFECTSLOT_EFFECT,
+                    consts::AL_EFFECTSLOT_NULL,
+                );
+            }
+            let err = (api.alGetError)();
+            if err != consts::AL_NO_ERROR {
+                log::warn!("аудио: применение эффектов: {}", ffi::al_error_name(err));
+            }
+        }
+    }
+
+    /// Приведение AL-источников к эмиттерам кадра: создание/удаление/параметры
+    /// + сенды в эффект-слоты и прямой фильтр окклюзии.
     fn sync_emitters(&mut self, api: &ffi::Api, frame: &AudioFrame) {
-        // Пропавшие эмиттеры — остановить и удалить источники.
+        let efx = ffi::efx();
+        // Пропавшие эмиттеры — остановить и удалить источники (+ фильтры).
         let live: HashSet<&str> =
             frame.emitters.iter().map(|e| e.name.as_str()).collect();
         let dead: Vec<String> = self
@@ -210,12 +363,20 @@ impl AudioSystem {
             .cloned()
             .collect();
         for name in dead {
-            if let Some(src) = self.sources.remove(&name) {
+            if let Some(st) = self.sources.remove(&name) {
                 unsafe {
-                    (api.alSourceStop)(src);
+                    (api.alSourceStop)(st.al);
                     // Отвязать буфер (иначе delete источника отложится).
-                    (api.alSourcei)(src, consts::AL_BUFFER, 0);
-                    (api.alDeleteSources)(1, &src);
+                    (api.alSourcei)(st.al, consts::AL_BUFFER, 0);
+                    (api.alDeleteSources)(1, &st.al);
+                    if let Some(efx) = efx {
+                        for f in [st.reverb_filter, st.echo_filter, st.direct_filter]
+                            .into_iter()
+                            .flatten()
+                        {
+                            (efx.alDeleteFilters)(1, &f);
+                        }
+                    }
                 }
             }
         }
@@ -229,16 +390,78 @@ impl AudioSystem {
                     (api.alSourcei)(src, consts::AL_BUFFER, buf as ffi::ALint);
                     (api.alSourcePlay)(src);
                 }
-                self.sources.insert(e.name.clone(), src);
+                self.sources.insert(
+                    e.name.clone(),
+                    SourceState {
+                        al: src,
+                        reverb_filter: None,
+                        echo_filter: None,
+                        direct_filter: None,
+                    },
+                );
             }
-            let src = self.sources[&e.name];
+            let st = self.sources.get_mut(&e.name).expect("источник только что создан");
             unsafe {
-                (api.alSourcef)(src, consts::AL_GAIN, e.gain.max(0.0));
-                (api.alSourcef)(src, consts::AL_PITCH, e.pitch.max(0.01));
-                (api.alSource3f)(src, consts::AL_POSITION, e.pos.x, e.pos.y, e.pos.z);
-                (api.alSourcei)(src, consts::AL_LOOPING, e.looping as ffi::ALint);
-                (api.alSourcef)(src, consts::AL_REFERENCE_DISTANCE, e.reference_distance.max(0.0));
-                (api.alSourcef)(src, consts::AL_MAX_DISTANCE, e.max_distance.max(0.0));
+                (api.alSourcef)(st.al, consts::AL_GAIN, e.gain.max(0.0));
+                (api.alSourcef)(st.al, consts::AL_PITCH, e.pitch.max(0.01));
+                (api.alSource3f)(st.al, consts::AL_POSITION, e.pos.x, e.pos.y, e.pos.z);
+                (api.alSourcei)(st.al, consts::AL_LOOPING, e.looping as ffi::ALint);
+                (api.alSourcef)(st.al, consts::AL_REFERENCE_DISTANCE, e.reference_distance.max(0.0));
+                (api.alSourcef)(st.al, consts::AL_MAX_DISTANCE, e.max_distance.max(0.0));
+            }
+            // Сенды и окклюзия — только там, где есть EFX (иначе заглушки).
+            let (Some(fx), Some(efx)) = (self.fx.as_ref(), efx) else {
+                continue;
+            };
+            unsafe {
+                // Реверб-сенд: слот #0, громкость = LOWPASS_GAIN фильтра.
+                if e.send_reverb > 0.001 && frame.settings.reverb_wet > 0.001 {
+                    let f = ensure_filter(&mut st.reverb_filter, efx);
+                    set_lowpass(efx, f, e.send_reverb, 1.0);
+                    (api.alSource3i)(
+                        st.al,
+                        consts::AL_AUXILIARY_SEND_FILTER,
+                        fx.reverb_slot as i32,
+                        0,
+                        f as i32,
+                    );
+                } else {
+                    (api.alSource3i)(
+                        st.al,
+                        consts::AL_AUXILIARY_SEND_FILTER,
+                        consts::AL_EFFECTSLOT_NULL,
+                        0,
+                        0,
+                    );
+                }
+                // Эхо-сенд: слот #1 (сенды независимы — их до 4 на источник).
+                if e.send_echo > 0.001 && frame.settings.echo_wet > 0.001 {
+                    let f = ensure_filter(&mut st.echo_filter, efx);
+                    set_lowpass(efx, f, e.send_echo, 1.0);
+                    (api.alSource3i)(
+                        st.al,
+                        consts::AL_AUXILIARY_SEND_FILTER,
+                        fx.echo_slot as i32,
+                        1,
+                        f as i32,
+                    );
+                } else {
+                    (api.alSource3i)(
+                        st.al,
+                        consts::AL_AUXILIARY_SEND_FILTER,
+                        consts::AL_EFFECTSLOT_NULL,
+                        1,
+                        0,
+                    );
+                }
+                // Прямой канал: окклюзия глушит lowpass (gain вниз + мутнеет).
+                if e.occlusion > 0.001 {
+                    let f = ensure_filter(&mut st.direct_filter, efx);
+                    set_lowpass(efx, f, 1.0 - 0.4 * e.occlusion, 1.0 - 0.9 * e.occlusion);
+                    (api.alSourcei)(st.al, consts::AL_DIRECT_FILTER, f as i32);
+                } else {
+                    (api.alSourcei)(st.al, consts::AL_DIRECT_FILTER, consts::AL_FILTER_NULL);
+                }
             }
         }
     }
@@ -260,10 +483,14 @@ impl AudioSystem {
             return None;
         };
         let asset = self.library.asset(index);
-        let float32 = self
-            .device
-            .as_ref()
-            .is_some_and(|d| d.supports_float32);
+        if asset.channels > 2 {
+            log::warn!("аудио: «{key}» — {} каналов не поддерживается", asset.channels);
+            return None;
+        }
+        if asset.channels >= 2 {
+            log::warn!("аудио: «{key}» стерео — без 3D-позиционирования (OpenAL: только mono)");
+        }
+        let float32 = self.device.as_ref().is_some_and(|d| d.supports_float32);
         let (format, bytes) = encode_pcm(asset, float32);
         let mut buf = 0u32;
         unsafe {
@@ -291,16 +518,72 @@ impl AudioSystem {
     }
 }
 
+/// Фильтр сенда создаётся лениво и живёт до смерти источника.
+unsafe fn ensure_filter(slot: &mut Option<ffi::ALuint>, efx: &ffi::EfxApi) -> ffi::ALuint {
+    if let Some(f) = *slot {
+        return f;
+    }
+    let mut f = 0;
+    (efx.alGenFilters)(1, &mut f);
+    (efx.alFilteri)(f, consts::AL_FILTER_TYPE, consts::AL_FILTER_LOWPASS);
+    *slot = Some(f);
+    f
+}
+
+/// Lowpass-фильтр как регулятор громкости/тембра: GAINHF < 1 — «глухо».
+unsafe fn set_lowpass(efx: &ffi::EfxApi, f: ffi::ALuint, gain: f32, gain_hf: f32) {
+    (efx.alFilterf)(f, consts::AL_LOWPASS_GAIN, gain.clamp(0.0, 1.0));
+    (efx.alFilterf)(f, consts::AL_LOWPASS_GAINHF, gain_hf.clamp(0.0, 1.0));
+}
+
+impl FxSlots {
+    /// Слоты + эффекты; любая ошибка — None (подсистема живёт без эффектов).
+    fn create() -> Option<Self> {
+        let api = ffi::api().ok()?;
+        let efx = ffi::efx()?;
+        let mut fx = Self {
+            reverb_slot: 0,
+            reverb_effect: 0,
+            echo_slot: 0,
+            echo_effect: 0,
+        };
+        unsafe {
+            (efx.alGenAuxiliaryEffectSlots)(1, &mut fx.reverb_slot);
+            (efx.alGenEffects)(1, &mut fx.reverb_effect);
+            (efx.alGenAuxiliaryEffectSlots)(1, &mut fx.echo_slot);
+            (efx.alGenEffects)(1, &mut fx.echo_effect);
+            let err = (api.alGetError)();
+            if err != consts::AL_NO_ERROR || fx.reverb_slot == 0 || fx.echo_slot == 0 {
+                log::warn!(
+                    "аудио: создание EFX-объектов: {}",
+                    ffi::al_error_name(err)
+                );
+                return None;
+            }
+        }
+        Some(fx)
+    }
+}
+
 impl Drop for AudioSystem {
     fn drop(&mut self) {
         // Drop::drop вызывается ДО дропа полей — контекст ещё жив, чистим
         // AL-объекты здесь. Нет устройства — чистить нечего.
         let Ok(api) = ffi::api() else { return };
-        for src in self.sources.values() {
+        let efx = ffi::efx();
+        for st in self.sources.values() {
             unsafe {
-                (api.alSourceStop)(*src);
-                (api.alSourcei)(*src, consts::AL_BUFFER, 0);
-                (api.alDeleteSources)(1, src);
+                (api.alSourceStop)(st.al);
+                (api.alSourcei)(st.al, consts::AL_BUFFER, 0);
+                (api.alDeleteSources)(1, &st.al);
+                if let Some(efx) = efx {
+                    for f in [st.reverb_filter, st.echo_filter, st.direct_filter]
+                        .into_iter()
+                        .flatten()
+                    {
+                        (efx.alDeleteFilters)(1, &f);
+                    }
+                }
             }
         }
         self.sources.clear();
@@ -308,6 +591,25 @@ impl Drop for AudioSystem {
             unsafe { (api.alDeleteBuffers)(1, buf) };
         }
         self.buffers.clear();
+        if let (Some(fx), Some(efx)) = (self.fx.as_ref(), efx) {
+            unsafe {
+                (efx.alAuxiliaryEffectSloti)(
+                    fx.reverb_slot,
+                    consts::AL_EFFECTSLOT_EFFECT,
+                    consts::AL_EFFECTSLOT_NULL,
+                );
+                (efx.alAuxiliaryEffectSloti)(
+                    fx.echo_slot,
+                    consts::AL_EFFECTSLOT_EFFECT,
+                    consts::AL_EFFECTSLOT_NULL,
+                );
+                (efx.alDeleteEffects)(1, &fx.reverb_effect);
+                (efx.alDeleteEffects)(1, &fx.echo_effect);
+                (efx.alDeleteAuxiliaryEffectSlots)(1, &fx.reverb_slot);
+                (efx.alDeleteAuxiliaryEffectSlots)(1, &fx.echo_slot);
+            }
+        }
+        self.fx = None;
     }
 }
 
@@ -319,9 +621,7 @@ impl Default for AudioSystem {
 
 /// Сэмплы → байты для alBufferData: float32 напрямую (AL_EXT_float32), иначе
 /// конверсия в 16-бит PCM — старые реализации (не OpenAL Soft) float не умеют.
-/// Стерео грузится, но НЕ позиционируется (ограничение OpenAL: 3D только
-/// для mono) — вызывающий предупреждает.
-fn encode_pcm(asset: &crate::buffer::AudioAsset, float32: bool) -> (i32, Vec<u8>) {
+fn encode_pcm(asset: &AudioAsset, float32: bool) -> (i32, Vec<u8>) {
     let stereo = asset.channels >= 2;
     let mut bytes = Vec::with_capacity(asset.samples.len() * if float32 { 4 } else { 2 });
     if float32 {
@@ -350,6 +650,7 @@ mod tests {
     use glam::vec3;
 
     use crate::buffer::AudioAsset;
+    use crate::effects::{EchoParams, ReverbPreset};
 
     /// Конверсия в байты: float32 — нативный little-endian; i16 — с клампом.
     #[test]
@@ -391,13 +692,39 @@ mod tests {
         assert!(f.emitters.is_empty());
     }
 
-    /// Нейтральный эмиттер: полный gain, цикл, затухание от 1 юнита.
+    /// Нейтральный эмиттер: полный gain, цикл, реверб-сенд умеренный,
+    /// эхо/окклюзия выключены.
     #[test]
     fn neutral_emitter_defaults() {
         let e = EmitterFrame::neutral("пинг".into(), "procedural:ping".into(), vec3(1.0, 2.0, 3.0));
         assert_eq!(e.gain, 1.0);
         assert!(e.looping);
         assert_eq!(e.pos, vec3(1.0, 2.0, 3.0));
+        assert_eq!(e.send_reverb, 0.7);
+        assert_eq!(e.send_echo, 0.0);
+        assert_eq!(e.occlusion, 0.0);
+    }
+
+    /// Кламп настроек: за пределами диапазонов — граничные значения, диф
+    /// «применённых» после клампа стабилен.
+    #[test]
+    fn settings_clamp_is_stable() {
+        let wild = AudioSettings {
+            master_gain: 100.0,
+            doppler_factor: -1.0,
+            reverb_preset: ReverbPreset::Hall,
+            reverb_wet: 7.0,
+            echo_wet: -2.0,
+            echo: EchoParams { delay: 1.0, ..EchoParams::default() },
+        };
+        let c1 = wild.clone().clamped();
+        let c2 = c1.clone().clamped();
+        assert_eq!(c1, c2, "кламп идемпотентен");
+        assert_eq!(c1.master_gain, 4.0);
+        assert_eq!(c1.doppler_factor, 0.0);
+        assert_eq!(c1.reverb_wet, 1.0);
+        assert_eq!(c1.echo_wet, 0.0);
+        assert_eq!(c1.echo.delay, 0.207);
     }
 
     /// Смена библиотеки отслеживается по указателю Arc (загрузка сцены
@@ -440,12 +767,16 @@ mod tests {
             library: Arc::new(tone::procedural_library()),
             ..Default::default()
         };
-        frame
-            .emitters
-            .push(EmitterFrame::neutral("тест".into(), "procedural:ping".into(), Vec3::ONE));
+        let mut ping = EmitterFrame::neutral("тест".into(), "procedural:ping".into(), Vec3::ONE);
+        ping.send_echo = 0.5;
+        ping.occlusion = 0.3;
+        frame.emitters.push(ping);
+        // Настройки с эффектами: смоук заодно гоняет apply_fx (если EFX есть).
+        frame.settings.reverb_preset = ReverbPreset::Room;
+        frame.settings.echo_wet = 0.6;
         sys.update(&frame);
         let api = crate::ffi::api().expect("api загружен");
-        let src = sys.sources["тест"];
+        let src = sys.sources["тест"].al;
         let mut state: i32 = 0;
         unsafe { (api.alGetSourcei)(src, consts::AL_SOURCE_STATE, &mut state) };
         assert_eq!(state, consts::AL_PLAYING, "эмиттер играет после первого кадра");

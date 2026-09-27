@@ -22,11 +22,13 @@ use winit::window::Window;
 
 use graphon_render::snapshot::{DirectionalSnapshot, MaterialSnapshot, MAX_POINT_LIGHTS};
 
+use graphon_audio::{AudioSettings, ReverbPreset};
+
 use crate::content_browser::Browser;
 use crate::outliner::Outliner;
 use crate::scene::{SceneData, decompose_trs};
 use crate::world::{
-    FAR, FOV_DEG, NEAR, MeshInstance, PointLight, World, WorldObject, sun_angles,
+    FAR, FOV_DEG, NEAR, AudioEmitter, MeshInstance, PointLight, World, WorldObject, sun_angles,
     sun_dir_from_angles, trs,
 };
 
@@ -462,6 +464,104 @@ impl EditorUi {
                     }
                 });
 
+            // Звук (этап 11c): глобальные настройки (громкость/доплер,
+            // реверб-пресет, эхо) + эмиттеры сцены. Правки — через undo
+            // (Command::AudioSettings / Command::Emitter), как у огней.
+            egui::Window::new("Звук")
+                .collapsible(false)
+                .default_width(250.0)
+                .default_pos([560.0, 540.0])
+                .show(ctx, |ui| {
+                    let settings_before = world.audio.clone();
+                    let mut dirty = false;
+                    ui.label("Общие");
+                    dirty |= drag_f32(ui, "Громкость", &mut world.audio.master_gain, 0.05);
+                    dirty |= drag_f32(ui, "Доплер", &mut world.audio.doppler_factor, 0.05);
+
+                    ui.separator();
+                    ui.label("Реверб");
+                    let preset_before = world.audio.reverb_preset;
+                    egui::ComboBox::from_id_salt("реверб-пресет")
+                        .selected_text(world.audio.reverb_preset.name_ru())
+                        .show_ui(ui, |ui| {
+                            for preset in ReverbPreset::ALL {
+                                ui.selectable_value(
+                                    &mut world.audio.reverb_preset,
+                                    preset,
+                                    preset.name_ru(),
+                                );
+                            }
+                        });
+                    if world.audio.reverb_preset != preset_before {
+                        dirty = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Мокрость");
+                        if ui
+                            .add(egui::Slider::new(&mut world.audio.reverb_wet, 0.0..=1.0))
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                    });
+
+                    ui.separator();
+                    ui.label("Эхо (общий слот)");
+                    ui.horizontal(|ui| {
+                        ui.label("Мокрость");
+                        if ui
+                            .add(egui::Slider::new(&mut world.audio.echo_wet, 0.0..=1.0))
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                    });
+                    dirty |= drag_f32(ui, "Задержка, с", &mut world.audio.echo.delay, 0.005);
+                    dirty |= drag_f32(ui, "Обратная связь", &mut world.audio.echo.feedback, 0.01);
+                    dirty |= drag_f32(ui, "Демпфирование", &mut world.audio.echo.damping, 0.01);
+                    if dirty {
+                        world.touch();
+                        session.push_audio(settings_before, world.audio.clone());
+                    }
+
+                    ui.separator();
+                    ui.label(format!("Эмиттеры {}", world.emitters.len()));
+                    let mut dirty_emitters: Vec<usize> = Vec::new();
+                    for (i, emitter) in world.emitters.iter_mut().enumerate() {
+                        let emitter_before = emitter.clone();
+                        let header = match &emitter.attach {
+                            Some(host) => format!("{i} · {} ← {host}", emitter.name),
+                            None => format!("{i} · {}", emitter.name),
+                        };
+                        let mut emitter_dirty = false;
+                        egui::CollapsingHeader::new(header).show(ui, |ui| {
+                            // Буфер/хозяин — данные сцены, правятся в RON.
+                            ui.label(format!("буфер: {}", emitter.buffer));
+                            emitter_dirty |= drag_f32(ui, "Громкость", &mut emitter.gain, 0.05);
+                            emitter_dirty |= drag_f32(ui, "Питч", &mut emitter.pitch, 0.05);
+                            emitter_dirty |= ui.checkbox(&mut emitter.looping, "Цикл").changed();
+                            emitter_dirty |=
+                                drag_f32(ui, "Радиус затухания", &mut emitter.reference_distance, 0.25);
+                            emitter_dirty |=
+                                drag_f32(ui, "Дистанция тишины", &mut emitter.max_distance, 1.0);
+                            ui.separator();
+                            emitter_dirty |=
+                                drag_f32(ui, "Сенд реверба", &mut emitter.send_reverb, 0.05);
+                            emitter_dirty |=
+                                drag_f32(ui, "Сенд эха", &mut emitter.send_echo, 0.05);
+                            emitter_dirty |=
+                                drag_f32(ui, "Окклюзия", &mut emitter.occlusion, 0.05);
+                        });
+                        if emitter_dirty {
+                            dirty_emitters.push(i);
+                            session.push_emitter(i, emitter_before, emitter.clone());
+                        }
+                    }
+                    if !dirty_emitters.is_empty() {
+                        world.touch();
+                    }
+                });
+
             // (Плавающий инспектор (этап 3) заменён док-панелью
             // «Сведения» слева — см. details.rs.)
         });
@@ -492,6 +592,10 @@ enum Command {
     Sun { before: DirectionalSnapshot, after: DirectionalSnapshot },
     /// Правка заполняющего света (этап 8): было → стало.
     Ambient { sky_before: Vec3, sky_after: Vec3, ground_before: Vec3, ground_after: Vec3 },
+    /// Правка эмиттера звука (этап 11c): было → стало.
+    Emitter { idx: usize, before: AudioEmitter, after: AudioEmitter },
+    /// Правка глобальных настроек звука (этап 11c): было → стало.
+    AudioSettings { before: AudioSettings, after: AudioSettings },
     /// Добавление (undo — удалить по индексу, redo — вставить обратно).
     Add { idx: usize, obj: WorldObject },
     /// Удаление (undo — вставить по индексу, redo — удалить).
@@ -526,6 +630,13 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
         } => {
             world.ambient_sky = if undo { sky_before } else { sky_after };
             world.ambient_ground = if undo { ground_before } else { ground_after };
+        }
+        Command::Emitter { idx, ref before, ref after } => {
+            let slot = world.emitters.get_mut(idx).ok_or("эмиттер вне сцены")?;
+            *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::AudioSettings { ref before, ref after } => {
+            world.audio = if undo { before.clone() } else { after.clone() };
         }
         Command::Add { idx, ref obj } => {
             if undo {
@@ -638,6 +749,30 @@ impl EditorSession {
             ground_before,
             ground_after,
         });
+    }
+
+    /// Правка эмиттера звука с поглощением непрерывной цепочки (этап 11c).
+    fn push_emitter(&mut self, idx: usize, before: AudioEmitter, after: AudioEmitter) {
+        if let Some(Command::Emitter { idx: last_idx, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_idx == idx {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::Emitter { idx, before, after });
+    }
+
+    /// Правка глобальных настроек звука с поглощением цепочки (этап 11c).
+    /// Как у солнца: сливается с последней командой настроек независимо
+    /// от вклинившихся правок эмиттеров.
+    fn push_audio(&mut self, before: AudioSettings, after: AudioSettings) {
+        if let Some(Command::AudioSettings { after: last_after, .. }) = self.undo.last_mut() {
+            *last_after = after;
+            return;
+        }
+        self.push(Command::AudioSettings { before, after });
     }
 
     /// Отмена последней команды.
@@ -1622,6 +1757,55 @@ mod tests {
 
         session.redo(&mut world);
         assert_eq!(world.lights[idx].intensity, 9.0, "redo вернул правку");
+    }
+
+    /// Undo эмиттера звука (этап 11c): цепочка ползунков сливается, undo/redo
+    /// возвращают авторские данные (сенды в т.ч.).
+    #[test]
+    fn emitter_edit_undo_coalesces_and_restores() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let idx = 0;
+        let original = world.emitters[idx].clone();
+        assert!(!world.emitters.is_empty(), "в демо есть эмиттеры");
+
+        for gain in [0.5, 0.7, 0.9] {
+            let before = world.emitters[idx].clone();
+            world.emitters[idx].gain = gain;
+            session.push_emitter(idx, before, world.emitters[idx].clone());
+        }
+        assert_eq!(session.undo.len(), 1, "цепочка слита в одну команду");
+
+        session.undo(&mut world);
+        assert_eq!(world.emitters[idx], original, "undo вернул исходный эмиттер");
+
+        session.redo(&mut world);
+        assert_eq!(world.emitters[idx].gain, 0.9, "redo вернул правку");
+    }
+
+    /// Undo глобальных настроек звука (этап 11c): пресет реверба и мокрость
+    /// восстанавливаются; цепочка сливается.
+    #[test]
+    fn audio_settings_undo_coalesces_and_restores() {
+        use graphon_audio::ReverbPreset as P;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let original = world.audio.clone();
+
+        for (preset, wet) in [(P::Hall, 0.6), (P::Cave, 0.8), (P::Stadium, 0.9)] {
+            let before = world.audio.clone();
+            world.audio.reverb_preset = preset;
+            world.audio.reverb_wet = wet;
+            session.push_audio(before, world.audio.clone());
+        }
+        assert_eq!(session.undo.len(), 1, "цепочка слита в одну команду");
+
+        session.undo(&mut world);
+        assert_eq!(world.audio, original, "undo вернул исходные настройки");
+
+        session.redo(&mut world);
+        assert_eq!(world.audio.reverb_preset, P::Stadium);
+        assert_eq!(world.audio.reverb_wet, 0.9);
     }
 
     /// Undo солнца и заполняющего света (этап 8).

@@ -295,6 +295,9 @@
             looping: true,
             reference_distance: 2.0,
             max_distance: 40.0,
+            send_reverb: 0.8,
+            send_echo: 0.0,
+            occlusion: 0.0,
         ),
         (
             name: "Гул запада",
@@ -306,10 +309,21 @@
             looping: true,
             reference_distance: 1.5,
             max_distance: 30.0,
+            send_reverb: 0.6,
+            send_echo: 0.6,
+            occlusion: 0.0,
         ),
     ],
     audio_settings: (
         master_gain: 1.0,
         doppler_factor: 1.0,
+        reverb_preset: "room",
+        reverb_wet: 0.45,
+        echo_wet: 0.5,
+        echo: (
+            delay: 0.09,
+            feedback: 0.35,
+            damping: 0.3,
+        ),
     ),
 )

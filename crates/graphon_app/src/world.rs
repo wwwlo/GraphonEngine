@@ -140,6 +140,12 @@ pub struct AudioEmitter {
     pub reference_distance: f32,
     /// Дистанция полной тишины.
     pub max_distance: f32,
+    /// Громкость сенда в реверб-слот (0..1).
+    pub send_reverb: f32,
+    /// Громкость сенда в эхо-слот (0..1): «эхо дерева громче/тише».
+    pub send_echo: f32,
+    /// Окклюзия 0..1 — глушит прямой канал (11e: фактор из raycast/BVH).
+    pub occlusion: f32,
 }
 
 /// Игровой мир: симуляция.
@@ -914,7 +920,9 @@ impl World {
             listener_pos: position,
             listener_forward: forward,
             listener_up: Vec3::Y,
-            settings: self.audio.clone(),
+            // Кламп настроек здесь: аудиосистема диффит «применённые» —
+            // стабильность обеспечивают приведённые значения.
+            settings: self.audio.clone().clamped(),
             library: Arc::clone(&self.audio_buffers),
             emitters: Vec::with_capacity(self.emitters.len()),
         };
@@ -937,6 +945,9 @@ impl World {
                     looping: e.looping,
                     reference_distance: e.reference_distance,
                     max_distance: e.max_distance,
+                    send_reverb: e.send_reverb,
+                    send_echo: e.send_echo,
+                    occlusion: e.occlusion,
                 }
             })
             .collect();
