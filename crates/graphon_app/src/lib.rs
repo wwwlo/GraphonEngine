@@ -2,6 +2,7 @@
 //! координат (переиспользуются offscreen-скриншот-бином).
 
 pub mod content_browser;
+pub mod details;
 pub mod editor;
 pub mod gltf;
 pub mod outliner;

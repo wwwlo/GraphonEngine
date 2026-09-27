@@ -84,6 +84,8 @@ pub struct EditorSession {
     pub browser: Browser,
     /// Панель «Иерархия» (этап 10): правый док с деревом объектов.
     pub outliner: Outliner,
+    /// Панель «Сведения» (этап 11): левый док со свойствами выделенного.
+    pub details: crate::details::Details,
 }
 
 impl EditorUi {
@@ -113,6 +115,7 @@ impl EditorUi {
                 fps_ema: 0.0,
                 browser: Browser::default(),
                 outliner: Outliner::new(),
+                details: crate::details::Details::new(),
             },
         }
     }
@@ -194,6 +197,11 @@ impl EditorUi {
                 crate::outliner::panel_ui(ctx, world, session);
             }
             crate::outliner::toggle_ui(ctx, session);
+            // Панель «Сведения» (этап 11): левый док + угловая иконка слева.
+            if session.details.open {
+                crate::details::panel_ui(ctx, world, session);
+            }
+            crate::details::toggle_ui(ctx, session);
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
             if let Some(idx) = gizmo_idx.filter(|_| !camera_grabbed) {
@@ -265,6 +273,7 @@ impl EditorUi {
                     ui.checkbox(&mut world.ssr_enabled, "SSR");
                     ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
                     ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
+                    ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
                     if ui
                         .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))
                         .clicked()
@@ -438,18 +447,8 @@ impl EditorUi {
                     }
                 });
 
-            // Инспектор (этап 3): TRS + материал выделенного; правки
-            // мутируют инстанс и уходят в историю (этап 5).
-            if let Some(idx) = session.selected {
-                if idx >= world.instances.len() {
-                    session.selected = None;
-                } else {
-                    egui::Window::new(format!("Инспектор [{}] ", idx))
-                        .collapsible(false)
-                        .default_width(260.0)
-                        .show(ctx, |ui| inspect_object(ui, world, idx, session));
-                }
-            }
+            // (Плавающий инспектор (этап 3) заменён док-панелью
+            // «Сведения» слева — см. details.rs.)
         });
 
         self.state.handle_platform_output(window, full.platform_output);
@@ -1158,7 +1157,7 @@ fn srgb2lin(c: f32) -> f32 {
 }
 
 /// Три DragValue в строке (поля Vec3). Возвращает true, если что-то менялось.
-fn drag_vec3(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32) -> bool {
+pub(crate) fn drag_vec3(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
@@ -1172,7 +1171,7 @@ fn drag_vec3(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32) -> bool {
 /// Инспектор объекта: правки собираются на локальных копиях, применяются
 /// одним &mut-заёмом мира (иначе borrow-конфликт с touch()) и уходят в
 /// историю undo (этап 5, со слиянием непрерывных цепочек ползунков).
-fn inspect_object(
+pub(crate) fn inspect_object(
     ui: &mut egui::Ui,
     world: &mut World,
     idx: usize,
@@ -1284,7 +1283,7 @@ fn inspect_object(
 }
 
 /// sRGB-байты пикера → линейный цвет мира.
-fn lin_of(c: [u8; 3]) -> Vec3 {
+pub(crate) fn lin_of(c: [u8; 3]) -> Vec3 {
     Vec3::new(
         srgb2lin(c[0] as f32 / 255.0),
         srgb2lin(c[1] as f32 / 255.0),
@@ -1293,7 +1292,7 @@ fn lin_of(c: [u8; 3]) -> Vec3 {
 }
 
 /// Линейный цвет мира → sRGB-байты пикера.
-fn srgb_of(c: Vec3) -> [u8; 3] {
+pub(crate) fn srgb_of(c: Vec3) -> [u8; 3] {
     [
         (lin2srgb(c.x).clamp(0.0, 1.0) * 255.0).round() as u8,
         (lin2srgb(c.y).clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -1302,7 +1301,7 @@ fn srgb_of(c: Vec3) -> [u8; 3] {
 }
 
 /// Один DragValue для f32. Возвращает true при изменении.
-fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f32) -> bool {
+pub(crate) fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f32) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
@@ -1436,6 +1435,7 @@ mod tests {
             fps_ema: 0.0,
             browser: crate::content_browser::Browser::default(),
             outliner: crate::outliner::Outliner::new(),
+            details: crate::details::Details::new(),
         }
     }
 
