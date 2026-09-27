@@ -16,6 +16,7 @@ pub const TEXTURE_SIZE: u32 = 512;
 pub const INITIAL_TEXTURE_LAYERS: usize = 16;
 
 /// Один текстурный ассет: RGBA8, уже [`TEXTURE_SIZE`]².
+#[derive(Clone)]
 pub struct TextureAsset {
     /// Имя из сцены (путь файла) — ключ библиотеки.
     pub name: String,
@@ -23,7 +24,8 @@ pub struct TextureAsset {
 }
 
 /// Библиотека текстур: слой текстурного массива = индекс + 1 (0 — белый).
-#[derive(Default)]
+/// Clone — для правки из редактора (импорт: `Arc::make_mut` в мире).
+#[derive(Clone, Default)]
 pub struct TextureLibrary {
     assets: Vec<TextureAsset>,
 }

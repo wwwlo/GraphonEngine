@@ -695,18 +695,28 @@ impl EditorSession {
         }
     }
 
-    /// Спавн объекта: в точку под ПРИЦЕЛОМ — луч из центра экрана в землю
-    /// (камера смотрит туда, куда смотрит); мимо (небо) — перед камерой.
-    /// Высота — так, чтобы объект стоял на земле (меш: квад ±0.5, куб 1,
-    /// сфера r=1).
+    /// Спавн объекта в центр экрана (панель, старая точка входа).
     pub fn add_object(&mut self, world: &mut World, viewport_px: (f32, f32), mesh: &str) {
-        let (ro, rd) = world.screen_ray(
+        self.spawn_mesh_at(
+            world,
             (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
             (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32),
-            FOV_DEG,
-            NEAR,
-            FAR,
+            mesh,
         );
+    }
+
+    /// Спавн меша через луч из точки экрана (этап 9: Content Browser —
+    /// двойной клик = центр, DnD = точка дропа; координаты физ. пиксели).
+    /// Мимо земли (луч в небо) — перед камерой. Высота — так, чтобы объект
+    /// стоял на земле (меш: квад ±0.5, куб 1, сфера r=1).
+    pub fn spawn_mesh_at(
+        &mut self,
+        world: &mut World,
+        screen_px: (f32, f32),
+        viewport_px: (u32, u32),
+        mesh: &str,
+    ) {
+        let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
         let on_ground = plane_xz_delta(ro, rd, Vec3::ZERO)
             .map(|(dx, dz)| vec3(dx, 0.0, dz))
             .unwrap_or_else(|| {
@@ -741,6 +751,22 @@ impl EditorSession {
         self.selected = Some(idx);
         world.touch();
         log::info!("добавлен [{}] {} в {:?}", idx, world.instances[idx].name, pos);
+    }
+
+    /// Назначение слоя текстуры материалу выделенного объекта (этап 9:
+    /// двойной клик по PNG в Content Browser). Одиночная команда undo.
+    pub fn assign_texture(&mut self, world: &mut World, layer: u32) {
+        let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
+            log::info!("текстура: нет выделения — выберите объект (ЛКМ по вьюпорту)");
+            return;
+        };
+        let before = world.instances[idx].clone();
+        let mut after = before.clone();
+        after.instance.material.texture = layer;
+        world.instances[idx] = after.clone();
+        self.push(Command::Edit { idx, before, after });
+        world.touch();
+        log::info!("[{}] текстура → {}", idx, world.textures.name_of(layer));
     }
 
     /// Дублирование выделенного: копия со сдвигом +0.6 по XZ и «(копия)».

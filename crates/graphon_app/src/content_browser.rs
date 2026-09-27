@@ -13,10 +13,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use egui::{Color32, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
+use egui::{Color32, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
 
 use crate::editor::EditorSession;
+use crate::gltf::{load_gltf_mesh, load_png_rgba};
 use crate::world::World;
 
 /// Корень ассетов на диске (относительно CWD — так же живут пути сцен).
@@ -173,6 +175,64 @@ pub fn read_mesh_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Nearest-даунсемпл RGBA8 до вписывания в квадрат `max` (пропорции
+/// сохраняются). Миниатюры браузера; движок текстуры тоже сэмплирует
+/// nearest — картинка в тайле совпадает с текстурой на объекте.
+pub fn downsample_rgba(rgba: &[u8], w: u32, h: u32, max: u32) -> (Vec<u8>, u32, u32) {
+    if w <= max && h <= max {
+        return (rgba.to_vec(), w, h);
+    }
+    let scale = max as f32 / w.max(h) as f32;
+    let (tw, th) = (
+        ((w as f32 * scale).round() as u32).max(1),
+        ((h as f32 * scale).round() as u32).max(1),
+    );
+    let mut out = vec![0u8; (tw * th * 4) as usize];
+    for y in 0..th {
+        let sy = (((y as f32 + 0.5) / scale) as u32).min(h - 1) as usize;
+        for x in 0..tw {
+            let sx = (((x as f32 + 0.5) / scale) as u32).min(w - 1) as usize;
+            let src = (sy * w as usize + sx) * 4;
+            let dst = ((y * tw + x) * 4) as usize;
+            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+        }
+    }
+    (out, tw, th)
+}
+
+/// Путь назначения без затирания: существующий файл → «имя_1.ext» и далее.
+pub fn unique_dest(dir: &Path, file_name: &str) -> PathBuf {
+    let candidate = dir.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("asset");
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    for i in 1..1000 {
+        let candidate = dir.join(format!("{stem}_{i}{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    candidate // крайне маловероятно; затирание — меньшее зло
+}
+
+/// Груз для перетаскивания тайла меша в вьюпорт.
+#[derive(Clone)]
+struct DragAsset {
+    /// Ключ библиотеки («cube», «file:meshes/x.glb#Body»).
+    key: String,
+    /// Отображаемое имя — подпись у курсора при перетаскивании.
+    label: String,
+}
+
 // ─── Состояние панели ────────────────────────────────────────────────────
 
 /// Состояние Content Browser (живёт в [`crate::editor::EditorSession`]).
@@ -196,8 +256,15 @@ pub struct Browser {
     mesh_names: HashMap<String, Vec<String>>,
     /// Все папки дерева — кэш для дерева без ре-скана на кадр.
     tree_dirs: Vec<String>,
+    /// Декодированные миниатюры PNG (rel → None = файл не читается).
+    thumb_images: HashMap<String, Option<egui::ColorImage>>,
+    /// GPU-текстуры миниатюр (создаются лениво, живут до закрытия панели).
+    thumbs: HashMap<String, egui::TextureHandle>,
     /// Размер вьюпорта в физ. пикселях (кадр от build()) — точка спавна.
     pub win_px: (f32, f32),
+    /// Верхняя граница панели в поинтах (кадр от browser_ui): дроп ниже —
+    /// это панель, выше — вьюпорт.
+    panel_top: Option<f32>,
 }
 
 impl Browser {
@@ -255,14 +322,18 @@ impl Browser {
 /// ложатся поверх.
 pub fn browser_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     session.browser.ensure_listing();
-    let root = PathBuf::from(ROOT);
 
-    egui::Panel::bottom("content_browser")
+    let panel = egui::Panel::bottom("content_browser")
         .resizable(true)
         .default_size(260.0)
         .min_size(150.0)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                // Импорт — синхронный диалог, как у загрузки сцены: кадры
+                // рендер-потока приостанавливаются, после закрытия цикл идёт.
+                if ui.button("Импорт").clicked() {
+                    import_files(ui, world, session);
+                }
                 if ui.button("Обновить").clicked() {
                     session.browser.invalidate();
                 }
@@ -318,14 +389,24 @@ pub fn browser_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                                 builtin_tiles(ui, world, session);
                             } else {
                                 for e in &entries {
-                                    entry_tiles(ui, session, e);
+                                    entry_tiles(ui, world, session, e);
                                 }
                             }
                         });
                     });
                 });
         });
-    let _ = root;
+
+    // Граница «панель / вьюпорт» для дропа DnD + подсветка зоны приема.
+    let panel_top = panel.response.rect.top();
+    session.browser.panel_top = Some(panel_top);
+    if egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
+        let ctx = ui.ctx().clone();
+        let screen = ctx.viewport_rect();
+        let viewport = Rect::from_min_max(screen.min, Pos2::new(screen.max.x, panel_top));
+        let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("cb_dnd_zone")));
+        painter.rect_stroke(viewport, 0.0, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
+    }
 }
 
 /// Дерево папок: корень, виртуальные «Встроенные», затем поддерево каталогов.
@@ -389,9 +470,8 @@ fn tree_dir_rows(
     }
 }
 
-/// Тайлы текущей папки: папки — навигация, файлы — по типу (действия над
-/// мешами/текстурами/сценами — этап 9b).
-fn entry_tiles(ui: &mut egui::Ui, session: &mut EditorSession, e: &AssetEntry) {
+/// Тайлы текущей папки: папки — навигация, файлы — по типу.
+fn entry_tiles(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     match e.kind {
         AssetKind::Folder => {
             let rel = e.rel.clone();
@@ -409,41 +489,242 @@ fn entry_tiles(ui: &mut egui::Ui, session: &mut EditorSession, e: &AssetEntry) {
             let names = session.browser.mesh_names(&e.rel);
             if names.is_empty() {
                 let key = format!("file:{}", e.rel);
-                tile_frame(ui, session, &key, &e.name, e.rel.clone(), |p, r| {
+                let resp = tile_frame(ui, session, &key, &e.name, key.clone(), |p, r| {
                     paint_mesh_placeholder(p, r);
                 });
+                mesh_tile_actions(ui, world, session, &key, &e.name, resp);
             } else {
                 for name in names {
                     let key = format!("file:{}#{}", e.rel, name);
-                    tile_frame(ui, session, &key, &name, key.clone(), |p, r| {
+                    let resp = tile_frame(ui, session, &key, &name, key.clone(), |p, r| {
                         paint_mesh_placeholder(p, r);
                     });
+                    mesh_tile_actions(ui, world, session, &key, &name, resp);
                 }
             }
         }
         AssetKind::Texture => {
             let rel = e.rel.clone();
-            tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
-                paint_tex_placeholder(p, r);
+            let thumb = texture_thumb(ui, session, &rel);
+            let tex_id = thumb.as_ref().map(|t| t.id());
+            let aspect = thumb
+                .as_ref()
+                .map(|t| (t.size()[0] as f32, t.size()[1] as f32));
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| {
+                match (tex_id, aspect) {
+                    (Some(id), Some((w, h))) => paint_image(p, r, id, w, h),
+                    _ => paint_tex_placeholder(p, r),
+                }
             });
+            if resp.double_clicked() {
+                assign_texture_to_selected(world, session, &rel);
+            }
         }
         AssetKind::Scene => {
             let rel = e.rel.clone();
-            tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
                 paint_scene_big(p, r);
             });
+            if resp.double_clicked() {
+                let path = format!("{ROOT}/{rel}");
+                session.scene_path = path;
+                session.load_scene(world);
+            }
         }
     }
 }
 
+/// Действия тайла меша: двойной клик — спавн в центр экрана, драг —
+/// груз для DnD (дроп обрабатывается на этом же response).
+fn mesh_tile_actions(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    key: &str,
+    label: &str,
+    resp: egui::Response,
+) {
+    if resp.drag_started() {
+        egui::DragAndDrop::set_payload(
+            ui.ctx(),
+            DragAsset { key: key.to_string(), label: label.to_string() },
+        );
+    }
+    if resp.drag_stopped() {
+        let pos = ui.input(|i| i.pointer.interact_pos());
+        drop_payload(ui, world, session, pos);
+    }
+    if resp.double_clicked() {
+        let (w, h) = session.browser.win_px;
+        session.spawn_mesh_at(world, (w * 0.5, h * 0.5), (w.max(1.0) as u32, h.max(1.0) as u32), key);
+    }
+}
+
+/// Дроп груза: над вьюпортом — спавн в точке курсора (луч в землю);
+/// над панелью — отмена перетаскивания.
+fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, pos: Option<Pos2>) {
+    let drag = egui::DragAndDrop::payload::<DragAsset>(ui.ctx());
+    egui::DragAndDrop::clear_payload(ui.ctx());
+    let (Some(drag), Some(pos)) = (drag, pos) else { return };
+    let over_viewport = session
+        .browser
+        .panel_top
+        .is_none_or(|top| pos.y < top);
+    if !over_viewport {
+        return;
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    let (w, h) = session.browser.win_px;
+    session.spawn_mesh_at(
+        world,
+        (pos.x * ppp, pos.y * ppp),
+        (w.max(1.0) as u32, h.max(1.0) as u32),
+        &drag.key,
+    );
+}
+
+/// Миниатюра PNG (ленивый decode + GPU-текстура, оба кэшируются по rel).
+fn texture_thumb(ui: &mut egui::Ui, session: &mut EditorSession, rel: &str) -> Option<egui::TextureHandle> {
+    if let Some(handle) = session.browser.thumbs.get(rel) {
+        return Some(handle.clone());
+    }
+    let image = match session.browser.thumb_images.get(rel) {
+        Some(cached) => cached.clone(),
+        None => {
+            let path = PathBuf::from(ROOT).join(rel);
+            let decoded = load_png_rgba(path.to_str().unwrap_or_default())
+                .ok()
+                .map(|(rgba, w, h)| {
+                    let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 128);
+                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &bytes)
+                });
+            session.browser.thumb_images.insert(rel.to_string(), decoded.clone());
+            decoded
+        }
+    }?;
+    let handle = ui.ctx().load_texture(format!("thumb:{rel}"), image, egui::TextureOptions::NEAREST);
+    session.browser.thumbs.insert(rel.to_string(), handle.clone());
+    Some(handle)
+}
+
+/// Двойной клик по PNG: слой в материал выделенному. Неимпортированную
+/// текстуру импортируем в библиотеку на месте.
+fn assign_texture_to_selected(world: &mut World, session: &mut EditorSession, rel: &str) {
+    let name = format!("{ROOT}/{rel}");
+    let layer = match world.textures.id_of(&name) {
+        Some(layer) => layer,
+        None => {
+            let path = PathBuf::from(ROOT).join(rel);
+            let (rgba, w, h) = match load_png_rgba(path.to_str().unwrap_or_default()) {
+                Ok(data) => data,
+                Err(e) => {
+                    log::warn!("текстура {rel}: {e}");
+                    return;
+                }
+            };
+            Arc::make_mut(&mut world.textures).push(name, &rgba, w, h);
+            world.touch();
+            log::info!("текстура {rel} добавлена в библиотеку");
+            (world.textures.len() - 1) as u32
+        }
+    };
+    session.assign_texture(world, layer);
+}
+
 /// Тайлы процедурных мешей (виртуальная папка «Встроенные»).
 fn builtin_tiles(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let _ = world; // превью и спавн — этапы 9b/9c
     for (name, label) in [("plane", "Плоскость"), ("cube", "Куб"), ("sphere", "Сфера")] {
-        tile_frame(ui, session, name, label, name.to_string(), |p, r| {
+        let resp = tile_frame(ui, session, name, label, name.to_string(), |p, r| {
             paint_mesh_placeholder(p, r);
         });
+        mesh_tile_actions(ui, world, session, name, label, resp);
     }
+}
+
+/// Копия файла ассета в соответствующий подкаталог assets/ с загрузкой в
+/// библиотеки мира (меш — все меши файла, текстура — слой, сцена — файл).
+fn import_files(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let Some(files) = rfd::FileDialog::new()
+        .add_filter("Ассеты (glTF, PNG, RON)", &["gltf", "glb", "png", "ron"])
+        .set_title("Импорт ассетов")
+        .pick_files()
+    else {
+        return;
+    };
+    let mut last_kind = None;
+    let mut imported = 0usize;
+    for f in &files {
+        if import_one(world, f) {
+            imported += 1;
+            last_kind = classify(&f.file_name().unwrap_or_default().to_string_lossy());
+        }
+    }
+    session.browser.invalidate();
+    if let Some(kind) = last_kind {
+        // Импорт переоткрывает папку назначения — новый ассет сразу виден.
+        session.browser.navigate(subdir_of(kind));
+    }
+    log::info!("импорт завершён: {imported} файл(ов)");
+    let _ = ui;
+}
+
+/// Импорт одного файла: false — файл пропущен (причина в логе).
+fn import_one(world: &mut World, src: &Path) -> bool {
+    let raw_name = src.file_name().map(|n| n.to_string_lossy().into_owned());
+    let Some(raw_name) = raw_name else { return false };
+    let Some(kind) = classify(&raw_name) else {
+        log::warn!("импорт: «{raw_name}» — нераспознанный тип");
+        return false;
+    };
+    // «#» ломает разбор ссылки «file:путь#имя» — заменяем при копировании.
+    let file_name = raw_name.replace('#', "_");
+    let dest = unique_dest(&PathBuf::from(ROOT).join(subdir_of(kind)), &file_name);
+    if let Err(e) = std::fs::copy(src, &dest) {
+        log::warn!("импорт {raw_name}: копирование не удалось: {e}");
+        return false;
+    }
+    let rel = format!(
+        "{}/{}",
+        subdir_of(kind),
+        dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(file_name)
+    );
+
+    match kind {
+        AssetKind::Mesh => {
+            let names = read_mesh_names(dest.as_path());
+            if names.is_empty() {
+                log::warn!("импорт {rel}: мешей нет или файл не читается");
+                return false;
+            }
+            let meshes = Arc::make_mut(&mut world.meshes);
+            for n in &names {
+                match load_gltf_mesh(dest.to_str().unwrap_or_default(), Some(n)) {
+                    Ok(cpu) => {
+                        let key = format!("file:{rel}#{n}");
+                        meshes.push(key, cpu);
+                    }
+                    Err(e) => log::warn!("импорт {rel}#{n}: {e}"),
+                }
+            }
+        }
+        AssetKind::Texture => {
+            match load_png_rgba(dest.to_str().unwrap_or_default()) {
+                Ok((rgba, w, h)) => {
+                    Arc::make_mut(&mut world.textures).push(format!("{ROOT}/{rel}"), &rgba, w, h);
+                }
+                Err(e) => {
+                    log::warn!("импорт {rel}: {e}");
+                    return false;
+                }
+            }
+        }
+        // Сцена — только файл на диске (двойной клик загружает).
+        AssetKind::Scene => {}
+        AssetKind::Folder => unreachable!("classify не возвращает Folder для файлов"),
+    }
+    world.touch();
+    log::info!("импорт: {rel}");
+    true
 }
 
 /// Каркас тайла: фон, иконка, выделение, подпись, тултип. Возвращает
@@ -560,7 +841,7 @@ fn paint_mesh_placeholder(p: &egui::Painter, rect: Rect) {
     );
 }
 
-/// Заглушка текстуры (миниатюра файла — этап 9b).
+/// Заглушка текстуры (миниатюра не декодировалась).
 fn paint_tex_placeholder(p: &egui::Painter, rect: Rect) {
     p.rect_stroke(rect.shrink(16.0), 3.0, Stroke::new(1.5, GHOST), StrokeKind::Inside);
     p.text(
@@ -570,6 +851,20 @@ fn paint_tex_placeholder(p: &egui::Painter, rect: Rect) {
         FontId::proportional(12.0),
         GHOST,
     );
+}
+
+/// Миниатюра по центру тайла с сохранением пропорций.
+fn paint_image(p: &egui::Painter, rect: Rect, texture: egui::TextureId, w: f32, h: f32) {
+    let area = rect.shrink(10.0);
+    let scale = (area.width() / w.max(1.0)).min(area.height() / h.max(1.0));
+    let (dw, dh) = (w * scale, h * scale);
+    let c = rect.center();
+    let dst = Rect::from_min_size(
+        Pos2::new(c.x - dw * 0.5, c.y - dh * 0.5),
+        vec2(dw, dh),
+    );
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    p.image(texture, dst, uv, Color32::WHITE);
 }
 
 /// Маленький куб для строки дерева («Встроенные»).
@@ -702,5 +997,73 @@ mod tests {
             assert_eq!(read_mesh_names(&crystal), vec!["Crystal"]);
         }
         assert!(read_mesh_names(&repo.join("нет_такого_файла.gltf")).is_empty());
+    }
+
+    /// Даунсемпл: малые изображения не трогаются, большие вписываются в
+    /// квадрат с сохранением пропорций; значения сэмплов предсказуемы.
+    #[test]
+    fn downsample_fits_and_preserves_aspect() {
+        let (bytes, w, h) = downsample_rgba(&[10u8; 16], 2, 2, 128);
+        assert_eq!((w, h, bytes.len()), (2, 2, 16)); // малое — как было
+
+        // 512×256 → вписывается в 128: 128×64.
+        let src = vec![200u8; 512 * 256 * 4];
+        let (bytes, w, h) = downsample_rgba(&src, 512, 256, 128);
+        assert_eq!((w, h), (128, 64));
+        assert_eq!(bytes.len(), 128 * 64 * 4);
+        assert!(bytes.iter().all(|&b| b == 200));
+
+        // Портретная ориентация: 256×512 → 64×128.
+        let src = vec![7u8; 256 * 512 * 4];
+        assert_eq!(downsample_rgba(&src, 256, 512, 128), (vec![7u8; 64 * 128 * 4], 64, 128));
+
+        // Значения: 4×4 → 2×2 (scale 0.5) сэмплит пиксели (1|3, 1|3).
+        // Красим квадранты 2×2: R, G / B, W — сэмплы попадают в центр.
+        let mut px = vec![0u8; 4 * 4 * 4];
+        let put = |px: &mut [u8], x: usize, y: usize, c: [u8; 4]| {
+            px[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4].copy_from_slice(&c);
+        };
+        let fill = |px: &mut [u8], qx: usize, qy: usize, c: [u8; 4]| {
+            for y in qy * 2..qy * 2 + 2 {
+                for x in qx * 2..qx * 2 + 2 {
+                    put(px, x, y, c);
+                }
+            }
+        };
+        fill(&mut px, 0, 0, [255, 0, 0, 255]);
+        fill(&mut px, 1, 0, [0, 255, 0, 255]);
+        fill(&mut px, 0, 1, [0, 0, 255, 255]);
+        fill(&mut px, 1, 1, [255, 255, 255, 255]);
+        let (bytes, w, h) = downsample_rgba(&px, 4, 4, 2);
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(&bytes[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&bytes[4..8], &[0, 255, 0, 255]);
+        assert_eq!(&bytes[8..12], &[0, 0, 255, 255]);
+        assert_eq!(&bytes[12..16], &[255, 255, 255, 255]);
+    }
+
+    /// unique_dest не затирает: вторая копия получает суффикс _1.
+    #[test]
+    fn unique_dest_avoids_clobber() {
+        let t = TempDir::new("dest");
+        let dir = t.0.clone();
+        assert_eq!(unique_dest(&dir, "a.png"), dir.join("a.png"));
+        std::fs::write(dir.join("a.png"), b"x").unwrap();
+        assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_1.png"));
+        std::fs::write(dir.join("a_1.png"), b"x").unwrap();
+        assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_2.png"));
+        assert_eq!(unique_dest(&dir, "b.ron"), dir.join("b.ron"));
+    }
+
+    /// Конвенция имён текстур библиотеки (import_one использует
+    /// «assets/<путь>» — как ссылки в сценах RON).
+    #[test]
+    fn texture_library_naming_convention() {
+        let mut lib = graphon_render::textures::TextureLibrary::with_white_layer();
+        let white = [255u8; 2 * 2 * 4];
+        let layer = lib.push("assets/textures/test_grid.png".into(), &white, 2, 2);
+        assert_eq!(layer, 1, "слой 0 — зарезервированный белый");
+        assert_eq!(lib.id_of("assets/textures/test_grid.png"), Some(layer));
+        assert_eq!(lib.name_of(layer), "assets/textures/test_grid.png");
     }
 }

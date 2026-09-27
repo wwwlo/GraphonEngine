@@ -23,12 +23,14 @@ impl MeshId {
 }
 
 /// Геометрия в CPU-памяти, готовая к загрузке.
+#[derive(Clone)]
 pub struct CpuMesh {
     pub vertices: Vec<[f32; 8]>, // pos.xyz, normal.xyz, uv.xy (этап 7b)
     pub indices: Vec<u32>,
 }
 
 /// Один меш библиотеки: геометрия + предвычисленные границы.
+#[derive(Clone)]
 pub struct MeshAsset {
     /// Имя из сцены (для процедурных — "plane"/"cube"/"sphere", для файловых
     /// — полная ссылка "file:путь#имя").
@@ -51,7 +53,10 @@ impl MeshAsset {
 }
 
 /// Библиотека мешей: упорядоченный список, [`MeshId`] = индекс.
-#[derive(Default)]
+/// Clone — для правки из редактора: мир держит Arc, при импорте
+/// `Arc::make_mut` клонирует библиотеку, пока прошлый кадр жив на
+/// рендер-потоке.
+#[derive(Clone, Default)]
 pub struct MeshLibrary {
     assets: Vec<MeshAsset>,
 }
