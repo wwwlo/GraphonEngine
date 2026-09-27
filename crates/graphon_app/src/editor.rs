@@ -23,6 +23,7 @@ use winit::window::Window;
 use graphon_render::snapshot::{DirectionalSnapshot, MaterialSnapshot, MAX_POINT_LIGHTS};
 
 use crate::content_browser::Browser;
+use crate::outliner::Outliner;
 use crate::scene::{SceneData, decompose_trs};
 use crate::world::{
     FAR, FOV_DEG, NEAR, MeshInstance, PointLight, World, WorldObject, sun_angles,
@@ -81,6 +82,8 @@ pub struct EditorSession {
     fps_ema: f32,
     /// Content Browser (этап 9): нижняя док-панель ассетов.
     pub browser: Browser,
+    /// Панель «Иерархия» (этап 10): правый док с деревом объектов.
+    pub outliner: Outliner,
 }
 
 impl EditorUi {
@@ -109,6 +112,7 @@ impl EditorUi {
                 redo: Vec::new(),
                 fps_ema: 0.0,
                 browser: Browser::default(),
+                outliner: Outliner::new(),
             },
         }
     }
@@ -180,10 +184,16 @@ impl EditorUi {
             // Content Browser — нижняя док-панель (этап 9): резервирует низ
             // ДО гизмо и окон, плавающие окна при перекрытии забирают клики.
             // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
+            session.browser.win_px = win_px;
             if session.browser.open {
-                session.browser.win_px = win_px;
                 crate::content_browser::browser_ui(ctx, world, session, &previews);
             }
+            // Панель «Иерархия» (этап 10b): правый док + угловая иконка
+            // (рисуется после панели и потому забирает клики в своём углу).
+            if session.outliner.open {
+                crate::outliner::panel_ui(ctx, world, session);
+            }
+            crate::outliner::toggle_ui(ctx, session);
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
             if let Some(idx) = gizmo_idx.filter(|_| !camera_grabbed) {
@@ -254,6 +264,7 @@ impl EditorUi {
                     ui.checkbox(&mut world.glass_enabled, "Стекло");
                     ui.checkbox(&mut world.ssr_enabled, "SSR");
                     ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
+                    ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
                     if ui
                         .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))
                         .clicked()
@@ -284,55 +295,8 @@ impl EditorUi {
                 });
             session.visible = panel_open;
 
-            // Аутлайнер (этап 3) + структурные правки (этап 5).
-            egui::Window::new("Объекты")
-                .collapsible(false)
-                .default_width(230.0)
-                .default_pos([300.0, 24.0])
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.button("＋Куб").clicked() {
-                            session.add_object(world, win_px, "cube");
-                        }
-                        if ui.button("＋Сфера").clicked() {
-                            session.add_object(world, win_px, "sphere");
-                        }
-                        if ui.button("＋Пол").clicked() {
-                            session.add_object(world, win_px, "plane");
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        let has_sel = session.selected.is_some();
-                        if ui
-                            .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
-                            .clicked()
-                        {
-                            session.duplicate_selected(world);
-                        }
-                        if ui
-                            .add_enabled(has_sel, egui::Button::new("🗑 Удалить"))
-                            .clicked()
-                        {
-                            session.delete_selected(world);
-                        }
-                    });
-                    ui.separator();
-
-                    let row_h = ui.text_style_height(&egui::TextStyle::Body);
-                    egui::ScrollArea::vertical()
-                        .max_height(240.0)
-                        .show_rows(ui, row_h, world.instances.len(), |ui, range| {
-                            for i in range {
-                                let label = format!("[{}] {}", i, world.instances[i].name);
-                                if ui
-                                    .selectable_label(session.selected == Some(i), label)
-                                    .clicked()
-                                {
-                                    session.selected = Some(i);
-                                }
-                            }
-                        });
-                });
+            // (Аутлайнер «Объекты» (этапы 3/5) заменён док-панелью
+            // «Иерархия» — см. outliner.rs; кнопки спавна переехали в неё.)
 
             // История правок (этап 5): undo/redo.
             egui::Window::new("История")
@@ -1471,6 +1435,7 @@ mod tests {
             redo: Vec::new(),
             fps_ema: 0.0,
             browser: crate::content_browser::Browser::default(),
+            outliner: crate::outliner::Outliner::new(),
         }
     }
 

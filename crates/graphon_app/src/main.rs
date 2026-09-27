@@ -602,6 +602,16 @@ impl ApplicationHandler for App {
                                 );
                             }
                         }
+                        // H — панель «Иерархия» (этап 10): правый док.
+                        PhysicalKey::Code(KeyCode::KeyH) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.outliner.open = !editor.session.outliner.open;
+                                log::info!(
+                                    "иерархия: {}",
+                                    if editor.session.outliner.open { "вкл" } else { "выкл" }
+                                );
+                            }
+                        }
                         _ => {}
                     }
                     return;

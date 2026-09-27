@@ -4,6 +4,7 @@
 pub mod content_browser;
 pub mod editor;
 pub mod gltf;
+pub mod outliner;
 pub mod probe;
 pub mod render_thread;
 pub mod scene;
