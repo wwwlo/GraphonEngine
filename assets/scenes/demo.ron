@@ -23,6 +23,7 @@
                 texture: None,
             ),
             transparent: false,
+            parent: None,
         ),
         (
             name: "Глиняный куб",
@@ -41,6 +42,7 @@
                 texture: None,
             ),
             transparent: false,
+            parent: None,
         ),
         (
             name: "Синяя сфера",
@@ -59,6 +61,7 @@
                 texture: None,
             ),
             transparent: false,
+            parent: None,
         ),
         (
             name: "Металлическая сфера",
@@ -77,6 +80,7 @@
                 texture: None,
             ),
             transparent: false,
+            parent: None,
         ),
         (
             name: "Эмиттер",
@@ -95,6 +99,7 @@
                 texture: None,
             ),
             transparent: false,
+            parent: None,
         ),
         (
             name: "Стеклянная сфера",
@@ -113,6 +118,7 @@
                 texture: None,
             ),
             transparent: true,
+            parent: None,
         ),
         (
             name: "Дальний куб (запад)",
@@ -131,6 +137,7 @@
                 texture: None,
             ),
             transparent: false,
+            parent: None,
         ),
         (
             name: "Дальний куб (восток)",
@@ -149,6 +156,7 @@
                 texture: None,
             ),
             transparent: false,
+            parent: None,
         ),
         (
             name: "Прыгающий куб",
@@ -167,6 +175,7 @@
                 texture: None,
             ),
             transparent: false,
+            parent: None,
         ),
     ],
     lights: [
@@ -275,4 +284,32 @@
             roughness: 0.4,
         ),
     ],
+    audio: [
+        (
+            name: "Радар прыгуна",
+            buffer: "procedural:ping",
+            attach: Some("Прыгающий куб"),
+            pos: (0.0, 0.0, 0.0),
+            gain: 0.35,
+            pitch: 1.0,
+            looping: true,
+            reference_distance: 2.0,
+            max_distance: 40.0,
+        ),
+        (
+            name: "Гул запада",
+            buffer: "procedural:hum",
+            attach: None,
+            pos: (-4.0, 0.6, 2.0),
+            gain: 0.3,
+            pitch: 1.0,
+            looping: true,
+            reference_distance: 1.5,
+            max_distance: 30.0,
+        ),
+    ],
+    audio_settings: (
+        master_gain: 1.0,
+        doppler_factor: 1.0,
+    ),
 )

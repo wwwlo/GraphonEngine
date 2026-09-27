@@ -25,6 +25,10 @@ pub struct AudioDevice {
     pub hrtf_status: &'static str,
     /// Расширение ALC_EXT_EFX доступно (и EFX-символы нашлись в DLL).
     pub supports_efx: bool,
+    /// AL_EXT_float32: alBufferData принимает float-сэмплы напрямую.
+    /// Нет расширения (старые реализации) — конверсия в 16-бит PCM при
+    /// загрузке буфера.
+    pub supports_float32: bool,
     /// Вспомогательных сендов на источник (для сендов в эффект-слоты).
     pub max_aux_sends: i32,
 }
@@ -82,6 +86,7 @@ impl AudioDevice {
             (api.alcGetIntegerv)(device, consts::ALC_HRTF_STATUS_SOFT, 1, &mut hrtf_status);
 
             let efx_ext = (api.alcIsExtensionPresent)(device, c"ALC_EXT_EFX".as_ptr()) != 0;
+            let float32 = (api.alcIsExtensionPresent)(device, c"AL_EXT_float32".as_ptr()) != 0;
             let mut max_aux_sends = 0;
             (api.alcGetIntegerv)(device, consts::ALC_MAX_AUXILIARY_SENDS, 1, &mut max_aux_sends);
             let supports_efx = efx_ext && ffi::efx().is_some();
@@ -102,6 +107,7 @@ impl AudioDevice {
                 ),
                 hrtf_status: hrtf_status_name(hrtf_status),
                 supports_efx,
+                supports_float32: float32,
                 max_aux_sends,
             })
         }
@@ -157,21 +163,5 @@ mod tests {
         ] {
             assert!(!hrtf_status_name(s).is_empty());
         }
-    }
-
-    /// Открытие устройства (нужен аудиовыход — на CI нет): ручной смоук
-    /// `cargo test -p graphon_audio -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "требует аудиоустройства"]
-    fn device_opens_and_reports() {
-        let device = super::AudioDevice::open().expect("устройство открылось");
-        println!(
-            "устройство: {} · AL {} · HRTF: {} · EFX: {} · сендов: {}",
-            device.device_name,
-            device.al_version,
-            device.hrtf_status,
-            device.supports_efx,
-            device.max_aux_sends
-        );
     }
 }

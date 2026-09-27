@@ -117,6 +117,31 @@ impl GiMode {
     }
 }
 
+/// Глобальные настройки звука (панель «Звук», сцена): зеркало
+/// graphon_audio::AudioSettings живёт в мире — источник правды один.
+pub type AudioSettings = graphon_audio::AudioSettings;
+
+/// Эмиттер звука (этап 11b): точка мира, играющая буфер из библиотеки.
+/// `attach` — объект-хозяин по имени: позиция эмиттера каждый кадр берётся
+/// из его мировой матрицы; иначе используется собственная `pos`.
+/// Данные авторские (как у огней): позиция хозяина НЕ запекается.
+#[derive(Clone, PartialEq, Debug)]
+pub struct AudioEmitter {
+    pub name: String,
+    /// Ключ буфера в библиотеке звука («procedural:ping» или путь WAV).
+    pub buffer: String,
+    pub attach: Option<String>,
+    /// Позиция без хозяина (мир).
+    pub pos: Vec3,
+    pub gain: f32,
+    pub pitch: f32,
+    pub looping: bool,
+    /// Дистанция начала затухания (до неё громкость полная).
+    pub reference_distance: f32,
+    /// Дистанция полной тишины.
+    pub max_distance: f32,
+}
+
 /// Игровой мир: симуляция.
 pub struct World {
     /// Имя сцены (из RON/демо) — панель и заголовок редактора.
@@ -128,6 +153,12 @@ pub struct World {
     pub meshes: Arc<MeshLibrary>,
     /// Библиотека альбедо-текстур (этап 7b): слой 0 — белый.
     pub textures: Arc<TextureLibrary>,
+    /// Библиотека звука (этап 11b): процедурные тоны + WAV сцены.
+    pub audio_buffers: Arc<graphon_audio::AudioLibrary>,
+    /// Эмиттеры звука (этап 11b): что звучит и где.
+    pub emitters: Vec<AudioEmitter>,
+    /// Глобальные настройки звука (этап 11b; реверб — 11c).
+    pub audio: AudioSettings,
     pub time_s: f32,
     camera_orbit_radius: f32,
     camera_height: f32,
@@ -334,6 +365,24 @@ impl World {
             }
         }
         let textures = Arc::new(textures);
+        // Библиотека звука (этап 11b): процедурные тоны всегда (демо живёт
+        // на свежей выгрузке) + WAV из сцены; неудачный файл — warn.
+        let mut audio_buffers = graphon_audio::tone::procedural_library();
+        for wav in scene.audio_buffer_refs() {
+            match graphon_audio::buffer::load_wav(wav) {
+                Ok(asset) => {
+                    log::info!(
+                        "звук «{}»: {:.2} сек, {} кан.",
+                        asset.name,
+                        asset.duration_secs(),
+                        asset.channels
+                    );
+                    audio_buffers.push(asset.name, asset.samples, asset.freq, asset.channels);
+                }
+                Err(e) => log::warn!("{e} — эмиттер останется беззвучным"),
+            }
+        }
+        let audio_buffers = Arc::new(audio_buffers);
         let instances: Vec<WorldObject> = scene
             .to_instances(&library, &textures)
             .into_iter()
@@ -352,6 +401,9 @@ impl World {
             scene_path: String::new(),
             meshes: Arc::new(library),
             textures,
+            audio_buffers,
+            emitters: scene.to_audio_emitters(),
+            audio: scene.audio_settings(),
             time_s: 0.0,
             camera_orbit_radius: scene.camera.orbit_radius,
             camera_height: scene.camera.height,
@@ -858,12 +910,37 @@ impl World {
         } else {
             (self.camera_target - position).normalize_or_zero()
         };
-        graphon_audio::AudioFrame {
+        let mut frame = graphon_audio::AudioFrame {
             listener_pos: position,
             listener_forward: forward,
             listener_up: Vec3::Y,
-            ..Default::default()
-        }
+            settings: self.audio.clone(),
+            library: Arc::clone(&self.audio_buffers),
+            emitters: Vec::with_capacity(self.emitters.len()),
+        };
+        // Эмиттеры: позиция хозяина (мировая матрица, колонка переноса) или
+        // собственная. Хозяин не найден (удалён/переименован) — своя pos.
+        frame.emitters = self
+            .emitters
+            .iter()
+            .map(|e| {
+                let pos = match e.attach.as_deref().and_then(|n| self.index_of_name(n)) {
+                    Some(i) => self.instances[i].instance.transform.w_axis.truncate(),
+                    None => e.pos,
+                };
+                graphon_audio::EmitterFrame {
+                    name: e.name.clone(),
+                    buffer: e.buffer.clone(),
+                    pos,
+                    gain: e.gain,
+                    pitch: e.pitch,
+                    looping: e.looping,
+                    reference_distance: e.reference_distance,
+                    max_distance: e.max_distance,
+                }
+            })
+            .collect();
+        frame
     }
 
     /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).

@@ -23,7 +23,7 @@ use graphon_render::snapshot::{
     MAX_POINT_LIGHTS,
 };
 
-use crate::world::{MeshInstance, PointLight, World, stain, trs};
+use crate::world::{AudioEmitter, MeshInstance, PointLight, World, stain, trs};
 
 /// Сцена по умолчанию (путь относительно CWD; переопределяется
 /// переменной `GRAPHON_SCENE`).
@@ -47,6 +47,11 @@ pub struct SceneData {
     pub ambient: SceneAmbient,
     #[serde(default)]
     pub decals: Vec<SceneDecal>,
+    /// Звук (этап 11b): эмиттеры и глобальные настройки.
+    #[serde(default)]
+    pub audio: Vec<SceneAudioEmitter>,
+    #[serde(default)]
+    pub audio_settings: SceneAudioSettings,
 }
 
 /// Ссылка на меш: "plane" | "cube" | "sphere" — процедурные, либо
@@ -172,6 +177,69 @@ pub struct SceneDecal {
     pub color: [f32; 3],
     pub alpha: f32,
     pub roughness: f32,
+}
+
+/// Эмиттер звука (зеркало [`AudioEmitter`]): буфер — ключ библиотеки звука
+/// («procedural:имя» или путь WAV); attach — объект-хозяин по имени.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneAudioEmitter {
+    pub name: String,
+    pub buffer: String,
+    #[serde(default)]
+    pub attach: Option<String>,
+    /// Позиция без хозяина (мир).
+    #[serde(default)]
+    pub pos: [f32; 3],
+    #[serde(default = "default_audio_gain")]
+    pub gain: f32,
+    #[serde(default = "default_audio_pitch")]
+    pub pitch: f32,
+    #[serde(default = "default_audio_looping")]
+    pub looping: bool,
+    #[serde(default = "default_ref_distance")]
+    pub reference_distance: f32,
+    #[serde(default = "default_max_distance")]
+    pub max_distance: f32,
+}
+
+/// Глобальные настройки звука (зеркало graphon_audio::AudioSettings —
+/// graphon_audio остаётся без serde, как graphon_render).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneAudioSettings {
+    #[serde(default = "default_audio_gain")]
+    pub master_gain: f32,
+    #[serde(default = "default_doppler")]
+    pub doppler_factor: f32,
+}
+
+impl Default for SceneAudioSettings {
+    fn default() -> Self {
+        Self { master_gain: 1.0, doppler_factor: 1.0 }
+    }
+}
+
+fn default_audio_gain() -> f32 {
+    1.0
+}
+
+fn default_audio_pitch() -> f32 {
+    1.0
+}
+
+fn default_audio_looping() -> bool {
+    true
+}
+
+fn default_ref_distance() -> f32 {
+    1.0
+}
+
+fn default_max_distance() -> f32 {
+    100.0
+}
+
+fn default_doppler() -> f32 {
+    1.0
 }
 
 /// Стартовая орбитальная камера.
@@ -339,6 +407,34 @@ impl SceneData {
                 SceneDecal { center: [-3.8, 0.03, 3.1], diameter: 4.0, color: [0.60, 0.22, 0.05], alpha: 0.9, roughness: 0.85 },
                 SceneDecal { center: [0.2, 0.03, -4.4], diameter: 3.6, color: [0.38, 0.10, 0.55], alpha: 0.8, roughness: 0.40 },
             ],
+            // Звук демо-сцены (этап 11b): «радар» прыгуна слышен как источник
+            // 3D (бегает с кубом), гул — стационарный на западе. Оба буфера —
+            // процедурные (бинарные ассеты в репо не возим).
+            audio: vec![
+                SceneAudioEmitter {
+                    name: "Радар прыгуна".to_string(),
+                    buffer: "procedural:ping".to_string(),
+                    attach: Some(HOPPER_NAME.to_string()),
+                    pos: [0.0; 3],
+                    gain: 0.35,
+                    pitch: 1.0,
+                    looping: true,
+                    reference_distance: 2.0,
+                    max_distance: 40.0,
+                },
+                SceneAudioEmitter {
+                    name: "Гул запада".to_string(),
+                    buffer: "procedural:hum".to_string(),
+                    attach: None,
+                    pos: [-4.0, 0.6, 2.0],
+                    gain: 0.3,
+                    pitch: 1.0,
+                    looping: true,
+                    reference_distance: 1.5,
+                    max_distance: 30.0,
+                },
+            ],
+            audio_settings: SceneAudioSettings { master_gain: 1.0, doppler_factor: 1.0 },
         }
     }
 
@@ -483,6 +579,45 @@ impl SceneData {
             }
         }
         out
+    }
+
+    /// Уникальные WAV-ссылки эмиттеров (не «procedural:*») — по ним сборщик
+    /// мира грузит звук в библиотеку.
+    pub fn audio_buffer_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for e in &self.audio {
+            if e.buffer.starts_with("procedural:") || out.contains(&e.buffer.as_str()) {
+                continue;
+            }
+            out.push(&e.buffer);
+        }
+        out
+    }
+
+    /// Эмиттеры мира из авторских записей (позиция хозяина не запекается).
+    pub fn to_audio_emitters(&self) -> Vec<AudioEmitter> {
+        self.audio
+            .iter()
+            .map(|e| AudioEmitter {
+                name: e.name.clone(),
+                buffer: e.buffer.clone(),
+                attach: e.attach.clone(),
+                pos: vec3(e.pos[0], e.pos[1], e.pos[2]),
+                gain: e.gain,
+                pitch: e.pitch,
+                looping: e.looping,
+                reference_distance: e.reference_distance,
+                max_distance: e.max_distance,
+            })
+            .collect()
+    }
+
+    /// Настройки звука из сцены.
+    pub fn audio_settings(&self) -> graphon_audio::AudioSettings {
+        graphon_audio::AudioSettings {
+            master_gain: self.audio_settings.master_gain,
+            doppler_factor: self.audio_settings.doppler_factor,
+        }
     }
 
     /// Огни мира: цвет × intensity (как в прежнем коде, бит-в-бит).
@@ -636,6 +771,27 @@ impl SceneData {
                     }
                 })
                 .collect(),
+            // Звук (этап 11b): авторские данные эмиттеров (позиция хозяина
+            // не запекается) и глобальные настройки.
+            audio: world
+                .emitters
+                .iter()
+                .map(|e| SceneAudioEmitter {
+                    name: e.name.clone(),
+                    buffer: e.buffer.clone(),
+                    attach: e.attach.clone(),
+                    pos: [e.pos.x, e.pos.y, e.pos.z],
+                    gain: e.gain,
+                    pitch: e.pitch,
+                    looping: e.looping,
+                    reference_distance: e.reference_distance,
+                    max_distance: e.max_distance,
+                })
+                .collect(),
+            audio_settings: SceneAudioSettings {
+                master_gain: world.audio.master_gain,
+                doppler_factor: world.audio.doppler_factor,
+            },
         }
     }
 }
@@ -859,6 +1015,9 @@ mod tests {
             assert_eq!(a.model, b.model, "декаль восстановлена из матрицы");
             assert_eq!(a.color, b.color);
         }
+        // Звук (этап 11b): эмиттеры и настройки переживают round-trip.
+        assert_eq!(back.emitters, world.emitters, "эмиттеры без потерь");
+        assert_eq!(back.audio, world.audio, "настройки звука без потерь");
         assert_eq!(back.orbit_camera(), world.orbit_camera());
     }
 

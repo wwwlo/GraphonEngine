@@ -11,9 +11,12 @@
 //! с exe — под обычным именем `OpenAL32.dll`. Источник поставки —
 //! официальный билд OpenAL Soft 1.24.3 (LGPL-2.1+, COPYING в vendor/).
 
+pub mod buffer;
 pub mod device;
 pub mod ffi;
 pub mod system;
+pub mod tone;
 
+pub use buffer::{AudioAsset, AudioLibrary};
 pub use device::AudioDevice;
-pub use system::{AudioFrame, AudioSystem, EmitterFrame};
+pub use system::{AudioFrame, AudioSettings, AudioSystem, EmitterFrame};

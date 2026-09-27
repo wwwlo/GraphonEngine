@@ -51,8 +51,9 @@ pub mod consts {
     pub const AL_FORMAT_MONO16: i32 = 0x1101;
     pub const AL_FORMAT_STEREO8: i32 = 0x1102;
     pub const AL_FORMAT_STEREO16: i32 = 0x1103;
-    pub const AL_FORMAT_MONO_FLOAT32: i32 = 0x15010;
-    pub const AL_FORMAT_STEREO_FLOAT32: i32 = 0x15011;
+    // ---- alext.h: AL_EXT_float32 (в al.h их НЕТ — расширение) ----
+    pub const AL_FORMAT_MONO_FLOAT32: i32 = 0x10010;
+    pub const AL_FORMAT_STEREO_FLOAT32: i32 = 0x10011;
     pub const AL_VENDOR: i32 = 0xB001;
     pub const AL_VERSION: i32 = 0xB002;
     pub const AL_RENDERER: i32 = 0xB003;
@@ -401,8 +402,8 @@ mod tests {
         assert_eq!(consts::AL_STOPPED, 0x1014);
         assert_eq!(consts::AL_REFERENCE_DISTANCE, 0x1020);
         assert_eq!(consts::AL_MAX_DISTANCE, 0x1023);
-        assert_eq!(consts::AL_FORMAT_MONO_FLOAT32, 0x15010);
-        assert_eq!(consts::AL_FORMAT_STEREO_FLOAT32, 0x15011);
+        assert_eq!(consts::AL_FORMAT_MONO_FLOAT32, 0x10010);
+        assert_eq!(consts::AL_FORMAT_STEREO_FLOAT32, 0x10011);
         assert_eq!(consts::AL_DOPPLER_FACTOR, 0xC000);
         assert_eq!(consts::AL_DISTANCE_MODEL, 0xD000);
         assert_eq!(consts::AL_INVERSE_DISTANCE_CLAMPED, 0xD002);
