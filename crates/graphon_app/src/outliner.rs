@@ -148,57 +148,60 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
             );
             ui.separator();
 
+            // Футер кнопок — нижняя полоса панели (резервируется ДО дерева,
+            // иначе ScrollArea выталкивает его за нижний край).
+            egui::Panel::bottom("outliner_footer").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    // Точка спавна — центр вьюпорта (физ. пиксели, кадр build()).
+                    let (w, h) = session.browser.win_px;
+                    let viewport_px = (w.max(1.0), h.max(1.0));
+                    if ui.button("＋Куб").clicked() {
+                        session.add_object(world, viewport_px, "cube");
+                    }
+                    if ui.button("＋Сфера").clicked() {
+                        session.add_object(world, viewport_px, "sphere");
+                    }
+                    if ui.button("＋Пол").clicked() {
+                        session.add_object(world, viewport_px, "plane");
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let has_sel = session.selected.is_some();
+                    if ui
+                        .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
+                        .on_disabled_hover_text("нет выделения")
+                        .clicked()
+                    {
+                        session.duplicate_selected(world);
+                    }
+                    if ui
+                        .add_enabled(has_sel, egui::Button::new("🗑 Удалить"))
+                        .on_disabled_hover_text("нет выделения")
+                        .clicked()
+                    {
+                        session.delete_selected(world);
+                    }
+                });
+            });
+
             let (roots, children) = build_tree(&world.instances);
             let query = session.outliner.search.trim().to_lowercase();
             let searching = !query.is_empty();
 
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                for &r in &roots {
-                    draw_node(ui, world, session, &children, r, 0, &query, searching);
-                }
-                // Пустое место под деревом: клик — снять выделение.
-                // (Дроп сюда = открепление: строка-источник получает
-                // drag_stopped с drop_target = None и зовёт set_parent(None).)
-                let resp = ui.allocate_response(
-                    vec2(ui.available_width(), 48.0),
-                    Sense::click(),
-                );
-                if resp.clicked() {
-                    session.selected = None;
-                }
-            });
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                // Точка спавна — центр вьюпорта (физ. пиксели, кадр build()).
-                let (w, h) = session.browser.win_px;
-                let viewport_px = (w.max(1.0), h.max(1.0));
-                if ui.button("＋Куб").clicked() {
-                    session.add_object(world, viewport_px, "cube");
-                }
-                if ui.button("＋Сфера").clicked() {
-                    session.add_object(world, viewport_px, "sphere");
-                }
-                if ui.button("＋Пол").clicked() {
-                    session.add_object(world, viewport_px, "plane");
-                }
-            });
-            ui.horizontal(|ui| {
-                let has_sel = session.selected.is_some();
-                if ui
-                    .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
-                    .on_disabled_hover_text("нет выделения")
-                    .clicked()
-                {
-                    session.duplicate_selected(world);
-                }
-                if ui
-                    .add_enabled(has_sel, egui::Button::new("🗑 Удалить"))
-                    .on_disabled_hover_text("нет выделения")
-                    .clicked()
-                {
-                    session.delete_selected(world);
-                }
+            egui::CentralPanel::no_frame().show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    for &r in &roots {
+                        draw_node(ui, world, session, &children, r, 0, &query, searching);
+                    }
+                    // Пустое место под деревом: клик — снять выделение.
+                    // (Дроп сюда = открепление: строка-источник получает
+                    // drag_stopped с drop_target = None и зовёт set_parent(None).)
+                    let resp = ui
+                        .allocate_response(vec2(ui.available_width(), 48.0), Sense::click());
+                    if resp.clicked() {
+                        session.selected = None;
+                    }
+                });
             });
         });
 }
