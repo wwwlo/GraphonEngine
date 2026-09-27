@@ -191,16 +191,18 @@ impl EditorUi {
             if session.browser.open {
                 crate::content_browser::browser_ui(ctx, world, session, &previews);
             }
-            // Панель «Иерархия» (этап 10b): правый док + угловая иконка
-            // (рисуется после панели и потому забирает клики в своём углу).
-            if session.outliner.open {
-                crate::outliner::panel_ui(ctx, world, session);
-            }
-            crate::outliner::toggle_ui(ctx, session);
-            // Панель «Сведения» (этап 11): левый док + угловая иконка слева.
+            // Док-панели — ПОДРЯД, друг за другом, БЕЗ Areas между ними:
+            // в этом порядке (Сведения → Иерархия) обе рисуются; вставка
+            // Area между панелями ломала отрисовку левой панели (egui 0.36).
             if session.details.open {
                 crate::details::panel_ui(ctx, world, session);
             }
+            if session.outliner.open {
+                crate::outliner::panel_ui(ctx, world, session);
+            }
+            // Угловые иконки-переключатели — ПОСЛЕ всех панелей: Area
+            // поверх панели забирает клики в своём углу.
+            crate::outliner::toggle_ui(ctx, session);
             crate::details::toggle_ui(ctx, session);
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).

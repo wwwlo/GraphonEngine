@@ -37,6 +37,8 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         .min_size(180.0)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                // Слева в углу — иконка-тоггл (Area поверх панели): отступ.
+                ui.add_space(26.0);
                 ui.label(egui::RichText::new("Сведения").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Место под угловую иконку-переключатель (рисуется поверх).
