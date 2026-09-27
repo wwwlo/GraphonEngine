@@ -113,6 +113,8 @@ fn main() {
                     * Mat4::from_scale(vec3(0.3, 0.01, 0.3));
                 world.instances.push(graphon_app::world::WorldObject {
                     name: format!("Плашка {d}"),
+                    parent: None,
+                    local: m,
                     instance: graphon_app::world::MeshInstance {
                         mesh: MeshId::CUBE,
                         transform: m,

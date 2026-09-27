@@ -26,11 +26,18 @@ pub struct MeshInstance {
 }
 
 /// Объект мира: именованная обёртка инстанса. Имя приходит из файла сцены
-/// и служит ключом анимаций (прыгун) и будущих панелей редактора.
+/// и служит ключом анимаций (прыгун) и панелей редактора.
 /// Clone — снимки для undo/redo-команд редактора (этап 5).
 #[derive(Clone)]
 pub struct WorldObject {
     pub name: String,
+    /// Родитель по имени (иерархия, этап 10); None — корень. Имя, а не
+    /// индекс: структурные команды undo сдвигают индексы, имена стабильны.
+    pub parent: Option<String>,
+    /// Локальный трансформ (относительно родителя; у корней = мировой).
+    /// instance.transform — КОМПОЗИРОВАННЫЙ мир: весь рендер, выбор и гизмо
+    /// читают только его; синхронизируется `recompute_hierarchy`.
+    pub local: Mat4,
     pub instance: MeshInstance,
 }
 
@@ -330,10 +337,17 @@ impl World {
         let instances: Vec<WorldObject> = scene
             .to_instances(&library, &textures)
             .into_iter()
-            .map(|(name, instance)| WorldObject { name, instance })
+            .map(|(name, parent, instance)| WorldObject {
+                name,
+                parent,
+                // to_instances даёт ЛОКАЛЬНЫЙ трансформ (у корней = мировой);
+                // мировые матрицы собирает recompute_hierarchy ниже.
+                local: instance.transform,
+                instance,
+            })
             .collect();
         let hopper_index = instances.iter().position(|o| o.name == HOPPER_NAME);
-        Self {
+        let mut world = Self {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
             meshes: Arc::new(library),
@@ -373,7 +387,9 @@ impl World {
             glass_enabled: true,
             pt_temporal_enabled: true,
             decals: scene.to_decals(),
-        }
+        };
+        world.recompute_hierarchy();
+        world
     }
 
     /// Шаг симуляции: орбита камеры, орбита тёплого света, прыжки куба.
@@ -405,8 +421,164 @@ impl World {
             }
         }
         if let Some(obj) = self.hopper() {
-            obj.instance.transform = moving_cube_transform(t);
+            let t = moving_cube_transform(t);
+            // local синхронно с миром: дети прыгуна (если появятся)
+            // композируются от его трансформа.
+            obj.local = t;
+            obj.instance.transform = t;
         }
+        // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
+        // каждый кадр (prev детей честно считается от prev родителя).
+        self.recompute_hierarchy();
+    }
+
+    /// Индекс первого объекта с именем `name` (первое совпадение — как
+    /// везде в движке; спавн-имена «Куб N» уникальны).
+    pub(crate) fn index_of_name(&self, name: &str) -> Option<usize> {
+        self.instances.iter().position(|o| o.name == name)
+    }
+
+    /// Мировая матрица родителя объекта `idx` (None — корень, родитель не
+    /// найден или сам на себе).
+    fn parent_world_of(&self, idx: usize) -> Option<Mat4> {
+        let p = self.instances.get(idx)?.parent.as_deref()?;
+        let pi = self.index_of_name(p)?;
+        (pi != idx).then(|| self.instances[pi].instance.transform)
+    }
+
+    /// Композиция мировых трансформов иерархии (этап 10): instance.transform
+    /// = мир_родителя × local (корни — local как есть). Вызывается после
+    /// любой мутации трансформов/структуры; scene_version НЕ трогает —
+    /// правки вызывают touch() сами, а update() гоняет это каждый кадр.
+    /// prev детей считается от prev родителя (честная velocity у детей
+    /// анимированного прыгуна); у корней prev = local (статика).
+    /// Прыгун пропускается — его transform/prev пишет update().
+    /// Циклы и неизвестные родители — корень с warn.
+    pub fn recompute_hierarchy(&mut self) {
+        // Владеющая карта: ключи-строки не держат заём instances (ниже он
+        // нужен мутабельным). Вызывается каждый кадр — n мал, аллокации
+        // копеечные.
+        let by_name: std::collections::HashMap<String, usize> = self
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.name.clone(), i))
+            .collect();
+        let n = self.instances.len();
+        let mut resolved = vec![false; n];
+        // Родители обрабатываются раньше детей: резолв идёт проходами,
+        // родитель считается готовым, только если он уже скомпозирован
+        // (его instance.transform читают дети).
+        for _ in 0..n {
+            let mut progressed = false;
+            for i in 0..n {
+                if resolved[i] {
+                    continue;
+                }
+                if Some(i) == self.hopper_index {
+                    // Трансформ/prev прыгуна пишет update() (траектория) —
+                    // помечаем готовым: дети композируются от его матриц.
+                    resolved[i] = true;
+                    progressed = true;
+                    continue;
+                }
+                let (parent_world, parent_prev, ready) = match self.instances[i].parent.as_deref() {
+                    None => (None, None, true),
+                    Some(p) => match by_name.get(p).copied() {                        Some(pi) if pi == i => (None, None, true), // сам себе родитель
+                        Some(pi) if resolved[pi] => (
+                            Some(self.instances[pi].instance.transform),
+                            Some(self.instances[pi].instance.prev_transform),
+                            true,
+                        ),
+                        _ => (None, None, false), // родитель ещё не готов
+                    },
+                };
+                if !ready {
+                    continue;
+                }
+                let local = self.instances[i].local;
+                let o = &mut self.instances[i];
+                o.instance.transform = match parent_world {
+                    Some(pw) => pw * local,
+                    None => local,
+                };
+                o.instance.prev_transform = match parent_prev {
+                    Some(pp) => pp * local,
+                    None => local,
+                };
+                resolved[i] = true;
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
+        // Неразрешённые (цикл A→B→A) — корни: трансформы не должны остаться
+        // несинхронизированными с local.
+        for i in 0..n {
+            if !resolved[i] {
+                log::warn!(
+                    "«{}»: цикл в иерархии — объект трактуется как корень",
+                    self.instances[i].name
+                );
+                let local = self.instances[i].local;
+                let o = &mut self.instances[i];
+                o.instance.transform = local;
+                o.instance.prev_transform = local;
+            }
+        }
+    }
+
+    /// Мировой трансформ из правки редактора (гизмо, инспектор): переводится
+    /// в локальную систему (мир_родителя⁻¹ × мир), дети перекопозируются.
+    pub fn set_world_transform(&mut self, idx: usize, world: Mat4) {
+        let local = match self.parent_world_of(idx) {
+            Some(pw) => pw.inverse() * world,
+            None => world,
+        };
+        if let Some(o) = self.instances.get_mut(idx) {
+            o.local = local;
+        }
+        self.recompute_hierarchy();
+    }
+
+    /// Смена родителя (attach/detach, этап 10): мировой трансформ
+    /// СОХРАНЯЕТСЯ — объект не прыгает при перепривязке. Отказ: сам себе
+    /// родитель или цикл (объект — предок нового родителя).
+    pub fn set_parent(&mut self, idx: usize, parent: Option<String>) -> Result<(), String> {
+        let Some(o) = self.instances.get(idx) else {
+            return Err("индекс вне сцены".into());
+        };
+        let name = o.name.clone();
+        if parent.as_deref() == Some(name.as_str()) {
+            return Err("объект не может быть родителем самому себе".into());
+        }
+        if let Some(p) = &parent {
+            let mut cur = self.index_of_name(p);
+            let mut steps = 0;
+            while let Some(i) = cur {
+                if i == idx {
+                    return Err(format!("цикл: «{p}» — потомок «{name}»"));
+                }
+                steps += 1;
+                if steps > self.instances.len() {
+                    break;
+                }
+                cur = self.instances[i]
+                    .parent
+                    .as_deref()
+                    .and_then(|p| self.index_of_name(p));
+            }
+        }
+        let world = self.instances[idx].instance.transform;
+        self.instances[idx].parent = parent;
+        self.instances[idx].local = match self.parent_world_of(idx) {
+            Some(pw) => pw.inverse() * world,
+            None => world,
+        };
+        self.recompute_hierarchy();
+        self.touch();
+        Ok(())
     }
 
     /// Прыгун по имени из сцены (см. [`HOPPER_NAME`]).
@@ -484,6 +656,8 @@ impl World {
             let material = palette[rng.next() as usize % palette.len()];
             self.instances.push(WorldObject {
                 name: format!("Камень {}", base + placed),
+                parent: None,
+                local: transform,
                 instance: MeshInstance {
                     mesh,
                     transform,
@@ -750,8 +924,197 @@ impl Default for World {
 
 #[cfg(test)]
 mod tests {
-    use super::{World, camera_dir, sun_angles, sun_dir_from_angles};
+    use super::{World, camera_dir, sun_angles, sun_dir_from_angles, trs};
     use glam::{Vec3, vec3};
+
+    use crate::scene::{SceneData, decompose_trs};
+
+    const TOL: f32 = 1e-4;
+
+    /// Сдвиг объекта по мировому X (гизмо-путь: set_world_transform).
+    fn move_x(w: &mut World, idx: usize, dx: f32) {
+        let (pos, yaw, scale) = decompose_trs(w.instances[idx].instance.transform);
+        w.set_world_transform(idx, trs(pos + vec3(dx, 0.0, 0.0), yaw, scale));
+    }
+
+    /// Иерархия (этап 10): attach не двигает объект; сдвиг родителя тащит
+    /// ребёнка ровно на этот сдвиг; дистанция ребёнок—родитель сохраняется
+    /// при повороте родителя.
+    #[test]
+    fn hierarchy_child_follows_parent() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let parent = world.index_of_name("Глиняный куб").unwrap();
+        let child = world.index_of_name("Синяя сфера").unwrap();
+
+        let before = world.instances[child].instance.transform;
+        world
+            .set_parent(child, Some("Глиняный куб".into()))
+            .expect("attach");
+        // Обратная композиция даёт шум ~1e-8 — сравниваем с допуском.
+        assert!(
+            world.instances[child]
+                .instance
+                .transform
+                .abs_diff_eq(before, 1e-4),
+            "перепривязка сохраняет мировой трансформ"
+        );
+
+        move_x(&mut world, parent, 1.0);
+        let after = world.instances[child].instance.transform;
+        assert!((after.w_axis.x - before.w_axis.x - 1.0).abs() < TOL, "ребёнок уехал с родителем по X");
+        assert!((after.w_axis.y - before.w_axis.y).abs() < TOL);
+        assert!((after.w_axis.z - before.w_axis.z).abs() < TOL);
+
+        // Поворот родителя на 90°: дистанция между центрами не меняется.
+        let d_before = (world.instances[child].instance.transform.w_axis
+            - world.instances[parent].instance.transform.w_axis)
+            .truncate()
+            .length();
+        let (pos, yaw, scale) = decompose_trs(world.instances[parent].instance.transform);
+        world.set_world_transform(parent, trs(pos, yaw + std::f32::consts::FRAC_PI_2, scale));
+        let d_after = (world.instances[child].instance.transform.w_axis
+            - world.instances[parent].instance.transform.w_axis)
+            .truncate()
+            .length();
+        assert!((d_before - d_after).abs() < 1e-2, "дистанция сохранена: {d_before} → {d_after}");
+    }
+
+    /// set_parent защищает от циклов: сам себе родитель и предок.
+    #[test]
+    fn hierarchy_rejects_cycles() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let a = world.index_of_name("Глиняный куб").unwrap();
+        let b = world.index_of_name("Синяя сфера").unwrap();
+        assert!(world.set_parent(a, Some("Глиняный куб".into())).is_err(), "сам себе родитель");
+        world.set_parent(a, Some("Синяя сфера".into())).expect("A → B");
+        assert!(
+            world.set_parent(b, Some("Глиняный куб".into())).is_err(),
+            "B не может стать ребёнком своего ребёнка A"
+        );
+    }
+
+    /// Detach возвращает объект в корни, мировой трансформ сохраняется.
+    #[test]
+    fn hierarchy_detach_keeps_world() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let child = world.index_of_name("Синяя сфера").unwrap();
+        world
+            .set_parent(child, Some("Глиняный куб".into()))
+            .expect("attach");
+        let before = world.instances[child].instance.transform;
+        world.set_parent(child, None).expect("detach");
+        assert_eq!(world.instances[child].parent, None);
+        assert_eq!(world.instances[child].instance.transform, before);
+    }
+
+    /// Удаление родителя запекает мировой трансформ детям (delete_selected):
+    /// дети остаются на месте, будучи корнями.
+    #[test]
+    fn hierarchy_delete_parent_bakes_children_world() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let parent = world.index_of_name("Глиняный куб").unwrap();
+        let child = world.index_of_name("Синяя сфера").unwrap();
+        world
+            .set_parent(child, Some("Глиняный куб".into()))
+            .expect("attach");
+        move_x(&mut world, parent, 2.0);
+        let child_world = world.instances[child].instance.transform;
+        // Зеркало delete_selected: запекание мира в local ДО удаления.
+        let name = world.instances[parent].name.clone();
+        for c in &mut world.instances {
+            if c.parent.as_deref() == Some(name.as_str()) {
+                c.local = c.instance.transform;
+                c.parent = None;
+            }
+        }
+        world.instances.remove(parent);
+        world.recompute_hierarchy();
+        // Индексы после удаления сдвинулись — ищем по имени.
+        let child = world.index_of_name("Синяя сфера").unwrap();
+        assert_eq!(world.instances[child].parent, None);
+        assert!(
+            world.instances[child]
+                .instance
+                .transform
+                .abs_diff_eq(child_world, 1e-4),
+            "ребёнок не прыгнул"
+        );
+    }
+
+    /// Round-trip иерархии через сцену: attach + сдвиг родителя →
+    /// from_world → RON → from_scene → те же мировые матрицы и parent.
+    #[test]
+    fn hierarchy_round_trips_through_scene() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let parent = world.index_of_name("Глиняный куб").unwrap();
+        let child = world.index_of_name("Синяя сфера").unwrap();
+        world
+            .set_parent(child, Some("Дальний куб (запад)".into()))
+            .expect("attach");
+        move_x(&mut world, parent, 0.7);
+
+        let scene = SceneData::from_world(&world);
+        let restored = World::from_scene(&scene);
+        assert_eq!(restored.instances.len(), world.instances.len());
+        for (r, o) in restored.instances.iter().zip(&world.instances) {
+            assert_eq!(r.parent, o.parent, "«{}»: parent", o.name);
+            assert!(
+                r.instance
+                    .transform
+                    .abs_diff_eq(o.instance.transform, TOL),
+                "«{}»: мировая матрица",
+                o.name
+            );
+        }
+    }
+
+    /// Цикл в RON (A→B→A) не вешает сборку: объекты становятся корнями.
+    #[test]
+    fn hierarchy_cycle_in_scene_becomes_roots() {
+        let mut scene = SceneData::demo();
+        scene.objects[1].parent = Some(scene.objects[2].name.clone());
+        scene.objects[2].parent = Some(scene.objects[1].name.clone());
+        let world = World::from_scene(&scene);
+        // Оба остались с трансформами (local, трактованы как корни).
+        assert_eq!(
+            world.instances[1].instance.transform, world.instances[1].local,
+            "цикл → корень"
+        );
+        assert_eq!(
+            world.instances[2].instance.transform, world.instances[2].local,
+            "цикл → корень"
+        );
+    }
+
+    /// Дети прыгуна едут с ним: after update() мировая матрица ребёнка
+    /// следует за анимированным родителем (смещение = трансформ прыгуна,
+    /// дистанция = |локальный сдвиг| без масштаба родителя — он сокращается
+    /// S_родитель·S_родитель⁻¹).
+    #[test]
+    fn hierarchy_children_of_hopper_move_with_it() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let hopper = world.index_of_name(crate::scene::HOPPER_NAME).unwrap();
+        let child = world.index_of_name("Эмиттер").unwrap();
+        world
+            .set_parent(child, Some(crate::scene::HOPPER_NAME.into()))
+            .expect("attach");
+        let d0 = (world.instances[child].instance.transform.w_axis
+            - world.instances[hopper].instance.transform.w_axis)
+            .truncate()
+            .length();
+        world.update(0.016);
+        let d1 = (world.instances[child].instance.transform.w_axis
+            - world.instances[hopper].instance.transform.w_axis)
+            .truncate()
+            .length();
+        // Эмиттер на (0.4, −0.5, 1.1) от центра прыгуна.
+        assert!((d0 - 1.273).abs() < 1e-2, "до анимации: {d0}");
+        assert!((d1 - d0).abs() < 1e-2, "дистанция сохранена анимацией: {d1} vs {d0}");
+        // Ребёнок реально уехал с прыгуном (позиция изменилась на траектории).
+        let moved = world.instances[hopper].instance.transform
+            != world.instances[hopper].instance.prev_transform;
+        assert!(moved, "прыгун анимируется");
+    }
 
     /// Цикл G: webray → SSRTGI → выкл → webray (без пропусков и залипаний).
     #[test]

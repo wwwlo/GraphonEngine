@@ -574,6 +574,9 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
             }
         }
     }
+    // Иерархия (этап 10): восстановленные/сдвинутые объекты получают свежие
+    // мировые матрицы из local — дети едут за восстановленным родителем.
+    world.recompute_hierarchy();
     world.touch();
     Ok(())
 }
@@ -742,6 +745,9 @@ impl EditorSession {
         let transform = trs(pos, 0.0, Vec3::ONE);
         let obj = WorldObject {
             name,
+            // Спавн всегда в корень иерархии (прикрепление — в аутлайнере).
+            parent: None,
+            local: transform,
             instance: MeshInstance {
                 mesh: crate::scene::resolve_mesh(&world.meshes, mesh),
                 transform,
@@ -782,8 +788,12 @@ impl EditorSession {
         };
         let mut obj = world.instances[idx].clone();
         obj.name = format!("{} (копия)", obj.name);
+        // Копия — корень иерархии: с тем же родителем она бы прыгала в его
+        // локальную систему (снимок local относится к старому родителю).
+        obj.parent = None;
         let (pos, yaw, scale) = decompose_trs(obj.instance.transform);
         let transform = trs(pos + Vec3::new(0.6, 0.0, 0.6), yaw, scale);
+        obj.local = transform;
         obj.instance.transform = transform;
         obj.instance.prev_transform = transform;
         let new_idx = idx + 1;
@@ -795,12 +805,23 @@ impl EditorSession {
     }
 
     /// Удаление выделенного. Жест драга гизмо ссылается на индекс — сброс.
+    /// Дети удаляемого отвязываются с ЗАПЕКАНИЕМ мирового трансформа
+    /// (local = текущий мир) — не прыгают. Нюанс undo: сама отвязка детей
+    /// в историю не пишется (чередование Edit+Delete ломало бы LIFO-индексы)
+    /// — undo вернёт родителя, дети останутся корнями.
     pub fn delete_selected(&mut self, world: &mut World) {
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
             log::info!("удалить нечего — нет выделения");
             return;
         };
         self.gizmo_drag = None;
+        let name = world.instances[idx].name.clone();
+        for c in &mut world.instances {
+            if c.parent.as_deref() == Some(name.as_str()) {
+                c.local = c.instance.transform;
+                c.parent = None;
+            }
+        }
         let obj = world.instances.remove(idx);
         self.push(Command::Delete { idx, obj });
         self.selected = None;
@@ -1131,9 +1152,10 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
                                 .map(|delta| d.origin0 + h.axis() * snap(delta, ctrl)),
                         };
                         if let Some(new_pos) = new_pos {
-                            let obj = &mut world.instances[idx];
-                            obj.instance.transform = trs(new_pos, d.yaw, d.scale);
-                            obj.instance.prev_transform = obj.instance.transform;
+                            // Мировой трансформ конвертируется в локальную
+                            // систему (родитель мог быть повёрнут); дети
+                            // перекопозируются и едут вместе с объектом.
+                            world.set_world_transform(idx, trs(new_pos, d.yaw, d.scale));
                             world.touch();
                         }
                     }
@@ -1266,20 +1288,30 @@ fn inspect_object(
     // Применение: один &mut-заём, transform пересобирается целиком;
     // итог уходит в историю (непрерывные ползунки сливаются в один шаг).
     if dirty_name || dirty_transform || dirty_material {
+        // Переименование перепривязывает детей (иерархия — по именам);
+        // до заёма obj, чтобы не конфликтовать по instances.
+        if dirty_name && !name_edit.trim().is_empty() {
+            let old = name.clone();
+            let new = name_edit.clone();
+            for c in &mut world.instances {
+                if c.parent.as_deref() == Some(old.as_str()) {
+                    c.parent = Some(new.clone());
+                }
+            }
+            world.instances[idx].name = new;
+        }
         {
             let obj = &mut world.instances[idx];
-            if dirty_name && !name_edit.trim().is_empty() {
-                obj.name = name_edit;
-            }
-            if dirty_transform {
-                let transform = trs(pos, yaw_deg.to_radians(), scale);
-                obj.instance.transform = transform;
-                obj.instance.prev_transform = transform;
-            }
             if dirty_material {
                 obj.instance.material = mat;
                 obj.instance.transparent = transparent;
             }
+        }
+        if dirty_transform {
+            // Через мировой трансформ: у объекта с родителем он конвертируется
+            // в локальную систему, дети перекопозируются.
+            let transform = trs(pos, yaw_deg.to_radians(), scale);
+            world.set_world_transform(idx, transform);
         }
         let after = world.instances[idx].clone();
         session.push_edit(idx, before, after);

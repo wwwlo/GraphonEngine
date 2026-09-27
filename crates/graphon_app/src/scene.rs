@@ -96,6 +96,12 @@ pub struct SceneObject {
     /// Прозрачный (стекло): рисуется в forward-пассе.
     #[serde(default)]
     pub transparent: bool,
+    /// Родитель в иерархии (этап 10): имя объекта сцены; None — корень.
+    /// По имени, а не индексу — имена стабильны при структурных правках.
+    /// Неизвестное имя или цикл при загрузке — warn, объект ведёт себя
+    /// как корень.
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 /// Материал объекта (зеркало [`MaterialSnapshot`] в авторском виде).
@@ -251,6 +257,7 @@ impl SceneData {
                 scale,
                 material: material.clone(),
                 transparent,
+                parent: None,
             }
         };
         let light = |name: &str, pos: [f32; 3], color: [f32; 3], intensity: f32, radius: f32| {
@@ -357,7 +364,39 @@ impl SceneData {
                 self.decals.len()
             ));
         }
+        self.warn_hierarchy();
         Ok(())
+    }
+
+    /// Предупреждения иерархии (этап 10) — НЕ ошибки: движок деградирует
+    /// мягко, неизвестный родитель/цикл трактуются как корень при сборке
+    /// мира (recompute_hierarchy). Здесь — ранний сигнал автору сцены.
+    fn warn_hierarchy(&self) {
+        for o in &self.objects {
+            let Some(p) = &o.parent else { continue };
+            if p == &o.name {
+                log::warn!("сцена: «{}» — родитель сам на себе, объект станет корнем", o.name);
+            } else if !self.objects.iter().any(|c| &c.name == p) {
+                log::warn!("сцена: «{}» — родитель «{p}» не найден, объект станет корнем", o.name);
+            }
+        }
+        // Циклы: подъём по родительской цепочке; длиннее числа объектов — цикл.
+        for o in &self.objects {
+            let mut cur = o.parent.as_deref();
+            let mut steps = 0;
+            while let Some(p) = cur {
+                steps += 1;
+                if steps > self.objects.len() {
+                    log::warn!("сцена: «{}» — цикл в цепочке родителей, будет обрезан", o.name);
+                    break;
+                }
+                cur = self
+                    .objects
+                    .iter()
+                    .find(|c| c.name == p)
+                    .and_then(|c| c.parent.as_deref());
+            }
+        }
     }
 
     /// Красивый RON (авторский формат, diff-friendly).
@@ -393,12 +432,13 @@ impl SceneData {
     /// Именованные инстансы мира: TRS-сборка тем же `trs()`, что и раньше,
     /// поэтому матрицы совпадают с прежним захардкоженным кодом бит-в-бит.
     /// Ссылки на меш резолвятся в библиотеке (файловые уже зарегистрированы
-    /// сборщиком мира).
+    /// сборщиком мира). Трансформ — ЛОКАЛЬНЫЙ (у корней = мировой);
+    /// композицию иерархии делает `World::recompute_hierarchy`.
     pub fn to_instances(
         &self,
         library: &MeshLibrary,
         textures: &TextureLibrary,
-    ) -> Vec<(String, MeshInstance)> {
+    ) -> Vec<(String, Option<String>, MeshInstance)> {
         self.objects
             .iter()
             .map(|o| {
@@ -406,6 +446,7 @@ impl SceneData {
                     trs(vec3(o.pos[0], o.pos[1], o.pos[2]), o.rot_y, vec3(o.scale[0], o.scale[1], o.scale[2]));
                 (
                     o.name.clone(),
+                    o.parent.clone(),
                     MeshInstance {
                         mesh: resolve_mesh(library, &o.mesh),
                         transform,
@@ -519,7 +560,17 @@ impl SceneData {
                 .instances
                 .iter()
                 .map(|o| {
-                    let (pos, yaw, scale) = decompose_trs(o.instance.transform);
+                    // Локальный трансформ: у детей мир родителя⁻¹ × мир —
+                    // round-trip сохраняет иерархию, а не запекает её в
+                    // координаты. У корней локальный = мировой.
+                    let parent_world = o.parent.as_deref().and_then(|p| {
+                        world.instances.iter().find(|c| &c.name == p).map(|p| p.instance.transform)
+                    });
+                    let local = match parent_world {
+                        Some(pw) => pw.inverse() * o.instance.transform,
+                        None => o.instance.transform,
+                    };
+                    let (pos, yaw, scale) = decompose_trs(local);
                     let m = o.instance.material;
                     SceneObject {
                         name: o.name.clone(),
@@ -542,6 +593,7 @@ impl SceneData {
                             },
                         },
                         transparent: o.instance.transparent,
+                        parent: o.parent.clone(),
                     }
                 })
                 .collect(),
@@ -667,6 +719,7 @@ mod tests {
                     texture: None,
                 },
                 transparent: false,
+                parent: None,
             })
             .collect();
         assert!(scene.validate().is_err(), "перебор объектов ловится");
@@ -749,12 +802,12 @@ mod tests {
         textures.push("assets/textures/grid.png".into(), &[1, 2, 3, 255], 1, 1);
         let library = MeshLibrary::procedural();
         let instances = scene.to_instances(&library, &textures);
-        assert_eq!(instances[0].1.material.texture, 1, "слой сетки");
+        assert_eq!(instances[0].2.material.texture, 1, "слой сетки");
 
         // Неизвестное имя материала — белый слой (0).
         let unknown = scene_for("нет такой текстуры");
         let instances = unknown.to_instances(&library, &textures);
-        assert_eq!(instances[0].1.material.texture, 0, "фолбэк на белый");
+        assert_eq!(instances[0].2.material.texture, 0, "фолбэк на белый");
     }
 
     /// Мир → сцена → мир: контент бит-в-бит (этап 5, Ctrl+S/Ctrl+O).
