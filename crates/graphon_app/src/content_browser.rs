@@ -25,6 +25,13 @@ use crate::world::World;
 pub const ROOT: &str = "assets";
 /// Виртуальная папка дерева с процедурными мешами (не существует на диске).
 pub const BUILTIN_REL: &str = ":builtin";
+/// Сторона 3D-превью меша — согласована с graphon_render::preview.
+pub const PREVIEW_SIZE: usize = 128;
+
+/// Хранилище готовых 3D-превью (ключ — имя меша в библиотеке). Общее для
+/// редактора (чтение → TextureHandle) и рендер-потока (запись результатов
+/// оффскрин-рендера).
+pub type PreviewStore = Arc<std::sync::Mutex<HashMap<String, egui::ColorImage>>>;
 
 /// Размер тайла сетки (иконка) и его ширина вместе с подписью.
 const TILE: Vec2 = vec2(92.0, 92.0);
@@ -265,9 +272,19 @@ pub struct Browser {
     /// Верхняя граница панели в поинтах (кадр от browser_ui): дроп ниже —
     /// это панель, выше — вьюпорт.
     panel_top: Option<f32>,
+    /// Очередь запросов 3D-превью (id, имя меша) — рендер-потоку через
+    /// Job::Frame (drain каждый кадр из main.rs).
+    preview_requests: Vec<(u32, String)>,
+    /// Ключи, уже отправленные на рендер превью (без повторных запросов).
+    pending_previews: HashSet<String>,
 }
 
 impl Browser {
+    /// Drain очереди запросов превью (кадр main.rs → Job::Frame).
+    pub fn take_preview_requests(&mut self) -> Vec<(u32, String)> {
+        std::mem::take(&mut self.preview_requests)
+    }
+
     /// Смена показанной папки: сброс поиска и листинга.
     fn navigate(&mut self, rel: &str) {
         self.cwd = rel.to_string();
@@ -320,7 +337,12 @@ impl Browser {
 /// Кадр Content Browser. Вызывается из `EditorUi::build` с корневым `Ui`
 /// до гизмо и окон — панель резервирует нижнюю полосу, плавающие окна
 /// ложатся поверх.
-pub fn browser_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+pub fn browser_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+) {
     session.browser.ensure_listing();
 
     let panel = egui::Panel::bottom("content_browser")
@@ -386,10 +408,10 @@ pub fn browser_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             if !search_active && cwd == BUILTIN_REL {
-                                builtin_tiles(ui, world, session);
+                                builtin_tiles(ui, world, session, previews);
                             } else {
                                 for e in &entries {
-                                    entry_tiles(ui, world, session, e);
+                                    entry_tiles(ui, world, session, previews, e);
                                 }
                             }
                         });
@@ -471,7 +493,13 @@ fn tree_dir_rows(
 }
 
 /// Тайлы текущей папки: папки — навигация, файлы — по типу.
-fn entry_tiles(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
+fn entry_tiles(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    e: &AssetEntry,
+) {
     match e.kind {
         AssetKind::Folder => {
             let rel = e.rel.clone();
@@ -489,17 +517,11 @@ fn entry_tiles(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession
             let names = session.browser.mesh_names(&e.rel);
             if names.is_empty() {
                 let key = format!("file:{}", e.rel);
-                let resp = tile_frame(ui, session, &key, &e.name, key.clone(), |p, r| {
-                    paint_mesh_placeholder(p, r);
-                });
-                mesh_tile_actions(ui, world, session, &key, &e.name, resp);
+                mesh_tile(ui, world, session, previews, &key, &e.name);
             } else {
                 for name in names {
                     let key = format!("file:{}#{}", e.rel, name);
-                    let resp = tile_frame(ui, session, &key, &name, key.clone(), |p, r| {
-                        paint_mesh_placeholder(p, r);
-                    });
-                    mesh_tile_actions(ui, world, session, &key, &name, resp);
+                    mesh_tile(ui, world, session, previews, &key, &name);
                 }
             }
         }
@@ -532,6 +554,50 @@ fn entry_tiles(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession
             }
         }
     }
+}
+
+/// Тайл меша: 3D-превью из хранилища (или запрос рендер-потоку), двойной
+/// клик — спавн, драг — груз DnD.
+fn mesh_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    key: &str,
+    label: &str,
+) {
+    // Готовое превью → GPU-текстура; нет — разовый запрос рендер-потоку.
+    let preview_id = if let Some(handle) = session.browser.thumbs.get(key) {
+        Some((handle.id(), handle.size()[0] as f32, handle.size()[1] as f32))
+    } else {
+        let mut store = previews.lock().unwrap();
+        match store.remove(key) {
+            Some(image) => {
+                let (w, h) = (image.width() as f32, image.height() as f32);
+                let handle = ui
+                    .ctx()
+                    .load_texture(format!("preview:{key}"), image, egui::TextureOptions::LINEAR);
+                let id = (handle.id(), w, h);
+                session.browser.thumbs.insert(key.to_string(), handle);
+                Some(id)
+            }
+            None => {
+                if session.browser.pending_previews.insert(key.to_string()) {
+                    if let Some(id) = world.meshes.id_of(key) {
+                        session.browser.preview_requests.push((id.0, key.to_string()));
+                    }
+                }
+                None
+            }
+        }
+    };
+    let resp = tile_frame(ui, session, key, label, key.to_string(), move |p, r| {
+        match preview_id {
+            Some((id, w, h)) => paint_image(p, r, id, w, h),
+            None => paint_mesh_placeholder(p, r),
+        }
+    });
+    mesh_tile_actions(ui, world, session, key, label, resp);
 }
 
 /// Действия тайла меша: двойной клик — спавн в центр экрана, драг —
@@ -632,12 +698,14 @@ fn assign_texture_to_selected(world: &mut World, session: &mut EditorSession, re
 }
 
 /// Тайлы процедурных мешей (виртуальная папка «Встроенные»).
-fn builtin_tiles(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+fn builtin_tiles(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+) {
     for (name, label) in [("plane", "Плоскость"), ("cube", "Куб"), ("sphere", "Сфера")] {
-        let resp = tile_frame(ui, session, name, label, name.to_string(), |p, r| {
-            paint_mesh_placeholder(p, r);
-        });
-        mesh_tile_actions(ui, world, session, name, label, resp);
+        mesh_tile(ui, world, session, previews, name, label);
     }
 }
 

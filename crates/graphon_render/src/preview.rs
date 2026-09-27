@@ -1,0 +1,229 @@
+//! Оффскрин-превью меша для Content Browser (этап 9c): рендер одного меша
+//! в цель 128² с орбит-камерой, выгрузка кадра в RGBA8.
+//!
+//! Владелец — [`crate::Renderer`] (рендер-поток): превью считывается
+//! синхронно (map + poll), поэтому вызывается не чаще пары раз за кадр —
+//! очередь запросов исчерпывается за несколько кадров и не рвёт темп.
+//! Формат цели Rgba8UnormSrgb: байты readback — готовые sRGB-пиксели egui.
+
+use glam::Vec3;
+use wgpu::{
+    Buffer, BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites, CompareFunction,
+    DepthStencilState, Device, Extent3d, FragmentState, LoadOp, MultisampleState, Operations,
+    Queue, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
+    RenderPipeline, RenderPipelineDescriptor, ShaderSource, StoreOp, TexelCopyBufferInfo,
+    TexelCopyTextureInfo, Texture, TextureAspect, TextureFormat, TextureUsages, TextureView,
+    VertexState,
+};
+
+use crate::mesh::{GpuMesh, vertex_layout};
+
+/// Сторона превью — согласована с тайлом сетки браузера (128² RGBA).
+pub const PREVIEW_SIZE: u32 = 128;
+
+/// Пайплайн + цели превью. Создаётся лениво при первом запросе.
+pub struct Preview {
+    pipeline: RenderPipeline,
+    uniform: Buffer,
+    bind_group: wgpu::BindGroup,
+    color: (Texture, TextureView),
+    depth_view: TextureView,
+}
+
+impl Preview {
+    pub fn new(device: &Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("preview"),
+            source: ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "../../../shaders/preview.wgsl"
+            ))),
+        });
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("preview bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(64),
+                },
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("preview layout"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("preview"),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                // Движок оборачивает лейауты в Some (wgpu 30).
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba8UnormSrgb,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            // Без cull-режима: превью не зависит от winding файлов glTF.
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let uniform = device.create_buffer(&BufferDescriptor {
+            label: Some("preview uniforms"),
+            size: 64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("preview bind group"),
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+
+        let color = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("preview color"),
+            size: Extent3d { width: PREVIEW_SIZE, height: PREVIEW_SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // sRGB-цель: readback даёт гамма-кодированные байты для egui.
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color.create_view(&Default::default());
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("preview depth"),
+            size: Extent3d { width: PREVIEW_SIZE, height: PREVIEW_SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TextureFormat::Depth24Plus,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_view = depth.create_view(&Default::default());
+        Self { pipeline, uniform, bind_group, color: (color, color_view), depth_view }
+    }
+
+    /// Рендер меша и выгрузка кадра (RGBA8, PREVIEW_SIZE²). Блокирует
+    /// вызывающий поток на readback — вызывать с ограничением на кадр.
+    pub fn render(&self, device: &Device, queue: &Queue, mesh: &GpuMesh, center: [f32; 3], radius: f32) -> Vec<u8> {
+        // Орбит-камера: возвышение 28°, азимут 40°, дистанция 2.6 радиуса —
+        // модель целиком в кадре при FOV 45°.
+        let radius = radius.max(1e-3);
+        let dist = radius * 2.6;
+        let (yaw, pitch) = (40f32.to_radians(), 28f32.to_radians());
+        let dir = Vec3::new(pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos());
+        let eye = Vec3::from(center) + dir * dist;
+        let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::from(center), Vec3::Y);
+        let proj =
+            glam::camera::rh::proj::directx::perspective(45f32.to_radians(), 1.0, radius * 0.05, dist * 4.0);
+        let view_proj = proj * view;
+        let bytes: Vec<u8> = view_proj
+            .to_cols_array()
+            .iter()
+            .flat_map(|f| f.to_ne_bytes())
+            .collect();
+        queue.write_buffer(&self.uniform, 0, &bytes);
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mesh preview"),
+        });
+        {
+            let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("mesh preview"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &self.color.1,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color { r: 0.13, g: 0.14, b: 0.16, a: 1.0 }),
+                        store: StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.0),
+                        store: StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rpass.set_pipeline(&self.pipeline);
+            rpass.set_bind_group(0, &self.bind_group, &[]);
+            rpass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            rpass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+
+        // Readback: строка 128×4 = 512 Б — кратна требуемым 256 Б.
+        let row = (PREVIEW_SIZE * 4) as usize;
+        let readback = device.create_buffer(&BufferDescriptor {
+            label: Some("preview readback"),
+            size: (row * PREVIEW_SIZE as usize) as u64,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: &self.color.0,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: None,
+                },
+            },
+            Extent3d { width: PREVIEW_SIZE, height: PREVIEW_SIZE, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().expect("map callback").expect("map failed");
+        let data = readback.slice(..).get_mapped_range().expect("map failed");
+        // Строки уже выровнены (512 Б) — копия без снятия выравнивания.
+        data.to_vec()
+    }
+}

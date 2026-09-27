@@ -57,6 +57,8 @@ pub struct EditorUi {
     /// Фокус ввода egui на ПРОШЛОМ кадре: пропуск Key-событий в egui
     /// (текстовое поле поиска браузера) с лагом в один кадр.
     wants_keyboard_prev: bool,
+    /// Готовые 3D-превью мешей (этап 9c): общее хранилище с рендер-потоком.
+    previews: crate::content_browser::PreviewStore,
 }
 
 /// Состояние сессии редактирования (этап 5): выделение, история, файл.
@@ -82,7 +84,7 @@ pub struct EditorSession {
 }
 
 impl EditorUi {
-    pub fn new(window: &Window) -> Self {
+    pub fn new(window: &Window, previews: crate::content_browser::PreviewStore) -> Self {
         let ctx = Context::default();
         let state = State::new(
             ctx.clone(),
@@ -96,6 +98,7 @@ impl EditorUi {
             ctx,
             state,
             wants_keyboard_prev: false,
+            previews,
             session: EditorSession {
                 visible: true,
                 selected: None,
@@ -147,6 +150,8 @@ impl EditorUi {
         };
 
         let mut raw = self.state.take_egui_input(window);
+        // Хранилище превью для замыкания (self.ctx занят run_ui).
+        let previews = std::sync::Arc::clone(&self.previews);
         // Панель без текстового ввода, ПОКА нет фокуса: клавиатура egui
         // нужна только живому TextEdit (поиск браузера, путь сцены) — иначе
         // Tab двигал бы фокус по кнопкам, а Space/Enter нажимали бы их.
@@ -177,7 +182,7 @@ impl EditorUi {
             // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
             if session.browser.open {
                 session.browser.win_px = win_px;
-                crate::content_browser::browser_ui(ctx, world, session);
+                crate::content_browser::browser_ui(ctx, world, session, &previews);
             }
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).

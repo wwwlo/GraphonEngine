@@ -319,7 +319,13 @@ impl App {
             .map(|i| i as u32);
 
         if let Some(render) = &self.render {
-            render.send(Job::Frame { snapshot: Box::new(snapshot), photo, ui });
+            // Очередь 3D-превью браузера (этап 9c) — в тот же кадр.
+            let preview_requests = self
+                .editor
+                .as_mut()
+                .map(|e| e.session.browser.take_preview_requests())
+                .unwrap_or_default();
+            render.send(Job::Frame { snapshot: Box::new(snapshot), photo, ui, previews: preview_requests });
         }
         // Без request_redraw(): следующий кадр закажет рендер-поток после
         // present (render-driven пейсинг) — главный цикл спит до тех пор.
@@ -482,10 +488,19 @@ impl ApplicationHandler for App {
             .unwrap_or(1.0);
         // Surface обязан родиться на главном потоке (raw-хендлы окна).
         let (instance, surface) = graphon_gfx::Gfx::create_surface(window.clone());
-        let render =
-            RenderThread::spawn(surface, instance, window.clone(), INITIAL_SIZE, render_scale);
+        // Готовые 3D-превью мешей (этап 9c): общее хранилище редактора и
+        // рендер-потока.
+        let previews: graphon_app::content_browser::PreviewStore = Default::default();
+        let render = RenderThread::spawn(
+            surface,
+            instance,
+            window.clone(),
+            INITIAL_SIZE,
+            render_scale,
+            Arc::clone(&previews),
+        );
 
-        self.editor = Some(graphon_app::editor::EditorUi::new(&window));
+        self.editor = Some(graphon_app::editor::EditorUi::new(&window, previews));
         // Путь сохранения по умолчанию — откуда сцена загружена.
         if let Some(editor) = &mut self.editor {
             editor.session.scene_path = if self.world.scene_path.is_empty() {

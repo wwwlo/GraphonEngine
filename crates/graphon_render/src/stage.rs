@@ -497,6 +497,8 @@ pub struct Renderer {
     pt_prev_key: Option<u64>,
     /// Масштаб внутреннего рендера (фаза 3: апскейл; 1.0 = натив).
     render_scale: f32,
+    /// Оффскрин-превью мешей для Content Browser (этап 9c), лениво.
+    preview: Option<crate::preview::Preview>,
 }
 
 impl Renderer {
@@ -526,7 +528,34 @@ impl Renderer {
             prev_csm: None,
             pt_prev_key: None,
             render_scale: scale,
+            preview: None,
         }
+    }
+
+    /// Превью меша для Content Browser (этап 9c): рендер в оффскрин 128²
+    /// и выгрузка RGBA8. Блокирует на readback — рендер-поток ограничивает
+    /// число запросов за кадр. None — id вне библиотеки.
+    pub fn render_preview(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        library: &MeshLibrary,
+        id: MeshId,
+    ) -> Option<Vec<u8>> {
+        if id.0 as usize >= library.len() {
+            return None;
+        }
+        self.resources.ensure_meshes(device, library);
+        let asset = library.asset(id);
+        let gpu = self.resources.mesh(id);
+        let preview = match self.preview.as_ref() {
+            Some(p) => p,
+            None => {
+                self.preview = Some(crate::preview::Preview::new(device));
+                self.preview.as_ref().unwrap()
+            }
+        };
+        Some(preview.render(device, queue, gpu, asset.bounds_center, asset.bounds_radius))
     }
 
     /// Прогоняет все стадии и возвращает командный буфер кадра.

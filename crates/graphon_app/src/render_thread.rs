@@ -9,19 +9,24 @@ use std::time::{Duration, Instant};
 use winit::window::Window;
 
 use graphon_gfx::Gfx;
+use graphon_render::mesh::MeshId;
 use graphon_render::{RenderSnapshot, Renderer};
 
+use crate::content_browser::{PREVIEW_SIZE, PreviewStore};
 use crate::editor::UiFrame;
 
 /// Задание рендер-потоку.
 pub enum Job {
     /// Кадр: owned-снапшот (extract уже сделан на главном потоке); `photo` —
     /// сохранить кадр в PNG (фототест теней, клавиши P/T); `ui` — готовые
-    /// примитивы панели редактора (этап 2), рисуются поверх сцены.
+    /// примитивы панели редактора (этап 2), рисуются поверх сцены;
+    /// `previews` — запросы 3D-превью мешей (id, имя) для Content Browser
+    /// (этап 9c), обрабатываются ≤2 за кадр.
     Frame {
         snapshot: Box<RenderSnapshot>,
         photo: Option<std::path::PathBuf>,
         ui: Option<UiFrame>,
+        previews: Vec<(u32, String)>,
     },
     /// Окно изменило размер.
     Resize(u32, u32),
@@ -42,11 +47,12 @@ impl RenderThread {
         window: Arc<Window>,
         initial: (u32, u32),
         render_scale: f32,
+        previews: PreviewStore,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         let handle = std::thread::Builder::new()
             .name("graphon-render".into())
-            .spawn(move || run(rx, surface, instance, window, initial, render_scale))
+            .spawn(move || run(rx, surface, instance, window, initial, render_scale, previews))
             .expect("не удалось запустить рендер-поток");
         Self { tx: Some(tx), handle: Some(handle) }
     }
@@ -77,6 +83,7 @@ fn run(
     window: Arc<Window>,
     initial: (u32, u32),
     render_scale: f32,
+    previews: PreviewStore,
 ) {
     // Surface создан на главном потоке; адаптер/устройство — уже здесь.
     let mut gfx = Gfx::new(instance, surface, initial.0, initial.1);
@@ -114,7 +121,7 @@ fn run(
                 window.request_redraw();
             }
             Job::Exit => return,
-            Job::Frame { snapshot, photo, ui } => {
+            Job::Frame { snapshot, photo, ui, previews: requests } => {
                 let frame = match gfx.acquire_frame() {
                     wgpu::CurrentSurfaceTexture::Success(f)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -160,6 +167,29 @@ fn run(
                     paint_ui(&mut egui_renderer, &gfx, &target, size, ui);
                 }
                 gfx.queue.present(frame);
+
+                // 3D-превью мешей Content Browser (этап 9c): не более двух
+                // за кадр — readback синхронный, очередь (≤ мешей в сцене)
+                // исчерпывается за несколько кадров без рывков темпа.
+                for (id, name) in requests.iter().take(2) {
+                    let ready = previews.lock().unwrap().contains_key(name);
+                    if ready {
+                        continue;
+                    }
+                    if let Some(rgba) = renderer.render_preview(
+                        &gfx.device,
+                        &gfx.queue,
+                        &snapshot.meshes,
+                        MeshId(*id),
+                    ) {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [PREVIEW_SIZE, PREVIEW_SIZE],
+                            &rgba,
+                        );
+                        previews.lock().unwrap().insert(name.clone(), image);
+                    }
+                }
+
                 // Кадр на экране — можно готовить следующий: темп кадра
                 // задаёт vsync, очередь в канале не растёт.
                 window.request_redraw();

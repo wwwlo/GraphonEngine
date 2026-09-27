@@ -10,6 +10,7 @@ pub mod csm;
 pub mod debug_view;
 pub mod draw_list;
 pub mod mesh;
+pub mod preview;
 pub mod passes {
     pub mod blit;
     pub mod cull;
@@ -107,6 +108,7 @@ mod tests {
             ("indirect_apply.wgsl", include_str!("../../../shaders/indirect_apply.wgsl")),
             ("glass.wgsl", include_str!("../../../shaders/glass.wgsl")),
             ("outline.wgsl", include_str!("../../../shaders/outline.wgsl")),
+            ("preview.wgsl", include_str!("../../../shaders/preview.wgsl")),
         ] {
             let resolved = resources::resolve_imports(src);
             naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| panic!("{name}: {e}"));
