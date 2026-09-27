@@ -594,6 +594,8 @@ enum Command {
     Ambient { sky_before: Vec3, sky_after: Vec3, ground_before: Vec3, ground_after: Vec3 },
     /// Правка эмиттера звука (этап 11c): было → стало.
     Emitter { idx: usize, before: AudioEmitter, after: AudioEmitter },
+    /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
+    EmitterAdd { idx: usize, emitter: AudioEmitter },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
     AudioSettings { before: AudioSettings, after: AudioSettings },
     /// Добавление (undo — удалить по индексу, redo — вставить обратно).
@@ -634,6 +636,18 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
         Command::Emitter { idx, ref before, ref after } => {
             let slot = world.emitters.get_mut(idx).ok_or("эмиттер вне сцены")?;
             *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::EmitterAdd { idx, ref emitter } => {
+            if undo {
+                if idx >= world.emitters.len() {
+                    return Err("индекс эмиттера вне сцены".into());
+                }
+                world.emitters.remove(idx);
+            } else if idx > world.emitters.len() {
+                return Err("индекс эмиттера вне сцены".into());
+            } else {
+                world.emitters.insert(idx, emitter.clone());
+            }
         }
         Command::AudioSettings { ref before, ref after } => {
             world.audio = if undo { before.clone() } else { after.clone() };
@@ -891,6 +905,46 @@ impl EditorSession {
         self.push(Command::Edit { idx, before, after });
         world.touch();
         log::info!("[{}] текстура → {}", idx, world.textures.name_of(layer));
+    }
+
+    /// Спавн эмиттера звука в точке дропа (этап 11d): луч в землю, как у
+    /// мешей; нейтральные параметры звука, цикл. Одиночная undo-команда.
+    pub fn spawn_emitter_at(
+        &mut self,
+        world: &mut World,
+        screen_px: (f32, f32),
+        viewport_px: (u32, u32),
+        buffer: &str,
+        label: &str,
+    ) {
+        let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
+        let on_ground = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.6, dz))
+            .unwrap_or_else(|| {
+                let eye = world.camera_position();
+                let dir = (world.camera_target - eye).normalize_or_zero();
+                eye + dir * 3.0
+            });
+        self.spawned += 1;
+        let emitter = AudioEmitter {
+            name: format!("Звук {}", self.spawned),
+            buffer: buffer.to_string(),
+            attach: None,
+            pos: on_ground,
+            gain: 1.0,
+            pitch: 1.0,
+            looping: true,
+            reference_distance: 1.0,
+            max_distance: 100.0,
+            send_reverb: 0.7,
+            send_echo: 0.0,
+            occlusion: 0.0,
+        };
+        let idx = world.emitters.len();
+        world.emitters.push(emitter.clone());
+        self.push(Command::EmitterAdd { idx, emitter: emitter.clone() });
+        world.touch();
+        log::info!("эмиттер «{label}» → [{idx}] {} в {:?}", emitter.name, on_ground);
     }
 
     /// Дублирование выделенного: копия со сдвигом +0.6 по XZ и «(копия)».
@@ -1806,6 +1860,34 @@ mod tests {
         session.redo(&mut world);
         assert_eq!(world.audio.reverb_preset, P::Stadium);
         assert_eq!(world.audio.reverb_wet, 0.9);
+    }
+
+    /// Спавн эмиттера из Content Browser (этап 11d): emitter появляется,
+    /// undo удаляет ровно его, redo возвращает.
+    #[test]
+    fn spawn_emitter_undo_redo() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let before_count = world.emitters.len();
+
+        session.spawn_emitter_at(
+            &mut world,
+            (100.0, 100.0),
+            (1280, 720),
+            "assets/sounds/x.wav",
+            "x.wav",
+        );
+        assert_eq!(world.emitters.len(), before_count + 1);
+        let spawned = world.emitters.last().unwrap().clone();
+        assert_eq!(spawned.buffer, "assets/sounds/x.wav");
+        assert!(spawned.looping && spawned.attach.is_none());
+
+        session.undo(&mut world);
+        assert_eq!(world.emitters.len(), before_count, "undo удалил эмиттер");
+
+        session.redo(&mut world);
+        assert_eq!(world.emitters.len(), before_count + 1);
+        assert_eq!(world.emitters.last().unwrap().name, spawned.name, "redo вернул эмиттер");
     }
 
     /// Undo солнца и заполняющего света (этап 8).

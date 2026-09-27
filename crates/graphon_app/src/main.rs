@@ -332,6 +332,15 @@ impl App {
                 .as_mut()
                 .map(|e| e.session.browser.take_preview_requests())
                 .unwrap_or_default();
+            // Play/stop превью звука (этап 11d) — прямиком аудиосистеме.
+            let sound_requests = self
+                .editor
+                .as_mut()
+                .map(|e| e.session.browser.take_sound_requests())
+                .unwrap_or_default();
+            for key in sound_requests {
+                self.audio.toggle_preview(&key);
+            }
             render.send(Job::Frame { snapshot: Box::new(snapshot), photo, ui, previews: preview_requests });
         }
         // Без request_redraw(): следующий кадр закажет рендер-поток после

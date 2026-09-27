@@ -60,6 +60,8 @@ pub enum AssetKind {
     Texture,
     /// Сцена RON.
     Scene,
+    /// WAV — на диске; двойной клик — превью, драг — эмиттер (этап 11d).
+    Sound,
 }
 
 /// Запись листинга: имя, путь относительно корня (с «/»), тип.
@@ -80,6 +82,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gltf" | "glb" => Some(AssetKind::Mesh),
         "png" => Some(AssetKind::Texture),
         "ron" => Some(AssetKind::Scene),
+        "wav" => Some(AssetKind::Sound),
         _ => None,
     }
 }
@@ -90,6 +93,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::Mesh => "meshes",
         AssetKind::Texture => "textures",
         AssetKind::Scene => "scenes",
+        AssetKind::Sound => "sounds",
         AssetKind::Folder => "",
     }
 }
@@ -231,13 +235,15 @@ pub fn unique_dest(dir: &Path, file_name: &str) -> PathBuf {
     candidate // крайне маловероятно; затирание — меньшее зло
 }
 
-/// Груз для перетаскивания тайла меша в вьюпорт.
+/// Груз для перетаскивания тайла ассета в вьюпорт.
 #[derive(Clone)]
 struct DragAsset {
-    /// Ключ библиотеки («cube», «file:meshes/x.glb#Body»).
+    /// Ключ библиотеки («cube», «file:meshes/x.glb#Body», «assets/sounds/x.wav»).
     key: String,
     /// Отображаемое имя — подпись у курсора при перетаскивании.
     label: String,
+    /// Тип — дроп ведёт себя по-разному: меш спавнит объект, звук — эмиттер.
+    kind: AssetKind,
 }
 
 // ─── Состояние панели ────────────────────────────────────────────────────
@@ -277,12 +283,20 @@ pub struct Browser {
     preview_requests: Vec<(u32, String)>,
     /// Ключи, уже отправленные на рендер превью (без повторных запросов).
     pending_previews: HashSet<String>,
+    /// Очередь play/stop превью звука (ключи буферов) — аудиосистеме через
+    /// main.rs (этап 11d): двойной клик по WAV-тайлу.
+    sound_requests: Vec<String>,
 }
 
 impl Browser {
     /// Drain очереди запросов превью (кадр main.rs → Job::Frame).
     pub fn take_preview_requests(&mut self) -> Vec<(u32, String)> {
         std::mem::take(&mut self.preview_requests)
+    }
+
+    /// Drain очереди play/stop превью звука (кадр main.rs → аудиосистема).
+    pub fn take_sound_requests(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.sound_requests)
     }
 
     /// Смена показанной папки: сброс поиска и листинга.
@@ -553,6 +567,29 @@ fn entry_tiles(
                 session.load_scene(world);
             }
         }
+        AssetKind::Sound => {
+            let rel = e.rel.clone();
+            // Ключ буфера — как при импорте («assets/sounds/x.wav»).
+            let key = format!("{ROOT}/{rel}");
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+                paint_sound_big(p, r);
+            });
+            // Двойной клик — play/stop превью (аудиосистеме через main.rs).
+            if resp.double_clicked() {
+                session.browser.sound_requests.push(key.clone());
+            }
+            // Драг — груз для DnD: дроп в вьюпорт спавнит эмиттер.
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset { key, label: e.name.clone(), kind: AssetKind::Sound },
+                );
+            }
+            if resp.drag_stopped() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                drop_payload(ui, world, session, pos);
+            }
+        }
     }
 }
 
@@ -613,7 +650,7 @@ fn mesh_tile_actions(
     if resp.drag_started() {
         egui::DragAndDrop::set_payload(
             ui.ctx(),
-            DragAsset { key: key.to_string(), label: label.to_string() },
+            DragAsset { key: key.to_string(), label: label.to_string(), kind: AssetKind::Mesh },
         );
     }
     if resp.drag_stopped() {
@@ -627,7 +664,8 @@ fn mesh_tile_actions(
 }
 
 /// Дроп груза: над вьюпортом — спавн в точке курсора (луч в землю);
-/// над панелью — отмена перетаскивания.
+/// над панелью — отмена перетаскивания. Меш спавнит объект, звук —
+/// эмиттер (этап 11d).
 fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, pos: Option<Pos2>) {
     let drag = egui::DragAndDrop::payload::<DragAsset>(ui.ctx());
     egui::DragAndDrop::clear_payload(ui.ctx());
@@ -641,12 +679,12 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     }
     let ppp = ui.ctx().pixels_per_point();
     let (w, h) = session.browser.win_px;
-    session.spawn_mesh_at(
-        world,
-        (pos.x * ppp, pos.y * ppp),
-        (w.max(1.0) as u32, h.max(1.0) as u32),
-        &drag.key,
-    );
+    let screen = (pos.x * ppp, pos.y * ppp);
+    let viewport = (w.max(1.0) as u32, h.max(1.0) as u32);
+    match drag.kind {
+        AssetKind::Sound => session.spawn_emitter_at(world, screen, viewport, &drag.key, &drag.label),
+        _ => session.spawn_mesh_at(world, screen, viewport, &drag.key),
+    }
 }
 
 /// Миниатюра PNG (ленивый decode + GPU-текстура, оба кэшируются по rel).
@@ -713,7 +751,7 @@ fn builtin_tiles(
 /// библиотеки мира (меш — все меши файла, текстура — слой, сцена — файл).
 fn import_files(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
-        .add_filter("Ассеты (glTF, PNG, RON)", &["gltf", "glb", "png", "ron"])
+        .add_filter("Ассеты (glTF, PNG, RON, WAV)", &["gltf", "glb", "png", "ron", "wav"])
         .set_title("Импорт ассетов")
         .pick_files()
     else {
@@ -788,6 +826,27 @@ fn import_one(world: &mut World, src: &Path) -> bool {
         }
         // Сцена — только файл на диске (двойной клик загружает).
         AssetKind::Scene => {}
+        // Звук (этап 11d): декод в библиотеку мира (ключ = путь, как у
+        // текстур); битый WAV — файл остаётся на диске, в библиотеку не идёт.
+        AssetKind::Sound => match graphon_audio::buffer::load_wav(&dest) {
+            Ok(asset) => {
+                log::info!(
+                    "звук «{rel}»: {:.2} сек, {} кан.",
+                    asset.duration_secs(),
+                    asset.channels
+                );
+                Arc::make_mut(&mut world.audio_buffers).push(
+                    format!("{ROOT}/{rel}"),
+                    asset.samples,
+                    asset.freq,
+                    asset.channels,
+                );
+            }
+            Err(e) => {
+                log::warn!("импорт {rel}: {e}");
+                return false;
+            }
+        },
         AssetKind::Folder => unreachable!("classify не возвращает Folder для файлов"),
     }
     world.touch();
@@ -921,6 +980,35 @@ fn paint_tex_placeholder(p: &egui::Painter, rect: Rect) {
     );
 }
 
+/// Иконка звука: нота с волной-хвостом (этап 11d).
+fn paint_sound_big(p: &egui::Painter, rect: Rect) {
+    let note = Color32::from_rgb(0xc8, 0x9b, 0x3c);
+    let c = rect.center();
+    // Головка ноты (эллипс) + штиль.
+    p.circle_filled(egui::pos2(c.x - 8.0, c.y + 12.0), 7.0, note);
+    p.line_segment(
+        [
+            egui::pos2(c.x - 1.5, c.y + 10.0),
+            egui::pos2(c.x - 1.5, c.y - 16.0),
+        ],
+        Stroke::new(3.0, note),
+    );
+    // Флаг штиля.
+    p.line_segment(
+        [egui::pos2(c.x - 1.5, c.y - 16.0), egui::pos2(c.x + 10.0, c.y - 8.0)],
+        Stroke::new(3.0, note),
+    );
+    // Волна справа — «звучит».
+    let mut prev = egui::pos2(c.x + 12.0, c.y);
+    for i in 1..=12 {
+        let x = c.x + 12.0 + i as f32 * 2.5;
+        let y = c.y + (i % 2 * 2 - 1) as f32 * (10.0 - i as f32 * 0.6);
+        let next = egui::pos2(x, y);
+        p.line_segment([prev, next], Stroke::new(1.5, GHOST));
+        prev = next;
+    }
+}
+
 /// Миниатюра по центру тайла с сохранением пропорций.
 fn paint_image(p: &egui::Painter, rect: Rect, texture: egui::TextureId, w: f32, h: f32) {
     let area = rect.shrink(10.0);
@@ -988,6 +1076,8 @@ mod tests {
     #[test]
     fn classify_by_extension() {
         assert_eq!(classify("crystal.gltf"), Some(AssetKind::Mesh));
+        assert_eq!(classify("w.wav"), Some(AssetKind::Sound), "WAV — звук (11d)");
+        assert_eq!(subdir_of(AssetKind::Sound), "sounds");
         assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
         assert_eq!(classify("grid.png"), Some(AssetKind::Texture));
         assert_eq!(classify("demo.ron"), Some(AssetKind::Scene));

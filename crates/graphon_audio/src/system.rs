@@ -176,6 +176,8 @@ pub struct AudioSystem {
     fx: Option<FxSlots>,
     /// Последние ПРИМЕНЁННЫЕ настройки слотов: ре-конфиг только при смене.
     applied: Option<AudioSettings>,
+    /// Превью Content Browser: (ключ, источник); новый запрос гасит прежний.
+    preview: Option<(String, ffi::ALuint)>,
 }
 
 impl AudioSystem {
@@ -222,6 +224,7 @@ impl AudioSystem {
             missing_warned: HashSet::new(),
             fx,
             applied: None,
+            preview: None,
         }
     }
 
@@ -277,6 +280,49 @@ impl AudioSystem {
             self.applied = Some(settings);
         }
         self.sync_emitters(&api, frame);
+        self.retire_preview(&api);
+    }
+
+    /// Превью Content Browser (11d): клик по тайлу — играть; повторный клик
+    /// по тому же тайлу — стоп; другой тайл — перезапуск на нём.
+    pub fn toggle_preview(&mut self, key: &str) {
+        if self.device.is_none() {
+            return;
+        }
+        let Ok(api) = ffi::api() else { return };
+        if let Some((playing, src)) = self.preview.take() {
+            unsafe {
+                (api.alSourceStop)(src);
+                (api.alSourcei)(src, consts::AL_BUFFER, 0);
+                (api.alDeleteSources)(1, &src);
+            }
+            if playing == key {
+                return; // тот же тайл — это просто «стоп»
+            }
+        }
+        let Some(buf) = self.buffer_for(key) else { return };
+        let mut src = 0u32;
+        unsafe {
+            (api.alGenSources)(1, &mut src);
+            (api.alSourcei)(src, consts::AL_BUFFER, buf as ffi::ALint);
+            (api.alSourcePlay)(src);
+        }
+        self.preview = Some((key.to_string(), src));
+    }
+
+    /// Окончавшее превью удаляется в очередном кадре.
+    fn retire_preview(&mut self, api: &ffi::Api) {
+        let Some((_, src)) = &self.preview else { return };
+        let mut state: ffi::ALint = 0;
+        unsafe { (api.alGetSourcei)(*src, consts::AL_SOURCE_STATE, &mut state) };
+        if state == consts::AL_STOPPED {
+            if let Some((_, src)) = self.preview.take() {
+                unsafe {
+                    (api.alSourcei)(src, consts::AL_BUFFER, 0);
+                    (api.alDeleteSources)(1, &src);
+                }
+            }
+        }
     }
 
     /// Применение настроек к эффект-слотам (реверб-пресет + wet, эхо).
@@ -591,6 +637,13 @@ impl Drop for AudioSystem {
             unsafe { (api.alDeleteBuffers)(1, buf) };
         }
         self.buffers.clear();
+        if let Some((_, src)) = self.preview.take() {
+            unsafe {
+                (api.alSourceStop)(src);
+                (api.alSourcei)(src, consts::AL_BUFFER, 0);
+                (api.alDeleteSources)(1, &src);
+            }
+        }
         if let (Some(fx), Some(efx)) = (self.fx.as_ref(), efx) {
             unsafe {
                 (efx.alAuxiliaryEffectSloti)(
