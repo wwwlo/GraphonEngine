@@ -128,6 +128,8 @@ struct App {
     photo_seq: Option<(VecDeque<SeqStep>, u32)>,
     /// Текущие модификаторы клавиатуры (Shift+Tab — режим назад).
     mods: ModifiersState,
+    /// Файловый вотчер assets/ (этап 15d): авто-реимпорт внешних правок.
+    watcher: Option<graphon_app::watcher::Watcher>,
 }
 
 impl App {
@@ -162,6 +164,9 @@ impl App {
             pending_photo: None,
             photo_seq: None,
             mods: ModifiersState::empty(),
+            watcher: graphon_app::watcher::Watcher::spawn(std::path::Path::new(
+                graphon_app::asset_ids::ASSETS_ROOT,
+            )),
         }
     }
 
@@ -302,6 +307,39 @@ impl App {
 
         let size = window.inner_size();
         let aspect = size.width as f32 / size.height.max(1) as f32;
+
+        // Вотчер ассетов (этап 15d): пачка затихших событий → реимпорт
+        // изменившихся ассетов на месте / структурный рескан, до сборки UI —
+        // браузер и панели видят свежие библиотеки уже этим кадром.
+        let watcher_events = self
+            .watcher
+            .as_mut()
+            .map(|w| w.drain())
+            .unwrap_or_default();
+        if !watcher_events.is_empty() {
+            let mut structural = false;
+            for event in watcher_events {
+                match event {
+                    graphon_app::watcher::AssetEvent::Changed(rel) => {
+                        if let Err(e) = self.world.reimport_asset(&rel) {
+                            log::warn!("{e}");
+                        }
+                        if let Some(editor) = &mut self.editor {
+                            editor.session.browser.invalidate_asset(&rel);
+                            editor.session.refs_dirty = true;
+                        }
+                    }
+                    graphon_app::watcher::AssetEvent::Structural => structural = true,
+                }
+            }
+            if structural {
+                self.world.rescan_assets();
+                if let Some(editor) = &mut self.editor {
+                    editor.session.browser.invalidate();
+                    editor.session.refs_dirty = true;
+                }
+            }
+        }
 
         // Панель редактора: кнопки мутируют мир до extract — изменения
         // (пауза, тени, debug-режим) уходят в рендер уже этим кадром.

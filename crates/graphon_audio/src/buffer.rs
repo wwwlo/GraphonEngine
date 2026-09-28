@@ -51,6 +51,24 @@ impl AudioLibrary {
         self.assets.len() - 1
     }
 
+    /// Замена содержимого по имени на месте (этап 15c, реимпорт): ключ
+    /// стабилен — эмиттеры не ремапятся; поколение растёт, AL-кэш
+    /// аудиосистемы пересоздаёт буфер. false — имя неизвестно.
+    pub fn replace(&mut self, name: &str, samples: Vec<f32>, freq: u32, channels: u32) -> bool {
+        assert!(
+            samples.len() % channels.max(1) as usize == 0,
+            "сэмплы кратны числу каналов"
+        );
+        let Some(asset) = self.assets.iter_mut().find(|a| a.name == name) else {
+            return false;
+        };
+        asset.samples = samples;
+        asset.freq = freq;
+        asset.channels = channels;
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
     pub fn len(&self) -> usize {
         self.assets.len()
     }
@@ -138,6 +156,24 @@ mod tests {
         assert_eq!(lib.id_of("нет"), None);
         // Стерео: длительность = кадры (16 сэмплов / 2 канала), не сэмплы.
         assert_eq!(lib.asset(1).duration_secs(), 8.0 / 44100.0);
+    }
+
+    /// replace (этап 15c): ключ стабилен, контент подменён, поколение
+    /// выросло (AL-кэш пересоздаст буфер); неизвестное имя — false.
+    #[test]
+    fn replace_bumps_version_keeps_key() {
+        let mut lib = AudioLibrary::default();
+        lib.push("assets/sounds/x.wav".into(), vec![0.0; 8], 44100, 1);
+        let v0 = lib.version();
+
+        assert!(lib.replace("assets/sounds/x.wav", vec![0.5; 16], 48000, 2));
+        assert_eq!(lib.id_of("assets/sounds/x.wav"), Some(0), "ключ стабилен");
+        assert_eq!(lib.version(), v0 + 1, "поколение выросло");
+        let asset = lib.asset(0);
+        assert_eq!((asset.freq, asset.channels, asset.samples.len()), (48000, 2, 16));
+
+        assert!(!lib.replace("нет.wav", vec![0.0; 8], 44100, 1));
+        assert_eq!(lib.version(), v0 + 1, "неудача поколение не двигает");
     }
 
     /// WAV туда-обратно (hound пишет, мы читаем): int16 и float32.

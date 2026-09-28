@@ -630,6 +630,9 @@ pub struct FrameResources {
     /// Число слоёв material_tex; растёт с библиотекой (`ensure_textures`).
     material_tex_layers: u32,
     textures_uploaded: usize,
+    /// Поколения слоёв, залитые в массив (этап 15c): несовпадение с
+    /// библиотекой — слой перезаливается (реимпорт текстуры на месте).
+    texture_gens: Vec<u64>,
     frame_group_compute: BindGroup,
     /// Геометрия кадра: storage-инстансы + регион списка видимых (динамиче-
     /// ский offset выбирает меш — группы всех мешей идентичны, поэтому
@@ -652,6 +655,9 @@ pub struct FrameResources {
     pub fog_grid: (u32, u32, u32),
 
     pub meshes: HashMap<MeshId, GpuMesh>,
+    /// Поколения мешей, залитые в GPU (этап 15c): несовпадение с
+    /// библиотекой — буферы пересоздаются (реимпорт меша на месте).
+    mesh_gens: HashMap<MeshId, u64>,
     pub linear_sampler: Sampler,
     pub comparison_sampler: Sampler,
 
@@ -2527,6 +2533,7 @@ impl FrameResources {
         // (см. ensure_meshes) — к первому кадру процедурные и файловые
         // залиты одинаково.
         let meshes: HashMap<MeshId, GpuMesh> = HashMap::new();
+        let mesh_gens: HashMap<MeshId, u64> = HashMap::new();
 
         let linear_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("linear"),
@@ -2672,6 +2679,7 @@ impl FrameResources {
             material_sampler,
             material_tex_layers: INITIAL_TEXTURE_LAYERS,
             textures_uploaded: 0,
+            texture_gens: Vec::new(),
             frame_group_compute,
             geometry_group,
             cull_group,
@@ -2689,6 +2697,7 @@ impl FrameResources {
             fog_volume_view,
             fog_grid,
             meshes,
+            mesh_gens,
             linear_sampler,
             comparison_sampler,
             rt,
@@ -3674,19 +3683,22 @@ impl FrameResources {
 
     /// Ленивое создание GPU-буферов мешей из библиотеки снапшота: новые
     /// (файловые) меши заливаются при первом появлении, дальше — кэш по id.
+    /// Реимпорт (этап 15c): выросло поколение меша — буферы пересоздаются.
     pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) {
         for i in 0..library.len() {
             let id = MeshId(i as u32);
-            if self.meshes.contains_key(&id) {
+            let asset = library.asset(id);
+            let uploaded = self.mesh_gens.get(&id).copied();
+            if uploaded == Some(asset.generation) {
                 continue;
             }
-            let asset = library.asset(id);
             let gpu = match &asset.skin {
                 // Скин-меш (этап 13c): + вторая vertex-запись JOINTS/WEIGHTS.
                 Some(skin) => asset.cpu.build_skinned(skin, device, &format!("mesh {}", asset.name)),
                 None => asset.cpu.build(device, &format!("mesh {}", asset.name)),
             };
             self.meshes.insert(id, gpu);
+            self.mesh_gens.insert(id, asset.generation);
         }
     }
 
@@ -3698,7 +3710,8 @@ impl FrameResources {
     /// Ленивая заливка слоёв текстурного массива из библиотеки снапшота
     /// (этап 7b): слой = индекс записи (0 — белый, заливается как прочие).
     /// Рост библиотеки сверх ёмкости пересоздаёт массив (кап снят, верх —
-    /// лимит устройства на texture array).
+    /// лимит устройства на texture array). Реимпорт (этап 15c):
+    /// выросло поколение слоя — слой перезаливается.
     pub fn ensure_textures(
         &mut self,
         device: &Device,
@@ -3741,6 +3754,7 @@ impl FrameResources {
             });
             // Массив новый — заливать все слои заново.
             self.textures_uploaded = 0;
+            self.texture_gens.clear();
             self.material_tex_layers = capacity;
             self.frame_group = Self::build_frame_group(
                 device,
@@ -3753,7 +3767,16 @@ impl FrameResources {
             );
         }
         let capacity = self.material_tex_layers as usize;
-        for i in self.textures_uploaded..library.len().min(capacity) {
+        let count = library.len().min(capacity);
+        for i in 0..count {
+            let gen = library.generation(i);
+            let uploaded = self.texture_gens.get(i).copied();
+            // Новый слой (выше textures_uploaded) или реимпортированный
+            // (поколение выросло) — заливаем.
+            let is_new = i >= self.textures_uploaded;
+            if !is_new && uploaded == Some(gen) {
+                continue;
+            }
             let rgba = &library.asset(i).rgba;
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -3774,9 +3797,13 @@ impl FrameResources {
                     depth_or_array_layers: 1,
                 },
             );
+            match self.texture_gens.get_mut(i) {
+                Some(slot) => *slot = gen,
+                None => self.texture_gens.insert(i, gen),
+            }
         }
-        self.textures_uploaded = library.len().min(capacity);
-    }
+        self.textures_uploaded = self.textures_uploaded.max(count);
+        }
 
     /// Группа compute-куллинга (чтение инстансов, запись cull-буфера).
     pub fn cull_group(&self) -> &BindGroup {

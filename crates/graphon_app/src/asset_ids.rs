@@ -1,9 +1,17 @@
 //! Реестр идентификаторов ассетов (этап 14a) — аналог Godot: у каждого
 //! файла ассета есть стабильный 64-битный uid; сцены ссылаются на ассеты
 //! парой «uid + путь». Источник истины — sidecar-файл `<файл>.meta`
-//! (YAML: uid + тип) рядом с ассетом, в git он попадает вместе с ассетом.
-//! Переименование/перемещение файла не ломает ссылки: uid переживает,
-//! устаревший путь в сцене — лишь фолбэк с предупреждением.
+//! (YAML: uid + тип + отпечаток содержимого) рядом с ассетом, в git он
+//! попадает вместе с ассетом. Переименование/перемещение файла не ломает
+//! ссылки: uid переживает, устаревший путь в сцене — лишь фолбэк с
+//! предупреждением.
+//!
+//! Этап 15a (ассет-система в духе Unigine): `.meta` дополнен отпечатком
+//! содержимого (fnv1a-хэш + размер + mtime) — по нему стартовый скан
+//! ([`crate::asset_db`]) и вотчер ловят внешние правки ассетов, а runtime-
+//! конверсии (.blend → GLB) проверяют свежесть без запуска Blender. Все
+//! новые поля — serde-default: .meta старого формата (только uid) остаётся
+//! валидным и добирает поля при первом скане.
 //!
 //! [`AssetRegistry`] — rebuildable-кэш в памяти: скан дерева assets/ на
 //! старте и после импорта (аналог guids.db Unigine, только без бинарного
@@ -25,7 +33,12 @@ use serde::{Deserialize, Serialize};
 /// Корень ассетов на диске (единая точка с Content Browser).
 pub const ASSETS_ROOT: &str = "assets";
 
-/// Тип ассета в .meta (диагностика и будущие фильтры; резолв не смотрит).
+/// Папка runtime-файлов (этап 15b, аналог data/.runtimes Unigine):
+/// конверсии source-ассетов (.blend → GLB) с именами-uid. Скрыта точкой
+/// в начале имени и исключена изо всех сканов/реестра/браузера.
+pub const RUNTIMES_DIR: &str = ".runtimes";
+
+/// Тип ассета в .meta (диагностика и фильтры браузера; резолв не смотрит).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MetaKind {
     Mesh,
@@ -59,6 +72,31 @@ pub fn meta_path_of(file: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// FNV-1a 64: стабильный хэш без зависимостей (DefaultHasher не даёт
+/// гарантии между версиями Rust, а отпечаток переживает перезапуски).
+pub fn fnv1a(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Настройки импорта ассета (этап 15a): расширяемый контейнер — поля
+/// добавляются serde-default'ом, старые .meta остаются валидными.
+/// Конкретные параметры появятся вместе с потребностями пайплайна.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct ImportSettings {}
+
+/// Отпечаток runtime-конверсии в .meta source-ассета: хэш source на момент
+/// последней успешной конверсии. Совпадает с текущим хэшем — runtime свеж,
+/// конверсию можно не повторять (и Blender не нужен).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RuntimeInfo {
+    pub hash: u64,
+}
+
 /// Содержимое .meta. Незнакомые поля при разборе пропускаются — формат
 /// расширяем вперёд.
 #[derive(Serialize, Deserialize)]
@@ -66,6 +104,37 @@ struct MetaFile {
     uid: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kind: Option<MetaKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hash: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mtime: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings: Option<ImportSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime: Option<RuntimeInfo>,
+}
+
+/// Прочитанная запись .meta (публичный вид для asset_db / blend / UI).
+#[derive(Clone, Debug)]
+pub struct MetaRecord {
+    pub uid: u64,
+    pub kind: Option<MetaKind>,
+    pub hash: Option<u64>,
+    pub size: Option<u64>,
+    pub mtime: Option<u64>,
+    pub settings: Option<ImportSettings>,
+    /// Хэш source на момент последней конверсии (только для .blend).
+    pub runtime_hash: Option<u64>,
+}
+
+/// Результат обновления .meta: свежая запись + признак того, что хэш
+/// содержимого изменился относительно записанного (внешняя правка).
+#[derive(Clone, Debug)]
+pub struct MetaRefresh {
+    pub record: MetaRecord,
+    pub hash_changed: bool,
 }
 
 /// Новый uid: splitmix64-финализатор над (время ^ счётчик ^ pid).
@@ -85,24 +154,146 @@ pub fn new_uid() -> u64 {
     if z == 0 { 1 } else { z }
 }
 
-/// Чтение uid из .meta (None — файла нет или он битый).
-fn read_uid(file: &Path) -> Option<u64> {
+/// Чтение .meta без записи (UI, проверка свежести runtime). None — файла
+/// нет или он битый.
+pub fn read_meta(file: &Path) -> Option<MetaRecord> {
     let text = fs::read_to_string(meta_path_of(file)).ok()?;
-    let meta: MetaFile = serde_yaml_ng::from_str(&text).ok()?;
-    (meta.uid != 0).then_some(meta.uid)
+    let m: MetaFile = serde_yaml_ng::from_str(&text).ok()?;
+    if m.uid == 0 {
+        return None;
+    }
+    Some(MetaRecord {
+        uid: m.uid,
+        kind: m.kind,
+        hash: m.hash,
+        size: m.size,
+        mtime: m.mtime,
+        settings: m.settings,
+        runtime_hash: m.runtime.map(|r| r.hash),
+    })
+}
+
+/// Хэш содержимого файла. None — файл не читается.
+fn hash_file(file: &Path) -> Option<u64> {
+    let bytes = fs::read(file).ok()?;
+    Some(fnv1a(&bytes))
+}
+
+/// Секунды mtime + размер файла (быстрый путь свежести).
+pub fn size_mtime(file: &Path) -> Option<(u64, u64)> {
+    let meta = file.metadata().ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some((meta.len(), mtime))
+}
+
+/// Обновить .meta ассета: прочитать (или завести uid), сверить отпечаток
+/// содержимого, при изменении — дописать новые поля. Хэш пересчитывается
+/// только когда mtime/размер не совпали с записанными (быстрый путь
+/// стартового скана). `hash_changed = true` — содержимое изменилось
+/// относительно записанного хэша (внешняя правка), первое индексирование
+/// свежего ассета её не ставит. None — файл не читается.
+pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
+    let existing = read_meta(file);
+    let uid = existing.as_ref().map_or_else(new_uid, |m| m.uid);
+    let (size, mtime) = size_mtime(file)?;
+    // Быстрый путь: mtime+size совпали — хэш из записи, файл не читаем.
+    let fast_hash = existing.as_ref().and_then(|m| match (m.hash, m.size, m.mtime) {
+        (Some(h), Some(s), Some(t)) if s == size && t == mtime => Some(h),
+        _ => None,
+    });
+    let (hash, hash_changed) = if let Some(h) = fast_hash {
+        (h, false)
+    } else {
+        let h = hash_file(file)?;
+        let changed = existing
+            .as_ref()
+            .and_then(|m| m.hash)
+            .is_some_and(|old| old != h);
+        (h, changed)
+    };
+    let needs_write = match &existing {
+        None => true,
+        Some(m) => {
+            m.hash != Some(hash)
+                || m.size != Some(size)
+                || m.mtime != Some(mtime)
+                || m.kind != Some(kind)
+        }
+    };
+    if needs_write {
+        let body = serde_yaml_ng::to_string(&MetaFile {
+            uid,
+            kind: Some(kind),
+            hash: Some(hash),
+            size: Some(size),
+            mtime: Some(mtime),
+            settings: existing.as_ref().and_then(|m| m.settings.clone()),
+            runtime: existing
+                .as_ref()
+                .and_then(|m| m.runtime_hash)
+                .map(|hash| RuntimeInfo { hash }),
+        })
+        .ok()?;
+        fs::write(meta_path_of(file), body).ok()?;
+    }
+    Some(MetaRefresh {
+        record: MetaRecord {
+            uid,
+            kind: Some(kind),
+            hash: Some(hash),
+            size: Some(size),
+            mtime: Some(mtime),
+            settings: existing.as_ref().and_then(|m| m.settings.clone()),
+            runtime_hash: existing.as_ref().and_then(|m| m.runtime_hash),
+        },
+        hash_changed,
+    })
+}
+
+/// Записать в .meta отпечаток успешной конверсии (этап 15b). .meta нет —
+/// заводится. false — записать не удалось.
+pub fn set_runtime_hash(file: &Path, hash: u64) -> bool {
+    let mut meta = read_meta(file).map_or_else(
+        || MetaFile {
+            uid: new_uid(),
+            kind: meta_kind_of(
+                file.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default(),
+            ),
+            hash: None,
+            size: None,
+            mtime: None,
+            settings: None,
+            runtime: None,
+        },
+        |m| MetaFile {
+            uid: m.uid,
+            kind: m.kind,
+            hash: m.hash,
+            size: m.size,
+            mtime: m.mtime,
+            settings: m.settings,
+            runtime: m.runtime_hash.map(|hash| RuntimeInfo { hash }),
+        },
+    );
+    meta.runtime = Some(RuntimeInfo { hash });
+    match serde_yaml_ng::to_string(&meta) {
+        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Err(_) => false,
+    }
 }
 
 /// Гарантировать .meta для файла: прочитать существующий или сгенерировать
 /// и записать новый. None — файл исчез/запись не удалась (не фатально:
 /// ассет живёт по пути, uid просто не выдаётся).
 pub fn ensure_uid(file: &Path, kind: MetaKind) -> Option<u64> {
-    if let Some(uid) = read_uid(file) {
-        return Some(uid);
-    }
-    let uid = new_uid();
-    let body = serde_yaml_ng::to_string(&MetaFile { uid, kind: Some(kind) }).ok()?;
-    fs::write(meta_path_of(file), body).ok()?;
-    Some(uid)
+    refresh_meta(file, kind).map(|r| r.record.uid)
 }
 
 /// Реестр uid ↔ путь (относительно корня ассетов, с «/»).
@@ -140,21 +331,24 @@ impl AssetRegistry {
     fn walk(&mut self, root: &Path, dir: &Path) {
         let Ok(read) = fs::read_dir(dir) else { return };
         for e in read.flatten() {
+            let Some(name) = e.file_name().into_string().ok() else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
             if ft.is_dir() {
+                // Runtime-конверсии — служебная папка, в реестр не попадают.
+                if name == RUNTIMES_DIR {
+                    continue;
+                }
                 self.walk(root, &path);
                 continue;
             }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            let Some(kind) = meta_kind_of(name) else { continue };
-            let Some(uid) = ensure_uid(&path, kind) else { continue };
+            let Some(kind) = meta_kind_of(&name) else { continue };
+            let Some(refreshed) = refresh_meta(&path, kind) else { continue };
             let rel = match path.strip_prefix(root) {
                 Ok(p) => p.to_string_lossy().replace('\\', "/"),
                 Err(_) => continue,
             };
+            let uid = refreshed.record.uid;
             self.by_uid.insert(uid, rel.clone());
             self.by_path.insert(rel, uid);
         }
@@ -227,7 +421,7 @@ mod tests {
     }
 
     /// Скан собирает карту uid→путь с «/»-разделителями и отдаёт обе
-    /// стороны (path_of/uid_of).
+    /// стороны (path_of/uid_of); папка .runtimes исключена из скана.
     #[test]
     fn scan_maps_uids_to_root_relative_paths() {
         let t = TempDir::new("scan");
@@ -236,9 +430,12 @@ mod tests {
         let png = t.0.join("crate.png");
         std::fs::write(&glb, b"x").unwrap();
         std::fs::write(&png, b"x").unwrap();
+        // Runtime-папка с мешем: в реестр попасть не должна.
+        std::fs::create_dir_all(t.0.join(RUNTIMES_DIR).join("ab")).unwrap();
+        std::fs::write(t.0.join(RUNTIMES_DIR).join("ab/0123.glb"), b"x").unwrap();
 
         let reg = AssetRegistry::scan(&t.0);
-        assert_eq!(reg.len(), 2, "два ассета, .meta не считается");
+        assert_eq!(reg.len(), 2, "два ассета, .meta и .runtimes не считаются");
         let glb_uid = reg.uid_of("meshes/crate.glb").expect("glb в реестре");
         assert_eq!(reg.path_of(glb_uid), Some("meshes/crate.glb"));
         assert_ne!(reg.uid_of("crate.png"), Some(glb_uid), "у ассетов свои uid");
@@ -270,5 +467,69 @@ mod tests {
         assert_eq!(meta_kind_of("x.wav"), Some(MetaKind::Sound));
         assert_eq!(meta_kind_of("x.glb.meta"), None, "sidecar не ассет");
         assert_eq!(meta_kind_of("x.bin"), None);
+    }
+
+    /// FNV-1a 64 — известные векторы (спецификация хэша); переехал из
+    /// blend.rs (этап 15a: хэш теперь общий — им живёт .meta).
+    #[test]
+    fn fnv1a_known_vectors() {
+        assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
+        assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c);
+        assert_eq!(fnv1a(b"foobar"), 0x85944171f73967e8);
+    }
+
+    /// .meta старого формата (только uid) дополняется отпечатком при
+    /// первом refresh: uid переживает, hash_changed не ставится (это
+    /// индексирование, а не правка).
+    #[test]
+    fn legacy_meta_is_backfilled_without_stale() {
+        let t = TempDir::new("legacy");
+        let file = t.0.join("model.glb");
+        std::fs::write(&file, b"content-v1").unwrap();
+        std::fs::write(meta_path_of(&file), "uid: 1234567890\nkind: Mesh\n").unwrap();
+
+        let r = refresh_meta(&file, MetaKind::Mesh).expect("refresh");
+        assert_eq!(r.record.uid, 1234567890, "uid сохранён");
+        assert!(!r.hash_changed, "первое индексирование — не правка");
+        assert_eq!(r.record.hash, Some(fnv1a(b"content-v1")));
+
+        // Файл не менялся — повторный refresh по mtime-быстрому пути,
+        // hash_changed по-прежнему false.
+        let r2 = refresh_meta(&file, MetaKind::Mesh).expect("refresh 2");
+        assert!(!r2.hash_changed);
+        assert_eq!(r2.record.hash, r.record.hash);
+    }
+
+    /// Внешняя правка файла: hash_changed = true, новый хэш записан,
+    /// settings переживают обновление.
+    #[test]
+    fn refresh_detects_external_edit() {
+        let t = TempDir::new("edit");
+        let file = t.0.join("model.glb");
+        std::fs::write(&file, b"content-v1").unwrap();
+        let first = refresh_meta(&file, MetaKind::Mesh).expect("первый");
+        assert!(!first.hash_changed);
+
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(&file, b"content-v2-longer").unwrap();
+        let second = refresh_meta(&file, MetaKind::Mesh).expect("второй");
+        assert!(second.hash_changed, "правка поймана");
+        assert_eq!(second.record.hash, Some(fnv1a(b"content-v2-longer")));
+        assert_ne!(first.record.hash, second.record.hash);
+    }
+
+    /// set_runtime_hash записывает отпечаток конверсии и переживает
+    /// последующий refresh (runtime-поля не теряются).
+    #[test]
+    fn runtime_hash_round_trip() {
+        let t = TempDir::new("runtime");
+        let file = t.0.join("scene.blend");
+        std::fs::write(&file, b"blend").unwrap();
+        let r = refresh_meta(&file, MetaKind::Mesh).expect("refresh");
+        assert!(set_runtime_hash(&file, r.record.hash.unwrap()), "запись");
+        let meta = read_meta(&file).expect("чтение");
+        assert_eq!(meta.runtime_hash, r.record.hash, "runtime-хэш записан");
+        let again = refresh_meta(&file, MetaKind::Mesh).expect("refresh после");
+        assert_eq!(again.record.runtime_hash, r.record.hash, "поле пережило");
     }
 }

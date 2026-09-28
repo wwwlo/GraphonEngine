@@ -1,0 +1,229 @@
+//! Индекс ссылок ассетов (этап 15f) — аналог «Show Assets Using This One»
+//! Unigine: скан всех `.ges`/`.gesp` дерева assets/, разбор готовым
+//! парсером сцен ([`crate::scene::SceneData::from_ges_str`]), два
+//! направления: `users_of` — в каких файлах используется ассет,
+//! `uses_of` — какие ассеты использует файл. Индекс rebuildable, как
+//! реестр: пересобирается лениво после пометки refs_dirty (импорт,
+//! вотчер).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::asset_ids::AssetRegistry;
+
+/// rel-пути в индексах — с «/», относительно корня ассетов (как всюду).
+#[derive(Default, Clone, Debug)]
+pub struct RefsIndex {
+    /// Ассет → сцены/префабы, которые его используют.
+    pub users_of: HashMap<String, Vec<String>>,
+    /// Сцена/префаб → используемые ассеты.
+    pub uses_of: HashMap<String, Vec<String>>,
+}
+
+impl RefsIndex {
+    /// Сборка индекса по дереву корня. Нечитаемые файлы пропускаются с
+    /// предупреждением (индекс — диагностика, не критический путь).
+    pub fn build(root: &Path) -> Self {
+        let mut index = Self::default();
+        let mut files = Vec::new();
+        walk_scenes(root, "", &mut files);
+        // Пустой реестр: резолв ссылок парсеру не нужен — берём сырые пути.
+        let empty = AssetRegistry::empty();
+        for rel in files {
+            let path = root.join(&rel);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                log::warn!("индекс ссылок: {rel} не читается");
+                continue;
+            };
+            let scene = match crate::scene::SceneData::from_ges_str(&text, &empty) {
+                Ok(scene) => scene,
+                Err(e) => {
+                    log::warn!("индекс ссылок: {rel} не разбирается как сцена: {e}");
+                    eprintln!("refs_index: {rel}: {e}");
+                    continue;
+                }
+            };
+            let mut uses: Vec<String> = Vec::new();
+            for key in scene.file_mesh_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
+            for key in scene.texture_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
+            for key in scene.audio_buffer_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
+            for inst in &scene.instances {
+                if let Some(asset) = asset_rel_from_key(&inst.source.path) {
+                    uses.push(asset);
+                }
+            }
+            uses.sort();
+            uses.dedup();
+            uses.retain(|a| a != &rel);
+            index.uses_of.insert(rel.clone(), uses.clone());
+            for asset in uses {
+                let users = index.users_of.entry(asset).or_default();
+                if !users.contains(&rel) {
+                    users.push(rel.clone());
+                }
+            }
+        }
+        index
+    }
+
+    /// Кто использует ассет (пусто — никто или ассет не в индексе).
+    pub fn users_of(&self, rel: &str) -> &[String] {
+        self.users_of.get(rel).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Что использует сцена/префаб.
+    pub fn uses_of(&self, rel: &str) -> &[String] {
+        self.uses_of.get(rel).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+/// Ключ библиотеки/ссылка → rel ассета: «file:meshes/x.glb#Имя» →
+/// «meshes/x.glb», «assets/textures/t.png» → «textures/t.png».
+/// Процедурные ключи и мусор — None.
+fn asset_rel_from_key(key: &str) -> Option<String> {
+    // Префикс file: может быть задвоен (ссылка «file:…» в path .ges) —
+    // срезаем все повторы.
+    let mut rest = key;
+    while let Some(r) = rest.strip_prefix("file:") {
+        rest = r;
+    }
+    let rel = rest.split('#').next().unwrap_or(rest);
+    let rel = rel.strip_prefix("assets/").unwrap_or(rel);
+    if rel.is_empty() || rel.starts_with("procedural:") {
+        return None;
+    }
+    Some(rel.replace('\\', "/"))
+}
+
+/// Обход дерева: только .ges/.gesp (служебные папки — по точке в начале
+/// имени, как в браузере).
+fn walk_scenes(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
+    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    for e in read.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if ft.is_dir() {
+            walk_scenes(root, &child, out);
+        } else if name.ends_with(".ges") || name.ends_with(".gesp") {
+            out.push(child);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("graphon_refs_{}_{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scene_yaml(mesh_source: &str, texture: Option<&str>, instance: Option<&str>) -> String {
+        let mut s = String::from(
+            "scene:\n  version: 1\n  name: t\nsettings:\n  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }\n  sun: { dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }\n  ambient: { sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }\nnodes:\n",
+        );
+        s.push_str(&format!(
+            "  - id: 1\n    name: a\n    kind: mesh\n    mesh:\n      source: {{ path: \"{mesh_source}\" }}\n"
+        ));
+        if let Some(tex) = texture {
+            s.push_str(&format!(
+                "  - id: 2\n    name: b\n    kind: mesh\n    mesh:\n      source: {{ path: \"procedural:cube\" }}\n      material: {{ albedo: [1,1,1], texture: {{ path: \"{tex}\" }} }}\n"
+            ));
+        }
+        if let Some(prefab) = instance {
+            s.push_str(&format!(
+                "  - id: 3\n    name: c\n    kind: instance\n    instance:\n      source: {{ path: \"{prefab}\" }}\n"
+            ));
+        }
+        s
+    }
+
+    /// Индекс: оба направления, нормализация ключей (file:#имя, assets/),
+    /// самоссылки и процедурные — мимо.
+    #[test]
+    fn index_maps_both_directions() {
+        let t = TempDir::new("both");
+        std::fs::create_dir_all(t.0.join("scenes")).unwrap();
+        std::fs::create_dir_all(t.0.join("prefabs")).unwrap();
+        std::fs::write(
+            t.0.join("scenes/main.ges"),
+            scene_yaml(
+                "meshes/crate.glb#Куб",
+                Some("textures/grid.png"),
+                Some("prefabs/house.gesp"),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            t.0.join("prefabs/house.gesp"),
+            scene_yaml("procedural:cube", None, None),
+        )
+        .unwrap();
+
+        let index = RefsIndex::build(&t.0);
+        assert_eq!(
+            index.users_of("meshes/crate.glb"),
+            ["scenes/main.ges"],
+            "меш: пользователь найден"
+        );
+        assert_eq!(
+            index.users_of("textures/grid.png"),
+            ["scenes/main.ges"],
+            "текстура: префикс assets/ снят"
+        );
+        assert_eq!(
+            index.users_of("prefabs/house.gesp"),
+            ["scenes/main.ges"],
+            "префаб-инстанс виден"
+        );
+        assert!(
+            index.users_of("procedural:cube").is_empty(),
+            "процедурные ключи не ассеты"
+        );
+        // uses_of: main использует три ассета, house — ни одного.
+        assert_eq!(index.uses_of("scenes/main.ges").len(), 3);
+        assert!(index.uses_of("prefabs/house.gesp").is_empty());
+    }
+
+    /// asset_rel_from_key: разбор всех форм ключей.
+    #[test]
+    fn key_normalization() {
+        assert_eq!(
+            asset_rel_from_key("file:meshes/x.glb#Имя"),
+            Some("meshes/x.glb".into())
+        );
+        assert_eq!(asset_rel_from_key("file:meshes/x.glb"), Some("meshes/x.glb".into()));
+        assert_eq!(asset_rel_from_key("assets/textures/t.png"), Some("textures/t.png".into()));
+        assert_eq!(asset_rel_from_key("assets/sounds/s.wav"), Some("sounds/s.wav".into()));
+        assert_eq!(asset_rel_from_key("procedural:plane"), None);
+        assert_eq!(asset_rel_from_key(""), None);
+    }
+}

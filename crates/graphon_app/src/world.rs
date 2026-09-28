@@ -248,6 +248,9 @@ pub struct World {
     /// Реестр uid ассетов (этап 14a): скан assets/ на старте и после
     /// импорта; сцены резолвят ссылки «uid + путь» через него.
     pub assets: crate::asset_ids::AssetRegistry,
+    /// Ассет-база (этап 15a): отпечатки содержимого + список изменившихся
+    /// со прошлого скана (стартовая проверка и вотчер).
+    pub asset_db: crate::asset_db::AssetDatabase,
     /// Библиотека мешей сцены (этап 7): процедурные + файловые (glTF).
     pub meshes: Arc<MeshLibrary>,
     /// Библиотека альбедо-текстур (этап 7b): слой 0 — белый.
@@ -460,6 +463,19 @@ impl World {
     pub fn new() -> Self {
         let assets =
             crate::asset_ids::AssetRegistry::scan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+        // Ассет-база (этап 15a): отпечатки ассетов + изменившиеся со
+        // прошлого запуска (внешние правки на диске). Загрузка сцены ниже
+        // читает файлы с диска — контент и так свежий; stale здесь —
+        // диагностика и работа для runtime-конверсий (.blend переконвертируется
+        // лениво при загрузке, см. blend::ensure_glb).
+        let asset_db =
+            crate::asset_db::AssetDatabase::scan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+        if !asset_db.stale.is_empty() {
+            log::info!(
+                "ассетов изменилось со прошлого запуска: {}",
+                asset_db.stale.len()
+            );
+        }
         let path = std::env::var("GRAPHON_SCENE")
             .ok()
             .filter(|p| !p.trim().is_empty())
@@ -482,6 +498,7 @@ impl World {
         };
         world.scene_path = path;
         world.assets = assets;
+        world.asset_db = asset_db;
         world.apply_anim_env();
         world
     }
@@ -655,6 +672,7 @@ impl World {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
             assets: crate::asset_ids::AssetRegistry::empty(),
+            asset_db: crate::asset_db::AssetDatabase::default(),
             meshes: Arc::new(library),
             textures,
             audio_buffers,
@@ -792,10 +810,155 @@ impl World {
         self.instances.iter().position(|o| o.id == id)
     }
 
-    /// Свежий скан реестра ассетов (после импорта/перемещения файлов).
+    /// Свежий скан реестра и базы ассетов (после импорта/перемещения
+    /// файлов, структурных событий вотчера).
     pub fn rescan_assets(&mut self) {
         self.assets
             .rescan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+        self.asset_db = crate::asset_db::AssetDatabase::scan(std::path::Path::new(
+            crate::asset_ids::ASSETS_ROOT,
+        ));
+    }
+
+    /// Обновление записи ассета в базе (вотчер: изменился один файл) —
+    /// без полного рескана.
+    pub fn refresh_asset_record(&mut self, rel: &str) -> Option<bool> {
+        self.refresh_asset_record_in(std::path::Path::new(crate::content_browser::ROOT), rel)
+    }
+
+    /// Вариант с явным корнем (тесты используют временный каталог).
+    pub fn refresh_asset_record_in(&mut self, root: &std::path::Path, rel: &str) -> Option<bool> {
+        self.asset_db.refresh_one(root, rel)
+    }
+
+    /// Реимпорт ассета (этап 15c, Unigine-стиль): свежий контент с диска
+    /// подменяет загруженный НА МЕСТЕ — MeshId/слой текстуры/ключ звука
+    /// стабильны, инстансы и эмиттеры не ремапятся, рендер перезаливает
+    /// буферы по поколениям. Ассет не загружен в библиотеки — обновляется
+    /// только запись (контент подхватится при следующей загрузке сцены).
+    /// Операция над ассетом, не над авторскими данными сцены — не-undoable.
+    pub fn reimport_asset(&mut self, rel: &str) -> Result<(), String> {
+        self.reimport_asset_in(std::path::Path::new(crate::content_browser::ROOT), rel)
+    }
+
+    /// Вариант с явным корнем (тесты используют временный каталог).
+    pub fn reimport_asset_in(&mut self, root: &std::path::Path, rel: &str) -> Result<(), String> {
+        let path = root.join(rel);
+        if !path.is_file() {
+            return Err(format!("реимпорт {rel}: файла нет на диске"));
+        }
+        match crate::content_browser::classify(
+            path.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
+        ) {
+            Some(crate::content_browser::AssetKind::Mesh) => self.reimport_mesh(root, rel, &path),
+            Some(crate::content_browser::AssetKind::Texture) => {
+                self.reimport_texture(root, rel, &path)
+            }
+            Some(crate::content_browser::AssetKind::Sound) => self.reimport_sound(root, rel, &path),
+            // Сцены/префабы — только данные: контент читается при загрузке.
+            Some(_) => self
+                .refresh_asset_record_in(root, rel)
+                .map(|_| ())
+                .ok_or_else(|| format!("реимпорт {rel}: файл не читается")),
+            None => Err(format!("реимпорт {rel}: тип не распознан")),
+        }
+    }
+
+    /// Реимпорт меша: имена мешей файла (для .blend — после конверсии
+    /// runtime) → замена загруженных ключей «file:rel#имя» на месте.
+    fn reimport_mesh(
+        &mut self,
+        root: &std::path::Path,
+        rel: &str,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let mesh_src = if crate::content_browser::is_blend(path) {
+            crate::blend::ensure_glb(path)?
+        } else {
+            path.to_path_buf()
+        };
+        let names = crate::content_browser::read_mesh_names(&mesh_src);
+        if names.is_empty() {
+            return Err(format!("реимпорт {rel}: мешей нет или файл не читается"));
+        }
+        let mut replaced = 0usize;
+        for n in &names {
+            let key = format!("file:{rel}#{n}");
+            let Some(id) = self.meshes.id_of(&key) else { continue };
+            match load_file_mesh_full(&key) {
+                Ok((_, cpu, skin)) => {
+                    if Arc::make_mut(&mut self.meshes).replace(id, cpu, skin) {
+                        replaced += 1;
+                    }
+                }
+                Err(e) => log::warn!("реимпорт {key}: {e} — старая геометрия осталась"),
+            }
+        }
+        self.refresh_asset_record_in(root, rel);
+        if replaced == 0 {
+            log::info!("реимпорт {rel}: в библиотеках загруженных мешей нет — обновлена запись");
+            return Ok(());
+        }
+        self.touch();
+        log::info!("реимпорт {rel}: мешей заменено {replaced}");
+        Ok(())
+    }
+
+    /// Реимпорт текстуры: замена слоя на месте (ключ «<корень>/<путь>» —
+    /// в мире ключи текстур выглядят как «assets/…»).
+    fn reimport_texture(
+        &mut self,
+        root: &std::path::Path,
+        rel: &str,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let name = format!(
+            "{}/{rel}",
+            root.file_name().and_then(|n| n.to_str()).unwrap_or(crate::content_browser::ROOT)
+        );
+        let Some(layer) = self.textures.id_of(&name) else {
+            self.refresh_asset_record_in(root, rel);
+            log::info!("реимпорт {rel}: текстура не загружена — обновлена запись");
+            return Ok(());
+        };
+        let (rgba, w, h) = crate::gltf::load_png_rgba(path.to_str().unwrap_or_default())
+            .map_err(|e| format!("реимпорт {rel}: {e}"))?;
+        Arc::make_mut(&mut self.textures).replace_layer(layer as usize, &rgba, w, h);
+        self.refresh_asset_record_in(root, rel);
+        self.touch();
+        log::info!("реимпорт {rel}: слой {layer} обновлён");
+        Ok(())
+    }
+
+    /// Реимпорт звука: замена по ключу «<корень>/<путь>», поколение
+    /// библиотеки двигается — AL-кэш пересоздаёт буфер.
+    fn reimport_sound(
+        &mut self,
+        root: &std::path::Path,
+        rel: &str,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let name = format!(
+            "{}/{rel}",
+            root.file_name().and_then(|n| n.to_str()).unwrap_or(crate::content_browser::ROOT)
+        );
+        let Some(_) = self.audio_buffers.id_of(&name) else {
+            self.refresh_asset_record_in(root, rel);
+            log::info!("реимпорт {rel}: звук не загружен — обновлена запись");
+            return Ok(());
+        };
+        let asset = graphon_audio::buffer::load_wav(path)
+            .map_err(|e| format!("реимпорт {rel}: {e}"))?;
+        Arc::make_mut(&mut self.audio_buffers).replace(
+            &name,
+            asset.samples,
+            asset.freq,
+            asset.channels,
+        );
+        self.refresh_asset_record_in(root, rel);
+        self.touch();
+        log::info!("реимпорт {rel}: буфер обновлён");
+        Ok(())
     }
 
     /// Мировая матрица родителя объекта `idx` (None — корень, родитель не
@@ -2252,12 +2415,84 @@ impl Default for World {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{World, camera_dir, load_file_mesh, sun_angles, sun_dir_from_angles, trs};
     use glam::{Vec3, vec3};
 
     use crate::scene::{SceneData, decompose_trs};
 
     const TOL: f32 = 1e-4;
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("graphon_world_{}_{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Мини-PNG на диск (helper тестов реимпорта текстур).
+    fn write_test_png(path: &std::path::Path, rgba: &[u8], w: u32, h: u32) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        writer.write_image_data(rgba).unwrap();
+    }
+
+    /// Реимпорт текстуры (этап 15c): слой замещается НА МЕСТЕ — число
+    /// слоёв и ключ стабильны, пиксели новые; незагруженная текстура
+    /// обновляет только запись.
+    #[test]
+    fn reimport_texture_replaces_layer_in_place() {
+        let t = TempDir::new("reimport_tex");
+        let tex_dir = t.0.join("textures");
+        std::fs::create_dir_all(&tex_dir).unwrap();
+        let png_path = tex_dir.join("plate.png");
+        write_test_png(&png_path, &[255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255], 2, 2);
+
+        let mut world = World::from_scene(&SceneData::demo());
+        let root_name = t.0.file_name().unwrap().to_str().unwrap().to_string();
+        let key = format!("{root_name}/textures/plate.png");
+        let red16 = vec![255u8, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255];
+        let layer = Arc::make_mut(&mut world.textures).push(key.clone(), &red16, 2, 2);
+        let layers_before = world.textures.len();
+
+        // Правка на диске + реимпорт: слой тот же, контент новый.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        write_test_png(&png_path, &[0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255], 2, 2);
+        world.reimport_asset_in(&t.0, "textures/plate.png").expect("реимпорт");
+        assert_eq!(world.textures.len(), layers_before, "слои не растут");
+        assert_eq!(world.textures.id_of(&key), Some(layer), "ключ стабилен");
+        assert_eq!(&world.textures.asset(layer as usize).rgba[..4], &[0, 255, 0, 255]);
+
+        // Незагруженный ассет: реимпорт обновляет запись, библиотека цела.
+        write_test_png(&tex_dir.join("other.png"), &[0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255], 2, 2);
+        world.reimport_asset_in(&t.0, "textures/other.png").expect("реимпорт без загрузки");
+        assert_eq!(world.textures.len(), layers_before, "новых слоёв нет");
+        assert!(world.asset_db.entry_of_rel("textures/other.png").is_some(), "запись заведена");
+    }
+
+    /// Реимпорт отсутствующего/неклассифицируемого файла — внятные ошибки.
+    #[test]
+    fn reimport_errors_are_readable() {
+        let t = TempDir::new("reimport_err");
+        let mut world = World::from_scene(&SceneData::demo());
+        let err = world.reimport_asset_in(&t.0, "нет.png").unwrap_err();
+        assert!(err.contains("файла нет"), "{err}");
+        std::fs::write(t.0.join("notes.txt"), b"x").unwrap();
+        let err = world.reimport_asset_in(&t.0, "notes.txt").unwrap_err();
+        assert!(err.contains("тип не распознан"), "{err}");
+    }
 
     /// Диспетчер форматов (этап 7c): .blend уходит в Blender-загрузчик,
     /// остальное — в glTF; ссылки без "file:" отклоняются обеими ветками.

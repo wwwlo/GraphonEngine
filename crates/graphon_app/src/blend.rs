@@ -7,8 +7,13 @@
 //! реестре (её пишет инсталлятор, для портативной можно прописать руками)
 //! → PATH → стандартные пути установки → папка рабочего стола (`blender*`).
 //!
-//! Результат конверсии кэшируется в `%TEMP%\graphon_blend` по (путь, mtime):
-//! перезагрузки сцены и round-trip сохранения не перезапускают Blender.
+//! Результат конверсии — runtime-GLB (этап 15b, аналог data/.runtimes
+//! Unigine): `assets/.runtimes/<2 hex uid>/<uid>.glb` рядом с source.
+//! Имя = uid source из `.meta`, свежесть — по отпечатку содержимого:
+//! хэш source совпадает с записанным в .meta (`runtime.hash`) — GLB
+//! используется как есть, Blender не запускается (и не нужен вовсе:
+//! runtime коммитится вместе с ассетом). Ссылки всегда указывают на
+//! source — разрешение в runtime идёт по uid, GUID-своп Unigine не нужен.
 //!
 //! Ограничения: экспортируется АКТИВНАЯ сцена файла статичной геометрией —
 //! трансформы объектов запекаются в вершины (движок читает только меши),
@@ -22,15 +27,13 @@ use std::time::Duration;
 
 use graphon_render::mesh::CpuMesh;
 
+use crate::asset_ids::{self, MetaKind, RUNTIMES_DIR};
+
 /// Переменная окружения с путём до blender.exe (приоритетнее автодетекта).
 pub const BLENDER_ENV: &str = "GRAPHON_BLENDER_PATH";
 
 /// Таймаут одного запуска Blender (генерация фикстуры или конверсия).
 const BLENDER_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Версия экспортного скрипта: входит в ключ кэша — смена скрипта
-/// инвалидирует старые GLB.
-const SCRIPT_VERSION: &str = "v1";
 
 // ─── Поиск Blender ───────────────────────────────────────────────────────
 
@@ -196,69 +199,57 @@ fn exe_path_from_command(cmd: &str) -> Option<PathBuf> {
         .next()
 }
 
-// ─── Конверсия в GLB с кэшем ─────────────────────────────────────────────
+// ─── Конверсия в runtime-GLB ─────────────────────────────────────────────
 
-/// FNV-1a 64: стабильный хэш без зависимостей (DefaultHasher не даёт
-/// гарантии между версиями Rust, а ключ кэша переживает перезапуски).
-fn fnv1a(data: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in data {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+/// Путь runtime-GLB: `<папка source>/.runtimes/<2 hex uid>/<uid:016x>.glb`.
+/// Группировка по префиксу uid — как в Unigine (папки не разрастаются);
+/// имя файла = uid source, поэтому переименование source не ломает
+/// соответствие.
+fn runtime_glb_path(blend: &Path, uid: u64) -> PathBuf {
+    let dir = blend
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(RUNTIMES_DIR)
+        .join(format!("{:02x}", (uid >> 56) as u8));
+    dir.join(format!("{uid:016x}.glb"))
+}
+
+/// Свежий runtime-GLB, если он есть (только чтение — вызов из UI: сетка
+/// браузера раскрывает .blend по мешам без запуска Blender и без записи).
+/// Свежесть: mtime/размер source совпадают с записанными в .meta И хэш
+/// source совпадает с отпечатком конверсии; расхождение mtime — файл
+/// менялся со последнего скана, доверия записанным хэшам нет.
+pub fn fresh_runtime_glb(blend: &Path) -> Option<PathBuf> {
+    let meta = asset_ids::read_meta(blend)?;
+    let glb = runtime_glb_path(blend, meta.uid);
+    let (hash, size, mtime) = (meta.hash?, meta.size?, meta.mtime?);
+    let (cur_size, cur_mtime) = asset_ids::size_mtime(blend)?;
+    if cur_size != size || cur_mtime != mtime {
+        return None;
     }
-    h
+    (glb.is_file() && meta.runtime_hash == Some(hash)).then_some(glb)
 }
 
-/// Путь кэша GLB для .blend: %TEMP%\graphon_blend\<стем>-<hash>.glb, где
-/// hash — канонический путь (импорт и загрузка сцены ссылаются на файл
-/// по-разному — ключ обязан совпадать), mtime и версия скрипта.
-/// None — у файла нет mtime (не существует).
-fn cached_glb_path(blend: &Path) -> Option<PathBuf> {
-    let mtime = blend
-        .metadata()
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    let canonical = std::fs::canonicalize(blend).unwrap_or_else(|_| blend.to_path_buf());
-    let mut key = Vec::new();
-    key.extend_from_slice(canonical.to_string_lossy().as_bytes());
-    key.extend_from_slice(&mtime.to_le_bytes());
-    key.extend_from_slice(SCRIPT_VERSION.as_bytes());
-    let stem = blend.file_stem().and_then(|s| s.to_str()).unwrap_or("blend");
-    // Стем чистится от символов, неудобных файловой системе (на всякий
-    // случай — имена бывают странные).
-    let stem: String = stem
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    Some(
-        std::env::temp_dir()
-            .join("graphon_blend")
-            .join(format!("{stem}-{:016x}.glb", fnv1a(&key))),
-    )
-}
-
-/// Свежий кэш конверсии, если он есть (без запуска Blender — вызов из UI).
-pub fn cached_glb(blend: &Path) -> Option<PathBuf> {
-    let glb = cached_glb_path(blend)?;
-    glb.is_file().then_some(glb)
-}
-
-/// Конверсия .blend → GLB при необходимости (кэш свеж — Blender не
-/// запускается). Ошибка содержит хвост вывода Blender.
+/// Runtime-GLB по необходимости: свежий — берётся как есть (Blender не
+/// нужен), устаревший/отсутствующий — конверсия + запись отпечатка в
+/// `.meta`. Ошибка содержит хвост вывода Blender.
 pub fn ensure_glb(blend: &Path) -> Result<PathBuf, String> {
     if !blend.is_file() {
         return Err(format!("Blender {}: файл недоступен", blend.display()));
     }
-    if let Some(glb) = cached_glb(blend) {
+    let refreshed = asset_ids::refresh_meta(blend, MetaKind::Mesh)
+        .ok_or_else(|| format!("Blender {}: файл не читается", blend.display()))?;
+    let uid = refreshed.record.uid;
+    let source_hash = refreshed.record.hash.unwrap_or_default();
+    let glb = runtime_glb_path(blend, uid);
+    if glb.is_file() && refreshed.record.runtime_hash == Some(source_hash) {
         return Ok(glb);
     }
-    let glb = cached_glb_path(blend)
-        .ok_or_else(|| format!("Blender {}: нет mtime", blend.display()))?;
     let blender = find_blender()?;
+    if let Some(dir) = glb.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Blender {}: папка runtime: {e}", dir.display()))?;
+    }
 
     let started = std::time::Instant::now();
     let mut args: Vec<std::ffi::OsString> = vec![
@@ -291,6 +282,11 @@ pub fn ensure_glb(blend: &Path) -> Result<PathBuf, String> {
             blend.display(),
             output_tail(&out.stdout, &out.stderr)
         ));
+    }
+    // Отпечаток конверсии в .meta: следующая загрузка не перезапустит
+    // Blender, пока source не изменился.
+    if !asset_ids::set_runtime_hash(blend, source_hash) {
+        log::warn!("Blender {}: .meta не обновлён — конверсия повторится", blend.display());
     }
     log::info!(
         "blend → glb: {} → {} ({:.1} с)",
@@ -447,29 +443,17 @@ pub fn load_blend_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String
 mod tests {
     use super::*;
 
-    /// FNV-1a 64 — известные векторы (спецификация хэша).
+    /// Runtime-путь: рядом с source, папка = 2 hex старших байта uid,
+    /// имя = полный uid.
     #[test]
-    fn fnv1a_known_vectors() {
-        assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
-        assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c);
-        assert_eq!(fnv1a(b"foobar"), 0x85944171f73967e8);
-    }
-
-    /// Ключ кэша меняется от mtime и стабилен между вызовами.
-    #[test]
-    fn cache_key_depends_on_mtime() {
-        let t = std::env::temp_dir().join(format!("graphon_blend_test_{}", std::process::id()));
-        std::fs::create_dir_all(&t).unwrap();
-        let a = t.join("модель test.blend");
-        std::fs::write(&a, b"x").unwrap();
-        let p1 = cached_glb_path(&a).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        std::fs::write(&a, b"yy").unwrap();
-        let p2 = cached_glb_path(&a).unwrap();
-        // Стем не-ASCII/пробелы чистятся в безопасное имя файла.
-        assert!(p1.file_name().unwrap().to_string_lossy().starts_with("модель_test-"));
-        assert_ne!(p1, p2, "mtime входит в ключ");
-        let _ = std::fs::remove_dir_all(&t);
+    fn runtime_path_groups_by_uid_prefix() {
+        let blend = Path::new("somewhere/модель.blend");
+        let p = runtime_glb_path(blend, 0xAB12_3456_7890_CDEF);
+        assert_eq!(
+            p,
+            Path::new("somewhere/.runtimes/ab/ab1234567890cdef.glb"),
+            "папка — 2 hex префикс, имя — uid"
+        );
     }
 
     /// Разбор вывода reg query: значение после REG_SZ, пустое — None.
@@ -520,8 +504,10 @@ mod tests {
 
     /// Интеграция (требует Blender; без него — тихий пропуск): файл с
     /// двумя кубами по Z конвертируется в Y-up GLB, оба меша резолвятся,
-    /// кириллические имена переживают конверсию, кэш не перезапускает
-    /// Blender повторно.
+    /// кириллические имена переживают конверсию; runtime лежит в
+    /// `.runtimes/<префикс uid>/<uid>.glb`, свежесть — без повторного
+    /// запуска Blender (mtime не меняется), UI-проверка fresh_runtime_glb
+    /// видит его сразу после конверсии.
     #[test]
     fn blend_converts_and_loads() {
         let Ok(blender) = find_blender() else {
@@ -529,6 +515,7 @@ mod tests {
             return;
         };
         let t = std::env::temp_dir().join(format!("graphon_blend_it_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
         std::fs::create_dir_all(&t).unwrap();
         let blend = t.join("столбик.blend");
         let make = format!(
@@ -549,10 +536,24 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         assert!(out.status.success(), "фикстура не создалась: {}", String::from_utf8_lossy(&out.stderr));
 
         let glb = ensure_glb(&blend).expect("конверсия");
+        assert!(
+            glb.to_string_lossy().replace('\\', "/").contains(".runtimes/"),
+            "runtime в .runtimes: {}",
+            glb.display()
+        );
+        assert!(
+            glb.file_stem().and_then(|s| s.to_str()).map_or(false, |s| {
+                s.len() == 16 && s.chars().all(|c| c.is_ascii_hexdigit())
+            }),
+            "имя runtime = uid: {}",
+            glb.file_name().unwrap().to_string_lossy()
+        );
         let glb_mtime = glb.metadata().unwrap().modified().unwrap();
         let glb2 = ensure_glb(&blend).expect("повторная конверсия");
         assert_eq!(glb, glb2);
-        assert_eq!(glb_mtime, glb2.metadata().unwrap().modified().unwrap(), "кэш не пересоздаётся");
+        assert_eq!(glb_mtime, glb2.metadata().unwrap().modified().unwrap(), "свежий runtime не пересоздаётся");
+        // UI-проверка (только чтение) видит свежий runtime.
+        assert_eq!(fresh_runtime_glb(&blend), Some(glb.clone()));
 
         let (name, cpu) = load_blend_ref(&format!("file:{}#Верхний", blend.display())).expect("верхний");
         assert!(name.ends_with("#Верхний"));
@@ -571,6 +572,11 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         // Несуществующее имя — ошибка со списком доступных.
         let err = load_blend_ref(&format!("file:{}#НетТакого", blend.display())).unwrap_err();
         assert!(err.contains("НетТакого"), "{err}");
+
+        // Внешняя правка source: runtime устарел — fresh не отдаёт его.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(&blend, b"not a blend, but content differs").unwrap();
+        assert_eq!(fresh_runtime_glb(&blend), None, "изменившийся source устарил runtime");
 
         let _ = std::fs::remove_dir_all(&t);
     }

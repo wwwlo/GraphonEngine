@@ -61,6 +61,9 @@ pub struct MeshAsset {
     pub aabb_max: [f32; 3],
     /// Скин (этап 13a): None — статичный меш.
     pub skin: Option<SkinAsset>,
+    /// Поколение контента (этап 15c): растёт при replace — рендер по нему
+    /// перезаливает GPU-буферы (реимпорт ассета на месте, MeshId стабилен).
+    pub generation: u64,
 }
 
 impl MeshAsset {
@@ -91,27 +94,7 @@ impl MeshLibrary {
 
     /// Добавляет меш, вычисляя границы из геометрии. Возвращает хэндл.
     pub fn push(&mut self, name: String, cpu: CpuMesh) -> MeshId {
-        let mut aabb_min = [f32::MAX; 3];
-        let mut aabb_max = [f32::MIN; 3];
-        for v in &cpu.vertices {
-            for a in 0..3 {
-                aabb_min[a] = aabb_min[a].min(v[a]);
-                aabb_max[a] = aabb_max[a].max(v[a]);
-            }
-        }
-        let center = std::array::from_fn(|a| (aabb_min[a] + aabb_max[a]) * 0.5);
-        // Радиус — от ЦЕНТРА AABB до самой дальней вершины (описывающая
-        // сфера вокруг центра, не вокруг origin — куллинг честный для
-        // мешей со смещённым origin).
-        let radius = cpu
-            .vertices
-            .iter()
-            .map(|v| {
-                let d = [v[0] - center[0], v[1] - center[1], v[2] - center[2]];
-                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-            })
-            .fold(0.0f32, f32::max)
-            .max(1e-4);
+        let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
         self.assets.push(MeshAsset {
             name,
             cpu,
@@ -120,8 +103,25 @@ impl MeshLibrary {
             aabb_min,
             aabb_max,
             skin: None,
+            generation: 0,
         });
         MeshId(self.assets.len() as u32 - 1)
+    }
+
+    /// Замена контента на месте (этап 15c, реимпорт ассета): MeshId и имя
+    /// стабильны — инстансы/аниматоры/префабы не ремапятся, рендер
+    /// перезаливает буферы по выросшему поколению. false — id вне библиотеки.
+    pub fn replace(&mut self, id: MeshId, cpu: CpuMesh, skin: Option<SkinAsset>) -> bool {
+        let Some(asset) = self.assets.get_mut(id.0 as usize) else { return false };
+        let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
+        asset.cpu = cpu;
+        asset.skin = skin;
+        asset.bounds_center = center;
+        asset.bounds_radius = radius;
+        asset.aabb_min = aabb_min;
+        asset.aabb_max = aabb_max;
+        asset.generation = asset.generation.wrapping_add(1);
+        true
     }
 
     /// Добавляет скин-меш: геометрия + JOINTS/WEIGHTS + скелет/клипы.
@@ -161,6 +161,31 @@ impl MeshLibrary {
     pub fn id_of(&self, name: &str) -> Option<MeshId> {
         self.assets.iter().position(|a| a.name == name).map(|i| MeshId(i as u32))
     }
+}
+
+/// Границы из геометрии: центр/радиус описывающей сферы + AABB.
+/// Радиус — от ЦЕНТРА AABB до самой дальней вершины (сфера вокруг центра,
+/// не вокруг origin — куллинг честный для мешей со смещённым origin).
+fn compute_bounds(cpu: &CpuMesh) -> ([f32; 3], f32, [f32; 3], [f32; 3]) {
+    let mut aabb_min = [f32::MAX; 3];
+    let mut aabb_max = [f32::MIN; 3];
+    for v in &cpu.vertices {
+        for a in 0..3 {
+            aabb_min[a] = aabb_min[a].min(v[a]);
+            aabb_max[a] = aabb_max[a].max(v[a]);
+        }
+    }
+    let center = std::array::from_fn(|a| (aabb_min[a] + aabb_max[a]) * 0.5);
+    let radius = cpu
+        .vertices
+        .iter()
+        .map(|v| {
+            let d = [v[0] - center[0], v[1] - center[1], v[2] - center[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        })
+        .fold(0.0f32, f32::max)
+        .max(1e-4);
+    (center, radius, aabb_min, aabb_max)
 }
 
 impl CpuMesh {
@@ -369,6 +394,29 @@ mod tests {
         assert_eq!(lib.len(), 4);
         assert_eq!(lib.id_of("тест"), Some(id));
         assert_eq!(lib.id_of("нет"), None);
+    }
+
+    /// replace (этап 15c): MeshId и имя стабильны, контент и границы
+    /// обновляются, поколение растёт (рендер перезаливает буферы).
+    #[test]
+    fn replace_keeps_id_and_bumps_generation() {
+        let mut lib = MeshLibrary::procedural();
+        let id = lib.push("файл:x.glb#Куб".into(), cube());
+        let gen0 = lib.asset(id).generation;
+
+        // Квадрат в XY, вытянутый по X: границы пересчитываются.
+        let mut flat = CpuMesh { vertices: Vec::new(), indices: vec![0, 1, 2, 2, 1, 3] };
+        for (x, y) in [(0.0, 0.0), (10.0, 0.0), (0.0, 1.0), (10.0, 1.0)] {
+            flat.vertices.push([x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        }
+        assert!(lib.replace(id, flat, None), "замена состоялась");
+        assert_eq!(lib.name_of(id), "файл:x.glb#Куб", "имя не тронуто");
+        assert_eq!(lib.asset(id).generation, gen0 + 1, "поколение выросло");
+        // Радиус — от центра AABB (5, 0.5) до дальнего угла (0, 0): √25.25.
+        assert!((lib.asset(id).bounds_radius - (25.25f32).sqrt()).abs() < 1e-4, "границы пересчитаны");
+        assert!((lib.asset(id).aabb_max[0] - 10.0).abs() < 1e-5);
+        // Вне библиотеки — false, ничего не ломает.
+        assert!(!lib.replace(MeshId(999), cube(), None));
     }
 
     #[test]

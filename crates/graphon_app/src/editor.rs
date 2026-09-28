@@ -96,6 +96,11 @@ pub struct EditorSession {
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,
     pub anim_fade: f32,
+    /// Индекс ссылок ассетов (этап 15f) — «Используется в…» браузера.
+    /// Rebuildable: пересобирается лениво при refs_dirty.
+    pub refs: crate::refs_index::RefsIndex,
+    /// Индекс ссылок устарел (импорт, вотчер, старт) — пересобрать лениво.
+    pub refs_dirty: bool,
 }
 
 impl EditorUi {
@@ -123,13 +128,21 @@ impl EditorUi {
                 undo: Vec::new(),
                 redo: Vec::new(),
                 fps_ema: 0.0,
-                browser: Browser::default(),
+                browser: {
+                    // Пользовательские настройки браузера (избранное,
+                    // сохранённые поиски) — этап 15e, вне assets/.
+                    let mut browser = Browser::default();
+                    browser.settings = crate::editor_settings::EditorSettings::load();
+                    browser
+                },
                 outliner: Outliner::new(),
                 details: crate::details::Details::new(),
                 main_open: true,
                 history_open: true,
                 anim_object: None,
                 anim_fade: 0.4,
+                refs: crate::refs_index::RefsIndex::default(),
+                refs_dirty: true,
             },
         }
     }
@@ -2140,6 +2153,8 @@ mod tests {
             history_open: true,
             anim_object: None,
             anim_fade: 0.4,
+            refs: crate::refs_index::RefsIndex::default(),
+            refs_dirty: true,
         }
     }
 

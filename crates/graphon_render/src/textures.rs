@@ -25,9 +25,12 @@ pub struct TextureAsset {
 
 /// Библиотека текстур: слой текстурного массива = индекс + 1 (0 — белый).
 /// Clone — для правки из редактора (импорт: `Arc::make_mut` в мире).
+/// Поколения слоёв (этап 15c): replace_layer растит поколение слоя — рендер
+/// перезаливает только изменившиеся слои (реимпорт ассета на месте).
 #[derive(Clone, Default)]
 pub struct TextureLibrary {
     assets: Vec<TextureAsset>,
+    generations: Vec<u64>,
 }
 
 impl TextureLibrary {
@@ -38,20 +41,39 @@ impl TextureLibrary {
                 name: "white".into(),
                 rgba: vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize],
             }],
+            generations: vec![0],
         }
     }
 
     /// Добавляет текстуру (RGBA8 любого размера) с nearest-ресемплингом до
     /// квадратной [`TEXTURE_SIZE`]. Возвращает номер слоя для материала.
     pub fn push(&mut self, name: String, rgba: &[u8], w: u32, h: u32) -> u32 {
+        let resized = Self::resized(rgba, w, h);
+        self.assets.push(TextureAsset { name, rgba: resized });
+        self.generations.push(0);
+        self.assets.len() as u32 - 1
+    }
+
+    /// Замена содержимого слоя на месте (этап 15c, реимпорт): слой и имя
+    /// стабильны — материалы не ремапятся, рендер перезаливает слой по
+    /// выросшему поколению. false — индекс вне библиотеки.
+    pub fn replace_layer(&mut self, index: usize, rgba: &[u8], w: u32, h: u32) -> bool {
+        let Some(asset) = self.assets.get_mut(index) else { return false };
+        asset.rgba = Self::resized(rgba, w, h);
+        if let Some(g) = self.generations.get_mut(index) {
+            *g = g.wrapping_add(1);
+        }
+        true
+    }
+
+    /// Ресемплинг до [`TEXTURE_SIZE`]² (nearest), если размер иной.
+    fn resized(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
         assert_eq!(w as usize * h as usize * 4, rgba.len(), "rgba размер");
-        let resized = if w == TEXTURE_SIZE && h == TEXTURE_SIZE {
+        if w == TEXTURE_SIZE && h == TEXTURE_SIZE {
             rgba.to_vec()
         } else {
             resample_nearest(rgba, w, h, TEXTURE_SIZE, TEXTURE_SIZE)
-        };
-        self.assets.push(TextureAsset { name, rgba: resized });
-        self.assets.len() as u32 - 1
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -65,6 +87,11 @@ impl TextureLibrary {
     /// Пиксели слоя-записи (индексация как в библиотеке, слой = индекс).
     pub fn asset(&self, index: usize) -> &TextureAsset {
         &self.assets[index]
+    }
+
+    /// Поколение слоя (растёт при replace_layer; 0 — залит push'ем).
+    pub fn generation(&self, index: usize) -> u64 {
+        self.generations.get(index).copied().unwrap_or(0)
     }
 
     /// Имя по слою материала (0 = белый «нет текстуры»).
@@ -126,5 +153,22 @@ mod tests {
     fn resample_nearest_scales() {
         let out = resample_nearest(&[1, 2, 3, 255], 1, 1, 2, 2);
         assert_eq!(out, vec![1u8, 2, 3, 255].repeat(4));
+    }
+
+    /// replace_layer (этап 15c): слой и имя стабильны, пиксели обновлены,
+    /// поколение слоя выросло; вне библиотеки — false.
+    #[test]
+    fn replace_layer_bumps_generation() {
+        let mut lib = TextureLibrary::with_white_layer();
+        let red = [255u8, 0, 0, 255];
+        let layer = lib.push("red".into(), &red, 1, 1);
+        assert_eq!(lib.generation(layer as usize), 0);
+
+        let green = [0u8, 255, 0, 255];
+        assert!(lib.replace_layer(layer as usize, &green, 1, 1), "замена");
+        assert_eq!(lib.name_of(layer), "red", "имя не тронуто");
+        assert_eq!(lib.generation(layer as usize), 1, "поколение выросло");
+        assert_eq!(&lib.asset(layer as usize).rgba[..4], &[0, 255, 0, 255]);
+        assert!(!lib.replace_layer(999, &green, 1, 1), "вне библиотеки");
     }
 }
