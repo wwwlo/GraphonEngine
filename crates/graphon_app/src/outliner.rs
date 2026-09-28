@@ -6,9 +6,9 @@
 //! Иконка-переключатель в правом верхнем углу видна всегда (панель открыта
 //! или нет) — клик тогглит панель.
 //!
-//! Дерево строится по `WorldObject.parent` (имена; неизвестный родитель и
-//! циклы — корень, как в recompute_hierarchy). Выбор общий с кликом по
-//! вьюпорту (`session.selected`).
+//! Дерево строится по `WorldObject.parent` (стабильные id, этап 14a;
+//! неизвестный родитель и циклы — корень, как в recompute_hierarchy).
+//! Выбор общий с кликом по вьюпорту (`session.selected`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -65,24 +65,23 @@ fn mesh_kind(mesh: &str) -> MeshKind {
     }
 }
 
-/// Структура дерева: корни + дети по индексу. Родство по именам (первое
-/// совпадение); сам себе родитель, неизвестный родитель и циклы — корень.
+/// Структура дерева: корни + дети по индексу. Родство по стабильному id
+/// (этап 14a); сам себе родитель и цикл — корень (как в recompute_hierarchy).
 /// Чистая функция — тесты гоняют её без UI.
 fn build_tree(
     instances: &[crate::world::WorldObject],
 ) -> (Vec<usize>, Vec<Vec<usize>>) {
     let n = instances.len();
-    let mut index_by_name: HashMap<&str, usize> = HashMap::with_capacity(n);
+    let mut index_by_id: HashMap<u64, usize> = HashMap::with_capacity(n);
     for (i, o) in instances.iter().enumerate() {
-        index_by_name.entry(o.name.as_str()).or_insert(i);
+        index_by_id.entry(o.id).or_insert(i);
     }
     let mut parent_of: Vec<Option<usize>> = instances
         .iter()
         .enumerate()
         .map(|(i, o)| {
             o.parent
-                .as_deref()
-                .and_then(|p| index_by_name.get(p).copied())
+                .and_then(|p| index_by_id.get(&p).copied())
                 .filter(|&pi| pi != i)
         })
         .collect();
@@ -163,6 +162,15 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     }
                     if ui.button("＋Пол").clicked() {
                         session.add_object(world, viewport_px, "plane");
+                    }
+                    // Тот же импорт, что в Content Browser: glTF/GLB/.blend
+                    // копируются в assets/ и попадают в библиотеки мира.
+                    if ui
+                        .button("📂 Импорт")
+                        .on_hover_text("Импорт мешей (glTF, blend) в ассеты")
+                        .clicked()
+                    {
+                        crate::content_browser::import_dialog(world, session);
                     }
                 });
                 ui.horizontal(|ui| {
@@ -249,6 +257,15 @@ fn draw_node(
         if label.clicked() {
             session.selected = Some(idx);
         }
+        // Бейдж префаб-инстанса (14b): ромб перед именем связи.
+        if world.link_of(world.instances[idx].id).is_some() {
+            ui.label(
+                egui::RichText::new("◈")
+                    .color(egui::Color32::from_rgb(0x38, 0xa0, 0xff))
+                    .small(),
+            )
+            .on_hover_text("сущность префаб-инстанса");
+        }
         row_drag_and_menu(ui, world, session, idx, &label);
     });
 
@@ -287,9 +304,9 @@ fn row_drag_and_menu(
             egui::DragAndDrop::clear_payload(ui.ctx());
             match target {
                 Some(t) if t != idx => {
-                    let target_name = world.instances[t].name.clone();
+                    let target_id = world.instances[t].id;
                     let dragged_name = world.instances[dragged].name.clone();
-                    match world.set_parent(dragged, Some(target_name)) {
+                    match world.set_parent(dragged, Some(target_id)) {
                         Ok(()) => log::info!("«{dragged_name}» прикреплён к «{}»", world.instances[t].name),
                         Err(e) => log::warn!("{e}"),
                     }
@@ -314,6 +331,35 @@ fn row_drag_and_menu(
         let name = world.instances[idx].name.clone();
         ui.label(egui::RichText::new(format!("«{name}»")).weak());
         ui.separator();
+        // Сущность префаб-инстанса (14b): прикрепления запрещены (структуру
+        // шаблона не переприкрепляешь), вместо них — операции префаба.
+        if let Some(link) = world.link_of(world.instances[idx].id) {
+            ui.label(egui::RichText::new("◈ префаб-инстанс").weak());
+            if ui.button("Вернуть ноду из префаба").clicked() {
+                let slot = world.slot_of(crate::world::EntityId::Object(
+                    world.instances[idx].id,
+                ));
+                if let Some(slot) = slot {
+                    session.revert_entity(world, slot);
+                }
+                ui.close();
+            }
+            if ui.button("Применить инстанс к префабу").clicked() {
+                let instance = world.instance_index(link.instance_id);
+                if let Some(instance) = instance {
+                    session.apply_instance(world, instance);
+                }
+                ui.close();
+            }
+            if ui.button("Удалить инстанс целиком").clicked() {
+                let instance = world.instance_index(link.instance_id);
+                if let Some(instance) = instance {
+                    session.delete_instance(world, instance);
+                }
+                ui.close();
+            }
+            return;
+        }
         let sel = session.selected;
         if ui
             .add_enabled(
@@ -322,8 +368,8 @@ fn row_drag_and_menu(
             )
             .clicked()
         {
-            let target = world.instances[sel.unwrap()].name.clone();
-            match world.set_parent(idx, Some(target)) {
+            let target_id = world.instances[sel.unwrap()].id;
+            match world.set_parent(idx, Some(target_id)) {
                 Ok(()) => log::info!("«{name}» прикреплён к выделенному"),
                 Err(e) => log::warn!("{e}"),
             }
@@ -450,14 +496,15 @@ fn paint_kind(p: &egui::Painter, rect: Rect, kind: MeshKind) {
 mod tests {
     use super::*;
 
-    fn obj(name: &str, parent: Option<&str>) -> crate::world::WorldObject {
+    fn obj(name: &str, id: u64, parent: Option<u64>) -> crate::world::WorldObject {
         use graphon_render::mesh::MeshId;
         use crate::world::MeshInstance;
         use graphon_render::snapshot::MaterialSnapshot;
         let t = glam::Mat4::IDENTITY;
         crate::world::WorldObject {
+            id,
             name: name.to_string(),
-            parent: parent.map(str::to_string),
+            parent,
             local: t,
             instance: MeshInstance {
                 mesh: MeshId::CUBE,
@@ -474,11 +521,11 @@ mod tests {
     #[test]
     fn build_tree_groups_children() {
         let objs = vec![
-            obj("Пол", None),
-            obj("Родитель", None),
-            obj("Ребёнок", Some("Родитель")),
-            obj("Внук", Some("Ребёнок")),
-            obj("Сирота", Some("Нет такого")),
+            obj("Пол", 1, None),
+            obj("Родитель", 2, None),
+            obj("Ребёнок", 3, Some(2)),
+            obj("Внук", 4, Some(3)),
+            obj("Сирота", 5, Some(999)),
         ];
         let (roots, children) = build_tree(&objs);
         assert_eq!(roots, vec![0, 1, 4], "сирота — корень");
@@ -492,15 +539,28 @@ mod tests {
     #[test]
     fn build_tree_breaks_cycles() {
         let objs = vec![
-            obj("A", Some("A")),   // сам себе родитель
-            obj("B", Some("C")),   // цикл B→C→B
-            obj("C", Some("B")),
-            obj("D", None),
+            obj("A", 1, Some(1)), // сам себе родитель
+            obj("B", 2, Some(3)), // цикл B→C→B
+            obj("C", 3, Some(2)),
+            obj("D", 4, None),
         ];
         // Оба участника цикла B→C→B становятся корнями (как в recompute).
         let (roots, children) = build_tree(&objs);
         assert_eq!(roots, vec![0, 1, 2, 3]);
         assert!(children.iter().all(|c| c.is_empty()));
+    }
+
+    /// Переименование не ломает дерево: родство по id, не по имени.
+    #[test]
+    fn build_tree_survives_renames() {
+        let mut objs = vec![
+            obj("Родитель", 1, None),
+            obj("Ребёнок", 2, Some(1)),
+        ];
+        objs[0].name = "Другое имя".into();
+        let (roots, children) = build_tree(&objs);
+        assert_eq!(roots, vec![0]);
+        assert_eq!(children[0], vec![1]);
     }
 
     /// Фильтр: подстрока без учёта регистра; пустой фильтр пропускает всех.

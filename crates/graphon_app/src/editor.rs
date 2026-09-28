@@ -26,10 +26,10 @@ use graphon_audio::{AudioSettings, ReverbPreset};
 
 use crate::content_browser::Browser;
 use crate::outliner::Outliner;
-use crate::scene::{SceneData, decompose_trs};
+use crate::scene::{GesPatch, GesRef, SceneData, decompose_trs};
 use crate::world::{
-    FAR, FOV_DEG, NEAR, AudioEmitter, MeshInstance, PointLight, World, WorldObject, sun_angles,
-    sun_dir_from_angles, trs,
+    FAR, FOV_DEG, NEAR, AudioEmitter, EntitySlot, EntityValue, MeshInstance, PointLight,
+    PrefabInstance, World, WorldObject, sun_angles, sun_dir_from_angles, trs,
 };
 
 /// Готовые к отрисовке примитивы UI одного кадра: owned-данные (Send),
@@ -92,6 +92,10 @@ pub struct EditorSession {
     pub main_open: bool,
     /// Плавающее окно «История» показано (иконка справа).
     pub history_open: bool,
+    /// Панель «Анимация» (этап 13d): выбранный скин-объект (индекс) и
+    /// длительность фейдов кнопок.
+    pub anim_object: Option<usize>,
+    pub anim_fade: f32,
 }
 
 impl EditorUi {
@@ -124,6 +128,8 @@ impl EditorUi {
                 details: crate::details::Details::new(),
                 main_open: true,
                 history_open: true,
+                anim_object: None,
+                anim_fade: 0.4,
             },
         }
     }
@@ -426,7 +432,9 @@ impl EditorUi {
                         world.lights.len(),
                         MAX_POINT_LIGHTS
                     ));
-                    let mut dirty_lights: Vec<usize> = Vec::new();
+                    // Правки собираются в цикле (mut-заём мира), пуш в
+                    // историю — после него: push_entity_edit читает мир.
+                    let mut light_edits: Vec<(usize, PointLight, PointLight)> = Vec::new();
                     for (i, light) in world.lights.iter_mut().enumerate() {
                         let light_before = light.clone();
                         let header = format!(
@@ -455,11 +463,18 @@ impl EditorUi {
                             light_dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
                         });
                         if light_dirty {
-                            dirty_lights.push(i);
-                            session.push_light(i, light_before, light.clone());
+                            light_edits.push((i, light_before, light.clone()));
                         }
                     }
-                    if !dirty_lights.is_empty() {
+                    if !light_edits.is_empty() {
+                        for (i, before, after) in light_edits {
+                            session.push_entity_edit(
+                                world,
+                                EntitySlot::Light(i),
+                                EntityValue::Light(before),
+                                EntityValue::Light(after),
+                            );
+                        }
                         world.touch();
                     }
                 });
@@ -526,16 +541,27 @@ impl EditorUi {
 
                     ui.separator();
                     ui.label(format!("Эмиттеры {}", world.emitters.len()));
-                    let mut dirty_emitters: Vec<usize> = Vec::new();
+                    // Имена хозяев для заголовков (attach — id, этап 14a):
+                    // карта собирается до мутабельного заёма эмиттеров.
+                    let host_names: std::collections::HashMap<u64, String> = world
+                        .instances
+                        .iter()
+                        .map(|o| (o.id, o.name.clone()))
+                        .collect();
+                    let mut emitter_edits: Vec<(usize, AudioEmitter, AudioEmitter)> = Vec::new();
                     for (i, emitter) in world.emitters.iter_mut().enumerate() {
                         let emitter_before = emitter.clone();
-                        let header = match &emitter.attach {
-                            Some(host) => format!("{i} · {} ← {host}", emitter.name),
+                        let header = match emitter.attach {
+                            Some(host) => format!(
+                                "{i} · {} ← {}",
+                                emitter.name,
+                                host_names.get(&host).map(String::as_str).unwrap_or("?")
+                            ),
                             None => format!("{i} · {}", emitter.name),
                         };
                         let mut emitter_dirty = false;
                         egui::CollapsingHeader::new(header).show(ui, |ui| {
-                            // Буфер/хозяин — данные сцены, правятся в RON.
+                            // Буфер/хозяин — данные сцены, правятся в .ges.
                             ui.label(format!("буфер: {}", emitter.buffer));
                             emitter_dirty |= drag_f32(ui, "Громкость", &mut emitter.gain, 0.05);
                             emitter_dirty |= drag_f32(ui, "Питч", &mut emitter.pitch, 0.05);
@@ -553,12 +579,108 @@ impl EditorUi {
                                 drag_f32(ui, "Окклюзия", &mut emitter.occlusion, 0.05);
                         });
                         if emitter_dirty {
-                            dirty_emitters.push(i);
-                            session.push_emitter(i, emitter_before, emitter.clone());
+                            emitter_edits.push((i, emitter_before, emitter.clone()));
                         }
                     }
-                    if !dirty_emitters.is_empty() {
+                    if !emitter_edits.is_empty() {
+                        for (i, before, after) in emitter_edits {
+                            session.push_entity_edit(
+                                world,
+                                EntitySlot::Emitter(i),
+                                EntityValue::Emitter(before),
+                                EntityValue::Emitter(after),
+                            );
+                        }
                         world.touch();
+                    }
+                });
+
+            // Анимация (этап 13d): плейбек скин-объектов — выбор объекта,
+            // клипы (play/stop с фейдом), скорость играющих. Плейбек —
+            // состояние времени (как pulse огней): в undo не входит.
+            egui::Window::new("Анимация")
+                .collapsible(false)
+                .default_width(280.0)
+                .default_pos([860.0, 60.0])
+                .show(ctx, |ui| {
+                    let skinned = world.skinned_instances();
+                    if skinned.is_empty() {
+                        ui.label("Скин-объектов нет: откройте сцену с glTF-скелетом");
+                        return;
+                    }
+                    // Выбор объекта: прежний выбор, отвалившийся после
+                    // удаления/загрузки сцены, заменяется первым живым.
+                    session.anim_object = session
+                        .anim_object
+                        .filter(|i| skinned.iter().any(|(idx, _)| idx == i))
+                        .or_else(|| skinned.first().map(|(i, _)| *i));
+                    for (idx, _) in &skinned {
+                        let name = &world.instances[*idx].name;
+                        if ui
+                            .selectable_label(session.anim_object == Some(*idx), name)
+                            .clicked()
+                        {
+                            session.anim_object = Some(*idx);
+                        }
+                    }
+                    let Some(obj) = session.anim_object else { return };
+                    let Some((_, mesh)) = skinned.iter().find(|(i, _)| *i == obj) else { return };
+                    // Копия данных скинового ассета до мутабельных вызовов:
+                    // skin держит immutable-заём мира, кнопки — mutable.
+                    let Some(skin) = world.meshes.skin_of(*mesh) else { return };
+                    let skeleton_info = format!(
+                        "Скелет «{}»: {} джойнтов",
+                        skin.skeleton.name,
+                        skin.skeleton.num_joints()
+                    );
+                    let clips_info: Vec<(String, f32)> = skin
+                        .clips
+                        .iter()
+                        .map(|c| (c.name.clone(), c.duration))
+                        .collect();
+                    ui.separator();
+                    ui.label(skeleton_info);
+                    ui.add(
+                        egui::Slider::new(&mut session.anim_fade, 0.0..=2.0).text("фейд, с"),
+                    );
+                    ui.separator();
+                    ui.label("Клипы");
+                    for (ci, (name, duration)) in clips_info.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.monospace(format!("{name} ({duration:.2} с)"));
+                            if ui.button("▶").on_hover_text("Играть с фейдом").clicked() {
+                                world.play_clip(obj, ci, session.anim_fade);
+                            }
+                            if ui.button("■").on_hover_text("Погасить с фейдом").clicked() {
+                                world.stop_clip(obj, ci, session.anim_fade);
+                            }
+                        });
+                    }
+                    ui.separator();
+                    ui.label("Играют");
+                    if let Some(animator) = world.animator_mut(obj) {
+                        // Копии полей до мутаций: active_clips() и set_speed
+                        // конфликтуют по заимствованию.
+                        let actives: Vec<(usize, f32, f32, f32)> = animator
+                            .active_clips()
+                            .iter()
+                            .map(|c| (c.clip, c.weight, c.time, c.speed))
+                            .collect();
+                        if actives.is_empty() {
+                            ui.label("— (бинд-поза)");
+                        }
+                        for (clip, weight, time, speed) in actives {
+                            let name =
+                                clips_info.get(clip).map(|(n, _)| n.as_str()).unwrap_or("?");
+                            ui.label(format!("{name}: вес {weight:.2}, t {time:.2} с"));
+                            let mut s = speed;
+                            if ui
+                                .add(egui::Slider::new(&mut s, 0.0..=3.0).text("скорость"))
+                                .changed()
+                            {
+                                animator.set_speed(clip, s);
+                            }
+                        }
                     }
                 });
 
@@ -602,6 +724,27 @@ enum Command {
     Add { idx: usize, obj: WorldObject },
     /// Удаление (undo — вставить по индексу, redo — удалить).
     Delete { idx: usize, obj: WorldObject },
+    /// Правка сущности префаб-инстанса (этап 14b): значение сущности +
+    /// список патчей инстанса (diff против шаблона уже свёрнут в патчи).
+    PatchEdit {
+        slot: EntitySlot,
+        before: EntityValue,
+        after: EntityValue,
+        instance: usize,
+        patches_before: Vec<GesPatch>,
+        patches_after: Vec<GesPatch>,
+    },
+    /// Структурное изменение префабов (этап 14b): спавн/создание/удаление
+    /// инстанса, add/remove ноды внутри, обновление из префаба, apply.
+    /// Вставки/удаления сущностей хранят слоты на момент операции —
+    /// LIFO-порядок применения держится на порядке списков (removes
+    /// снимаются по убыванию индексов внутри каждого вектора).
+    PrefabStructural {
+        inserts: Vec<(EntitySlot, EntityValue)>,
+        removes: Vec<(EntitySlot, EntityValue)>,
+        instances_before: Vec<PrefabInstance>,
+        instances_after: Vec<PrefabInstance>,
+    },
 }
 
 /// Применение команды (undo=false) или её разворот (undo=true). Ошибки
@@ -675,6 +818,46 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
             } else {
                 world.instances.remove(idx);
             }
+        }
+        Command::PatchEdit {
+            slot,
+            ref before,
+            ref after,
+            instance,
+            ref patches_before,
+            ref patches_after,
+        } => {
+            world.set_entity(slot, if undo { before.clone() } else { after.clone() });
+            if let Some(inst) = world.prefab_instances.get_mut(instance) {
+                inst.patches = if undo { patches_before.clone() } else { patches_after.clone() };
+            } else {
+                return Err("инстанс префаба не найден".into());
+            }
+        }
+        Command::PrefabStructural {
+            ref inserts,
+            ref removes,
+            ref instances_before,
+            ref instances_after,
+        } => {
+            let (first, second, target) = if undo {
+                // Undo: снять вставленное (в обратном порядке), вернуть
+                // удалённое (в обратном порядке списку — исходные индексы),
+                // откатить список инстансов.
+                (inserts, removes, instances_before)
+            } else {
+                // Redo: снять удалённое (в порядке списка), вставить
+                // вставленное, применить список инстансов.
+                (removes, inserts, instances_after)
+            };
+            for (slot, _) in first.iter() {
+                world.remove_entity(*slot);
+            }
+            for (slot, value) in second.iter().rev() {
+                world.insert_entity(*slot, value.clone());
+            }
+            world.prefab_instances = target.clone();
+            world.rebuild_prefab_links();
         }
     }
     // Иерархия (этап 10): восстановленные/сдвинутые объекты получают свежие
@@ -789,6 +972,67 @@ impl EditorSession {
         self.push(Command::AudioSettings { before, after });
     }
 
+    /// Единая точка правки сущности (этап 14b): обычные уходят в прежние
+    /// Edit/Light/Emitter, сущности префаб-инстанса — в PatchEdit со
+    /// свежим диффом против шаблона (иначе Ctrl+S, пишущий патчи, потерял
+    /// бы правку). Непрерывные цепочки ползунков сливаются в обоих случаях.
+    fn push_entity_edit(
+        &mut self,
+        world: &mut World,
+        slot: EntitySlot,
+        before: EntityValue,
+        after: EntityValue,
+    ) {
+        let Some(link) = world.link_of(before.id()) else {
+            match (slot, before, after) {
+                (EntitySlot::Object(i), EntityValue::Object(b), EntityValue::Object(a)) => {
+                    self.push_edit(i, b, a);
+                }
+                (EntitySlot::Light(i), EntityValue::Light(b), EntityValue::Light(a)) => {
+                    self.push_light(i, b, a);
+                }
+                (EntitySlot::Emitter(i), EntityValue::Emitter(b), EntityValue::Emitter(a)) => {
+                    self.push_emitter(i, b, a);
+                }
+                _ => log::warn!("push_entity_edit: слот и значение разных типов"),
+            }
+            return;
+        };
+        let Some(instance) = world.instance_index(link.instance_id) else {
+            log::warn!("push_entity_edit: инстанс {} не найден", link.instance_id);
+            return;
+        };
+        let diffs = world.entity_template_diff(link, &after);
+        let patches_before = world.prefab_instances[instance].patches.clone();
+        let mut patches_after = patches_before.clone();
+        crate::scene::upsert_set_patches(&mut patches_after, link.template_id, diffs);
+        // Живые патчи обновляются СРАЗУ (Ctrl+S пишет их), команда — для undo.
+        if let Some(inst) = world.prefab_instances.get_mut(instance) {
+            inst.patches = patches_after.clone();
+        }
+        if let Some(Command::PatchEdit {
+            slot: last_slot,
+            after: last_after,
+            patches_after: last_patches,
+            ..
+        }) = self.undo.last_mut()
+        {
+            if *last_slot == slot {
+                *last_after = after;
+                *last_patches = patches_after;
+                return;
+            }
+        }
+        self.push(Command::PatchEdit {
+            slot,
+            before,
+            after,
+            instance,
+            patches_before,
+            patches_after,
+        });
+    }
+
     /// Отмена последней команды.
     pub fn undo(&mut self, world: &mut World) {
         let Some(cmd) = self.undo.pop() else {
@@ -871,6 +1115,7 @@ impl EditorSession {
         let name = format!("{} {}", mesh_name_ru(mesh), self.spawned);
         let transform = trs(pos, 0.0, Vec3::ONE);
         let obj = WorldObject {
+            id: crate::scene::new_scene_id(),
             name,
             // Спавн всегда в корень иерархии (прикрепление — в аутлайнере).
             parent: None,
@@ -902,7 +1147,12 @@ impl EditorSession {
         let mut after = before.clone();
         after.instance.material.texture = layer;
         world.instances[idx] = after.clone();
-        self.push(Command::Edit { idx, before, after });
+        self.push_entity_edit(
+            world,
+            EntitySlot::Object(idx),
+            EntityValue::Object(before),
+            EntityValue::Object(after),
+        );
         world.touch();
         log::info!("[{}] текстура → {}", idx, world.textures.name_of(layer));
     }
@@ -927,6 +1177,7 @@ impl EditorSession {
             });
         self.spawned += 1;
         let emitter = AudioEmitter {
+            id: crate::scene::new_scene_id(),
             name: format!("Звук {}", self.spawned),
             buffer: buffer.to_string(),
             attach: None,
@@ -953,8 +1204,17 @@ impl EditorSession {
             log::info!("дублировать нечего — нет выделения");
             return;
         };
+        // Сущность префаб-инстанса не дублируется — копия инстанса это
+        // спавн того же префаба (Content Browser).
+        if world.link_of(world.instances[idx].id).is_some() {
+            log::info!("сущность префаб-инстанса не дублируется — спавньте префаб из Content Browser");
+            return;
+        }
         let mut obj = world.instances[idx].clone();
         obj.name = format!("{} (копия)", obj.name);
+        // Копия получает СВОЙ стабильный id: два объекта с одним id
+        // сломали бы иерархию (родитель по id ведёт в первого).
+        obj.id = crate::scene::new_scene_id();
         // Копия — корень иерархии: с тем же родителем она бы прыгала в его
         // локальную систему (снимок local относится к старому родителю).
         obj.parent = None;
@@ -981,10 +1241,21 @@ impl EditorSession {
             log::info!("удалить нечего — нет выделения");
             return;
         };
+        // Сущность префаб-инстанса: удаление = удаление ВСЕГО инстанса
+        // (частичное удаление сломало бы партицию from_world).
+        if let Some(link) = world.link_of(world.instances[idx].id) {
+            let instance = world.instance_index(link.instance_id);
+            self.selected = None;
+            if let Some(instance) = instance {
+                self.delete_instance(world, instance);
+            }
+            return;
+        }
         self.gizmo_drag = None;
-        let name = world.instances[idx].name.clone();
+        let id = world.instances[idx].id;
+        // Дети удаляемого отвязываются от его id — ссылок по имени нет.
         for c in &mut world.instances {
-            if c.parent.as_deref() == Some(name.as_str()) {
+            if c.parent == Some(id) {
                 c.local = c.instance.transform;
                 c.parent = None;
             }
@@ -996,10 +1267,142 @@ impl EditorSession {
         log::info!("удалён [{}]", idx);
     }
 
-    /// Ctrl+S: сборка сцены из живого мира и запись в файл сессии.
+    // ─── Префабы (этап 14b) ──────────────────────────────────────────────
+
+    /// Спавн инстанса префаба в точку дропа (луч в землю, как у мешей).
+    /// Undo — PrefabStructural: снимок вставленных сущностей + списка
+    /// инстансов.
+    pub fn spawn_prefab_at(
+        &mut self,
+        world: &mut World,
+        screen_px: (f32, f32),
+        viewport_px: (u32, u32),
+        rel: &str,
+    ) {
+        let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
+        let pos = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| world.camera_target);
+        let name = std::path::Path::new(rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("инстанс")
+            .to_string();
+        let uid = world.assets.uid_of(rel).unwrap_or(0);
+        let source = GesRef { uid, path: rel.to_string() };
+        let instances_before = world.prefab_instances.clone();
+        let instance_id =
+            match world.spawn_prefab_ref(0, &source, &name, trs(pos, 0.0, Vec3::ONE), &[]) {
+                Ok(id) => id,
+                Err(e) => {
+                    log::warn!("спавн префаба «{rel}»: {e}");
+                    return;
+                }
+            };
+        let Some(instance) = world.instance_index(instance_id) else { return };
+        let ids = world.prefab_instances[instance].entity_ids.clone();
+        let inserts = world.entity_slots_of(&ids);
+        let instances_after = world.prefab_instances.clone();
+        self.push(Command::PrefabStructural {
+            inserts,
+            removes: Vec::new(),
+            instances_before,
+            instances_after,
+        });
+        world.touch();
+        log::info!("инстанс «{name}» ← {rel} ({instance_id})");
+    }
+
+    /// Создать префаб из выделенного объекта (с потомками): файл
+    /// assets/prefabs/<имя>.gesp + meta-uid. Мутации мира нет — команда
+    /// undo не нужна (как импорт ассета).
+    pub fn create_prefab_from_selected(&mut self, world: &mut World, name: &str) {
+        let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
+            log::info!("создать префаб нечего — нет выделения");
+            return;
+        };
+        match world.create_prefab_from(idx, name) {
+            Ok(rel) => log::info!("готово: {rel} (спавн — из Content Browser)"),
+            Err(e) => log::warn!("создание префаба: {e}"),
+        }
+    }
+
+    /// Удалить инстанс целиком: сущности снимаются со слотов (undo вернёт),
+    /// запись инстанса и связи убираются.
+    pub fn delete_instance(&mut self, world: &mut World, instance: usize) {
+        let Some(inst) = world.prefab_instances.get(instance) else { return };
+        let instance_id = inst.instance_id;
+        let name = inst.name.clone();
+        let instances_before = world.prefab_instances.clone();
+        let removes = world.drop_prefab_entities(instance_id);
+        let instances_after = world.prefab_instances.clone();
+        self.push(Command::PrefabStructural {
+            inserts: Vec::new(),
+            removes,
+            instances_before,
+            instances_after,
+        });
+        self.selected = None;
+        self.gizmo_drag = None;
+        world.touch();
+        log::info!("инстанс «{name}» удалён");
+    }
+
+    /// Применить инстанс к префабу: локальные правки впечатываются в файл
+    /// .gesp (все будущие спавны), патчи инстанса снимаются. Правка списка
+    /// инстансов — одна undo-команда; запись файла в историю не входит.
+    pub fn apply_instance(&mut self, world: &mut World, instance: usize) {
+        match world.apply_instance_to_prefab(instance) {
+            Ok((before, after)) => {
+                self.push(Command::PrefabStructural {
+                    inserts: Vec::new(),
+                    removes: Vec::new(),
+                    instances_before: before,
+                    instances_after: after,
+                });
+            }
+            Err(e) => log::warn!("apply к префабу: {e}"),
+        }
+    }
+
+    /// Вернуть сущность к шаблону (revert): значение из чистого шаблона +
+    /// снятые патчи — одна undo-команда PatchEdit.
+    pub fn revert_entity(&mut self, world: &mut World, slot: EntitySlot) {
+        let Some(before) = world.get_entity(slot) else { return };
+        let Some(link) = world.link_of(before.id()) else {
+            log::info!("revert: сущность не связана с префабом");
+            return;
+        };
+        let Some(instance) = world.instance_index(link.instance_id) else { return };
+        let Some(after) = world.template_entity_value(link) else {
+            log::warn!("revert: нода {} не найдена в шаблоне", link.template_id);
+            return;
+        };
+        let patches_before = world.prefab_instances[instance].patches.clone();
+        let mut patches_after = patches_before.clone();
+        crate::scene::drop_patches_for(&mut patches_after, link.template_id);
+        world.set_entity(slot, after.clone());
+        if let Some(inst) = world.prefab_instances.get_mut(instance) {
+            inst.patches = patches_after.clone();
+        }
+        world.recompute_hierarchy();
+        world.touch();
+        self.push(Command::PatchEdit {
+            slot,
+            before,
+            after,
+            instance,
+            patches_before,
+            patches_after,
+        });
+        log::info!("сущность возвращена к шаблону (id {})", link.template_id);
+    }
+
+    /// Ctrl+S: сборка сцены из живого мира и запись в файл сессии (.ges).
+    /// uid ассетов подставляется из реестра мира.
     pub fn save_scene(&mut self, world: &World) {
         let scene = SceneData::from_world(world);
-        match scene.save(&self.scene_path) {
+        match scene.save_ges(&self.scene_path, Some(&world.assets)) {
             Ok(()) => log::info!(
                 "сцена сохранена: {} ({} объектов, {} огней)",
                 self.scene_path,
@@ -1013,7 +1416,7 @@ impl EditorSession {
     /// Ctrl+O: загрузка файла сцены. Мир заменяется целиком; индексы и
     /// история относятся к прежнему миру — выделение и undo/redo сбрасываются.
     pub fn load_scene(&mut self, world: &mut World) {
-        match SceneData::load(&self.scene_path) {
+        match SceneData::load(&self.scene_path, &world.assets) {
             Ok(scene) => {
                 *world = World::from_scene(&scene);
                 world.scene_path = self.scene_path.clone();
@@ -1031,12 +1434,12 @@ impl EditorSession {
         }
     }
 
-    /// Файловый диалог (этап 8): выбор .ron-сцены, затем обычная загрузка.
+    /// Файловый диалог (этап 8): выбор .ges-сцены, затем обычная загрузка.
     /// Синхронный диалог блокирует GUI-поток — рендер-поток приостанавливает
     /// заказ кадров (render-driven), после закрытия цикл продолжается.
     pub fn browse_and_load_scene(&mut self, world: &mut World) {
         let Some(file) = rfd::FileDialog::new()
-            .add_filter("Сцены GraphonEngine", &["ron"])
+            .add_filter("Сцены GraphonEngine", &["ges"])
             .set_title("Открыть сцену")
             .pick_file()
         else {
@@ -1327,16 +1730,21 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
                         }
                     }
                 }
-                if resp.drag_stopped() {
-                    // Драг целиком — одна undo-команда «было → стало»
-                    // (клик без движения историю не засоряет).
-                    if let Some(d) = session.gizmo_drag.take() {
-                        let after = world.instances[idx].clone();
-                        if d.before.instance.transform != after.instance.transform {
-                            session.push_edit(idx, d.before, after);
+                    if resp.drag_stopped() {
+                        // Драг целиком — одна undo-команда «было → стало»
+                        // (клик без движения историю не засоряет).
+                        if let Some(d) = session.gizmo_drag.take() {
+                            let after = world.instances[idx].clone();
+                            if d.before.instance.transform != after.instance.transform {
+                                session.push_entity_edit(
+                                    world,
+                                    EntitySlot::Object(idx),
+                                    EntityValue::Object(d.before),
+                                    EntityValue::Object(after),
+                                );
+                            }
                         }
                     }
-                }
             }
         });
 }
@@ -1395,6 +1803,27 @@ pub(crate) fn inspect_object(
     let mut dirty_name = false;
     let mut dirty_transform = false;
     let mut dirty_material = false;
+
+    // Сущность префаб-инстанса (14b): бейдж с источником + revert ноды.
+    // Обычные поля ниже правятся как у свободных объектов — история сама
+    // уводит их в патчи (push_entity_edit).
+    if let Some(link) = world.link_of(world.instances[idx].id) {
+        let source = world
+            .prefab_instances
+            .iter()
+            .find(|i| i.instance_id == link.instance_id)
+            .map(|i| i.source_path.clone())
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("◈ префаб").weak());
+            ui.small(&source);
+        });
+        if ui.button("Вернуть ноду из префаба").clicked() {
+            session.revert_entity(world, EntitySlot::Object(idx));
+            return;
+        }
+        ui.separator();
+    }
 
     // Имя (переименование прыгуна не страшно: анимация живёт по индексу).
     let mut name_edit = name.clone();
@@ -1455,17 +1884,10 @@ pub(crate) fn inspect_object(
     // Применение: один &mut-заём, transform пересобирается целиком;
     // итог уходит в историю (непрерывные ползунки сливаются в один шаг).
     if dirty_name || dirty_transform || dirty_material {
-        // Переименование перепривязывает детей (иерархия — по именам);
-        // до заёма obj, чтобы не конфликтовать по instances.
+        // Переименование больше ничего не ребиндит: дети ссылаются на
+        // родителя по стабильному id (этап 14a).
         if dirty_name && !name_edit.trim().is_empty() {
-            let old = name.clone();
-            let new = name_edit.clone();
-            for c in &mut world.instances {
-                if c.parent.as_deref() == Some(old.as_str()) {
-                    c.parent = Some(new.clone());
-                }
-            }
-            world.instances[idx].name = new;
+            world.instances[idx].name = name_edit.clone();
         }
         {
             let obj = &mut world.instances[idx];
@@ -1481,7 +1903,12 @@ pub(crate) fn inspect_object(
             world.set_world_transform(idx, transform);
         }
         let after = world.instances[idx].clone();
-        session.push_edit(idx, before, after);
+        session.push_entity_edit(
+            world,
+            EntitySlot::Object(idx),
+            EntityValue::Object(before),
+            EntityValue::Object(after),
+        );
         world.touch();
     }
 }
@@ -1526,7 +1953,7 @@ fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
     egui::Area::new(egui::Id::new("window_toggles"))
         .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 36.0))
         .show(ctx, |ui| {
-            let mut toggle = |ui: &mut egui::Ui,
+            let toggle = |ui: &mut egui::Ui,
                               open: bool,
                               tooltip: &str,
                               paint: &dyn Fn(&egui::Painter, egui::Rect, bool)|
@@ -1590,7 +2017,6 @@ mod tests {
         EditorSession, UiFrame, axis_delta, decompose_trs, lin2srgb, plane_xz_delta, snap,
         srgb2lin, to_screen, trs,
     };
-    use crate::scene::resolve_mesh;
     use crate::world::{FOV_DEG, World};
     use glam::Vec3;
 
@@ -1712,6 +2138,8 @@ mod tests {
             details: crate::details::Details::new(),
             main_open: true,
             history_open: true,
+            anim_object: None,
+            anim_fade: 0.4,
         }
     }
 
@@ -1920,7 +2348,7 @@ mod tests {
         session.add_object(&mut world, (1280.0, 720.0), "sphere");
         assert!(!session.undo.is_empty());
 
-        session.scene_path = "nonexistent-scene.ron".into();
+        session.scene_path = "nonexistent-scene.ges".into();
         session.load_scene(&mut world); // файла нет — мир не заменяется
         assert_eq!(session.undo.len(), 1, "неудачная загрузка историю не трогает");
 
@@ -1937,4 +2365,352 @@ mod tests {
         assert!(session.selected.is_none(), "выделение сброшено");
         assert_eq!(world.instances.len(), 9, "демо-сцена без камней теста");
     }
+
+    // ─── Префабы (этап 14b) ──────────────────────────────────────────────
+
+    use crate::scene::{GesNode, GesPatch, GesRef, SceneObject};
+    use crate::world::{EntitySlot, EntityValue};
+
+    /// Малый шаблон: корень-куб (101) + ребёнок-сфера (102) + свет (103).
+    fn test_template() -> crate::scene::SceneData {
+        let root = SceneObject {
+            id: 101,
+            name: "Корень".into(),
+            mesh: "cube".into(),
+            pos: [0.0, 0.5, 0.0],
+            rot_y: 0.0,
+            scale: [1.0; 3],
+            material: crate::scene::SceneMaterial {
+                albedo: [0.8, 0.8, 0.8],
+                roughness: 0.8,
+                metalness: 0.0,
+                emissive: 0.0,
+                checker: false,
+                transmission: 0.0,
+                ior: 1.5,
+                texture: None,
+            },
+            transparent: false,
+            parent: None,
+        };
+        let child = SceneObject {
+            id: 102,
+            name: "Голова".into(),
+            mesh: "sphere".into(),
+            pos: [0.0, 1.3, 0.0],
+            rot_y: 0.0,
+            scale: [0.5; 3],
+            material: root.material.clone(),
+            transparent: false,
+            parent: Some(101),
+        };
+        let lamp = crate::scene::SceneLight {
+            id: 103,
+            name: "Лампа".into(),
+            pos: [0.0, 2.0, 0.0],
+            color: [1.0; 3],
+            intensity: 5.0,
+            radius: 4.0,
+        };
+        crate::scene::content_scene("шаблон".into(), vec![root, child], vec![lamp], Vec::new(), Vec::new())
+    }
+
+    /// Спавн шаблона в мир демо-сцены; возвращает (мир, root scene-id).
+    fn spawn_test_prefab(world: &mut World, patches: &[GesPatch]) -> u64 {
+        let inst_trs = trs(Vec3::new(3.0, 0.0, -2.0), 0.0, Vec3::ONE);
+        world.spawn_prefab_from_template(
+            777,
+            "шаблон",
+            0,
+            "prefabs/test.gesp".into(),
+            &test_template(),
+            patches,
+            inst_trs,
+        );
+        crate::scene::derived_id(777, 101)
+    }
+
+    /// Спавн: деривация id, связи, семантика замены трансформа корня,
+    /// композиция света, партиция from_world.
+    #[test]
+    fn prefab_spawn_derives_ids_links_and_partition() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let root_sid = spawn_test_prefab(&mut world, &[]);
+
+        assert_eq!(world.prefab_instances.len(), 1);
+        let inst = &world.prefab_instances[0];
+        assert_eq!(inst.entity_ids.len(), 3, "2 объекта + свет");
+        assert_eq!(inst.root_entity, root_sid);
+        assert_eq!(world.link_of(root_sid).unwrap().template_id, 101);
+        assert_eq!(
+            world
+                .link_of(crate::scene::derived_id(777, 102))
+                .unwrap()
+                .template_id,
+            102
+        );
+
+        // Семантика 14b: instance_trs композируется ПОВЕРХ корневой ноды
+        // шаблона: root.world = inst_trs ∘ [0, 0.5, 0].
+        let inst_trs = trs(Vec3::new(3.0, 0.0, -2.0), 0.0, Vec3::ONE);
+        let root = world
+            .instances
+            .iter()
+            .find(|o| o.id == root_sid)
+            .expect("корень заспавнен");
+        let (rp, _, _) = decompose_trs(root.instance.transform);
+        assert!((rp.x - 3.0).abs() < 1e-4 && (rp.y - 0.5).abs() < 1e-4 && (rp.z + 2.0).abs() < 1e-4, "корень: {rp:?}");
+
+        // Свет шаблона скомпозирован с инстансом.
+        let lamp = world
+            .lights
+            .iter()
+            .find(|l| l.id == crate::scene::derived_id(777, 103))
+            .expect("свет инстанса");
+        assert!((lamp.position.x - 3.0).abs() < 1e-4);
+        assert!((lamp.position.z + 2.0).abs() < 1e-4);
+
+        // Ребёнок шаблона: мир = инстанс ∘ корень ∘ [0, 1.3, 0].
+        let child = world
+            .instances
+            .iter()
+            .find(|o| o.id == crate::scene::derived_id(777, 102))
+            .expect("ребёнок инстанса");
+        let (p, _, _) = decompose_trs(child.instance.transform);
+        assert!((p.x - 3.0).abs() < 1e-4 && (p.y - 1.8).abs() < 1e-4 && (p.z + 2.0).abs() < 1e-4, "ребёнок: {p:?}");
+
+        // Партиция from_world: сущности инстанса не дублируются в nodes.
+        let scene = crate::scene::SceneData::from_world(&world);
+        assert!(!scene.objects.iter().any(|o| o.id == root_sid));
+        assert_eq!(scene.instances.len(), 1);
+        assert_eq!(scene.instances[0].patches.len(), 0);
+    }
+
+    /// Спавн с патчами: set применён к деривированной сущности, add-нода
+    /// заспавнена со связью.
+    #[test]
+    fn prefab_patches_set_and_add_apply_on_spawn() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let add_child = GesNode {
+            id: 104,
+            name: "Добавлен".into(),
+            kind: Default::default(),
+            transform: Default::default(),
+            mesh: Some(crate::scene::GesMesh {
+                source: GesRef { uid: 0, path: "procedural:cube".into() },
+                transparent: false,
+                material: crate::scene::GesMaterial {
+                    albedo: [0.2, 0.4, 0.6],
+                    ..Default::default()
+                },
+            }),
+            light: None,
+            decal: None,
+            audio: None,
+            instance: None,
+            children: Vec::new(),
+        };
+        let patches = vec![
+            GesPatch::Set {
+                node: 101,
+                prop: "material.albedo".into(),
+                value: serde_yaml_ng::Value::Sequence(vec![
+                    serde_yaml_ng::Value::Number(0.5.into()),
+                    serde_yaml_ng::Value::Number(0.1.into()),
+                    serde_yaml_ng::Value::Number(0.0.into()),
+                ]),
+            },
+            GesPatch::Add { node: 101, child: add_child },
+        ];
+        let root_sid = spawn_test_prefab(&mut world, &patches);
+
+        let root = world
+            .instances
+            .iter()
+            .find(|o| o.id == root_sid)
+            .expect("корень");
+        assert_eq!(root.instance.material.albedo, Vec3::new(0.5, 0.1, 0.0));
+        // Add-нода заспавнена и связана с шаблоном (id из патча).
+        let added_sid = crate::scene::derived_id(777, 104);
+        assert!(world.instances.iter().any(|o| o.id == added_sid));
+        assert_eq!(world.link_of(added_sid).unwrap().template_id, 104);
+    }
+
+    /// Правка связанной сущности уходит в PatchEdit (патчи = дифф против
+    /// шаблона), переживает Ctrl+S round-trip и разворачивается undo.
+    #[test]
+    fn prefab_edit_makes_patch_undoable_and_survives_save() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let root_sid = spawn_test_prefab(&mut world, &[]);
+        let root_idx = world
+            .instances
+            .iter()
+            .position(|o| o.id == root_sid)
+            .unwrap();
+        let mut session = test_session();
+
+        // Правка материала корня инстанса.
+        let before = world.instances[root_idx].clone();
+        let mut after = before.clone();
+        after.instance.material.albedo = Vec3::new(0.1, 0.2, 0.3);
+        world.instances[root_idx] = after.clone();
+        session.push_entity_edit(
+            &mut world,
+            EntitySlot::Object(root_idx),
+            EntityValue::Object(before),
+            EntityValue::Object(after),
+        );
+        assert!(
+            matches!(session.undo.last(), Some(super::Command::PatchEdit { .. })),
+            "правка связанной сущности — PatchEdit"
+        );
+        let inst = world.instance_index(777).unwrap();
+        assert!(world.prefab_instances[inst].patches.iter().any(|p| matches!(
+            p,
+            GesPatch::Set { node: 101, prop, .. } if prop == "material.albedo"
+        )));
+
+        // Ctrl+S: инстанс сворачивается в ноду kind: instance с патчем
+        // правки (полный round-trip со спавном проверяет смоук — спавн
+        // читает файл с диска).
+        let scene = crate::scene::SceneData::from_world(&world);
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("kind: instance"), "инстанс в файле");
+        let back = crate::scene::SceneData::from_ges_str(
+            &text,
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        assert_eq!(back.instances.len(), 1);
+        assert!(
+            back.instances[0].patches.iter().any(|p| matches!(
+                p,
+                GesPatch::Set { node: 101, prop, .. } if prop == "material.albedo"
+            )),
+            "патч переживает сериализацию"
+        );
+
+        // Undo: и значение, и патчи назад.
+        session.undo(&mut world);
+        assert!(world.prefab_instances[inst].patches.is_empty());
+        assert_eq!(world.instances[root_idx].instance.material.albedo, Vec3::new(0.8, 0.8, 0.8));
+    }
+
+    /// Revert ноды: значение из чистого шаблона, патчи сняты; undo вернул
+    /// правку. Удаление инстанса целиком разворачивается undo/redo.
+    #[test]
+    fn prefab_revert_and_delete_round_trip() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let root_sid = spawn_test_prefab(&mut world, &[]);
+        let root_idx = world
+            .instances
+            .iter()
+            .position(|o| o.id == root_sid)
+            .unwrap();
+        let mut session = test_session();
+
+        // Правка + revert.
+        world.instances[root_idx].instance.material.albedo = Vec3::new(0.1, 0.2, 0.3);
+        session.revert_entity(&mut world, EntitySlot::Object(root_idx));
+        assert!(world.prefab_instances[0].patches.is_empty(), "revert снял патчи");
+        assert_eq!(
+            world.instances[root_idx].instance.material.albedo,
+            Vec3::new(0.8, 0.8, 0.8),
+            "значение из шаблона"
+        );
+        session.undo(&mut world);
+        assert_eq!(
+            world.instances[root_idx].instance.material.albedo,
+            Vec3::new(0.1, 0.2, 0.3),
+            "undo revert вернул правку"
+        );
+
+        // Удаление инстанса целиком + undo + redo (2 объекта + 1 свет).
+        let n = world.instances.len();
+        let lights_n = world.lights.len();
+        let inst_idx = world.instance_index(777).unwrap();
+        session.delete_instance(&mut world, inst_idx);
+        assert_eq!(world.instances.len(), n - 2, "объекты инстанса сняты");
+        assert_eq!(world.lights.len(), lights_n - 1, "свет инстанса снят");
+        assert!(world.prefab_instances.is_empty());
+        assert!(world.link_of(root_sid).is_none(), "связи убраны");
+        session.undo(&mut world);
+        assert_eq!(world.instances.len(), n);
+        assert_eq!(world.lights.len(), lights_n);
+        assert_eq!(world.prefab_instances.len(), 1);
+        assert!(world.link_of(root_sid).is_some(), "связи пересобраны");
+        session.redo(&mut world);
+        assert_eq!(world.instances.len(), n - 2);
+    }
+
+    /// Apply: живой контент впечатывается в шаблон (id шаблонные), патчи
+    /// снимаются; undo возвращает патчи.
+    #[test]
+    fn prefab_apply_bakes_content_clears_patches() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let root_sid = spawn_test_prefab(&mut world, &[]);
+        let root_idx = world
+            .instances
+            .iter()
+            .position(|o| o.id == root_sid)
+            .unwrap();
+        let mut session = test_session();
+
+        let before = world.instances[root_idx].clone();
+        let mut after = before.clone();
+        after.instance.material.albedo = Vec3::new(0.1, 0.2, 0.3);
+        world.instances[root_idx] = after.clone();
+        session.push_entity_edit(
+            &mut world,
+            EntitySlot::Object(root_idx),
+            EntityValue::Object(before),
+            EntityValue::Object(after),
+        );
+
+        // Apply: мутация мира через prepare (запись файла — слой выше,
+        // покрыт смоуком), undo через историю возвращает патчи.
+        let inst_idx = world.instance_index(777).unwrap();
+        let (before_list, after_list) = world.prepare_instance_apply(inst_idx).unwrap();
+        session.push(super::Command::PrefabStructural {
+            inserts: Vec::new(),
+            removes: Vec::new(),
+            instances_before: before_list,
+            instances_after: after_list,
+        });
+        assert!(world.prefab_instances[inst_idx].patches.is_empty(), "apply снял патчи");
+        let root_t = world.prefab_instances[inst_idx]
+            .template
+            .objects
+            .iter()
+            .find(|o| o.id == 101)
+            .expect("корень шаблона");
+        assert_eq!(
+            root_t.material.albedo,
+            [0.1, 0.2, 0.3],
+            "живое значение вписано в шаблон с шаблонным id"
+        );
+        session.undo(&mut world);
+        assert_eq!(
+            world.prefab_instances[inst_idx].patches.len(),
+            1,
+            "undo apply вернул патч"
+        );
+        assert_eq!(
+            world.instances[root_idx].instance.material.albedo,
+            Vec3::new(0.1, 0.2, 0.3),
+            "значение на месте"
+        );
+    }
+
+    /// Деривация id детерминирована и различает пары (инстанс, нода).
+    #[test]
+    fn derived_id_is_deterministic_and_pairwise() {
+        let a = crate::scene::derived_id(1, 2);
+        assert_eq!(a, crate::scene::derived_id(1, 2));
+        assert_ne!(a, crate::scene::derived_id(2, 1));
+        assert_ne!(a, crate::scene::derived_id(1, 3));
+        assert_ne!(a, 0);
+    }
+
+
 }

@@ -1,15 +1,25 @@
-//! Сцена как данные (этап редактора 1): RON-файл ↔ [`SceneData`].
+//! Сцена как данные (этап 14a): файл `.ges` (YAML) ↔ [`SceneData`].
 //!
-//! Файл описывает сцену в авторском TRS-виде — позиция + поворот вокруг Y +
-//! масштаб, — а мир собирает из них матрицы тем же [`crate::world::trs`],
-//! что и прежний захардкоженный код: значения совпадают бит-в-бит (тест
-//! `demo_ron_matches_builtin_demo`). Сериализуемые типы — зеркала типов
-//! приложения/рендера, а не они сами: graphon_render остаётся без
-//! serde-зависимости, формат же остаётся авторским (цвет огня = RGB ×
+//! Архитектура файла — как в Unigine: единое вложенное дерево нод всех
+//! типов (меш/свет/декаль/эмиттер), вложенность = иерархия (родителей
+//! по имени больше нет — циклы структурно невозможны). У каждой ноды
+//! стабильный id (u64), у ссылок на ассеты — пара «uid + путь» из
+//! реестра [`crate::asset_ids`] (аналог Godot): uid выигрывает у пути.
+//!
+//! Префабы (этап 14b) лягут сюда же: `.gesp` — тот же документ, а патчи
+//! адресуют ноды по этим же стабильным id.
+//!
+//! Файл описывает сцену в авторском TRS-виде — позиция + поворот вокруг Y
+//! + масштаб, — а мир собирает из них матрицы тем же [`crate::world::trs`].
+//! Сериализуемые типы — зеркала типов приложения/рендера: graphon_render
+//! остаётся без serde, формат остаётся авторским (цвет огня = RGB ×
 //! intensity, направление солнца — не обязано быть нормализованным).
 //!
-//! Генерация эталонного файла — бином `scenedump` (из корня репозитория).
+//! Детерминизм записи (git-мерж): порядок полей задают структуры serde,
+//! списки — порядок авторского дерева, дефолтные значения не пишутся,
+//! `-0.0` нормализуется ([`decompose_trs`]). Эталон — бин `scenedump`.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -23,128 +33,106 @@ use graphon_render::snapshot::{
     MAX_POINT_LIGHTS,
 };
 
-use crate::world::{AudioEmitter, MeshInstance, PointLight, World, stain, trs};
+use crate::asset_ids::AssetRegistry;
+use crate::world::{AudioEmitter, EntityId, MeshInstance, PointLight, World, stain, trs};
 
 /// Сцена по умолчанию (путь относительно CWD; переопределяется
 /// переменной `GRAPHON_SCENE`).
-pub const DEFAULT_SCENE_PATH: &str = "assets/scenes/demo.ron";
+pub const DEFAULT_SCENE_PATH: &str = "assets/scenes/demo.ges";
 
 /// Имя прыгающего куба: мир находит его анимацию по имени, а не по индексу
 /// (индекс 8 стал хрупким ровно в тот момент, когда сцена стала данными).
 pub const HOPPER_NAME: &str = "Прыгающий куб";
 
+/// Текущая версия формата .ges.
+pub const GES_VERSION: u32 = 1;
+
+// ─── Авторская модель (плоская, живёт в мире) ────────────────────────────
+
 /// Сцена: объекты, свет, солнце, окружение и стартовая камера.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneData {
     pub name: String,
     /// Стартовая орбитальная камера демо-режима.
     pub camera: SceneCamera,
-    #[serde(default)]
     pub objects: Vec<SceneObject>,
-    #[serde(default)]
     pub lights: Vec<SceneLight>,
     pub sun: SceneSun,
     pub ambient: SceneAmbient,
-    #[serde(default)]
     pub decals: Vec<SceneDecal>,
     /// Звук (этап 11b): эмиттеры и глобальные настройки.
-    #[serde(default)]
     pub audio: Vec<SceneAudioEmitter>,
-    #[serde(default)]
     pub audio_settings: SceneAudioSettings,
+    /// Инстансы префабов (этап 14b).
+    pub instances: Vec<SceneInstance>,
 }
 
-/// Ссылка на меш: "plane" | "cube" | "sphere" — процедурные, либо
-/// "file:путь#имя" — glTF-меш из файла (этап 7; "#имя" опционально —
-/// берётся первый меш файла). Полная строка служит ключом в библиотеке.
-/// Разбор ссылки в хэндл — [`resolve_mesh`].
-pub(crate) fn resolve_mesh(library: &MeshLibrary, mesh: &str) -> MeshId {
-    match mesh {
-        "plane" => MeshId::PLANE,
-        "cube" => MeshId::CUBE,
-        "sphere" => MeshId::SPHERE,
-        _ => library.id_of(mesh).unwrap_or_else(|| {
-            log::warn!("меш «{mesh}» не найден в библиотеке — куб-заглушка");
-            MeshId::CUBE
-        }),
-    }
+/// Новый стабильный id сущности (реэкспорт реестра — единая точка).
+pub fn new_scene_id() -> u64 {
+    crate::asset_ids::new_uid()
 }
 
-/// TRS-разбор матрицы мира: (позиция, yaw в радианах, масштаб).
-///
-/// Движок строит повороты только вокруг Y ([`trs`]), поэтому из полного
-/// кватерниона достаётся только yaw (EulerRot::YXZ) — для всех сцен, собранных
-/// из файла, это точное обратное преобразование.
-pub fn decompose_trs(m: Mat4) -> (glam::Vec3, f32, glam::Vec3) {
-    use glam::EulerRot;
-    let (scale, rot, pos) = m.to_scale_rotation_translation();
-    // glam возвращает углы В ПОРЯДКЕ ИМЕНИ варианта: YXZ → (y, x, z).
-    let (yaw, _, _) = rot.to_euler(EulerRot::YXZ);
-    (pos, yaw, scale)
+/// Стабильный id сущности инстанса из (id инстанса, id ноды шаблона):
+/// детерминирован при каждом спавне/загрузке — в файле не хранится
+/// (инстанс свёрнут в одну ноду + патчи). Коллизия с обычными id ~2⁻⁶⁴.
+pub fn derived_id(instance_id: u64, template_id: u64) -> u64 {
+    splitmix64(instance_id ^ splitmix64(template_id))
 }
 
-/// Объект сцены: TRS-трансформация + материал.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+fn splitmix64(z0: u64) -> u64 {
+    let mut z = z0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Объект сцены: стабильный id + TRS-трансформация + материал.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneObject {
+    /// Стабильный id (этап 14a): переживает save/load, адресует объект
+    /// для детей (parent) и хозяев эмиттеров (attach).
+    pub id: u64,
     pub name: String,
     /// Ссылка на меш: "plane" | "cube" | "sphere" — процедурные, либо
-    /// "file:путь#имя" — glTF-меш из файла (этап 7). Полная строка — ключ
+    /// "file:путь#имя" — glTF-меш из файла. Полная строка — ключ
     /// в библиотеке мешей.
     pub mesh: String,
     pub pos: [f32; 3],
     /// Поворот вокруг Y в радианах (движок строит повороты только по Y;
     /// полный кватернион появится вместе с rotate-гизмо редактора).
-    #[serde(default)]
     pub rot_y: f32,
     pub scale: [f32; 3],
     pub material: SceneMaterial,
     /// Прозрачный (стекло): рисуется в forward-пассе.
-    #[serde(default)]
     pub transparent: bool,
-    /// Родитель в иерархии (этап 10): имя объекта сцены; None — корень.
-    /// По имени, а не индексу — имена стабильны при структурных правках.
-    /// Неизвестное имя или цикл при загрузке — warn, объект ведёт себя
-    /// как корень.
-    #[serde(default)]
-    pub parent: Option<String>,
+    /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
+    /// имя/индекс: переименования и перестановки его не ломают.
+    pub parent: Option<u64>,
 }
 
 /// Материал объекта (зеркало [`MaterialSnapshot`] в авторском виде).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneMaterial {
     pub albedo: [f32; 3],
-    #[serde(default = "default_roughness")]
     pub roughness: f32,
-    #[serde(default)]
     pub metalness: f32,
     /// Emissive = albedo × emissive.
-    #[serde(default)]
     pub emissive: f32,
     /// Процедурная шахматка по world XZ.
-    #[serde(default)]
     pub checker: bool,
     /// Доля пропуска (webray-диэлектрик): > 0.5 — стекло.
-    #[serde(default)]
     pub transmission: f32,
-    #[serde(default = "default_ior")]
     pub ior: f32,
-    /// Путь к альбедо-текстуре (PNG RGBA8, этап 7b); None — без текстуры.
-    #[serde(default)]
+    /// Ключ альбедо-текстуры в библиотеке ("assets/textures/x.png");
+    /// None — без текстуры.
     pub texture: Option<String>,
-}
-
-fn default_roughness() -> f32 {
-    1.0
-}
-
-fn default_ior() -> f32 {
-    1.5
 }
 
 /// Точечный свет: цвет хранится до умножения на intensity — слайдеры
 /// редактора двигают их независимо.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneLight {
+    pub id: u64,
     pub name: String,
     pub pos: [f32; 3],
     pub color: [f32; 3],
@@ -170,8 +158,9 @@ pub struct SceneAmbient {
 }
 
 /// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneDecal {
+    pub id: u64,
     pub center: [f32; 3],
     pub diameter: f32,
     pub color: [f32; 3],
@@ -179,35 +168,38 @@ pub struct SceneDecal {
     pub roughness: f32,
 }
 
+/// Инстанс префаба — плоское зеркало для [`SceneData`] (этап 14b):
+/// содержимое живёт в .gesp, в сцене — источник, трансформ корня и патчи.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneInstance {
+    pub id: u64,
+    pub name: String,
+    /// Мировая трансформа корня инстанса (авторский TRS).
+    pub transform: GesTransform,
+    pub source: GesRef,
+    pub patches: Vec<GesPatch>,
+}
+
 /// Эмиттер звука (зеркало [`AudioEmitter`]): буфер — ключ библиотеки звука
-/// («procedural:имя» или путь WAV); attach — объект-хозяин по имени.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+/// («procedural:имя» или путь WAV); attach — id объекта-хозяина.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneAudioEmitter {
+    pub id: u64,
     pub name: String,
     pub buffer: String,
-    #[serde(default)]
-    pub attach: Option<String>,
+    pub attach: Option<u64>,
     /// Позиция без хозяина (мир).
-    #[serde(default)]
     pub pos: [f32; 3],
-    #[serde(default = "default_audio_gain")]
     pub gain: f32,
-    #[serde(default = "default_audio_pitch")]
     pub pitch: f32,
-    #[serde(default = "default_audio_looping")]
     pub looping: bool,
-    #[serde(default = "default_ref_distance")]
     pub reference_distance: f32,
-    #[serde(default = "default_max_distance")]
     pub max_distance: f32,
     /// Громкость сенда в реверб-слот (0..1).
-    #[serde(default = "default_send_reverb")]
     pub send_reverb: f32,
     /// Громкость сенда в эхо-слот (0..1).
-    #[serde(default = "default_send_echo")]
     pub send_echo: f32,
     /// Окклюзия прямого канала (0..1).
-    #[serde(default)]
     pub occlusion: f32,
 }
 
@@ -244,23 +236,230 @@ pub struct SceneEchoParams {
     pub damping: f32,
 }
 
-impl Default for SceneEchoParams {
+/// Стартовая орбитальная камера.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneCamera {
+    pub orbit_radius: f32,
+    pub height: f32,
+    pub target: [f32; 3],
+}
+
+// ─── Формат .ges: зеркала с uid-ссылками ─────────────────────────────────
+
+/// Корень файла .ges: заголовок сцены, глобальные настройки, дерево нод.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesDocument {
+    pub scene: GesHeader,
+    pub settings: GesSettings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<GesNode>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesHeader {
+    pub version: u32,
+    pub name: String,
+}
+
+/// Глобальные настройки (всё, что не нода): камера, солнце, окружение, звук.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesSettings {
+    pub camera: SceneCamera,
+    pub sun: SceneSun,
+    pub ambient: SceneAmbient,
+    #[serde(default)]
+    pub audio: SceneAudioSettings,
+}
+
+/// Нода дерева .ges: тип задаёт обязательный payload-раздел, вложенность —
+/// иерархию. transform есть у всех типов (свет/декаль/эмиттер используют
+/// позицию; поворот/масштаб им безразличны).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesNode {
+    #[serde(default)]
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub kind: GesKind,
+    #[serde(default)]
+    pub transform: GesTransform,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<GesMesh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<GesLight>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decal: Option<GesDecal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<GesAudio>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<GesInstance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<GesNode>,
+}
+
+/// Инстанс префаба в файле: источник + список патчей (этап 14b, модель
+/// O3DE — инстанс свёрнут, содержимое шаблона не дублируется).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesInstance {
+    pub source: GesRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<GesPatch>,
+}
+
+/// Патч инстанса: адресует ноду ШАБЛОНА по её стабильному id.
+/// Порядок применения = порядок в файле; set по удалённой ноде — warn.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum GesPatch {
+    /// Переопределить свойство: prop — путь («transform.pos»,
+    /// «material.albedo», «light.intensity», …), value — скаляр/массив.
+    Set { node: u64, prop: String, value: serde_yaml_ng::Value },
+    /// Вставить ноду (с потомками) как ребёнка ноды node. id ноды в
+    /// child — настоящий: он живёт в патче, а не деривируется.
+    Add { node: u64, child: GesNode },
+    /// Удалить ноду шаблона с потомками (аналог RemovedObjects у Flax).
+    Remove { node: u64 },
+}
+
+/// Тип ноды.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GesKind {
+    #[default]
+    Mesh,
+    Light,
+    Decal,
+    Audio,
+    /// Инстанс префаба (этап 14b): свёрнут в одну ноду — источник + патчи.
+    /// Старые читатели 14a такой файл не поймут (аддитивное расширение).
+    Instance,
+}
+
+/// TRS ноды; дефолты не пишутся (позиция 0, поворот 0, масштаб 1).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct GesTransform {
+    #[serde(default, skip_serializing_if = "is_zero3")]
+    pub pos: [f32; 3],
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub rot_y: f32,
+    // ВАЖНО: default = "default_scale", а не #[serde(default)] — дефолт
+    // типа [f32; 3] это [0, 0, 0], а масштаб по умолчанию единичный.
+    #[serde(default = "default_scale", skip_serializing_if = "is_one3")]
+    pub scale: [f32; 3],
+}
+
+fn default_scale() -> [f32; 3] {
+    [1.0; 3]
+}
+
+impl Default for GesTransform {
     fn default() -> Self {
-        Self { delay: 0.09, feedback: 0.35, damping: 0.3 }
+        Self { pos: [0.0; 3], rot_y: 0.0, scale: [1.0; 3] }
     }
 }
 
-impl Default for SceneAudioSettings {
-    fn default() -> Self {
-        Self {
-            master_gain: 1.0,
-            doppler_factor: 1.0,
-            reverb_preset: "off".to_string(),
-            reverb_wet: 0.4,
-            echo_wet: 0.0,
-            echo: SceneEchoParams::default(),
-        }
-    }
+/// Меш-нода: ссылка на ассет + материал.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesMesh {
+    pub source: GesRef,
+    #[serde(default)]
+    pub transparent: bool,
+    #[serde(default)]
+    pub material: GesMaterial,
+}
+
+/// Материал в файле: как [`SceneMaterial`], но текстура — uid-ссылка.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesMaterial {
+    pub albedo: [f32; 3],
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    #[serde(default)]
+    pub metalness: f32,
+    #[serde(default)]
+    pub emissive: f32,
+    #[serde(default)]
+    pub checker: bool,
+    #[serde(default)]
+    pub transmission: f32,
+    #[serde(default = "default_ior")]
+    pub ior: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<GesRef>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesLight {
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub radius: f32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesDecal {
+    pub diameter: f32,
+    pub color: [f32; 3],
+    pub alpha: f32,
+    pub roughness: f32,
+}
+
+/// Эмиттер в файле: буфер — uid-ссылка; хозяин выражен вложенностью в
+/// меш-ноду (attach).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesAudio {
+    pub buffer: GesRef,
+    #[serde(default = "default_audio_gain")]
+    pub gain: f32,
+    #[serde(default = "default_audio_pitch")]
+    pub pitch: f32,
+    #[serde(default = "default_audio_looping")]
+    pub looping: bool,
+    #[serde(default = "default_ref_distance")]
+    pub reference_distance: f32,
+    #[serde(default = "default_max_distance")]
+    pub max_distance: f32,
+    #[serde(default = "default_send_reverb")]
+    pub send_reverb: f32,
+    #[serde(default = "default_send_echo")]
+    pub send_echo: f32,
+    #[serde(default)]
+    pub occlusion: f32,
+}
+
+/// Ссылка на ассет: uid + путь относительно корня assets/ (этап 14a,
+/// реестр Godot-style). uid 0 — «встроенное» (procedural:*); при разборе
+/// uid выигрывает у пути, путь — фолбэк с предупреждением. У меш-ссылок
+/// грайд «#имя» живёт в пути и переносится на актуальный путь при
+/// резолве по uid.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesRef {
+    #[serde(default, skip_serializing_if = "is_zero_u")]
+    pub uid: u64,
+    pub path: String,
+}
+
+fn is_zero_u(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_zero_f(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_zero3(v: &[f32; 3]) -> bool {
+    *v == [0.0; 3]
+}
+
+fn is_one3(v: &[f32; 3]) -> bool {
+    *v == [1.0; 3]
+}
+
+fn default_roughness() -> f32 {
+    1.0
+}
+
+fn default_ior() -> f32 {
+    1.5
 }
 
 fn default_audio_gain() -> f32 {
@@ -315,18 +514,219 @@ fn default_echo_damping() -> f32 {
     0.3
 }
 
-/// Стартовая орбитальная камера.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct SceneCamera {
-    pub orbit_radius: f32,
-    pub height: f32,
-    pub target: [f32; 3],
+impl Default for SceneEchoParams {
+    fn default() -> Self {
+        Self { delay: 0.09, feedback: 0.35, damping: 0.3 }
+    }
 }
+
+impl Default for SceneAudioSettings {
+    fn default() -> Self {
+        Self {
+            master_gain: 1.0,
+            doppler_factor: 1.0,
+            reverb_preset: "off".to_string(),
+            reverb_wet: 0.4,
+            echo_wet: 0.0,
+            echo: SceneEchoParams::default(),
+        }
+    }
+}
+
+impl Default for GesMesh {
+    fn default() -> Self {
+        Self {
+            source: GesRef { uid: 0, path: "procedural:cube".to_string() },
+            transparent: false,
+            material: GesMaterial::default(),
+        }
+    }
+}
+
+impl Default for GesLight {
+    fn default() -> Self {
+        Self { color: [1.0; 3], intensity: 1.0, radius: 1.0 }
+    }
+}
+
+impl Default for GesDecal {
+    fn default() -> Self {
+        Self { diameter: 1.0, color: [1.0; 3], alpha: 1.0, roughness: 0.5 }
+    }
+}
+
+impl Default for GesAudio {
+    fn default() -> Self {
+        Self {
+            buffer: GesRef { uid: 0, path: "procedural:silence".to_string() },
+            gain: 1.0,
+            pitch: 1.0,
+            looping: true,
+            reference_distance: 1.0,
+            max_distance: 100.0,
+            send_reverb: 0.7,
+            send_echo: 0.0,
+            occlusion: 0.0,
+        }
+    }
+}
+
+impl Default for GesMaterial {
+    fn default() -> Self {
+        Self {
+            albedo: [1.0; 3],
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive: 0.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+            texture: None,
+        }
+    }
+}
+
+// ─── Ссылки: ключи библиотек ↔ GesRef ────────────────────────────────────
+
+/// Нормализация -0.0 → 0.0: разбор матриц даёт −0 в компонентах, а
+/// сериализатор честно пишет «−0.0» — шум в git-диффах.
+pub(crate) fn z(v: f32) -> f32 {
+    if v == 0.0 { 0.0 } else { v }
+}
+
+fn z3(v: [f32; 3]) -> [f32; 3] {
+    [z(v[0]), z(v[1]), z(v[2])]
+}
+
+/// Путь ассета из GesRef: uid выигрывает у пути (реестр), суффикс
+/// «#имя» меш-ссылки переносится на актуальный путь.
+pub(crate) fn resolve_ref(reg: &AssetRegistry, r: &GesRef) -> String {
+    if r.uid != 0 {
+        match reg.path_of(r.uid) {
+            Some(rel) => {
+                return match r.path.split_once('#') {
+                    Some((_, name)) => format!("{rel}#{name}"),
+                    None => rel.to_string(),
+                };
+            }
+            None => log::warn!(
+                "ассет uid {} не найден в реестре — путь-фолбэк «{}»",
+                r.uid,
+                r.path
+            ),
+        }
+    }
+    r.path.clone()
+}
+
+/// Ключ меша в библиотеке из GesRef: "procedural:X" → "X" (голые
+/// "plane"/"cube"/"sphere" из рук — тоже процедурные), иначе
+/// "file:путь[#имя]".
+fn mesh_key(reg: &AssetRegistry, r: &GesRef) -> String {
+    let path = resolve_ref(reg, r);
+    let procedural = path.strip_prefix("procedural:").unwrap_or(&path);
+    match procedural {
+        "plane" | "cube" | "sphere" => procedural.to_string(),
+        _ => format!("file:{path}"),
+    }
+}
+
+/// GesRef из ключа меша в библиотеке: "plane" → "procedural:plane",
+/// "file:meshes/x.glb#Body" → путь "meshes/x.glb#Body" + uid из реестра.
+fn mesh_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
+    match key {
+        "plane" | "cube" | "sphere" => GesRef { uid: 0, path: format!("procedural:{key}") },
+        _ => {
+            let body = key.strip_prefix("file:").unwrap_or(key);
+            let rel = body.split('#').next().unwrap_or(body);
+            let uid = reg.and_then(|r| r.uid_of(rel)).unwrap_or(0);
+            GesRef { uid, path: body.to_string() }
+        }
+    }
+}
+
+/// Ключ ассета в библиотеке из GesRef: текстуры/звук живут под префиксом
+/// "assets/" (procedural:* и уже полные пути — как есть).
+fn asset_key(reg: &AssetRegistry, r: &GesRef) -> String {
+    let path = resolve_ref(reg, r);
+    if path.starts_with("procedural:") || path.starts_with("assets/") {
+        path
+    } else {
+        format!("assets/{path}")
+    }
+}
+
+/// GesRef из ключа текстуры/звука: путь в файле — относительно assets/.
+fn asset_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
+    let rel = key.strip_prefix("assets/").unwrap_or(key);
+    let uid = reg.and_then(|r| r.uid_of(rel)).unwrap_or(0);
+    GesRef { uid, path: rel.to_string() }
+}
+
+fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> GesMaterial {
+    GesMaterial {
+        albedo: m.albedo,
+        roughness: m.roughness,
+        metalness: m.metalness,
+        emissive: m.emissive,
+        checker: m.checker,
+        transmission: m.transmission,
+        ior: m.ior,
+        texture: m.texture.as_ref().map(|t| asset_ref(t, reg)),
+    }
+}
+
+fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMaterial {
+    SceneMaterial {
+        albedo: g.albedo,
+        roughness: g.roughness,
+        metalness: g.metalness,
+        emissive: g.emissive,
+        checker: g.checker,
+        transmission: g.transmission,
+        ior: g.ior,
+        texture: g.texture.as_ref().map(|t| asset_key(reg, t)),
+    }
+}
+
+/// Ссылка на меш: "plane" | "cube" | "sphere" — процедурные, либо
+/// "file:путь#имя" — меш из файла: glTF/GLB или .blend (этап 7c, Blender
+/// конвертирует при загрузке; "#имя" опционально — берётся первый меш
+/// файла). Полная строка служит ключом в библиотеке.
+/// Разбор ссылки в хэндл — [`resolve_mesh`].
+pub(crate) fn resolve_mesh(library: &MeshLibrary, mesh: &str) -> MeshId {
+    match mesh {
+        "plane" => MeshId::PLANE,
+        "cube" => MeshId::CUBE,
+        "sphere" => MeshId::SPHERE,
+        _ => library.id_of(mesh).unwrap_or_else(|| {
+            log::warn!("меш «{mesh}» не найден в библиотеке — куб-заглушка");
+            MeshId::CUBE
+        }),
+    }
+}
+
+/// TRS-разбор матрицы мира: (позиция, yaw в радианах, масштаб).
+///
+/// Движок строит повороты только вокруг Y ([`trs`]), поэтому из полного
+/// кватерниона достаётся только yaw (EulerRot::YXZ) — для всех сцен, собранных
+/// из файла, это точное обратное преобразование. -0.0 нормализуется.
+pub fn decompose_trs(m: Mat4) -> (glam::Vec3, f32, glam::Vec3) {
+    use glam::EulerRot;
+    let (scale, rot, pos) = m.to_scale_rotation_translation();
+    // glam возвращает углы В ПОРЯДКЕ ИМЕНИ варианта: YXZ → (y, x, z).
+    let (yaw, _, _) = rot.to_euler(EulerRot::YXZ);
+    (vec3(z(pos.x), z(pos.y), z(pos.z)), z(yaw), vec3(z(scale.x), z(scale.y), z(scale.z)))
+}
+
+// ─── SceneData: демо, валидация, файл ────────────────────────────────────
 
 impl SceneData {
     /// Демо-сцена фазы 1 — точный порт сцены, жившей кодом в `World::new`.
-    /// Значения бит-в-бит совпадают с прежними (см. тесты ниже), поэтому
-    /// откат на встроенную сцену при недоступности файла не меняет картинку.
+    /// Значения бит-в-бит совпадают с прежними, поэтому откат на встроенную
+    /// сцену при недоступности файла не меняет картинку. id — стабильные
+    /// малые числа: файл demo.ges генерируется бином `scenedump` из этих же
+    /// значений (тест сравнивает байт-в-байт).
     pub fn demo() -> Self {
         let checker_gray = SceneMaterial {
             albedo: [0.7, 0.7, 0.7],
@@ -336,7 +736,7 @@ impl SceneData {
             checker: true,
             transmission: 0.0,
             ior: 1.5,
-        texture: None,
+            texture: None,
         };
         let clay = SceneMaterial {
             albedo: [0.78, 0.36, 0.20],
@@ -346,7 +746,7 @@ impl SceneData {
             checker: false,
             transmission: 0.0,
             ior: 1.5,
-        texture: None,
+            texture: None,
         };
         let rough_blue = SceneMaterial {
             albedo: [0.18, 0.42, 0.85],
@@ -356,7 +756,7 @@ impl SceneData {
             checker: false,
             transmission: 0.0,
             ior: 1.5,
-        texture: None,
+            texture: None,
         };
         let metal = SceneMaterial {
             albedo: [0.95, 0.93, 0.90],
@@ -366,7 +766,7 @@ impl SceneData {
             checker: false,
             transmission: 0.0,
             ior: 1.5,
-        texture: None,
+            texture: None,
         };
         let glowing = SceneMaterial {
             albedo: [1.0, 0.45, 0.10],
@@ -376,7 +776,7 @@ impl SceneData {
             checker: false,
             transmission: 0.0,
             ior: 1.5,
-        texture: None,
+            texture: None,
         };
         // webray KDielectricMat: прозрачность, ior 1.5 (стекло).
         let glass = SceneMaterial {
@@ -387,10 +787,13 @@ impl SceneData {
             checker: false,
             transmission: 1.0,
             ior: 1.5,
-        texture: None,
+            texture: None,
         };
         let obj = |name: &str, mesh: &str, pos: [f32; 3], rot_y: f32, scale: [f32; 3], material: &SceneMaterial, transparent: bool| {
             SceneObject {
+                // id проставляются ниже сквозной нумерацией: объекты 1..9
+                // (прыгун — 9), свет 10..19, декали 20..22, эмиттеры 23..24.
+                id: 0,
                 name: name.to_string(),
                 mesh: mesh.to_string(),
                 pos,
@@ -402,16 +805,12 @@ impl SceneData {
             }
         };
         let light = |name: &str, pos: [f32; 3], color: [f32; 3], intensity: f32, radius: f32| {
-            SceneLight {
-                name: name.to_string(),
-                pos,
-                color,
-                intensity,
-                radius,
-            }
+            SceneLight { id: 0, name: name.to_string(), pos, color, intensity, radius }
         };
+        // Прыгун — девятый объект (id 9): эмиттер «радара» прицеплен к нему.
+        let hopper_id = 9;
 
-        Self {
+        let mut scene = Self {
             name: "Демо-сцена фазы 1".to_string(),
             camera: SceneCamera {
                 orbit_radius: 9.5,
@@ -476,18 +875,19 @@ impl SceneData {
             },
             decals: vec![
                 // Аномальные пятна на земле: бирюзовая, ржавая, лиловая.
-                SceneDecal { center: [3.4, 0.03, 2.6], diameter: 3.2, color: [0.05, 0.65, 0.55], alpha: 0.85, roughness: 0.15 },
-                SceneDecal { center: [-3.8, 0.03, 3.1], diameter: 4.0, color: [0.60, 0.22, 0.05], alpha: 0.9, roughness: 0.85 },
-                SceneDecal { center: [0.2, 0.03, -4.4], diameter: 3.6, color: [0.38, 0.10, 0.55], alpha: 0.8, roughness: 0.40 },
+                SceneDecal { id: 20, center: [3.4, 0.03, 2.6], diameter: 3.2, color: [0.05, 0.65, 0.55], alpha: 0.85, roughness: 0.15 },
+                SceneDecal { id: 21, center: [-3.8, 0.03, 3.1], diameter: 4.0, color: [0.60, 0.22, 0.05], alpha: 0.9, roughness: 0.85 },
+                SceneDecal { id: 22, center: [0.2, 0.03, -4.4], diameter: 3.6, color: [0.38, 0.10, 0.55], alpha: 0.8, roughness: 0.40 },
             ],
             // Звук демо-сцены (этап 11b): «радар» прыгуна слышен как источник
             // 3D (бегает с кубом), гул — стационарный на западе. Оба буфера —
             // процедурные (бинарные ассеты в репо не возим).
             audio: vec![
                 SceneAudioEmitter {
+                    id: 23,
                     name: "Радар прыгуна".to_string(),
                     buffer: "procedural:ping".to_string(),
-                    attach: Some(HOPPER_NAME.to_string()),
+                    attach: Some(hopper_id),
                     pos: [0.0; 3],
                     gain: 0.35,
                     pitch: 1.0,
@@ -499,6 +899,7 @@ impl SceneData {
                     occlusion: 0.0,
                 },
                 SceneAudioEmitter {
+                    id: 24,
                     name: "Гул запада".to_string(),
                     buffer: "procedural:hum".to_string(),
                     attach: None,
@@ -523,7 +924,16 @@ impl SceneData {
                 echo_wet: 0.5,
                 echo: SceneEchoParams { delay: 0.09, feedback: 0.35, damping: 0.3 },
             },
+            instances: Vec::new(),
+        };
+        // Сквозные стабильные id: объекты 1..=9, свет 10..=19.
+        for (i, o) in scene.objects.iter_mut().enumerate() {
+            o.id = i as u64 + 1;
         }
+        for (i, l) in scene.lights.iter_mut().enumerate() {
+            l.id = 10 + i as u64;
+        }
+        scene
     }
 
     /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали.
@@ -548,63 +958,54 @@ impl SceneData {
                 self.decals.len()
             ));
         }
-        self.warn_hierarchy();
+        self.warn_references();
         Ok(())
     }
 
-    /// Предупреждения иерархии (этап 10) — НЕ ошибки: движок деградирует
-    /// мягко, неизвестный родитель/цикл трактуются как корень при сборке
-    /// мира (recompute_hierarchy). Здесь — ранний сигнал автору сцены.
-    fn warn_hierarchy(&self) {
+    /// Битые ссылки (id родителя/хозяина не существует) — НЕ ошибки:
+    /// мир деградирует мягко (объект станет корнем, эмиттер — бездомным).
+    /// Здесь — ранний сигнал автору сцены. Циклов в parent не бывает:
+    /// в файле иерархия — вложенность, из дерева цикл не читается.
+    fn warn_references(&self) {
+        let ids: HashSet<u64> = self.objects.iter().map(|o| o.id).collect();
         for o in &self.objects {
-            let Some(p) = &o.parent else { continue };
-            if p == &o.name {
-                log::warn!("сцена: «{}» — родитель сам на себе, объект станет корнем", o.name);
-            } else if !self.objects.iter().any(|c| &c.name == p) {
-                log::warn!("сцена: «{}» — родитель «{p}» не найден, объект станет корнем", o.name);
-            }
-        }
-        // Циклы: подъём по родительской цепочке; длиннее числа объектов — цикл.
-        for o in &self.objects {
-            let mut cur = o.parent.as_deref();
-            let mut steps = 0;
-            while let Some(p) = cur {
-                steps += 1;
-                if steps > self.objects.len() {
-                    log::warn!("сцена: «{}» — цикл в цепочке родителей, будет обрезан", o.name);
-                    break;
+            if let Some(p) = o.parent {
+                if !ids.contains(&p) {
+                    log::warn!("сцена: «{}» — родитель id {p} не найден, объект станет корнем", o.name);
                 }
-                cur = self
-                    .objects
-                    .iter()
-                    .find(|c| c.name == p)
-                    .and_then(|c| c.parent.as_deref());
+            }
+        }
+        for e in &self.audio {
+            if let Some(a) = e.attach {
+                if !ids.contains(&a) {
+                    log::warn!("сцена: эмиттер «{}» — хозяин id {a} не найден, играет в своей позиции", e.name);
+                }
             }
         }
     }
 
-    /// Красивый RON (авторский формат, diff-friendly).
-    pub fn to_ron_pretty(&self) -> Result<String, String> {
-        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
-            .map_err(|e| format!("сериализация RON: {e}"))
+    /// Красивый YAML (авторский формат, diff-friendly).
+    pub fn to_ges_string(&self, assets: Option<&AssetRegistry>) -> Result<String, String> {
+        serde_yaml_ng::to_string(&self.to_ges(assets))
+            .map_err(|e| format!("сериализация GES: {e}"))
     }
 
-    /// Разбор RON + валидация капов.
-    pub fn from_ron(src: &str) -> Result<Self, String> {
-        let scene: Self = ron::from_str(src).map_err(|e| format!("разбор RON: {e}"))?;
-        scene.validate()?;
-        Ok(scene)
+    /// Разбор YAML + валидация капов.
+    pub fn from_ges_str(src: &str, assets: &AssetRegistry) -> Result<Self, String> {
+        let doc: GesDocument =
+            serde_yaml_ng::from_str(src).map_err(|e| format!("разбор GES: {e}"))?;
+        Self::from_ges(doc, assets)
     }
 
     /// Загрузка из файла (ошибка уже содержит путь).
-    pub fn load(path: &str) -> Result<Self, String> {
+    pub fn load(path: &str, assets: &AssetRegistry) -> Result<Self, String> {
         let src = fs::read_to_string(path).map_err(|e| format!("чтение {path}: {e}"))?;
-        Self::from_ron(&src).map_err(|e| format!("{path}: {e}"))
+        Self::from_ges_str(&src, assets).map_err(|e| format!("{path}: {e}"))
     }
 
     /// Запись в файл (родительский каталог создаётся).
-    pub fn save(&self, path: &str) -> Result<(), String> {
-        let body = self.to_ron_pretty()?;
+    pub fn save_ges(&self, path: &str, assets: Option<&AssetRegistry>) -> Result<(), String> {
+        let body = self.to_ges_string(assets)?;
         if let Some(parent) = Path::new(path).parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent).map_err(|e| format!("создание {parent:?}: {e}"))?;
@@ -613,24 +1014,783 @@ impl SceneData {
         fs::write(path, body).map_err(|e| format!("запись {path}: {e}"))
     }
 
-    /// Именованные инстансы мира: TRS-сборка тем же `trs()`, что и раньше,
-    /// поэтому матрицы совпадают с прежним захардкоженным кодом бит-в-бит.
-    /// Ссылки на меш резолвятся в библиотеке (файловые уже зарегистрированы
-    /// сборщиком мира). Трансформ — ЛОКАЛЬНЫЙ (у корней = мировой);
-    /// композицию иерархии делает `World::recompute_hierarchy`.
+    /// Дерево .ges из плоской сцены: объекты — вложенностью по parent-id,
+    /// свет/декали — корневые ноды, эмиттеры — корневые либо дети своих
+    /// хозяев (attach). Порядок корней: объекты, свет, декали, звук.
+    pub fn to_ges(&self, assets: Option<&AssetRegistry>) -> GesDocument {
+        let mut nodes: Vec<GesNode> = Vec::new();
+        let by_id: std::collections::HashMap<u64, usize> =
+            self.objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
+        let mut emitted = vec![false; self.objects.len()];
+        let mut stack: HashSet<u64> = HashSet::new();
+        for i in 0..self.objects.len() {
+            let o = &self.objects[i];
+            // Корень: без родителя, родитель не найден или сам на себе
+            // (руками собранная сцена могла что угодно; циклы разрежутся
+            // выпадением непосещённых в корни ниже).
+            let is_root = match o.parent {
+                None => true,
+                Some(p) => by_id.get(&p) != Some(&i) || p == o.id,
+            };
+            if is_root {
+                nodes.push(obj_node(self.objects.as_slice(), assets, i, &mut emitted, &mut stack));
+            }
+        }
+        for i in 0..self.objects.len() {
+            if !emitted[i] {
+                nodes.push(obj_node(self.objects.as_slice(), assets, i, &mut emitted, &mut stack));
+            }
+        }
+        // Свет и декали — корневые ноды.
+        for l in &self.lights {
+            nodes.push(GesNode {
+                id: l.id,
+                name: l.name.clone(),
+                kind: GesKind::Light,
+                transform: GesTransform { pos: z3(l.pos), ..Default::default() },
+                mesh: None,
+                light: Some(GesLight { color: l.color, intensity: l.intensity, radius: l.radius }),
+                decal: None,
+                audio: None,
+                instance: None,
+                children: Vec::new(),
+            });
+        }
+        for d in &self.decals {
+            nodes.push(GesNode {
+                id: d.id,
+                name: format!("Декаль {}", d.id),
+                kind: GesKind::Decal,
+                transform: GesTransform { pos: z3(d.center), ..Default::default() },
+                mesh: None,
+                light: None,
+                decal: Some(GesDecal {
+                    diameter: d.diameter,
+                    color: d.color,
+                    alpha: d.alpha,
+                    roughness: d.roughness,
+                }),
+                audio: None,
+                instance: None,
+                children: Vec::new(),
+            });
+        }
+            // Эмиттеры: с хозяином — ребёнок меш-ноды, без — корень.
+            for e in &self.audio {
+                let node = GesNode {
+                    id: e.id,
+                    name: e.name.clone(),
+                    kind: GesKind::Audio,
+                    transform: GesTransform { pos: z3(e.pos), ..Default::default() },
+                    mesh: None,
+                    light: None,
+                    decal: None,
+                    instance: None,
+                    audio: Some(GesAudio {
+                        buffer: asset_ref(&e.buffer, assets),
+                        gain: e.gain,
+                        pitch: e.pitch,
+                        looping: e.looping,
+                        reference_distance: e.reference_distance,
+                        max_distance: e.max_distance,
+                        send_reverb: e.send_reverb,
+                        send_echo: e.send_echo,
+                        occlusion: e.occlusion,
+                    }),
+                    children: Vec::new(),
+                };
+                let mut node = Some(node);
+                if let Some(aid) = e.attach {
+                    match find_mesh_node_mut(&mut nodes, aid) {
+                        Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                        None => log::warn!(
+                            "сцена: эмиттер «{}» — хозяин id {aid} не найден, нода уйдёт в корень",
+                            e.name
+                        ),
+                    }
+                }
+                if let Some(node) = node {
+                    nodes.push(node);
+                }
+            }
+        // Инстансы префабов (14b): свёрнутые ноды с источником и патчами.
+        for inst in &self.instances {
+            nodes.push(GesNode {
+                id: inst.id,
+                name: inst.name.clone(),
+                kind: GesKind::Instance,
+                transform: inst.transform,
+                mesh: None,
+                light: None,
+                decal: None,
+                audio: None,
+                instance: Some(GesInstance {
+                    source: inst.source.clone(),
+                    patches: inst.patches.clone(),
+                }),
+                children: Vec::new(),
+            });
+        }
+
+        GesDocument {
+            scene: GesHeader { version: GES_VERSION, name: self.name.clone() },
+            settings: GesSettings {
+                camera: self.camera,
+                sun: self.sun,
+                ambient: self.ambient,
+                audio: self.audio_settings.clone(),
+            },
+            nodes,
+        }
+    }
+
+    /// Плоская сцена из дерева .ges: вложенность читается в parent-id
+    /// объектов; трансформы света/декалей/эмиттеров композилются с
+    /// предками (позиция = мировая); эмиттер-ребёнок меш-ноды получает
+    /// attach = id родителя. Дубли и нули id перегенерируются.
+    pub fn from_ges(doc: GesDocument, assets: &AssetRegistry) -> Result<Self, String> {
+        if doc.scene.version != GES_VERSION {
+            log::warn!(
+                "сцена «{}»: версия {} (ожидалась {GES_VERSION}) — читаю как текущую",
+                doc.scene.name,
+                doc.scene.version
+            );
+        }
+        let mut out = Self {
+            name: doc.scene.name,
+            camera: doc.settings.camera,
+            objects: Vec::new(),
+            lights: Vec::new(),
+            sun: doc.settings.sun,
+            ambient: doc.settings.ambient,
+            decals: Vec::new(),
+            audio: Vec::new(),
+            audio_settings: doc.settings.audio,
+            instances: Vec::new(),
+        };
+        let mut used: HashSet<u64> = HashSet::new();
+        walk_nodes(
+            &doc.nodes,
+            Mat4::IDENTITY,
+            None,
+            None,
+            &mut used,
+            &mut out,
+            assets,
+        );
+        out.validate()?;
+        Ok(out)
+    }
+}
+
+/// Рекурсивная нода объекта сцены (to_ges): дети — объекты с parent = id.
+fn obj_node(
+    objects: &[SceneObject],
+    assets: Option<&AssetRegistry>,
+    i: usize,
+    emitted: &mut [bool],
+    stack: &mut HashSet<u64>,
+) -> GesNode {
+    let o = &objects[i];
+    emitted[i] = true;
+    stack.insert(o.id);
+    let mut children = Vec::new();
+    for (j, c) in objects.iter().enumerate() {
+        if c.parent == Some(o.id) && !stack.contains(&c.id) {
+            children.push(obj_node(objects, assets, j, emitted, stack));
+        }
+    }
+    stack.remove(&o.id);
+    GesNode {
+        id: o.id,
+        name: o.name.clone(),
+        kind: GesKind::Mesh,
+        transform: GesTransform { pos: z3(o.pos), rot_y: z(o.rot_y), scale: z3(o.scale) },
+        instance: None,
+        mesh: Some(GesMesh {
+            source: mesh_ref(&o.mesh, assets),
+            transparent: o.transparent,
+            material: ges_material(&o.material, assets),
+        }),
+        light: None,
+        decal: None,
+        audio: None,
+        children,
+    }
+}
+
+/// Поиск меш-ноды по id (для attach эмиттера при записи).
+fn find_mesh_node_mut(nodes: &mut [GesNode], id: u64) -> Option<&mut GesNode> {
+    for n in nodes {
+        if n.kind == GesKind::Mesh && n.id == id {
+            return Some(n);
+        }
+        if let Some(found) = find_mesh_node_mut(&mut n.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Идентификатор ноды: 0 («не задан») и дубли перегенерируются.
+fn take_node_id(raw: u64, used: &mut HashSet<u64>) -> u64 {
+    if raw == 0 {
+        return crate::asset_ids::new_uid();
+    }
+    if !used.insert(raw) {
+        let fresh = crate::asset_ids::new_uid();
+        log::warn!("сцена: дублирующийся id {raw} — нода получает {fresh}");
+        return fresh;
+    }
+    raw
+}
+
+/// Обход дерева .ges: композиция трансформ предков, раскладка по типам.
+/// `parent_obj` — id родительской ноды (для SceneObject.parent),
+/// `attach_to` — id меш-предка (для attach эмиттеров: только меш).
+fn walk_nodes(
+    nodes: &[GesNode],
+    parent_world: Mat4,
+    parent_obj: Option<u64>,
+    attach_to: Option<u64>,
+    used: &mut HashSet<u64>,
+    out: &mut SceneData,
+    reg: &AssetRegistry,
+) {
+    for n in nodes {
+        let id = take_node_id(n.id, used);
+        let t = &n.transform;
+        let local = trs(
+            vec3(t.pos[0], t.pos[1], t.pos[2]),
+            t.rot_y,
+            vec3(t.scale[0], t.scale[1], t.scale[2]),
+        );
+        let world = parent_world * local;
+        let name = if n.name.is_empty() { "Нода".to_string() } else { n.name.clone() };
+        match n.kind {
+            GesKind::Instance => {
+                // Инстанс свёрнут: содержимое живёт в .gesp, здесь —
+                // источник, трансформ корня и патчи. Дети в файле не
+                // ожидаются (структура — в шаблоне и патчах).
+                let inst = match &n.instance {
+                    Some(i) => i.clone(),
+                    None => {
+                        log::warn!("сцена: инстанс «{name}» без раздела instance — пропущен");
+                        return;
+                    }
+                };
+                if !n.children.is_empty() {
+                    log::warn!(
+                        "сцена: инстанс «{name}» — {} детей в файле игнорируются (структура живёт в шаблоне и патчах)",
+                        n.children.len()
+                    );
+                }
+                out.instances.push(SceneInstance {
+                    id,
+                    name,
+                    transform: *t,
+                    source: inst.source,
+                    patches: inst.patches,
+                });
+            }
+            GesKind::Mesh => {
+                let mesh = match &n.mesh {
+                    Some(m) => m.clone(),
+                    None => {
+                        log::warn!("сцена: меш-нода «{name}» без раздела mesh — процедурный куб");
+                        GesMesh::default()
+                    }
+                };
+                out.objects.push(SceneObject {
+                    id,
+                    name,
+                    mesh: mesh_key(reg, &mesh.source),
+                    pos: t.pos,
+                    rot_y: t.rot_y,
+                    scale: t.scale,
+                    material: scene_material(&mesh.material, reg),
+                    transparent: mesh.transparent,
+                    parent: parent_obj.filter(|p| *p != id),
+                });
+                walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
+            }
+            GesKind::Light => {
+                let l = n.light.clone().unwrap_or_else(|| {
+                    log::warn!("сцена: свет-нода «{name}» без раздела light — дефолты");
+                    GesLight::default()
+                });
+                let p = world.w_axis.truncate();
+                out.lights.push(SceneLight {
+                    id,
+                    name,
+                    pos: [z(p.x), z(p.y), z(p.z)],
+                    color: l.color,
+                    intensity: l.intensity,
+                    radius: l.radius,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
+            GesKind::Decal => {
+                let d = n.decal.clone().unwrap_or_else(|| {
+                    log::warn!("сцена: декаль «{name}» без раздела decal — дефолты");
+                    GesDecal::default()
+                });
+                let p = world.w_axis.truncate();
+                out.decals.push(SceneDecal {
+                    id,
+                    center: [z(p.x), z(p.y), z(p.z)],
+                    diameter: d.diameter,
+                    color: d.color,
+                    alpha: d.alpha,
+                    roughness: d.roughness,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
+            GesKind::Audio => {
+                let a = n.audio.clone().unwrap_or_else(|| {
+                    log::warn!("сцена: эмиттер «{name}» без раздела audio — дефолты");
+                    GesAudio::default()
+                });
+                let p = if attach_to.is_some() {
+                    // Эмиттер прицеплен к мешу: храним ЛОКАЛЬНЫЙ offset —
+                    // мир берёт позицию хозяина каждый кадр, запекать её
+                    // нельзя (round-trip прыгуна бы «плавал»).
+                    vec3(t.pos[0], t.pos[1], t.pos[2])
+                } else {
+                    world.w_axis.truncate()
+                };
+                out.audio.push(SceneAudioEmitter {
+                    id,
+                    name,
+                    buffer: asset_key(reg, &a.buffer),
+                    // Хозяин — только меш-предок; у света/декали/эмиттера
+                    // позиция уже запечена мировая.
+                    attach: attach_to,
+                    pos: [z(p.x), z(p.y), z(p.z)],
+                    gain: a.gain,
+                    pitch: a.pitch,
+                    looping: a.looping,
+                    reference_distance: a.reference_distance,
+                    max_distance: a.max_distance,
+                    send_reverb: a.send_reverb,
+                    send_echo: a.send_echo,
+                    occlusion: a.occlusion,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
+        }
+    }
+}
+
+// ─── Патчи инстансов (14b): применение и дифф, авторское пространство ────
+
+use serde_yaml_ng::Value;
+
+fn v_f32(x: f32) -> Value {
+    Value::Number(x.into())
+}
+
+fn v_bool(b: bool) -> Value {
+    Value::Bool(b)
+}
+
+fn v_string(s: &str) -> Value {
+    Value::String(s.to_string())
+}
+
+fn v_f3(a: [f32; 3]) -> Value {
+    Value::Sequence(a.iter().map(|&x| v_f32(x)).collect())
+}
+
+fn as_f32(v: &Value) -> Option<f32> {
+    v.as_f64().map(|x| x as f32)
+}
+
+fn as_f3(v: &Value) -> Option<[f32; 3]> {
+    let s = v.as_sequence()?;
+    if s.len() != 3 {
+        return None;
+    }
+    Some([as_f32(&s[0])?, as_f32(&s[1])?, as_f32(&s[2])?])
+}
+
+fn as_string(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_string)
+}
+
+impl SceneData {
+    /// Применить патчи по порядку файла (set по чужой/удалённой ноде — warn).
+    pub fn apply_patches(&mut self, patches: &[GesPatch], reg: &AssetRegistry) {
+        for p in patches {
+            self.apply_patch(p, reg);
+        }
+    }
+
+    pub fn apply_patch(&mut self, patch: &GesPatch, reg: &AssetRegistry) {
+        match patch {
+            GesPatch::Set { node, prop, value } => {
+                self.set_entity_value(*node, prop, value, reg);
+            }
+            GesPatch::Add { node, child } => self.add_child_node(*node, child, reg),
+            GesPatch::Remove { node } => self.remove_node(*node),
+        }
+    }
+
+    /// Set: адресат ищется по id во всех четырёх типах; prop — точечный путь.
+    pub(crate) fn set_entity_value(&mut self, id: u64, prop: &str, value: &Value, reg: &AssetRegistry) {
+        if let Some(o) = self.objects.iter_mut().find(|o| o.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { o.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { o.pos = v },
+                "transform.rot_y" => if let Some(v) = as_f32(value) { o.rot_y = v },
+                "transform.scale" => if let Some(v) = as_f3(value) { o.scale = v },
+                "mesh.source" => if let Some(s) = as_string(value) {
+                    o.mesh = mesh_key(reg, &GesRef { uid: 0, path: s });
+                },
+                "transparent" => if let Some(v) = value.as_bool() { o.transparent = v },
+                "material.albedo" => if let Some(v) = as_f3(value) { o.material.albedo = v },
+                "material.roughness" => if let Some(v) = as_f32(value) { o.material.roughness = v },
+                "material.metalness" => if let Some(v) = as_f32(value) { o.material.metalness = v },
+                "material.emissive" => if let Some(v) = as_f32(value) { o.material.emissive = v },
+                "material.checker" => if let Some(v) = value.as_bool() { o.material.checker = v },
+                "material.transmission" => if let Some(v) = as_f32(value) { o.material.transmission = v },
+                "material.ior" => if let Some(v) = as_f32(value) { o.material.ior = v },
+                "material.texture" => {
+                    o.material.texture = match value {
+                        Value::Null => None,
+                        v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
+                    };
+                }
+                _ => log::warn!("патч: неизвестное свойство объекта «{prop}» (id {id})"),
+            }
+            return;
+        }
+        if let Some(l) = self.lights.iter_mut().find(|l| l.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { l.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { l.pos = v },
+                "light.color" => if let Some(v) = as_f3(value) { l.color = v },
+                "light.intensity" => if let Some(v) = as_f32(value) { l.intensity = v },
+                "light.radius" => if let Some(v) = as_f32(value) { l.radius = v },
+                _ => log::warn!("патч: неизвестное свойство света «{prop}» (id {id})"),
+            }
+            return;
+        }
+        if let Some(d) = self.decals.iter_mut().find(|d| d.id == id) {
+            match prop {
+                "transform.pos" => if let Some(v) = as_f3(value) { d.center = v },
+                "decal.diameter" => if let Some(v) = as_f32(value) { d.diameter = v },
+                "decal.color" => if let Some(v) = as_f3(value) { d.color = v },
+                "decal.alpha" => if let Some(v) = as_f32(value) { d.alpha = v },
+                "decal.roughness" => if let Some(v) = as_f32(value) { d.roughness = v },
+                _ => log::warn!("патч: неизвестное свойство декали «{prop}» (id {id})"),
+            }
+            return;
+        }
+        if let Some(a) = self.audio.iter_mut().find(|a| a.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { a.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { a.pos = v },
+                "audio.buffer" => if let Some(s) = as_string(value) {
+                    a.buffer = asset_key(reg, &GesRef { uid: 0, path: s });
+                },
+                "audio.gain" => if let Some(v) = as_f32(value) { a.gain = v },
+                "audio.pitch" => if let Some(v) = as_f32(value) { a.pitch = v },
+                "audio.looping" => if let Some(v) = value.as_bool() { a.looping = v },
+                "audio.reference_distance" => if let Some(v) = as_f32(value) { a.reference_distance = v },
+                "audio.max_distance" => if let Some(v) = as_f32(value) { a.max_distance = v },
+                "audio.send_reverb" => if let Some(v) = as_f32(value) { a.send_reverb = v },
+                "audio.send_echo" => if let Some(v) = as_f32(value) { a.send_echo = v },
+                "audio.occlusion" => if let Some(v) = as_f32(value) { a.occlusion = v },
+                _ => log::warn!("патч: неизвестное свойство эмиттера «{prop}» (id {id})"),
+            }
+            return;
+        }
+        log::warn!("патч set: нода id {id} не найдена (удалена другим патчем?)");
+    }
+
+    /// Add: нода (с потомками) конвертируется тем же walk_nodes и
+    /// дописывается в плоскую структуру; parent/attach ссылаются на id
+    /// родителя в пространстве шаблона.
+    fn add_child_node(&mut self, parent_id: u64, child: &GesNode, reg: &AssetRegistry) {
+        let parent_kind = self.node_kind(parent_id);
+        if parent_kind.is_none() {
+            log::warn!("патч add: нода id {parent_id} не найдена — нода «{}» пропущена", child.name);
+            return;
+        }
+        let attach_to = (parent_kind == Some(GesKind::Mesh)).then_some(parent_id);
+        let mut tmp = Self {
+            name: String::new(),
+            camera: SceneCamera { orbit_radius: 0.0, height: 0.0, target: [0.0; 3] },
+            objects: Vec::new(),
+            lights: Vec::new(),
+            sun: SceneSun { dir: [0.0; 3], color: [0.0; 3], intensity: 0.0 },
+            ambient: SceneAmbient { sky: [0.0; 3], sky_gain: 0.0, ground: [0.0; 3], ground_gain: 0.0 },
+            decals: Vec::new(),
+            audio: Vec::new(),
+            audio_settings: SceneAudioSettings::default(),
+            instances: Vec::new(),
+        };
+        let mut used = HashSet::new();
+        walk_nodes(
+            std::slice::from_ref(child),
+            Mat4::IDENTITY,
+            Some(parent_id),
+            attach_to,
+            &mut used,
+            &mut tmp,
+            reg,
+        );
+        self.objects.extend(tmp.objects);
+        self.lights.extend(tmp.lights);
+        self.decals.extend(tmp.decals);
+        self.audio.extend(tmp.audio);
+    }
+
+    /// Remove: нода + потомки (для объектов — каскад по parent;
+    /// эмиттеры, прицепленные к удаляемым мешам, тоже уходят).
+    fn remove_node(&mut self, id: u64) {
+        let was_object = self.objects.iter().any(|o| o.id == id);
+        if !was_object
+            && !self.lights.iter().any(|l| l.id == id)
+            && !self.decals.iter().any(|d| d.id == id)
+            && !self.audio.iter().any(|a| a.id == id)
+        {
+            log::warn!("патч remove: нода id {id} не найдена");
+            return;
+        }
+        // Каскад: собрать id всех потомков-объектов.
+        let mut doomed: HashSet<u64> = HashSet::from([id]);
+        loop {
+            let mut grew = false;
+            for o in &self.objects {
+                if let Some(p) = o.parent {
+                    if doomed.contains(&p) && doomed.insert(o.id) {
+                        grew = true;
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let attached: Vec<u64> = self
+            .audio
+            .iter()
+            .filter(|a| a.attach.is_some_and(|h| doomed.contains(&h)))
+            .map(|a| a.id)
+            .collect();
+        doomed.extend(attached);
+        self.objects.retain(|o| !doomed.contains(&o.id));
+        self.lights.retain(|l| !doomed.contains(&l.id));
+        self.decals.retain(|d| !doomed.contains(&d.id));
+        self.audio.retain(|a| !doomed.contains(&a.id));
+    }
+
+    /// Тип ноды по id (объекты/свет/декали/эмиттеры плоской структуры).
+    pub(crate) fn node_kind(&self, id: u64) -> Option<GesKind> {
+        if self.objects.iter().any(|o| o.id == id) {
+            return Some(GesKind::Mesh);
+        }
+        if self.lights.iter().any(|l| l.id == id) {
+            return Some(GesKind::Light);
+        }
+        if self.decals.iter().any(|d| d.id == id) {
+            return Some(GesKind::Decal);
+        }
+        if self.audio.iter().any(|a| a.id == id) {
+            return Some(GesKind::Audio);
+        }
+        None
+    }
+}
+
+/// Diff объекта с шаблонным: список отличий (prop, текущее значение).
+pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(&'static str, Value)> {
+    let mut d = Vec::new();
+    if t.name != c.name {
+        d.push(("name", v_string(&c.name)));
+    }
+    if t.pos != c.pos {
+        d.push(("transform.pos", v_f3(c.pos)));
+    }
+    if t.rot_y != c.rot_y {
+        d.push(("transform.rot_y", v_f32(c.rot_y)));
+    }
+    if t.scale != c.scale {
+        d.push(("transform.scale", v_f3(c.scale)));
+    }
+    if t.mesh != c.mesh {
+        d.push(("mesh.source", v_string(&mesh_ref(&c.mesh, None).path)));
+    }
+    if t.transparent != c.transparent {
+        d.push(("transparent", v_bool(c.transparent)));
+    }
+    let (tm, cm) = (&t.material, &c.material);
+    if tm.albedo != cm.albedo {
+        d.push(("material.albedo", v_f3(cm.albedo)));
+    }
+    if tm.roughness != cm.roughness {
+        d.push(("material.roughness", v_f32(cm.roughness)));
+    }
+    if tm.metalness != cm.metalness {
+        d.push(("material.metalness", v_f32(cm.metalness)));
+    }
+    if tm.emissive != cm.emissive {
+        d.push(("material.emissive", v_f32(cm.emissive)));
+    }
+    if tm.checker != cm.checker {
+        d.push(("material.checker", v_bool(cm.checker)));
+    }
+    if tm.transmission != cm.transmission {
+        d.push(("material.transmission", v_f32(cm.transmission)));
+    }
+    if tm.ior != cm.ior {
+        d.push(("material.ior", v_f32(cm.ior)));
+    }
+    if tm.texture != cm.texture {
+        let v = match &cm.texture {
+            None => Value::Null,
+            Some(k) => v_string(&asset_ref(k, None).path),
+        };
+        d.push(("material.texture", v));
+    }
+    d
+}
+
+/// Diff света с шаблонным.
+pub(crate) fn diff_light(t: &SceneLight, c: &SceneLight) -> Vec<(&'static str, Value)> {
+    let mut d = Vec::new();
+    if t.name != c.name {
+        d.push(("name", v_string(&c.name)));
+    }
+    if t.pos != c.pos {
+        d.push(("transform.pos", v_f3(c.pos)));
+    }
+    if t.color != c.color {
+        d.push(("light.color", v_f3(c.color)));
+    }
+    if t.intensity != c.intensity {
+        d.push(("light.intensity", v_f32(c.intensity)));
+    }
+    if t.radius != c.radius {
+        d.push(("light.radius", v_f32(c.radius)));
+    }
+    d
+}
+
+/// Diff декали с шаблонной.
+pub(crate) fn diff_decal(t: &SceneDecal, c: &SceneDecal) -> Vec<(&'static str, Value)> {
+    let mut d = Vec::new();
+    if t.center != c.center {
+        d.push(("transform.pos", v_f3(c.center)));
+    }
+    if t.diameter != c.diameter {
+        d.push(("decal.diameter", v_f32(c.diameter)));
+    }
+    if t.color != c.color {
+        d.push(("decal.color", v_f3(c.color)));
+    }
+    if t.alpha != c.alpha {
+        d.push(("decal.alpha", v_f32(c.alpha)));
+    }
+    if t.roughness != c.roughness {
+        d.push(("decal.roughness", v_f32(c.roughness)));
+    }
+    d
+}
+
+/// Diff эмиттера с шаблонным.
+pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(&'static str, Value)> {
+    let mut d = Vec::new();
+    if t.name != c.name {
+        d.push(("name", v_string(&c.name)));
+    }
+    if t.pos != c.pos {
+        d.push(("transform.pos", v_f3(c.pos)));
+    }
+    if t.buffer != c.buffer {
+        d.push(("audio.buffer", v_string(&asset_ref(&c.buffer, None).path)));
+    }
+    if t.gain != c.gain {
+        d.push(("audio.gain", v_f32(c.gain)));
+    }
+    if t.pitch != c.pitch {
+        d.push(("audio.pitch", v_f32(c.pitch)));
+    }
+    if t.looping != c.looping {
+        d.push(("audio.looping", v_bool(c.looping)));
+    }
+    if t.reference_distance != c.reference_distance {
+        d.push(("audio.reference_distance", v_f32(c.reference_distance)));
+    }
+    if t.max_distance != c.max_distance {
+        d.push(("audio.max_distance", v_f32(c.max_distance)));
+    }
+    if t.send_reverb != c.send_reverb {
+        d.push(("audio.send_reverb", v_f32(c.send_reverb)));
+    }
+    if t.send_echo != c.send_echo {
+        d.push(("audio.send_echo", v_f32(c.send_echo)));
+    }
+    if t.occlusion != c.occlusion {
+        d.push(("audio.occlusion", v_f32(c.occlusion)));
+    }
+    d
+}
+
+/// UpSert set-патчей одной ноды: старые set этой ноды снимаются, свежий
+/// diff дописывается; add/remove прочих нод и порядок прочих set не трогаются.
+/// Пустой diff = нода совпала с шаблоном — патчи сняты (авто-revert).
+pub(crate) fn upsert_set_patches(
+    patches: &mut Vec<GesPatch>,
+    template_id: u64,
+    diffs: Vec<(&'static str, Value)>,
+) {
+    patches.retain(|p| match p {
+        GesPatch::Set { node, .. } => *node != template_id,
+        _ => true,
+    });
+    for (prop, value) in diffs {
+        patches.push(GesPatch::Set {
+            node: template_id,
+            prop: prop.to_string(),
+            value,
+        });
+    }
+}
+
+/// Снять все патчи, адресующие ноду (revert одной сущности).
+pub(crate) fn drop_patches_for(patches: &mut Vec<GesPatch>, template_id: u64) {
+    patches.retain(|p| match p {
+        GesPatch::Set { node, .. } | GesPatch::Remove { node } => *node != template_id,
+        GesPatch::Add { node, .. } => *node != template_id,
+    });
+}
+
+// ─── Конверсии в мир и обратно ───────────────────────────────────────────
+
+impl SceneData {
+    /// Именованные инстансы мира: (id, имя, parent-id, инстанс). TRS-сборка
+    /// тем же `trs()`, что и раньше, поэтому матрицы совпадают с прежним
+    /// захардкоженным кодом бит-в-бит. Ссылки на меш резолвятся в
+    /// библиотеке (файловые уже зарегистрированы сборщиком мира).
+    /// Трансформ — ЛОКАЛЬНЫЙ (у корней = мировой); композицию иерархии
+    /// делает `World::recompute_hierarchy`.
     pub fn to_instances(
         &self,
         library: &MeshLibrary,
         textures: &TextureLibrary,
-    ) -> Vec<(String, Option<String>, MeshInstance)> {
+    ) -> Vec<(u64, String, Option<u64>, MeshInstance)> {
         self.objects
             .iter()
             .map(|o| {
                 let transform =
                     trs(vec3(o.pos[0], o.pos[1], o.pos[2]), o.rot_y, vec3(o.scale[0], o.scale[1], o.scale[2]));
                 (
+                    o.id,
                     o.name.clone(),
-                    o.parent.clone(),
+                    o.parent,
                     MeshInstance {
                         mesh: resolve_mesh(library, &o.mesh),
                         transform,
@@ -687,9 +1847,10 @@ impl SceneData {
         self.audio
             .iter()
             .map(|e| AudioEmitter {
+                id: e.id,
                 name: e.name.clone(),
                 buffer: e.buffer.clone(),
-                attach: e.attach.clone(),
+                attach: e.attach,
                 pos: vec3(e.pos[0], e.pos[1], e.pos[2]),
                 gain: e.gain,
                 pitch: e.pitch,
@@ -729,11 +1890,14 @@ impl SceneData {
         }
     }
 
-    /// Огни мира: цвет × intensity (как в прежнем коде, бит-в-бит).
+    /// Огни мира: цвет × intensity (как в прежнем коде, бит-в-бит). Имя и
+    /// id — авторские: сцена переживает save/load без «Огонь N».
     pub fn to_point_lights(&self) -> Vec<PointLight> {
         self.lights
             .iter()
             .map(|l| PointLight {
+                id: l.id,
+                name: l.name.clone(),
                 position: vec3(l.pos[0], l.pos[1], l.pos[2]),
                 color: vec3(l.color[0], l.color[1], l.color[2]),
                 intensity: l.intensity,
@@ -766,18 +1930,19 @@ impl SceneData {
         ) * self.ambient.ground_gain
     }
 
-    /// Декали мира (модель + inverse собирает `stain()`, как и раньше).
-    pub fn to_decals(&self) -> Vec<DecalSnapshot> {
+    /// Декали мира с их id (модель + inverse собирает `stain()`).
+    pub fn to_decals_with_ids(&self) -> Vec<(u64, DecalSnapshot)> {
         self.decals
             .iter()
             .map(|d| {
-                stain(
+                let snap = stain(
                     vec3(d.center[0], d.center[1], d.center[2]),
                     d.diameter,
                     vec3(d.color[0], d.color[1], d.color[2]),
                     d.alpha,
                     d.roughness,
-                )
+                );
+                (d.id, snap)
             })
             .collect()
     }
@@ -787,138 +1952,242 @@ impl SceneData {
     /// Контент снимается как есть: трансформы разбираются в TRS (объекты
     /// собраны `trs()` — разбор точен), огни — в авторском виде (цвет без
     /// интенсивности, пульс не захватывается: он в отдельном множителе).
-    /// Нюансы: имена огней не хранятся в мире — генерируются «Огонь N»;
-    /// ambient сохраняется с gain 1.0 (мир держит уже умноженный заполняющий
-    /// свет); направление солнца — уже нормализованное (допустимо: загрузка
-    /// нормализует повторно).
+    /// Нюансы: ambient сохраняется с gain 1.0 (мир держит уже умноженный
+    /// заполняющий свет); направление солнца — уже нормализованное
+    /// (допустимо: загрузка нормализует повторно); -0.0 нормализуется.
+    /// Сущности префаб-инстансов (14b) в обычные секции НЕ попадают —
+    /// инстансы сериализуются свёрнутыми нодами с патчами.
     pub fn from_world(world: &World) -> Self {
         let (orbit_radius, height, target) = world.orbit_camera();
         Self {
             name: world.scene_name.clone(),
             camera: SceneCamera {
-                orbit_radius,
-                height,
-                target: [target.x, target.y, target.z],
+                orbit_radius: z(orbit_radius),
+                height: z(height),
+                target: z3([target.x, target.y, target.z]),
             },
-            objects: world
-                .instances
-                .iter()
-                .map(|o| {
-                    // Локальный трансформ: у детей мир родителя⁻¹ × мир —
-                    // round-trip сохраняет иерархию, а не запекает её в
-                    // координаты. У корней локальный = мировой.
-                    let parent_world = o.parent.as_deref().and_then(|p| {
-                        world.instances.iter().find(|c| &c.name == p).map(|p| p.instance.transform)
-                    });
-                    let local = match parent_world {
-                        Some(pw) => pw.inverse() * o.instance.transform,
-                        None => o.instance.transform,
-                    };
-                    let (pos, yaw, scale) = decompose_trs(local);
-                    let m = o.instance.material;
-                    SceneObject {
-                        name: o.name.clone(),
-                        mesh: world.meshes.name_of(o.instance.mesh).to_string(),
-                        pos: [pos.x, pos.y, pos.z],
-                        rot_y: yaw,
-                        scale: [scale.x, scale.y, scale.z],
-                        material: SceneMaterial {
-                            albedo: [m.albedo.x, m.albedo.y, m.albedo.z],
-                            roughness: m.roughness,
-                            metalness: m.metalness,
-                            emissive: m.emissive_intensity,
-                            checker: m.checker,
-                            transmission: m.transmission,
-                            ior: m.ior,
-                            texture: if m.texture == 0 {
-                                None
-                            } else {
-                                Some(world.textures.name_of(m.texture).to_string())
-                            },
-                        },
-                        transparent: o.instance.transparent,
-                        parent: o.parent.clone(),
-                    }
-                })
+            objects: (0..world.instances.len())
+                .filter(|&i| !world.is_prefab_linked(EntityId::Object(world.instances[i].id)))
+                .map(|i| author_object(world, i).expect("индекс из диапазона"))
                 .collect(),
             lights: world
                 .lights
                 .iter()
-                .enumerate()
-                .map(|(i, l)| SceneLight {
-                    name: format!("Огонь {i}"),
-                    pos: [l.position.x, l.position.y, l.position.z],
-                    color: [l.color.x, l.color.y, l.color.z],
-                    intensity: l.intensity,
-                    radius: l.radius,
-                })
+                .filter(|l| !world.is_prefab_linked(EntityId::Light(l.id)))
+                .map(author_light)
                 .collect(),
             sun: SceneSun {
-                dir: [world.sun.dir_to_light.x, world.sun.dir_to_light.y, world.sun.dir_to_light.z],
-                color: [world.sun.color.x, world.sun.color.y, world.sun.color.z],
-                intensity: world.sun.intensity,
+                dir: z3([world.sun.dir_to_light.x, world.sun.dir_to_light.y, world.sun.dir_to_light.z]),
+                color: z3([world.sun.color.x, world.sun.color.y, world.sun.color.z]),
+                intensity: z(world.sun.intensity),
             },
             ambient: SceneAmbient {
-                sky: [world.ambient_sky.x, world.ambient_sky.y, world.ambient_sky.z],
+                sky: z3([world.ambient_sky.x, world.ambient_sky.y, world.ambient_sky.z]),
                 sky_gain: 1.0,
-                ground: [world.ambient_ground.x, world.ambient_ground.y, world.ambient_ground.z],
+                ground: z3([world.ambient_ground.x, world.ambient_ground.y, world.ambient_ground.z]),
                 ground_gain: 1.0,
             },
-            decals: world
-                .decals
-                .iter()
-                .map(|d| {
-                    // stain(): model = T(center)·S(d, 0.08, d) — центр из
-                    // колонки переноса, диаметр из длины X-колонны масштаба.
-                    let c = d.model.w_axis.truncate();
-                    SceneDecal {
-                        center: [c.x, c.y, c.z],
-                        diameter: d.model.x_axis.truncate().length(),
-                        color: [d.color.x, d.color.y, d.color.z],
-                        alpha: d.alpha,
-                        roughness: d.roughness,
-                    }
-                })
+            decals: (0..world.decals.len())
+                .filter(|&i| !world.is_prefab_linked(EntityId::Decal(world.decal_ids[i])))
+                .map(|i| author_decal(world, i).expect("индекс из диапазона"))
                 .collect(),
             // Звук (этап 11b): авторские данные эмиттеров (позиция хозяина
             // не запекается) и глобальные настройки.
             audio: world
                 .emitters
                 .iter()
-                .map(|e| SceneAudioEmitter {
-                    name: e.name.clone(),
-                    buffer: e.buffer.clone(),
-                    attach: e.attach.clone(),
-                    pos: [e.pos.x, e.pos.y, e.pos.z],
-                    gain: e.gain,
-                    pitch: e.pitch,
-                    looping: e.looping,
-                    reference_distance: e.reference_distance,
-                    max_distance: e.max_distance,
-                    send_reverb: e.send_reverb,
-                    send_echo: e.send_echo,
-                    occlusion: e.occlusion,
-                })
+                .filter(|e| !world.is_prefab_linked(EntityId::Emitter(e.id)))
+                .map(author_emitter)
                 .collect(),
             audio_settings: SceneAudioSettings {
-                master_gain: world.audio.master_gain,
-                doppler_factor: world.audio.doppler_factor,
+                master_gain: z(world.audio.master_gain),
+                doppler_factor: z(world.audio.doppler_factor),
                 reverb_preset: world.audio.reverb_preset.as_key().to_string(),
-                reverb_wet: world.audio.reverb_wet,
-                echo_wet: world.audio.echo_wet,
+                reverb_wet: z(world.audio.reverb_wet),
+                echo_wet: z(world.audio.echo_wet),
                 echo: SceneEchoParams {
-                    delay: world.audio.echo.delay,
-                    feedback: world.audio.echo.feedback,
-                    damping: world.audio.echo.damping,
+                    delay: z(world.audio.echo.delay),
+                    feedback: z(world.audio.echo.feedback),
+                    damping: z(world.audio.echo.damping),
                 },
             },
+            // Инстансы (14b): свёрнутые записи — трансформ корня и патчи.
+            instances: world
+                .prefab_instances
+                .iter()
+                .map(|inst| SceneInstance {
+                    id: inst.instance_id,
+                    name: inst.name.clone(),
+                    transform: root_transform(world, inst.instance_id),
+                    source: GesRef { uid: inst.source_uid, path: inst.source_path.clone() },
+                    patches: inst.patches.clone(),
+                })
+                .collect(),
         }
+    }
+}
+
+/// Нейтральный документ с контентом (шаблоны префабов, 14b): глобальные
+/// настройки спавном не читаются — заполняются дефолтом смок-сцен.
+pub(crate) fn content_scene(
+    name: String,
+    objects: Vec<SceneObject>,
+    lights: Vec<SceneLight>,
+    decals: Vec<SceneDecal>,
+    audio: Vec<SceneAudioEmitter>,
+) -> SceneData {
+    SceneData {
+        name,
+        camera: SceneCamera { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.4, 0.0] },
+        objects,
+        lights,
+        decals,
+        audio,
+        sun: SceneSun { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 },
+        ambient: SceneAmbient {
+            sky: [0.34, 0.46, 0.66],
+            sky_gain: 0.12,
+            ground: [0.32, 0.26, 0.2],
+            ground_gain: 0.08,
+        },
+        audio_settings: SceneAudioSettings {
+            master_gain: 1.0,
+            doppler_factor: 1.0,
+            reverb_preset: "off".into(),
+            reverb_wet: 0.0,
+            echo_wet: 0.0,
+            echo: SceneEchoParams { delay: 0.0, feedback: 0.0, damping: 0.0 },
+        },
+        instances: Vec::new(),
+    }
+}
+
+/// Декомпозиция мировой трансформы корня инстанса в авторский TRS.
+fn root_transform(world: &World, instance_id: u64) -> GesTransform {
+    // Вклад ИНСТАНСА в трансформ корня: instance_trs = root.world ∘
+    // root_local⁻¹ — шаблонная локаль корня вычитается (иначе она
+    // применялась бы дважды при каждом save/load).
+    let inst = world
+        .prefab_instances
+        .iter()
+        .find(|i| i.instance_id == instance_id);
+    let Some(inst) = inst else {
+        return GesTransform::default();
+    };
+    let Some(idx) = world.instances.iter().position(|o| o.id == inst.root_entity) else {
+        return GesTransform::default();
+    };
+    let root_world = world.instances[idx].instance.transform;
+    let root_local = inst
+        .template
+        .objects
+        .iter()
+        .find(|o| {
+            o.parent.is_none()
+                && crate::scene::derived_id(inst.instance_id, o.id) == inst.root_entity
+        })
+        .map(|t| {
+            trs(
+                vec3(t.pos[0], t.pos[1], t.pos[2]),
+                t.rot_y,
+                vec3(t.scale[0], t.scale[1], t.scale[2]),
+            )
+        })
+        .unwrap_or(Mat4::IDENTITY);
+    let (pos, yaw, scale) = decompose_trs(root_world * root_local.inverse());
+    GesTransform { pos: [pos.x, pos.y, pos.z], rot_y: yaw, scale: [scale.x, scale.y, scale.z] }
+}
+
+/// Авторская запись объекта мира (idx в instances): TRS-декомпозиция
+/// локального трансформа, материал, ссылка на меш. None — индекс вне сцены.
+pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
+    let o = world.instances.get(idx)?;
+    let parent_world = o
+        .parent
+        .and_then(|p| world.instances.iter().find(|c| c.id == p))
+        .map(|p| p.instance.transform);
+    let local = match parent_world {
+        Some(pw) => pw.inverse() * o.instance.transform,
+        None => o.instance.transform,
+    };
+    let (pos, yaw, scale) = decompose_trs(local);
+    let m = o.instance.material;
+    Some(SceneObject {
+        id: o.id,
+        name: o.name.clone(),
+        mesh: world.meshes.name_of(o.instance.mesh).to_string(),
+        pos: [pos.x, pos.y, pos.z],
+        rot_y: yaw,
+        scale: [scale.x, scale.y, scale.z],
+        material: SceneMaterial {
+            albedo: z3([m.albedo.x, m.albedo.y, m.albedo.z]),
+            roughness: z(m.roughness),
+            metalness: z(m.metalness),
+            emissive: z(m.emissive_intensity),
+            checker: m.checker,
+            transmission: z(m.transmission),
+            ior: z(m.ior),
+            texture: if m.texture == 0 {
+                None
+            } else {
+                Some(world.textures.name_of(m.texture).to_string())
+            },
+        },
+        transparent: o.instance.transparent,
+        parent: o.parent,
+    })
+}
+
+/// Авторская запись света мира.
+pub(crate) fn author_light(l: &PointLight) -> SceneLight {
+    SceneLight {
+        id: l.id,
+        name: l.name.clone(),
+        pos: z3([l.position.x, l.position.y, l.position.z]),
+        color: z3([l.color.x, l.color.y, l.color.z]),
+        intensity: z(l.intensity),
+        radius: z(l.radius),
+    }
+}
+
+/// Авторская запись декали мира (i в decals; id — из decal_ids).
+pub(crate) fn author_decal(world: &World, i: usize) -> Option<SceneDecal> {
+    let d = world.decals.get(i)?;
+    // stain(): model = T(center)·S(d, 0.08, d) — центр из колонки
+    // переноса, диаметр из длины X-колонны масштаба.
+    let c = d.model.w_axis.truncate();
+    Some(SceneDecal {
+        id: *world.decal_ids.get(i)?,
+        center: z3([c.x, c.y, c.z]),
+        diameter: z(d.model.x_axis.truncate().length()),
+        color: z3([d.color.x, d.color.y, d.color.z]),
+        alpha: z(d.alpha),
+        roughness: z(d.roughness),
+    })
+}
+
+/// Авторская запись эмиттера мира.
+pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
+    SceneAudioEmitter {
+        id: e.id,
+        name: e.name.clone(),
+        buffer: e.buffer.clone(),
+        attach: e.attach,
+        pos: z3([e.pos.x, e.pos.y, e.pos.z]),
+        gain: z(e.gain),
+        pitch: z(e.pitch),
+        looping: e.looping,
+        reference_distance: z(e.reference_distance),
+        max_distance: z(e.max_distance),
+        send_reverb: z(e.send_reverb),
+        send_echo: z(e.send_echo),
+        occlusion: z(e.occlusion),
     }
 }
 
 impl SceneMaterial {
     /// Материал рендера из авторской записи.
-    fn to_material(&self, textures: &TextureLibrary) -> MaterialSnapshot {
+    pub(crate) fn to_material(&self, textures: &TextureLibrary) -> MaterialSnapshot {
         MaterialSnapshot {
             albedo: vec3(self.albedo[0], self.albedo[1], self.albedo[2]),
             roughness: self.roughness,
@@ -940,12 +2209,12 @@ impl SceneMaterial {
 mod tests {
     use super::*;
 
-    /// Демо-сцена переживает round-trip RON → строка → RON без изменений.
+    /// Демо-сцена переживает round-trip GES → строка → GES без изменений.
     #[test]
-    fn demo_round_trips_through_ron() {
+    fn demo_round_trips_through_ges() {
         let demo = SceneData::demo();
-        let text = demo.to_ron_pretty().unwrap();
-        assert_eq!(SceneData::from_ron(&text).unwrap(), demo);
+        let text = demo.to_ges_string(None).unwrap();
+        assert_eq!(SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap(), demo);
     }
 
     /// Путь до файла сцены от корня репозитория (тесты выполняются с CWD
@@ -958,19 +2227,21 @@ mod tests {
             .join(DEFAULT_SCENE_PATH)
     }
 
-    /// Файл assets/scenes/demo.ron — тот же порт, что встроенный demo().
-    /// Файл генерируется бином scenedump; расхождение = кто-то поправил
-    /// одну из сторон и забыл про вторую.
+    /// Файл assets/scenes/demo.ges — БАЙТ-В-БАЙТ выгрузка встроенного
+    /// demo() (детерминизм писателя = стабильные git-диффы). Файл
+    /// генерируется бином scenedump; расхождение = кто-то поправил одну
+    /// из сторон и забыл про вторую.
     #[test]
-    fn demo_ron_matches_builtin_demo() {
+    fn demo_ges_file_is_canonical_dump() {
         let path = repo_scene_path();
-        let text = fs::read_to_string(&path).unwrap_or_else(|e| {
+        let expected = SceneData::demo().to_ges_string(None).unwrap_or_else(|e| panic!("{e}"));
+        let actual = fs::read_to_string(&path).unwrap_or_else(|e| {
             panic!(
                 "{}: {e} — сгенерируй: cargo run --bin scenedump",
                 path.display()
             )
         });
-        assert_eq!(SceneData::from_ron(&text).unwrap(), SceneData::demo());
+        assert_eq!(actual, expected);
     }
 
     /// Капы рендера валидируются при загрузке.
@@ -979,6 +2250,7 @@ mod tests {
         let mut scene = SceneData::demo();
         scene.objects = (0..=MAX_INSTANCES)
             .map(|i| SceneObject {
+                id: 1000 + i as u64,
                 name: format!("Камень {i}"),
                 mesh: "cube".to_string(),
                 pos: [0.0; 3],
@@ -1003,6 +2275,7 @@ mod tests {
         scene.objects.clear();
         scene.lights = (0..=MAX_POINT_LIGHTS)
             .map(|i| SceneLight {
+                id: 2000 + i as u64,
                 name: format!("Огонь {i}"),
                 pos: [0.0; 3],
                 color: [1.0; 3],
@@ -1013,24 +2286,96 @@ mod tests {
         assert!(scene.validate().is_err(), "перебор огней ловится");
 
         scene.lights.clear();
-        scene.decals = vec![
-            SceneDecal {
+        scene.decals = (0..=MAX_DECALS)
+            .map(|i| SceneDecal {
+                id: 3000 + i as u64,
                 center: [0.0; 3],
                 diameter: 1.0,
                 color: [1.0; 3],
                 alpha: 1.0,
                 roughness: 0.5,
-            };
-            MAX_DECALS + 1
-        ];
+            })
+            .collect();
         assert!(scene.validate().is_err(), "перебор декалей ловится");
     }
 
-    /// Битый RON даёт внятную ошибку, а не панику.
+    /// Битый YAML даёт внятную ошибку, а не панику.
     #[test]
-    fn broken_ron_reports_error() {
-        let err = SceneData::from_ron("( objects: [ обрыв").unwrap_err();
+    fn broken_ges_reports_error() {
+        let err = SceneData::from_ges_str("nodes: [ обрыв", &AssetRegistry::empty()).unwrap_err();
         assert!(!err.is_empty(), "ошибка не пустая");
+    }
+
+    /// YAML-ловушки в именах: «on», «1.10», дата, кавычки — round-trip
+    /// без порчи (сердец сценария: писатель читатель одной схемы).
+    #[test]
+    fn trap_strings_survive_round_trip() {
+        let mut scene = SceneData::demo();
+        let traps = ["on", "off", "yes", "1.10", "2026-09-28", "«кавычки» \n перенос", "# hash", "- dash"];
+        for (i, t) in traps.iter().enumerate() {
+            scene.objects[i].name = (*t).to_string();
+        }
+        let text = scene.to_ges_string(None).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        for (i, t) in traps.iter().enumerate() {
+            assert_eq!(back.objects[i].name, *t, "ловушка {t:?} испорчена");
+        }
+    }
+
+    /// Стабильные id: round-trip через файл сохраняет id всех сущностей
+    /// бит-в-бит — предусловие git-мержей и патчей префабов (14b).
+    #[test]
+    fn ids_survive_save_load() {
+        let world = World::from_scene(&SceneData::demo());
+        let scene = SceneData::from_world(&world);
+        let text = scene.to_ges_string(None).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        let obj_ids = |s: &SceneData| -> Vec<u64> { s.objects.iter().map(|o| o.id).collect() };
+        let light_ids = |s: &SceneData| -> Vec<u64> { s.lights.iter().map(|l| l.id).collect() };
+        let decal_ids = |s: &SceneData| -> Vec<u64> { s.decals.iter().map(|d| d.id).collect() };
+        let audio_ids = |s: &SceneData| -> Vec<u64> { s.audio.iter().map(|a| a.id).collect() };
+        assert_eq!(obj_ids(&back), obj_ids(&scene), "id объектов");
+        assert_eq!(light_ids(&back), light_ids(&scene), "id огней");
+        assert_eq!(decal_ids(&back), decal_ids(&scene), "id декалей");
+        assert_eq!(audio_ids(&back), audio_ids(&scene), "id эмиттеров");
+        assert_eq!(back.audio[0].attach, scene.audio[0].attach, "attach по id");
+    }
+
+    /// Иерархия в файле — вложенность: ребёнок читается с parent-id,
+    /// повторная запись снова вкладывает его в родителя.
+    #[test]
+    fn hierarchy_nests_in_ges_tree() {
+        let mut scene = SceneData::demo();
+        scene.objects[2].parent = Some(scene.objects[1].id);
+        let text = scene.to_ges_string(None).unwrap();
+        // Ребёнок — внутри children родителя (вложенность, а не ссылка).
+        let parent_pos = text.find("Глиняный куб").unwrap();
+        let child_pos = text.find("Синяя сфера").unwrap();
+        let parent_close = text[parent_pos..].find("Дальний куб").unwrap() + parent_pos;
+        assert!(
+            child_pos > parent_pos && child_pos < parent_close,
+            "ребёнок вложен в секцию родителя"
+        );
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[2].parent, Some(back.objects[1].id));
+    }
+
+    /// Эмиттер с attach вкладывается в меш-ноду хозяина и читается
+    /// обратно (attach по id, не по имени).
+    #[test]
+    fn audio_attach_nests_under_host() {
+        let text = SceneData::demo().to_ges_string(None).unwrap();
+        // «Радар прыгуна» — ребёнок прыгуна: имя эмиттера идёт ПОЗЖЕ имени
+        // хозяина и ДО конца секции прыгуна (следующий корень — свет).
+        let hopper = text.find("Прыгающий куб").unwrap();
+        let radar = text.find("Радар прыгуна").unwrap();
+        let next_root = text[hopper..].find("Холодный статичный").unwrap() + hopper;
+        assert!(radar > hopper && radar < next_root, "эмиттер вложен в хозяина");
+
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        let hopper_id = back.objects.iter().find(|o| o.name == HOPPER_NAME).unwrap().id;
+        assert_eq!(back.audio[0].attach, Some(hopper_id));
+        assert_eq!(back.audio[1].attach, None, "гул — корень");
     }
 
     /// Текстурная ссылка материала резолвится в слой библиотеки (этап 7b):
@@ -1038,37 +2383,13 @@ mod tests {
     #[test]
     fn material_texture_resolves_to_layer() {
         let scene_for = |tex: &str| {
-            SceneData::from_ron(&format!(
-                r#"(
-                    name: "т",
-                    camera: (orbit_radius: 9.5, height: 4.4, target: (0.0, 0.9, 0.0)),
-                    objects: [(
-                        name: "Куб",
-                        mesh: "cube",
-                        pos: (0.0, 0.0, 0.0),
-                        rot_y: 0.0,
-                        scale: (1.0, 1.0, 1.0),
-                        material: (
-                            albedo: (1.0, 1.0, 1.0),
-                            roughness: 0.5,
-                            metalness: 0.0,
-                            emissive: 0.0,
-                            checker: false,
-                            transmission: 0.0,
-                            ior: 1.5,
-                            texture: Some("{tex}"),
-                        ),
-                    )],
-                    sun: (dir: (0.5, 0.5, 0.7), color: (1.0, 0.94, 0.86), intensity: 8.0),
-                    ambient: (
-                        sky: (0.34, 0.46, 0.66),
-                        sky_gain: 0.12,
-                        ground: (0.32, 0.26, 0.2),
-                        ground_gain: 0.08,
-                    ),
-                )"#
-            ))
-            .expect("сцена с текстурой")
+            let mut scene = SceneData::demo();
+            scene.objects.truncate(1);
+            scene.lights.clear();
+            scene.decals.clear();
+            scene.audio.clear();
+            scene.objects[0].material.texture = Some(tex.to_string());
+            scene
         };
 
         let scene = scene_for("assets/textures/grid.png");
@@ -1078,18 +2399,18 @@ mod tests {
         textures.push("assets/textures/grid.png".into(), &[1, 2, 3, 255], 1, 1);
         let library = MeshLibrary::procedural();
         let instances = scene.to_instances(&library, &textures);
-        assert_eq!(instances[0].2.material.texture, 1, "слой сетки");
+        assert_eq!(instances[0].3.material.texture, 1, "слой сетки");
 
         // Неизвестное имя материала — белый слой (0).
         let unknown = scene_for("нет такой текстуры");
         let instances = unknown.to_instances(&library, &textures);
-        assert_eq!(instances[0].2.material.texture, 0, "фолбэк на белый");
+        assert_eq!(instances[0].3.material.texture, 0, "фолбэк на белый");
     }
 
     /// Мир → сцена → мир: контент бит-в-бит (этап 5, Ctrl+S/Ctrl+O).
     /// Трансформы собраны trs() — декомпозиция в TRS точна; огни хранят
-    /// авторские цвет/интенсивность (пульс — отдельный множитель); декали
-    /// восстанавливаются из матриц; ambient — с gain 1.0 (см. from_world).
+    /// авторские цвет/интенсивность/имя (пульс — отдельный множитель);
+    /// декали восстанавливаются из матриц; ambient — с gain 1.0.
     #[test]
     fn world_to_scene_round_trip() {
         let world = World::from_scene(&SceneData::demo());
@@ -1101,6 +2422,8 @@ mod tests {
         assert_eq!(back.instances.len(), world.instances.len());
         for (a, b) in world.instances.iter().zip(&back.instances) {
             assert_eq!(a.name, b.name);
+            assert_eq!(a.id, b.id, "{}: id", a.name);
+            assert_eq!(a.parent, b.parent, "{}: parent", a.name);
             assert_eq!(a.instance.mesh, b.instance.mesh);
             // Декомпозиция кватерниона даёт ~1 ulp на синусах поворота —
             // сравниваем с допуском (субпиксельно, картинка идентична).
@@ -1141,7 +2464,7 @@ mod tests {
         assert_eq!(back.orbit_camera(), world.orbit_camera());
     }
 
-    /// Сохранение живого мира в RON и загрузка обратно — файл читается и
+    /// Сохранение живого мира в GES и загрузка обратно — файл читается и
     /// совпадает со сборкой (инвариант Ctrl+S → перезапуск → Ctrl+O).
     #[test]
     fn saved_world_file_reload_identical() {
@@ -1153,8 +2476,8 @@ mod tests {
         world.instances[2].instance.material.albedo = glam::vec3(0.9, 0.1, 0.2);
 
         let scene = SceneData::from_world(&world);
-        let text = scene.to_ron_pretty().unwrap();
-        let reloaded = SceneData::from_ron(&text).unwrap();
+        let text = scene.to_ges_string(None).unwrap();
+        let reloaded = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         let back = World::from_scene(&reloaded);
 
         assert!(
@@ -1162,5 +2485,44 @@ mod tests {
             "трансформ восстановлен (допуск 1 ulp кватерниона)"
         );
         assert_eq!(back.instances[2].instance.material.albedo, world.instances[2].instance.material.albedo);
+    }
+
+    /// Дубликаты id в файле перегенерируются с warn — мир не склеивает
+    /// разные ноды в одну.
+    #[test]
+    fn duplicate_ids_are_reassigned() {
+        let mut scene = SceneData::demo();
+        scene.objects[2].id = scene.objects[1].id; // рукотворный дубль
+        let text = scene.to_ges_string(None).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_ne!(back.objects[1].id, back.objects[2].id, "дубль разъехался");
+        assert_eq!(back.objects.len(), scene.objects.len(), "ничего не потеряно");
+    }
+
+    /// Свет-нода, вложенная в меш, получает мировую позицию предка.
+    #[test]
+    fn nested_light_composes_ancestor_transform() {
+        let doc: GesDocument = serde_yaml_ng::from_str(
+            r#"{
+                scene: { version: 1, name: "т" },
+                settings: {
+                    camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] },
+                    sun: { dir: [0.5, 0.5, 0.7], color: [1.0, 1.0, 1.0], intensity: 8.0 },
+                    ambient: { sky: [0, 0, 0], sky_gain: 0.0, ground: [0, 0, 0], ground_gain: 0.0 },
+                },
+                nodes: [
+                    { id: 1, name: "Родитель", kind: mesh, transform: { pos: [10.0, 0.0, 5.0] },
+                      mesh: { source: { path: "procedural:cube" }, material: { albedo: [1, 1, 1] } },
+                      children: [
+                        { id: 2, name: "Лампа", kind: light, transform: { pos: [0.0, 2.0, 0.0] },
+                          light: { color: [1, 1, 1], intensity: 5.0, radius: 4.0 } },
+                      ] },
+                ],
+            }"#,
+        )
+        .unwrap();
+        let scene = SceneData::from_ges(doc, &AssetRegistry::empty()).unwrap();
+        assert_eq!(scene.lights[0].pos, [10.0, 2.0, 5.0], "свет унаследовал позицию меша");
+        assert_eq!(scene.objects[0].pos, [10.0, 0.0, 5.0], "меш — локальный TRS");
     }
 }

@@ -45,7 +45,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     ui.add_space(26.0);
                     match session.selected {
                         Some(idx) if idx < world.instances.len() => {
-                            ui.small(format!("[{idx}]"));
+                            ui.small(format!("[{}] id {}", idx, world.instances[idx].id));
                         }
                         _ => {
                             ui.small("нет выбора");

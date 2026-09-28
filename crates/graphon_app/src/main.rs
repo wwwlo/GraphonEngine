@@ -193,7 +193,7 @@ impl App {
             + 1;
         let groups = graphon_render::debug_view::DebugCategory::ALL.len();
         let mut title = format!(
-            "GraphonEngine · debug [{}/{} {} {}/{}] {} mode {} · Tab/Shift+Tab режим, B группа, H таблица | тени {} · непрямое {} (G) · стекло {} · TAA PT {} (Y)",
+            "GraphonEngine · debug [{}/{} {} {}/{}] {} mode {} · Tab/Shift+Tab режим, B группа, H таблица | тени {} · непрямое {} (G) · стекло {} · TAA PT {} (Y) · денойз {} (R)",
             cat_no,
             groups,
             cat.name_ru(),
@@ -205,6 +205,7 @@ impl App {
             self.world.gi_mode.name_ru(),
             if self.world.glass_enabled { "вкл" } else { "выкл" },
             if self.world.pt_temporal_enabled { "вкл" } else { "выкл" },
+            if self.world.pt_denoise_enabled { "вкл" } else { "выкл" },
         );
         if self.world.paused {
             title.push_str(" · пауза");
@@ -520,7 +521,7 @@ impl ApplicationHandler for App {
         // Путь сохранения по умолчанию — откуда сцена загружена.
         if let Some(editor) = &mut self.editor {
             editor.session.scene_path = if self.world.scene_path.is_empty() {
-                "assets/scenes/scene.ron".to_string()
+                "assets/scenes/scene.ges".to_string()
             } else {
                 self.world.scene_path.clone()
             };
@@ -743,6 +744,16 @@ impl ApplicationHandler for App {
                                 log::info!(
                                     "temporal трассировщика: {}",
                                     if self.world.pt_temporal_enabled { "вкл" } else { "выкл" }
+                                );
+                                self.update_title();
+                            }
+                            // R — пространственный денойз трассировщика
+                            // (à-trous до накопителя, порядок Unigine).
+                            PhysicalKey::Code(KeyCode::KeyR) => {
+                                self.world.pt_denoise_enabled = !self.world.pt_denoise_enabled;
+                                log::info!(
+                                    "денойз трассировщика: {}",
+                                    if self.world.pt_denoise_enabled { "вкл" } else { "выкл" }
                                 );
                                 self.update_title();
                             }

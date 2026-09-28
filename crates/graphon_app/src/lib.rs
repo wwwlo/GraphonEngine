@@ -1,6 +1,8 @@
 //! Библиотечная часть graphon_app: игровой мир, сцена-как-данные и проба
 //! координат (переиспользуются offscreen-скриншот-бином).
 
+pub mod asset_ids;
+pub mod blend;
 pub mod content_browser;
 pub mod details;
 pub mod editor;

@@ -1,0 +1,33 @@
+# Шаблон префаба (этап 14b): тот же документ, что и .ges.
+# Контент — «домик»: основание (корень), крыша и фонарь вложены в него
+# (вложенность = иерархия, как во всех .ges). Спавн: instance_trs
+# композируется с корневой нодой, патчи адресуют id шаблона.
+scene:
+  version: 1
+  name: "Домик"
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.4, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 101
+    name: "Основание"
+    kind: mesh
+    transform: { pos: [0.0, 0.5, 0.0], scale: [2.0, 1.0, 1.5] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.75, 0.65, 0.5], roughness: 0.85 }
+    children:
+      - id: 102
+        name: "Крыша"
+        kind: mesh
+        # Локальный масштаб: мир = локаль ∘ масштаб основания (2×1.5).
+        transform: { pos: [0.0, 0.75, 0.0], scale: [1.15, 0.5, 1.2] }
+        mesh:
+          source: { path: "procedural:cube" }
+          material: { albedo: [0.6, 0.25, 0.2], roughness: 0.9 }
+      - id: 103
+        name: "Фонарь"
+        kind: light
+        transform: { pos: [0.0, 0.6, 0.0] }
+        light: { color: [1.0, 0.8, 0.55], intensity: 6.0, radius: 5.0 }

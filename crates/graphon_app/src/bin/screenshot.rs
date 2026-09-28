@@ -91,6 +91,25 @@ fn main() {
                 .unwrap_or(1.15),
         );
         world.update(1.0 / 60.0);
+        // GRAPHON_SETTLE=N — N дополнительных тиков мира перед накоплением:
+        // камера от времени отвязана (set_demo_time), а огни/прыгун — нет.
+        // Так эталон «сошедшийся кадр финального состояния свипа» снимается
+        // тем же ракурсом, что и сам свип (GRAPHON_SETTLE=127 для 128 кадров).
+        if let Ok(n) = std::env::var("GRAPHON_SETTLE") {
+            if let Ok(n) = n.parse::<usize>() {
+                for _ in 0..n {
+                    world.update(1.0 / 60.0);
+                }
+            }
+        }
+        // Детерминированная скин-поза (этап 13d): GRAPHON_ANIM_TIME=N —
+        // ПОСЛЕДНИЙ тик перед extract (update сдвинул клипы на 1/60 — seek
+        // возвращает точное время). GRAPHON_ANIM_CLIP выбирает клип в new().
+        if let Ok(t) = std::env::var("GRAPHON_ANIM_TIME") {
+            if let Ok(t) = t.parse::<f32>() {
+                world.seek_anim(t);
+            }
+        }
         world.debug_view = view;
         // Диагностический режим: GRAPHON_SUN=0 — рендер без солнца (проверка теней).
         if std::env::var("GRAPHON_SUN").as_deref() == Ok("0") {
@@ -138,6 +157,11 @@ fn main() {
         // (возврат к сбросу истории при движении камеры) — A/B шума.
         if std::env::var("GRAPHON_PT_TEMPORAL").as_deref() == Ok("0") {
             world.pt_temporal_enabled = false;
+        }
+        // GRAPHON_PT_DENOISE=0 — пространственный денойз à-trous выкл
+        // (сырой 1-spp сэмпл в накопитель) — A/B денойза.
+        if std::env::var("GRAPHON_PT_DENOISE").as_deref() == Ok("0") {
+            world.pt_denoise_enabled = false;
         }
         // GRAPHON_LIGHTS=N — обрезать число точечных света (A/B кластеризации).
         if let Ok(n) = std::env::var("GRAPHON_LIGHTS") {

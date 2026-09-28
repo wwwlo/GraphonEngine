@@ -22,8 +22,8 @@ log = "0.4.34"
 png = "0.18.1"
 pollster = "1.0.1"
 rfd = "0.15.4"
-ron = "0.12.2"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_yaml_ng = "0.10.0"
 wgpu = "30.0.1"
 winit = "0.30.13"
 

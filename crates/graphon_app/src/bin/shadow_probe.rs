@@ -112,6 +112,7 @@ fn main() {
                 let m = Mat4::from_translation(vec3(c.x, 0.005, c.z))
                     * Mat4::from_scale(vec3(0.3, 0.01, 0.3));
                 world.instances.push(graphon_app::world::WorldObject {
+                    id: graphon_app::scene::new_scene_id(),
                     name: format!("Плашка {d}"),
                     parent: None,
                     local: m,
@@ -388,7 +389,7 @@ fn dump_atlas(
 /// каскад, z, uv, сэмпл атласа, зазор. Расхождение с GPU-вердиктом = баг
 /// шейдера; совпадение с «пусто» там, где должна быть тень = кастеры не
 /// попали в атлас.
-fn cpu_replay(world: &World, snapshot: &graphon_render::RenderSnapshot, atlas: &[f32], pose: usize) {
+fn cpu_replay(_world: &World, snapshot: &graphon_render::RenderSnapshot, atlas: &[f32], pose: usize) {
     use graphon_render::csm::fit_cascades;
     let cam = &snapshot.camera;
     let sun = snapshot.sun.unwrap().dir_to_light;

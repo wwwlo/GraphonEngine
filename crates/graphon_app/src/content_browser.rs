@@ -18,7 +18,7 @@ use std::sync::Arc;
 use egui::{Color32, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
 
 use crate::editor::EditorSession;
-use crate::gltf::{load_gltf_mesh, load_png_rgba};
+use crate::gltf::load_png_rgba;
 use crate::world::World;
 
 /// Корень ассетов на диске (относительно CWD — так же живут пути сцен).
@@ -50,7 +50,8 @@ const GHOST: Color32 = Color32::from_rgb(0x8a, 0x8e, 0x96);
 // ─── Модель ассетов ──────────────────────────────────────────────────────
 
 /// Тип ассета (классификация по расширению; нераспознанные файлы не
-/// показываются вовсе — служебные .bin рядом с .gltf, временные файлы).
+/// показываются вовсе — служебные .bin рядом с .gltf, временные файлы,
+/// .meta реестра ассетов).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AssetKind {
     Folder,
@@ -58,8 +59,10 @@ pub enum AssetKind {
     Mesh,
     /// PNG-альбедо.
     Texture,
-    /// Сцена RON.
+    /// Сцена .ges (этап 14a).
     Scene,
+    /// Префаб .gesp (этап 14a: только виден; спавн/DnD — этап 14b).
+    Prefab,
     /// WAV — на диске; двойной клик — превью, драг — эмиттер (этап 11d).
     Sound,
 }
@@ -79,9 +82,10 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         .to_str()?
         .to_ascii_lowercase();
     match ext.as_str() {
-        "gltf" | "glb" => Some(AssetKind::Mesh),
+        "gltf" | "glb" | "blend" => Some(AssetKind::Mesh),
         "png" => Some(AssetKind::Texture),
-        "ron" => Some(AssetKind::Scene),
+        "ges" => Some(AssetKind::Scene),
+        "gesp" => Some(AssetKind::Prefab),
         "wav" => Some(AssetKind::Sound),
         _ => None,
     }
@@ -93,6 +97,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::Mesh => "meshes",
         AssetKind::Texture => "textures",
         AssetKind::Scene => "scenes",
+        AssetKind::Prefab => "prefabs",
         AssetKind::Sound => "sounds",
         AssetKind::Folder => "",
     }
@@ -335,15 +340,32 @@ impl Browser {
         }
     }
 
-    /// Имена мешей glTF-файла (лениво, с кэшем). Пустой вектор — файл не
-    /// разобран (сетка покажет один тайл на файл).
+    /// Имена мешей файла (лениво, с кэшем). Пустой вектор — файл не
+    /// разобран (сетка покажет один тайл на файл). .blend раскрывается по
+    /// мешам ТОЛЬКО из свежего кэша конверсии: без кэша — один тайл (первый
+    /// меш), конверсия в отрисовке UI не запускается — она бывает при
+    /// импорте или первом спавне, после чего тайлы появляются.
     fn mesh_names(&mut self, rel: &str) -> Vec<String> {
         if !self.mesh_names.contains_key(rel) {
-            let names = read_mesh_names(&PathBuf::from(ROOT).join(rel));
+            let path = PathBuf::from(ROOT).join(rel);
+            let names = if is_blend(&path) {
+                crate::blend::cached_glb(&path)
+                    .map(|glb| read_mesh_names(&glb))
+                    .unwrap_or_default()
+            } else {
+                read_mesh_names(&path)
+            };
             self.mesh_names.insert(rel.to_string(), names);
         }
         self.mesh_names.get(rel).cloned().unwrap_or_default()
     }
+}
+
+/// .blend ли это (регистр расширения не важен).
+pub fn is_blend(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map_or(false, |e| e.eq_ignore_ascii_case("blend"))
 }
 
 // ─── Отрисовка панели ────────────────────────────────────────────────────
@@ -367,8 +389,9 @@ pub fn browser_ui(
             ui.horizontal(|ui| {
                 // Импорт — синхронный диалог, как у загрузки сцены: кадры
                 // рендер-потока приостанавливаются, после закрытия цикл идёт.
+                // (Та же кнопка дублируется в футере «Иерархии».)
                 if ui.button("Импорт").clicked() {
-                    import_files(ui, world, session);
+                    import_dialog(world, session);
                 }
                 if ui.button("Обновить").clicked() {
                     session.browser.invalidate();
@@ -567,6 +590,37 @@ fn entry_tiles(
                 session.load_scene(world);
             }
         }
+        AssetKind::Prefab => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+                paint_scene_big(p, r);
+            });
+            // Двойной клик — спавн в центр вида; драг — DnD в вьюпорт
+            // (этап 14b). Точка дропа обрабатывается в drop_payload.
+            if resp.double_clicked() {
+                let center = (
+                    session.browser.win_px.0 * 0.5,
+                    session.browser.win_px.1 * 0.5,
+                );
+                let (w, h) = session.browser.win_px;
+                session.spawn_prefab_at(
+                    world,
+                    center,
+                    (w.max(1.0) as u32, h.max(1.0) as u32),
+                    &rel,
+                );
+            }
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset { key: rel.clone(), label: e.name.clone(), kind: AssetKind::Prefab },
+                );
+            }
+            if resp.drag_stopped() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                drop_payload(ui, world, session, pos);
+            }
+        }
         AssetKind::Sound => {
             let rel = e.rel.clone();
             // Ключ буфера — как при импорте («assets/sounds/x.wav»).
@@ -683,6 +737,8 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     let viewport = (w.max(1.0) as u32, h.max(1.0) as u32);
     match drag.kind {
         AssetKind::Sound => session.spawn_emitter_at(world, screen, viewport, &drag.key, &drag.label),
+        // Префаб: спавн инстанса в точку дропа (этап 14b).
+        AssetKind::Prefab => session.spawn_prefab_at(world, screen, viewport, &drag.key),
         _ => session.spawn_mesh_at(world, screen, viewport, &drag.key),
     }
 }
@@ -749,9 +805,13 @@ fn builtin_tiles(
 
 /// Копия файла ассета в соответствующий подкаталог assets/ с загрузкой в
 /// библиотеки мира (меш — все меши файла, текстура — слой, сцена — файл).
-fn import_files(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+/// Файловый диалог; публичная — кнопка есть и в футере «Иерархии».
+pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
-        .add_filter("Ассеты (glTF, PNG, RON, WAV)", &["gltf", "glb", "png", "ron", "wav"])
+        .add_filter(
+            "Ассеты (glTF, blend, PNG, GES, WAV)",
+            &["gltf", "glb", "blend", "png", "ges", "gesp", "wav"],
+        )
         .set_title("Импорт ассетов")
         .pick_files()
     else {
@@ -766,12 +826,16 @@ fn import_files(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         }
     }
     session.browser.invalidate();
+    if imported > 0 {
+        // Реестр uid свежий: у новых ассетов уже есть .meta (их заводит
+        // import_one), скан подхватывает их в карту.
+        world.rescan_assets();
+    }
     if let Some(kind) = last_kind {
         // Импорт переоткрывает папку назначения — новый ассет сразу виден.
         session.browser.navigate(subdir_of(kind));
     }
     log::info!("импорт завершён: {imported} файл(ов)");
-    let _ = ui;
 }
 
 /// Импорт одного файла: false — файл пропущен (причина в логе).
@@ -794,17 +858,43 @@ fn import_one(world: &mut World, src: &Path) -> bool {
         subdir_of(kind),
         dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(file_name)
     );
+    // Стабильный uid ассета (этап 14a): sidecar .meta рядом с файлом —
+    // источник истины для ссылок «uid + путь» в сценах .ges.
+    let meta_kind = match kind {
+        AssetKind::Mesh => crate::asset_ids::MetaKind::Mesh,
+        AssetKind::Texture => crate::asset_ids::MetaKind::Texture,
+        AssetKind::Scene => crate::asset_ids::MetaKind::Scene,
+        AssetKind::Prefab => crate::asset_ids::MetaKind::Prefab,
+        AssetKind::Sound => crate::asset_ids::MetaKind::Sound,
+        AssetKind::Folder => unreachable!("classify не возвращает Folder для файлов"),
+    };
+    if crate::asset_ids::ensure_uid(&dest, meta_kind).is_none() {
+        log::warn!("импорт {rel}: .meta не записан — ассет без uid (ссылки по пути)");
+    }
 
     match kind {
         AssetKind::Mesh => {
-            let names = read_mesh_names(dest.as_path());
+            // .blend сперва конвертируется в GLB (Blender, кэш по mtime),
+            // дальше — общий glTF-путь (этап 7c).
+            let mesh_src = if is_blend(&dest) {
+                match crate::blend::ensure_glb(&dest) {
+                    Ok(glb) => glb,
+                    Err(e) => {
+                        log::warn!("импорт {rel}: {e}");
+                        return false;
+                    }
+                }
+            } else {
+                dest.clone()
+            };
+            let names = read_mesh_names(&mesh_src);
             if names.is_empty() {
                 log::warn!("импорт {rel}: мешей нет или файл не читается");
                 return false;
             }
             let meshes = Arc::make_mut(&mut world.meshes);
             for n in &names {
-                match load_gltf_mesh(dest.to_str().unwrap_or_default(), Some(n)) {
+                match crate::gltf::load_gltf_mesh(mesh_src.to_str().unwrap_or_default(), Some(n)) {
                     Ok(cpu) => {
                         let key = format!("file:{rel}#{n}");
                         meshes.push(key, cpu);
@@ -824,8 +914,9 @@ fn import_one(world: &mut World, src: &Path) -> bool {
                 }
             }
         }
-        // Сцена — только файл на диске (двойной клик загружает).
-        AssetKind::Scene => {}
+        // Сцена и префаб — только файл на диске (двойной клик грузит сцену;
+        // спавн префабов — этап 14b).
+        AssetKind::Scene | AssetKind::Prefab => {}
         // Звук (этап 11d): декод в библиотеку мира (ключ = путь, как у
         // текстур); битый WAV — файл остаётся на диске, в библиотеку не идёт.
         AssetKind::Sound => match graphon_audio::buffer::load_wav(&dest) {
@@ -1079,11 +1170,26 @@ mod tests {
         assert_eq!(classify("w.wav"), Some(AssetKind::Sound), "WAV — звук (11d)");
         assert_eq!(subdir_of(AssetKind::Sound), "sounds");
         assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
+        assert_eq!(classify("scene.blend"), Some(AssetKind::Mesh), ".blend — меш (7c)");
+        assert_eq!(classify("Scene.BLEND"), Some(AssetKind::Mesh));
         assert_eq!(classify("grid.png"), Some(AssetKind::Texture));
-        assert_eq!(classify("demo.ron"), Some(AssetKind::Scene));
+        assert_eq!(classify("demo.ges"), Some(AssetKind::Scene));
+        assert_eq!(classify("box.gesp"), Some(AssetKind::Prefab), "префаб — свой тип (14b спавн)");
+        assert_eq!(classify("demo.ron"), None, "формат RON выведен (14a)");
+        assert_eq!(classify("box.ges.meta"), None, "sidecar реестра скрыт");
         assert_eq!(classify("crystal.bin"), None);
         assert_eq!(classify("notes.txt"), None);
         assert_eq!(classify("noext"), None);
+    }
+
+    /// Определение .blend по расширению (диспетчер импорта).
+    #[test]
+    fn blend_detection_by_extension() {
+        assert!(is_blend(Path::new("a/x.blend")));
+        assert!(is_blend(Path::new("x.BLEND")));
+        assert!(!is_blend(Path::new("x.glb")));
+        assert!(!is_blend(Path::new("x.gltf")));
+        assert!(!is_blend(Path::new("noext")));
     }
 
     /// Подкаталог импорта по типу.
@@ -1092,6 +1198,7 @@ mod tests {
         assert_eq!(subdir_of(AssetKind::Mesh), "meshes");
         assert_eq!(subdir_of(AssetKind::Texture), "textures");
         assert_eq!(subdir_of(AssetKind::Scene), "scenes");
+        assert_eq!(subdir_of(AssetKind::Prefab), "prefabs");
     }
 
     /// Листинг: папки перед файлами, алфавит, служебные скрыты, пути rel.
@@ -1100,7 +1207,7 @@ mod tests {
         let t = TempDir::new("scan");
         let root = t.0.clone();
         std::fs::write(root.join("b_texture.png"), b"x").unwrap();
-        std::fs::write(root.join("a_scene.ron"), b"x").unwrap();
+        std::fs::write(root.join("a_scene.ges"), b"x").unwrap();
         std::fs::write(root.join("mesh.bin"), b"x").unwrap();
         std::fs::write(root.join(".hidden.png"), b"x").unwrap();
         std::fs::create_dir_all(root.join("sub")).unwrap();
@@ -1108,7 +1215,7 @@ mod tests {
         let entries = scan_dir(&root, "");
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         // Папка первая, затем файлы по алфавиту; .bin и .hidden не видны.
-        assert_eq!(names, vec!["sub", "a_scene.ron", "b_texture.png"]);
+        assert_eq!(names, vec!["sub", "a_scene.ges", "b_texture.png"]);
         assert_eq!(entries[0].kind, AssetKind::Folder);
         assert_eq!(entries[1].kind, AssetKind::Scene);
         assert_eq!(entries[2].rel, "b_texture.png");
@@ -1122,7 +1229,7 @@ mod tests {
         std::fs::create_dir_all(root.join("meshes")).unwrap();
         std::fs::write(root.join("meshes/Crystal.glb"), b"x").unwrap();
         std::fs::write(root.join("grid.png"), b"x").unwrap();
-        std::fs::write(root.join("other.ron"), b"x").unwrap();
+        std::fs::write(root.join("other.ges"), b"x").unwrap();
 
         let hit = search_all(&root, "crys");
         assert_eq!(hit.len(), 1);
@@ -1136,9 +1243,9 @@ mod tests {
     fn rel_path_segments() {
         assert_eq!(parent_of("meshes/crystal.gltf"), "meshes");
         assert_eq!(parent_of("meshes/nested/c.glb"), "meshes/nested");
-        assert_eq!(parent_of("top.ron"), "");
+        assert_eq!(parent_of("top.ges"), "");
         assert_eq!(last_seg("meshes/crystal.gltf"), "crystal.gltf");
-        assert_eq!(last_seg("top.ron"), "top.ron");
+        assert_eq!(last_seg("top.ges"), "top.ges");
     }
 
     /// Имена мешей glTF: тестовый кристалл (бин glbin) — один меш «Crystal»;
@@ -1210,11 +1317,11 @@ mod tests {
         assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_1.png"));
         std::fs::write(dir.join("a_1.png"), b"x").unwrap();
         assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_2.png"));
-        assert_eq!(unique_dest(&dir, "b.ron"), dir.join("b.ron"));
+        assert_eq!(unique_dest(&dir, "b.ges"), dir.join("b.ges"));
     }
 
     /// Конвенция имён текстур библиотеки (import_one использует
-    /// «assets/<путь>» — как ссылки в сценах RON).
+    /// «assets/<путь>» — как ссылки в сценах .ges).
     #[test]
     fn texture_library_naming_convention() {
         let mut lib = graphon_render::textures::TextureLibrary::with_white_layer();
