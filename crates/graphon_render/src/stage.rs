@@ -101,6 +101,7 @@ fn build_frame_uniform(
     frame_index: u64,
     pt_reset: bool,
     pt_temporal: bool,
+    pt_denoise: bool,
 ) -> Vec<f32> {
     let mut u = Vec::with_capacity(320);
     fn mat(u: &mut Vec<f32>, m: &Mat4) {
@@ -169,25 +170,29 @@ fn build_frame_uniform(
     let rcas = if cas_enabled && !native { RCAS_SHARPNESS } else { 0.0 };
     v4(&mut u, cas_strength, ssr_on, gi_on, rcas);
     // shadows: x = сила тени (фототест A/B: 0 = без тени, свет тот же);
-    // y = номер кадра (сид RNG path tracer'а), z = reset накопления PT.
+    // y = номер кадра (сид RNG path tracer'а), z = reset накопления PT,
+    // w = флаг пространственного денойза (читают cs_filter — identity при 0 —
+    // и ветки композита/indirect_apply в этапе B).
     let shadow_strength = if snapshot.shadows_enabled { 1.0 } else { 0.0 };
     v4(
         &mut u,
         shadow_strength,
         frame_index as f32,
         if pt_reset { 1.0 } else { 0.0 },
-        0.0,
+        if pt_denoise { 1.0 } else { 0.0 },
     );
     // pt_temporal: временной накопитель webray. x <= 0 выключает temporal
     // (тогда ключом сброса снова становится движение камеры — см. Renderer).
-    // w = число сигм статистического теста несовместимости истории
-    // (SVGF-style; 0 — тест выключен).
+    // w = число сигм детектора несовместимости истории (SVGF-style): активен
+    // ТОЛЬКО с пространственным денойзом — измерение фазы 5g показало, что на
+    // сыром 1-spp шуме порог, видящий шлейф огня, рвёт статику.
+    let outlier_on = pt_temporal && pt_denoise;
     let (pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k) = if pt_temporal {
         (
             PT_TEMPORAL_MAX_FRAMES,
             PT_TEMPORAL_DEPTH_THRESHOLD,
             PT_TEMPORAL_VELOCITY_PX,
-            PT_TEMPORAL_OUTLIER_K,
+            if outlier_on { PT_TEMPORAL_OUTLIER_K } else { 0.0 },
         )
     } else {
         (0.0, 0.0, 0.0, 0.0)
@@ -215,23 +220,22 @@ pub const PT_TEMPORAL_DEPTH_THRESHOLD: f32 = 0.1;
 /// порог не перебивает.
 pub const PT_TEMPORAL_VELOCITY_PX: f32 = 2.0;
 /// Порог детектора смены распределения истории в сигмах (SVGF-style:
-/// variance-guided rejection вместо цветового клампа). Свежий сэмпл,
-/// отклонившийся от среднего истории больше чем на `k·σ_h` (σ — из
-/// накопленного второго момента E[X²]) PT_OUTLIER_STREAK кадров подряд
-/// (счётчик в sq.w), укорачивает окно истории до PT_FAST_FRAMES: EMA быстро
-/// забывает источник, статика же (шум независим между кадрами) сходится
-/// unbiased — значение истории не клампится.
+/// variance-guided rejection вместо цветового клампа). Свежий (уже
+/// ДЕНОЙЗНУТЫЙ à-trous'ом) сэмпл, отклонившийся от среднего истории больше
+/// чем на `k·σ_h` (σ — из накопленного второго момента E[X²])
+/// PT_OUTLIER_STREAK кадров подряд (счётчик в sq.w), укорачивает окно истории
+/// до PT_FAST_FRAMES: EMA быстро забывает источник (шлейф движущегося огня
+/// гаснет за несколько кадров), статика же (шум независим между кадрами)
+/// сходится unbiased — значение истории не клампится.
 ///
-/// ВЫКЛЮЧЕНО ПО УМОЛЧАНИЮ (0.0) — измеренный результат фазы 5g, не заглушка:
-/// шлейф движущегося огня — сдвиг ~1·σ_h на фоне файлфлай-хвостов 1-spp
-/// Монте-Карло. Вариант по 3×3-окрестности (σ_n/√n) рвал статические границы
-/// теней уже при k=4: асимметричная смесь тапов на ступенчатом разрыве
-/// радианса даёт сдвиг до ~2.9·σ_n/√9 — конфликт с чувствительностью
-/// неустраним никаким k. Временной вариант (сэмпл против истории) корректен
-/// для статики, но шлейф огня пропускает при любом безопасном k. Разделить
-/// сдвиг и шум без пространственного денойза свежего кадра (слой Unigine
-/// ПЕРЕД temporal-фильтром) статистически невозможно; включать осознанно.
-pub const PT_TEMPORAL_OUTLIER_K: f32 = 0.0;
+/// АКТИВЕН ТОЛЬКО с пространственным денойзом (гейтинг в
+/// build_frame_uniform): измерение фазы 5g на СЫРОМ 1-spp шуме показало,
+/// что шлейф огня — сдвиг ~1·σ_h на фоне файлфлай-хвостов, и любой порог,
+/// который его видит, рвёт статические границы теней (вариант по 3×3-
+/// окрестности: сдвиг до ~2.9·σ_n на ступенчатом разрыве радианса того же
+/// albedo). С денойзом свежего кадра (слой Unigine ПЕРЕД temporal-фильтром)
+/// σ обрушивается и разделение сдвиг/шум становится возможным.
+pub const PT_TEMPORAL_OUTLIER_K: f32 = 2.0;
 
 /// Резкость RCAS в «стопах» (0 = максимум; FsrRcasCon, фаза 5).
 pub const RCAS_SHARPNESS: f32 = 0.2;
@@ -289,7 +293,9 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
     u.extend_from_slice(&[center.x, center.y, center.z, radius]);
     u.extend_from_slice(&[
         instance.mesh.0 as f32,
-        0.0,
+        // База палитры скиннинга (этап 13c): скин-шейдер берёт отсюда;
+        // 0 у нескиновых безвреден — они идут статичным пайплайном.
+        instance.skin_base as f32,
         if instance.transparent { 1.0 } else { 0.0 },
         instance.material.texture as f32,
     ]);
@@ -656,6 +662,7 @@ impl Renderer {
             self.frame_index,
             pt_reset,
             snapshot.pt_temporal_enabled,
+            snapshot.pt_denoise_enabled,
         );
         if self.frame_index == 0 {
             log::info!(
@@ -712,6 +719,22 @@ impl Renderer {
             );
         }
 
+        // Палитра скиннинга (этап 13c): joint-матрицы кадра, буфер растёт
+        // с числом анимированных инстансов.
+        if !snapshot.skin_palette.is_empty() {
+            let mut flat = Vec::with_capacity(snapshot.skin_palette.len() * 16);
+            for m in &snapshot.skin_palette {
+                flat.extend_from_slice(&m.to_cols_array());
+            }
+            self.resources
+                .ensure_skin_capacity(device, snapshot.skin_palette.len() as u64);
+            queue.write_buffer(
+                &self.resources.skin_palette_buffer,
+                0,
+                f32_bytes(&flat),
+            );
+        }
+
         // Cull-буфер: заголовок (mesh_count) + indirect-аргументы каждый
         // кадр — indexCount статичен, instanceCount = 0 (обнуление счётчиков
         // компакции; cs_zero упразднён). Раскладка динамическая — при росте
@@ -721,6 +744,9 @@ impl Renderer {
         self.resources.set_frame_mesh_count(mesh_count);
         let mut args = vec![0u32; cull_header_args_words(mesh_count as u64) as usize];
         args[0] = mesh_count as u32;
+        // Слово 1 — живое число инстансов: cs_cull охраняется им, а не
+        // arrayLength (буфер всегда на полный пул, хвост — протухшие записи).
+        args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
         for m in 0..mesh_count {
             let count = snapshot.meshes.asset(MeshId(m as u32)).index_count();
             args[CULL_ARGS_BASE as usize + m * CULL_ARGS_STRIDE as usize] = count;
@@ -909,7 +935,8 @@ mod pt_scene_tests {
                 near: 0.1,
                 far: 100.0,
             },
-            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false }],
+            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false, skin_base: 0 }],
+            skin_palette: vec![],
             decals: vec![],
             sun: None,
             ambient_sky: Vec3::ZERO,
@@ -927,6 +954,7 @@ mod pt_scene_tests {
             indirect_enabled: true,
             glass_enabled: true,
             pt_temporal_enabled: true,
+            pt_denoise_enabled: true,
             scene_version: 0,
             selected: None,
         }
@@ -1016,7 +1044,7 @@ mod pt_scene_tests {
             snap.camera.near,
             snap.camera.far,
         );
-        let base = |pt_temporal: bool| {
+        let base = |pt_temporal: bool, pt_denoise: bool| {
             super::build_frame_uniform(
                 &snap,
                 &csm,
@@ -1033,16 +1061,28 @@ mod pt_scene_tests {
                 0,
                 false,
                 pt_temporal,
+                pt_denoise,
             )
         };
-        // pt_temporal — последний vec4 (после shadows): 196..200 флоаты.
+        // pt_temporal — последний vec4 (после shadows): 196..200 флоаты;
+        // shadows.w = 199 — флаг денойза.
         let idx = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4;
-        let on = base(true);
-        let off = base(false);
+        let shadows_w = idx - 1;
+        let on = base(true, true);
+        let off = base(false, false);
+        let temporal_no_denoise = base(true, false);
         assert_eq!(on[idx], super::PT_TEMPORAL_MAX_FRAMES);
         assert_eq!(on[idx + 1], super::PT_TEMPORAL_DEPTH_THRESHOLD);
         assert_eq!(on[idx + 2], super::PT_TEMPORAL_VELOCITY_PX);
         assert_eq!(on[idx + 3], super::PT_TEMPORAL_OUTLIER_K);
+        assert_eq!(on[shadows_w], 1.0, "денойз вкл → флаг в shadows.w");
+        // Детектор активен ТОЛЬКО с денойзом (измерение фазы 5g).
+        assert_eq!(
+            temporal_no_denoise[idx + 3],
+            0.0,
+            "temporal без денойза → σ-детектор выключен"
+        );
+        assert_eq!(temporal_no_denoise[shadows_w], 0.0);
         assert_eq!(off[idx], 0.0, "temporal выкл → кап истории 0");
         assert_eq!(off[idx + 3], 0.0, "temporal выкл → σ-тест выключен");
         assert_eq!(off[idx + 1], 0.0);
@@ -1081,6 +1121,7 @@ mod pt_scene_tests {
                 false,
                 0,
                 false,
+                true,
                 true,
             );
             assert_eq!(

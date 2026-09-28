@@ -84,10 +84,23 @@ pub fn run(ctx: &mut FrameContext) {
     // GPU-driven (фаза 5): один indirect-дро на меш; instanceCount и список
     // видимых подготовила стадия gpu_cull. Динамический offset ведёт биндинг
     // на регион списка своего меша. Число мешей — из библиотеки, капа нет.
+    // Скин-меши (этап 13c) идут skinned-пайплайном со второй записью.
     for m in 0..ctx.snapshot.meshes.len() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
         let (geometry, list_offset) = ctx.resources.geometry(m);
-        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+        // Скин-меши (этап 13c) — skinned-пайплайн + вторая vertex-запись
+        // (JOINTS/WEIGHTS); палитра кадра в geometry-биндгруппе (b2).
+        match &gpu.skin_buffer {
+            Some(skin) => {
+                pass.set_pipeline(&ctx.resources.gbuffer_skinned_pipeline);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
+            }
+            None => {
+                pass.set_pipeline(&ctx.resources.gbuffer_pipeline);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+            }
+        }
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_bind_group(1, geometry, &[list_offset]);
         pass.draw_indexed_indirect(

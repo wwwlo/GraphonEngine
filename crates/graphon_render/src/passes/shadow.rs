@@ -51,11 +51,22 @@ pub fn run(ctx: &mut FrameContext) {
         // Динамический оффсет выбирает id меша — vs_shadow отбрасывает
         // инстансы чужих мешей (без фильтра атлас заполняли «линзы»:
         // матрица земли на сфер/куб-мешах).
+        // Скин-меши (этап 13c) — skinned-пайплайн + вторая vertex-запись.
         let instance_count = ctx.snapshot.instances.len().min(crate::snapshot::MAX_INSTANCES) as u32;
         for mesh_i in 0..ctx.snapshot.meshes.len() {
             let gpu = ctx.resources.mesh(crate::mesh::MeshId(mesh_i as u32));
             pass.set_bind_group(0, vp_group, &[(mesh_i as u32) * 256]);
-            pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+            match &gpu.skin_buffer {
+                Some(skin) => {
+                    pass.set_pipeline(&ctx.resources.shadow_skinned_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, skin.slice(..));
+                }
+                None => {
+                    pass.set_pipeline(&ctx.resources.shadow_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                }
+            }
             pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..gpu.index_count, 0, 0..instance_count);
         }

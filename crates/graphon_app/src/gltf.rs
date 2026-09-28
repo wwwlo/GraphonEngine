@@ -6,7 +6,13 @@
 //! Отсутствующие нормали генерируются плоскими (по треугольникам, вершины
 //! дублируются) — flat-shading, честный фолбэк для нетекстурированных моделей.
 
-use graphon_render::mesh::CpuMesh;
+use std::path::Path;
+
+use glam::{Mat4, Quat, Vec3};
+use graphon_render::anim::{
+    Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton, MAX_JOINTS,
+};
+use graphon_render::mesh::{CpuMesh, SkinAsset};
 
 /// Декодирование PNG в RGBA8 (текстуры материалов, этап 7b). Кодеков —
 /// минимум: PNG покрывает ассеты движка, JPG/базовые URI — позже.
@@ -42,15 +48,44 @@ pub fn load_gltf_ref(r#ref: &str) -> Result<(String, CpuMesh), String> {
     Ok((r#ref.to_string(), cpu))
 }
 
+/// Путь ассета → существующий файл: как задан, иначе относительно корня
+/// ассетов «assets/». Ссылки Content Browser и сохранённых сцен живут
+/// относительно корня («meshes/x.glb»), загрузка идёт от CWD процесса —
+/// без резолвинга перезагрузка сцены с импортированными мешами ловила
+/// куб-заглушку. Несуществующий путь возвращается как есть — внятную
+/// ошибку даст загрузчик.
+pub fn resolve_asset_path(path: &str) -> std::path::PathBuf {
+    resolve_asset_path_in(Path::new(crate::content_browser::ROOT), path)
+}
+
+/// Чистая версия для тестов: корень ассетов — параметр.
+pub(crate) fn resolve_asset_path_in(root: &Path, path: &str) -> std::path::PathBuf {
+    let p = Path::new(path);
+    if p.is_file() {
+        return p.to_path_buf();
+    }
+    let from_root = root.join(p);
+    if from_root.is_file() {
+        return from_root;
+    }
+    p.to_path_buf()
+}
+
 /// Загрузка меша из glTF-файла. `name = None` — первый меш файла.
 pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String> {
+    let resolved = resolve_asset_path(path);
+    let path = resolved.to_str().unwrap_or(path);
     let (document, buffers, _images) = gltf::import(path).map_err(|e| format!("glTF {path}: {e}"))?;
     let meshes: Vec<_> = document.meshes().collect();
     let mesh = match name {
         Some(n) => meshes
             .iter()
             .find(|m| m.name() == Some(n))
-            .ok_or_else(|| format!("glTF {path}: меш «{n}» не найден"))?,
+            .ok_or_else(|| {
+                let available: Vec<&str> =
+                    meshes.iter().map(|m| m.name().unwrap_or("?")).collect();
+                format!("glTF {path}: меш «{n}» не найден, есть: {available:?}")
+            })?,
         None => meshes.first().ok_or_else(|| format!("glTF {path}: мешей нет"))?,
     };
 
@@ -131,6 +166,300 @@ fn flat_shade(cpu: &CpuMesh) -> CpuMesh {
     CpuMesh { vertices, indices }
 }
 
+/// Загрузка скин-меша из glTF (этап 13a): геометрия + JOINTS_0/WEIGHTS_0 +
+/// скелет (первый skin файла) + все анимации как клипы. Возвращает пару,
+/// готовую к `MeshLibrary::push_skinned`.
+///
+/// Отличия от статичного `load_gltf_mesh`: все примитивы обязаны нести
+/// JOINTS_0/WEIGHTS_0; CUBICSPLINE-клипы пропускаются с warn (MVP —
+/// Step/Linear); вершины без нормалей получают flat-shade с расширением
+/// скин-данных по индексам (выравнивание массивов сохраняется).
+pub fn load_gltf_skin(path: &str, name: Option<&str>) -> Result<(CpuMesh, SkinAsset), String> {
+    let resolved = resolve_asset_path(path);
+    let path = resolved.to_str().unwrap_or(path);
+    let (document, buffers, _images) = gltf::import(path).map_err(|e| format!("glTF {path}: {e}"))?;
+    let read_buffer = |buffer: gltf::Buffer| -> &[u8] {
+        buffers.get(buffer.index()).map(|d| d.0.as_slice()).unwrap_or(&[])
+    };
+
+    // --- Скелет: joints скина в топологическом порядке (родитель раньше
+    // ребёнка — DFS от skin.skeleton). Индексы вершин/каналов glTF ссылаются
+    // на позиции в skin.joints, палитра движка — на топо-порядок: remap.
+    let skin = document
+        .skins()
+        .next()
+        .ok_or_else(|| format!("glTF {path}: скинов нет"))?;
+    let nodes: Vec<gltf::Node> = document.nodes().collect();
+    let joint_nodes: Vec<usize> = skin.joints().map(|n| n.index()).collect();
+    if joint_nodes.is_empty() || joint_nodes.len() > MAX_JOINTS {
+        return Err(format!(
+            "glTF {path}: джойнтов {} (лимит {MAX_JOINTS})",
+            joint_nodes.len()
+        ));
+    }
+    let joint_set: std::collections::HashSet<usize> = joint_nodes.iter().copied().collect();
+
+    // DFS от корня скина (или первого джойнта без джойнт-родителя).
+    let parent_of: Vec<usize> = nodes
+        .iter()
+        .flat_map(|n| n.children().map(|c| c.index()).map(|c| (c, n.index())))
+        .collect::<Vec<(usize, usize)>>()
+        .into_iter()
+        .fold(vec![usize::MAX; nodes.len()], |mut acc, (child, parent)| {
+            acc[child] = parent;
+            acc
+        });
+    let children_of = |node: usize| -> Vec<usize> { nodes[node].children().map(|c| c.index()).collect() };
+    let skin_skeleton_root = skin.skeleton().map(|n| n.index()).or_else(|| {
+        joint_nodes
+            .iter()
+            .copied()
+            .find(|n| !joint_set.contains(&parent_of[*n]))
+    });
+    let root = skin_skeleton_root.ok_or_else(|| format!("glTF {path}: корень скина не найден"))?;
+
+    let mut order: Vec<usize> = Vec::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if joint_set.contains(&n) {
+            order.push(n);
+        }
+        // Ходим по всему поддереву: джойнты могут лежать ниже не-джойнтов.
+        for child in children_of(n).into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    if order.len() != joint_nodes.len() {
+        return Err(format!(
+            "glTF {path}: DFS собрал {} из {} джойнтов — иерархия не связная",
+            order.len(),
+            joint_nodes.len()
+        ));
+    }
+    let topo: std::collections::HashMap<usize, u16> =
+        order.iter().enumerate().map(|(i, &n)| (n, i as u16)).collect();
+
+    let parents: Vec<i32> = order
+        .iter()
+        .map(|&n| match topo.get(&parent_of[n]) {
+            Some(&p) if (p as usize) != n => p as i32,
+            _ => -1,
+        })
+        .collect();
+    let names: Vec<String> = order
+        .iter()
+        .map(|&n| nodes[n].name().unwrap_or("джойнт").to_string())
+        .collect();
+    let rest_local: Vec<LocalTransform> = order
+        .iter()
+        .map(|&n| {
+            let node = &nodes[n];
+            let (t, r, s) = node.transform().decomposed();
+            LocalTransform {
+                t: Vec3::from_array(t),
+                r: Quat::from_array(r),
+                s: Vec3::from_array(s),
+            }
+        })
+        .collect();
+
+    // Обратные бинд-матрицы: glTF хранит их ПОЗИЦИЯМИ в skin.joints —
+    // переставляем в топо-порядок. glTF-матрица столбцовая, как glam.
+    let mut inverse_binds = vec![Mat4::IDENTITY; order.len()];
+    if let Some(acc) = skin.inverse_bind_matrices() {
+        let view = acc.view().ok_or_else(|| format!("glTF {path}: IBM без bufferView"))?;
+        let data = read_buffer(view.buffer());
+        let base = view.offset() + acc.offset();
+        for (_pos, &node) in joint_nodes.iter().enumerate() {
+            let topo_i = topo[&node] as usize;
+            let off = base + topo_i * 64;
+            if off + 64 > data.len() {
+                return Err(format!("glTF {path}: IBM обрезан"));
+            }
+            let cols: [f32; 16] = bytemuck_16(&data[off..off + 64]);
+            inverse_binds[topo_i] = Mat4::from_cols_array(&cols);
+        }
+    } else {
+        log::warn!("glTF {path}: скин без inverseBindMatrices — палитра единичная");
+    }
+
+    let skeleton = Skeleton {
+        name: skin.name().unwrap_or("скелет").to_string(),
+        parents,
+        names,
+        rest_local,
+        inverse_binds,
+    };
+    // Позиция в skin.joints → топо-индекс (для JOINTS_0 вершин).
+    let joint_remap: Vec<u32> = joint_nodes
+        .iter()
+        .map(|&n| topo[&n] as u32)
+        .collect();
+
+    // --- Геометрия + скин-данные вершин (первый меш с примитивами со
+    // скелетными атрибутами; имя ищется как в load_gltf_mesh).
+    let meshes: Vec<_> = document.meshes().collect();
+    let mesh = match name {
+        Some(n) => meshes
+            .iter()
+            .find(|m| m.name() == Some(n))
+            .ok_or_else(|| format!("glTF {path}: меш «{n}» не найден"))?,
+        None => meshes.first().ok_or_else(|| format!("glTF {path}: мешей нет"))?,
+    };
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut joints: Vec<[u32; 4]> = Vec::new();
+    let mut weights: Vec<[f32; 4]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut has_normals = true;
+    for primitive in mesh.primitives() {
+        let reader = primitive.reader(|b| Some(read_buffer(b)));
+        let base = positions.len() as u32;
+        let prim_pos: Vec<[f32; 3]> = reader
+            .read_positions()
+            .ok_or_else(|| format!("glTF {path}: примитив без позиций"))?
+            .collect();
+        let count = prim_pos.len();
+        match reader.read_normals() {
+            Some(n) => normals.extend(n),
+            None => {
+                has_normals = false;
+                normals.extend(std::iter::repeat([0.0, 1.0, 0.0]).take(count));
+            }
+        }
+        match reader.read_tex_coords(0) {
+            Some(t) => uvs.extend(t.into_f32()),
+            None => uvs.extend(std::iter::repeat([0.0, 0.0]).take(count)),
+        }
+        // JOINTS_0 обязательны: значения — позиции в skin.joints → remap
+        // в топо-порядок скелета движка.
+        let remap4 = |j: [u32; 4]| -> [u32; 4] {
+            let m = |v: u32| *joint_remap.get(v as usize).unwrap_or(&0);
+            [m(j[0]), m(j[1]), m(j[2]), m(j[3])]
+        };
+        let prim_joints: Vec<[u32; 4]> = match reader.read_joints(0) {
+            Some(gltf::mesh::util::ReadJoints::U8(it)) => {
+                it.map(|j| remap4([j[0] as u32, j[1] as u32, j[2] as u32, j[3] as u32])).collect()
+            }
+            Some(gltf::mesh::util::ReadJoints::U16(it)) => {
+                it.map(|j| remap4([j[0] as u32, j[1] as u32, j[2] as u32, j[3] as u32])).collect()
+            }
+            None => {
+                return Err(format!("glTF {path}: примитив без JOINTS_0 (меш не скин)"));
+            }
+        };
+        let prim_weights: Vec<[f32; 4]> = reader
+            .read_weights(0)
+            .map(|w| w.into_f32().collect::<Vec<_>>())
+            .ok_or_else(|| format!("glTF {path}: примитив без WEIGHTS_0"))?;
+        if prim_joints.len() != count || prim_weights.len() != count {
+            return Err(format!("glTF {path}: JOINTS/WEIGHTS не сходятся с позициями"));
+        }
+        positions.extend(prim_pos);
+        joints.extend(prim_joints);
+        weights.extend(prim_weights);
+        match reader.read_indices() {
+            Some(idx) => indices.extend(idx.into_u32().map(|i| i + base)),
+            None => indices.extend(base..base + count as u32),
+        }
+    }
+    if positions.is_empty() || indices.is_empty() {
+        return Err(format!("glTF {path}: пустая геометрия"));
+    }
+
+    let mut cpu = CpuMesh {
+        vertices: positions
+            .iter()
+            .zip(&normals)
+            .zip(&uvs)
+            .map(|((p, n), t)| [p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1]])
+            .collect(),
+        indices,
+    };
+    if !has_normals {
+        // flat-shade дублирует вершины — скин-данные расширяются по индексам.
+        let expanded_j: Vec<[u32; 4]> =
+            cpu.indices.iter().map(|&i| joints[i as usize]).collect();
+        let expanded_w: Vec<[f32; 4]> =
+            cpu.indices.iter().map(|&i| weights[i as usize]).collect();
+        cpu = flat_shade(&cpu);
+        joints = expanded_j;
+        weights = expanded_w;
+    }
+
+    // --- Клипы: все анимации файла (CUBICSPLINE — пропуск с warn).
+    let mut clips: Vec<Clip> = Vec::new();
+    for anim in document.animations() {
+        let anim_name = anim.name().unwrap_or("клип").to_string();
+        let mut channels: Vec<Channel> = Vec::new();
+        let mut duration = 0.0f32;
+        let mut spline_skipped = false;
+        for ch in anim.channels() {
+            let node = ch.target().node().index();
+            let Some(&joint) = topo.get(&node) else {
+                continue; // канал не на джойнт скина — вне MVP
+            };
+            let property = ch.target().property();
+            let target = match property {
+                gltf::animation::Property::Translation => ChannelTarget::Translation,
+                gltf::animation::Property::Rotation => ChannelTarget::Rotation,
+                gltf::animation::Property::Scale => ChannelTarget::Scale,
+                gltf::animation::Property::MorphTargetWeights => continue,
+            };
+            let sampler = ch.sampler();
+            if sampler.interpolation() == gltf::animation::Interpolation::CubicSpline {
+                spline_skipped = true;
+                continue;
+            }
+            let interp = match sampler.interpolation() {
+                gltf::animation::Interpolation::Step => Interpolation::Step,
+                _ => Interpolation::Linear,
+            };
+            let reader = ch.reader(|b| Some(read_buffer(b)));
+            let Some(times) = reader.read_inputs() else { continue };
+            let times: Vec<f32> = times.collect();
+            if times.is_empty() {
+                continue;
+            }
+            duration = duration.max(times[times.len() - 1]);
+            let Some(outputs) = reader.read_outputs() else { continue };
+            let values = match (outputs, target) {
+                (gltf::animation::util::ReadOutputs::Translations(t), _) => {
+                    ChannelValues::Vec3(t.map(Vec3::from_array).collect())
+                }
+                (gltf::animation::util::ReadOutputs::Scales(s), _) => {
+                    ChannelValues::Vec3(s.map(Vec3::from_array).collect())
+                }
+                (gltf::animation::util::ReadOutputs::Rotations(r), _) => {
+                    ChannelValues::Quat(r.into_f32().map(Quat::from_array).collect())
+                }
+                _ => continue,
+            };
+            channels.push(Channel { joint, target, interp, times, values });
+        }
+        if spline_skipped {
+            log::warn!(
+                "glTF {path}: «{anim_name}» — каналы CUBICSPLINE пропущены (MVP: Step/Linear)"
+            );
+        }
+        if !channels.is_empty() {
+            clips.push(Clip { name: anim_name, duration, channels });
+        }
+    }
+
+    Ok((cpu, SkinAsset { joints, weights, skeleton: std::sync::Arc::new(skeleton), clips: std::sync::Arc::new(clips) }))
+}
+
+/// 64 байта → 16 f32 (обратные бинд-матрицы из буфера glTF).
+fn bytemuck_16(bytes: &[u8]) -> [f32; 16] {
+    let mut out = [0.0f32; 16];
+    for (i, chunk) in bytes.chunks_exact(4).take(16).enumerate() {
+        out[i] = f32::from_le_bytes(chunk.try_into().expect("4 байта"));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +504,60 @@ mod tests {
         // Явное имя опционально: без "#имя" берётся первый меш файла.
         let cpu_first = load_gltf_mesh(path.to_str().unwrap(), None).expect("первый меш");
         assert_eq!(cpu_first.indices.len(), 24);
+    }
+
+    /// Скин-загрузка (этап 13a): фикстура stick.gltf — 2 джойнта в
+    /// топо-порядке, 2 клипа, единичные инверсы (бинд-поза = identity).
+    #[test]
+    fn stick_gltf_skin_loads() {
+        let path = repo_path("assets/meshes/stick.gltf");
+        let (cpu, skin) =
+            load_gltf_skin(path.to_str().unwrap(), Some("Panel")).expect("скин грузится");
+        assert_eq!(skin.skeleton.num_joints(), 2);
+        assert_eq!(skin.skeleton.names, vec!["Root", "Tip"]);
+        // Скин-данные по вершинам: у корня джойнт 0, над изломом — 1.
+        assert_eq!(cpu.vertices.len(), skin.joints.len());
+        assert_eq!(skin.joints[0], [0, 0, 0, 0]);
+        assert_eq!(skin.joints[2], [1, 0, 0, 0]);
+        // Клипы glTF: Wave (ротация, 1 c), Shift (перенос, 2 c).
+        assert_eq!(skin.clips.len(), 2);
+        let wave = skin.clips.iter().find(|c| c.name == "Wave").unwrap();
+        assert!((wave.duration - 1.0).abs() < 1e-5);
+        // Палитра в бинд-позе единичная (инверсы identity).
+        let rest = skin.skeleton.rest_local.clone();
+        let skin_mats = skin.skeleton.skin_matrices(&rest);
+        assert!(
+            skin_mats.iter().all(|m| m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5)),
+            "палитра бинд-позы не единичная: rest={:?} ib={:?} skin={:?}",
+            skin.skeleton.rest_local,
+            skin.skeleton.inverse_binds,
+            skin_mats
+        );
+        // Сэмпл клипа на середине: поворот кончика 45° вокруг Z.
+        let mut pose = rest;
+        wave.sample(0.5, &mut pose);
+        let tip = pose[1].r.to_euler(glam::EulerRot::ZYX).0;
+        assert!((tip - std::f32::consts::FRAC_PI_4).abs() < 1e-3, "{tip}");
+    }
+
+    /// Fox.glb (Khronos, этап 13d): реальный ассет — 24 джойнта, 3 клипа,
+    /// неединичные инверсы. Файл лежит в репо; отсутствует — пропуск.
+    #[test]
+    fn fox_glb_skin_loads() {
+        let path = repo_path("assets/meshes/fox.glb");
+        if !path.is_file() {
+            return;
+        }
+        let (cpu, skin) =
+            load_gltf_skin(path.to_str().unwrap(), Some("fox1")).expect("fox грузится");
+        assert_eq!(skin.skeleton.num_joints(), 24);
+        assert_eq!(skin.clips.len(), 3, "Survey/Walk/Run");
+        assert_eq!(cpu.vertices.len(), skin.joints.len());
+        assert!(skin
+            .skeleton
+            .inverse_binds
+            .iter()
+            .any(|m| !m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-4)),
+            "у Fox иерархия с переносами — инверсы неединичные");
     }
 }

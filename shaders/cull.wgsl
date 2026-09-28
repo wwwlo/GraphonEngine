@@ -8,7 +8,9 @@
 //
 // Раскладка cull-буфера в словах u32 — ДИНАМИЧЕСКАЯ, от числа мешей
 // (зеркалит resources.rs; кап снят, слово 0 — заголовок с mesh_count):
-//   [0..1]   заголовок: mesh_count (шейдер считает базы отсюда)
+//   [0..2]   заголовок: [0] mesh_count, [1] живое число инстансов кадра
+//            (шейдер считает базы отсюда; инстансы сверх счётчика — протухшие
+//            записи прошлого кадра, их пропускать)
 //   [4..4+2*n*8]  indirect-аргументы: opaque, затем прозрачные, по 8 слов
 //            на меш: {indexCount, instanceCount, firstIndex, baseVertex,
 //            firstInstance, паддинг×3}
@@ -36,7 +38,9 @@ fn row(m: mat4x4f, r: i32) -> vec4f {
 @compute @workgroup_size(64)
 fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
     let i = gid.x;
-    if (i >= arrayLength(&instances)) {
+    // Живое число инстансов из заголовка: буфер всегда на полный пул
+    // (arrayLength = 4096), записи сверх счётчика — мусор прошлых кадров.
+    if (i >= atomicLoad(&cull[1])) {
         return;
     }
     let bounds = instances[i].bounds;

@@ -66,6 +66,10 @@ pub struct InstanceSnapshot {
     pub material: MaterialSnapshot,
     /// Прозрачный (стекло): уходит в forward-списки куллинга, GBuffer не пишет.
     pub transparent: bool,
+    /// База блока палитры скиннинга в skin_palette (этап 13c), 0 = не скин
+    /// (нескин-меши никогда не читают палитру — пайплайн статичный).
+    /// Скин-инстансы всегда имеют блок (бинд-поза минимум).
+    pub skin_base: u32,
 }
 
 /// Deferred-декаль: проецируется вдоль локальной Y на геометрию (пятно).
@@ -111,6 +115,9 @@ pub struct RenderSnapshot {
     /// лениво заливает слои массива.
     pub textures: Arc<TextureLibrary>,
     pub instances: Vec<InstanceSnapshot>,
+    /// Палитра скиннинга кадра (этап 13c): плоский массив joint-матриц,
+    /// блоки адресуются Object.info.y (= InstanceSnapshot.skin_base).
+    pub skin_palette: Vec<Mat4>,
     pub decals: Vec<DecalSnapshot>,
     pub sun: Option<DirectionalSnapshot>,
     pub ambient_sky: Vec3,
@@ -143,6 +150,10 @@ pub struct RenderSnapshot {
     /// накопитель с репроекцией). Выключено → история сбрасывается при
     /// движении камеры (поведение до фикса 2026-09-24).
     pub pt_temporal_enabled: bool,
+    /// Пространственный денойз свежего сэмпла (à-trous перед накопителем,
+    /// порядок Unigine «денойз → temporal»). Выключено → identity-копия,
+    /// σ-детектор истории при этом тоже гасится (см. build_frame_uniform).
+    pub pt_denoise_enabled: bool,
     /// Счётчик мутаций контента (редактор, этап 3): входит в ключ сброса
     /// PT/GI-накопления — правки сцены не оставляют гостинг.
     pub scene_version: u64,

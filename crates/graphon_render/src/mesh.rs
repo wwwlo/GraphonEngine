@@ -8,7 +8,11 @@
 //! Библиотека живёт в мире, в снапшот уходит Arc'ом — рендер-поток лениво
 //! загружает GPU-буферы по мере появления.
 
+use std::sync::Arc;
+
 use wgpu::{Buffer, BufferUsages, Device, VertexBufferLayout, VertexAttribute, VertexFormat, VertexStepMode};
+
+use crate::anim::{Clip, Skeleton};
 
 /// Хэндл меша — индекс в [`MeshLibrary`]. Процедурные слоты стабильны:
 /// 0 = plane (земля-шахматка, неявная в прокси), 1 = cube (юнит-куб),
@@ -23,10 +27,22 @@ impl MeshId {
 }
 
 /// Геометрия в CPU-памяти, готовая к загрузке.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct CpuMesh {
     pub vertices: Vec<[f32; 8]>, // pos.xyz, normal.xyz, uv.xy (этап 7b)
     pub indices: Vec<u32>,
+}
+
+/// Скин-данные меша (этап 13a): индексы/веса джойнтов по вершинам
+/// (JOINTS_0/WEIGHTS_0, выровнены с vertices) + скелет и клипы glTF-файла.
+/// Arc у скелета/клипов: клоны библиотеки (импорт, Arc::make_mut) не
+/// копируют анимационные данные.
+#[derive(Clone, Debug)]
+pub struct SkinAsset {
+    pub joints: Vec<[u32; 4]>,
+    pub weights: Vec<[f32; 4]>,
+    pub skeleton: Arc<Skeleton>,
+    pub clips: Arc<Vec<Clip>>,
 }
 
 /// Один меш библиотеки: геометрия + предвычисленные границы.
@@ -43,6 +59,8 @@ pub struct MeshAsset {
     /// Локальный AABB: min, max — для OBB-прокси GI/трассировки.
     pub aabb_min: [f32; 3],
     pub aabb_max: [f32; 3],
+    /// Скин (этап 13a): None — статичный меш.
+    pub skin: Option<SkinAsset>,
 }
 
 impl MeshAsset {
@@ -101,8 +119,23 @@ impl MeshLibrary {
             bounds_radius: radius,
             aabb_min,
             aabb_max,
+            skin: None,
         });
         MeshId(self.assets.len() as u32 - 1)
+    }
+
+    /// Добавляет скин-меш: геометрия + JOINTS/WEIGHTS + скелет/клипы.
+    pub fn push_skinned(&mut self, name: String, cpu: CpuMesh, skin: SkinAsset) -> MeshId {
+        let id = self.push(name, cpu);
+        if let Some(asset) = self.assets.get_mut(id.0 as usize) {
+            asset.skin = Some(skin);
+        }
+        id
+    }
+
+    /// Число мешей со скином (панель «Анимация», мир).
+    pub fn skin_of(&self, id: MeshId) -> Option<&SkinAsset> {
+        self.asset(id).skin.as_ref()
     }
 
     pub fn len(&self) -> usize {
@@ -145,7 +178,29 @@ impl CpuMesh {
                 usage: BufferUsages::INDEX,
             }),
             index_count: self.indices.len() as u32,
+            skin_buffer: None,
         }
+    }
+
+    /// Скин-вариант: вторая vertex-запись (JOINTS u32x4 | WEIGHTS f32x4,
+    /// stride 32, locations 3/4) для skinned-пайплайнов (этап 13c).
+    pub fn build_skinned(&self, skin: &SkinAsset, device: &Device, label: &str) -> GpuMesh {
+        debug_assert_eq!(skin.joints.len(), self.vertices.len(), "скин-данные по вершинам");
+        use wgpu::util::DeviceExt;
+        let mut packed: Vec<[u32; 8]> = Vec::with_capacity(skin.joints.len() * 2);
+        for (j, w) in skin.joints.iter().zip(&skin.weights) {
+            packed.push([
+                j[0], j[1], j[2], j[3],
+                w[0].to_bits(), w[1].to_bits(), w[2].to_bits(), w[3].to_bits(),
+            ]);
+        }
+        let mut gpu = self.build(device, label);
+        gpu.skin_buffer = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(&format!("{label} skin")),
+            contents: bytemuck_view(&packed),
+            usage: BufferUsages::VERTEX,
+        }));
+        gpu
     }
 
     pub fn index_count(&self) -> usize {
@@ -163,6 +218,8 @@ pub struct GpuMesh {
     pub vertex_buffer: Buffer,
     pub index_buffer: Buffer,
     pub index_count: u32,
+    /// Вторая vertex-запись со скин-данными (skinned-пайплайны, этап 13c).
+    pub skin_buffer: Option<Buffer>,
 }
 
 /// Vertex-буферный лейаут: pos (loc0), normal (loc1), uv (loc2, этап 7b).
@@ -174,6 +231,19 @@ pub fn vertex_layout() -> VertexBufferLayout<'static> {
             VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
             VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
             VertexAttribute { offset: 24, shader_location: 2, format: VertexFormat::Float32x2 },
+        ],
+    }
+}
+
+/// Вторая vertex-запись скин-меша (этап 13c): JOINTS (loc3, u32x4) +
+/// WEIGHTS (loc4, f32x4) одним буфером, stride 32.
+pub fn skin_layout() -> VertexBufferLayout<'static> {
+    VertexBufferLayout {
+        array_stride: 32,
+        step_mode: VertexStepMode::Vertex,
+        attributes: &[
+            VertexAttribute { offset: 0, shader_location: 3, format: VertexFormat::Uint32x4 },
+            VertexAttribute { offset: 16, shader_location: 4, format: VertexFormat::Float32x4 },
         ],
     }
 }

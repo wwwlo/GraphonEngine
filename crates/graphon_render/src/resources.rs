@@ -21,7 +21,7 @@ use wgpu::{
 use crate::csm::SHADOW_ATLAS_SIZE;
 use crate::draw_list::SHADOW_CASCADES;
 use crate::passes::gbuffer as gbuffer_spec;
-use crate::mesh::{GpuMesh, MeshId, MeshLibrary, vertex_layout};
+use crate::mesh::{GpuMesh, MeshId, MeshLibrary, skin_layout, vertex_layout};
 use crate::snapshot::{MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
@@ -38,6 +38,9 @@ pub const CLUSTER_BUFFER_SIZE: u64 =
 /// Прокси сцены для GI-фолбэка: заголовок + сферы + OBB + узлы BVH (фаза 5).
 /// Буфер растёт динамически — см. `ensure_gi_proxy_capacity`.
 pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
+/// Начальная ёмкость палитры скиннинга в матрицах (этап 13c): 4 персонажа
+/// по 64 джойнта; растёт через `ensure_skin_capacity`.
+pub const SKIN_PALETTE_INITIAL: u64 = 256;
 /// Запись инстанса в storage-буфере: 3 mat4 + 5 vec4 (params2 = webray-
 /// материалы: transmission, ior). 68 f32 = 272 байта.
 pub const INSTANCE_RECORD_SIZE: u64 = 272;
@@ -232,6 +235,10 @@ pub struct RenderTargets {
     /// Path tracer (фаза 5d): HDR-среднее кадра — storage-запись кернела,
     /// чтение композита (mode 18).
     pub pt_display: TextureView,
+    /// Пост-полировка накопителя (фаза 5h B): pol_b читают composite/
+    /// indirect_apply по флагу frame.shadows.w, pol_a — царапина цепочки.
+    pub pt_display_pol_a: TextureView,
+    pub pt_display_pol_b: TextureView,
     /// История глубины накопителя PT: глубина ПРОШЛОГО кадра (снимок g_depth
     /// делается в конце кадра — passes/pathtrace.rs). Валидация «information
     /// lost» по прошлому кадру ловит дисокклюзию за движущимся объектом.
@@ -309,9 +316,28 @@ impl RenderTargets {
             internal,
             TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
         );
+        // Пост-полировка накопителя (фаза 5h, этап B): pt_display → pol_a →
+        // pol_b шагами 4/8; composite/indirect_apply читают pol_b по флагу
+        // frame.shadows.w.
+        let (pt_display_pol_a_tex, pt_display_pol_a) = rt_texture(
+            device,
+            "pt display polish a",
+            TextureFormat::Rgba16Float,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
+        let (pt_display_pol_b_tex, pt_display_pol_b) = rt_texture(
+            device,
+            "pt display polish b",
+            TextureFormat::Rgba16Float,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
         // Апскейл-таргет — полного размера окна (фаза 5, FSR EASU).
         let upscaled = make_at("upscaled", target_format, full);
         keep_alive.push(pt_display_tex);
+        keep_alive.push(pt_display_pol_a_tex);
+        keep_alive.push(pt_display_pol_b_tex);
         // История глубины накопителя PT. Нулевой init: z=0 → класс неба — на
         // первом кадре (и после ресайза) валидация геометрии честно провалится
         // и пиксель начнёт с чистого сэмпла. Ручка текстуры живёт в поле
@@ -391,6 +417,8 @@ impl RenderTargets {
             shadow_hist_a,
             shadow_hist_b,
             pt_display,
+            pt_display_pol_a,
+            pt_display_pol_b,
             pt_depth_hist,
             pt_depth_hist_tex,
             keep_alive,
@@ -437,6 +465,11 @@ struct RtGroups {
     /// 1: история B → пишем A (как taa_a/taa_b).
     pt_a: BindGroup,
     pt_b: BindGroup,
+    /// Денойз à-trous по паритету (SVGF-σ из истории): [iter0..iter3,
+    /// identity] × {паритет 0, паритет 1}.
+    pt_filter: [[BindGroup; 5]; 2],
+    /// Пост-полировка: [pt_display→pol_a (шаг 4), pol_a→pol_b (шаг 8)].
+    pt_post: [BindGroup; 2],
     /// Непрямое освещение (фаза 5e): накопленное + глубина + сэмплер.
     indirect_apply: BindGroup,
     /// Forward-пасс стекла: инстансы + trans-список + копия сцены + глубина.
@@ -465,6 +498,8 @@ struct RtLayouts<'a> {
     shadow_taa: &'a BindGroupLayout,
     ssr_fallback: &'a BindGroupLayout,
     pt: &'a BindGroupLayout,
+    pt_filter: &'a BindGroupLayout,
+    pt_post: &'a BindGroupLayout,
     indirect_apply: &'a BindGroupLayout,
     glass: &'a BindGroupLayout,
 }
@@ -500,6 +535,8 @@ pub struct FrameResources {
     bgl_shadow_taa: BindGroupLayout,
     bgl_ssr_fallback: BindGroupLayout,
     bgl_pt: BindGroupLayout,
+    bgl_pt_filter: BindGroupLayout,
+    bgl_pt_post: BindGroupLayout,
     #[allow(dead_code)]
     bgl_indirect_apply: BindGroupLayout,
     #[allow(dead_code)]
@@ -507,6 +544,9 @@ pub struct FrameResources {
 
     pub shadow_pipeline: RenderPipeline,
     pub gbuffer_pipeline: RenderPipeline,
+    /// Скин-варианты (этап 13c): вторая vertex-запись + палитра joint-матриц.
+    pub shadow_skinned_pipeline: RenderPipeline,
+    pub gbuffer_skinned_pipeline: RenderPipeline,
     /// Оверлей редактора (этап 3): инвертированный хулл выделенного.
     pub outline_pipeline: RenderPipeline,
     pub light_pipeline: RenderPipeline,
@@ -537,6 +577,8 @@ pub struct FrameResources {
     /// Path tracer (фаза 5d): прогрессивное накопление сэмплов.
     pub pt_trace_pipeline: wgpu::ComputePipeline,
     pub pt_resolve_pipeline: wgpu::ComputePipeline,
+    pub pt_filter_pipeline: wgpu::ComputePipeline,
+    pub pt_post_pipeline: wgpu::ComputePipeline,
     /// Непрямое освещение (фаза 5e): аддитивное применение к LightBuffer.
     pub indirect_apply_pipeline: RenderPipeline,
     pub glass_pipeline: RenderPipeline,
@@ -548,6 +590,11 @@ pub struct FrameResources {
     pub gi_proxy_buffer: Buffer,
     /// Вместимость gi_proxy_buffer (байт); растёт по требованию.
     gi_proxy_capacity: u64,
+    /// Палитра joint-матриц скиннинга (этап 13c): компактный блок на
+    /// анимированный инстанс, base блока — в Object.info.y.
+    pub skin_palette_buffer: Buffer,
+    /// Вместимость палитры (матриц); растёт по требованию.
+    skin_palette_capacity: u64,
     pub instances_buffer: Buffer,
     pub cull_buffer: Buffer,
     /// Вместимость cull-буфера и слотов теней в мешах; растёт с библиотекой
@@ -569,6 +616,11 @@ pub struct FrameResources {
     /// frame.pt_temporal.w). Ping-pong синхронно с accum.
     pub pt_sq_a: Buffer,
     pub pt_sq_b: Buffer,
+    /// Рабочие буферы денойза à-trous (царапина кадра; resolve читает b).
+    pub pt_filter_a: Buffer,
+    pub pt_filter_b: Buffer,
+    /// Шаги итераций фильтра (константы, пишутся один раз при создании).
+    pub pt_filter_params: Buffer,
     /// Сэмпл текущего кадра (cs_trace → cs_resolve), слот = пиксель.
     pub pt_sample: Buffer,
     frame_group: BindGroup,
@@ -717,9 +769,21 @@ impl FrameResources {
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Storage { read_only: true },
-                        // Смещение на регион списка видимых своего меша.
+                        // Смещение на регион списка видимого меша.
                         has_dynamic_offset: true,
                         min_binding_size: BufferSize::new(4),
+                    },
+                    count: None,
+                },
+                // Палитра скиннинга (этап 13c): base блока инстанса — в
+                // Object.info.y; статичные шейдеры биндинг не объявляют.
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(64),
                     },
                     count: None,
                 },
@@ -867,6 +931,7 @@ impl FrameResources {
                 color_tex(10, true), // shadow_vis (накопленное поле теней)
                 color_tex(11, true), // pt_display (HDR-среднее path tracer'а)
                 color_tex(12, true), // gi_applied (сцена + indirect, полное разрешение)
+                color_tex(14, true), // pt_display_pol_b (пост-полировка, флаг shadows.w)
                 BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1263,6 +1328,125 @@ impl FrameResources {
                     },
                     count: None,
                 },
+                // Денойзнутый сэмпл кадра (выход цепочки cs_filter) — вход
+                // cs_resolve. Всегда pt_filter_b: фильтр-цепочка заканчивается
+                // в b и при 4 итерациях, и в identity-режиме.
+                BindGroupLayoutEntry {
+                    binding: 14,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        // Денойз à-trous (группа фильтра): вход/выход-буферы, GBuffer для
+        // edge-stopping весов, params (шаг итерации). Флаг денойза живёт в
+        // frame.shadows.w — params пишутся один раз при создании (шаги —
+        // константы), а флаг меняется в рантайме без пересборки групп.
+        let bgl_pt_filter = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl pathtrace filter"),
+            entries: &[
+                // Номера 15..20 — не пересекаются с bgl_pt в том же @group(1).
+                BindGroupLayoutEntry {
+                    binding: 15,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 16,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+                depth_tex_compute(17), // главная глубина (edge stop по глубине)
+                compute_tex(18, false), // gbuffer0: albedo (демодуляция цвета)
+                compute_tex(19, false), // gbuffer1: нормаль (edge stop)
+                BindGroupLayoutEntry {
+                    binding: 20,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+                // Дисперсия/среднее истории того же паритета (SVGF-вес).
+                BindGroupLayoutEntry {
+                    binding: 21,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 22,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        // Пост-полировка накопителя (этап B): вход-текстура (pt_display или
+        // pol_a), выход-storage pol, GBuffer для весов, params (шаг 4/8).
+        let bgl_pt_post = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl pathtrace post"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 23,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 24,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: TextureFormat::Rgba16Float,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                depth_tex_compute(25),  // главная глубина
+                compute_tex(26, false), // gbuffer0: albedo
+                compute_tex(27, false), // gbuffer1: нормаль
+                BindGroupLayoutEntry {
+                    binding: 28,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -1272,6 +1456,7 @@ impl FrameResources {
             entries: &[
                 color_tex(0, true), // pt_display (накопленное непрямое)
                 depth_tex(1),
+                color_tex(3, true), // pt_display_pol_b (пост-полировка, shadows.w)
                 BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1380,6 +1565,31 @@ impl FrameResources {
             cache: None,
         });
 
+        // Скин-вариант shadow (этап 13c): + вторая vertex-запись, вход
+        // vs_shadow_skinned (JOINTS/WEIGHTS, палитра в bgl_geometry@2).
+        let shadow_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("shadow depth skinned"),
+            layout: Some(&pl(&[Some(&bgl_shadow_vp), Some(&bgl_geometry)])),
+            vertex: VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_shadow_skinned"),
+                buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let gbuffer_targets: [Option<ColorTargetState>; 6] = [
             Some(ColorTargetState { format: gbuffer_spec::LIGHT_BUFFER_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
             Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[0], blend: None, write_mask: ColorWrites::ALL }),
@@ -1395,6 +1605,35 @@ impl FrameResources {
                 module: &mesh_shader,
                 entry_point: Some("vs_mesh"),
                 buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_gbuffer"),
+                targets: &gbuffer_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Скин-вариант gbuffer (этап 13c): vs_mesh_skinned с JOINTS/WEIGHTS.
+        let gbuffer_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("gbuffer skinned"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_geometry)])),
+            vertex: VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh_skinned"),
+                buffers: &[Some(vertex_layout()), Some(skin_layout())],
                 compilation_options: Default::default(),
             },
             fragment: Some(FragmentState {
@@ -1850,6 +2089,24 @@ impl FrameResources {
             compilation_options: Default::default(),
             cache: None,
         });
+        // Пространственный денойз свежего сэмпла (à-trous, порядок Unigine
+        // «денойз → temporal»): между cs_trace и cs_resolve, 1–4 итерации.
+        let pt_filter_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("pathtrace filter"),
+            layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_pt_filter)])),
+            module: &pt_shader,
+            entry_point: Some("cs_filter"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let pt_post_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("pathtrace post"),
+            layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_pt_post)])),
+            module: &pt_shader,
+            entry_point: Some("cs_filter_display"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
 
         // Непрямое освещение (фаза 5e): аддитивное применение накопленного
         // терма к LightBuffer — тот же аддитивный блендинг, что у deferred_light.
@@ -2050,11 +2307,19 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Палитра скиннинга (этап 13c): начально 256 матриц (4 персонажа
+        // по 64 джойнта); растёт через ensure_skin_capacity.
+        let skin_palette_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("skin palette"),
+            size: SKIN_PALETTE_INITIAL * 64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // Инстансы (фаза 5): один storage-буфер записей по 256 байт.
         let instances_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("instances storage"),
             size: INSTANCE_RECORD_SIZE * MAX_INSTANCES as u64,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         // Cull-буфер: счётчики + indirect-аргументы + списки видимых.
@@ -2065,7 +2330,8 @@ impl FrameResources {
             size: cull_buffer_size(INITIAL_MESH_CAPACITY),
             usage: BufferUsages::STORAGE
                 | BufferUsages::INDIRECT
-                | BufferUsages::COPY_DST,
+                | BufferUsages::COPY_DST
+                | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         // Список SSR-промахов: слово 0 — счётчик, дальше упакованные пиксели.
@@ -2110,6 +2376,41 @@ impl FrameResources {
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        // Рабочие буферы денойза à-trous (царапина кадра, НЕ ping-pong по
+        // кадрам): цепочка итераций pt_sample→a→b→a→b, cs_resolve всегда
+        // читает b (identity-режим тоже пишет в b).
+        let pt_filter_a = device.create_buffer(&BufferDescriptor {
+            label: Some("pt filter a"),
+            size: pt_accum_size(size),
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let pt_filter_b = device.create_buffer(&BufferDescriptor {
+            label: Some("pt filter b"),
+            size: pt_accum_size(size),
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        // Шаги итераций à-trous (константы): 7 слотов по 256 Б — 4 итерации
+        // pre-фильтра (1/2/4/8), identity (1), 2 итерации пост-полировки
+        // (4/8). Флаг денойза в frame.shadows.w — буфер пишется один раз.
+        let pt_filter_params = device.create_buffer(&BufferDescriptor {
+            label: Some("pt filter params"),
+            size: 7 * 256,
+            usage: BufferUsages::UNIFORM,
+            mapped_at_creation: true,
+        });
+        {
+            let steps: [f32; 7] = [1.0, 2.0, 4.0, 8.0, 1.0, 4.0, 8.0];
+            let mut p = pt_filter_params
+                .get_mapped_range_mut(..)
+                .expect("params map");
+            for (slot, step) in steps.iter().enumerate() {
+                p.slice(slot * 256..slot * 256 + 4)
+                    .copy_from_slice(&step.to_ne_bytes());
+            }
+        }
+        pt_filter_params.unmap();
         // Альбедо-текстуры материалов (этап 7b): массив слоёв одной
         // размерности; заливка ленивая из библиотеки снапшота
         // (ensure_textures), слой 0 инициализирован белым. Число слоёв
@@ -2166,6 +2467,7 @@ impl FrameResources {
             &bgl_geometry,
             &instances_buffer,
             &cull_buffer,
+            &skin_palette_buffer,
         );
         let cull_group = Self::build_cull_group(
             device,
@@ -2255,6 +2557,9 @@ impl FrameResources {
             &pt_sq_a,
             &pt_sq_b,
             &pt_sample,
+            &pt_filter_a,
+            &pt_filter_b,
+            &pt_filter_params,
             &instances_buffer,
             &cull_buffer,
             RtLayouts {
@@ -2276,6 +2581,8 @@ impl FrameResources {
                 shadow_taa: &bgl_shadow_taa,
                 ssr_fallback: &bgl_ssr_fallback,
                 pt: &bgl_pt,
+                pt_filter: &bgl_pt_filter,
+                pt_post: &bgl_pt_post,
                 indirect_apply: &bgl_indirect_apply,
                 glass: &bgl_glass,
             },
@@ -2305,10 +2612,14 @@ impl FrameResources {
             bgl_shadow_taa,
             bgl_ssr_fallback,
             bgl_pt,
+            bgl_pt_filter,
+            bgl_pt_post,
             bgl_indirect_apply,
             bgl_glass,
             shadow_pipeline,
+            shadow_skinned_pipeline,
             gbuffer_pipeline,
+            gbuffer_skinned_pipeline,
             outline_pipeline,
             light_pipeline,
             sky_pipeline,
@@ -2333,6 +2644,8 @@ impl FrameResources {
             ssr_fallback_pipeline,
             pt_trace_pipeline,
             pt_resolve_pipeline,
+            pt_filter_pipeline,
+            pt_post_pipeline,
             indirect_apply_pipeline,
             glass_pipeline,
             scene_color_copy_pipeline,
@@ -2341,6 +2654,8 @@ impl FrameResources {
             cluster_buffer,
             gi_proxy_buffer,
             gi_proxy_capacity: GI_PROXY_BUFFER_SIZE,
+            skin_palette_buffer,
+            skin_palette_capacity: SKIN_PALETTE_INITIAL,
             instances_buffer,
             cull_buffer,
             ssr_miss_buffer,
@@ -2348,6 +2663,9 @@ impl FrameResources {
             pt_accum_b,
             pt_sq_a,
             pt_sq_b,
+            pt_filter_a,
+            pt_filter_b,
+            pt_filter_params,
             pt_sample,
             frame_group,
             material_tex,
@@ -2380,7 +2698,6 @@ impl FrameResources {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn build_rt_groups(
         device: &Device,
         rt: &RenderTargets,
@@ -2393,6 +2710,9 @@ impl FrameResources {
         pt_sq_a: &Buffer,
         pt_sq_b: &Buffer,
         pt_sample: &Buffer,
+        pt_filter_a: &Buffer,
+        pt_filter_b: &Buffer,
+        pt_filter_params: &Buffer,
         instances_buffer: &Buffer,
         cull_buffer: &Buffer,
         layouts: RtLayouts<'_>,
@@ -2417,6 +2737,8 @@ impl FrameResources {
             shadow_taa,
             ssr_fallback,
             pt,
+            pt_filter: pt_filter_bgl,
+            pt_post: pt_post_bgl,
             indirect_apply,
             glass,
         } = layouts;
@@ -2596,6 +2918,7 @@ impl FrameResources {
             g2: &'a TextureView,
             shadow_hist: &'a TextureView,
             pt_display: &'a TextureView,
+            pt_display_pol: &'a TextureView,
             linear: &'a Sampler,
         ) -> Vec<BindGroupEntry<'a>> {
             vec![
@@ -2612,6 +2935,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 8, resource: tex(mask) },
                 BindGroupEntry { binding: 10, resource: tex(shadow_hist) },
                 BindGroupEntry { binding: 11, resource: tex(pt_display) },
+                BindGroupEntry { binding: 14, resource: tex(pt_display_pol) },
             ]
         }
         // Теневая история — та же, что читает light-пасс этого паритета:
@@ -2632,6 +2956,7 @@ impl FrameResources {
                 &rt.gbuffer2,
                 &rt.shadow_hist_a,
                 &rt.pt_display,
+                &rt.pt_display_pol_b,
                 linear,
             ),
         });
@@ -2651,6 +2976,7 @@ impl FrameResources {
                 &rt.gbuffer2,
                 &rt.shadow_hist_b,
                 &rt.pt_display,
+                &rt.pt_display_pol_b,
                 linear,
             ),
         });
@@ -2699,9 +3025,35 @@ impl FrameResources {
             pt_sq_a,
             pt_sq_b,
             pt_sample,
+            pt_filter_b,
             rt,
             gi_proxy,
         );
+        let pt_filter = [
+            Self::build_pt_filter_groups(
+                device,
+                pt_filter_bgl,
+                pt_sample,
+                pt_accum_a,
+                pt_sq_a,
+                pt_filter_a,
+                pt_filter_b,
+                pt_filter_params,
+                rt,
+            ),
+            Self::build_pt_filter_groups(
+                device,
+                pt_filter_bgl,
+                pt_sample,
+                pt_accum_b,
+                pt_sq_b,
+                pt_filter_a,
+                pt_filter_b,
+                pt_filter_params,
+                rt,
+            ),
+        ];
+        let pt_post = Self::build_pt_post_groups(device, pt_post_bgl, pt_filter_params, rt);
         let indirect_apply = device.create_bind_group(&BindGroupDescriptor {
             label: Some("indirect apply group"),
             layout: indirect_apply,
@@ -2709,6 +3061,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 0, resource: tex(&rt.pt_display) },
                 BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
                 BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry { binding: 3, resource: tex(&rt.pt_display_pol_b) },
             ],
         });
         // Стекло: список прозрачных — транзитный динамический оффсет (base).
@@ -2752,6 +3105,8 @@ impl FrameResources {
             ssr_fallback: ssr_fallback_group,
             pt_a,
             pt_b,
+            pt_filter,
+            pt_post,
             indirect_apply,
             glass,
             scene_color_copy,
@@ -2781,6 +3136,35 @@ impl FrameResources {
                 },
             ],
         })
+    }
+
+    /// Гарантирует вместимость палитры скиннинга (этап 13c). Палитру читает
+    /// geometry group — при росте пересоздаётся только она.
+    pub fn ensure_skin_capacity(&mut self, device: &Device, matrices: u64) {
+        if matrices <= self.skin_palette_capacity {
+            return;
+        }
+        // Округление до 64 матриц — пересоздание не на каждый новый персонаж.
+        let capacity = (matrices + 63) & !63;
+        log::info!(
+            "палитра скиннинга: {} → {} матриц (рост сцены)",
+            self.skin_palette_capacity,
+            capacity
+        );
+        self.skin_palette_capacity = capacity;
+        self.skin_palette_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("skin palette"),
+            size: capacity * 64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.geometry_group = Self::build_geometry_group(
+            device,
+            &self.bgl_geometry,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+        );
     }
 
     /// Гарантирует вместимость буфера GI-прокси (BVH растёт со сценой).
@@ -2817,6 +3201,7 @@ impl FrameResources {
             &self.pt_sq_a,
             &self.pt_sq_b,
             &self.pt_sample,
+            &self.pt_filter_b,
             &self.rt,
             &self.gi_proxy_buffer,
         );
@@ -2844,7 +3229,8 @@ impl FrameResources {
             size: cull_buffer_size(capacity),
             usage: BufferUsages::STORAGE
                 | BufferUsages::INDIRECT
-                | BufferUsages::COPY_DST,
+                | BufferUsages::COPY_DST
+                | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         self.geometry_group = Self::build_geometry_group(
@@ -2852,6 +3238,7 @@ impl FrameResources {
             &self.bgl_geometry,
             &self.instances_buffer,
             &self.cull_buffer,
+            &self.skin_palette_buffer,
         );
         self.cull_group = Self::build_cull_group(
             device,
@@ -2897,6 +3284,7 @@ impl FrameResources {
         layout: &BindGroupLayout,
         instances: &Buffer,
         cull: &Buffer,
+        skin_palette: &Buffer,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("geometry group"),
@@ -2915,6 +3303,10 @@ impl FrameResources {
                         // set_bind_group (динамический offset).
                         size: BufferSize::new(MAX_INSTANCES as u64 * 4),
                     }),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: skin_palette.as_entire_binding(),
                 },
             ],
         })
@@ -3012,6 +3404,124 @@ impl FrameResources {
         })
     }
 
+    /// Группы денойза à-trous по паритету (σ-вес читает accum/sq ТОГО ЖЕ
+    /// паритета, что и resolve): [iter0 sample→a(шаг 1), iter1 a→b(2),
+    /// iter2 b→a(4), iter3 a→b(8), identity sample→b].
+    #[allow(clippy::too_many_arguments)]
+    fn build_pt_filter_groups(
+        device: &Device,
+        layout: &BindGroupLayout,
+        pt_sample: &Buffer,
+        hist_mean: &Buffer,
+        hist_sq: &Buffer,
+        filter_a: &Buffer,
+        filter_b: &Buffer,
+        params: &Buffer,
+        rt: &RenderTargets,
+    ) -> [BindGroup; 5] {
+        let make = |label: &str, input: &Buffer, out: &Buffer, slot: usize| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 15,
+                        resource: input.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 16,
+                        resource: out.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 17,
+                        resource: BindingResource::TextureView(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 18,
+                        resource: BindingResource::TextureView(&rt.gbuffer0),
+                    },
+                    BindGroupEntry {
+                        binding: 19,
+                        resource: BindingResource::TextureView(&rt.gbuffer1),
+                    },
+                    BindGroupEntry {
+                        binding: 20,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer: params,
+                            offset: (slot * 256) as u64,
+                            size: BufferSize::new(16),
+                        }),
+                    },
+                    BindGroupEntry {
+                        binding: 21,
+                        resource: hist_sq.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 22,
+                        resource: hist_mean.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        [
+            make("pt filter i0 (sample→a, шаг 1)", pt_sample, filter_a, 0),
+            make("pt filter i1 (a→b, шаг 2)", filter_a, filter_b, 1),
+            make("pt filter i2 (b→a, шаг 4)", filter_b, filter_a, 2),
+            make("pt filter i3 (a→b, шаг 8)", filter_a, filter_b, 3),
+            make("pt filter identity (sample→b)", pt_sample, filter_b, 4),
+        ]
+    }
+
+    /// Группы пост-полировки накопителя: [pol0: pt_display→pol_a (шаг 4),
+    /// pol1: pol_a→pol_b (шаг 8)].
+    fn build_pt_post_groups(
+        device: &Device,
+        layout: &BindGroupLayout,
+        params: &Buffer,
+        rt: &RenderTargets,
+    ) -> [BindGroup; 2] {
+        let make = |label: &str, input: &TextureView, out: &TextureView, slot: usize| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 23,
+                        resource: BindingResource::TextureView(input),
+                    },
+                    BindGroupEntry {
+                        binding: 24,
+                        resource: BindingResource::TextureView(out),
+                    },
+                    BindGroupEntry {
+                        binding: 25,
+                        resource: BindingResource::TextureView(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 26,
+                        resource: BindingResource::TextureView(&rt.gbuffer0),
+                    },
+                    BindGroupEntry {
+                        binding: 27,
+                        resource: BindingResource::TextureView(&rt.gbuffer1),
+                    },
+                    BindGroupEntry {
+                        binding: 28,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer: params,
+                            offset: (slot * 256) as u64,
+                            size: BufferSize::new(16),
+                        }),
+                    },
+                ],
+            })
+        };
+        [
+            make("pt post 0 (display→pol_a, шаг 4)", &rt.pt_display, &rt.pt_display_pol_a, 5),
+            make("pt post 1 (pol_a→pol_b, шаг 8)", &rt.pt_display_pol_a, &rt.pt_display_pol_b, 6),
+        ]
+    }
+
     /// Группы path tracer'а по паритету (пересоздаются при росте прокси-
     /// буфера и ресайзе). Возвращает (история A, история B). Единственное
     /// место сборки PT-биндингов — раскладка bgl_pt и shaders/pathtrace.wgsl.
@@ -3024,6 +3534,7 @@ impl FrameResources {
         pt_sq_a: &Buffer,
         pt_sq_b: &Buffer,
         pt_sample: &Buffer,
+        pt_filter_b: &Buffer,
         rt: &RenderTargets,
         gi_proxy: &Buffer,
     ) -> (BindGroup, BindGroup) {
@@ -3047,6 +3558,8 @@ impl FrameResources {
                     },
                     BindGroupEntry { binding: 12, resource: sq_in.as_entire_binding() },
                     BindGroupEntry { binding: 13, resource: sq_out.as_entire_binding() },
+                    // Денойзнутый сэмпл (выход cs_filter, всегда filter_b).
+                    BindGroupEntry { binding: 14, resource: pt_filter_b.as_entire_binding() },
                 ],
             })
         };
@@ -3084,6 +3597,8 @@ impl FrameResources {
                 ("pt second moment a", &mut self.pt_sq_a),
                 ("pt second moment b", &mut self.pt_sq_b),
                 ("pt sample", &mut self.pt_sample),
+                ("pt filter a", &mut self.pt_filter_a),
+                ("pt filter b", &mut self.pt_filter_b),
             ] {
                 *slot = device.create_buffer(&BufferDescriptor {
                     label: Some(label),
@@ -3104,6 +3619,9 @@ impl FrameResources {
                 &self.pt_sq_a,
                 &self.pt_sq_b,
                 &self.pt_sample,
+                &self.pt_filter_a,
+                &self.pt_filter_b,
+                &self.pt_filter_params,
                 &self.instances_buffer,
                 &self.cull_buffer,
                 RtLayouts {
@@ -3125,6 +3643,8 @@ impl FrameResources {
                     shadow_taa: &self.bgl_shadow_taa,
                     ssr_fallback: &self.bgl_ssr_fallback,
                     pt: &self.bgl_pt,
+                    pt_filter: &self.bgl_pt_filter,
+                    pt_post: &self.bgl_pt_post,
                     indirect_apply: &self.bgl_indirect_apply,
                     glass: &self.bgl_glass,
                 },
@@ -3161,7 +3681,11 @@ impl FrameResources {
                 continue;
             }
             let asset = library.asset(id);
-            let gpu = asset.cpu.build(device, &format!("mesh {}", asset.name));
+            let gpu = match &asset.skin {
+                // Скин-меш (этап 13c): + вторая vertex-запись JOINTS/WEIGHTS.
+                Some(skin) => asset.cpu.build_skinned(skin, device, &format!("mesh {}", asset.name)),
+                None => asset.cpu.build(device, &format!("mesh {}", asset.name)),
+            };
             self.meshes.insert(id, gpu);
         }
     }
@@ -3373,6 +3897,18 @@ impl FrameResources {
         } else {
             &self.groups.pt_b
         }
+    }
+
+    /// Группа итерации денойза à-trous: 0..3 — итерации цепочки, 4 —
+    /// identity (денойз выключен: sample→b). parity выбирает, из какого
+    /// буфера истории берётся σ (тот же, что читает resolve).
+    pub fn pt_filter_group(&self, parity: u32, iter: usize) -> &BindGroup {
+        &self.groups.pt_filter[(parity % 2) as usize][iter]
+    }
+
+    /// Группа итерации пост-полировки: 0 — pt_display→pol_a, 1 — pol_a→pol_b.
+    pub fn pt_post_group(&self, iter: usize) -> &BindGroup {
+        &self.groups.pt_post[iter]
     }
 
     /// Группа аддитивного применения непрямого света (фаза 5e).

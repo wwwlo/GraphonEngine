@@ -5,6 +5,7 @@
 //! 2. Порядок пассов — фиксированный список [`stage::default_stages`], не граф.
 //! 3. Геометрия собирается в draw-листы со своей сортировкой ([`draw_list`]).
 
+pub mod anim;
 pub mod bvh;
 pub mod csm;
 pub mod debug_view;

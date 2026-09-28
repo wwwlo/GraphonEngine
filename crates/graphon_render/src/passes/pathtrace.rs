@@ -42,6 +42,28 @@ pub fn run(ctx: &mut FrameContext) {
             c.set_pipeline(&ctx.resources.pt_trace_pipeline);
             c.dispatch_workgroups(groups.0, groups.1, 1);
         }
+        // Денойз à-trous (порядок Unigine «денойз → temporal»): 4 итерации
+        // шагами 1/2/4/8 при включённом флаге, одна identity-копия (sample→b)
+        // при выключенном — resolve в обоих случаях читает filter_b. σ-вес
+        // читает историю того же паритета, что и resolve.
+        {
+            let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pathtrace filter"),
+                timestamp_writes: None,
+            });
+            c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+            c.set_pipeline(&ctx.resources.pt_filter_pipeline);
+            let iterations = if ctx.snapshot.pt_denoise_enabled { 4 } else { 1 };
+            for i in 0..iterations {
+                let group = if ctx.snapshot.pt_denoise_enabled {
+                    ctx.resources.pt_filter_group(parity, i)
+                } else {
+                    ctx.resources.pt_filter_group(parity, 4)
+                };
+                c.set_bind_group(1, group, &[]);
+                c.dispatch_workgroups(groups.0, groups.1, 1);
+            }
+        }
         {
             let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("pathtrace resolve"),
@@ -51,6 +73,22 @@ pub fn run(ctx: &mut FrameContext) {
             c.set_bind_group(1, ctx.resources.pt_group(parity), &[]);
             c.set_pipeline(&ctx.resources.pt_resolve_pipeline);
             c.dispatch_workgroups(groups.0, groups.1, 1);
+        }
+        // Пост-полировка накопителя (этап B): pt_display → pol_a → pol_b
+        // шагами 4/8 — дочищает остаточный шум сошедшегося кадра. Только при
+        // включённом денойзе: композит/indirect_apply по тому же флагу
+        // читают pol_b вместо pt_display.
+        if ctx.snapshot.pt_denoise_enabled {
+            let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pathtrace post"),
+                timestamp_writes: None,
+            });
+            c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+            c.set_pipeline(&ctx.resources.pt_post_pipeline);
+            for i in 0..2 {
+                c.set_bind_group(1, ctx.resources.pt_post_group(i), &[]);
+                c.dispatch_workgroups(groups.0, groups.1, 1);
+            }
         }
     }
 

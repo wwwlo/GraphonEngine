@@ -6,6 +6,9 @@
 
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 @group(1) @binding(1) var<storage, read> cull: array<u32>;
+// Палитра скиннинга (этап 13c): base блока инстанса — в Object.info.y.
+// Статичный vs_mesh биндинг не объявляет — лейаут допускает неиспользуемые.
+@group(1) @binding(2) var<storage, read> skin_mats: array<mat4x4f>;
 
 // Альбедо-текстуры материалов (этап 7b): массив слоёв, слой в info.w.
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
@@ -18,6 +21,23 @@ struct VsIn {
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
 };
+
+// Скин-вход (этап 13c): вторая vertex-запись — JOINTS (loc3) + WEIGHTS (loc4).
+struct VsInSkin {
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+};
+
+// Палитра скиннинга: Σ wᵢ · M[jointᵢ] (CPU нормировал веса при загрузке).
+fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
+    return skin_mats[base + joints.x] * weights.x
+         + skin_mats[base + joints.y] * weights.y
+         + skin_mats[base + joints.z] * weights.z
+         + skin_mats[base + joints.w] * weights.w;
+}
 
 struct VsOutGBuffer {
     @builtin(position) pos: vec4f,
@@ -40,6 +60,29 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);
+    out.obj = oi;
+    out.uv = in.uv;
+    return out;
+}
+
+// Скин-вариант (этап 13c): та же схема, но позиция/нормаль сначала
+// прогоняются через палитру джойнтов (скорость — prev_model без скина:
+// root motion сцены честен, скелетное движение в velocity не входит).
+@vertex
+fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
+    let oi = cull[ii];
+    let object = instances[oi];
+    // Палитра кадра: база инстанса в info.y (этап 13c).
+    let base = u32(object.info.y);
+    let skin = skin_matrix(base, in.joints, in.weights);
+    let skinned = skin * vec4f(in.pos, 1.0);
+    let world = object.model * skinned;
+    var out: VsOutGBuffer;
+    out.pos = frame.view_proj * world;
+    out.world = world.xyz;
+    out.normal = normalize((object.normal_mat * (skin * vec4f(in.normal, 0.0))).xyz);
+    out.clip_now = out.pos;
+    out.clip_prev = frame.prev_view_proj * object.prev_model * skinned;
     out.obj = oi;
     out.uv = in.uv;
     return out;
