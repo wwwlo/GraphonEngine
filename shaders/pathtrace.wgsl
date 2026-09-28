@@ -59,6 +59,32 @@
 // velocity — для репроекции истории.
 @group(1) @binding(6) var<storage, read_write> pt_sample: array<vec4f>;
 @group(1) @binding(7) var velocity_tex: texture_2d<f32>;
+// Денойзнутый сэмпл кадра (выход цепочки cs_filter, всегда filter_b) —
+// вход cs_resolve. Живёт отдельным буфером: фильтр-цепочка a↔b — царапина
+// кадра, история накопителя её не касается.
+@group(1) @binding(14) var<storage, read> pt_filtered: array<vec4f>;
+// Раскладка ГРУППЫ ФИЛЬТРА (bgl_pt_filter, отдельная bind group; номера
+// 15..20, чтобы не пересекаться с bgl_pt в том же @group(1)):
+@group(1) @binding(15) var<storage, read> filter_in: array<vec4f>;
+@group(1) @binding(16) var<storage, read_write> filter_out: array<vec4f>;
+@group(1) @binding(17) var f_depth: texture_depth_2d;
+@group(1) @binding(18) var f_albedo_ao: texture_2d<f32>;
+@group(1) @binding(19) var f_normal_rough: texture_2d<f32>;
+// x = шаг итерации à-trous (1/2/4/8; identity-слот не использует).
+@group(1) @binding(20) var<uniform> filter_params: vec4f;
+// Дисперсия истории ТОГО ЖЕ паритета (SVGF): σ² терма управляет шириной
+// цветового edge-stop — шумный пиксель фильтруется широко, сошедшийся
+// почти не трогается (ликвидирует подмешивание градиентов фиксированным
+// ядром).
+@group(1) @binding(21) var<storage, read> filter_sq_hist: array<vec4f>;
+@group(1) @binding(22) var<storage, read> filter_mean_hist: array<vec4f>;
+// Раскладка ГРУППЫ ПОСТ-ПОЛИРОВКИ (bgl_pt_post, после cs_resolve):
+@group(1) @binding(23) var post_in: texture_2d<f32>;
+@group(1) @binding(24) var post_out: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(25) var p_depth: texture_depth_2d;
+@group(1) @binding(26) var p_albedo_ao: texture_2d<f32>;
+@group(1) @binding(27) var p_normal_rough: texture_2d<f32>;
+@group(1) @binding(28) var<uniform> post_params: vec4f;
 // История глубины: глубина ПРОШЛОГО кадра (снимок g_depth в конце кадра —
 // passes/pathtrace.rs). Валидация истории сравнивает глубину прошлого кадра
 // в репроецированном пикселе: сравнение с текущим кадром не ловит
@@ -434,6 +460,153 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3u) {
     pt_sample[px.y * dims.x + px.x] = vec4f(radiance, 1.0);
 }
 
+// === Пространственный денойз (à-trous, порядок Unigine «денойз → temporal») =
+
+// Edge-avoiding вейвлет Dammertz et al. 2010: разреженное гауссово ядро 5×5
+// с шагом 1/2/4/8 (4 итерации ≈ радиус 15 при ~25 чтениях на пиксель).
+// Фильтруется ТЕРМ = радианс / albedo, результат ремодулируется на albedo
+// ЦЕНТРА: альбедо-края (шахматка пола) остаются резкими по построению, а
+// шум освещения сглаживается тапами с обеих сторон альбедо-границы. Веса
+// тапа: гаусс × нормаль × глубина; цветовой edge-stop на 1-spp данных
+// СОЗНАТЕЛЬНО слабый (×1, не ×10): жёсткий порог заблокировал бы смешивание
+// почти всех тапов (шум освещения — это размах ±100% сэмпла), и фильтр
+// выродился бы в identity. Файрфлаи термина клампятся коленом 6.0 (как
+// KNEE_CEILING в gi_trace). Небо (depth ≥ 1) детерминировано — копируется.
+// Флаг frame.shadows.w = 0 → identity-копия (A/B и выключение).
+fn cs_filter_atrous(px: vec2i, idx: u32, dims: vec2u) {
+    if (frame.shadows.w < 0.5) {
+        filter_out[idx] = filter_in[idx];
+        return;
+    }
+    let depth_c = textureLoad(f_depth, px, 0);
+    if (depth_c >= 1.0) {
+        filter_out[idx] = filter_in[idx]; // небо: без фильтра
+        return;
+    }
+    let z_c = linear_depth(depth_c);
+    let alb_c = max(textureLoad(f_albedo_ao, px, 0).rgb, vec3f(0.02));
+    let n_c = oct_normal_world(textureLoad(f_normal_rough, px, 0).xy);
+    let term_c = clamp(filter_in[idx].rgb / alb_c, vec3f(0.0), vec3f(6.0));
+
+    // Дисперсия терма из истории того же паритета (SVGF): E[X²]−μ², в
+    // единицах терма (цвет / albedo²≈). Широта цветового веса = 1/(σ²+ε):
+    // сошедшийся пиксель (σ²→0) не смешивается ни с кем — фиксированное
+    // ядро больше не подмешивает градиенты освещения (bias этапа A);
+    // шумный — фильтруется на всю ширину ядра.
+    let hist = filter_mean_hist[idx];
+    let hsq = filter_sq_hist[idx];
+    let hw = max(hist.w, 1.0);
+    let var_c = max(hsq.rgb / hw - (hist.rgb / hw) * (hist.rgb / hw), vec3f(0.0));
+    let sigma2_color = dot(var_c, vec3f(1.0)) / 3.0;
+    let alb2 = max(dot(alb_c, alb_c) / 3.0, 1e-4);
+    let inv_sigma2 = 1.0 / (sigma2_color / alb2 + 1e-2);
+
+    let step_i = i32(filter_params.x);
+    var g = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
+    var acc = vec3f(0.0);
+    var wsum = 0.0;
+    for (var dy = -2; dy <= 2; dy++) {
+        for (var dx = -2; dx <= 2; dx++) {
+            let q = px + vec2i(vec2i(dx, dy) * step_i);
+            if (any(q < vec2i(0)) || any(q >= vec2i(dims))) {
+                continue;
+            }
+            let d_t = textureLoad(f_depth, q, 0);
+            if (d_t >= 1.0) {
+                continue; // тап по небу к геометрии не примешиваем
+            }
+            let w_depth = 1.0 - clamp(abs(linear_depth(d_t) - z_c) / (0.15 * z_c), 0.0, 1.0);
+            let n_t = oct_normal_world(textureLoad(f_normal_rough, q, 0).xy);
+            let w_norm = pow(max(dot(n_c, n_t), 0.0), 2.0);
+            let qidx = u32(q.y) * dims.x + u32(q.x);
+            let alb_t = max(textureLoad(f_albedo_ao, q, 0).rgb, vec3f(0.02));
+            let term_t = clamp(filter_in[qidx].rgb / alb_t, vec3f(0.0), vec3f(6.0));
+            let w_color = exp(-length(term_t - term_c) * inv_sigma2);
+            let w = g[u32(dx + 2)] * g[u32(dy + 2)] * w_depth * w_norm * w_color;
+            if (w > 1e-5) {
+                acc += term_t * w;
+                wsum += w;
+            }
+        }
+    }
+    var term = select(term_c, acc / wsum, wsum > 1e-4);
+    var out = alb_c * term;
+    if (any(out != out)) {
+        out = filter_in[idx].rgb; // NaN-защита
+    }
+    filter_out[idx] = vec4f(out, 1.0);
+}
+
+@compute @workgroup_size(PT_WORKGROUP, PT_WORKGROUP)
+fn cs_filter(@builtin(global_invocation_id) gid: vec3u) {
+    let dims = vec2u(textureDimensions(f_depth));
+    if (gid.x >= dims.x || gid.y >= dims.y) {
+        return;
+    }
+    cs_filter_atrous(vec2i(gid.xy), gid.y * dims.x + gid.x, dims);
+}
+
+// Пост-полировка (после cs_resolve): та же à-trous механика над НАКОПЛЕННЫМ
+// HDR-кадром (pt_display → pol_a → pol_b, шаги 4 и 8) — дочищает остаточный
+// шум. Дисперсии для адаптивного веса после накопления нет, поэтому веса
+// геометрические + слабый цветовой на терме (та же демодуляция/ремодуляция).
+fn cs_filter_display_atrous(px: vec2i, dims: vec2u) {
+    let depth_c = textureLoad(p_depth, px, 0);
+    let in_c = textureLoad(post_in, px, 0).rgb;
+    if (depth_c >= 1.0) {
+        textureStore(post_out, px, vec4f(in_c, 1.0)); // небо: копия
+        return;
+    }
+    let z_c = linear_depth(depth_c);
+    let alb_c = max(textureLoad(p_albedo_ao, px, 0).rgb, vec3f(0.02));
+    let n_c = oct_normal_world(textureLoad(p_normal_rough, px, 0).xy);
+    let term_c = clamp(in_c / alb_c, vec3f(0.0), vec3f(6.0));
+
+    let step_i = i32(post_params.x);
+    var g = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
+    var acc = vec3f(0.0);
+    var wsum = 0.0;
+    for (var dy = -2; dy <= 2; dy++) {
+        for (var dx = -2; dx <= 2; dx++) {
+            let q = px + vec2i(vec2i(dx, dy) * step_i);
+            if (any(q < vec2i(0)) || any(q >= vec2i(dims))) {
+                continue;
+            }
+            let d_t = textureLoad(p_depth, q, 0);
+            if (d_t >= 1.0) {
+                continue;
+            }
+            let w_depth = 1.0 - clamp(abs(linear_depth(d_t) - z_c) / (0.15 * z_c), 0.0, 1.0);
+            let n_t = oct_normal_world(textureLoad(p_normal_rough, q, 0).xy);
+            let w_norm = pow(max(dot(n_c, n_t), 0.0), 2.0);
+            let alb_t = max(textureLoad(p_albedo_ao, q, 0).rgb, vec3f(0.02));
+            let in_t = textureLoad(post_in, q, 0).rgb;
+            let term_t = clamp(in_t / alb_t, vec3f(0.0), vec3f(6.0));
+            let w_color = exp(-length(term_t - term_c));
+            let w = g[u32(dx + 2)] * g[u32(dy + 2)] * w_depth * w_norm * w_color;
+            if (w > 1e-5) {
+                acc += term_t * w;
+                wsum += w;
+            }
+        }
+    }
+    var term = select(term_c, acc / wsum, wsum > 1e-4);
+    var out = alb_c * term;
+    if (any(out != out)) {
+        out = in_c;
+    }
+    textureStore(post_out, px, vec4f(out, 1.0));
+}
+
+@compute @workgroup_size(PT_WORKGROUP, PT_WORKGROUP)
+fn cs_filter_display(@builtin(global_invocation_id) gid: vec3u) {
+    let dims = vec2u(textureDimensions(post_out));
+    if (gid.x >= dims.x || gid.y >= dims.y) {
+        return;
+    }
+    cs_filter_display_atrous(vec2i(gid.xy), dims);
+}
+
 // === Временной накопитель (структура Unigine: у эффекта свой TAA) ===========
 
 // Пиксельная скорость (в пикселях экрана) из velocity-буфера: magnitude
@@ -458,7 +631,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     let uv = (vec2f(gid.xy) + vec2f(0.5)) / vec2f(dims);
 
     let idx = gid.y * dims.x + gid.x;
-    let cur = pt_sample[idx].rgb;
+    let cur = pt_filtered[idx].rgb; // выход денойза (cs_filter), не сырой сэмпл
     let prev_here = accum[idx];
 
     // Кап истории и пороги — из frame.pt_temporal (числа Unigine).

@@ -16,6 +16,9 @@
 @group(1) @binding(10) var shadow_vis: texture_2d<f32>; // накопленное поле теней
 @group(1) @binding(11) var pt_display: texture_2d<f32>; // HDR-среднее path tracer'а
 @group(1) @binding(12) var gi_applied_tex: texture_2d<f32>; // сцена + indirect (полное разрешение)
+// Пост-полировка накопителя (фаза 5h): при frame.shadows.w > 0.5 читается
+// pol_b вместо pt_display.
+@group(1) @binding(14) var pt_display_pol: texture_2d<f32>;
 
 // ACES fitted (Stephen Hill, fit for RRT+ODT). Аргументы mat3x3f — столбцы
 // GLSL-листинга Hill: сумма столбцов = (1,1,1), серое остаётся серым на всех
@@ -129,13 +132,15 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     } else if (mode == 17) {
         // indirect (Трассировка): изолированный вклад webray-непрямого —
         // накопитель pathtrace.wgsl копит только его (тонмап без виньетки).
-        let pt_hdr = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
-        color = tonemap_aces(pt_hdr * exposure);
+        let raw = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
+        let pol = textureSampleLevel(pt_display_pol, linear_sampler, in.uv, 0).rgb;
+        color = tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure);
     } else if (mode == 18) {
         // path_trace (Трассировка): сойдшийся кадр path-трассировщика — тот же
         // тонмаппинг, что и final (без пульса масок), для сравнения с эталоном.
-        let pt_hdr = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
-        color = tonemap_aces(pt_hdr * exposure);
+        let raw = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
+        let pol = textureSampleLevel(pt_display_pol, linear_sampler, in.uv, 0).rgb;
+        color = tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure);
         let r = length((in.uv - 0.5) * vec2f(1.0, 0.85));
         color *= 1.0 - 0.22 * r * r;
     }

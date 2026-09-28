@@ -11,6 +11,8 @@
 @group(1) @binding(0) var indirect_tex: texture_2d<f32>;
 @group(1) @binding(1) var g_depth: texture_depth_2d;
 @group(1) @binding(2) var linear_sampler: sampler;
+// Пост-полированный накопитель (фаза 5h B): frame.shadows.w > 0.5 → pol.
+@group(1) @binding(3) var indirect_pol_tex: texture_2d<f32>;
 
 @fragment
 fn fs_indirect_apply(in: VsOut) -> @location(0) vec4f {
@@ -19,6 +21,7 @@ fn fs_indirect_apply(in: VsOut) -> @location(0) vec4f {
     if (depth >= 1.0) {
         return vec4f(0.0);
     }
-    let ind = textureSampleLevel(indirect_tex, linear_sampler, in.uv, 0.0).rgb;
-    return vec4f(ind, 0.0);
+    let raw = textureSampleLevel(indirect_tex, linear_sampler, in.uv, 0.0).rgb;
+    let pol = textureSampleLevel(indirect_pol_tex, linear_sampler, in.uv, 0.0).rgb;
+    return vec4f(select(raw, pol, frame.shadows.w > 0.5), 0.0);
 }
