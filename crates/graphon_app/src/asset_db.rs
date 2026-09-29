@@ -7,7 +7,7 @@
 //! идентичность ссылок, база — про свежесть контента.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::asset_ids::{ImportSettings, MetaKind, RUNTIMES_DIR, refresh_meta};
 
@@ -147,6 +147,7 @@ impl AssetDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     struct TempDir(PathBuf);
 

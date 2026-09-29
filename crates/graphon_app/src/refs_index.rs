@@ -7,7 +7,7 @@
 //! вотчер).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::asset_ids::AssetRegistry;
 
@@ -130,6 +130,7 @@ fn walk_scenes(root: &Path, rel: &str, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     struct TempDir(PathBuf);
     impl TempDir {

@@ -28,8 +28,8 @@ use crate::content_browser::Browser;
 use crate::outliner::Outliner;
 use crate::scene::{GesPatch, GesRef, SceneData, decompose_trs};
 use crate::world::{
-    FAR, FOV_DEG, NEAR, AudioEmitter, EntitySlot, EntityValue, GroupNode, MeshInstance,
-    ParticlesNode, PointLight, PrefabInstance, World, WorldObject, sun_angles,
+    FAR, FOV_DEG, NEAR, AudioEmitter, CameraNode, EntitySlot, EntityValue, GroupNode,
+    MeshInstance, ParticlesNode, PointLight, PrefabInstance, World, WorldObject, sun_angles,
     sun_dir_from_angles, trs,
 };
 
@@ -76,6 +76,12 @@ pub struct EditorSession {
     /// рендерятся — выбираются только строкой «Иерархии»; гизмо и
     /// «Сведения» работают с ней как с объектом.
     pub selected_group: Option<usize>,
+    /// Выделенная камера (индекс в World::cameras, этап 21). Камеры не
+    /// рендерятся — выбор строкой «Иерархии»; гизмо двигает позу.
+    pub selected_camera: Option<usize>,
+    /// Снимок мира на входе в Play (этап 21c): выход откатывает правки
+    /// симуляции. None — вне Play.
+    play_snapshot: Option<crate::world::WorldSnapshot>,
     /// Путь файла сцены для Ctrl+S/Ctrl+O (инициализируется путём загрузки).
     pub scene_path: String,
     /// Счётчик заспавненных объектов — для имён «Куб N».
@@ -131,6 +137,8 @@ impl EditorUi {
                 visible: true,
                 selected: None,
                 selected_group: None,
+                selected_camera: None,
+                play_snapshot: None,
                 scene_path: String::new(),
                 spawned: 0,
                 gizmo_drag: None,
@@ -211,18 +219,23 @@ impl EditorUi {
 
         // Гизмо не двигаем у анимированного (прыгуна): update() перезаписывает
         // transform каждый кадр — драг был бы бесполезен.
-        // Цель гизмо: объект (не прыгун) или пустышка (этап 20).
-        let gizmo_node = if let Some(i) = session
+        // Цель гизмо: объект (не прыгун), пустышка или камера (этап 21).
+        // В Play гизмо скрыто — редактирование сцены приостановлено.
+        let gizmo_node = if world.playing {
+            None
+        } else if let Some(i) = session
             .selected
             .filter(|i| *i < world.instances.len())
             .filter(|i| world.hopper_index != Some(*i))
         {
             Some(GizmoNode::Object(i))
+        } else if let Some(i) = session.selected_group.filter(|i| *i < world.groups.len()) {
+            Some(GizmoNode::Group(i))
         } else {
             session
-                .selected_group
-                .filter(|i| *i < world.groups.len())
-                .map(GizmoNode::Group)
+                .selected_camera
+                .filter(|i| *i < world.cameras.len())
+                .map(GizmoNode::Camera)
         };
         // Физический размер вьюпорта — точка спавна новых объектов (луч из
         // центра экрана в землю). egui работает в points, мир — в пикселях.
@@ -297,6 +310,26 @@ impl EditorUi {
                         }
                         if ui.button("…").on_hover_text("Файловый диалог выбора сцены").clicked() {
                             session.browse_and_load_scene(world);
+                        }
+                    });
+                    // Play mode (этап 21): сцена тикает как игра, рендер из
+                    // игровой камеры; повторное нажатие (или Esc/F5) — выход
+                    // с откатом правок симуляции.
+                    ui.horizontal(|ui| {
+                        let label = if world.playing { "⏹ Стоп (F5)" } else { "▶ Играть (F5)" };
+                        if ui
+                            .add(egui::Button::new(
+                                egui::RichText::new(label).strong(),
+                            ))
+                            .clicked()
+                        {
+                            session.toggle_play(world);
+                        }
+                        if world.playing {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(0x38, 0xa0, 0xff),
+                                "идёт игра: WASD+мышь (ПКМ), Esc — выход",
+                            );
                         }
                     });
                     ui.separator();
@@ -773,6 +806,12 @@ enum Command {
     /// Удаление пустышки (этап 20; дети остаются отвязанными — как у
     /// объектов, отвязка детей в историю не входит).
     GroupDelete { idx: usize, node: GroupNode },
+    /// Правка камеры (этап 21): было → стало.
+    Camera { idx: usize, before: CameraNode, after: CameraNode },
+    /// Спавн камеры (этап 21).
+    CameraAdd { idx: usize, node: CameraNode },
+    /// Удаление камеры (этап 21).
+    CameraDelete { idx: usize, node: CameraNode },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
     AudioSettings { before: AudioSettings, after: AudioSettings },
     /// Добавление (undo — удалить по индексу, redo — вставить обратно).
@@ -901,6 +940,34 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
                 return Err("индекс пустышки вне сцены".into());
             } else {
                 world.groups.remove(idx);
+            }
+        }
+        Command::Camera { idx, ref before, ref after } => {
+            let slot = world.cameras.get_mut(idx).ok_or("камера вне сцены")?;
+            *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::CameraAdd { idx, ref node } => {
+            if undo {
+                if idx >= world.cameras.len() {
+                    return Err("индекс камеры вне сцены".into());
+                }
+                world.cameras.remove(idx);
+            } else if idx > world.cameras.len() {
+                return Err("индекс камеры вне сцены".into());
+            } else {
+                world.cameras.insert(idx, node.clone());
+            }
+        }
+        Command::CameraDelete { idx, ref node } => {
+            if undo {
+                if idx > world.cameras.len() {
+                    return Err("индекс камеры вне сцены".into());
+                }
+                world.cameras.insert(idx, node.clone());
+            } else if idx >= world.cameras.len() {
+                return Err("индекс камеры вне сцены".into());
+            } else {
+                world.cameras.remove(idx);
             }
         }
         Command::AudioSettings { ref before, ref after } => {
@@ -1033,6 +1100,19 @@ impl EditorSession {
         self.push(Command::Light { idx, before, after });
     }
 
+    /// Правка камеры с поглощением непрерывной цепочки (ползунки fov и пр.).
+    fn push_camera(&mut self, idx: usize, before: CameraNode, after: CameraNode) {
+        if let Some(Command::Camera { idx: last_idx, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_idx == idx {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::Camera { idx, before, after });
+    }
+
     /// Правка солнца с поглощением непрерывной цепочки.
     fn push_sun(&mut self, before: DirectionalSnapshot, after: DirectionalSnapshot) {
         if let Some(Command::Sun { after: last_after, .. }) = self.undo.last_mut() {
@@ -1126,6 +1206,9 @@ impl EditorSession {
                 (EntitySlot::Group(i), EntityValue::Group(b), EntityValue::Group(a)) => {
                     self.push(Command::Group { idx: i, before: b, after: a });
                 }
+                (EntitySlot::Camera(i), EntityValue::Camera(b), EntityValue::Camera(a)) => {
+                    self.push_camera(i, b, a);
+                }
                 _ => log::warn!("push_entity_edit: слот и значение разных типов"),
             }
             return;
@@ -1204,6 +1287,16 @@ impl EditorSession {
                 self.selected = None;
             }
         }
+        if let Some(i) = self.selected_group {
+            if i >= world.groups.len() {
+                self.selected_group = None;
+            }
+        }
+        if let Some(i) = self.selected_camera {
+            if i >= world.cameras.len() {
+                self.selected_camera = None;
+            }
+        }
     }
 
     /// Спавн объекта в центр экрана (панель, старая точка входа).
@@ -1238,6 +1331,48 @@ impl EditorSession {
         self.selected = None;
         self.selected_group = Some(idx);
         log::info!("пустышка «{}» создана", world.groups[idx].name);
+    }
+
+    /// Создать камеру (этап 21a) в точке под прицелом: на уровне глаз 1.7
+    /// над землёй, взглядом на центр сцены (target редакторской камеры).
+    /// Кнопка «＋Камера» в футере «Иерархии». Одна undo-команда.
+    pub fn add_camera(&mut self, world: &mut World, viewport_px: (f32, f32)) {
+        let viewport_u32 = (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32);
+        let (ro, rd) = world.screen_ray(
+            (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
+            viewport_u32,
+            FOV_DEG,
+            NEAR,
+            FAR,
+        );
+        let ground = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| world.camera_target);
+        let pos = vec3(ground.x, 1.7, ground.z);
+        // Взгляд на цель редакторской камеры — новая камера сразу смотрит
+        // «на сцену», а не в горизонт.
+        let dir = (world.camera_target - pos).normalize_or_zero();
+        let yaw = dir.z.atan2(dir.x);
+        let pitch = dir.y.clamp(-1.0, 1.0).asin();
+        let node = CameraNode {
+            id: crate::scene::new_scene_id(),
+            name: "Камера".to_string(),
+            transform: trs(pos, vec3(pitch, yaw, 0.0), Vec3::ONE),
+            fov: crate::scene::DEFAULT_CAM_FOV,
+            near: crate::scene::DEFAULT_CAM_NEAR,
+            far: crate::scene::DEFAULT_CAM_FAR,
+            fly: true,
+            speed: crate::scene::DEFAULT_CAM_SPEED,
+            sensitivity: crate::scene::DEFAULT_CAM_SENSITIVITY,
+        };
+        let idx = world.cameras.len();
+        world.cameras.push(node.clone());
+        world.touch();
+        self.push(Command::CameraAdd { idx, node });
+        self.selected = None;
+        self.selected_group = None;
+        self.selected_camera = Some(idx);
+        log::info!("камера «{}» создана", world.cameras[idx].name);
     }
 
     pub fn add_object(&mut self, world: &mut World, viewport_px: (f32, f32), mesh: &str) {
@@ -1434,6 +1569,23 @@ impl EditorSession {
             self.selected_group = Some(new_idx);
             return;
         }
+        // Камера (этап 21): копия со сдвигом и своим id.
+        if let Some(ci) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
+            let c = &world.cameras[ci];
+            let (pos, rot, _) = decompose_trs(c.transform);
+            let mut node = c.clone();
+            node.id = crate::scene::new_scene_id();
+            node.name = format!("{} (копия)", c.name);
+            node.transform = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, Vec3::ONE);
+            let new_idx = world.cameras.len();
+            world.cameras.push(node.clone());
+            world.touch();
+            self.push(Command::CameraAdd { idx: new_idx, node });
+            self.selected = None;
+            self.selected_group = None;
+            self.selected_camera = Some(new_idx);
+            return;
+        }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
             log::info!("дублировать нечего — нет выделения");
             return;
@@ -1472,6 +1624,18 @@ impl EditorSession {
     /// в историю не пишется (чередование Edit+Delete ломало бы LIFO-индексы)
     /// — undo вернёт родителя, дети останутся корнями.
     pub fn delete_selected(&mut self, world: &mut World) {
+        // Камера (этап 21): детей не имеет — удаляется как есть.
+        if let Some(ci) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
+            let Some(node) = world.cameras.get(ci).cloned() else { return };
+            let name = node.name.clone();
+            world.cameras.remove(ci);
+            world.touch();
+            self.push(Command::CameraDelete { idx: ci, node });
+            self.selected_camera = None;
+            self.gizmo_drag = None;
+            log::info!("камера «{name}» удалена");
+            return;
+        }
         // Пустышка: дети (объекты/пустышки) отвязываются в корень — репарент
         // сохраняет мировые трансформы (нюанс undo тот же, что у объектов:
         // отвязка детей в историю не пишется).
@@ -1669,8 +1833,13 @@ impl EditorSession {
     }
 
     /// Ctrl+S: сборка сцены из живого мира и запись в файл сессии (.ges).
-    /// uid ассетов подставляется из реестра мира.
+    /// uid ассетов подставляется из реестра мира. В Play правки мира —
+    /// временные (Stop откатит), сохранять их нельзя — операция блокируется.
     pub fn save_scene(&mut self, world: &World) {
+        if world.playing {
+            log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
+            return;
+        }
         let scene = SceneData::from_world(world);
         match scene.save_ges(&self.scene_path, Some(&world.assets)) {
             Ok(()) => log::info!(
@@ -1685,7 +1854,12 @@ impl EditorSession {
 
     /// Ctrl+O: загрузка файла сцены. Мир заменяется целиком; индексы и
     /// история относятся к прежнему миру — выделение и undo/redo сбрасываются.
+    /// В Play загрузка блокируется (мир подменили бы под ногами игрока).
     pub fn load_scene(&mut self, world: &mut World) {
+        if world.playing {
+            log::warn!("загрузка в Play заблокирована — выйдите из Play (Esc/F5)");
+            return;
+        }
         // Реестр в мир должен попасть ДО спавна инстансов (этап 18):
         // uid-ссылки резолвятся при спавне, прежний from_scene терял
         // реестр — ссылки жили на путь-фолбэке, Ctrl+S писал uid: 0.
@@ -1697,6 +1871,7 @@ impl EditorSession {
                 self.selected = None;
                 self.gizmo_drag = None;
                 self.particles_sel = None;
+                self.selected_camera = None;
                 self.undo.clear();
                 self.redo.clear();
                 log::info!(
@@ -1706,6 +1881,31 @@ impl EditorSession {
                 );
             }
             Err(e) => log::warn!("загрузка не удалась: {e}"),
+        }
+    }
+
+    // ─── Play mode (этап 21c) ────────────────────────────────────────────
+
+    /// Играть/стоп (кнопка тулбара, F5). Вход: снимок мира → world.start_play.
+    /// Выход: world.stop_play + восстановление из снимка (правки симуляции
+    /// откатываются, undo-история не трогается — Play в историю не пишется).
+    pub fn toggle_play(&mut self, world: &mut World) {
+        if world.playing {
+            self.exit_play(world);
+        } else {
+            self.play_snapshot = Some(world.snapshot());
+            world.start_play();
+        }
+    }
+
+    /// Принудительный выход из Play (Esc): восстановление мира из снимка.
+    /// Снимок без нужды (уже вне Play) — молча игнор.
+    pub fn exit_play(&mut self, world: &mut World) {
+        world.stop_play();
+        if let Some(snap) = self.play_snapshot.take() {
+            world.restore(snap);
+            self.gizmo_drag = None;
+            log::info!("play: мир восстановлен из снимка");
         }
     }
 
@@ -1950,6 +2150,8 @@ fn point_in_quad(p: egui::Pos2, quad: &[egui::Pos2; 4]) -> bool {
 enum GizmoNode {
     Object(usize),
     Group(usize),
+    /// Камера (этап 21): двигается гизмо как пустышка (корневая сущность).
+    Camera(usize),
 }
 
 impl GizmoNode {
@@ -1957,6 +2159,7 @@ impl GizmoNode {
         match *self {
             GizmoNode::Object(i) => world.instances.get(i).map(|o| o.instance.transform),
             GizmoNode::Group(i) => world.groups.get(i).map(|g| g.transform),
+            GizmoNode::Camera(i) => world.cameras.get(i).map(|c| c.transform),
         }
     }
 
@@ -1964,6 +2167,7 @@ impl GizmoNode {
         match *self {
             GizmoNode::Object(i) => EntitySlot::Object(i),
             GizmoNode::Group(i) => EntitySlot::Group(i),
+            GizmoNode::Camera(i) => EntitySlot::Camera(i),
         }
     }
 }
@@ -2215,6 +2419,7 @@ fn gizmo_ui(
                             match node {
                                 GizmoNode::Object(i) => world.set_world_transform(i, m),
                                 GizmoNode::Group(i) => world.set_group_world_transform(i, m),
+                                GizmoNode::Camera(i) => world.set_camera_world_transform(i, m),
                             }
                             world.touch();
                         }
@@ -2231,6 +2436,9 @@ fn gizmo_ui(
                                         a.instance.transform != b.instance.transform
                                     }
                                     (EntityValue::Group(a), EntityValue::Group(b)) => {
+                                        a.transform != b.transform
+                                    }
+                                    (EntityValue::Camera(a), EntityValue::Camera(b)) => {
                                         a.transform != b.transform
                                     }
                                     _ => true,
@@ -2326,6 +2534,102 @@ pub(crate) fn inspect_group(
 /// Мир родителя пустышки (объект или пустышка) для локализации правки.
 fn world_transform_of_parent(world: &World, parent: Option<u64>) -> Option<glam::Mat4> {
     world.world_transform_of(parent?)
+}
+
+/// Инспектор камеры (этап 21a): имя, трансформ, проекция, поведение Play.
+pub(crate) fn inspect_camera(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    ci: usize,
+    session: &mut EditorSession,
+) {
+    let Some(c) = world.cameras.get(ci) else { return };
+    let before = c.clone();
+    let name = before.name.clone();
+    let (mut pos, rot, _) = decompose_trs(before.transform);
+    let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
+    let mut fov = before.fov;
+    let mut near = before.near;
+    let mut far = before.far;
+    let mut fly = before.fly;
+    let mut speed = before.speed;
+    let mut sensitivity = before.sensitivity;
+
+    let mut dirty_name = false;
+    let mut dirty_transform = false;
+    let mut dirty_proj = false;
+    let mut dirty_fly = false;
+
+    let mut name_edit = name.clone();
+    ui.horizontal(|ui| {
+        ui.label("Имя");
+        dirty_name |= ui
+            .add(egui::TextEdit::singleline(&mut name_edit).desired_width(150.0))
+            .changed();
+    });
+
+    ui.separator();
+    ui.label("Трансформ");
+    dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+    dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
+
+    ui.separator();
+    ui.label("Проекция");
+    dirty_proj |= ui
+        .add(egui::Slider::new(&mut fov, 20.0..=120.0).text("fov°"))
+        .changed();
+    dirty_proj |= ui
+        .add(egui::Slider::new(&mut near, 0.01..=2.0).text("near"))
+        .changed();
+    dirty_proj |= ui
+        .add(egui::Slider::new(&mut far, 10.0..=500.0).text("far"))
+        .changed();
+
+    ui.separator();
+    ui.label("Поведение Play");
+    dirty_fly |= ui.checkbox(&mut fly, "Летящая (WASD+мышь)").changed();
+    if fly {
+        dirty_fly |= ui
+            .add(egui::Slider::new(&mut speed, 0.5..=30.0).text("скорость"))
+            .changed();
+        dirty_fly |= ui
+            .add(egui::Slider::new(&mut sensitivity, 0.2..=8.0).text("чувств."))
+            .changed();
+    } else {
+        ui.small("статичная точка зрения (кат-сцена)");
+    }
+
+    if !dirty_name && !dirty_transform && !dirty_proj && !dirty_fly {
+        return;
+    }
+    let mut after = before.clone();
+    if dirty_name {
+        after.name = name_edit;
+    }
+    if dirty_transform {
+        let rot_rad = vec3(
+            rot_deg.x.to_radians(),
+            rot_deg.y.to_radians(),
+            rot_deg.z.to_radians(),
+        );
+        after.transform = trs(pos, rot_rad, Vec3::ONE);
+    }
+    if dirty_proj {
+        // near/far связаны: near не может съесть far.
+        after.near = near;
+        after.far = far.max(near + 0.1);
+        after.fov = fov;
+    }
+    if dirty_fly {
+        after.fly = fly;
+        after.speed = speed;
+        after.sensitivity = sensitivity;
+    }
+    let slot = EntitySlot::Camera(ci);
+    let Some(before_v) = world.get_entity(slot) else { return };
+    world.set_entity(slot, EntityValue::Camera(after.clone()));
+    world.touch();
+    session.push_entity_edit(world, slot, before_v, EntityValue::Camera(after));
 }
 
 /// Линейный канал → sRGB (для color picker egui, который оперирует
@@ -2659,7 +2963,7 @@ mod tests {
         plane_xz_delta, snap, snap_angle, srgb2lin, to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
     };
     use crate::world::{FOV_DEG, World};
-    use glam::Vec3;
+    use glam::{Vec3, vec3};
 
     /// UiFrame пересекает границу потоков в Job::Frame — контракт Send
     /// фиксирую тестом: любой не-Send тип внутри egui-данных должен упасть
@@ -2819,6 +3123,8 @@ mod tests {
             visible: true,
             selected: None,
             selected_group: None,
+            selected_camera: None,
+            play_snapshot: None,
             scene_path: String::new(),
             spawned: 0,
             gizmo_drag: None,
@@ -3120,6 +3426,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         )
     }
 
@@ -3204,6 +3511,7 @@ mod tests {
             name: "Добавлен".into(),
             kind: Default::default(),
             transform: Default::default(),
+            camera: None,
             mesh: Some(crate::scene::GesMesh {
                 source: GesRef { uid: 0, path: "procedural:cube".into() },
                 transparent: false,
@@ -3453,5 +3761,53 @@ mod tests {
         session.undo(&mut world);
         assert_eq!(world.groups.len(), 1, "undo вернул пустышку");
         session.delete_selected(&mut world); // выделение сброшено — ничто
+    }
+
+    /// Камера (этап 21): спавн «＋Камера» → выделение, правка позы гизмо
+    /// через set_camera_world_transform → одна undo-команда; удаление и
+    /// undo/redo; Ctrl+S-авторинг (from_world) несёт камеру в сцену.
+    #[test]
+    fn camera_spawn_edit_delete_undo() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        assert!(world.cameras.is_empty(), "в демо-сцене камер нет");
+
+        session.add_camera(&mut world, (800.0, 600.0));
+        assert_eq!(world.cameras.len(), 1, "камера заспавнена");
+        assert_eq!(session.selected_camera, Some(0), "камера выделена");
+        assert!(world.cameras[0].fly, "новая камера летящая");
+        let cid = world.cameras[0].id;
+
+        // Гизмо-драг: мировая трансформа пишется напрямую.
+        let moved = trs(vec3(4.0, 2.0, -3.0), Vec3::ZERO, Vec3::ONE);
+        world.set_camera_world_transform(0, moved);
+        let (p, _, _) = decompose_trs(world.cameras[0].transform);
+        assert!((p.x - 4.0).abs() < 1e-5 && (p.z + 3.0).abs() < 1e-5);
+
+        // Удаление → undo возвращает (тот же id) → redo снимает.
+        session.selected_camera = Some(0);
+        session.delete_selected(&mut world);
+        assert!(world.cameras.is_empty(), "камера удалена");
+        session.undo(&mut world);
+        assert_eq!(world.cameras.len(), 1, "undo вернул камеру");
+        assert_eq!(world.cameras[0].id, cid, "id стабильный");
+        session.redo(&mut world);
+        assert!(world.cameras.is_empty(), "redo снял камеру снова");
+
+        // Слот-машина: set_entity/get_entity по слоту Camera.
+        session.undo(&mut world); // камера снова на месте
+        let slot = crate::world::EntitySlot::Camera(0);
+        let mut val = world.get_entity(slot).unwrap();
+        if let crate::world::EntityValue::Camera(ref mut c) = val {
+            c.fov = 90.0;
+        }
+        world.set_entity(slot, val);
+        assert_eq!(world.cameras[0].fov, 90.0, "правка через слот");
+
+        // Авторинг: from_world несёт камеру (партиция по префаб-связям).
+        let scene = crate::scene::SceneData::from_world(&world);
+        assert_eq!(scene.cameras.len(), 1);
+        assert_eq!(scene.cameras[0].id, cid);
+        assert_eq!(scene.cameras[0].fov, 90.0);
     }
 }

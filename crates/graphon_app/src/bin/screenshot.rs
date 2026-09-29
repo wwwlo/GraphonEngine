@@ -173,6 +173,16 @@ fn main() {
                 world.lights.truncate(n);
             }
         }
+        // Play mode (этап 21): GRAPHON_PLAY=1 — рендер из игровой камеры.
+        // Без камер в сцене поза берётся из редакторской; с камерой-сущностью
+        // (см. GRAPHON_SCENE) — из неё, с её fov/near/far.
+        if std::env::var("GRAPHON_PLAY").as_deref() == Ok("1") {
+            world.start_play();
+            // Пара тиков Play: смоук видит мир ИЗ игровой позы в движении.
+            let mut input = graphon_app::input::InputState::default();
+            input.move_forward = 0.5;
+            world.play_update(&input, 1.0 / 60.0);
+        }
         // Диагностический режим: GRAPHON_SHADOW_DEBUG=1|2|3|4 — теневая диагностика.
         if let Ok(level) = std::env::var("GRAPHON_SHADOW_DEBUG") {
             world.shadow_debug = true;

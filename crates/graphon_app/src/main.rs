@@ -97,6 +97,9 @@ struct App {
     /// Зажатые клавиши полёта: [W, A, S, D] — физические коды (раскладка
     /// не важна: W = KeyW, даже в ЙЦУКЕН).
     keys: [bool; 4],
+    /// Геймплей-ввод (этап 21b): оси и действия Play-режима. Собирается из
+    /// winit-событий, уходит в `World::play_update` одним снимком за кадр.
+    game_input: graphon_app::input::InputState,
     /// Текущий режим захвата курсора (свободная камера активна при != None).
     grab: Grab,
     /// Накопленная дельта мыши с прошлого кадра.
@@ -150,6 +153,7 @@ impl App {
             world,
             last_frame: Instant::now(),
             keys: [false; 4],
+            game_input: graphon_app::input::InputState::default(),
             grab: Grab::None,
             mouse_delta: (0.0, 0.0),
             cursor_last: None,
@@ -214,6 +218,9 @@ impl App {
         );
         if self.world.paused {
             title.push_str(" · пауза");
+        }
+        if self.world.playing {
+            title.push_str(" · ИГРА (Esc — в редактор)");
         }
         if self.photo_seq.is_some() {
             title.push_str(" · съёмка…");
@@ -286,7 +293,22 @@ impl App {
 
         // Свободная камера: дельта мыши → взгляд, WASD → полёт.
         // Ввод применяется только при активном захвате курсора.
-        if self.grab != Grab::None {
+        // В Play (этап 21) ввод уходит в мир игровым снимком InputState:
+        // редакторская камера и её хоткеи спят до выхода из Play.
+        if self.world.playing {
+            if self.grab != Grab::None {
+                let (dx, dy) = self.mouse_delta;
+                self.mouse_delta = (0.0, 0.0);
+                self.game_input.look.0 += dx as f32;
+                self.game_input.look.1 += dy as f32;
+            }
+            self.game_input.move_up = (self.game_input.action(graphon_app::input::GameAction::Jump)
+                as i32
+                - self.game_input.action(graphon_app::input::GameAction::Crouch) as i32)
+                as f32;
+            self.world.play_update(&self.game_input, dt);
+            self.game_input.end_frame();
+        } else if self.grab != Grab::None {
             let (dx, dy) = self.mouse_delta;
             self.mouse_delta = (0.0, 0.0);
             self.world.rotate_camera(
@@ -487,6 +509,7 @@ impl App {
         // Полёт и взгляд живут только при захвате; залипшие клавиши и
         // недоразобранная дельта мыши не должны сработать после отпускания.
         app.keys = [false; 4];
+        app.game_input.release_all();
         app.mouse_delta = (0.0, 0.0);
         app.click_origin = None;
         let _ = window.set_cursor_grab(CursorGrabMode::None);
@@ -564,6 +587,13 @@ impl ApplicationHandler for App {
                 self.world.scene_path.clone()
             };
         }
+        // Смоук-хук этапа 21: GRAPHON_PLAY=1 — сразу войти в Play
+        // (headless-скриншоты игровой камеры без синтетики клавиш).
+        if std::env::var("GRAPHON_PLAY").as_deref() == Ok("1") {
+            if let Some(editor) = &mut self.editor {
+                editor.session.toggle_play(&mut self.world);
+            }
+        }
         self.window = Some(window);
         self.render = Some(render);
         self.update_title();
@@ -598,6 +628,58 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let pressed = state == ElementState::Pressed;
+                // Play (этап 21): игровой ввод по PhysicalKey (раскладка не
+                // важна), из хоткеев живут только Esc/F1/F5. Редакторские
+                // Ctrl-команды и пауза по Space мимо — Ctrl это приседание.
+                if self.world.playing {
+                    match physical_key {
+                        PhysicalKey::Code(KeyCode::KeyW) => {
+                            self.game_input.move_forward = if pressed { 1.0 } else { 0.0 }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyS) => {
+                            self.game_input.move_forward = if pressed { -1.0 } else { 0.0 }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyA) => {
+                            self.game_input.move_strafe = if pressed { -1.0 } else { 0.0 }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyD) => {
+                            self.game_input.move_strafe = if pressed { 1.0 } else { 0.0 }
+                        }
+                        _ => {}
+                    }
+                    if let Some(action) = graphon_app::input::InputState::key_action(physical_key)
+                    {
+                        self.game_input.set_action(action, pressed);
+                    }
+                    if pressed {
+                        if key == Key::Named(NamedKey::Escape) {
+                            if self.grab != Grab::None {
+                                if let Some(window) = self.window.clone() {
+                                    Self::release_cursor(&window, self);
+                                }
+                            }
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.exit_play(&mut self.world);
+                            }
+                            self.update_title();
+                        }
+                        match physical_key {
+                            PhysicalKey::Code(KeyCode::F5) => {
+                                if let Some(editor) = &mut self.editor {
+                                    editor.session.toggle_play(&mut self.world);
+                                }
+                                self.update_title();
+                            }
+                            PhysicalKey::Code(KeyCode::F1) => {
+                                if let Some(editor) = &mut self.editor {
+                                    editor.session.visible = !editor.session.visible;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    return;
+                }
                 // Полёт — без Ctrl: Ctrl+S/D и т.п. не должны вести камеру.
                 if !self.mods.control_key() {
                     match physical_key {
@@ -836,6 +918,13 @@ impl ApplicationHandler for App {
                                     );
                                 }
                             }
+                            // F5 — Play mode (этап 21): сцена тикает как игра.
+                            PhysicalKey::Code(KeyCode::F5) => {
+                                if let Some(editor) = &mut self.editor {
+                                    editor.session.toggle_play(&mut self.world);
+                                }
+                                self.update_title();
+                            }
                             // Delete — удалить выделенный объект (этап 5).
                             PhysicalKey::Code(KeyCode::Delete) => {
                                 if let Some(editor) = &mut self.editor {
@@ -880,7 +969,11 @@ impl ApplicationHandler for App {
                                     window.set_cursor_visible(false);
                                     self.cursor_last = None;
                                     self.cursor_pos = None;
-                                    self.world.enable_free_camera();
+                                    // В Play редакторская камера спит — захват
+                                    // только отдаёт дельты мыши игровой.
+                                    if !self.world.playing {
+                                        self.world.enable_free_camera();
+                                    }
                                 }
                             }
                         }
@@ -895,22 +988,31 @@ impl ApplicationHandler for App {
                 },
                 // ЛКМ — только жест выбора: короткий клик выбирает объект
                 // под курсором, камера не трогается (крутится ПКМ).
+                // В Play ЛКМ — действие Fire (этап 21b), выбор отключён.
                 MouseButton::Left => match state {
                     ElementState::Pressed => {
-                        self.click_origin = Some(match self.cursor_pos {
-                            Some(p) => p,
-                            None => {
-                                let s = self.window.as_ref().map_or((0.0, 0.0), |w| {
-                                    let s = w.inner_size();
-                                    (s.width as f64 * 0.5, s.height as f64 * 0.5)
-                                });
-                                s
-                            }
-                        });
-                        self.click_delta = 0.0;
+                        if self.world.playing {
+                            self.game_input
+                                .set_action(graphon_app::input::GameAction::Fire, true);
+                        } else {
+                            self.click_origin = Some(match self.cursor_pos {
+                                Some(p) => p,
+                                None => {
+                                    let s = self.window.as_ref().map_or((0.0, 0.0), |w| {
+                                        let s = w.inner_size();
+                                        (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                                    });
+                                    s
+                                }
+                            });
+                            self.click_delta = 0.0;
+                        }
                     }
                     ElementState::Released => {
-                        if let (Some(origin), Some(window)) =
+                        if self.world.playing {
+                            self.game_input
+                                .set_action(graphon_app::input::GameAction::Fire, false);
+                        } else if let (Some(origin), Some(window)) =
                             (self.click_origin.take(), self.window.clone())
                         {
                             if self.click_delta <= CLICK_MAX_DELTA {
@@ -922,13 +1024,16 @@ impl ApplicationHandler for App {
                 _ => {}
             },
             // Колесо — приближение/отдаление вдоль взгляда (этап 8). Над
-            // окном UI колесо съедается egui (гейт выше).
+            // окном UI колесо съедается egui (гейт выше). В Play колесо —
+            // геймплей-событие (позже оружие), камера не зумится.
             WindowEvent::MouseWheel { delta, .. } => {
-                let units = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
-                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                };
-                self.world.zoom_camera(units * ZOOM_UNITS_PER_STEP);
+                if !self.world.playing {
+                    let units = match delta {
+                        winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                        winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                    };
+                    self.world.zoom_camera(units * ZOOM_UNITS_PER_STEP);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 // Позиция свободного курсора — прицел пробы координат (C);

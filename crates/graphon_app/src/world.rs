@@ -19,7 +19,7 @@ use crate::scene::{
 };
 
 /// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
-/// пустышка).
+/// пустышка/камера).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityId {
     Object(u64),
@@ -28,6 +28,7 @@ pub enum EntityId {
     Emitter(u64),
     Particles(u64),
     Group(u64),
+    Camera(u64),
 }
 
 /// Сущность мира по индексу вектора (для undo-команд префабов).
@@ -39,6 +40,7 @@ pub enum EntitySlot {
     Emitter(usize),
     Particles(usize),
     Group(usize),
+    Camera(usize),
 }
 
 /// Снимок значения сущности (undo-команды префабов; всё Clone).
@@ -50,6 +52,7 @@ pub enum EntityValue {
     Emitter(AudioEmitter),
     Particles(ParticlesNode),
     Group(GroupNode),
+    Camera(CameraNode),
 }
 
 impl EntityValue {
@@ -62,6 +65,7 @@ impl EntityValue {
             EntityValue::Emitter(v) => v.id,
             EntityValue::Particles(v) => v.id,
             EntityValue::Group(v) => v.id,
+            EntityValue::Camera(v) => v.id,
         }
     }
 }
@@ -109,6 +113,38 @@ pub struct GroupNode {
     /// Композированный мир (recompute_hierarchy); читают дети и attach.
     pub transform: Mat4,
     pub prev_transform: Mat4,
+}
+
+/// Камера мира (этап 21a): игровая камера сцены — поза (мировая матрица,
+/// камера — корневая сущность без иерархии), проекция и поведение Play.
+/// Не рендерится; в файл пишется нодой kind: camera (scene::SceneCameraNode).
+#[derive(Clone, PartialEq, Debug)]
+pub struct CameraNode {
+    /// Стабильный идентификатор сущности (из файла сцены / new_uid).
+    pub id: u64,
+    pub name: String,
+    /// Мировой трансформ: взгляд вдоль −Z (look_at-конвенция).
+    pub transform: Mat4,
+    /// Вертикальный FOV, градусы.
+    pub fov: f32,
+    pub near: f32,
+    pub far: f32,
+    /// Поведение Play: WASD+мышь (летящая камера).
+    pub fly: bool,
+    /// Скорость полёта, мировых единиц в секунду.
+    pub speed: f32,
+    /// Чувствительность мыши, rad/px × 1000.
+    pub sensitivity: f32,
+}
+
+/// Поза игровой камеры в Play (этап 21c): yaw/pitch как у свободной камеры
+/// редактора — та же математика camera_dir. Инициализируется из активной
+/// камеры-сущности либо из текущей позы редактора.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayCamera {
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
 }
 
 /// Точечный свет мира. Цвет — АВТОРСКИЙ (без интенсивности): правки
@@ -310,6 +346,15 @@ pub struct World {
     /// Пустышки (этап 20): transform-only ноды иерархии — не рендерятся,
     /// но участвуют в композиции и адресуются как сущности.
     pub groups: Vec<GroupNode>,
+    /// Камеры сцены (этап 21a): Play рендерит из активной — первая
+    /// «летающая» (fly), иначе первая в списке; без камер — редакторская.
+    pub cameras: Vec<CameraNode>,
+    /// Режим Play (этап 21c): сцена тикает как игра, рендер из игровой
+    /// камеры, редакторский ввод отключён (Esc/F5 — выход). Правки мира
+    /// при выходе откатываются снимком [`World::snapshot`].
+    pub playing: bool,
+    /// Состояние игровой камеры (валидно при `playing`).
+    pub play_cam: PlayCamera,
     /// Симулятор частиц (этап 17): runtime-состояние, не сериализуется.
     pub particle_sim: crate::particles::ParticleSimulator,
     /// Готовый кадр частиц последнего шага update() (extract читает его;
@@ -382,6 +427,21 @@ pub struct World {
     pub prefab_instances: Vec<PrefabInstance>,
     /// Карта scene-id → связь с шаблоном (общая для всех типов сущностей).
     pub prefab_links: std::collections::HashMap<u64, PrefabLink>,
+}
+
+/// Снимок мутируемого контента мира для Play/Stop (этап 21c).
+#[derive(Clone)]
+pub struct WorldSnapshot {
+    pub instances: Vec<WorldObject>,
+    pub lights: Vec<PointLight>,
+    pub groups: Vec<GroupNode>,
+    pub cameras: Vec<CameraNode>,
+    pub emitters: Vec<AudioEmitter>,
+    pub particles: Vec<ParticlesNode>,
+    pub decals: Vec<DecalSnapshot>,
+    pub decal_ids: Vec<u64>,
+    pub animators: Vec<Animator>,
+    pub time_s: f32,
 }
 
 /// Id ноды и всех её потомков (для rebuild_prefab_links: add-патчи).
@@ -798,6 +858,9 @@ impl World {
                     }
                 })
                 .collect(),
+            cameras: scene.to_cameras(),
+            playing: false,
+            play_cam: PlayCamera { pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
             emitters: scene.to_audio_emitters(),
             particles_enabled: true,
             particles: scene.to_particles(),
@@ -932,6 +995,138 @@ impl World {
         // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
         // каждый кадр (prev детей честно считается от prev родителя).
         self.recompute_hierarchy();
+    }
+
+    // ─── Play mode (этап 21c/d): камера-сущность, ввод, снимок мира ──────
+
+    /// Вход в Play: сцена тикает как игра, рендер — из активной камеры.
+    /// Поза Play: из активной камеры-сущности, без неё — из текущей позы
+    /// редактора (Play можно жать сразу, не спавня камеру). Снимок мира
+    /// для отката берёт редактор ([`World::snapshot`]) ДО вызова.
+    pub fn start_play(&mut self) {
+        if self.playing {
+            return;
+        }
+        self.playing = true;
+        self.play_cam = match self.play_source_camera() {
+            Some(c) => {
+                // Взгляд камеры — вдоль −Z (look_at-конвенция trs()).
+                let f = -c.transform.z_axis.truncate();
+                let f = if f.length_squared() > 1e-8 { f.normalize() } else { Vec3::NEG_Z };
+                PlayCamera {
+                    pos: c.transform.w_axis.truncate(),
+                    yaw: f.z.atan2(f.x),
+                    pitch: f.y.clamp(-1.0, 1.0).asin(),
+                }
+            }
+            None => {
+                let eye = self.camera_position();
+                let dir = if self.free_cam {
+                    camera_dir(self.free_cam_yaw, self.free_cam_pitch)
+                } else {
+                    (self.camera_target - eye).normalize_or_zero()
+                };
+                PlayCamera {
+                    pos: eye,
+                    yaw: dir.z.atan2(dir.x),
+                    pitch: dir.y.clamp(-1.0, 1.0).asin(),
+                }
+            }
+        };
+        log::info!(
+            "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
+            [self.play_cam.pos.x, self.play_cam.pos.y, self.play_cam.pos.z],
+            self.play_cam.yaw,
+            self.play_cam.pitch,
+            match self.play_source_camera() {
+                Some(c) => format!(" (сущность «{}»)", c.name),
+                None => " (поза редактора)".to_string(),
+            }
+        );
+    }
+
+    /// Выход из Play: мир восстановит редактор из снимка ([`World::restore`]).
+    pub fn stop_play(&mut self) {
+        if !self.playing {
+            return;
+        }
+        self.playing = false;
+        log::info!("play: стоп (восстановление из снимка — редактор)");
+    }
+
+    /// Шаг Play: поведение активной камеры из [`InputState`] (этап 21d —
+    /// первая «летающая» камера). Взгляд едет только от накопленных дельт
+    /// мыши (их копит main.rs при захвате курсора), оси — от клавиш.
+    /// Сущности-камеры в Play не мутируются: Stop откатит мир снимком,
+    /// камера останется там, где её поставили в редакторе.
+    pub fn play_update(&mut self, input: &crate::input::InputState, dt: f32) {
+        if !self.playing {
+            return;
+        }
+        let (speed_base, sens) = match self.play_source_camera() {
+            Some(c) => (c.speed, c.sensitivity * 0.001),
+            None => (CAMERA_SPEED, Self::PLAY_CAM_SENS),
+        };
+        let speed = if input.action(crate::input::GameAction::Sprint) {
+            speed_base * 2.0
+        } else {
+            speed_base
+        };
+        let (dx, dy) = input.look;
+        self.play_cam.yaw += (dx as f32) * sens;
+        // Экранный Y растёт вниз — тангаж вверх от тяги мыши вниз.
+        self.play_cam.pitch = (self.play_cam.pitch - (dy as f32) * sens)
+            .clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
+        let f = camera_dir(self.play_cam.yaw, self.play_cam.pitch);
+        let right = vec3(-f.z, 0.0, f.x);
+        let move_dir = f * input.move_forward
+            + right * input.move_strafe
+            + Vec3::Y * input.move_up;
+        if move_dir.length_squared() > 1e-8 {
+            self.play_cam.pos += move_dir.normalize() * speed * dt;
+        }
+    }
+
+    /// Чувствительность Play-камеры без сущности (rad/px) — как у
+    /// редакторской свободной камеры.
+    const PLAY_CAM_SENS: f32 = 0.0022;
+
+    /// Полный снимок мутируемого контента мира (On Play): правки Play —
+    /// трансформы, симуляции, время — откатываются [`World::restore`] на
+    /// Stop. Библиотеки ассетов и режимы рендера не входят: Play их не
+    /// трогает; scene_version не входит — restore делает touch().
+    pub fn snapshot(&self) -> WorldSnapshot {
+        WorldSnapshot {
+            instances: self.instances.clone(),
+            lights: self.lights.clone(),
+            groups: self.groups.clone(),
+            cameras: self.cameras.clone(),
+            emitters: self.emitters.clone(),
+            particles: self.particles.clone(),
+            decals: self.decals.clone(),
+            decal_ids: self.decal_ids.clone(),
+            animators: self.animators.clone(),
+            time_s: self.time_s,
+        }
+    }
+
+    /// Восстановление мира из снимка (On Stop). Симуляция частиц —
+    /// с нуля: пулы — runtime-состояние, авторские ноды вернул снимок.
+    pub fn restore(&mut self, s: WorldSnapshot) {
+        self.instances = s.instances;
+        self.lights = s.lights;
+        self.groups = s.groups;
+        self.cameras = s.cameras;
+        self.emitters = s.emitters;
+        self.particles = s.particles;
+        self.decals = s.decals;
+        self.decal_ids = s.decal_ids;
+        self.animators = s.animators;
+        self.time_s = s.time_s;
+        self.particle_sim = crate::particles::ParticleSimulator::default();
+        self.particle_frame = Default::default();
+        self.recompute_hierarchy();
+        self.touch();
     }
 
     /// Индекс первого объекта с именем `name` (панели и логи; спавн-имена
@@ -1293,6 +1488,15 @@ impl World {
         self.recompute_hierarchy();
     }
 
+    /// То же для камеры (этап 21): корневая сущность — мировой трансформ
+    /// пишется как есть (иерархии нет).
+    pub fn set_camera_world_transform(&mut self, idx: usize, world_m: Mat4) {
+        if let Some(c) = self.cameras.get_mut(idx) {
+            c.transform = world_m;
+        }
+        // recompute_hierarchy не нужен: камера в иерархии не участвует.
+    }
+
     /// Смена родителя объекта (attach/detach, этап 10 + 14a): мировой
     /// трансформ СОХРАНЯЕТСЯ. Родитель — стабильный id объекта/пустышки.
     pub fn set_parent(&mut self, idx: usize, parent: Option<u64>) -> Result<(), String> {
@@ -1397,7 +1601,8 @@ impl World {
             | EntityId::Decal(v)
             | EntityId::Emitter(v)
             | EntityId::Particles(v)
-            | EntityId::Group(v) => v,
+            | EntityId::Group(v)
+            | EntityId::Camera(v) => v,
         };
         self.prefab_links.contains_key(&raw)
     }
@@ -1418,6 +1623,7 @@ impl World {
                 self.particles.iter().position(|p| p.id == v).map(EntitySlot::Particles)
             }
             EntityId::Group(v) => self.groups.iter().position(|g| g.id == v).map(EntitySlot::Group),
+            EntityId::Camera(v) => self.cameras.iter().position(|c| c.id == v).map(EntitySlot::Camera),
         }
     }
 
@@ -1430,6 +1636,7 @@ impl World {
             EntitySlot::Emitter(i) => EntityValue::Emitter(self.emitters.get(i)?.clone()),
             EntitySlot::Particles(i) => EntityValue::Particles(self.particles.get(i)?.clone()),
             EntitySlot::Group(i) => EntityValue::Group(self.groups.get(i)?.clone()),
+            EntitySlot::Camera(i) => EntityValue::Camera(self.cameras.get(i)?.clone()),
         })
     }
 
@@ -1469,6 +1676,11 @@ impl World {
                     *s = v;
                 }
             }
+            (EntitySlot::Camera(i), EntityValue::Camera(v)) => {
+                if let Some(s) = self.cameras.get_mut(i) {
+                    *s = v;
+                }
+            }
             _ => log::warn!("set_entity: слот и значение разных типов"),
         }
     }
@@ -1500,6 +1712,10 @@ impl World {
             (EntitySlot::Group(i), EntityValue::Group(v)) => {
                 let i = i.min(self.groups.len());
                 self.groups.insert(i, v);
+            }
+            (EntitySlot::Camera(i), EntityValue::Camera(v)) => {
+                let i = i.min(self.cameras.len());
+                self.cameras.insert(i, v);
             }
             _ => log::warn!("insert_entity: слот и значение разных типов"),
         }
@@ -1546,6 +1762,13 @@ impl World {
             EntitySlot::Group(i) => {
                 if i < self.groups.len() {
                     Some(EntityValue::Group(self.groups.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::Camera(i) => {
+                if i < self.cameras.len() {
+                    Some(EntityValue::Camera(self.cameras.remove(i)))
                 } else {
                     None
                 }
@@ -1620,6 +1843,15 @@ impl World {
             let sid = crate::scene::derived_id(instance_id, e);
             id_map.insert(e, sid);
             derived.push((sid, e));
+        }
+
+        // Камеры шаблона (этап 21) спавном пока не поднимаются — warn,
+        // чтобы автор видел, что камера осталась в файле.
+        if !content.cameras.is_empty() {
+            log::warn!(
+                "префаб «{source_path}»: {} камер шаблона не спавнятся (камеры — сущности сцены)",
+                content.cameras.len()
+            );
         }
 
         // Объекты: корень получает композицию инстанса с шаблонной локалью
@@ -2000,6 +2232,7 @@ impl World {
             let slot = self
                 .slot_of(EntityId::Object(id))
                 .or_else(|| self.slot_of(EntityId::Group(id)))
+                .or_else(|| self.slot_of(EntityId::Camera(id)))
                 .or_else(|| self.slot_of(EntityId::Light(id)))
                 .or_else(|| self.slot_of(EntityId::Decal(id)))
                 .or_else(|| self.slot_of(EntityId::Emitter(id)))
@@ -2139,6 +2372,9 @@ impl World {
                 }
                 crate::scene::diff_particles(t, &a)
             }
+            // Камеры (этап 21) в шаблонах не патчатся: спавн их пока не
+            // поднимает (spawn_prefab_from_template пишет warn).
+            EntityValue::Camera(_) => Vec::new(),
         }
     }
 
@@ -2355,7 +2591,17 @@ impl World {
                 particles.push(a);
             }
         }
-        crate::scene::content_scene(inst.name.clone(), objects, lights, decals, audio, particles, groups)
+        crate::scene::content_scene(
+            inst.name.clone(),
+            objects,
+            lights,
+            decals,
+            audio,
+            particles,
+            groups,
+            // Камеры в шаблоны префабов не попадают (спавн их не поднимает).
+            Vec::new(),
+        )
     }
 
     /// Применить инстанс к префабу без записи файла: патчи снимаются,
@@ -2463,6 +2709,8 @@ impl World {
             Vec::new(),
             Vec::new(),
             groups,
+            // Камеры в префаб-шаблоны не попадают (спавн их не поднимает).
+            Vec::new(),
         );
         // Имя файла: пробелы и разделители → '_'.
         let safe: String = name
@@ -2724,6 +2972,8 @@ impl World {
 
     /// Камера extract/пробы координат: (глаз, view, proj) — единая точка
     /// правды, чтобы probe() видела ровно ту же камеру, что и кадр.
+    /// В Play (этап 21c) — игровая камера: поза из [`World::play_cam`],
+    /// проекция из активной камеры-сущности (дефолты без неё).
     pub(crate) fn camera(
         &self,
         aspect_ratio: f32,
@@ -2731,6 +2981,22 @@ impl World {
         near: f32,
         far: f32,
     ) -> (Vec3, Mat4, Mat4) {
+        if self.playing {
+            let (fov, near, far) = self.play_view_params();
+            let f = camera_dir(self.play_cam.yaw, self.play_cam.pitch);
+            let v = glam::camera::rh::view::look_at_mat4(
+                self.play_cam.pos,
+                self.play_cam.pos + f,
+                Vec3::Y,
+            );
+            let proj = glam::camera::rh::proj::directx::perspective(
+                fov.to_radians(),
+                aspect_ratio,
+                near,
+                far,
+            );
+            return (self.play_cam.pos, v, proj);
+        }
         let (position, view) = if self.free_cam {
             let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
             let v = glam::camera::rh::view::look_at_mat4(
@@ -2750,6 +3016,19 @@ impl World {
         };
         let proj = glam::camera::rh::proj::directx::perspective(fov_deg.to_radians(), aspect_ratio, near, far);
         (position, view, proj)
+    }
+
+    /// Параметры проекции Play: активная камера-сущность или дефолты кадра.
+    fn play_view_params(&self) -> (f32, f32, f32) {
+        match self.play_source_camera() {
+            Some(c) => (c.fov, c.near, c.far),
+            None => (FOV_DEG, NEAR, FAR),
+        }
+    }
+
+    /// Активная камера Play: первая «летающая» (fly), иначе первая вообще.
+    pub fn play_source_camera(&self) -> Option<&CameraNode> {
+        self.cameras.iter().find(|c| c.fly).or_else(|| self.cameras.first())
     }
 
     /// Матрицы эмиттеров частиц кадра: attach-хозяин — его ПОЛНАЯ мировая
@@ -2773,11 +3052,14 @@ impl World {
     /// forward из геометрии взгляда (направление живёт в ТРЕТЬЕЙ СТРОКЕ
     /// view-матрицы — читаем из тех же данных, что `camera()`).
     pub(crate) fn view_basis(&self) -> crate::particles::ViewBasis {
-        let eye = self.camera_position();
-        let forward = if self.free_cam {
-            camera_dir(self.free_cam_yaw, self.free_cam_pitch)
+        let (eye, forward) = if self.playing {
+            (self.play_cam.pos, camera_dir(self.play_cam.yaw, self.play_cam.pitch))
+        } else if self.free_cam {
+            let eye = self.free_cam_pos;
+            (eye, camera_dir(self.free_cam_yaw, self.free_cam_pitch))
         } else {
-            (self.camera_target - eye).normalize_or_zero()
+            let eye = self.camera_position();
+            (eye, (self.camera_target - eye).normalize_or_zero())
         };
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
@@ -2799,7 +3081,9 @@ impl World {
     /// СТРОКЕ, ловушка). Эмиттеры добавит sync 11b; настройки по умолчанию до 11c.
     pub fn audio_frame(&self) -> graphon_audio::AudioFrame {
         let (position, _, _) = self.camera(1.0, FOV_DEG, NEAR, FAR);
-        let forward = if self.free_cam {
+        let forward = if self.playing {
+            camera_dir(self.play_cam.yaw, self.play_cam.pitch)
+        } else if self.free_cam {
             camera_dir(self.free_cam_yaw, self.free_cam_pitch)
         } else {
             (self.camera_target - position).normalize_or_zero()
@@ -2959,9 +3243,128 @@ mod tests {
     use super::{World, camera_dir, load_file_mesh, sun_angles, sun_dir_from_angles, trs};
     use glam::{Vec3, vec3};
 
-    use crate::scene::{SceneData, decompose_trs};
+    use crate::input::{GameAction, InputState};
+    use crate::scene::{SceneData, SceneCameraNode, decompose_trs};
 
     const TOL: f32 = 1e-4;
+
+    /// Сцена с летящей камерой (этап 21): id 100, поза (2, 1.7, 5), yaw 0.5.
+    fn scene_with_camera() -> SceneData {
+        let mut s = SceneData::demo();
+        s.cameras.push(SceneCameraNode {
+            id: 100,
+            name: "Главная".into(),
+            pos: [2.0, 1.7, 5.0],
+            rot_x: 0.0,
+            rot_y: 0.5,
+            rot_z: 0.0,
+            fov: 60.0,
+            near: 0.2,
+            far: 100.0,
+            fly: true,
+            speed: 8.0,
+            sensitivity: 3.0,
+        });
+        s
+    }
+
+    /// Активная камера Play — первая «летающая»; поза Play берётся из
+    /// сущности, проекция — её fov/near/far.
+    #[test]
+    fn play_uses_camera_entity_pose_and_projection() {
+        let mut world = World::from_scene(&scene_with_camera());
+        assert_eq!(world.play_source_camera().unwrap().id, 100);
+        world.start_play();
+        assert!(world.playing);
+        let (pos, _, _) = world.camera(1.0, 50.0, 0.1, 80.0);
+        assert!((pos.x - 2.0).abs() < TOL && (pos.y - 1.7).abs() < TOL && (pos.z - 5.0).abs() < TOL);
+        // Проекция из сущности видна через extract-параметры camera():
+        // near 0.2 вместо дефолтных 0.1 проверим через proj-матрицу (глаз
+        // уже подтверждён) — сравнением с эталонной сборкой.
+        let (_, _, proj) = world.camera(1.0, 50.0, 0.1, 80.0);
+        let expected = {
+            // Эталон: те же параметры, что у сущности (60/0.2/100).
+            let f = 60.0f32.to_radians();
+            glam::Mat4::perspective_rh(f, 1.0, 0.2, 100.0)
+        };
+        // directx::perspective vs perspective_rh: форма разная, сравним
+        // глубинное сжатие через элементы [2][2]/[2][3] пропорцией.
+        assert!((proj.to_cols_array()[10] / expected.to_cols_array()[10]
+            - proj.to_cols_array()[14] / expected.to_cols_array()[14]).abs() < 1e-4,
+            "proj соответствует near/far сущности");
+    }
+
+    /// Без камер Play стартует из текущей позы редактора (орбиты).
+    #[test]
+    fn play_without_cameras_falls_back_to_editor_pose() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let eye = world.camera_position();
+        world.start_play();
+        assert!(world.playing);
+        let (pos, _, _) = world.camera(1.0, 50.0, 0.1, 80.0);
+        assert!((pos - eye).length() < TOL, "поза = глаз орбиты");
+    }
+
+    /// Игровой ввод двигает Play-камеру: вперёд — по взгляду, взгляд —
+    /// от дельт мыши; спринт удваивает скорость.
+    #[test]
+    fn play_update_moves_and_rotates_play_camera() {
+        let mut world = World::from_scene(&scene_with_camera());
+        world.start_play();
+        let pos0 = world.play_cam.pos;
+        // Вперед 1 секунду: ровно speed юнитов вдоль взгляда.
+        let mut input = InputState::default();
+        input.move_forward = 1.0;
+        world.play_update(&input, 1.0);
+        let moved = (world.play_cam.pos - pos0).length();
+        assert!((moved - 8.0).abs() < TOL, "скорость сущности 8, проехали {moved}");
+        // Взгляд: дельта мыши 100px × sensitivity 3.0e-3 = 0.3 rad yaw.
+        let yaw0 = world.play_cam.yaw;
+        let mut look = InputState::default();
+        look.look = (100.0, 0.0);
+        world.play_update(&look, 0.016);
+        assert!((world.play_cam.yaw - yaw0 - 0.3).abs() < 1e-4);
+        // Спринт: ×2 за ту же секунду.
+        world.play_cam.pos = pos0;
+        let mut sprint = InputState::default();
+        sprint.move_forward = 1.0;
+        sprint.set_action(GameAction::Sprint, true);
+        world.play_update(&sprint, 1.0);
+        let moved = (world.play_cam.pos - pos0).length();
+        assert!((moved - 16.0).abs() < TOL, "спринт удваивает: {moved}");
+        // Вне Play ввод мёртв.
+        world.stop_play();
+        let frozen = world.play_cam.pos;
+        world.play_update(&input, 1.0);
+        assert_eq!(world.play_cam.pos, frozen, "вне Play камера не едет");
+    }
+
+    /// Снимок/восстановление: правки Play (объекты, свет, время, камеры)
+    /// откатываются бит-в-бит, симуляция частиц — с нуля.
+    #[test]
+    fn play_snapshot_restore_round_trip() {
+        let mut world = World::from_scene(&scene_with_camera());
+        let snap = world.snapshot();
+        // Правки «за время Play».
+        world.instances[0].instance.transform = trs(vec3(50.0, 0.0, 0.0), Vec3::ZERO, Vec3::ONE);
+        world.instances[0].local = world.instances[0].instance.transform;
+        world.lights[0].position = vec3(99.0, 1.0, 99.0);
+        world.cameras[0].transform = trs(vec3(-40.0, 3.0, 0.0), Vec3::ZERO, Vec3::ONE);
+        world.time_s = 123.5;
+        world.restore(snap);
+        assert!((world.time_s - 0.0).abs() < TOL, "время откатилось");
+        assert_eq!(world.lights[0].position, vec3(3.5, 0.5, -2.6), "свет из демо-сцены");
+        let (pos, _, _) = {
+            world.playing = false;
+            world.camera(1.0, 50.0, 0.1, 80.0)
+        };
+        let _ = pos; // камера не проверяется тут — сущности ниже
+        let (p, rot, _) = decompose_trs(world.cameras[0].transform);
+        assert!((p.x - 2.0).abs() < TOL && (p.y - 1.7).abs() < TOL && (p.z - 5.0).abs() < TOL);
+        assert!((rot.y - 0.5).abs() < TOL, "поза камеры откатилась");
+        // Объекты: мир первого объекта — исходный (identity-подобный).
+        assert!(world.instances[0].instance.transform.w_axis.x.abs() < TOL);
+    }
 
     struct TempDir(std::path::PathBuf);
     impl TempDir {
@@ -3659,6 +4062,7 @@ mod tests {
                 scale: [1.0; 3],
                 parent: None,
             }],
+            Vec::new(),
         );
         let mut world = World::from_scene_in(&template, &crate::asset_ids::AssetRegistry::empty());
         assert_eq!(world.groups.len(), 1);

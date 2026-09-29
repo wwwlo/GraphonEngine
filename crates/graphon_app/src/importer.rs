@@ -6,8 +6,6 @@
 
 use std::path::Path;
 
-use glam::{Mat4, Vec3};
-
 use crate::asset_ids::{self, MetaKind};
 use crate::scene::{GesDocument, GesHeader, GesKind, GesMaterial, GesMesh, GesNode, GesRef,
     GesSettings, GesTransform, GES_VERSION, SceneData};

@@ -183,6 +183,14 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     {
                         session.add_group(world, viewport_px);
                     }
+                    // Камера (этап 21): игровая камера — Play рендерит из неё.
+                    if ui
+                        .button("＋Камера")
+                        .on_hover_text("Игровая камера: поза, проекция, поведение Play")
+                        .clicked()
+                    {
+                        session.add_camera(world, viewport_px);
+                    }
                     // Тот же импорт, что в Content Browser: glTF/GLB/.blend
                     // копируются в assets/ и попадают в библиотеки мира.
                     if ui
@@ -194,7 +202,9 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     }
                 });
                 ui.horizontal(|ui| {
-                    let has_sel = session.selected.is_some() || session.selected_group.is_some();
+                    let has_sel = session.selected.is_some()
+                        || session.selected_group.is_some()
+                        || session.selected_camera.is_some();
                     if ui
                         .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
                         .on_disabled_hover_text("нет выделения")
@@ -218,7 +228,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 .iter()
                 .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
                 .collect();
-            for (i, o) in world.instances.iter().enumerate() {
+            for i in 0..world.instances.len() {
                 flat[i].node = OutNode::Object(i);
             }
             for (i, g) in world.groups.iter().enumerate() {
@@ -233,6 +243,19 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     for &r in &roots {
                         draw_node(ui, world, session, &flat, &children, r, 0, &query, searching);
                     }
+                    // Камеры (этап 21): корневые сущности вне иерархии —
+                    // отдельным списком под деревом. Имена снимаются до
+                    // мутабельного заёма world в draw_camera_row.
+                    let camera_names: Vec<(usize, String)> = world
+                        .cameras
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| matches_filter(&c.name, &query))
+                        .map(|(i, c)| (i, c.name.clone()))
+                        .collect();
+                    for (ci, _) in camera_names {
+                        draw_camera_row(ui, world, session, ci);
+                    }
                     // Пустое место под деревом: клик — снять выделение.
                     // (Дроп сюда = открепление: строка-источник получает
                     // drag_stopped с drop_target = None и зовёт set_parent(None).)
@@ -241,6 +264,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     if resp.clicked() {
                         session.selected = None;
                         session.selected_group = None;
+                        session.selected_camera = None;
                     }
                 });
             });
@@ -339,6 +363,61 @@ fn draw_node(
             draw_node(ui, world, session, flat, children, c, depth + 1, query, searching);
         }
     }
+}
+
+/// Строка камеры (этап 21): иконка-камера, имя, выбор, контекстное меню
+/// (камеры вне иерархии — драг/дроп не нужен).
+fn draw_camera_row(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    ci: usize,
+) {
+    let (name, id, selected) = match world.cameras.get(ci) {
+        Some(c) => (c.name.clone(), c.id, session.selected_camera == Some(ci)),
+        None => return,
+    };
+    ui.horizontal(|ui| {
+        // Иконка-камера: корпус + объектив.
+        let (ic, _) = ui.allocate_exact_size(vec2(14.0, ROW_H), Sense::hover());
+        let c = ic.center();
+        ui.painter().rect_filled(
+            Rect::from_center_size(c, vec2(9.0, 7.0)),
+            1.5,
+            egui::Color32::from_rgb(0xc8, 0xcb, 0xd0),
+        );
+        ui.painter().circle_filled(
+            c + vec2(6.5, 0.0),
+            2.5,
+            egui::Color32::from_rgb(0x9f, 0xd0, 0x7f),
+        );
+        let label = ui.selectable_label(selected, &name);
+        if label.clicked() {
+            session.selected_camera = Some(ci);
+            session.selected = None;
+            session.selected_group = None;
+        }
+        if ui
+            .selectable_label(false, "▶")
+            .on_hover_text("Сделать активной в Play (флаг fly)")
+            .clicked()
+        {
+            // Активность Play = флаг fly: клик переносит его на эту камеру.
+            for (i, cam) in world.cameras.iter_mut().enumerate() {
+                cam.fly = i == ci;
+            }
+            world.touch();
+        }
+        label.context_menu(|ui| {
+            ui.label(egui::RichText::new(format!("«{name}» (id {id})")).weak());
+            ui.separator();
+            if ui.button("Удалить").clicked() {
+                session.selected_camera = Some(ci);
+                session.delete_selected(world);
+                ui.close();
+            }
+        });
+    });
 }
 
 /// Драг строки (груз = узел), подсветка цели дропа, дроп и меню.

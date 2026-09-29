@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use glam::{Mat4, vec3};
+use glam::{Mat4, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
 use graphon_render::mesh::{MeshId, MeshLibrary};
@@ -71,6 +71,9 @@ pub struct SceneData {
     pub particles: Vec<SceneParticles>,
     /// Пустышки (этап 20): transform-only ноды — носители детей в иерархии.
     pub groups: Vec<SceneGroup>,
+    /// Камеры (этап 21a): игровые камеры сцены — Play рендерит из первой
+    /// «летающей» (или первой вообще). В иерархии не участвуют (корневые).
+    pub cameras: Vec<SceneCameraNode>,
     /// Инстансы префабов (этап 14b).
     pub instances: Vec<SceneInstance>,
 }
@@ -135,6 +138,37 @@ pub struct SceneGroup {
     pub scale: [f32; 3],
     pub parent: Option<u64>,
 }
+
+/// Камера сцены (этап 21a): позиция + Эйлеров поворот (YXZ) — куда смотрит
+/// Play. Параметры проекции и флаг «летящей» камеры (поведение Play —
+/// WASD+мышь). Без parent: корневая сущность, иерархия камерам не нужна.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneCameraNode {
+    pub id: u64,
+    pub name: String,
+    pub pos: [f32; 3],
+    pub rot_x: f32,
+    pub rot_y: f32,
+    pub rot_z: f32,
+    /// Вертикальный FOV, градусы.
+    pub fov: f32,
+    pub near: f32,
+    pub far: f32,
+    /// Поведение Play: WASD+мышь (летящая камера).
+    pub fly: bool,
+    /// Скорость полёта, мировых единиц в секунду.
+    pub speed: f32,
+    /// Чувствительность мыши (радиан на пиксель × 100).
+    pub sensitivity: f32,
+}
+
+/// Дефолты полей камеры в файле (skip_serializing_if по значению).
+pub(crate) const DEFAULT_CAM_FOV: f32 = 50.0;
+pub(crate) const DEFAULT_CAM_NEAR: f32 = 0.1;
+pub(crate) const DEFAULT_CAM_FAR: f32 = 80.0;
+pub(crate) const DEFAULT_CAM_SPEED: f32 = 6.0;
+/// rad/px × 1000 — как MOUSE_SENS редактора (0.0022 rad/px).
+pub(crate) const DEFAULT_CAM_SENSITIVITY: f32 = 2.2;
 
 /// Материал объекта (зеркало [`MaterialSnapshot`] в авторском виде).
 #[derive(Clone, Debug, PartialEq)]
@@ -333,6 +367,8 @@ pub struct GesNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particles: Option<GesParticles>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<GesCamera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<GesInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<GesNode>,
@@ -379,6 +415,9 @@ pub enum GesKind {
     /// Пустышка (этап 20): transform-only носитель детей. Старые читатели
     /// отвергнут файл (аддитивное расширение, как Instance).
     Group,
+    /// Камера (этап 21): игровая камера — Pose + проекция + поведение Play.
+    /// Старые читатели отвергнут файл (аддитивное расширение).
+    Camera,
 }
 
 /// TRS ноды; дефолты не пишутся (позиция 0, поворот 0, масштаб 1).
@@ -495,6 +534,59 @@ impl Default for GesParticles {
     }
 }
 
+/// Камера в файле (этап 21): проекция + поведение Play. Позиция/поворот —
+/// в transform ноды. fov — вертикальный, градусы.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesCamera {
+    #[serde(default = "default_cam_fov")]
+    pub fov: f32,
+    #[serde(default = "default_cam_near")]
+    pub near: f32,
+    #[serde(default = "default_cam_far")]
+    pub far: f32,
+    /// Поведение Play: WASD+мышь. false не пишется (обычная камера —
+    /// статичная точка зрения, например кат-сцена).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fly: bool,
+    #[serde(default = "default_cam_speed")]
+    pub speed: f32,
+    #[serde(default = "default_cam_sensitivity")]
+    pub sensitivity: f32,
+}
+
+impl Default for GesCamera {
+    fn default() -> Self {
+        Self {
+            fov: default_cam_fov(),
+            near: default_cam_near(),
+            far: default_cam_far(),
+            fly: false,
+            speed: default_cam_speed(),
+            sensitivity: default_cam_sensitivity(),
+        }
+    }
+}
+
+fn default_cam_fov() -> f32 {
+    DEFAULT_CAM_FOV
+}
+
+fn default_cam_near() -> f32 {
+    DEFAULT_CAM_NEAR
+}
+
+fn default_cam_far() -> f32 {
+    DEFAULT_CAM_FAR
+}
+
+fn default_cam_speed() -> f32 {
+    DEFAULT_CAM_SPEED
+}
+
+fn default_cam_sensitivity() -> f32 {
+    DEFAULT_CAM_SENSITIVITY
+}
+
 /// Ссылка на ассет: uid + путь относительно корня assets/ (этап 14a,
 /// реестр Godot-style). uid 0 — «встроенное» (procedural:*); при разборе
 /// uid выигрывает у пути, путь — фолбэк с предупреждением. У меш-ссылок
@@ -509,6 +601,10 @@ pub struct GesRef {
 
 fn is_zero_u(v: &u64) -> bool {
     *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn is_zero_f(v: &f32) -> bool {
@@ -1033,6 +1129,7 @@ impl SceneData {
                 },
             }],
             groups: Vec::new(),
+            cameras: Vec::new(),
             instances: Vec::new(),
         };
         // Сквозные стабильные id: объекты 1..=9, свет 10..=19.
@@ -1209,6 +1306,36 @@ impl SceneData {
                 ));
             }
         }
+        // Камеры (этап 21): корневые ноды kind: camera.
+        for c in &self.cameras {
+            nodes.push(GesNode {
+                id: c.id,
+                name: c.name.clone(),
+                kind: GesKind::Camera,
+                transform: GesTransform {
+                    pos: z3(c.pos),
+                    rot_x: z(c.rot_x),
+                    rot_y: z(c.rot_y),
+                    rot_z: z(c.rot_z),
+                    scale: [1.0; 3],
+                },
+                mesh: None,
+                light: None,
+                decal: None,
+                audio: None,
+                particles: None,
+                camera: Some(GesCamera {
+                    fov: c.fov,
+                    near: c.near,
+                    far: c.far,
+                    fly: c.fly,
+                    speed: c.speed,
+                    sensitivity: c.sensitivity,
+                }),
+                instance: None,
+                children: Vec::new(),
+            });
+        }
         // Свет и декали — корневые ноды.
         for l in &self.lights {
             nodes.push(GesNode {
@@ -1222,6 +1349,7 @@ impl SceneData {
                 audio: None,
                 particles: None,
                 instance: None,
+                camera: None,
                 children: Vec::new(),
             });
         }
@@ -1242,6 +1370,7 @@ impl SceneData {
                 audio: None,
                 particles: None,
                 instance: None,
+                camera: None,
                 children: Vec::new(),
             });
         }
@@ -1255,8 +1384,9 @@ impl SceneData {
                     mesh: None,
                     light: None,
                     decal: None,
-                    instance: None,
-                    audio: Some(GesAudio {
+                instance: None,
+                camera: None,
+                audio: Some(GesAudio {
                         buffer: asset_ref(&e.buffer, assets),
                         gain: e.gain,
                         pitch: e.pitch,
@@ -1301,6 +1431,7 @@ impl SceneData {
                     texture: pn.params.texture.as_ref().map(|t| asset_ref(t, assets)),
                 }),
                 instance: None,
+                camera: None,
                 children: Vec::new(),
             };
             let mut node = Some(node);
@@ -1329,6 +1460,7 @@ impl SceneData {
                 decal: None,
                 audio: None,
                 particles: None,
+                camera: None,
                 instance: Some(GesInstance {
                     source: inst.source.clone(),
                     patches: inst.patches.clone(),
@@ -1373,6 +1505,7 @@ impl SceneData {
             audio_settings: doc.settings.audio,
             particles: Vec::new(),
             groups: Vec::new(),
+            cameras: Vec::new(),
             instances: Vec::new(),
         };
         let mut used: HashSet<u64> = HashSet::new();
@@ -1458,6 +1591,7 @@ fn tree_node(
                 decal: None,
                 audio: None,
                 particles: None,
+                camera: None,
                 children,
             }
         }
@@ -1508,6 +1642,7 @@ fn tree_node(
                 decal: None,
                 audio: None,
                 particles: None,
+                camera: None,
                 children,
             }
         }
@@ -1718,6 +1853,32 @@ fn walk_nodes(
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
             }
+            GesKind::Camera => {
+                // Камера (этап 21): поза — сырой локальный TRS ноды (как у
+                // объектов — без прохода через decompose, чтобы round-trip
+                // был бит-в-бит). Камеры корневые; при вложенности в файле
+                // берётся локальная поза (иерархии у камер нет). Поведение
+                // Play — в payload.
+                let g = n.camera.clone().unwrap_or_else(|| {
+                    log::warn!("сцена: камера «{name}» без раздела camera — дефолты");
+                    GesCamera::default()
+                });
+                out.cameras.push(SceneCameraNode {
+                    id,
+                    name,
+                    pos: t.pos,
+                    rot_x: t.rot_x,
+                    rot_y: t.rot_y,
+                    rot_z: t.rot_z,
+                    fov: g.fov,
+                    near: g.near,
+                    far: g.far,
+                    fly: g.fly,
+                    speed: g.speed,
+                    sensitivity: g.sensitivity,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
         }
     }
 }
@@ -1884,6 +2045,23 @@ impl SceneData {
             }
             return;
         }
+        if let Some(c) = self.cameras.iter_mut().find(|c| c.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { c.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { c.pos = v },
+                "transform.rot_x" => if let Some(v) = as_f32(value) { c.rot_x = v },
+                "transform.rot_y" => if let Some(v) = as_f32(value) { c.rot_y = v },
+                "transform.rot_z" => if let Some(v) = as_f32(value) { c.rot_z = v },
+                "camera.fov" => if let Some(v) = as_f32(value) { c.fov = v.max(1.0) },
+                "camera.near" => if let Some(v) = as_f32(value) { c.near = v.max(0.01) },
+                "camera.far" => if let Some(v) = as_f32(value) { c.far = v.max(c.near + 0.1) },
+                "camera.fly" => if let Some(v) = value.as_bool() { c.fly = v },
+                "camera.speed" => if let Some(v) = as_f32(value) { c.speed = v.max(0.0) },
+                "camera.sensitivity" => if let Some(v) = as_f32(value) { c.sensitivity = v.max(0.0) },
+                _ => log::warn!("патч: неизвестное свойство камеры «{prop}» (id {id})"),
+            }
+            return;
+        }
         log::warn!("патч set: нода id {id} не найдена (удалена другим патчем?)");
     }
 
@@ -1910,6 +2088,7 @@ impl SceneData {
             audio_settings: SceneAudioSettings::default(),
             particles: Vec::new(),
             groups: Vec::new(),
+            cameras: Vec::new(),
             instances: Vec::new(),
         };
         let mut used = HashSet::new();
@@ -1924,6 +2103,7 @@ impl SceneData {
         );
         self.objects.extend(tmp.objects);
         self.groups.extend(tmp.groups);
+        self.cameras.extend(tmp.cameras);
         self.lights.extend(tmp.lights);
         self.decals.extend(tmp.decals);
         self.audio.extend(tmp.audio);
@@ -1940,6 +2120,7 @@ impl SceneData {
             && !self.decals.iter().any(|d| d.id == id)
             && !self.audio.iter().any(|a| a.id == id)
             && !self.particles.iter().any(|p| p.id == id)
+            && !self.cameras.iter().any(|c| c.id == id)
         {
             log::warn!("патч remove: нода id {id} не найдена");
             return;
@@ -1986,15 +2167,21 @@ impl SceneData {
         self.decals.retain(|d| !doomed.contains(&d.id));
         self.audio.retain(|a| !doomed.contains(&a.id));
         self.particles.retain(|p| !doomed.contains(&p.id));
+        // Камеры (этап 21): детей не имеют — каскад их не трогает, но
+        // удаляемая камера уходит как обычная нода.
+        self.cameras.retain(|c| !doomed.contains(&c.id));
     }
 
-    /// Тип ноды по id (объекты/свет/декали/эмиттеры/частицы).
+    /// Тип ноды по id (объекты/свет/декали/эмиттеры/частицы/камеры).
     pub(crate) fn node_kind(&self, id: u64) -> Option<GesKind> {
         if self.objects.iter().any(|o| o.id == id) {
             return Some(GesKind::Mesh);
         }
         if self.groups.iter().any(|g| g.id == id) {
             return Some(GesKind::Group);
+        }
+        if self.cameras.iter().any(|c| c.id == id) {
+            return Some(GesKind::Camera);
         }
         if self.lights.iter().any(|l| l.id == id) {
             return Some(GesKind::Light);
@@ -2397,6 +2584,29 @@ impl SceneData {
             .collect()
     }
 
+    /// Камеры мира из авторских записей (этап 21): TRS-сборка мирового
+    /// трансформа тем же `trs()`.
+    pub fn to_cameras(&self) -> Vec<crate::world::CameraNode> {
+        self.cameras
+            .iter()
+            .map(|c| crate::world::CameraNode {
+                id: c.id,
+                name: c.name.clone(),
+                transform: trs(
+                    vec3(c.pos[0], c.pos[1], c.pos[2]),
+                    vec3(c.rot_x, c.rot_y, c.rot_z),
+                    Vec3::ONE,
+                ),
+                fov: c.fov,
+                near: c.near,
+                far: c.far,
+                fly: c.fly,
+                speed: c.speed,
+                sensitivity: c.sensitivity,
+            })
+            .collect()
+    }
+
     /// Солнце: нормализация направления — на сборке мира, как и раньше.
     pub fn to_sun(&self) -> DirectionalSnapshot {
         DirectionalSnapshot {
@@ -2501,6 +2711,13 @@ impl SceneData {
                 .filter(|&i| !world.is_prefab_linked(EntityId::Group(world.groups[i].id)))
                 .map(|i| author_group(world, i).expect("индекс из диапазона"))
                 .collect(),
+            // Камеры (этап 21): transform уже мировой (корневая сущность).
+            cameras: world
+                .cameras
+                .iter()
+                .filter(|c| !world.is_prefab_linked(EntityId::Camera(c.id)))
+                .map(author_camera)
+                .collect(),
             audio_settings: SceneAudioSettings {
                 master_gain: z(world.audio.master_gain),
                 doppler_factor: z(world.audio.doppler_factor),
@@ -2539,6 +2756,7 @@ pub(crate) fn content_scene(
     audio: Vec<SceneAudioEmitter>,
     particles: Vec<SceneParticles>,
     groups: Vec<SceneGroup>,
+    cameras: Vec<SceneCameraNode>,
 ) -> SceneData {
     SceneData {
         name,
@@ -2564,6 +2782,7 @@ pub(crate) fn content_scene(
             echo: SceneEchoParams { delay: 0.0, feedback: 0.0, damping: 0.0 },
         },
         groups,
+        cameras,
         instances: Vec::new(),
     }
 }
@@ -2730,6 +2949,26 @@ pub(crate) fn author_particles(pn: &ParticlesNode) -> SceneParticles {
     }
 }
 
+/// Авторская запись камеры мира (этап 21): TRS-декомпозиция мирового
+/// трансформа (камера — корневая сущность, родителя нет).
+pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
+    let (pos, rot, _) = decompose_trs(c.transform);
+    SceneCameraNode {
+        id: c.id,
+        name: c.name.clone(),
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        fov: c.fov,
+        near: c.near,
+        far: c.far,
+        fly: c.fly,
+        speed: c.speed,
+        sensitivity: c.sensitivity,
+    }
+}
+
 impl SceneMaterial {
     /// Материал рендера из авторской записи.
     pub(crate) fn to_material(&self, textures: &TextureLibrary) -> MaterialSnapshot {
@@ -2753,6 +2992,93 @@ impl SceneMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Сцена с камерой (этап 21) — база тестов round-trip и Play.
+    pub(crate) fn scene_with_camera() -> SceneData {
+        let mut s = SceneData::demo();
+        s.cameras.push(SceneCameraNode {
+            id: 100,
+            name: "Главная".into(),
+            pos: [2.0, 1.7, 5.0],
+            rot_x: -0.1,
+            rot_y: 0.5,
+            rot_z: 0.0,
+            fov: 60.0,
+            near: 0.2,
+            far: 100.0,
+            fly: true,
+            speed: 8.0,
+            sensitivity: 3.0,
+        });
+        s
+    }
+
+    /// Камера переживает round-trip GES → строка → GES без изменений
+    /// (аддитивное расширение формата не ломает старые ноды).
+    #[test]
+    fn camera_round_trips_through_ges() {
+        let scene = scene_with_camera();
+        let text = scene.to_ges_string(None).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.cameras.len(), 1, "камера читается из файла");
+        assert_eq!(back.cameras, scene.cameras, "поля камеры бит-в-бит");
+        let text2 = back.to_ges_string(None).unwrap();
+        assert_eq!(text, text2, "писатель детерминирован");
+    }
+
+    /// Дефолтные значения камеры не сериализуются: fly=false не пишется
+    /// (файл остаётся компактным, round-trip честный).
+    #[test]
+    fn camera_defaults_not_serialized() {
+        let mut scene = SceneData::demo();
+        scene.cameras.push(SceneCameraNode {
+            id: 101,
+            name: "Кат-сцена".into(),
+            pos: [0.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            fov: DEFAULT_CAM_FOV,
+            near: DEFAULT_CAM_NEAR,
+            far: DEFAULT_CAM_FAR,
+            fly: false,
+            speed: DEFAULT_CAM_SPEED,
+            sensitivity: DEFAULT_CAM_SENSITIVITY,
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(!text.contains("fly:"), "fly=false не пишется: {text}");
+        // Round-trip без потерь.
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.cameras, scene.cameras);
+    }
+
+    /// Патчи адресуют камеру по id: transform.pos и camera.fov правятся,
+    /// неизвестное свойство — warn (не паника).
+    #[test]
+    fn camera_patch_set_fov_and_pos() {
+        let mut scene = scene_with_camera();
+        scene.apply_patch(
+            &GesPatch::Set {
+                node: 100,
+                prop: "camera.fov".into(),
+                value: v_f32(75.0),
+            },
+            &AssetRegistry::empty(),
+        );
+        scene.apply_patch(
+            &GesPatch::Set {
+                node: 100,
+                prop: "transform.pos".into(),
+                value: v_f3([9.0, 2.0, 3.0]),
+            },
+            &AssetRegistry::empty(),
+        );
+        assert_eq!(scene.cameras[0].fov, 75.0);
+        assert_eq!(scene.cameras[0].pos, [9.0, 2.0, 3.0]);
+        // Remove по id убирает камеру.
+        scene.apply_patch(&GesPatch::Remove { node: 100 }, &AssetRegistry::empty());
+        assert!(scene.cameras.is_empty());
+    }
 
     /// Демо-сцена переживает round-trip GES → строка → GES без изменений.
     #[test]
@@ -3178,6 +3504,7 @@ mod tests {
                 pos: [0.0, 0.9, 0.0],
                 params: ParticleParams::default(),
             }],
+            Vec::new(),
             Vec::new(),
         );
         template.camera = crate::scene::SceneCamera {

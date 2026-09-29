@@ -11,6 +11,7 @@ pub mod editor_settings;
 pub mod gem_convert;
 pub mod gltf;
 pub mod importer;
+pub mod input;
 pub mod outliner;
 pub mod particles;
 pub mod particles_panel;
