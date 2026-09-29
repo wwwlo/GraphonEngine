@@ -102,6 +102,9 @@ pub struct WorldObject {
     /// Поведения геймплея (этап 23): авторские параметры (.ges), тикаются
     /// в Play. Состояние (фаза/hp) — в play_behaviors.
     pub behaviors: Vec<crate::scene::GesBehavior>,
+    /// Видимость (этап 24c): false — не рендерится (extract фильтрует),
+    /// без физики в Play и без тика поведений. Глаз в «Иерархии».
+    pub enabled: bool,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей
@@ -884,17 +887,21 @@ impl World {
         let instances: Vec<WorldObject> = scene
             .to_instances(&library, &textures)
             .into_iter()
-            .map(|(id, name, parent, instance, physics, behaviors)| WorldObject {
-                id,
-                name,
-                parent,
-                // to_instances даёт ЛОКАЛЬНЫЙ трансформ (у корней = мировой);
-                // мировые матрицы собирает recompute_hierarchy ниже.
-                local: instance.transform,
-                instance,
-                physics,
-                behaviors,
-            })
+            .map(
+                |(id, name, parent, instance, physics, behaviors, enabled)| WorldObject {
+                    id,
+                    name,
+                    parent,
+                    // to_instances даёт ЛОКАЛЬНЫЙ трансформ (у корней =
+                    // мировой); мировые матрицы собирает recompute_hierarchy
+                    // ниже.
+                    local: instance.transform,
+                    instance,
+                    physics,
+                    behaviors,
+                    enabled,
+                },
+            )
             .collect();
         let hopper_index = instances.iter().position(|o| o.name == HOPPER_NAME);
         let (decals, decal_ids) = {
@@ -1133,6 +1140,10 @@ impl World {
             let Some(obj_idx) = self.instances.iter().position(|o| o.id == id) else {
                 continue;
             };
+            // Скрытые объекты (этап 24c) поведений не тикают.
+            if !self.instances[obj_idx].enabled {
+                continue;
+            }
             let base_pos = self.instances[obj_idx].instance.transform.w_axis.truncate();
             let base_rot = decompose_trs_of(&self.instances[obj_idx].instance.transform);
             let mut pos = base_pos;
@@ -1242,6 +1253,7 @@ impl World {
             local: transform,
             physics,
             behaviors: Vec::new(),
+            enabled: true,
             instance: MeshInstance {
                 mesh: crate::scene::resolve_mesh(&self.meshes, mesh),
                 transform,
@@ -1286,6 +1298,10 @@ impl World {
         let mut bodies = 0usize;
         for o in &self.instances {
             let Some(params) = o.physics else { continue };
+            // Скрытый объект (этап 24c) — вне симуляции, как и без коллайдера.
+            if !o.enabled {
+                continue;
+            }
             if o.parent.is_some() {
                 log::warn!(
                     "физика: «{}» — тело у дочернего объекта не поддержано, пропущен",
@@ -2209,6 +2225,7 @@ impl World {
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
                 behaviors: o.behaviors.clone(),
+                enabled: o.enabled,
             });
         }
         // Пустышки шаблона (этап 20): безродительские получают instance_trs
@@ -2731,6 +2748,7 @@ impl World {
                 },
                 physics: t.physics.map(crate::scene::physics_to_body),
                 behaviors: t.behaviors.clone(),
+                enabled: t.enabled,
             }));
         }
         if let Some(t) = inst.template.groups.iter().find(|g| g.id == link.template_id) {
@@ -3139,6 +3157,7 @@ impl World {
                 local: transform,
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 instance: MeshInstance {
                     mesh,
                     transform,
@@ -3503,6 +3522,10 @@ impl World {
                 .instances
                 .iter()
                 .enumerate()
+                // Видимость (этап 24c): выключенные не попадают в кадр
+                // вовсе (ни в кулл, ни в тени). skin_bases параллелен
+                // исходному instances — индекс i честный до фильтра.
+                .filter(|(_, o)| o.enabled)
                 .map(|(i, o)| InstanceSnapshot {
                     mesh: o.instance.mesh,
                     model: o.instance.transform,
@@ -3713,6 +3736,7 @@ mod tests {
             mesh: "cube".into(),
             pos: [0.0, 3.0, 0.0],
             behaviors: Vec::new(),
+            enabled: true,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -4668,6 +4692,7 @@ mod tests {
                 mesh: "cube".into(),
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 pos: [1.0, 0.5, 0.0],
                 rot_x: 0.0,
                 rot_y: 0.0,

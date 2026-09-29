@@ -118,6 +118,7 @@ fn main() {
                     local: m,
                     physics: None,
                     behaviors: Vec::new(),
+                    enabled: true,
                     instance: graphon_app::world::MeshInstance {
                         mesh: MeshId::CUBE,
                         transform: m,

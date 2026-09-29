@@ -125,6 +125,9 @@ pub struct SceneObject {
     pub physics: Option<GesPhysics>,
     /// Поведения геймплея (этап 23): тикаются в Play.
     pub behaviors: Vec<GesBehavior>,
+    /// Видимость (этап 24c): false — не рендерится и без физики в Play
+    /// (глаз в «Иерархии»).
+    pub enabled: bool,
     /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
     /// имя/индекс: переименования и перестановки его не ломают.
     pub parent: Option<u64>,
@@ -380,10 +383,24 @@ pub struct GesNode {
     pub physics: Option<GesPhysics>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behaviors: Vec<GesBehavior>,
+    /// Видимость ноды (этап 24c): false пишется, true (дефолт) — нет —
+    /// сцены без скрытых нод остаются без нового ключа.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<GesInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<GesNode>,
+}
+
+/// Дефолт поля `enabled` — включена (serde default-функция).
+fn default_true() -> bool {
+    true
+}
+
+/// Сериализовать false (true — дефолт, не пишется).
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// Инстанс префаба в файле: источник + список патчей (этап 14b, модель
@@ -1090,6 +1107,7 @@ impl SceneData {
                 transparent,
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 parent: None,
             }
         };
@@ -1441,6 +1459,7 @@ impl SceneData {
                 },
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 mesh: None,
                 light: None,
                 decal: None,
@@ -1474,6 +1493,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 children: Vec::new(),
             });
         }
@@ -1497,6 +1517,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 children: Vec::new(),
             });
         }
@@ -1514,6 +1535,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 audio: Some(GesAudio {
                         buffer: asset_ref(&e.buffer, assets),
                         gain: e.gain,
@@ -1562,6 +1584,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 children: Vec::new(),
             };
             let mut node = Some(node);
@@ -1593,6 +1616,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 instance: Some(GesInstance {
                     source: inst.source.clone(),
                     patches: inst.patches.clone(),
@@ -1718,6 +1742,7 @@ fn tree_node(
                 instance: None,
                 physics: o.physics,
                 behaviors: o.behaviors.clone(),
+                enabled: o.enabled,
                 mesh: Some(GesMesh {
                     source: mesh_ref(&o.mesh, assets),
                     transparent: o.transparent,
@@ -1781,6 +1806,7 @@ fn tree_node(
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 children,
             }
         }
@@ -1836,6 +1862,11 @@ fn walk_nodes(
         );
         let world = parent_world * local;
         let name = if n.name.is_empty() { "Нода".to_string() } else { n.name.clone() };
+        // Видимость (24c) хранят только меш-ноды (объекты мира); у прочих
+        // видов false из файла не выживает — предупредить автора.
+        if !n.enabled && n.kind != GesKind::Mesh {
+            log::warn!("сцена: enabled: false у не-меш ноды «{name}» не поддержан — нода видима");
+        }
         match n.kind {
             GesKind::Instance => {
                 // Инстанс свёрнут: содержимое живёт в .gesp, здесь —
@@ -1898,6 +1929,7 @@ fn walk_nodes(
                     transparent: mesh.transparent,
                     physics: n.physics,
                     behaviors: n.behaviors.clone(),
+                    enabled: n.enabled,
                     parent: parent_obj.filter(|p| *p != id),
                 });
                 walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
@@ -2103,6 +2135,7 @@ impl SceneData {
                     o.mesh = mesh_key(reg, &GesRef { uid: 0, path: s });
                 },
                 "transparent" => if let Some(v) = value.as_bool() { o.transparent = v },
+                "enabled" => if let Some(v) = value.as_bool() { o.enabled = v },
                 "material.albedo" => if let Some(v) = as_f3(value) { o.material.albedo = v },
                 "material.roughness" => if let Some(v) = as_f32(value) { o.material.roughness = v },
                 "material.metalness" => if let Some(v) = as_f32(value) { o.material.metalness = v },
@@ -2602,6 +2635,7 @@ impl SceneData {
         MeshInstance,
         Option<graphon_physics::BodyParams>,
         Vec<GesBehavior>,
+        bool,
     )> {
         self.objects
             .iter()
@@ -2624,6 +2658,7 @@ impl SceneData {
                     },
                     o.physics.map(physics_to_body),
                     o.behaviors.clone(),
+                    o.enabled,
                 )
             })
             .collect()
@@ -3046,6 +3081,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         transparent: o.instance.transparent,
         physics: o.physics.map(body_to_physics),
         behaviors: o.behaviors.clone(),
+        enabled: o.enabled,
         parent: o.parent,
     })
 }
@@ -3338,6 +3374,40 @@ mod tests {
         assert!(s.objects[1].behaviors.is_empty());
     }
 
+    /// Видимость (этап 24c): enabled: false переживает файл; патч
+    /// включает; у включённых ключ не пишется; скрытый объект не попадает
+    /// в кадр (extract фильтрует).
+    #[test]
+    fn enabled_round_trip_patch_and_extract() {
+        let mut s = scene_with_camera();
+        s.objects[1].enabled = false;
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("enabled: false"), "выключенная нода пишется");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert!(!back.objects[1].enabled);
+        // Демо-сцена без скрытых не пишет ключ вовсе (байт-в-байт).
+        assert!(!SceneData::demo().to_ges_string(None).unwrap().contains("enabled:"));
+
+        // Патч включает объект: ключ исчезает (true — дефолт).
+        s.apply_patch(
+            &GesPatch::Set {
+                node: s.objects[1].id,
+                prop: "enabled".into(),
+                value: Value::Bool(true),
+            },
+            &AssetRegistry::empty(),
+        );
+        assert!(s.objects[1].enabled);
+        assert!(!s.to_ges_string(None).unwrap().contains("enabled:"));
+
+        // Мир: скрытый объект не попадает в снапшот кадра.
+        s.objects[1].enabled = false;
+        let world = World::from_scene(&s);
+        let total = world.instances.len();
+        let snap = world.extract(1.0, 50.0, 0.1, 100.0);
+        assert_eq!(snap.instances.len(), total - 1, "скрытый не рендерится");
+    }
+
     /// Патч physics — атомарный блок: set меняет целиком, Null снимает.
     #[test]
     fn physics_patch_set_and_clear() {
@@ -3435,6 +3505,7 @@ mod tests {
                 mesh: "cube".to_string(),
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,
@@ -3789,6 +3860,7 @@ mod tests {
                 mesh: "cube".into(),
                 physics: None,
                 behaviors: Vec::new(),
+                enabled: true,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,

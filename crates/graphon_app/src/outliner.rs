@@ -191,6 +191,21 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     {
                         session.add_camera(world, viewport_px);
                     }
+                    // Свет и декаль (этап 24c): под прицелом, одна undo.
+                    if ui
+                        .button("＋Свет")
+                        .on_hover_text("Точечный огонь под прицелом, 1.8 м над землёй")
+                        .clicked()
+                    {
+                        session.add_light(world, viewport_px);
+                    }
+                    if ui
+                        .button("＋Декаль")
+                        .on_hover_text("Пятно на земле под прицелом")
+                        .clicked()
+                    {
+                        session.add_decal(world, viewport_px);
+                    }
                     // Тот же импорт, что в Content Browser: glTF/GLB/.blend
                     // копируются в assets/ и попадают в библиотеки мира.
                     if ui
@@ -354,6 +369,23 @@ fn draw_node(
                     .small(),
             )
             .on_hover_text("сущность префаб-инстанса");
+        }
+        // Глаз видимости (этап 24c, только объекты): клик — toggle
+        // enabled, undo одной командой (глаз дублируется чекбоксом
+        // «Видимость» в «Сведениях»).
+        if let OutNode::Object(idx) = node {
+            let (eye, eye_resp) = ui.allocate_exact_size(vec2(14.0, ROW_H), Sense::click());
+            let visible = world.instances[idx].enabled;
+            paint_eye(ui.painter(), eye, visible, eye_resp.hovered());
+            if eye_resp.clicked() {
+                let slot = crate::world::EntitySlot::Object(idx);
+                let before_v = world.get_entity(slot);
+                world.instances[idx].enabled = !visible;
+                world.touch();
+                if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                    session.push_entity_edit(world, slot, b, a);
+                }
+            }
         }
         row_drag_and_menu(ui, world, session, node, id, &label);
     });
@@ -645,6 +677,30 @@ fn paint_hierarchy_icon(p: &egui::Painter, rect: Rect, active: bool) {
 }
 
 /// Иконка типа меша в строке дерева.
+/// Глаз видимости (этап 24c): открытый — объект рисуется, перечёркнутый
+/// и тусклый — скрыт. Ховер подсвечивает.
+fn paint_eye(p: &egui::Painter, rect: Rect, visible: bool, hovered: bool) {
+    let c = rect.center();
+    let color = if hovered {
+        egui::Color32::from_rgb(0xe8, 0xea, 0xee)
+    } else if visible {
+        egui::Color32::from_rgb(0x9a, 0xa0, 0xa8)
+    } else {
+        egui::Color32::from_rgb(0x55, 0x59, 0x60)
+    };
+    // Контур глаза — миндалевидный силуэт из двух дуг: упрощение —
+    // окружность + зрачок; скрытый перечёркивается диагональю.
+    p.circle_stroke(c, 5.0, Stroke::new(1.3, color));
+    if visible {
+        p.circle_filled(c, 2.0, color);
+    } else {
+        p.line_segment(
+            [egui::pos2(c.x - 5.0, c.y + 4.0), egui::pos2(c.x + 5.0, c.y - 4.0)],
+            Stroke::new(1.3, color),
+        );
+    }
+}
+
 fn paint_kind(p: &egui::Painter, rect: Rect, kind: MeshKind) {
     let c = rect.center();
     match kind {
@@ -690,6 +746,7 @@ mod tests {
             local: t,
             physics: None,
             behaviors: Vec::new(),
+            enabled: true,
             instance: MeshInstance {
                 mesh: MeshId::CUBE,
                 transform: t,

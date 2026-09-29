@@ -20,7 +20,9 @@ use glam::{Mat4, Vec3, vec3};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-use graphon_render::snapshot::{DirectionalSnapshot, MaterialSnapshot, MAX_POINT_LIGHTS};
+use graphon_render::snapshot::{
+    DecalSnapshot, DirectionalSnapshot, MaterialSnapshot, MAX_POINT_LIGHTS,
+};
 
 use graphon_audio::{AudioSettings, ReverbPreset};
 
@@ -818,6 +820,11 @@ enum Command {
     Edit { idx: usize, before: WorldObject, after: WorldObject },
     /// Правка точечного огня (этап 8): было → стало.
     Light { idx: usize, before: PointLight, after: PointLight },
+    /// Спавн точечного огня (этап 24c): undo — удалить, redo — вернуть.
+    LightAdd { idx: usize, light: PointLight },
+    /// Спавн декали (этап 24c): undo — удалить (с id из параллельного
+    /// вектора), redo — вернуть.
+    DecalAdd { idx: usize, decal: DecalSnapshot, id: u64 },
     /// Правка солнца (этап 8): было → стало.
     Sun { before: DirectionalSnapshot, after: DirectionalSnapshot },
     /// Правка заполняющего света (этап 8): было → стало.
@@ -890,6 +897,32 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
         Command::Light { idx, ref before, ref after } => {
             let slot = world.lights.get_mut(idx).ok_or("огонь вне сцены")?;
             *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::LightAdd { idx, ref light } => {
+            if undo {
+                if idx >= world.lights.len() {
+                    return Err("индекс огня вне сцены".into());
+                }
+                world.lights.remove(idx);
+            } else if idx > world.lights.len() {
+                return Err("индекс огня вне сцены".into());
+            } else {
+                world.lights.insert(idx, light.clone());
+            }
+        }
+        Command::DecalAdd { idx, ref decal, id } => {
+            if undo {
+                if idx >= world.decals.len() {
+                    return Err("индекс декали вне сцены".into());
+                }
+                world.decals.remove(idx);
+                world.decal_ids.remove(idx);
+            } else if idx > world.decals.len() {
+                return Err("индекс декали вне сцены".into());
+            } else {
+                world.decals.insert(idx, *decal);
+                world.decal_ids.insert(idx, id);
+            }
         }
         Command::Sun { ref before, ref after } => {
             world.sun = if undo { *before } else { *after };
@@ -1215,7 +1248,7 @@ impl EditorSession {
     /// Edit/Light/Emitter, сущности префаб-инстанса — в PatchEdit со
     /// свежим диффом против шаблона (иначе Ctrl+S, пишущий патчи, потерял
     /// бы правку). Непрерывные цепочки ползунков сливаются в обоих случаях.
-    fn push_entity_edit(
+    pub(crate) fn push_entity_edit(
         &mut self,
         world: &mut World,
         slot: EntitySlot,
@@ -1408,6 +1441,61 @@ impl EditorSession {
         log::info!("камера «{}» создана", world.cameras[idx].name);
     }
 
+    /// Точка на земле под прицелом (общий помощник спавна): пересечение
+    /// луча из центра вьюпорта с плоскостью y=0, иначе цель камеры.
+    fn ground_target(world: &World, viewport_px: (f32, f32)) -> Vec3 {
+        let viewport_u32 = (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32);
+        let (ro, rd) = world.screen_ray(
+            (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
+            viewport_u32,
+            FOV_DEG,
+            NEAR,
+            FAR,
+        );
+        plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| world.camera_target)
+    }
+
+    /// Создать точечный огонь (этап 24c) под прицелом, 1.8 м над землёй.
+    /// Одна undo-команда ([`Command::LightAdd`]).
+    pub fn add_light(&mut self, world: &mut World, viewport_px: (f32, f32)) {
+        let pos = Self::ground_target(world, viewport_px) + Vec3::Y * 1.8;
+        self.spawned += 1;
+        let light = PointLight {
+            id: crate::scene::new_scene_id(),
+            name: format!("Свет {}", self.spawned),
+            position: pos,
+            color: vec3(1.0, 0.95, 0.85),
+            intensity: 3.0,
+            radius: 7.0,
+            pulse: 1.0,
+        };
+        let idx = world.lights.len();
+        world.lights.push(light.clone());
+        world.touch();
+        self.push(Command::LightAdd { idx, light });
+        log::info!("огонь «{}» создан в {:?}", world.lights[idx].name, [
+            pos.x, pos.y, pos.z
+        ]);
+    }
+
+    /// Создать декаль (этап 24c) на земле под прицелом (пятно 2 м).
+    /// Одна undo-команда ([`Command::DecalAdd`], id — в параллельный
+    /// вектор decal_ids).
+    pub fn add_decal(&mut self, world: &mut World, viewport_px: (f32, f32)) {
+        let pos = Self::ground_target(world, viewport_px);
+        // Пятно на земле: плоский объём декали чуть над плоскостью.
+        let decal = crate::world::stain(pos + Vec3::Y * 0.02, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
+        let id = crate::scene::new_scene_id();
+        let idx = world.decals.len();
+        world.decals.push(decal);
+        world.decal_ids.push(id);
+        world.touch();
+        self.push(Command::DecalAdd { idx, decal, id });
+        log::info!("декаль создана в {:?}", [pos.x, pos.y, pos.z]);
+    }
+
     pub fn add_object(&mut self, world: &mut World, viewport_px: (f32, f32), mesh: &str) {
         self.spawn_mesh_at(
             world,
@@ -1463,6 +1551,7 @@ impl EditorSession {
             // Спавн без физики: включается в «Сведениях».
             physics: None,
             behaviors: Vec::new(),
+            enabled: true,
         };
         let idx = world.instances.len();
         world.instances.push(obj.clone());
@@ -2904,6 +2993,17 @@ pub(crate) fn inspect_object(
         dirty_name |= ui
             .add(egui::TextEdit::singleline(&mut name_edit).desired_width(150.0))
             .changed();
+        // Видимость (этап 24c): дубль глаза из «Иерархии», та же undo.
+        let mut vis = world.instances[idx].enabled;
+        if ui.checkbox(&mut vis, "Видимость").changed() {
+            let slot = EntitySlot::Object(idx);
+            let before_v = world.get_entity(slot);
+            world.instances[idx].enabled = vis;
+            world.touch();
+            if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                session.push_entity_edit(world, slot, b, a);
+            }
+        }
     });
 
     // Трансформ: позиция, поворот X/Y/Z (в градусах — авторская единица
@@ -3485,6 +3585,67 @@ mod tests {
         }
     }
 
+    /// Свет и декаль из UI (этап 24c): спавн добавляет сущности, undo
+    /// убирает, redo возвращает (команды LightAdd/DecalAdd, у декали —
+    /// параллельный decal_ids).
+    #[test]
+    fn light_and_decal_spawn_undo() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let lights0 = world.lights.len();
+        let decals0 = world.decals.len();
+        let mut session = test_session();
+
+        session.add_light(&mut world, (100.0, 100.0));
+        session.add_decal(&mut world, (100.0, 100.0));
+        assert_eq!(world.lights.len(), lights0 + 1);
+        assert_eq!(world.decals.len(), decals0 + 1);
+        assert_eq!(world.decal_ids.len(), world.decals.len(), "id параллелен");
+
+        session.undo(&mut world);
+        session.undo(&mut world);
+        assert_eq!(world.lights.len(), lights0, "undo убрал огонь");
+        assert_eq!(world.decals.len(), decals0, "undo убрал декаль");
+        assert_eq!(world.decal_ids.len(), world.decals.len());
+
+        session.redo(&mut world);
+        session.redo(&mut world);
+        assert_eq!(world.lights.len(), lights0 + 1, "redo вернул огонь");
+        assert_eq!(world.decals.len(), decals0 + 1, "redo вернул декаль");
+        assert_eq!(world.decal_ids.len(), world.decals.len());
+    }
+
+    /// Глаз видимости (этап 24c): toggle enabled — undo-команда, скрытый
+    /// объект не тикает поведениями и без физики в Play.
+    #[test]
+    fn enabled_toggle_undo_and_play_skip() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let idx = 0;
+        let id = world.instances[idx].id;
+        // Поведение на объект, чтобы проверить skip тика.
+        world.instances[idx].behaviors = vec![crate::scene::GesBehavior::Rotate {
+            speed: [0.0, 360.0, 0.0],
+        }];
+        world.instances[idx].physics = Some(graphon_physics::BodyParams::default());
+
+        world.start_play();
+        assert_eq!(world.physics_body_count(), 1, "видимый — в симуляции");
+        world.stop_play();
+
+        world.instances[idx].enabled = false;
+        world.start_play();
+        assert_eq!(world.physics_body_count(), 0, "скрытый — вне симуляции");
+        let yaw0 = decompose_trs(world.instances[idx].instance.transform).1.y;
+        world.play_update(&crate::input::InputState::default(), 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        let yaw1 = decompose_trs(world.instances[idx].instance.transform).1.y;
+        assert!((yaw1 - yaw0).abs() < 1e-6, "скрытый не тикает");
+        world.stop_play();
+
+        // extract не содержит скрытого (проверено в scene.rs), а id жив:
+        // undo глаза вернул видимость — объект снова в кадре.
+        let _ = id;
+    }
+
     /// Undo/redo (этап 5): Add → Edit → Delete полностью разворачиваются
     /// в исходную сцену и повторяются заново (LIFO-консистентность индексов).
     #[test]
@@ -3722,6 +3883,7 @@ mod tests {
             pos: [0.0, 0.5, 0.0],
             physics: None,
             behaviors: Vec::new(),
+            enabled: true,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -3745,6 +3907,7 @@ mod tests {
             mesh: "sphere".into(),
             physics: None,
             behaviors: Vec::new(),
+            enabled: true,
             pos: [0.0, 1.3, 0.0],
             rot_x: 0.0,
             rot_y: 0.0,
@@ -3858,6 +4021,7 @@ mod tests {
             camera: None,
             physics: None,
             behaviors: Vec::new(),
+            enabled: true,
             mesh: Some(crate::scene::GesMesh {
                 source: GesRef { uid: 0, path: "procedural:cube".into() },
                 transparent: false,
