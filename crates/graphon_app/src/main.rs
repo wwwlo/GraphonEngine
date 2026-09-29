@@ -389,6 +389,17 @@ impl App {
             .and_then(|e| e.session.selected)
             .filter(|i| *i < self.world.instances.len())
             .map(|i| i as u32);
+        // Сетка земли (этап 24a): только в редакторском вьюпорте вне Play
+        // (скриншотный бин и Play не инжектируют — сетки там нет).
+        snapshot.editor_grid = self
+            .editor
+            .as_ref()
+            .filter(|e| e.session.show_grid && !self.world.playing)
+            .map(|e| graphon_render::EditorGrid {
+                center: [self.world.camera_target.x, self.world.camera_target.z],
+                spacing: e.session.grid_step.max(0.05),
+                half_extent: (e.session.grid_step * 24.0).max(48.0),
+            });
 
         if let Some(render) = &self.render {
             // Очередь 3D-превью браузера (этап 9c) — в тот же кадр.

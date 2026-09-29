@@ -68,8 +68,10 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "particles", run: crate::passes::particles::run },
         Stage { name: "volumetric_fog", run: crate::passes::volumetric_fog::run },
         Stage { name: "forward_transparent", run: crate::passes::forward::run },
-        // Оверлей редактора (этап 3): силуэт выделенного объекта. До TAA —
-        // сглаживается ею же; материалы инстансов не трогает.
+        // Оверлеи редактора: сетка земли (24a), затем силуэт выделенного
+        // объекта (этап 3). Оба до TAA — сглаживаются ею же; материалы
+        // инстансов не трогают.
+        Stage { name: "editor_grid", run: crate::passes::grid::run },
         Stage { name: "editor_outline", run: crate::passes::outline::run },
         Stage { name: "taa", run: crate::passes::taa::run },
         Stage { name: "path_trace", run: crate::passes::pathtrace::run },
@@ -769,6 +771,18 @@ impl Renderer {
             );
         }
 
+        // Сетка редактора (этап 24a): линии кадра строит CPU, буфер растёт
+        // при необходимости. Нет сетки (Play, скрыта) — счётчик в 0, пасс
+        // не рисует.
+        self.resources.grid_vertex_count = 0;
+        if let Some(grid) = snapshot.editor_grid {
+            let mut lines = Vec::with_capacity(4096);
+            crate::passes::grid::build_lines(&grid, &mut lines);
+            self.resources.ensure_grid_capacity(device, lines.len() as u64);
+            self.resources.grid_vertex_count = (lines.len() / 6) as u32;
+            queue.write_buffer(&self.resources.grid_vertex_buffer, 0, f32_bytes(&lines));
+        }
+
         // Cull-буфер: заголовок (mesh_count) + indirect-аргументы каждый
         // кадр — indexCount статичен, instanceCount = 0 (обнуление счётчиков
         // компакции; cs_zero упразднён). Раскладка динамическая — при росте
@@ -993,6 +1007,7 @@ mod pt_scene_tests {
             pt_denoise_enabled: true,
             scene_version: 0,
             selected: None,
+            editor_grid: None,
         }
     }
 

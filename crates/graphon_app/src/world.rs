@@ -3553,6 +3553,8 @@ impl World {
             // выделение подставляет App (живёт в EditorUi).
             scene_version: self.scene_version,
             selected: None,
+            // Сетка редактора (24a) — инжектирует App, extract всегда None.
+            editor_grid: None,
         }
     }
 }

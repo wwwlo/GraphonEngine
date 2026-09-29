@@ -20,6 +20,7 @@ pub mod passes {
     pub mod forward;
     pub mod gbuffer;
     pub mod gi;
+    pub mod grid;
     pub mod indirect;
     pub mod light;
     pub mod outline;
@@ -41,7 +42,7 @@ pub mod textures;
 pub mod tri_bvh;
 
 pub use debug_view::DebugView;
-pub use snapshot::RenderSnapshot;
+pub use snapshot::{EditorGrid, RenderSnapshot};
 pub use stage::{FrameContext, Renderer, Stage, default_stages};
 
 #[cfg(test)]
@@ -71,6 +72,7 @@ mod tests {
                 "particles",
                 "volumetric_fog",
                 "forward_transparent",
+                "editor_grid",
                 "editor_outline",
                 "taa",
                 "path_trace",
@@ -113,6 +115,7 @@ mod tests {
             ("indirect_apply.wgsl", include_str!("../../../shaders/indirect_apply.wgsl")),
             ("glass.wgsl", include_str!("../../../shaders/glass.wgsl")),
             ("outline.wgsl", include_str!("../../../shaders/outline.wgsl")),
+            ("grid.wgsl", include_str!("../../../shaders/grid.wgsl")),
             ("preview.wgsl", include_str!("../../../shaders/preview.wgsl")),
             ("particles.wgsl", include_str!("../../../shaders/particles.wgsl")),
         ] {

@@ -15,7 +15,8 @@ use wgpu::{
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, Queue,
     ShaderModuleDescriptor, ShaderSource, Texture, TextureDescriptor, TextureDimension,
     TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, VertexState,
+    TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState,
+    VertexStepMode,
 };
 
 use crate::csm::SHADOW_ATLAS_SIZE;
@@ -562,6 +563,14 @@ pub struct FrameResources {
     pub gbuffer_skinned_pipeline: RenderPipeline,
     /// Оверлей редактора (этап 3): инвертированный хулл выделенного.
     pub outline_pipeline: RenderPipeline,
+    /// Сетка земли редактора (этап 24a): CPU-линии, read-only глубина.
+    pub grid_pipeline: RenderPipeline,
+    /// Вершины сетки (pos+color), перезаписываются каждый кадр из render().
+    pub grid_vertex_buffer: Buffer,
+    /// Число вершин текущего кадра (0 — пасс не рисует).
+    pub grid_vertex_count: u32,
+    /// Ёмкость `grid_vertex_buffer` в f32; растёт при необходимости.
+    grid_vertex_capacity: u64,
     pub light_pipeline: RenderPipeline,
     pub sky_pipeline: RenderPipeline,
     pub composite_pipeline: RenderPipeline,
@@ -1756,6 +1765,60 @@ impl FrameResources {
             cache: None,
         });
 
+        // Сетка земли редактора (этап 24a): CPU-линии одним LineList-дро.
+        // Blend поверх кадра (fogged), глубина read-only LessEqual — сетка
+        // за геометрией скрыта. Материалы не трогает (PT-сброс не нужен).
+        let grid_shader =
+            shader(device, "grid.wgsl", include_str!("../../../shaders/grid.wgsl"));
+        let grid_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("editor grid"),
+            layout: Some(&pl(&[Some(&bgl_frame)])),
+            vertex: VertexState {
+                module: &grid_shader,
+                entry_point: Some("vs_grid"),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: 24,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &[
+                        VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
+                        VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
+                    ],
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &grid_shader,
+                entry_point: Some("fs_grid"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: Some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let grid_vertex_capacity: u64 = 256 * 1024; // f32 (1 МиБ)
+        let grid_vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("editor grid lines"),
+            size: grid_vertex_capacity * 4,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         // Свет копится аддитивно в LightBuffer, где уже лежит emissive (Flax).
         let additive = BlendState {
             color: BlendComponent {
@@ -2794,6 +2857,10 @@ impl FrameResources {
             gbuffer_pipeline,
             gbuffer_skinned_pipeline,
             outline_pipeline,
+            grid_pipeline,
+            grid_vertex_buffer,
+            grid_vertex_count: 0,
+            grid_vertex_capacity,
             light_pipeline,
             sky_pipeline,
             composite_pipeline,
@@ -4078,6 +4145,28 @@ impl FrameResources {
 
     /// Гарантирует вместимость буфера записей частиц (этап 17). Группа
     /// биндит буфер целиком — пересоздаётся вместе с ним.
+    /// Сетка редактора (этап 24a): рост вершинного буфера под кадр.
+    /// Прирост округляется до 64 Ki f32 — пересоздание не каждый кадр.
+    pub fn ensure_grid_capacity(&mut self, device: &Device, floats: u64) {
+        if floats <= self.grid_vertex_capacity {
+            return;
+        }
+        let block = 64 * 1024;
+        let capacity = (floats + block - 1) & !(block - 1);
+        log::info!(
+            "буфер сетки: {} → {} f32",
+            self.grid_vertex_capacity,
+            capacity
+        );
+        self.grid_vertex_capacity = capacity;
+        self.grid_vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("editor grid lines"),
+            size: capacity * 4,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+    }
+
     pub fn ensure_particle_capacity(&mut self, device: &Device, records: u64) {
         if records <= self.particle_capacity {
             return;

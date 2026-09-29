@@ -192,13 +192,39 @@ fn main() {
         world
     };
 
+    // GRAPHON_GRID=1 — сетка редактора на снимке (этап 24a): визуальная
+    // проверка оверлея. С GRAPHON_PLAY сетки нет — как в редакторе.
+    let grid_requested = std::env::var("GRAPHON_GRID").as_deref() == Ok("1")
+        && std::env::var("GRAPHON_PLAY").as_deref() != Ok("1");
+    fn apply_grid(
+        snapshot: &mut graphon_render::RenderSnapshot,
+        spacing: f32,
+    ) {
+        if spacing > 0.0 {
+            snapshot.editor_grid = Some(graphon_render::EditorGrid {
+                center: [0.0, 0.0],
+                spacing,
+                half_extent: 48.0,
+            });
+        }
+    }
+    let grid_spacing = if grid_requested {
+        std::env::var("GRAPHON_GRID_STEP")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(1.0)
+    } else {
+        0.0
+    };
+
     // Прогрев: кадр вхолостую, чтобы у TAA была валидная история для первого
     // сохраняемого вида.
     {
         let mut world = World::new();
         world.set_demo_time(1.15);
         world.update(1.0 / 60.0);
-        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        apply_grid(&mut snapshot, grid_spacing);
         let commands =
             renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
         queue.submit([commands]);
@@ -214,6 +240,7 @@ fn main() {
         let mut world = make_world(view);
 
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        apply_grid(&mut snapshot, grid_spacing);
         // Накопительные режимы (PathTrace, Indirect — MC-сэмплинг по кадрам)
         // рендерим pt_frames раз и копируем последний: с 2 кадрами кадр
         // снимается несошедшимся (шум). Остальные виды прогреваем
@@ -228,6 +255,7 @@ fn main() {
                 // Камера едет: история должна репроецироваться, а не сбрасываться.
                 world.update(1.0 / 60.0);
                 snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+                apply_grid(&mut snapshot, grid_spacing);
             }
             let commands =
                 renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));

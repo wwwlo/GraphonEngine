@@ -103,6 +103,10 @@ pub struct EditorSession {
     pub main_open: bool,
     /// Плавающее окно «История» показано (иконка справа).
     pub history_open: bool,
+    /// Сетка земли (этап 24a): показ в редакторе и шаг — он же шаг снапа
+    /// переноса (Ctrl). В Play сетка не рисуется.
+    pub show_grid: bool,
+    pub grid_step: f32,
     /// Панель «Анимация» (этап 13d): выбранный скин-объект (индекс) и
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,
@@ -156,6 +160,8 @@ impl EditorUi {
                 details: crate::details::Details::new(),
                 main_open: true,
                 history_open: true,
+                show_grid: true,
+                grid_step: 1.0,
                 anim_object: None,
                 anim_fade: 0.4,
                 // GRAPHON_PANEL=particles — смоук-хук: панель открыта со
@@ -330,6 +336,26 @@ impl EditorUi {
                                 egui::Color32::from_rgb(0x38, 0xa0, 0xff),
                                 "идёт игра: WASD+мышь (ПКМ), Esc — выход",
                             );
+                        }
+                    });
+                    ui.separator();
+
+                    // Сетка (этап 24a): показ + шаг (он же шаг снапа
+                    // переноса по Ctrl). В Play не рисуется.
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut session.show_grid, "Сетка");
+                        ui.separator();
+                        ui.label("Шаг");
+                        for step in [0.25, 0.5, 1.0, 2.0, 5.0] {
+                            if ui
+                                .selectable_label(
+                                    (session.grid_step - step).abs() < 1e-4,
+                                    format!("{step}"),
+                                )
+                                .clicked()
+                            {
+                                session.grid_step = step;
+                            }
                         }
                     });
                     ui.separator();
@@ -1986,7 +2012,8 @@ const GIZMO_AXIS_LEN: f32 = 1.4;
 const GIZMO_PLANE_HALF: f32 = 0.42;
 /// Порог попадания в ось (физические пиксели).
 const GIZMO_HIT_PX: f32 = 10.0;
-/// Шаг снапа при зажатом Ctrl, мировых единиц.
+/// Шаг снапа по умолчанию (мировых единиц) — настройка `grid_step`
+/// (этап 24a), константа осталась дефолтом тестов.
 const GIZMO_SNAP: f32 = 0.25;
 
 /// Активный драг: состояние на весь жест. `before` — снимок объекта на
@@ -2052,10 +2079,12 @@ fn plane_xz_delta(ro: Vec3, rd: Vec3, origin0: Vec3) -> Option<(f32, f32)> {
     Some((p.x - origin0.x, p.z - origin0.z))
 }
 
-/// Снап дельты к сетке при зажатом Ctrl.
-fn snap(v: f32, enabled: bool) -> f32 {
+/// Снап дельты к сетке при зажатом Ctrl. Шаг — настройка редактора
+/// (этап 24a), совпадает с шагом сетки.
+fn snap(v: f32, enabled: bool, step: f32) -> f32 {
     if enabled {
-        (v / GIZMO_SNAP).round() * GIZMO_SNAP
+        let step = step.max(1e-3);
+        (v / step).round() * step
     } else {
         v
     }
@@ -2381,9 +2410,9 @@ fn gizmo_ui(
                             GizmoHandle::PlaneXz => plane_xz_delta(ro, rd, d.origin0).map(|(dx, dz)| {
                                 trs(
                                     Vec3::new(
-                                        d.origin0.x + snap(dx, ctrl),
+                                        d.origin0.x + snap(dx, ctrl, session.grid_step),
                                         d.origin0.y,
-                                        d.origin0.z + snap(dz, ctrl),
+                                        d.origin0.z + snap(dz, ctrl, session.grid_step),
                                     ),
                                     d.euler,
                                     d.scale,
@@ -2391,7 +2420,11 @@ fn gizmo_ui(
                             }),
                             h @ (GizmoHandle::AxisX | GizmoHandle::AxisY | GizmoHandle::AxisZ) => {
                                 axis_delta(ro, rd, d.origin0, h.axis()).map(|delta| {
-                                    trs(d.origin0 + h.axis() * snap(delta, ctrl), d.euler, d.scale)
+                                    trs(
+                                        d.origin0 + h.axis() * snap(delta, ctrl, session.grid_step),
+                                        d.euler,
+                                        d.scale,
+                                    )
                                 })
                             }
                             h @ (GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ) => {
@@ -3206,12 +3239,16 @@ mod tests {
         assert!(dz.abs() < 1e-4, "dz {dz}");
     }
 
-    /// Снап: Ctrl — к сетке 0.25, без Ctrl — как есть.
+    /// Снап: Ctrl — к сетке заданного шага, без Ctrl — как есть.
     #[test]
     fn snap_only_with_ctrl() {
-        assert!((snap(0.3, true) - 0.25).abs() < 1e-6);
-        assert!((snap(0.62, true) - 0.5).abs() < 1e-6);
-        assert!((snap(0.3, false) - 0.3).abs() < 1e-6);
+        assert!((snap(0.3, true, 0.25) - 0.25).abs() < 1e-6);
+        assert!((snap(0.62, true, 0.25) - 0.5).abs() < 1e-6);
+        assert!((snap(0.3, false, 0.25) - 0.3).abs() < 1e-6);
+        // Настраиваемый шаг (этап 24a): сетка 1.0 и деградация нулевого
+        // шага (защита от деления).
+        assert!((snap(0.62, true, 1.0) - 1.0).abs() < 1e-6);
+        assert!((snap(0.62, true, 0.0) - 0.62).abs() < 1e-6);
     }
 
     /// Экранная проекция: точка, в которую смотрит камера, — центр экрана
@@ -3295,6 +3332,8 @@ mod tests {
             details: crate::details::Details::new(),
             main_open: true,
             history_open: true,
+            show_grid: true,
+            grid_step: 1.0,
             anim_object: None,
             anim_fade: 0.4,
             particles_open: false,
