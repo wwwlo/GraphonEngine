@@ -320,6 +320,19 @@ impl EditorUi {
                             session.browse_and_load_scene(world);
                         }
                     });
+                    ui.horizontal(|ui| {
+                        // Новая сцена и «сохранить как» (этап 24d).
+                        if ui
+                            .button("🆕 Новая (Ctrl+N)")
+                            .on_hover_text("Пустая сцена: история и путь файла сброшены")
+                            .clicked()
+                        {
+                            session.new_scene(world);
+                        }
+                        if ui.button("Сохранить как…").clicked() {
+                            session.save_scene_as(world);
+                        }
+                    });
                     // Play mode (этап 21): сцена тикает как игра, рендер из
                     // игровой камеры; повторное нажатие (или Esc/F5) — выход
                     // с откатом правок симуляции.
@@ -400,6 +413,28 @@ impl EditorUi {
                         ui.label(format!("Физика: {} тел (Play)", world.physics_body_count()));
                     });
                     dirty_gravity_ui(ui, world);
+                    // Туман и экспозиция (этап 24d): настройки сцены,
+                    // правки напрямую + touch (сброс накопителей PT/GI).
+                    let mut fog = world.fog_density;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut fog, 0.0..=0.02)
+                                .text("Туман")
+                                .logarithmic(false),
+                        )
+                        .changed()
+                    {
+                        world.fog_density = fog;
+                        world.touch();
+                    }
+                    let mut expo = world.exposure;
+                    if ui
+                        .add(egui::Slider::new(&mut expo, 0.2..=3.0).text("Экспозиция"))
+                        .changed()
+                    {
+                        world.exposure = expo;
+                        world.touch();
+                    }
                     if ui
                         .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))
                         .clicked()
@@ -2048,6 +2083,49 @@ impl EditorSession {
         self.scene_path = file.to_string_lossy().into_owned();
         self.load_scene(world);
     }
+
+    /// Сохранить как (этап 24d): rfd-диалог имени, затем обычное
+    /// сохранение по выбранному пути.
+    pub fn save_scene_as(&mut self, world: &mut World) {
+        if world.playing {
+            log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
+            return;
+        }
+        let Some(file) = rfd::FileDialog::new()
+            .add_filter("Сцены GraphonEngine", &["ges"])
+            .set_title("Сохранить сцену как")
+            .set_file_name("scene.ges")
+            .save_file()
+        else {
+            return;
+        };
+        let mut path = file.to_string_lossy().into_owned();
+        if !path.ends_with(".ges") {
+            path.push_str(".ges");
+        }
+        self.scene_path = path;
+        self.save_scene(world);
+    }
+
+    /// Новая сцена (этап 24d): пустой мир, история и выделение сброшены,
+    /// путь файла очищен. Реестр ассетов переживает (миру нужен для
+    /// последующих импортов).
+    pub fn new_scene(&mut self, world: &mut World) {
+        self.exit_play(world);
+        let assets = world.assets.clone();
+        *world = World::from_scene_in(&SceneData::empty(), &assets);
+        world.scene_path = String::new();
+        self.scene_path = String::new();
+        self.selected = None;
+        self.selected_group = None;
+        self.selected_camera = None;
+        self.particles_sel = None;
+        self.gizmo_drag = None;
+        self.undo.clear();
+        self.redo.clear();
+        world.touch();
+        log::info!("новая сцена");
+    }
 }
 
 // ─── Гизмо переноса (этап 4) ────────────────────────────────────────────
@@ -3612,6 +3690,20 @@ mod tests {
         assert_eq!(world.lights.len(), lights0 + 1, "redo вернул огонь");
         assert_eq!(world.decals.len(), decals0 + 1, "redo вернул декаль");
         assert_eq!(world.decal_ids.len(), world.decals.len());
+    }
+
+    /// Новая сцена (этап 24d): мир пуст, история и путь файла сброшены.
+    #[test]
+    fn new_scene_resets_world_and_history() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        session.scene_path = "assets/scenes/demo.ges".into();
+        session.new_scene(&mut world);
+        assert!(world.instances.is_empty(), "объектов нет");
+        assert_eq!(world.scene_name, "Новая сцена");
+        assert!(session.undo.is_empty() && session.redo.is_empty());
+        assert_eq!(session.scene_path, String::new());
+        assert!(!world.playing);
     }
 
     /// Глаз видимости (этап 24c): toggle enabled — undo-команда, скрытый

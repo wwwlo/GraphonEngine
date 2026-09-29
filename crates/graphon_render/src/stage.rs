@@ -25,8 +25,9 @@ pub const CULL_WORKGROUP: u32 = 64;
 /// Число кадров, для которых печатается построчный лог стадий.
 const LOG_FIRST_FRAMES: u64 = 10;
 
-/// Фиксированная экспозиция фазы 1 (адаптивная — фаза 2).
-const EXPOSURE: f32 = 1.0;
+/// Экспозиция композита едет в снапшоте (этап 24d, настройка сцены);
+/// константа фазы 1 осталась дефолтом для тестов.
+pub(crate) const EXPOSURE: f32 = 1.0;
 
 /// Всё, что пассу может понадобиться в кадре.
 pub struct FrameContext<'a> {
@@ -128,7 +129,7 @@ fn build_frame_uniform(
         &mut u,
         snapshot.time_s,
         snapshot.debug_view.mode() as f32,
-        EXPOSURE,
+        snapshot.exposure,
         num_lights as f32,
     );
     let shadow_debug = if snapshot.shadow_debug { snapshot.shadow_debug_level } else { 0.0 };
@@ -163,7 +164,7 @@ fn build_frame_uniform(
     v4(&mut u, taa_alpha, scale_x, scale_y, shadow_alpha);
     // fog: плотность, высотный спад, tan(fov/2), render_scale.
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
-    let fog_density = if snapshot.fog_enabled { FOG_DENSITY } else { 0.0 };
+    let fog_density = if snapshot.fog_enabled { snapshot.fog_density } else { 0.0 };
     let render_scale = internal_size.0 as f32 / output_size.0.max(1) as f32;
     v4(&mut u, fog_density, FOG_HEIGHT_FALLOFF, tan_half_fov, render_scale);
     // post: CAS strength (натив), SSR, GI, RCAS sharpness (апскейл) в стопах.
@@ -1008,6 +1009,8 @@ mod pt_scene_tests {
             scene_version: 0,
             selected: None,
             editor_grid: None,
+            exposure: 1.0,
+            fog_density: crate::stage::FOG_DENSITY,
         }
     }
 

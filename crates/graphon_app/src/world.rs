@@ -364,6 +364,10 @@ pub struct World {
     pub playing: bool,
     /// Гравитация Play-симуляции (этап 22, из настроек сцены).
     pub physics_gravity: Vec3,
+    /// Плотность тумана у земли (этап 24d, из настроек сцены).
+    pub fog_density: f32,
+    /// Экспозиция композита (этап 24d, из настроек сцены).
+    pub exposure: f32,
     /// Физический мир Play (этап 22): строится в start_play, шагает в
     /// update фиксированными шагами, тело → трансформ объекта. None вне
     /// Play (физика — только в игре, редактор статичен).
@@ -945,6 +949,8 @@ impl World {
                 scene.physics.gravity[1],
                 scene.physics.gravity[2],
             ),
+            fog_density: scene.fog_density,
+            exposure: scene.exposure,
             play_physics: None,
             physics_accum: 0.0,
             play_behaviors: Vec::new(),
@@ -3578,6 +3584,8 @@ impl World {
             selected: None,
             // Сетка редактора (24a) — инжектирует App, extract всегда None.
             editor_grid: None,
+            exposure: self.exposure,
+            fog_density: self.fog_density,
         }
     }
 }

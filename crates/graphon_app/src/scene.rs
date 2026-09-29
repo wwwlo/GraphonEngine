@@ -78,6 +78,12 @@ pub struct SceneData {
     pub instances: Vec<SceneInstance>,
     /// Настройки физики (этап 22): гравитация Play-симуляции.
     pub physics: ScenePhysicsSettings,
+    /// Плотность тумана у земли (этап 24d): дефолт 0.004 (константа
+    /// рендера) — settings.fog не пишется.
+    pub fog_density: f32,
+    /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
+    /// не пишется.
+    pub exposure: f32,
 }
 
 /// Новый стабильный id сущности (реэкспорт реестра — единая точка).
@@ -353,6 +359,37 @@ pub struct GesSettings {
     pub audio: SceneAudioSettings,
     #[serde(default, skip_serializing_if = "is_default_physics")]
     pub physics: ScenePhysicsSettings,
+    /// Плотность тумана (этап 24d): дефолт движка не пишется.
+    #[serde(default, skip_serializing_if = "is_default_fog")]
+    pub fog: SceneFogSettings,
+    /// Экспозиция композита (этап 24d): 1.0 не пишется.
+    #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
+    pub exposure: f32,
+}
+
+/// Туман сцены: плотность у земли (высотный спад — константа рендера).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneFogSettings {
+    pub density: f32,
+}
+
+impl Default for SceneFogSettings {
+    fn default() -> Self {
+        Self { density: 0.004 }
+    }
+}
+
+fn is_default_fog(f: &SceneFogSettings) -> bool {
+    *f == SceneFogSettings::default()
+}
+
+fn is_one_exposure(e: &f32) -> bool {
+    *e == 1.0
+}
+
+/// serde-дефолт экспозиции (f32::default = 0.0 не годится).
+fn default_exposure() -> f32 {
+    1.0
 }
 
 /// Нода дерева .ges: тип задаёт обязательный payload-раздел, вложенность —
@@ -1024,6 +1061,34 @@ pub fn decompose_trs(m: Mat4) -> (glam::Vec3, glam::Vec3, glam::Vec3) {
 // ─── SceneData: демо, валидация, файл ────────────────────────────────────
 
 impl SceneData {
+    /// Пустая сцена (этап 24d, «Новая сцена» редактора): ни объектов, ни
+    /// пола — сетка редактора и небо. Настройки — дефолты.
+    pub fn empty() -> Self {
+        Self {
+            name: "Новая сцена".into(),
+            camera: SceneCamera { orbit_radius: 0.0, height: 0.0, target: [0.0; 3] },
+            objects: Vec::new(),
+            lights: Vec::new(),
+            sun: SceneSun { dir: [0.0; 3], color: [0.0; 3], intensity: 0.0 },
+            ambient: SceneAmbient {
+                sky: [0.0; 3],
+                sky_gain: 0.0,
+                ground: [0.0; 3],
+                ground_gain: 0.0,
+            },
+            decals: Vec::new(),
+            audio: Vec::new(),
+            audio_settings: SceneAudioSettings::default(),
+            particles: Vec::new(),
+            groups: Vec::new(),
+            cameras: Vec::new(),
+            instances: Vec::new(),
+            physics: ScenePhysicsSettings::default(),
+            fog_density: SceneFogSettings::default().density,
+            exposure: 1.0,
+        }
+    }
+
     /// Демо-сцена фазы 1 — точный порт сцены, жившей кодом в `World::new`.
     /// Значения бит-в-бит совпадают с прежними, поэтому откат на встроенную
     /// сцену при недоступности файла не меняет картинку. id — стабильные
@@ -1269,6 +1334,8 @@ impl SceneData {
             cameras: Vec::new(),
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
+            fog_density: SceneFogSettings::default().density,
+            exposure: 1.0,
         };
         // Сквозные стабильные id: объекты 1..=9, свет 10..=19.
         for (i, o) in scene.objects.iter_mut().enumerate() {
@@ -1633,6 +1700,8 @@ impl SceneData {
                 ambient: self.ambient,
                 audio: self.audio_settings.clone(),
                 physics: self.physics,
+                fog: SceneFogSettings { density: self.fog_density },
+                exposure: self.exposure,
             },
             nodes,
         }
@@ -1665,6 +1734,8 @@ impl SceneData {
             cameras: Vec::new(),
             instances: Vec::new(),
             physics: doc.settings.physics,
+            fog_density: doc.settings.fog.density,
+            exposure: doc.settings.exposure,
         };
         let mut used: HashSet<u64> = HashSet::new();
         walk_nodes(
@@ -2286,6 +2357,8 @@ impl SceneData {
             cameras: Vec::new(),
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
+            fog_density: SceneFogSettings::default().density,
+            exposure: 1.0,
         };
         let mut used = HashSet::new();
         walk_nodes(
@@ -2931,6 +3004,9 @@ impl SceneData {
                 z(world.physics_gravity.y),
                 z(world.physics_gravity.z),
             ] },
+            // Туман и экспозиция (этап 24d): настройки сцены.
+            fog_density: world.fog_density,
+            exposure: world.exposure,
             audio_settings: SceneAudioSettings {
                 master_gain: z(world.audio.master_gain),
                 doppler_factor: z(world.audio.doppler_factor),
@@ -2998,6 +3074,8 @@ pub(crate) fn content_scene(
         cameras,
         instances: Vec::new(),
         physics: ScenePhysicsSettings::default(),
+        fog_density: SceneFogSettings::default().density,
+        exposure: 1.0,
     }
 }
 
@@ -3406,6 +3484,32 @@ mod tests {
         let total = world.instances.len();
         let snap = world.extract(1.0, 50.0, 0.1, 100.0);
         assert_eq!(snap.instances.len(), total - 1, "скрытый не рендерится");
+    }
+
+    /// Туман и экспозиция (этап 24d): нестандартные едут в settings и
+    /// обратно; дефолтные ключей не пишут (demo.ges байт-в-байт); мир и
+    /// снапшот кадра подхватывают.
+    #[test]
+    fn fog_exposure_round_trip() {
+        let mut s = SceneData::demo();
+        s.fog_density = 0.012;
+        s.exposure = 1.6;
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("density: 0.012"), "туман в settings");
+        assert!(text.contains("exposure: 1.6"), "экспозиция в settings");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert!((back.fog_density - 0.012).abs() < 1e-6);
+        assert!((back.exposure - 1.6).abs() < 1e-6);
+        // Дефолты — ключей нет.
+        let text2 = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!text2.contains("fog:") && !text2.contains("exposure:"));
+        // Мир и кадр подхватывают.
+        let world = World::from_scene(&back);
+        assert!((world.fog_density - 0.012).abs() < 1e-6);
+        assert!((world.exposure - 1.6).abs() < 1e-6);
+        let snap = world.extract(1.0, 50.0, 0.1, 100.0);
+        assert!((snap.exposure - 1.6).abs() < 1e-6);
+        assert!((snap.fog_density - 0.012).abs() < 1e-6);
     }
 
     /// Патч physics — атомарный блок: set меняет целиком, Null снимает.

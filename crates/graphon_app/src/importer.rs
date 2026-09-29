@@ -50,6 +50,8 @@ fn template_settings() -> GesSettings {
         },
         audio: Default::default(),
         physics: Default::default(),
+        fog: Default::default(),
+        exposure: 1.0,
     }
 }
 

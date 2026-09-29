@@ -729,6 +729,11 @@ impl ApplicationHandler for App {
                                 editor.session.load_scene(&mut self.world);
                             }
                         }
+                        PhysicalKey::Code(KeyCode::KeyN) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.new_scene(&mut self.world);
+                            }
+                        }
                         PhysicalKey::Code(KeyCode::KeyZ) => {
                             if let Some(editor) = &mut self.editor {
                                 editor.session.undo(&mut self.world);
