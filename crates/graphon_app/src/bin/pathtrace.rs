@@ -81,18 +81,18 @@ fn scene() -> Scene {
     let mut boxes = vec![
         // Глиняный куб (центральный).
         Box {
-            model: trs_mat(vec3(0.0, 0.8, 0.0), 0.6, vec3(1.6, 1.6, 1.6)),
+            model: trs_mat(vec3(0.0, 0.8, 0.0), vec3(0.0, 0.6, 0.0), vec3(1.6, 1.6, 1.6)),
             inv_model: Mat4::IDENTITY,
             material: clay(),
         },
         // Дальняя стена.
         Box {
-            model: trs_mat(vec3(-7.0, 1.25, -6.5), 0.25, vec3(2.5, 2.5, 2.5)),
+            model: trs_mat(vec3(-7.0, 1.25, -6.5), vec3(0.0, 0.25, 0.0), vec3(2.5, 2.5, 2.5)),
             inv_model: Mat4::IDENTITY,
             material: clay(),
         },
         Box {
-            model: trs_mat(vec3(6.5, 1.0, -7.5), -0.4, vec3(2.0, 2.0, 2.0)),
+            model: trs_mat(vec3(6.5, 1.0, -7.5), vec3(0.0, -0.4, 0.0), vec3(2.0, 2.0, 2.0)),
             inv_model: Mat4::IDENTITY,
             material: rough_blue(),
         },
@@ -131,15 +131,13 @@ fn scene() -> Scene {
     Scene { spheres, boxes }
 }
 
-fn trs_mat(translation: Vec3, rotation_y: f32, scale: Vec3) -> Mat4 {
-    let (s, c) = rotation_y.sin_cos();
-    let rot = Mat4::from_cols_array_2d(&[
-        [c, 0.0, -s, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [s, 0.0, c, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    Mat4::from_translation(translation) * rot * Mat4::from_scale(scale)
+fn trs_mat(translation: Vec3, rotation: Vec3, scale: Vec3) -> Mat4 {
+    // Зеркало world::trs (T · Ry·Rx·Rz · S, порядок YXZ) — бин вне крейта.
+    Mat4::from_translation(translation)
+        * Mat4::from_rotation_y(rotation.y)
+        * Mat4::from_rotation_x(rotation.x)
+        * Mat4::from_rotation_z(rotation.z)
+        * Mat4::from_scale(scale)
 }
 
 // --- Пересечения --------------------------------------------------------------

@@ -23,8 +23,6 @@ pub struct PrefabImport {
     pub mesh_nodes: usize,
     /// Пустых узлов glTF, чьи трансформы вкомпозированы в потомков.
     pub collapsed: usize,
-    /// Нод с непредставимым поворотом (сведён к yaw).
-    pub approximated: usize,
 }
 
 impl Default for GesNode {
@@ -95,7 +93,6 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         uid,
         mesh_nodes: 0,
         collapsed: 0,
-        approximated: 0,
         materials: 0,
         warned_multi: false,
     };
@@ -130,12 +127,6 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         Ok(p) => p.to_string_lossy().replace('\\', "/"),
         Err(_) => format!("{name}.gesp"),
     };
-    if b.approximated > 0 {
-        log::warn!(
-            "импорт сцены {rel}: {approx} нод(ы) с наклоном/зеркалом сведены к повороту вокруг Y",
-            approx = b.approximated
-        );
-    }
     log::info!(
         "импорт сцены: {rel} → {gesp_rel} (меш-нод {}, пустых схлопнуто {})",
         b.mesh_nodes,
@@ -145,7 +136,6 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         rel: gesp_rel,
         mesh_nodes: b.mesh_nodes,
         collapsed: b.collapsed,
-        approximated: b.approximated,
     })
 }
 
@@ -155,7 +145,6 @@ struct Builder {
     uid: u64,
     mesh_nodes: usize,
     collapsed: usize,
-    approximated: usize,
     materials: usize,
     warned_multi: bool,
 }
@@ -185,10 +174,7 @@ impl Builder {
         match node.mesh() {
             Some(mesh) => {
                 let rel_mat = kept_world.inverse() * world;
-                let (transform, pure) = decompose_transform(&rel_mat);
-                if !pure {
-                    self.approximated += 1;
-                }
+                let transform = decompose_transform(&rel_mat);
                 self.mesh_nodes += 1;
                 let (material, transparent, has_material) = ges_material_of(&mesh);
                 if has_material {
@@ -274,49 +260,25 @@ fn node_id(node_index: usize) -> u64 {
     if h == 0 { 1 } else { h }
 }
 
-/// TRS-матрица → (GesTransform, поворот чисто вокруг Y). Масштаб — длины
-/// осей (зеркаление даёт отрицательный детерминант → impure); поворот —
-/// yaw ортонормированной матрицы.
-fn decompose_transform(m: &Mat4) -> (GesTransform, bool) {
-    let pos = [
-        crate::scene::z(m.w_axis.x),
-        crate::scene::z(m.w_axis.y),
-        crate::scene::z(m.w_axis.z),
-    ];
-    let sx = m.x_axis.truncate().length();
-    let sy = m.y_axis.truncate().length();
-    let sz = m.z_axis.truncate().length();
+/// TRS-матрица → GesTransform (этап 19: полный эйлеров поворот YXZ —
+/// наклоны glTF больше не теряются). Зеркаление (det < 0) не представимо
+/// масштабом — предупреждение, зеркальная ось отбрасывается декомпозицией.
+fn decompose_transform(m: &Mat4) -> GesTransform {
     let det = m
         .x_axis
         .truncate()
         .dot(m.y_axis.truncate().cross(m.z_axis.truncate()));
-    let (x, y, z) = (
-        m.x_axis.truncate() / sx.max(1e-9),
-        m.y_axis.truncate() / sy.max(1e-9),
-        m.z_axis.truncate() / sz.max(1e-9),
-    );
-    // yaw из z-оси (z = (s, 0, c), как в world::trs) — atan2(z.x, z.z);
-    // чистота — сравнением всех осей с реконструкцией RotY.
-    let yaw = z.x.atan2(z.z);
-    let (s_, c_) = yaw.sin_cos();
-    let eps = 1.0 - 1e-4;
-    let pure = det > 0.0
-        && x.dot(Vec3::new(c_, 0.0, -s_)) > eps
-        && y.dot(Vec3::Y) > eps
-        && z.dot(Vec3::new(s_, 0.0, c_)) > eps;
-    let scale = [
-        crate::scene::z(sx),
-        crate::scene::z(sy),
-        crate::scene::z(sz),
-    ];
-    (
-        GesTransform {
-            pos,
-            rot_y: if pure { crate::scene::z(yaw) } else { 0.0 },
-            scale,
-        },
-        pure,
-    )
+    if det < 0.0 {
+        log::warn!("импорт сцены: зеркальная трансформа (det < 0) сведена без отражения");
+    }
+    let (pos, rot, scale) = crate::scene::decompose_trs(*m);
+    GesTransform {
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        scale: [scale.x, scale.y, scale.z],
+    }
 }
 
 /// PBR-факторы материала первого примитива (этап 18c) → материал ноды.
@@ -426,7 +388,6 @@ mod tests {
             assert_eq!(info.rel, "meshes/hier.gesp");
             assert_eq!(info.mesh_nodes, 2, "два меш-узла");
             assert_eq!(info.collapsed, 2, "корень и середина схлопнуты");
-            assert_eq!(info.approximated, 0, "поворот чисто вокруг Y");
 
             // Файл читается движком: структура и материалы на месте.
             let doc_src =
@@ -471,9 +432,10 @@ mod tests {
         });
     }
 
-    /// Наклон вокруг X не представим: сводится к yaw с предупреждением.
+    /// Наклон вокруг X (этап 19): эйлеров поворот переживает импорт —
+    /// мировая матрица каждой ноды восстанавливается из авторских полей.
     #[test]
-    fn tilted_rotation_is_approximated() {
+    fn tilted_rotation_survives_import() {
         // quaternion: 90° вокруг X
         let body = HIER_GLT.replace(
             "\"rotation\": [0.0, 0.70710678, 0.0, 0.70710678]",
@@ -482,14 +444,34 @@ mod tests {
         let t = TempAssets::new("tilt", "tilt.gltf", body.as_bytes());
         with_cwd(&t.0, || {
             let reg = AssetRegistry::scan(Path::new("assets"));
-            let info = import_as_prefab("meshes/tilt.gltf", &reg).expect("импорт");
-            assert_eq!(info.approximated, 2, "обе меш-ноды с наклонным предком");
+            import_as_prefab("meshes/tilt.gltf", &reg).expect("импорт");
             let doc_src =
                 std::fs::read_to_string(t.0.join("assets/meshes/tilt.gesp")).unwrap();
             let scene = SceneData::from_ges_str(&doc_src, &reg).expect("читается");
+            // Ожидание: rel-матрица = Rx(90°)·T(10) · [локаль glTF-ноды].
+            let rx = glam::Mat4::from_quat(glam::Quat::from_rotation_x(
+                std::f32::consts::FRAC_PI_2,
+            ));
+            let mid = rx * glam::Mat4::from_translation(glam::Vec3::new(10.0, 0.0, 0.0));
+            let red_expected = mid
+                * glam::Mat4::from_translation(glam::Vec3::new(1.0, 2.0, 3.0))
+                * glam::Mat4::from_scale(glam::Vec3::splat(2.0));
+            let mut checked = 0;
             for o in &scene.objects {
-                assert_eq!(o.rot_y, 0.0, "импровизированный yaw не пишется");
+                let local = crate::world::trs(
+                    glam::vec3(o.pos[0], o.pos[1], o.pos[2]),
+                    glam::vec3(o.rot_x, o.rot_y, o.rot_z),
+                    glam::vec3(o.scale[0], o.scale[1], o.scale[2]),
+                );
+                let expected = if o.name == "Красный" { red_expected } else { mid };
+                assert!(
+                    local.abs_diff_eq(expected, 1e-4),
+                    "{:?}: {local:?} vs {expected:?}",
+                    o.name
+                );
+                checked += 1;
             }
+            assert_eq!(checked, 2, "обе меш-ноды проверены");
         });
     }
 

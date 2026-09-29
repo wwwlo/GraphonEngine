@@ -16,7 +16,7 @@
 
 use egui::{Context, ViewportId};
 use egui_winit::State;
-use glam::{Vec3, vec3};
+use glam::{Mat4, Vec3, vec3};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
@@ -1191,7 +1191,7 @@ impl EditorSession {
 
         self.spawned += 1;
         let name = format!("{} {}", mesh_name_ru(mesh), self.spawned);
-        let transform = trs(pos, 0.0, Vec3::ONE);
+        let transform = trs(pos, Vec3::ZERO, Vec3::ONE);
         let obj = WorldObject {
             id: crate::scene::new_scene_id(),
             name,
@@ -1341,8 +1341,8 @@ impl EditorSession {
         // Копия — корень иерархии: с тем же родителем она бы прыгала в его
         // локальную систему (снимок local относится к старому родителю).
         obj.parent = None;
-        let (pos, yaw, scale) = decompose_trs(obj.instance.transform);
-        let transform = trs(pos + Vec3::new(0.6, 0.0, 0.6), yaw, scale);
+        let (pos, rot, scale) = decompose_trs(obj.instance.transform);
+        let transform = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, scale);
         obj.local = transform;
         obj.instance.transform = transform;
         obj.instance.prev_transform = transform;
@@ -1415,7 +1415,7 @@ impl EditorSession {
         let source = GesRef { uid, path: rel.to_string() };
         let instances_before = world.prefab_instances.clone();
         let instance_id =
-            match world.spawn_prefab_ref(0, &source, &name, trs(pos, 0.0, Vec3::ONE), &[]) {
+            match world.spawn_prefab_ref(0, &source, &name, trs(pos, Vec3::ZERO, Vec3::ONE), &[]) {
                 Ok(id) => id,
                 Err(e) => {
                     log::warn!("спавн префаба «{rel}»: {e}");
@@ -1588,24 +1588,32 @@ enum GizmoHandle {
     AxisY,
     AxisZ,
     PlaneXz,
+    /// Кольца поворота вокруг МИРОВЫХ осей (этап 19).
+    RotX,
+    RotY,
+    RotZ,
 }
 
 impl GizmoHandle {
-    /// Ось переноса (у PlaneXz — нормаль плоскости, драг идёт своей математикой).
+    /// Ось (у PlaneXz — нормаль плоскости; у Rot* — ось кольца).
     fn axis(self) -> Vec3 {
         match self {
-            GizmoHandle::AxisX => Vec3::X,
-            GizmoHandle::AxisY => Vec3::Y,
-            GizmoHandle::AxisZ => Vec3::Z,
+            GizmoHandle::AxisX | GizmoHandle::RotX => Vec3::X,
+            GizmoHandle::AxisY | GizmoHandle::RotY => Vec3::Y,
+            GizmoHandle::AxisZ | GizmoHandle::RotZ => Vec3::Z,
             GizmoHandle::PlaneXz => Vec3::Y,
         }
     }
 
+    fn is_rot(self) -> bool {
+        matches!(self, GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ)
+    }
+
     fn stroke(self, hovered: bool) -> egui::Stroke {
         let (r, g, b) = match self {
-            GizmoHandle::AxisX => (215, 60, 50),
-            GizmoHandle::AxisY => (70, 200, 90),
-            GizmoHandle::AxisZ => (70, 120, 235),
+            GizmoHandle::AxisX | GizmoHandle::RotX => (215, 60, 50),
+            GizmoHandle::AxisY | GizmoHandle::RotY => (70, 200, 90),
+            GizmoHandle::AxisZ | GizmoHandle::RotZ => (70, 120, 235),
             GizmoHandle::PlaneXz => (235, 200, 70),
         };
         let brighten = |c: u8| c.saturating_add(if hovered { 40 } else { 0 });
@@ -1631,8 +1639,18 @@ struct GizmoDrag {
     handle: GizmoHandle,
     /// Позиция объекта на старте драга — точка отсчёта всех дельт.
     origin0: Vec3,
-    yaw: f32,
+    /// Эйлеров поворот объекта на старте (ручки переноса его сохраняют).
+    euler: Vec3,
     scale: Vec3,
+    /// Мировой трансформ на старте (ручки поворота: R_delta ∘ world0).
+    world0: Mat4,
+    /// Базис плоскости кольца (⟂ оси, зафиксирован на старте драга).
+    plane_u: Vec3,
+    plane_v: Vec3,
+    /// Последний угол указателя в базисе (дельты накапливаются через
+    /// wrap_pi — переход через ±π не разворачивает драг).
+    angle_last: f32,
+    angle_total: f32,
     before: WorldObject,
 }
 
@@ -1680,6 +1698,56 @@ fn snap(v: f32, enabled: bool) -> f32 {
         (v / GIZMO_SNAP).round() * GIZMO_SNAP
     } else {
         v
+    }
+}
+
+/// Устойчивый ортонормированный базис (u, v) плоскости с нормалью axis.
+fn plane_basis(axis: Vec3) -> (Vec3, Vec3) {
+    let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
+    let u = helper.cross(axis).normalize();
+    let v = axis.cross(u);
+    (u, v)
+}
+
+/// Угол луча на плоскости кольца (нормаль axis через origin) в базисе
+/// (u, v). None — луч параллелен плоскости или та за камерой.
+fn plane_angle(ro: Vec3, rd: Vec3, origin: Vec3, axis: Vec3) -> Option<(Vec3, Vec3, f32)> {
+    let denom = rd.dot(axis);
+    if denom.abs() < 1e-5 {
+        return None;
+    }
+    let t = (origin - ro).dot(axis) / denom;
+    if t <= 0.0 {
+        return None;
+    }
+    let p = ro + rd * t - origin;
+    let (u, v) = plane_basis(axis);
+    Some((u, v, p.dot(v).atan2(p.dot(u))))
+}
+
+/// Нормализация угла в (−π, π].
+fn wrap_pi(a: f32) -> f32 {
+    let mut a = a;
+    while a > std::f32::consts::PI {
+        a -= std::f32::consts::TAU;
+    }
+    while a < -std::f32::consts::PI {
+        a += std::f32::consts::TAU;
+    }
+    a
+}
+
+/// Кольцо поворота и его снап при зажатом Ctrl.
+const GIZMO_ROT_SNAP_DEG: f32 = 15.0;
+const GIZMO_RING_R: f32 = 1.0;
+const GIZMO_RING_SEG: usize = 48;
+
+fn snap_angle(a: f32, enabled: bool) -> f32 {
+    if enabled {
+        let step = GIZMO_ROT_SNAP_DEG.to_radians();
+        (a / step).round() * step
+    } else {
+        a
     }
 }
 
@@ -1735,7 +1803,7 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
     let h = screen.height() * ppp;
 
     let Some(obj) = world.instances.get(idx) else { return };
-    let (origin, yaw, scale) = decompose_trs(obj.instance.transform);
+    let (origin, euler, scale) = decompose_trs(obj.instance.transform);
 
     let (_, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
     let vp = proj * view;
@@ -1762,6 +1830,40 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
         Some(q)
     })();
 
+    // Кольца поворота: полилинии в экранных px, точки за камерой рвут линию.
+    let ring_handles = [
+        (GizmoHandle::RotX, Vec3::X),
+        (GizmoHandle::RotY, Vec3::Y),
+        (GizmoHandle::RotZ, Vec3::Z),
+    ];
+    let ring_screen = |axis: Vec3| -> Vec<Vec<egui::Pos2>> {
+        let (u, v) = plane_basis(axis);
+        let mut runs: Vec<Vec<egui::Pos2>> = Vec::new();
+        let mut current: Vec<egui::Pos2> = Vec::new();
+        for i in 0..=GIZMO_RING_SEG {
+            let a = (i as f32 / GIZMO_RING_SEG as f32) * std::f32::consts::TAU;
+            let p = origin + (u * a.cos() + v * a.sin()) * GIZMO_RING_R;
+            match to_screen(vp, w, h, p) {
+                Some(s) => current.push(s),
+                None => {
+                    if current.len() > 1 {
+                        runs.push(std::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                }
+            }
+        }
+        if current.len() > 1 {
+            runs.push(current);
+        }
+        runs
+    };
+    let rings: Vec<(GizmoHandle, Vec<Vec<egui::Pos2>>)> = ring_handles
+        .iter()
+        .map(|(h, axis)| (*h, ring_screen(*axis)))
+        .collect();
+
     let pointer = ctx.input(|i| i.pointer.hover_pos().map(|p| p * ppp));
     let ctrl = ctx.input(|i| i.modifiers.ctrl);
     let dragging = session.gizmo_drag.as_ref().map(|d| d.handle);
@@ -1774,6 +1876,18 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
                 let d = dist_to_segment(p, origin_px, end);
                 if d <= GIZMO_HIT_PX && best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, h));
+                }
+            }
+        }
+        if best.is_none() {
+            'rings: for (h, runs) in &rings {
+                for run in runs {
+                    for seg in run.windows(2) {
+                        if dist_to_segment(p, seg[0], seg[1]) <= GIZMO_HIT_PX {
+                            best = Some((GIZMO_HIT_PX, *h));
+                            break 'rings;
+                        }
+                    }
                 }
             }
         }
@@ -1803,6 +1917,15 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
                 };
                 painter.add(egui::Shape::convex_polygon(q_pts, fill, GizmoHandle::PlaneXz.stroke(active)));
             }
+            // Кольца поворота.
+            for (h, runs) in &rings {
+                let active = hovered == Some(*h);
+                let stroke = h.stroke(active);
+                for run in runs {
+                    let pts: Vec<egui::Pos2> = run.iter().map(|q| *q / ppp).collect();
+                    painter.add(egui::Shape::line(pts, stroke));
+                }
+            }
             // Оси-стрелки.
             for (h, end) in ends {
                 if let Some(end) = end {
@@ -1822,14 +1945,35 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
                 let rect = egui::Rect::from_center_size(center, egui::vec2(32.0, 32.0));
                 let resp = ui.allocate_rect(rect, egui::Sense::drag());
                 if resp.drag_started() {
-                    if let Some(h) = hovered {
-                        session.gizmo_drag = Some(GizmoDrag {
-                            handle: h,
-                            origin0: origin,
-                            yaw,
-                            scale,
-                            before: world.instances[idx].clone(),
+                    if let Some(handle) = hovered {
+                        // Для кольца нужен стартовый угол указателя в базисе
+                        // плоскости; луч мимо плоскости — драг не начинается.
+                        let start = pointer.and_then(|p| {
+                            let (ro, rd) = world.screen_ray(
+                                (p.x, p.y),
+                                (w as u32, h as u32),
+                                FOV_DEG,
+                                NEAR,
+                                FAR,
+                            );
+                            plane_angle(ro, rd, origin, handle.axis())
                         });
+                        if !handle.is_rot() || start.is_some() {
+                            session.gizmo_drag = Some(GizmoDrag {
+                                handle,
+                                origin0: origin,
+                                euler,
+                                scale,
+                                world0: world.instances[idx].instance.transform,
+                                plane_u: start
+                                    .map_or_else(|| plane_basis(handle.axis()).0, |(u, _, _)| u),
+                                plane_v: start
+                                    .map_or_else(|| plane_basis(handle.axis()).1, |(_, v, _)| v),
+                                angle_last: start.map_or(0.0, |(_, _, a)| a),
+                                angle_total: 0.0,
+                                before: world.instances[idx].clone(),
+                            });
+                        }
                     }
                 }
                 if resp.dragged() {
@@ -1838,22 +1982,56 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
                     {
                         let (ro, rd) =
                             world.screen_ray((p.x, p.y), (w as u32, h as u32), FOV_DEG, NEAR, FAR);
-                        let new_pos = match d.handle {
+                        let new_transform = match d.handle {
                             GizmoHandle::PlaneXz => plane_xz_delta(ro, rd, d.origin0).map(|(dx, dz)| {
-                                Vec3::new(
-                                    d.origin0.x + snap(dx, ctrl),
-                                    d.origin0.y,
-                                    d.origin0.z + snap(dz, ctrl),
+                                trs(
+                                    Vec3::new(
+                                        d.origin0.x + snap(dx, ctrl),
+                                        d.origin0.y,
+                                        d.origin0.z + snap(dz, ctrl),
+                                    ),
+                                    d.euler,
+                                    d.scale,
                                 )
                             }),
-                            h => axis_delta(ro, rd, d.origin0, h.axis())
-                                .map(|delta| d.origin0 + h.axis() * snap(delta, ctrl)),
+                            h @ (GizmoHandle::AxisX | GizmoHandle::AxisY | GizmoHandle::AxisZ) => {
+                                axis_delta(ro, rd, d.origin0, h.axis()).map(|delta| {
+                                    trs(d.origin0 + h.axis() * snap(delta, ctrl), d.euler, d.scale)
+                                })
+                            }
+                            h @ (GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ) => {
+                                let axis = h.axis();
+                                let denom = rd.dot(axis);
+                                let t = if denom.abs() < 1e-5 {
+                                    -1.0
+                                } else {
+                                    (d.origin0 - ro).dot(axis) / denom
+                                };
+                                if t > 0.0 {
+                                    let p = ro + rd * t - d.origin0;
+                                    let angle = p.dot(d.plane_v).atan2(p.dot(d.plane_u));
+                                    // Накопление коротких дельт: переход через
+                                    // ±π не разворачивает жест.
+                                    d.angle_total += wrap_pi(angle - d.angle_last);
+                                    d.angle_last = angle;
+                                    let total = snap_angle(d.angle_total, ctrl);
+                                    // Поворот вокруг МИРОВОЙ оси через origin
+                                    // объекта: линейная часть и перенос.
+                                    let mut m =
+                                        Mat4::from_quat(glam::Quat::from_axis_angle(axis, total))
+                                            * d.world0;
+                                    m.w_axis = d.world0.w_axis;
+                                    Some(m)
+                                } else {
+                                    None
+                                }
+                            }
                         };
-                        if let Some(new_pos) = new_pos {
+                        if let Some(m) = new_transform {
                             // Мировой трансформ конвертируется в локальную
                             // систему (родитель мог быть повёрнут); дети
                             // перекопозируются и едут вместе с объектом.
-                            world.set_world_transform(idx, trs(new_pos, d.yaw, d.scale));
+                            world.set_world_transform(idx, m);
                             world.touch();
                         }
                     }
@@ -1921,8 +2099,8 @@ pub(crate) fn inspect_object(
     // Снимок «до» — и данные для полей, и заготовка undo-команды.
     let before = obj.clone();
     let name = before.name.clone();
-    let (mut pos, yaw, mut scale) = decompose_trs(before.instance.transform);
-    let mut yaw_deg = yaw.to_degrees();
+    let (mut pos, rot, mut scale) = decompose_trs(before.instance.transform);
+    let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
     let mut mat = before.instance.material;
     let mut transparent = before.instance.transparent;
     let animated = world.hopper_index == Some(idx);
@@ -1962,14 +2140,12 @@ pub(crate) fn inspect_object(
             .changed();
     });
 
-    // Трансформ: позиция, yaw (в градусах — авторская единица сцены), масштаб.
+    // Трансформ: позиция, поворот X/Y/Z (в градусах — авторская единица
+    // сцены; в модели радианы, порядок YXZ), масштаб.
     ui.separator();
     ui.label("Трансформ");
     dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-    ui.horizontal(|ui| {
-        ui.label("Поворот Y°");
-        dirty_transform |= ui.add(egui::DragValue::new(&mut yaw_deg).speed(1.0)).changed();
-    });
+    dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
     dirty_transform |= drag_vec3(ui, "Масштаб", &mut scale, 0.05);
 
     // Материал: albedo через sRGB-пикер (в мире — линейный), остальное —
@@ -2027,7 +2203,12 @@ pub(crate) fn inspect_object(
         if dirty_transform {
             // Через мировой трансформ: у объекта с родителем он конвертируется
             // в локальную систему, дети перекопозируются.
-            let transform = trs(pos, yaw_deg.to_radians(), scale);
+            let rot_rad = vec3(
+                rot_deg.x.to_radians(),
+                rot_deg.y.to_radians(),
+                rot_deg.z.to_radians(),
+            );
+            let transform = trs(pos, rot_rad, scale);
             world.set_world_transform(idx, transform);
         }
         let after = world.instances[idx].clone();
@@ -2162,9 +2343,47 @@ fn paint_history_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
 
 #[cfg(test)]
 mod tests {
+
+    /// Математика кольца поворота (этап 19): базис плоскости ортонормален,
+    /// угол указателя в базисе, накопление через ±π, снап 15°.
+    #[test]
+    fn rotate_gizmo_angle_math() {
+        // Базис: u, v ортонормированы и лежат в плоскости ⟂ оси.
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let (u, v) = plane_basis(axis);
+            assert!((u.length() - 1.0).abs() < 1e-5);
+            assert!((v.length() - 1.0).abs() < 1e-5);
+            assert!(u.dot(v).abs() < 1e-5);
+            assert!(u.dot(axis).abs() < 1e-5 && v.dot(axis).abs() < 1e-5);
+        }
+        // Угол: камера сверху (луч вдоль −Y), плоскость XZ (ось Y).
+        let axis = Vec3::Y;
+        let (u, v) = plane_basis(axis);
+        let ro = Vec3::new(0.0, 5.0, 0.0);
+        let rd = Vec3::NEG_Y;
+        // Смещение точки попадания вдоль u → угол 0, вдоль v → +90°.
+        let hit_u = Vec3::new(0.0, 5.0, 0.0) + u * 1.5; // ro + 1.5u, луч −Y
+        let p_u = hit_u + rd * 5.0;
+        let p_v = ro + v * 1.5 + rd * 5.0;
+        let a_u = p_u.dot(v).atan2(p_u.dot(u));
+        let a_v = p_v.dot(v).atan2(p_v.dot(u));
+        assert!((wrap_pi(a_u) - 0.0).abs() < 1e-5, "{a_u}");
+        assert!((wrap_pi(a_v) - std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{a_v}");
+        // plane_angle с тем же лучом: пересечение в центре → угол 0.
+        let (_, _, a) = plane_angle(ro, rd, Vec3::ZERO, axis).expect("пересечение");
+        assert!(a.abs() < 1e-5, "{a}");
+        // Накопление через ±π: короткая дельта, не разворот на 350°.
+        assert!((wrap_pi(std::f32::consts::PI + 0.1) - (-std::f32::consts::PI + 0.1)).abs() < 1e-5);
+        assert!((wrap_pi(-3.2) - 3.083_185_3).abs() < 1e-4);
+        // Снап 15°: 0.3 рад → одна ступень.
+        let step = GIZMO_ROT_SNAP_DEG.to_radians();
+        assert!((snap_angle(0.3, true) - step).abs() < 1e-5);
+        assert!((snap_angle(0.3, false) - 0.3).abs() < 1e-6);
+    }
+
     use super::{
-        EditorSession, UiFrame, axis_delta, decompose_trs, lin2srgb, plane_xz_delta, snap,
-        srgb2lin, to_screen, trs,
+        EditorSession, UiFrame, axis_delta, decompose_trs, lin2srgb, plane_angle, plane_basis,
+        plane_xz_delta, snap, snap_angle, srgb2lin, to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
     };
     use crate::world::{FOV_DEG, World};
     use glam::Vec3;
@@ -2196,15 +2415,17 @@ mod tests {
     fn trs_round_trip() {
         use crate::world::trs;
         let cases = [
-            (Vec3::new(1.0, 2.0, 3.0), 0.6, Vec3::new(1.6, 1.6, 1.6)),
-            (Vec3::new(-2.4, 1.0, 0.9), -0.4, Vec3::new(2.5, 2.5, 2.5)),
-            (Vec3::ZERO, 0.0, Vec3::ONE),
+            (Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.3, 0.6, -0.2), Vec3::new(1.6, 1.6, 1.6)),
+            (Vec3::new(-2.4, 1.0, 0.9), Vec3::new(-0.8, -0.4, 1.1), Vec3::new(2.5, 2.5, 2.5)),
+            (Vec3::ZERO, Vec3::ZERO, Vec3::ONE),
+            // Чистый yaw: бит-в-бит прежняя модель (обратная совместимость).
+            (Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.0, 0.7, 0.0), Vec3::ONE),
         ];
-        for (pos, yaw, scale) in cases {
-            let m = trs(pos, yaw, scale);
-            let (p2, y2, s2) = decompose_trs(m);
+        for (pos, rot, scale) in cases {
+            let m = trs(pos, rot, scale);
+            let (p2, r2, s2) = decompose_trs(m);
             assert!(p2.abs_diff_eq(pos, 1e-5), "pos: {p2:?} vs {pos:?}");
-            assert!((y2 - yaw).abs() < 1e-4, "yaw: {y2} vs {yaw}");
+            assert!(r2.abs_diff_eq(rot, 1e-4), "rot: {r2:?} vs {rot:?}");
             assert!(s2.abs_diff_eq(scale, 1e-5), "scale: {s2:?} vs {scale:?}");
         }
     }
@@ -2359,7 +2580,7 @@ mod tests {
         let added = session.selected.expect("новый объект выделен");
         let before = world.instances[added].clone();
         world.instances[added].instance.transform =
-            trs(Vec3::new(4.0, 0.5, 4.0), 0.0, Vec3::ONE);
+            trs(Vec3::new(4.0, 0.5, 4.0), Vec3::ZERO, Vec3::ONE);
         let after = world.instances[added].clone();
         session.push_edit(added, before, after);
         session.selected = Some(0);
@@ -2401,12 +2622,12 @@ mod tests {
         let idx = 1;
 
         let before1 = world.instances[idx].clone();
-        world.instances[idx].instance.transform = trs(Vec3::new(1.0, 0.8, 0.0), 0.6, Vec3::ONE);
+        world.instances[idx].instance.transform = trs(Vec3::new(1.0, 0.8, 0.0), Vec3::new(0.0, 0.6, 0.0), Vec3::ONE);
         let after1 = world.instances[idx].clone();
         session.push_edit(idx, before1, after1);
 
         let before2 = world.instances[idx].clone();
-        world.instances[idx].instance.transform = trs(Vec3::new(2.0, 0.8, 0.0), 0.6, Vec3::ONE);
+        world.instances[idx].instance.transform = trs(Vec3::new(2.0, 0.8, 0.0), Vec3::new(0.0, 0.6, 0.0), Vec3::ONE);
         let after2 = world.instances[idx].clone();
         session.push_edit(idx, before2, after2);
 
@@ -2579,7 +2800,9 @@ mod tests {
             name: "Корень".into(),
             mesh: "cube".into(),
             pos: [0.0, 0.5, 0.0],
+            rot_x: 0.0,
             rot_y: 0.0,
+            rot_z: 0.0,
             scale: [1.0; 3],
             material: crate::scene::SceneMaterial {
                 albedo: [0.8, 0.8, 0.8],
@@ -2599,7 +2822,9 @@ mod tests {
             name: "Голова".into(),
             mesh: "sphere".into(),
             pos: [0.0, 1.3, 0.0],
+            rot_x: 0.0,
             rot_y: 0.0,
+            rot_z: 0.0,
             scale: [0.5; 3],
             material: root.material.clone(),
             transparent: false,
@@ -2618,7 +2843,7 @@ mod tests {
 
     /// Спавн шаблона в мир демо-сцены; возвращает (мир, root scene-id).
     fn spawn_test_prefab(world: &mut World, patches: &[GesPatch]) -> u64 {
-        let inst_trs = trs(Vec3::new(3.0, 0.0, -2.0), 0.0, Vec3::ONE);
+        let inst_trs = trs(Vec3::new(3.0, 0.0, -2.0), Vec3::ZERO, Vec3::ONE);
         world.spawn_prefab_from_template(
             777,
             "шаблон",
@@ -2653,7 +2878,7 @@ mod tests {
 
         // Семантика 14b: instance_trs композируется ПОВЕРХ корневой ноды
         // шаблона: root.world = inst_trs ∘ [0, 0.5, 0].
-        let inst_trs = trs(Vec3::new(3.0, 0.0, -2.0), 0.0, Vec3::ONE);
+        let inst_trs = trs(Vec3::new(3.0, 0.0, -2.0), Vec3::ZERO, Vec3::ONE);
         let root = world
             .instances
             .iter()

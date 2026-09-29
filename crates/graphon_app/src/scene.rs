@@ -104,9 +104,12 @@ pub struct SceneObject {
     /// в библиотеке мешей.
     pub mesh: String,
     pub pos: [f32; 3],
-    /// Поворот вокруг Y в радианах (движок строит повороты только по Y;
-    /// полный кватернион появится вместе с rotate-гизмо редактора).
+    /// Поворот по Эйлеру (порядок YXZ: R = Ry·Rx·Rz) в радианах. В файле —
+    /// rot_x/rot_y/rot_z ноды; rot_y alone — прежняя модель (этап 19 добавил
+    /// полный поворот, старые сцены без rot_x/rot_z читаются как раньше).
+    pub rot_x: f32,
     pub rot_y: f32,
+    pub rot_z: f32,
     pub scale: [f32; 3],
     pub material: SceneMaterial,
     /// Прозрачный (стекло): рисуется в forward-пассе.
@@ -359,12 +362,18 @@ pub enum GesKind {
 }
 
 /// TRS ноды; дефолты не пишутся (позиция 0, поворот 0, масштаб 1).
+/// Поворот — Эйлер YXZ в радианах (этап 19; rot_x/rot_z аддитивно к
+/// прежнему rot_y — старые файлы читаются, нули не сериализуются).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct GesTransform {
     #[serde(default, skip_serializing_if = "is_zero3")]
     pub pos: [f32; 3],
     #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub rot_x: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
     pub rot_y: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub rot_z: f32,
     // ВАЖНО: default = "default_scale", а не #[serde(default)] — дефолт
     // типа [f32; 3] это [0, 0, 0], а масштаб по умолчанию единичный.
     #[serde(default = "default_scale", skip_serializing_if = "is_one3")]
@@ -377,7 +386,7 @@ fn default_scale() -> [f32; 3] {
 
 impl Default for GesTransform {
     fn default() -> Self {
-        Self { pos: [0.0; 3], rot_y: 0.0, scale: [1.0; 3] }
+        Self { pos: [0.0; 3], rot_x: 0.0, rot_y: 0.0, rot_z: 0.0, scale: [1.0; 3] }
     }
 }
 
@@ -746,17 +755,20 @@ pub(crate) fn resolve_mesh(library: &MeshLibrary, mesh: &str) -> MeshId {
     }
 }
 
-/// TRS-разбор матрицы мира: (позиция, yaw в радианах, масштаб).
-///
-/// Движок строит повороты только вокруг Y ([`trs`]), поэтому из полного
-/// кватерниона достаётся только yaw (EulerRot::YXZ) — для всех сцен, собранных
-/// из файла, это точное обратное преобразование. -0.0 нормализуется.
-pub fn decompose_trs(m: Mat4) -> (glam::Vec3, f32, glam::Vec3) {
+/// TRS-разбор матрицы мира: (позиция, эйлеров поворот YXZ в радианах,
+/// масштаб). Порядок YXZ — канонический для движка: композиция в [`trs`]
+/// (world.rs) строит ровно Ry·Rx·Rz, поэтому разбор точен для любых
+/// трансформ, собранных из файла. -0.0 нормализуется.
+pub fn decompose_trs(m: Mat4) -> (glam::Vec3, glam::Vec3, glam::Vec3) {
     use glam::EulerRot;
     let (scale, rot, pos) = m.to_scale_rotation_translation();
     // glam возвращает углы В ПОРЯДКЕ ИМЕНИ варианта: YXZ → (y, x, z).
-    let (yaw, _, _) = rot.to_euler(EulerRot::YXZ);
-    (vec3(z(pos.x), z(pos.y), z(pos.z)), z(yaw), vec3(z(scale.x), z(scale.y), z(scale.z)))
+    let (ey, ex, ez) = rot.to_euler(EulerRot::YXZ);
+    (
+        vec3(z(pos.x), z(pos.y), z(pos.z)),
+        vec3(z(ex), z(ey), z(ez)),
+        vec3(z(scale.x), z(scale.y), z(scale.z)),
+    )
 }
 
 // ─── SceneData: демо, валидация, файл ────────────────────────────────────
@@ -837,7 +849,9 @@ impl SceneData {
                 name: name.to_string(),
                 mesh: mesh.to_string(),
                 pos,
+                rot_x: 0.0,
                 rot_y,
+                rot_z: 0.0,
                 scale,
                 material: material.clone(),
                 transparent,
@@ -1330,7 +1344,13 @@ fn obj_node(
         id: o.id,
         name: o.name.clone(),
         kind: GesKind::Mesh,
-        transform: GesTransform { pos: z3(o.pos), rot_y: z(o.rot_y), scale: z3(o.scale) },
+        transform: GesTransform {
+            pos: z3(o.pos),
+            rot_x: z(o.rot_x),
+            rot_y: z(o.rot_y),
+            rot_z: z(o.rot_z),
+            scale: z3(o.scale),
+        },
         instance: None,
         mesh: Some(GesMesh {
             source: mesh_ref(&o.mesh, assets),
@@ -1388,7 +1408,7 @@ fn walk_nodes(
         let t = &n.transform;
         let local = trs(
             vec3(t.pos[0], t.pos[1], t.pos[2]),
-            t.rot_y,
+            vec3(t.rot_x, t.rot_y, t.rot_z),
             vec3(t.scale[0], t.scale[1], t.scale[2]),
         );
         let world = parent_world * local;
@@ -1432,7 +1452,9 @@ fn walk_nodes(
                     name,
                     mesh: mesh_key(reg, &mesh.source),
                     pos: t.pos,
+                    rot_x: t.rot_x,
                     rot_y: t.rot_y,
+                    rot_z: t.rot_z,
                     scale: t.scale,
                     material: scene_material(&mesh.material, reg),
                     transparent: mesh.transparent,
@@ -1595,7 +1617,9 @@ impl SceneData {
             match prop {
                 "name" => if let Some(s) = as_string(value) { o.name = s },
                 "transform.pos" => if let Some(v) = as_f3(value) { o.pos = v },
+                "transform.rot_x" => if let Some(v) = as_f32(value) { o.rot_x = v },
                 "transform.rot_y" => if let Some(v) = as_f32(value) { o.rot_y = v },
+                "transform.rot_z" => if let Some(v) = as_f32(value) { o.rot_z = v },
                 "transform.scale" => if let Some(v) = as_f3(value) { o.scale = v },
                 "mesh.source" => if let Some(s) = as_string(value) {
                     o.mesh = mesh_key(reg, &GesRef { uid: 0, path: s });
@@ -1805,8 +1829,14 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(&'static str
     if t.pos != c.pos {
         d.push(("transform.pos", v_f3(c.pos)));
     }
+    if t.rot_x != c.rot_x {
+        d.push(("transform.rot_x", v_f32(c.rot_x)));
+    }
     if t.rot_y != c.rot_y {
         d.push(("transform.rot_y", v_f32(c.rot_y)));
+    }
+    if t.rot_z != c.rot_z {
+        d.push(("transform.rot_z", v_f32(c.rot_z)));
     }
     if t.scale != c.scale {
         d.push(("transform.scale", v_f3(c.scale)));
@@ -2003,8 +2033,11 @@ impl SceneData {
         self.objects
             .iter()
             .map(|o| {
-                let transform =
-                    trs(vec3(o.pos[0], o.pos[1], o.pos[2]), o.rot_y, vec3(o.scale[0], o.scale[1], o.scale[2]));
+                let transform = trs(
+                    vec3(o.pos[0], o.pos[1], o.pos[2]),
+                    vec3(o.rot_x, o.rot_y, o.rot_z),
+                    vec3(o.scale[0], o.scale[1], o.scale[2]),
+                );
                 (
                     o.id,
                     o.name.clone(),
@@ -2339,13 +2372,19 @@ fn root_transform(world: &World, instance_id: u64) -> GesTransform {
         .map(|t| {
             trs(
                 vec3(t.pos[0], t.pos[1], t.pos[2]),
-                t.rot_y,
+                vec3(t.rot_x, t.rot_y, t.rot_z),
                 vec3(t.scale[0], t.scale[1], t.scale[2]),
             )
         })
         .unwrap_or(Mat4::IDENTITY);
-    let (pos, yaw, scale) = decompose_trs(root_world * root_local.inverse());
-    GesTransform { pos: [pos.x, pos.y, pos.z], rot_y: yaw, scale: [scale.x, scale.y, scale.z] }
+    let (pos, rot, scale) = decompose_trs(root_world * root_local.inverse());
+    GesTransform {
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        scale: [scale.x, scale.y, scale.z],
+    }
 }
 
 /// Авторская запись объекта мира (idx в instances): TRS-декомпозиция
@@ -2360,14 +2399,16 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         Some(pw) => pw.inverse() * o.instance.transform,
         None => o.instance.transform,
     };
-    let (pos, yaw, scale) = decompose_trs(local);
+    let (pos, rot, scale) = decompose_trs(local);
     let m = o.instance.material;
     Some(SceneObject {
         id: o.id,
         name: o.name.clone(),
         mesh: world.meshes.name_of(o.instance.mesh).to_string(),
         pos: [pos.x, pos.y, pos.z],
-        rot_y: yaw,
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
         scale: [scale.x, scale.y, scale.z],
         material: SceneMaterial {
             albedo: z3([m.albedo.x, m.albedo.y, m.albedo.z]),
@@ -2515,7 +2556,9 @@ mod tests {
                 name: format!("Камень {i}"),
                 mesh: "cube".to_string(),
                 pos: [0.0; 3],
+                rot_x: 0.0,
                 rot_y: 0.0,
+                rot_z: 0.0,
                 scale: [1.0; 3],
                 material: SceneMaterial {
                     albedo: [0.5; 3],
@@ -2738,7 +2781,7 @@ mod tests {
         // Имитируем правку редактора: сдвиг объекта и новый цвет.
         let mut world = world;
         world.instances[2].instance.transform =
-            trs(glam::vec3(5.0, 2.0, -1.0), 0.7, glam::Vec3::ONE);
+            trs(glam::vec3(5.0, 2.0, -1.0), glam::vec3(0.0, 0.7, 0.0), glam::Vec3::ONE);
         world.instances[2].instance.material.albedo = glam::vec3(0.9, 0.1, 0.2);
 
         let scene = SceneData::from_world(&world);
@@ -2865,7 +2908,9 @@ mod tests {
                 name: "Столб".into(),
                 mesh: "cube".into(),
                 pos: [0.0; 3],
+                rot_x: 0.0,
                 rot_y: 0.0,
+                rot_z: 0.0,
                 scale: [1.0; 3],
                 material: crate::scene::SceneMaterial {
                     albedo: [0.5; 3],
@@ -2904,7 +2949,7 @@ mod tests {
             "prefabs/test.gesp".into(),
             &template,
             &[],
-            crate::world::trs(glam::vec3(3.0, 0.0, -2.0), 0.0, glam::Vec3::ONE),
+            crate::world::trs(glam::vec3(3.0, 0.0, -2.0), glam::Vec3::ZERO, glam::Vec3::ONE),
         );
         // Частица заспавнилась (демо-костёр + одна из префаба), id
         // деривирован, attach указывает на меша.
@@ -2970,5 +3015,56 @@ mod tests {
         let scene = SceneData::from_ges(doc, &AssetRegistry::empty()).unwrap();
         assert_eq!(scene.lights[0].pos, [10.0, 2.0, 5.0], "свет унаследовал позицию меша");
         assert_eq!(scene.objects[0].pos, [10.0, 0.0, 5.0], "меш — локальный TRS");
+    }
+
+    /// Этап 19: полный поворот (Эйлер YXZ) переживает round-trip через
+    /// файл: поля равны, мировая матрица восстанавливается бит-в-бит;
+    /// rot_x/rot_z = 0 в файл не пишутся (обратная совместимость дампа).
+    #[test]
+    fn tilted_object_round_trips_through_ges() {
+        let rot = glam::vec3(0.4, 0.7, -0.3);
+        let mut scene = SceneData::demo();
+        scene.objects[1].rot_x = rot.x;
+        scene.objects[1].rot_y = rot.y;
+        scene.objects[1].rot_z = rot.z;
+        let text = scene.to_ges_string(None).expect("сериализация");
+
+        // Нулевые оси демо-объектов не пишутся: литерал «rot_x:» встречается
+        // ровно один раз (у наклонённого объекта).
+        assert_eq!(text.matches("rot_x:").count(), 1, "нули не сериализуются");
+
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).expect("разбор");
+        let o = &back.objects[1];
+        assert!((o.rot_x - rot.x).abs() < 1e-6);
+        assert!((o.rot_y - rot.y).abs() < 1e-6);
+        assert!((o.rot_z - rot.z).abs() < 1e-6);
+        // Матрица из авторских полей совпадает с прямой композицией.
+        let m = crate::world::trs(
+            glam::vec3(o.pos[0], o.pos[1], o.pos[2]),
+            glam::vec3(o.rot_x, o.rot_y, o.rot_z),
+            glam::vec3(o.scale[0], o.scale[1], o.scale[2]),
+        );
+        let expected = crate::world::trs(
+            glam::vec3(0.0, 0.8, 0.0),
+            rot,
+            glam::vec3(1.6, 1.6, 1.6),
+        );
+        assert!(m.abs_diff_eq(expected, 1e-5), "{m:?} vs {expected:?}");
+    }
+
+    /// Патч по новой оси: transform.rot_x применяется (этап 19, инстансы).
+    #[test]
+    fn patch_sets_rot_x() {
+        let mut scene = SceneData::demo();
+        let id = scene.objects[1].id;
+        scene.apply_patches(
+            &[GesPatch::Set {
+                node: id,
+                prop: "transform.rot_x".into(),
+                value: serde_yaml_ng::from_str("0.25").unwrap(),
+            }],
+            &AssetRegistry::empty(),
+        );
+        assert!((scene.objects[1].rot_x - 0.25).abs() < 1e-6);
     }
 }

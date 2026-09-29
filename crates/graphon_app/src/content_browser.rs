@@ -1586,11 +1586,10 @@ fn import_scene_as_prefab(world: &mut World, session: &mut EditorSession, rel: &
             // Ключ тайла префаба — сам rel (см. entry_tiles).
             session.browser.selected = Some(info.rel.clone());
             log::info!(
-                "готово: {} (меш-нод {}, пустых схлопнуто {}, наклонов сведено {})",
+                "готово: {} (меш-нод {}, пустых схлопнуто {})",
                 info.rel,
                 info.mesh_nodes,
-                info.collapsed,
-                info.approximated
+                info.collapsed
             );
         }
         Err(e) => log::warn!("{e}"),

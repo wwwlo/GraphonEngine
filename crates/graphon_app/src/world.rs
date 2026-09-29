@@ -408,22 +408,21 @@ pub fn sun_angles(dir: Vec3) -> (f32, f32) {
     (az, el)
 }
 
-pub(crate) fn trs(translation: Vec3, rotation_y: f32, scale: Vec3) -> Mat4 {
-    // T · R(y) · S — без кватернионов glam-scale-axis-angle для читаемости.
-    let (s, c) = rotation_y.sin_cos();
-    let rot = Mat4::from_cols_array_2d(&[
-        [c, 0.0, -s, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [s, 0.0, c, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    Mat4::from_translation(translation) * rot * Mat4::from_scale(scale)
+/// TRS-композиция: T · Ry·Rx·Rz · S (эйлеров порядок YXZ — канонический,
+/// обратим с [`crate::scene::decompose_trs`]). Компоненты rotation —
+/// (x, y, z) в радианах.
+pub(crate) fn trs(translation: Vec3, rotation: Vec3, scale: Vec3) -> Mat4 {
+    Mat4::from_translation(translation)
+        * Mat4::from_rotation_y(rotation.y)
+        * Mat4::from_rotation_x(rotation.x)
+        * Mat4::from_rotation_z(rotation.z)
+        * Mat4::from_scale(scale)
 }
 
 /// Траектория прыгающего куба (движущийся объект для velocity/TAA).
 pub fn moving_cube_transform(t: f32) -> Mat4 {
     let p = vec3(2.2 * (0.9 * t).sin(), 0.85 + 0.65 * (2.2 * t).sin().abs(), 1.6 * (0.9 * t).cos());
-    trs(p, t, vec3(0.9, 0.9, 0.9))
+    trs(p, vec3(0.0, t, 0.0), vec3(0.9, 0.9, 0.9))
 }
 
 /// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).
@@ -807,7 +806,7 @@ impl World {
             let t = &inst.transform;
             let m = trs(
                 vec3(t.pos[0], t.pos[1], t.pos[2]),
-                t.rot_y,
+                vec3(t.rot_x, t.rot_y, t.rot_z),
                 vec3(t.scale[0], t.scale[1], t.scale[2]),
             );
             if let Err(e) = world.spawn_prefab_ref(inst.id, &inst.source, &inst.name, m, &inst.patches) {
@@ -1449,7 +1448,7 @@ impl World {
             let id = id_map[&o.id];
             let local = trs(
                 vec3(o.pos[0], o.pos[1], o.pos[2]),
-                o.rot_y,
+                vec3(o.rot_x, o.rot_y, o.rot_z),
                 vec3(o.scale[0], o.scale[1], o.scale[2]),
             );
             let world_local = if o.parent.is_none() {
@@ -1772,7 +1771,7 @@ impl World {
             .map(|t| {
                 trs(
                     vec3(t.pos[0], t.pos[1], t.pos[2]),
-                    t.rot_y,
+                    vec3(t.rot_x, t.rot_y, t.rot_z),
                     vec3(t.scale[0], t.scale[1], t.scale[2]),
                 )
             })
@@ -1834,7 +1833,9 @@ impl World {
                     // Трансформ корня живёт в instance.transform — исключаем
                     // его из диффа, чтобы не плодить фиктивные set-патчи.
                     a.pos = t.pos;
+                    a.rot_x = t.rot_x;
                     a.rot_y = t.rot_y;
+                    a.rot_z = t.rot_z;
                     a.scale = t.scale;
                 }
                 crate::scene::diff_object(t, &a)
@@ -1915,7 +1916,7 @@ impl World {
         if let Some(t) = inst.template.objects.iter().find(|o| o.id == link.template_id) {
             let local = trs(
                 vec3(t.pos[0], t.pos[1], t.pos[2]),
-                t.rot_y,
+                vec3(t.rot_x, t.rot_y, t.rot_z),
                 vec3(t.scale[0], t.scale[1], t.scale[2]),
             );
             let world_local = if t.parent.is_none() { itr * local } else { local };
@@ -2026,9 +2027,11 @@ impl World {
                     // корня не размазываются по инстансам при apply.
                     if *sid == inst.root_entity {
                         let root_world = self.instances[idx].instance.transform;
-                        let (p, yaw, s) = crate::scene::decompose_trs(itr_inv * root_world);
+                        let (p, rot, s) = crate::scene::decompose_trs(itr_inv * root_world);
                         o.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
-                        o.rot_y = yaw;
+                        o.rot_x = crate::scene::z(rot.x);
+                        o.rot_y = crate::scene::z(rot.y);
+                        o.rot_z = crate::scene::z(rot.z);
                         o.scale = [s.x, s.y, s.z];
                     }
                     objects.push(o);
@@ -2257,7 +2260,7 @@ impl World {
             let s = 0.12 + rng.unit() * 0.4;
             let mesh = if rng.unit() < 0.5 { MeshId::CUBE } else { MeshId::SPHERE };
             let y = if mesh == MeshId::SPHERE { s * 0.8 } else { s * 0.5 };
-            let transform = trs(vec3(x, y, z), rng.unit() * std::f32::consts::TAU, vec3(
+            let transform = trs(vec3(x, y, z), vec3(0.0, rng.unit() * std::f32::consts::TAU, 0.0), vec3(
                 s * (0.8 + rng.unit() * 0.4),
                 s,
                 s * (0.8 + rng.unit() * 0.4),

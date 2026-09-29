@@ -28,6 +28,7 @@ nodes:
   - id: 911
     name: "Кристалл напрямую"
     kind: mesh
-    transform: { pos: [1.8, 0.0, 0.0], rot_y: -0.4 }
+    # Этап 19: полный поворот по Эйлеру (YXZ) — кристалл наклонён по трём осям.
+    transform: { pos: [1.8, 0.0, 0.0], rot_x: 0.35, rot_y: -0.4, rot_z: 0.2 }
     mesh:
       source: { uid: 8267678985515251729, path: "meshes/crystal.gltf#Crystal" }
