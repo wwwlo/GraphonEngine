@@ -49,6 +49,7 @@ fn template_settings() -> GesSettings {
             ground_gain: 0.08,
         },
         audio: Default::default(),
+        physics: Default::default(),
     }
 }
 

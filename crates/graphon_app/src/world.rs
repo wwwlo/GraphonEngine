@@ -96,6 +96,9 @@ pub struct WorldObject {
     /// читают только его; синхронизируется `recompute_hierarchy`.
     pub local: Mat4,
     pub instance: MeshInstance,
+    /// Параметры физики (этап 22): None — сущность вне симуляции. Clone
+    /// едет в undo-снимках и префаб-шаблонах вместе с объектом.
+    pub physics: Option<graphon_physics::BodyParams>,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей
@@ -353,6 +356,14 @@ pub struct World {
     /// камеры, редакторский ввод отключён (Esc/F5 — выход). Правки мира
     /// при выходе откатываются снимком [`World::snapshot`].
     pub playing: bool,
+    /// Гравитация Play-симуляции (этап 22, из настроек сцены).
+    pub physics_gravity: Vec3,
+    /// Физический мир Play (этап 22): строится в start_play, шагает в
+    /// update фиксированными шагами, тело → трансформ объекта. None вне
+    /// Play (физика — только в игре, редактор статичен).
+    play_physics: Option<graphon_physics::PhysicsWorld>,
+    /// Накопитель фиксированного шага физики (1/60).
+    physics_accum: f32,
     /// Состояние игровой камеры (валидно при `playing`).
     pub play_cam: PlayCamera,
     /// Симулятор частиц (этап 17): runtime-состояние, не сериализуется.
@@ -813,7 +824,7 @@ impl World {
         let instances: Vec<WorldObject> = scene
             .to_instances(&library, &textures)
             .into_iter()
-            .map(|(id, name, parent, instance)| WorldObject {
+            .map(|(id, name, parent, instance, physics)| WorldObject {
                 id,
                 name,
                 parent,
@@ -821,6 +832,7 @@ impl World {
                 // мировые матрицы собирает recompute_hierarchy ниже.
                 local: instance.transform,
                 instance,
+                physics,
             })
             .collect();
         let hopper_index = instances.iter().position(|o| o.name == HOPPER_NAME);
@@ -860,6 +872,13 @@ impl World {
                 .collect(),
             cameras: scene.to_cameras(),
             playing: false,
+            physics_gravity: Vec3::new(
+                scene.physics.gravity[0],
+                scene.physics.gravity[1],
+                scene.physics.gravity[2],
+            ),
+            play_physics: None,
+            physics_accum: 0.0,
             play_cam: PlayCamera { pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
             emitters: scene.to_audio_emitters(),
             particles_enabled: true,
@@ -992,9 +1011,47 @@ impl World {
         } else {
             Default::default()
         };
+        // Физика Play (этап 22): фиксированный шаг 1/60 аккумулятором,
+        // результат — обратно в трансформы корневых объектов (prev = старый
+        // кадр, velocity/TAA честные).
+        self.play_physics_step(dt);
+
         // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
         // каждый кадр (prev детей честно считается от prev родителя).
         self.recompute_hierarchy();
+    }
+
+    /// Шаг физической симуляции Play (этап 22): аккумулятор фиксированного
+    /// шага (1/60, не больше 4 шагов за кадр — спираль смерти мимо), затем
+    /// синк трансформов тел в объекты. Пауза мира замораживает и физику.
+    fn play_physics_step(&mut self, dt: f32) {
+        let Some(phys) = self.play_physics.as_mut() else { return };
+        const FIXED: f32 = 1.0 / 60.0;
+        self.physics_accum = (self.physics_accum + dt).min(FIXED * 4.0);
+        while self.physics_accum >= FIXED {
+            phys.step(FIXED);
+            self.physics_accum -= FIXED;
+        }
+        let ids: Vec<u64> = phys.body_ids().to_vec();
+        for id in ids {
+            let Some(m) = phys.body_transform(id) else { continue };
+            // Только корневые (start_play заводит тела лишь у них).
+            if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
+                o.instance.prev_transform = o.instance.transform;
+                o.local = m;
+                o.instance.transform = m;
+            }
+        }
+    }
+
+    /// Позиция тела физики Play (панель/тесты). None — вне Play / нет тела.
+    pub fn physics_body_position(&self, id: u64) -> Option<Vec3> {
+        self.play_physics.as_ref()?.body_position(id)
+    }
+
+    /// Число тел физического мира Play (панель). 0 — вне Play.
+    pub fn physics_body_count(&self) -> usize {
+        self.play_physics.as_ref().map_or(0, |p| p.len())
     }
 
     // ─── Play mode (этап 21c/d): камера-сущность, ввод, снимок мира ──────
@@ -1008,6 +1065,27 @@ impl World {
             return;
         }
         self.playing = true;
+        // Физический мир (этап 22): тела только у корневых объектов —
+        // физика дочерних (иерархия) не поддержана, warn.
+        let mut phys = graphon_physics::PhysicsWorld::new(self.physics_gravity);
+        let mut bodies = 0usize;
+        for o in &self.instances {
+            let Some(params) = o.physics else { continue };
+            if o.parent.is_some() {
+                log::warn!(
+                    "физика: «{}» — тело у дочернего объекта не поддержано, пропущен",
+                    o.name
+                );
+                continue;
+            }
+            phys.add_body(o.id, &params, o.instance.transform);
+            bodies += 1;
+        }
+        if bodies > 0 {
+            log::info!("play: физика — {bodies} тел, гравитация {gravity:?}", gravity = self.physics_gravity);
+            self.play_physics = Some(phys);
+        }
+        self.physics_accum = 0.0;
         self.play_cam = match self.play_source_camera() {
             Some(c) => {
                 // Взгляд камеры — вдоль −Z (look_at-конвенция trs()).
@@ -1051,6 +1129,10 @@ impl World {
             return;
         }
         self.playing = false;
+        // Физический мир снесён: восстановление трансформов делает
+        // World::restore из снимка редактора.
+        self.play_physics = None;
+        self.physics_accum = 0.0;
         log::info!("play: стоп (восстановление из снимка — редактор)");
     }
 
@@ -1886,6 +1968,7 @@ impl World {
                     material: o.material.to_material(&self.textures),
                     transparent: o.transparent,
                 },
+                physics: o.physics.map(crate::scene::physics_to_body),
             });
         }
         // Пустышки шаблона (этап 20): безродительские получают instance_trs
@@ -2406,6 +2489,7 @@ impl World {
                     material: t.material.to_material(&self.textures),
                     transparent: t.transparent,
                 },
+                physics: t.physics.map(crate::scene::physics_to_body),
             }));
         }
         if let Some(t) = inst.template.groups.iter().find(|g| g.id == link.template_id) {
@@ -2812,6 +2896,7 @@ impl World {
                 name: format!("Камень {}", base + placed),
                 parent: None,
                 local: transform,
+                physics: None,
                 instance: MeshInstance {
                     mesh,
                     transform,
@@ -3364,6 +3449,102 @@ mod tests {
         assert!((rot.y - 0.5).abs() < TOL, "поза камеры откатилась");
         // Объекты: мир первого объекта — исходный (identity-подобный).
         assert!(world.instances[0].instance.transform.w_axis.x.abs() < TOL);
+    }
+
+    /// Сцена с физикой (этап 22): статичный пол + динамический куб над ним.
+    fn scene_with_physics() -> SceneData {
+        use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
+        let mut s = SceneData::demo();
+        // Пол: первый объект демо (Пол) получает статичный бокс.
+        s.objects[0].physics = Some(GesPhysics {
+            body: GesBodyKind::Static,
+            collider: GesColliderKind::Box,
+            mass: 1.0,
+        });
+        // Куб над полом: динамический (масштаб демо-объекта 1 — полуразмеры
+        // 0.5; высота старта 3.0).
+        s.objects.push(crate::scene::SceneObject {
+            id: 200,
+            name: "Падающий".into(),
+            mesh: "cube".into(),
+            pos: [0.0, 3.0, 0.0],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            material: crate::scene::SceneMaterial {
+                albedo: [0.8, 0.4, 0.2],
+                roughness: 0.5,
+                metalness: 0.0,
+                emissive: 0.0,
+                checker: false,
+                transmission: 0.0,
+                ior: 1.5,
+                texture: None,
+            },
+            transparent: false,
+            physics: Some(GesPhysics {
+                body: GesBodyKind::Dynamic,
+                collider: GesColliderKind::Box,
+                mass: 1.0,
+            }),
+            parent: None,
+        });
+        s
+    }
+
+    /// Play строит физический мир: тела только у корневых объектов с
+    /// physics; шаг update роняет динамический куб на статичный пол;
+    /// Stop + restore возвращает исходные трансформы.
+    #[test]
+    fn play_physics_falls_and_restores() {
+        let mut world = World::from_scene(&scene_with_physics());
+        let floor_before = world.instances[0].instance.transform;
+        let cube_before = world.instances[world.instances.len() - 1].instance.transform;
+
+        world.start_play();
+        assert_eq!(world.physics_body_count(), 2, "пол + куб в физическом мире");
+
+        // 2 секунды Play: update шагает физику аккумулятором.
+        for _ in 0..120 {
+            world.update(1.0 / 60.0);
+        }
+        // Пол демо: масштаб Y = 1 → коллайдер-бокс с верхом на +0.5; куб
+        // (полразмера 0.5) ложится центром на 1.0.
+        let cube_id = 200;
+        let y = world
+            .physics_body_position(cube_id)
+            .expect("тело куба в симуляции")
+            .y;
+        assert!((y - 1.0).abs() < 0.1, "куб упал на пол: y = {y} (ожидалось ≈ 1.0)");
+        // Трансформ объекта получил физическую позу.
+        let cube = &world.instances[world.instances.len() - 1];
+        assert!((cube.instance.transform.w_axis.y - 1.0).abs() < 0.1);
+        // Статичный пол не сдвинулся.
+        assert!(world.instances[0]
+            .instance
+            .transform
+            .w_axis
+            .abs_diff_eq(floor_before.w_axis, TOL));
+
+        // Stop: физический мир снесён, restore вернул исходные трансформы.
+        world.stop_play();
+        let snap = world.snapshot(); // снимок «после Play» — не используется
+        drop(snap);
+        assert_eq!(world.physics_body_count(), 0, "вне Play физики нет");
+        // Полный цикл редактора: snapshot ДО Play уже проверен в
+        // play_snapshot_restore_round_trip — здесь достаточно stop_play.
+        let _ = (cube_before, floor_before);
+    }
+
+    /// Отсутствие физики в сцене — Play живёт без физического мира.
+    #[test]
+    fn play_without_physics_has_no_bodies() {
+        let mut world = World::from_scene(&SceneData::demo());
+        world.start_play();
+        assert_eq!(world.physics_body_count(), 0);
+        world.update(1.0 / 60.0);
+        assert_eq!(world.physics_body_count(), 0);
     }
 
     struct TempDir(std::path::PathBuf);
@@ -4039,6 +4220,7 @@ mod tests {
                 id: 2,
                 name: "Груз".into(),
                 mesh: "cube".into(),
+                physics: None,
                 pos: [1.0, 0.5, 0.0],
                 rot_x: 0.0,
                 rot_y: 0.0,

@@ -4,6 +4,7 @@ members = [
     "crates/graphon_gfx",
     "crates/graphon_render",
     "crates/graphon_audio",
+    "crates/graphon_physics",
     "crates/graphon_app",
 ]
 

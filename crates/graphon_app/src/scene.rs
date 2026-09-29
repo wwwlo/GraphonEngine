@@ -76,6 +76,8 @@ pub struct SceneData {
     pub cameras: Vec<SceneCameraNode>,
     /// Инстансы префабов (этап 14b).
     pub instances: Vec<SceneInstance>,
+    /// Настройки физики (этап 22): гравитация Play-симуляции.
+    pub physics: ScenePhysicsSettings,
 }
 
 /// Новый стабильный id сущности (реэкспорт реестра — единая точка).
@@ -119,6 +121,8 @@ pub struct SceneObject {
     pub material: SceneMaterial,
     /// Прозрачный (стекло): рисуется в forward-пассе.
     pub transparent: bool,
+    /// Физика ноды (этап 22): None — сущность вне симуляции.
+    pub physics: Option<GesPhysics>,
     /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
     /// имя/индекс: переименования и перестановки его не ломают.
     pub parent: Option<u64>,
@@ -342,6 +346,8 @@ pub struct GesSettings {
     pub ambient: SceneAmbient,
     #[serde(default)]
     pub audio: SceneAudioSettings,
+    #[serde(default, skip_serializing_if = "is_default_physics")]
+    pub physics: ScenePhysicsSettings,
 }
 
 /// Нода дерева .ges: тип задаёт обязательный payload-раздел, вложенность —
@@ -368,6 +374,8 @@ pub struct GesNode {
     pub particles: Option<GesParticles>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<GesCamera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<GesPhysics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<GesInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -585,6 +593,84 @@ fn default_cam_speed() -> f32 {
 
 fn default_cam_sensitivity() -> f32 {
     DEFAULT_CAM_SENSITIVITY
+}
+
+/// Вид тела физики (payload `physics.body`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GesBodyKind {
+    /// Не двигается, коллизии держит (пол, стены).
+    #[default]
+    Static,
+    /// Движется под силами (гравитация).
+    Dynamic,
+    /// Движется скриптом (платформы, персонаж — этап 23).
+    Kinematic,
+}
+
+/// Форма коллайдера (payload `physics.collider`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GesColliderKind {
+    /// Полуразмеры = масштаб ноды × 0.5.
+    #[default]
+    Box,
+    /// Радиус = 0.5 × максимальный масштаб ноды.
+    Sphere,
+    /// Капсула (персонажи).
+    Capsule,
+}
+
+/// Физика ноды в файле (этап 22): вид тела + коллайдер + масса. Дефолты
+/// не пишутся: `physics: {body: dynamic}` = динамический бокс 1 кг.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct GesPhysics {
+    #[serde(default)]
+    pub body: GesBodyKind,
+    #[serde(default)]
+    pub collider: GesColliderKind,
+    #[serde(default = "default_mass", skip_serializing_if = "is_one_f")]
+    pub mass: f32,
+}
+
+impl Default for GesPhysics {
+    fn default() -> Self {
+        Self { body: GesBodyKind::default(), collider: GesColliderKind::default(), mass: 1.0 }
+    }
+}
+
+fn default_mass() -> f32 {
+    1.0
+}
+
+fn is_one_f(v: &f32) -> bool {
+    *v == 1.0
+}
+
+/// Настройки физики сцены: гравитация (м/с²). Дефолт не пишется —
+/// demo.ges остаётся байт-в-байт.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ScenePhysicsSettings {
+    #[serde(default = "default_gravity", skip_serializing_if = "is_zero_gravity")]
+    pub gravity: [f32; 3],
+}
+
+impl Default for ScenePhysicsSettings {
+    fn default() -> Self {
+        Self { gravity: default_gravity() }
+    }
+}
+
+pub(crate) fn default_gravity() -> [f32; 3] {
+    [0.0, -9.81, 0.0]
+}
+
+fn is_zero_gravity(v: &[f32; 3]) -> bool {
+    *v == default_gravity()
+}
+
+fn is_default_physics(v: &ScenePhysicsSettings) -> bool {
+    *v == ScenePhysicsSettings::default()
 }
 
 /// Ссылка на ассет: uid + путь относительно корня assets/ (этап 14a,
@@ -971,6 +1057,7 @@ impl SceneData {
                 scale,
                 material: material.clone(),
                 transparent,
+                physics: None,
                 parent: None,
             }
         };
@@ -1131,6 +1218,7 @@ impl SceneData {
             groups: Vec::new(),
             cameras: Vec::new(),
             instances: Vec::new(),
+            physics: ScenePhysicsSettings::default(),
         };
         // Сквозные стабильные id: объекты 1..=9, свет 10..=19.
         for (i, o) in scene.objects.iter_mut().enumerate() {
@@ -1319,6 +1407,7 @@ impl SceneData {
                     rot_z: z(c.rot_z),
                     scale: [1.0; 3],
                 },
+                physics: None,
                 mesh: None,
                 light: None,
                 decal: None,
@@ -1350,6 +1439,7 @@ impl SceneData {
                 particles: None,
                 instance: None,
                 camera: None,
+                physics: None,
                 children: Vec::new(),
             });
         }
@@ -1371,6 +1461,7 @@ impl SceneData {
                 particles: None,
                 instance: None,
                 camera: None,
+                physics: None,
                 children: Vec::new(),
             });
         }
@@ -1386,6 +1477,7 @@ impl SceneData {
                     decal: None,
                 instance: None,
                 camera: None,
+                physics: None,
                 audio: Some(GesAudio {
                         buffer: asset_ref(&e.buffer, assets),
                         gain: e.gain,
@@ -1432,6 +1524,7 @@ impl SceneData {
                 }),
                 instance: None,
                 camera: None,
+                physics: None,
                 children: Vec::new(),
             };
             let mut node = Some(node);
@@ -1461,6 +1554,7 @@ impl SceneData {
                 audio: None,
                 particles: None,
                 camera: None,
+                physics: None,
                 instance: Some(GesInstance {
                     source: inst.source.clone(),
                     patches: inst.patches.clone(),
@@ -1476,6 +1570,7 @@ impl SceneData {
                 sun: self.sun,
                 ambient: self.ambient,
                 audio: self.audio_settings.clone(),
+                physics: self.physics,
             },
             nodes,
         }
@@ -1507,6 +1602,7 @@ impl SceneData {
             groups: Vec::new(),
             cameras: Vec::new(),
             instances: Vec::new(),
+            physics: doc.settings.physics,
         };
         let mut used: HashSet<u64> = HashSet::new();
         walk_nodes(
@@ -1582,6 +1678,7 @@ fn tree_node(
                     scale: z3(o.scale),
                 },
                 instance: None,
+                physics: o.physics,
                 mesh: Some(GesMesh {
                     source: mesh_ref(&o.mesh, assets),
                     transparent: o.transparent,
@@ -1643,6 +1740,7 @@ fn tree_node(
                 audio: None,
                 particles: None,
                 camera: None,
+                physics: None,
                 children,
             }
         }
@@ -1758,6 +1856,7 @@ fn walk_nodes(
                     scale: t.scale,
                     material: scene_material(&mesh.material, reg),
                     transparent: mesh.transparent,
+                    physics: n.physics,
                     parent: parent_obj.filter(|p| *p != id),
                 });
                 walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
@@ -1976,6 +2075,17 @@ impl SceneData {
                         v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
                     };
                 }
+                // Физика — атомарный блоб (как particles.params); Null снимает.
+                "physics" => {
+                    if value.is_null() {
+                        o.physics = None;
+                    } else {
+                        match serde_yaml_ng::from_value::<GesPhysics>(value.clone()) {
+                            Ok(p) => o.physics = Some(p),
+                            Err(e) => log::warn!("патч physics: {e}"),
+                        }
+                    }
+                }
                 _ => log::warn!("патч: неизвестное свойство объекта «{prop}» (id {id})"),
             }
             return;
@@ -2090,6 +2200,7 @@ impl SceneData {
             groups: Vec::new(),
             cameras: Vec::new(),
             instances: Vec::new(),
+            physics: ScenePhysicsSettings::default(),
         };
         let mut used = HashSet::new();
         walk_nodes(
@@ -2432,7 +2543,7 @@ impl SceneData {
         &self,
         library: &MeshLibrary,
         textures: &TextureLibrary,
-    ) -> Vec<(u64, String, Option<u64>, MeshInstance)> {
+    ) -> Vec<(u64, String, Option<u64>, MeshInstance, Option<graphon_physics::BodyParams>)> {
         self.objects
             .iter()
             .map(|o| {
@@ -2452,6 +2563,7 @@ impl SceneData {
                         material: o.material.to_material(textures),
                         transparent: o.transparent,
                     },
+                    o.physics.map(physics_to_body),
                 )
             })
             .collect()
@@ -2718,6 +2830,12 @@ impl SceneData {
                 .filter(|c| !world.is_prefab_linked(EntityId::Camera(c.id)))
                 .map(author_camera)
                 .collect(),
+            // Физика (этап 22): гравитация сцены.
+            physics: ScenePhysicsSettings { gravity: [
+                z(world.physics_gravity.x),
+                z(world.physics_gravity.y),
+                z(world.physics_gravity.z),
+            ] },
             audio_settings: SceneAudioSettings {
                 master_gain: z(world.audio.master_gain),
                 doppler_factor: z(world.audio.doppler_factor),
@@ -2784,6 +2902,7 @@ pub(crate) fn content_scene(
         groups,
         cameras,
         instances: Vec::new(),
+        physics: ScenePhysicsSettings::default(),
     }
 }
 
@@ -2865,6 +2984,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
             },
         },
         transparent: o.instance.transparent,
+        physics: o.physics.map(body_to_physics),
         parent: o.parent,
     })
 }
@@ -2946,6 +3066,42 @@ pub(crate) fn author_particles(pn: &ParticlesNode) -> SceneParticles {
         attach: pn.attach,
         pos: z3([pn.pos.x, pn.pos.y, pn.pos.z]),
         params: pn.params.clone(),
+    }
+}
+
+/// Обратная конверсия: параметры симуляции → файловое зеркало (этап 22).
+pub(crate) fn body_to_physics(b: graphon_physics::BodyParams) -> GesPhysics {
+    use graphon_physics::{BodyKind, ColliderKind};
+    GesPhysics {
+        body: match b.kind {
+            BodyKind::Static => GesBodyKind::Static,
+            BodyKind::Dynamic => GesBodyKind::Dynamic,
+            BodyKind::Kinematic => GesBodyKind::Kinematic,
+        },
+        collider: match b.collider {
+            ColliderKind::Box => GesColliderKind::Box,
+            ColliderKind::Sphere => GesColliderKind::Sphere,
+            ColliderKind::Capsule => GesColliderKind::Capsule,
+        },
+        mass: b.mass,
+    }
+}
+
+/// Конверсия файлового зеркала физики в параметры симуляции (этап 22).
+pub(crate) fn physics_to_body(g: GesPhysics) -> graphon_physics::BodyParams {
+    use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+    BodyParams {
+        kind: match g.body {
+            GesBodyKind::Static => BodyKind::Static,
+            GesBodyKind::Dynamic => BodyKind::Dynamic,
+            GesBodyKind::Kinematic => BodyKind::Kinematic,
+        },
+        collider: match g.collider {
+            GesColliderKind::Box => ColliderKind::Box,
+            GesColliderKind::Sphere => ColliderKind::Sphere,
+            GesColliderKind::Capsule => ColliderKind::Capsule,
+        },
+        mass: g.mass,
     }
 }
 
@@ -3052,6 +3208,61 @@ mod tests {
         assert_eq!(back.cameras, scene.cameras);
     }
 
+    /// Физика (этап 22): payload round-trip бит-в-бит; дефолтные поля не
+    /// пишутся; demo-сцена без физики не тянет секцию settings.physics.
+    #[test]
+    fn physics_round_trip_and_defaults() {
+        let scene = scene_with_camera();
+        // Демо-объекты без физики — physics: нигде не пишется.
+        let demo_text = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!demo_text.contains("physics:"), "demo.ges без физики");
+        // «gravity» в demo-файле живёт в параметрах частиц — дефолтную
+        // гравитацию сцены проверяем разбором, не подстрокой.
+        let demo_back = SceneData::from_ges_str(&demo_text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(demo_back.physics, ScenePhysicsSettings::default());
+
+        // Объект с физикой: полный payload.
+        let mut s = scene_with_camera();
+        s.objects[0].physics = Some(GesPhysics {
+            body: GesBodyKind::Dynamic,
+            collider: GesColliderKind::Sphere,
+            mass: 2.5,
+        });
+        // Гравитация не по умолчанию — секция появляется.
+        s.physics.gravity = [0.0, -3.0, 0.0];
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("physics:"), "гравитация пишется при не-дефолте");
+        assert!(text.contains("body: dynamic") && text.contains("collider: sphere"));
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].physics, s.objects[0].physics);
+        assert_eq!(back.physics.gravity, [0.0, -3.0, 0.0]);
+        // Повторная запись — бит-в-бит.
+        assert_eq!(text, back.to_ges_string(None).unwrap());
+    }
+
+    /// Патч physics — атомарный блок: set меняет целиком, Null снимает.
+    #[test]
+    fn physics_patch_set_and_clear() {
+        let mut s = SceneData::demo();
+        let yaml = "body: dynamic\ncollider: capsule\nmass: 4.0";
+        let value: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).expect("yaml физики");
+        s.apply_patch(
+            &GesPatch::Set { node: 1, prop: "physics".into(), value },
+            &AssetRegistry::empty(),
+        );
+        let p = s.objects[0].physics.expect("физика назначена");
+        assert_eq!(p.body, GesBodyKind::Dynamic);
+        assert_eq!(p.collider, GesColliderKind::Capsule);
+        assert_eq!(p.mass, 4.0);
+        // Null снимает.
+        s.apply_patch(
+            &GesPatch::Set { node: 1, prop: "physics".into(), value: Value::Null },
+            &AssetRegistry::empty(),
+        );
+        assert!(s.objects[0].physics.is_none());
+    }
+
     /// Патчи адресуют камеру по id: transform.pos и camera.fov правятся,
     /// неизвестное свойство — warn (не паника).
     #[test]
@@ -3124,6 +3335,7 @@ mod tests {
                 id: 1000 + i as u64,
                 name: format!("Камень {i}"),
                 mesh: "cube".to_string(),
+                physics: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,
@@ -3476,6 +3688,7 @@ mod tests {
                 id: 1,
                 name: "Столб".into(),
                 mesh: "cube".into(),
+                physics: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,

@@ -708,7 +708,7 @@ Transform-only нода иерархии (аналог dummy Unigine): груп�
   полёт/взгляд/спринт play_update, snapshot/restore, спавн/удаление/undo/
   слоты/авторинг камеры в редакторе.
 
-## Этап 22 — физика (rapier3d) — план
+## Этап 22 — физика (rapier3d) — готов
 
 Новый крейт `graphon_physics` над rapier3d (чистый Rust, без линковки).
 Компоненты `collider` (box/sphere/capsule/trimesh из .gem) и `rigidbody`
@@ -718,6 +718,42 @@ Play, фиксированный шаг 1/60 аккумулятором, син�
 KinematicCharacterController + FpsController поверх InputState 21b.
 Gameplay-raycast API отдельно от рендерного BVH. Панель «Физика»
 (гравитация), undo на правки компонентов.
+
+Реализовано (2026-09-29):
+
+- **крейт graphon_physics** (workspace): обёртка `PhysicsWorld` над
+  rapier3d 0.24 (чистый Rust; nalgebra — через реэкспорт `rapier3d::na`,
+  версии совпадают). API — glam: `add_body/remove_body` по стабильным
+  id сущностей, `step` (детерминированный f32), `body_transform`,
+  `cast_ray` (gameplay-рейкаст отдельно от рендерного BVH). Подсистемы
+  пайплайна (islands/broad/narrow/joints/CCD/query) живут в мире
+  постоянно. Коллайдеры — box/sphere/capsule, размеры из масштаба ноды;
+  тела static/dynamic/kinematic.
+- **формат .ges**: payload ноды `physics: {body, collider, mass}`
+  (дефолты не пишутся: `physics: {}` = статичный бокс 1 кг) + секция
+  `settings.physics.gravity` (дефолт (0,−9.81,0) не пишется — demo.ges
+  байт-в-байт). Зеркала: `GesPhysics`/`GesBodyKind`/`GesColliderKind`,
+  конверсии `physics_to_body`/`body_to_physics`. Патч set по prop
+  `physics` — атомарный блоб, Null снимает. В префаб-шаблонах физика
+  копируется (спавн/revert).
+- **мир**: `WorldObject.physics` (Option) — едет в undo-снимках и
+  префабах автоматически; `World.physics_gravity` из сцены. Play:
+  `start_play` строит `PhysicsWorld` из корневых объектов с физикой
+  (дочерние — warn, не поддержано), `update` шагает фиксированно 1/60
+  аккумулятором (макс 4 шага за кадр) и пишет позы тел обратно в
+  трансформы (prev = прошлый кадр — velocity/TAA честные); `stop_play`
+  сносит мир, restore возвращает трансформы. Вне Play физики нет.
+- **UI**: «Сведения» — секция «Физика» (тело/коллайдер/масса,
+  «＋ Физика»/«Убрать», undo через push_entity_edit); тулбар — счётчик
+  тел Play + правка гравитации (напрямую + touch, как огни).
+- Смоук: `GRAPHON_PLAY=1 GRAPHON_SETTLE=120` — синий динамический куб
+  из `play_smoke.ges` падает с 3.5 и ложится у глиняного
+  (`artifacts/physics_smoke_landed.png`).
+- Тесты: 277 workspace. graphon_physics: падение на пол, рейкаст
+  (дистанция/нормаль/id), столкновение пары (стопка или разъезд),
+  remove_body, сфера. graphon_app: round-trip payload + гравитация,
+  патчи set/Null, Play-симуляция (упал/лежит/статика на месте),
+  restore, Play без физики.
 
 ## Этап 23 — геймплей-слой — план
 

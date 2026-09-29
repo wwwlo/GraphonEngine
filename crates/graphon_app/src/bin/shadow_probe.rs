@@ -116,6 +116,7 @@ fn main() {
                     name: format!("Плашка {d}"),
                     parent: None,
                     local: m,
+                    physics: None,
                     instance: graphon_app::world::MeshInstance {
                         mesh: MeshId::CUBE,
                         transform: m,

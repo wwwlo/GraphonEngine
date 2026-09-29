@@ -688,6 +688,7 @@ mod tests {
             name: name.to_string(),
             parent,
             local: t,
+            physics: None,
             instance: MeshInstance {
                 mesh: MeshId::CUBE,
                 transform: t,

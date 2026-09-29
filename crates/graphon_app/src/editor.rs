@@ -365,6 +365,13 @@ impl EditorUi {
                     ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
                     ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
                     ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
+                    // Физика (этап 22): гравитация Play — правки напрямую
+                    // + touch (как огни, этап 6); тела считаются в Play.
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Физика: {} тел (Play)", world.physics_body_count()));
+                    });
+                    dirty_gravity_ui(ui, world);
                     if ui
                         .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))
                         .clicked()
@@ -1427,6 +1434,8 @@ impl EditorSession {
                 material: MaterialSnapshot::default(),
                 transparent: false,
             },
+            // Спавн без физики: включается в «Сведениях».
+            physics: None,
         };
         let idx = world.instances.len();
         world.instances.push(obj.clone());
@@ -2536,6 +2545,15 @@ fn world_transform_of_parent(world: &World, parent: Option<u64>) -> Option<glam:
     world.world_transform_of(parent?)
 }
 
+/// Правка гравитации Play (этап 22): главный тулбар, без undo (как огни).
+fn dirty_gravity_ui(ui: &mut egui::Ui, world: &mut World) {
+    let mut g = world.physics_gravity;
+    if drag_vec3(ui, "Гравитация", &mut g, 0.1) {
+        world.physics_gravity = g;
+        world.touch();
+    }
+}
+
 /// Инспектор камеры (этап 21a): имя, трансформ, проекция, поведение Play.
 pub(crate) fn inspect_camera(
     ui: &mut egui::Ui,
@@ -2757,6 +2775,74 @@ pub(crate) fn inspect_object(
             world.textures.name_of(mat.texture).to_string()
         }
     ));
+    // Физика (этап 22): вид тела, коллайдер, масса; добавление/снятие —
+    // те же undo-команды, что у прочих полей (push_entity_edit).
+    ui.separator();
+    ui.label("Физика");
+    let mut physics = before.physics;
+    let mut dirty_physics = false;
+    match physics.as_mut() {
+        Some(params) => {
+            use graphon_physics::{BodyKind, ColliderKind};
+            ui.horizontal(|ui| {
+                ui.label("Тело");
+                let kinds = [
+                    (BodyKind::Static, "static"),
+                    (BodyKind::Dynamic, "dynamic"),
+                    (BodyKind::Kinematic, "kinematic"),
+                ];
+                let body_combo = egui::ComboBox::from_id_salt("phys_body")
+                    .selected_text(kinds
+                        .iter()
+                        .find(|(k, _)| *k == params.kind)
+                        .map(|(_, t)| *t)
+                        .unwrap_or("?"))
+                    .show_ui(ui, |ui| {
+                        for (k, t) in kinds {
+                            ui.selectable_value(&mut params.kind, k, t);
+                        }
+                    });
+                dirty_physics |= body_combo.response.changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Коллайдер");
+                let shapes = [
+                    (ColliderKind::Box, "box"),
+                    (ColliderKind::Sphere, "sphere"),
+                    (ColliderKind::Capsule, "capsule"),
+                ];
+                let shape_combo = egui::ComboBox::from_id_salt("phys_collider")
+                    .selected_text(shapes
+                        .iter()
+                        .find(|(k, _)| *k == params.collider)
+                        .map(|(_, t)| *t)
+                        .unwrap_or("?"))
+                    .show_ui(ui, |ui| {
+                        for (k, t) in shapes {
+                            ui.selectable_value(&mut params.collider, k, t);
+                        }
+                    });
+                dirty_physics |= shape_combo.response.changed();
+            });
+            dirty_physics |= drag_f32(ui, "Масса", &mut params.mass, 0.1);
+            if ui.button("Убрать физику").clicked() {
+                physics = None;
+                dirty_physics = true;
+            }
+            ui.small(if world.playing {
+                "симуляция идёт (Play) — тела в play_physics"
+            } else {
+                "симуляция — только в Play"
+            });
+        }
+        None => {
+            ui.small("сущность вне симуляции");
+            if ui.button("＋ Физика (static box)").clicked() {
+                physics = Some(graphon_physics::BodyParams::default());
+                dirty_physics = true;
+            }
+        }
+    }
     if animated {
         ui.separator();
         ui.small("⚠ объект анимируется — transform перезаписывается каждый кадр");
@@ -2764,7 +2850,7 @@ pub(crate) fn inspect_object(
 
     // Применение: один &mut-заём, transform пересобирается целиком;
     // итог уходит в историю (непрерывные ползунки сливаются в один шаг).
-    if dirty_name || dirty_transform || dirty_material {
+    if dirty_name || dirty_transform || dirty_material || dirty_physics {
         // Переименование больше ничего не ребиндит: дети ссылаются на
         // родителя по стабильному id (этап 14a).
         if dirty_name && !name_edit.trim().is_empty() {
@@ -2775,6 +2861,9 @@ pub(crate) fn inspect_object(
             if dirty_material {
                 obj.instance.material = mat;
                 obj.instance.transparent = transparent;
+            }
+            if dirty_physics {
+                obj.physics = physics;
             }
         }
         if dirty_transform {
@@ -3380,6 +3469,7 @@ mod tests {
             name: "Корень".into(),
             mesh: "cube".into(),
             pos: [0.0, 0.5, 0.0],
+            physics: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -3401,6 +3491,7 @@ mod tests {
             id: 102,
             name: "Голова".into(),
             mesh: "sphere".into(),
+            physics: None,
             pos: [0.0, 1.3, 0.0],
             rot_x: 0.0,
             rot_y: 0.0,
@@ -3512,6 +3603,7 @@ mod tests {
             kind: Default::default(),
             transform: Default::default(),
             camera: None,
+            physics: None,
             mesh: Some(crate::scene::GesMesh {
                 source: GesRef { uid: 0, path: "procedural:cube".into() },
                 transparent: false,
