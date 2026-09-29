@@ -677,6 +677,15 @@ impl ApplicationHandler for App {
                                 );
                             }
                         }
+                        PhysicalKey::Code(KeyCode::KeyP) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.particles_open = !editor.session.particles_open;
+                                log::info!(
+                                    "частицы: {}",
+                                    if editor.session.particles_open { "вкл" } else { "выкл" }
+                                );
+                            }
+                        }
                         _ => {}
                     }
                     return;

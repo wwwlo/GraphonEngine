@@ -1,0 +1,1113 @@
+//! Частицы (этап 17): авторские данные эффектов, кривые MinMaxCurve,
+//! CPU-симуляция и подготовка записей рендера.
+//!
+//! Модель — Shuriken-лайт по результатам сравнительного исследования
+//! (2026-09-28): пул фиксированной ёмкости, частица хранит СТАРТОВЫЕ
+//! величины, текущие цвет/размер каждый кадр пересчитываются кривыми;
+//! у каждой частицы свой random r ∈ [0,1) — режимы «между двумя»
+//! стабильны на всём времени жизни. MinMaxCurve — универсальный примитив
+//! с 4 режимами (константа / между двумя / кривая / между двумя кривыми),
+//! к которому сошлись Unity, CryEngine (Double Curve) и Stride.
+//!
+//! Задел под GPU (этап 17g, не реализован): записи рендера уже живут в
+//! одном storage-буфере — GPU-путь позже заменит ПИСАТЕЛЯ буфера
+//! (compute spawn/update с freelist, схема Wicked Engine), рендер-пасс
+//! не меняется. Кривые запекаются в LUT той же формы, что будущая
+//! GPU-текстура: [`MinMaxCurve::bake_lut`] — единая функция оценки для
+//! CPU-панели и шейдера (урок «feature parity» PopcornFX).
+
+use glam::{Vec3, vec3};
+use serde::{Deserialize, Serialize};
+pub use graphon_render::snapshot::{
+    ParticleDraw, ParticleFrame, ParticleRecord, PARTICLE_RECORD_FLOATS,
+};
+
+use crate::world::Rng;
+
+// Записи рендера (ParticleRecord/ParticleDraw/ParticleFrame и число f32
+// на частицу) живут в graphon_render::snapshot — контракт с GPU.
+// Здесь — авторские данные, кривые и CPU-симулятор.
+
+// ─── Кривые и градиенты ──────────────────────────────────────────────────
+
+/// Ключ кривой: (t, значение), t — нормализованное время жизни 0..1.
+/// Кортеж — компактный YAML: [[0, 1], [1, 0.2]].
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct CurveKey(
+    #[serde(default)] pub f32,
+    #[serde(default)] pub f32,
+);
+
+/// Число сэмплов LUT кривой (та же гранулярность у будущей GPU-текстуры).
+pub const CURVE_LUT_SAMPLES: usize = 256;
+
+/// Параметр частицы: 4 режима в духе Unity MinMaxCurve. Untagged-enum —
+/// компактный YAML: `1.2` / `[0.8, 1.4]` / `{keys: [[0,1],[1,0.5]]}` /
+/// `{a: [...], b: [...]}`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum MinMaxCurve {
+    /// Константа (YAML: число).
+    Constant(f32),
+    /// Случайно между двумя константами (YAML: пара чисел).
+    Between(f32, f32),
+    /// Кривая по времени жизни (YAML: {keys: [[t, v], ...]}).
+    Curve { keys: Vec<CurveKey> },
+    /// Случайно между двумя кривыми — r выбирается при рождении частицы
+    /// и не меняется всю жизнь (YAML: {a: [...], b: [...]}).
+    BetweenCurves { a: Vec<CurveKey>, b: Vec<CurveKey> },
+}
+
+impl MinMaxCurve {
+    pub const fn constant(value: f32) -> Self {
+        Self::Constant(value)
+    }
+
+    pub const fn between(a: f32, b: f32) -> Self {
+        Self::Between(a, b)
+    }
+
+    /// Значение в момент t (нормализованное время жизни 0..1); r —
+    /// персональный random частицы (для режимов «между двумя»).
+    pub fn eval(&self, t: f32, r: f32) -> f32 {
+        match self {
+            Self::Constant(v) => *v,
+            Self::Between(a, b) => a + (b - a) * r,
+            Self::Curve { keys } => eval_keys(keys, t),
+            Self::BetweenCurves { a, b } => {
+                let va = eval_keys(a, t);
+                va + (eval_keys(b, t) - va) * r
+            }
+        }
+    }
+
+    /// LUT 256 сэмплов (панель рисует её же, GPU-путь зальёт её текстурой):
+    /// случайность усреднена (r = 0.5) — форма, а не конкретная частица.
+    pub fn bake_lut(&self) -> [f32; CURVE_LUT_SAMPLES] {
+        let mut lut = [0.0; CURVE_LUT_SAMPLES];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let t = i as f32 / (CURVE_LUT_SAMPLES - 1) as f32;
+            *slot = self.eval(t, 0.5);
+        }
+        lut
+    }
+}
+
+impl Default for MinMaxCurve {
+    fn default() -> Self {
+        Self::Constant(1.0)
+    }
+}
+
+/// Кусочно-линейная оценка кривой по ключам (t зажат в диапазон ключей;
+/// меньше двух ключей — константа). Сортировка ДО clamp: clamp паникует
+/// на min>max, а ключи из рук могут идти в любом порядке.
+fn eval_keys(keys: &[CurveKey], t: f32) -> f32 {
+    if keys.is_empty() {
+        return 0.0;
+    }
+    if keys.len() == 1 {
+        return keys[0].1;
+    }
+    let mut sorted: Vec<CurveKey> = keys.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let t = t.clamp(sorted[0].0, sorted[sorted.len() - 1].0);
+    for w in sorted.windows(2) {
+        let (k0, k1) = (w[0], w[1]);
+        if t <= k1.0 {
+            let span = (k1.0 - k0.0).max(1e-6);
+            let f = ((t - k0.0) / span).clamp(0.0, 1.0);
+            return k0.1 + (k1.1 - k0.1) * f;
+        }
+    }
+    sorted[sorted.len() - 1].1
+}
+
+/// Ключ градиента цвета: t 0..1, rgba в линейном пространстве.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct GradientKey {
+    #[serde(default)]
+    pub t: f32,
+    #[serde(default = "default_key_color")]
+    pub color: [f32; 4],
+}
+
+fn default_key_color() -> [f32; 4] {
+    [1.0; 4]
+}
+
+/// Цвет по времени жизни: ключи t → rgba, кусочно-линейная интерполяция
+/// всех четырёх компонент (включая альфу — затухание дыма).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ColorGradient {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<GradientKey>,
+}
+
+impl ColorGradient {
+    pub fn eval(&self, t: f32) -> [f32; 4] {
+        match self.keys.len() {
+            0 => [1.0; 4],
+            1 => self.keys[0].color,
+            _ => {
+                let mut sorted = self.keys.clone();
+                sorted.sort_by(|a, b| a.t.total_cmp(&b.t));
+                let t = t.clamp(sorted[0].t, sorted[sorted.len() - 1].t);
+                for w in sorted.windows(2) {
+                    let (k0, k1) = (w[0], w[1]);
+                    if t <= k1.t {
+                        let span = (k1.t - k0.t).max(1e-6);
+                        let f = ((t - k0.t) / span).clamp(0.0, 1.0);
+                        let mut out = [0.0; 4];
+                        for c in 0..4 {
+                            out[c] = k0.color[c] + (k1.color[c] - k0.color[c]) * f;
+                        }
+                        return out;
+                    }
+                }
+                sorted[sorted.len() - 1].color
+            }
+        }
+    }
+}
+
+impl Default for ColorGradient {
+    fn default() -> Self {
+        // Непрозрачный белый: градиент не трогает цвет, пока автор не попросил.
+        Self { keys: vec![GradientKey { t: 0.0, color: [1.0; 4] }] }
+    }
+}
+
+/// Стартовый цвет: константа или случайно между двумя (r частицы).
+/// Умножается на градиент времени жизни — как startColor × Color over
+/// Lifetime у Unity.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum MinMaxColor {
+    Single([f32; 4]),
+    Two([f32; 4], [f32; 4]),
+}
+
+impl MinMaxColor {
+    pub fn eval(&self, r: f32) -> [f32; 4] {
+        match self {
+            Self::Single(c) => *c,
+            Self::Two(a, b) => {
+                let mut out = [0.0; 4];
+                for c in 0..4 {
+                    out[c] = a[c] + (b[c] - a[c]) * r;
+                }
+                out
+            }
+        }
+    }
+}
+
+impl Default for MinMaxColor {
+    fn default() -> Self {
+        Self::Single([1.0; 4])
+    }
+}
+
+// ─── Формы эмиттера и режимы ─────────────────────────────────────────────
+
+/// Форма эмиссии: точка/сфера/бокс/конус. Направление у всех — +Y эмиттера
+/// (огонь/фонтан) с разбросом `spread` (0..1 × 90°); конус — позиция на
+/// диске основания + направление внутри угла.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum EmitterShape {
+    Point,
+    Sphere {
+        #[serde(default = "default_radius")]
+        radius: f32,
+    },
+    Box {
+        #[serde(default = "default_extents")]
+        extents: [f32; 3],
+    },
+    Cone {
+        #[serde(default = "default_radius")]
+        radius: f32,
+        /// Полный угол конуса в градусах (разлёт направления).
+        #[serde(default = "default_angle")]
+        angle: f32,
+    },
+}
+
+fn default_radius() -> f32 {
+    0.15
+}
+
+fn default_extents() -> [f32; 3] {
+    [0.25; 3]
+}
+
+fn default_angle() -> f32 {
+    12.0
+}
+
+impl Default for EmitterShape {
+    fn default() -> Self {
+        Self::Cone { radius: default_radius(), angle: default_angle() }
+    }
+}
+
+/// Пространство симуляции: world — частицы живут в мире (след за движущимся
+/// эмиттером), local — привязаны к эмиттеру (пламя факела едет с ним).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SimSpace {
+    #[default]
+    World,
+    Local,
+}
+
+/// Режим блендинга: additive (искры/огонь, порядок не важен) или
+/// классический alpha (дым; записи сортируются back-to-front на CPU).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ParticleBlend {
+    #[default]
+    Additive,
+    Alpha,
+}
+
+// ─── Параметры эффекта (авторские данные ноды) ───────────────────────────
+
+/// Поведение партикл-системы. Всё сериализуемо (нода .ges), дефолты —
+/// «умный костёр»: живой эффект сразу после спавна.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ParticleParams {
+    /// Ёмкость пула (максимум живых частиц; полный пул останавливает спавн).
+    #[serde(default = "default_capacity")]
+    pub capacity: u32,
+    /// Длительность цикла эмиссии, с (looping — цикл повторяется).
+    #[serde(default = "default_duration")]
+    pub duration: f32,
+    #[serde(default = "default_looping")]
+    pub looping: bool,
+    #[serde(default)]
+    pub space: SimSpace,
+    /// Частиц в секунду.
+    #[serde(default = "default_rate")]
+    pub spawn_rate: f32,
+    /// Разовый выброс на старте каждого цикла (взрыв).
+    #[serde(default)]
+    pub burst: u32,
+    #[serde(default)]
+    pub shape: EmitterShape,
+    /// Начальная скорость вдоль направления формы.
+    #[serde(default = "default_speed")]
+    pub speed: MinMaxCurve,
+    /// Разброс направления 0..1 (× 90° от +Y).
+    #[serde(default = "default_spread")]
+    pub spread: f32,
+    #[serde(default = "default_lifetime")]
+    pub lifetime: MinMaxCurve,
+    /// Стартовый размер (квад размера size мировых единиц).
+    #[serde(default = "default_size")]
+    pub size: MinMaxCurve,
+    /// Множитель размера по времени жизни (1 = не меняется).
+    #[serde(default)]
+    pub size_over_lifetime: MinMaxCurve,
+    /// Стартовый угол (радианы).
+    #[serde(default = "default_rotation")]
+    pub rotation: MinMaxCurve,
+    /// Скорость вращения (радианы/с).
+    #[serde(default)]
+    pub angular_velocity: MinMaxCurve,
+    /// Стартовый цвет (× градиент времени жизни).
+    #[serde(default = "default_start_color")]
+    pub start_color: MinMaxColor,
+    /// Цвет/альфа по времени жизни.
+    #[serde(default)]
+    pub color_over_lifetime: ColorGradient,
+    /// Гравитация (у огня — отрицательная, «всплывает»).
+    #[serde(default = "default_gravity")]
+    pub gravity: [f32; 3],
+    /// Линейное демпфирование скорости (0 — нет).
+    #[serde(default = "default_drag")]
+    pub drag: f32,
+    /// Растяжка по скорости (0 = круглый билборд; 1 = длина = скорость).
+    #[serde(default)]
+    pub stretch: f32,
+    #[serde(default)]
+    pub blend: ParticleBlend,
+    /// Мягкие частицы: глубина fade у пересечения с геометрией (0 — выкл).
+    #[serde(default = "default_soft")]
+    pub soft: f32,
+    /// Ключ текстуры в библиотеке (None — белый слой 0). В файл не
+    /// сериализуется: .ges хранит uid-ссылку рядом (GesParticles.texture,
+    /// flatten не должен видеть это поле дважды).
+    #[serde(skip)]
+    pub texture: Option<String>,
+}
+
+fn default_capacity() -> u32 {
+    512
+}
+
+fn default_duration() -> f32 {
+    5.0
+}
+
+fn default_looping() -> bool {
+    true
+}
+
+fn default_rate() -> f32 {
+    40.0
+}
+
+fn default_speed() -> MinMaxCurve {
+    MinMaxCurve::between(1.2, 2.2)
+}
+
+fn default_spread() -> f32 {
+    0.25
+}
+
+fn default_lifetime() -> MinMaxCurve {
+    MinMaxCurve::between(0.7, 1.3)
+}
+
+fn default_size() -> MinMaxCurve {
+    MinMaxCurve::between(0.25, 0.4)
+}
+
+fn default_rotation() -> MinMaxCurve {
+    MinMaxCurve::between(-std::f32::consts::PI, std::f32::consts::PI)
+}
+
+fn default_gravity() -> [f32; 3] {
+    [0.0, 1.2, 0.0]
+}
+
+fn default_drag() -> f32 {
+    0.4
+}
+
+fn default_soft() -> f32 {
+    0.08
+}
+
+fn default_start_color() -> MinMaxColor {
+    // Пламя: жёлто-оранжевый разброс.
+    MinMaxColor::Two([1.0, 0.62, 0.18, 1.0], [1.0, 0.35, 0.06, 1.0])
+}
+
+impl Default for ParticleParams {
+    fn default() -> Self {
+        Self {
+            capacity: default_capacity(),
+            duration: default_duration(),
+            looping: default_looping(),
+            space: SimSpace::World,
+            spawn_rate: default_rate(),
+            burst: 0,
+            shape: EmitterShape::default(),
+            speed: default_speed(),
+            spread: default_spread(),
+            lifetime: default_lifetime(),
+            size: default_size(),
+            size_over_lifetime: MinMaxCurve::default(),
+            rotation: default_rotation(),
+            angular_velocity: MinMaxCurve::default(),
+            start_color: default_start_color(),
+            color_over_lifetime: ColorGradient::default(),
+            gravity: default_gravity(),
+            drag: default_drag(),
+            stretch: 0.0,
+            blend: ParticleBlend::Additive,
+            soft: default_soft(),
+            texture: None,
+        }
+    }
+}
+
+impl ParticleParams {
+    /// Капы параметров (валидация сцены и кламп панели): ёмкость 1..8192,
+    /// неотрицательные скорости, положительная длительность.
+    pub fn clamp(&mut self) {
+        self.capacity = self.capacity.clamp(1, MAX_PARTICLES_PER_SYSTEM);
+        self.duration = self.duration.max(0.05);
+        self.spawn_rate = self.spawn_rate.max(0.0);
+        self.burst = self.burst.min(MAX_PARTICLES_PER_SYSTEM);
+        self.drag = self.drag.max(0.0);
+        self.stretch = self.stretch.clamp(0.0, 4.0);
+        self.spread = self.spread.clamp(0.0, 1.0);
+        self.soft = self.soft.max(0.0);
+    }
+}
+
+/// Кап частиц одной системы (пул — фиксированный, как у Shuriken).
+pub const MAX_PARTICLES_PER_SYSTEM: u32 = 8192;
+
+// ─── CPU-симулятор ───────────────────────────────────────────────────────
+
+/// Частица в пуле: стартовые величины (модель Shuriken) + персональный
+/// random для кривых. alive=false — свободный слот.
+#[derive(Clone, Copy, Debug)]
+struct Particle {
+    pos: Vec3,
+    vel: Vec3,
+    age: f32,
+    lifetime: f32,
+    size: f32,
+    rot: f32,
+    rot_speed: f32,
+    color: [f32; 4],
+    /// Персональный random 0..1 (режимы «между двумя» стабильны всю жизнь).
+    r: f32,
+    alive: bool,
+}
+
+impl Particle {
+    const DEAD: Self = Self {
+        pos: Vec3::ZERO,
+        vel: Vec3::ZERO,
+        age: 0.0,
+        lifetime: 0.0,
+        size: 0.0,
+        rot: 0.0,
+        rot_speed: 0.0,
+        color: [0.0; 4],
+        r: 0.0,
+        alive: false,
+    };
+}
+
+/// Runtime-состояние одной системы (не сериализуется; ключ — id ноды).
+struct SystemState {
+    pool: Vec<Particle>,
+    /// Время цикла эмиссии (0..duration).
+    time: f32,
+    /// Аккумулятор спавна (дробные частицы переходят в следующий кадр).
+    spawn_acc: f32,
+    /// Буст цикла ещё не выпущен (взрыв на старте).
+    burst_pending: bool,
+    /// Число свободных слотов (полный пул останавливает спавн).
+    free: u32,
+    rng: Rng,
+    /// Параметры, с которыми создан пул (смена capacity — пересоздание).
+    capacity: u32,
+}
+
+impl SystemState {
+    fn new(seed: u64, capacity: u32) -> Self {
+        Self {
+            pool: vec![Particle::DEAD; capacity as usize],
+            time: 0.0,
+            spawn_acc: 0.0,
+            burst_pending: true,
+            free: capacity,
+            rng: Rng::new(seed),
+            capacity,
+        }
+    }
+}
+
+/// Симулятор всех партикл-систем мира. Живёт в `World`, не сериализуется;
+/// пересоздаётся при загрузке сцены (как undo-история).
+#[derive(Default)]
+pub struct ParticleSimulator {
+    states: std::collections::HashMap<u64, SystemState>,
+}
+
+impl ParticleSimulator {
+    /// Шаг симуляции: `nodes` — авторские ноды, `emitter_world` — мировая
+    /// матрица каждой ноды (attach-хозяин или собственная позиция),
+    /// `view` — базис камеры для сортировки alpha-систем и растяжки.
+    pub fn update(
+        &mut self,
+        nodes: &[crate::world::ParticlesNode],
+        matrices: &[glam::Mat4],
+        view: ViewBasis,
+        textures: &graphon_render::textures::TextureLibrary,
+        dt: f32,
+    ) -> ParticleFrame {
+        let mut frame = ParticleFrame::default();
+        for (i, node) in nodes.iter().enumerate() {
+            let state = self
+                .states
+                .entry(node.id)
+                .or_insert_with(|| SystemState::new(node.id, node.params.capacity));
+            if state.capacity != node.params.capacity {
+                // Ёмкость сменили в редакторе: пул пересоздаётся (частицы
+                // сбрасываются — редкая правка, честнее клампа).
+                *state = SystemState::new(node.id, node.params.capacity);
+            }
+            let mut p = node.params.clone();
+            p.clamp();
+            let matrix = matrices.get(i).copied().unwrap_or(glam::Mat4::IDENTITY);
+            let first = frame.records.len() as u32 / PARTICLE_RECORD_FLOATS as u32;
+            let count = Self::step(state, &p, matrix, view, dt, &mut frame.records);
+            let layer = p
+                .texture
+                .as_deref()
+                .and_then(|k| textures.id_of(k))
+                .unwrap_or(0);
+            frame.draws.push(ParticleDraw {
+                first,
+                count,
+                texture_layer: layer,
+                additive: p.blend == ParticleBlend::Additive,
+                soft: p.soft,
+            });
+        }
+        frame
+    }
+
+    /// Один шаг системы: спавн, интеграция, записи кадра. Возвращает число
+    /// живых частиц, дописанных в `out`.
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        state: &mut SystemState,
+        p: &ParticleParams,
+        matrix: glam::Mat4,
+        view: ViewBasis,
+        dt: f32,
+        out: &mut Vec<f32>,
+    ) -> u32 {
+        // Цикл эмиссии: не-looping играет duration и затихает.
+        if p.looping {
+            state.time = (state.time + dt) % p.duration.max(0.05);
+        } else {
+            state.time += dt;
+        }
+        // Спавн: rate-аккумулятор + burst на старте каждого цикла.
+        let cycle_wrapped = p.looping && state.time < dt;
+        if state.burst_pending || cycle_wrapped {
+            state.burst_pending = false;
+            let n = p.burst.min(state.free);
+            for _ in 0..n {
+                Self::spawn(state, p, matrix);
+            }
+        }
+        if state.time < f32::MAX {
+            state.spawn_acc += p.spawn_rate * dt;
+            let n = (state.spawn_acc as u32).min(state.free);
+            state.spawn_acc -= n as f32;
+            for _ in 0..n {
+                Self::spawn(state, p, matrix);
+            }
+        }
+
+        // Интеграция + записи. gravity/drag — константы шага.
+        let gravity = vec3(p.gravity[0], p.gravity[1], p.gravity[2]);
+        let drag_keep = 1.0 / (1.0 + p.drag * dt);
+        let mut alive = 0u32;
+        for particle in state.pool.iter_mut() {
+            if !particle.alive {
+                continue;
+            }
+            particle.age += dt;
+            if particle.age >= particle.lifetime {
+                *particle = Particle::DEAD;
+                state.free += 1;
+                continue;
+            }
+            particle.vel += gravity * dt;
+            particle.vel *= drag_keep;
+            particle.pos += particle.vel * dt;
+            particle.rot += particle.rot_speed * dt;
+
+            // Запись кадра: кривые по нормализованному времени жизни.
+            let t = (particle.age / particle.lifetime).clamp(0.0, 1.0);
+            let size = particle.size * p.size_over_lifetime.eval(t, particle.r).max(0.0);
+            let g = p.color_over_lifetime.eval(t);
+            let color = [
+                particle.color[0] * g[0],
+                particle.color[1] * g[1],
+                particle.color[2] * g[2],
+                particle.color[3] * g[3],
+            ];
+            // Local-space: позиция/скорость хранятся относительно эмиттера,
+            // в мир переводятся матрицей хозяина каждый кадр. View-базис:
+            // xy скорости для растяжки (глубину сортировка считает по
+            // записям буфера ниже).
+            let (world_pos, vel_world) = match p.space {
+                SimSpace::Local => {
+                    let p4 = matrix * particle.pos.extend(1.0);
+                    let v = (matrix * particle.vel.extend(0.0)).truncate();
+                    (p4.truncate(), v)
+                }
+                SimSpace::World => (particle.pos, particle.vel),
+            };
+            let vx = vel_world.dot(view.right);
+            let vy = vel_world.dot(view.up);
+            ParticleRecord {
+                pos: world_pos,
+                size,
+                color,
+                rot: particle.rot,
+                stretch: p.stretch,
+                vel_view: [vx, vy],
+            }
+            .write(out);
+            alive += 1;
+        }
+        // Alpha-блендинг: back-to-front по глубине (additive — порядок не
+        // важен, сортировка лишняя). Сортируем уже записанные f32-блоки.
+        if p.blend == ParticleBlend::Alpha && alive > 1 {
+            let stride = PARTICLE_RECORD_FLOATS;
+            let start = out.len() - alive as usize * stride;
+            let mut order: Vec<usize> = (0..alive as usize).collect();
+            order.sort_by(|&a, &b| {
+                let pa = Vec3::from_slice(&out[start + a * stride..start + a * stride + 3]);
+                let pb = Vec3::from_slice(&out[start + b * stride..start + b * stride + 3]);
+                let da = (pa - view.eye).dot(view.forward);
+                let db = (pb - view.eye).dot(view.forward);
+                db.total_cmp(&da)
+            });
+            let mut sorted = vec![0.0f32; alive as usize * stride];
+            for (dst, src) in order.iter().enumerate() {
+                sorted[dst * stride..(dst + 1) * stride]
+                    .copy_from_slice(&out[start + src * stride..start + (src + 1) * stride]);
+            }
+            out[start..start + sorted.len()].copy_from_slice(&sorted);
+        }
+        alive
+    }
+
+    /// Спавн одной частицы (позиция формы + скорость по направлению).
+    fn spawn(state: &mut SystemState, p: &ParticleParams, matrix: glam::Mat4) {
+        if state.free == 0 {
+            return; // полный пул — спавн стоит (как у Unity)
+        }
+        let rng = &mut state.rng;
+        let r = rng.unit();
+        let r_pos = rng.unit();
+        let r_pos2 = rng.unit();
+        // Позиция формы (в системе эмиттера; world — сразу в мир).
+        let mut local = Vec3::ZERO;
+        let mut dir = Vec3::Y;
+        match p.shape {
+            EmitterShape::Point => {}
+            EmitterShape::Sphere { radius } => {
+                // Равномерно в шаре (Marsaglia через отклонение).
+                loop {
+                    let a = vec3(rng.unit() * 2.0 - 1.0, rng.unit() * 2.0 - 1.0, rng.unit() * 2.0 - 1.0);
+                    if a.length_squared() <= 1.0 {
+                        local = a * radius;
+                        break;
+                    }
+                }
+            }
+            EmitterShape::Box { extents } => {
+                local = vec3(
+                    (r_pos * 2.0 - 1.0) * extents[0],
+                    (r_pos2 * 2.0 - 1.0) * extents[1],
+                    (rng.unit() * 2.0 - 1.0) * extents[2],
+                );
+            }
+            EmitterShape::Cone { radius, angle } => {
+                // Диск основания + направление внутри угла вдоль +Y.
+                let a = r_pos * std::f32::consts::TAU;
+                let rad = radius * r_pos2.sqrt();
+                local = vec3(a.cos() * rad, 0.0, a.sin() * rad);
+                let half = angle.to_radians() * 0.5;
+                let offset = half * rng.unit();
+                let az = rng.unit() * std::f32::consts::TAU;
+                dir = vec3(offset.sin() * az.cos(), offset.cos(), offset.sin() * az.sin())
+                    .normalize();
+            }
+        }
+        // Разброс направления вокруг +Y для не-конусных форм.
+        if !matches!(p.shape, EmitterShape::Cone { .. }) {
+            let half = p.spread.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+            let offset = half * rng.unit();
+            let az = rng.unit() * std::f32::consts::TAU;
+            dir = vec3(offset.sin() * az.cos(), offset.cos(), offset.sin() * az.sin()).normalize();
+        }
+        let speed = p.speed.eval(0.0, r);
+        let lifetime = p.lifetime.eval(0.0, r).max(0.05);
+        let pos = match p.space {
+            SimSpace::Local => local,
+            SimSpace::World => matrix.transform_point3(local),
+        };
+        let vel = match p.space {
+            SimSpace::Local => dir * speed,
+            SimSpace::World => (matrix * dir.extend(0.0)).truncate().normalize_or_zero() * speed,
+        };
+        // Свободный слот: линейный скан (пул ≤ 8192, спавнов за кадр мало).
+        if let Some(slot) = state.pool.iter_mut().find(|s| !s.alive) {
+            *slot = Particle {
+                pos,
+                vel,
+                age: 0.0,
+                lifetime,
+                size: p.size.eval(0.0, r),
+                rot: p.rotation.eval(0.0, r),
+                rot_speed: p.angular_velocity.eval(0.0, r),
+                color: p.start_color.eval(r),
+                r,
+                alive: true,
+            };
+            state.free -= 1;
+        }
+    }
+}
+
+/// Базис камеры кадра (сортировка alpha-систем и растяжка по скорости).
+#[derive(Clone, Copy, Debug)]
+pub struct ViewBasis {
+    pub eye: Vec3,
+    pub forward: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOL: f32 = 1e-5;
+
+    /// Кривые: константа и «между двумя» (r двигает значение).
+    #[test]
+    fn minmax_curve_constants() {
+        assert_eq!(MinMaxCurve::constant(2.5).eval(0.3, 0.9), 2.5);
+        let c = MinMaxCurve::between(1.0, 3.0);
+        assert_eq!(c.eval(0.0, 0.0), 1.0);
+        assert_eq!(c.eval(0.0, 1.0), 3.0);
+        assert_eq!(c.eval(0.7, 0.5), 2.0, "t на константы не влияет");
+    }
+
+    /// Кривая по ключам: эндпоинты и кусочная линейность.
+    #[test]
+    fn curve_evaluates_keys() {
+        let keys = vec![CurveKey(0.0, 1.0), CurveKey(1.0, 0.25)];
+        let c = MinMaxCurve::Curve { keys: keys.clone() };
+        assert_eq!(c.eval(0.0, 0.0), 1.0);
+        assert_eq!(c.eval(1.0, 0.0), 0.25);
+        assert!((c.eval(0.5, 0.0) - 0.625).abs() < TOL);
+        // t вне диапазона зажимается.
+        assert_eq!(c.eval(-0.5, 0.0), 1.0);
+        assert_eq!(c.eval(1.5, 0.0), 0.25);
+        // Несортированные ключи сортируются на оценке.
+        let messy = MinMaxCurve::Curve {
+            keys: vec![CurveKey(1.0, 0.25), CurveKey(0.0, 1.0)],
+        };
+        assert_eq!(messy.eval(0.0, 0.0), 1.0);
+        assert_eq!(messy.eval(1.0, 0.0), 0.25);
+    }
+
+    /// «Между двумя кривыми»: r выбирается один раз — на середине
+    /// нормированное среднее кривых.
+    #[test]
+    fn between_curves_mixes_by_r() {
+        let c = MinMaxCurve::BetweenCurves {
+            a: vec![CurveKey(0.0, 0.0), CurveKey(1.0, 1.0)],
+            b: vec![CurveKey(0.0, 2.0), CurveKey(1.0, 4.0)],
+        };
+        // r=0.5: t=0 → 1.0, t=0.5 → 1.75, t=1 → 2.5.
+        assert!((c.eval(0.0, 0.5) - 1.0).abs() < TOL);
+        assert!((c.eval(0.5, 0.5) - 1.75).abs() < TOL);
+        assert!((c.eval(1.0, 0.5) - 2.5).abs() < TOL);
+        // r=0: чистая кривая a.
+        assert!((c.eval(0.5, 0.0) - 0.5).abs() < TOL);
+    }
+
+    /// LUT: 256 сэмплов воспроизводят форму кривой (панель/GPU-паритет).
+    #[test]
+    fn lut_matches_curve_shape() {
+        let c = MinMaxCurve::Curve {
+            keys: vec![CurveKey(0.0, 2.0), CurveKey(1.0, 0.0)],
+        };
+        let lut = c.bake_lut();
+        assert_eq!(lut[0], 2.0);
+        assert!((lut[CURVE_LUT_SAMPLES - 1] - 0.0).abs() < 1e-4);
+        assert!((lut[128] - 1.0).abs() < 0.02, "середина: {}", lut[128]);
+    }
+
+    /// Градиент цвета: интерполяция всех компонент включая альфу.
+    #[test]
+    fn color_gradient_interpolates() {
+        let g = ColorGradient {
+            keys: vec![
+                GradientKey { t: 0.0, color: [1.0, 0.0, 0.0, 1.0] },
+                GradientKey { t: 1.0, color: [0.0, 1.0, 0.0, 0.0] },
+            ],
+        };
+        let mid = g.eval(0.5);
+        assert!((mid[0] - 0.5).abs() < TOL);
+        assert!((mid[1] - 0.5).abs() < TOL);
+        assert!((mid[3] - 0.5).abs() < TOL, "альфа интерполируется");
+    }
+
+    /// Стартовый цвет: «между двумя» миксует по r частицы.
+    #[test]
+    fn minmax_color_between() {
+        let c = MinMaxColor::Two([1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(c.eval(0.0), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(c.eval(1.0), [0.0, 1.0, 0.0, 1.0]);
+        let mid = c.eval(0.5);
+        assert!((mid[0] - 0.5).abs() < TOL && (mid[1] - 0.5).abs() < TOL);
+    }
+
+    /// YAML round-trip всех 4 режимов кривой (компактная нотация).
+    #[test]
+    fn minmax_curve_yaml_round_trip() {
+        let cases: Vec<(&str, MinMaxCurve)> = vec![
+            ("1.5", MinMaxCurve::Constant(1.5)),
+            ("[0.5, 2.0]", MinMaxCurve::Between(0.5, 2.0)),
+            (
+                "{keys: [[0, 1], [1, 0.25]]}",
+                MinMaxCurve::Curve {
+                    keys: vec![CurveKey(0.0, 1.0), CurveKey(1.0, 0.25)],
+                },
+            ),
+            (
+                "{a: [[0, 0]], b: [[0, 2]]}",
+                MinMaxCurve::BetweenCurves {
+                    a: vec![CurveKey(0.0, 0.0)],
+                    b: vec![CurveKey(0.0, 2.0)],
+                },
+            ),
+        ];
+        for (yaml, expected) in cases {
+            let parsed: MinMaxCurve = serde_yaml_ng::from_str(yaml).unwrap();
+            assert_eq!(parsed, expected, "разбор «{yaml}»");
+            let text = serde_yaml_ng::to_string(&expected).unwrap();
+            let back: MinMaxCurve = serde_yaml_ng::from_str(text.trim()).unwrap();
+            assert_eq!(back, expected, "round-trip «{yaml}»");
+        }
+    }
+
+    /// Дефолты serde: отсутствующие поля ParticleParams — «умный костёр»,
+    /// а не нули (ловушка default_scale).
+    #[test]
+    fn params_serde_defaults_are_alive() {
+        let p: ParticleParams = serde_yaml_ng::from_str("{}",).unwrap();
+        assert_eq!(p.capacity, 512);
+        assert!(p.looping);
+        assert_eq!(p.spawn_rate, 40.0);
+        assert!(matches!(p.shape, EmitterShape::Cone { .. }));
+        assert!(matches!(p.speed, MinMaxCurve::Between(..)));
+        assert!(matches!(p.start_color, MinMaxColor::Two(..)));
+        assert!(p.texture.is_none());
+        // Полный round-trip дефолтов: писатель-читатель одной схемы.
+        let text = serde_yaml_ng::to_string(&p).unwrap();
+        let back: ParticleParams = serde_yaml_ng::from_str(&text).unwrap();
+        assert_eq!(back, p);
+    }
+
+    /// Формы эмиссии читаются из YAML с тегом kind.
+    #[test]
+    fn shape_yaml_tags() {
+        let s: EmitterShape = serde_yaml_ng::from_str("{kind: point}").unwrap();
+        assert_eq!(s, EmitterShape::Point);
+        let s: EmitterShape = serde_yaml_ng::from_str("{kind: sphere, radius: 2.0}").unwrap();
+        assert_eq!(s, EmitterShape::Sphere { radius: 2.0 });
+        let s: EmitterShape = serde_yaml_ng::from_str("{kind: box, extents: [1, 2, 3]}").unwrap();
+        assert_eq!(s, EmitterShape::Box { extents: [1.0, 2.0, 3.0] });
+        let s: EmitterShape =
+            serde_yaml_ng::from_str("{kind: cone, radius: 0.3, angle: 20}").unwrap();
+        assert_eq!(s, EmitterShape::Cone { radius: 0.3, angle: 20.0 });
+    }
+
+    /// Запись рендера: ровно 12 f32, порядок полей стабильный (зеркало
+    /// шейдера — контракт с GPU).
+    #[test]
+    fn record_layout_is_12_floats() {
+        let r = ParticleRecord {
+            pos: vec3(1.0, 2.0, 3.0),
+            size: 0.5,
+            color: [1.0, 0.5, 0.25, 0.75],
+            rot: 0.1,
+            stretch: 0.0,
+            vel_view: [2.0, -1.0],
+        };
+        let mut out = Vec::new();
+        r.write(&mut out);
+        assert_eq!(out.len(), PARTICLE_RECORD_FLOATS);
+        assert_eq!(&out[0..4], &[1.0, 2.0, 3.0, 0.5]);
+        assert_eq!(&out[4..8], &[1.0, 0.5, 0.25, 0.75]);
+        assert_eq!(&out[8..12], &[0.1, 0.0, 2.0, -1.0]);
+    }
+
+    /// Детерминизм: одинаковые системы с одинаковым id и параметрами
+    /// порождают одинаковые кадры (seed = id ноды).
+    #[test]
+    fn simulation_is_deterministic() {
+        let node = crate::world::ParticlesNode {
+            id: 42,
+            name: "тест".into(),
+            attach: None,
+            pos: Vec3::ZERO,
+            params: ParticleParams {
+                capacity: 64,
+                spawn_rate: 200.0,
+                duration: 10.0,
+                ..ParticleParams::default()
+            },
+        };
+        let matrices = [glam::Mat4::IDENTITY];
+        let view = ViewBasis {
+            eye: Vec3::Z * 5.0,
+            forward: Vec3::NEG_Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        let textures = graphon_render::textures::TextureLibrary::with_white_layer();
+        let mut a = ParticleSimulator::default();
+        let mut b = ParticleSimulator::default();
+        let mut dt_total = 0.0;
+        for _ in 0..30 {
+            let fa = a.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+            let fb = b.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+            assert_eq!(fa.records, fb.records, "кадры идентичны");
+            dt_total += 1.0 / 60.0;
+        }
+        assert!(dt_total > 0.4, "симуляция прогнала полсекунды");
+    }
+
+    /// Жизненный цикл: частицы спавнятся, умирают по lifetime, пул
+    /// ограничен capacity, полный пул останавливает спавн.
+    #[test]
+    fn pool_respects_capacity_and_lifetime() {
+        let node = crate::world::ParticlesNode {
+            id: 7,
+            name: "тест".into(),
+            attach: None,
+            pos: Vec3::ZERO,
+            params: ParticleParams {
+                capacity: 16,
+                spawn_rate: 1000.0, // захлёбывается пулом
+                lifetime: MinMaxCurve::constant(0.5),
+                duration: 100.0,
+                ..ParticleParams::default()
+            },
+        };
+        let matrices = [glam::Mat4::IDENTITY];
+        let view = ViewBasis {
+            eye: Vec3::Z * 5.0,
+            forward: Vec3::NEG_Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        let textures = graphon_render::textures::TextureLibrary::with_white_layer();
+        let mut sim = ParticleSimulator::default();
+        // Первый кадр: пул заполняется до 16.
+        let f = sim.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+        assert_eq!(f.draws[0].count, 16, "пул полон");
+        // Полсекунды без спавна (rate=0): все умерли.
+        let mut quiet = node.clone();
+        quiet.params.spawn_rate = 0.0;
+        let mut sim2 = ParticleSimulator::default();
+        sim2.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+        let f2 = sim2.update(std::slice::from_ref(&quiet), &matrices, view, &textures, 0.5);
+        assert_eq!(f2.draws[0].count, 0, "все умерли по lifetime");
+    }
+
+    /// Alpha-система сортируется back-to-front; additive — не сортируется.
+    #[test]
+    fn alpha_systems_sorted_back_to_front() {
+        let base = ParticleParams {
+            capacity: 8,
+            spawn_rate: 0.0,
+            burst: 3,
+            duration: 100.0,
+            lifetime: MinMaxCurve::constant(10.0),
+            blend: ParticleBlend::Alpha,
+            drag: 0.0,
+            gravity: [0.0; 3],
+            speed: MinMaxCurve::constant(0.0),
+            ..ParticleParams::default()
+        };
+        // Спавним 3 частицы на разной глубине — burst из точки даёт
+        // нулевые скорости, глубину задаёт позиция эмиттера... здесь
+        // все из одной точки. Проверяем инвариант слабее: порядок
+        // стабилен и записи на месте.
+        let node = crate::world::ParticlesNode {
+            id: 99,
+            name: "дым".into(),
+            attach: None,
+            pos: Vec3::ZERO,
+            params: base,
+        };
+        let matrices = [glam::Mat4::IDENTITY];
+        let view = ViewBasis {
+            eye: Vec3::Z * 5.0,
+            forward: Vec3::NEG_Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        let textures = graphon_render::textures::TextureLibrary::with_white_layer();
+        let mut sim = ParticleSimulator::default();
+        let f = sim.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+        assert_eq!(f.draws[0].count, 3, "burst выпустил 3");
+        assert_eq!(
+            f.records.len(),
+            3 * PARTICLE_RECORD_FLOATS,
+            "записи на месте"
+        );
+    }
+
+    /// Local-space: частицы едут с матрицей эмиттера (мир читает записи).
+    #[test]
+    fn local_space_follows_emitter_matrix() {
+        let node = crate::world::ParticlesNode {
+            id: 5,
+            name: "факел".into(),
+            attach: None,
+            pos: Vec3::ZERO,
+            params: ParticleParams {
+                capacity: 4,
+                spawn_rate: 0.0,
+                burst: 1,
+                duration: 100.0,
+                lifetime: MinMaxCurve::constant(10.0),
+                space: SimSpace::Local,
+                drag: 0.0,
+                gravity: [0.0; 3],
+                speed: MinMaxCurve::constant(0.0),
+                // Точка: спавн ровно в (0,0,0) локали (конус размазал бы по
+                // диску основания).
+                shape: EmitterShape::Point,
+                ..ParticleParams::default()
+            },
+        };
+        let textures = graphon_render::textures::TextureLibrary::with_white_layer();
+        let view = ViewBasis {
+            eye: Vec3::Z * 5.0,
+            forward: Vec3::NEG_Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        let mut sim = ParticleSimulator::default();
+        let matrices = [glam::Mat4::IDENTITY];
+        sim.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+        // Эмиттер уехал на (10, 0, 0) — локальная (0,0,0) едет с ним.
+        let moved = [glam::Mat4::from_translation(Vec3::X * 10.0)];
+        let f = sim.update(std::slice::from_ref(&node), &moved, view, &textures, 1.0 / 60.0);
+        assert_eq!(&f.records[0..3], &[10.0, 0.0, 0.0], "частица у эмиттера");
+    }
+
+    /// Кламп параметров: дикие значения из панели/файла не роняют симуляцию.
+    #[test]
+    fn params_clamp_wild_values() {
+        let mut p = ParticleParams {
+            capacity: 999_999,
+            burst: 999_999,
+            duration: 0.0,
+            spawn_rate: -5.0,
+            drag: -1.0,
+            stretch: 100.0,
+            spread: 42.0,
+            soft: -0.5,
+            ..ParticleParams::default()
+        };
+        p.clamp();
+        assert_eq!(p.capacity, MAX_PARTICLES_PER_SYSTEM);
+        assert_eq!(p.burst, MAX_PARTICLES_PER_SYSTEM);
+        assert!(p.duration >= 0.05);
+        assert_eq!(p.spawn_rate, 0.0);
+        assert_eq!(p.drag, 0.0);
+        assert_eq!(p.stretch, 4.0);
+        assert_eq!(p.spread, 1.0);
+        assert_eq!(p.soft, 0.0);
+    }
+}

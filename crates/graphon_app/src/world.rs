@@ -18,13 +18,14 @@ use crate::scene::{
     DEFAULT_SCENE_PATH, GesNode, GesPatch, GesRef, HOPPER_NAME, SceneData, new_scene_id,
 };
 
-/// Сущность мира по стабильному id (объект/свет/декаль/эмиттер).
+/// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityId {
     Object(u64),
     Light(u64),
     Decal(u64),
     Emitter(u64),
+    Particles(u64),
 }
 
 /// Сущность мира по индексу вектора (для undo-команд префабов).
@@ -34,6 +35,7 @@ pub enum EntitySlot {
     Light(usize),
     Decal(usize),
     Emitter(usize),
+    Particles(usize),
 }
 
 /// Снимок значения сущности (undo-команды префабов; всё Clone).
@@ -43,6 +45,7 @@ pub enum EntityValue {
     Light(PointLight),
     Decal(DecalSnapshot, u64),
     Emitter(AudioEmitter),
+    Particles(ParticlesNode),
 }
 
 impl EntityValue {
@@ -53,6 +56,7 @@ impl EntityValue {
             EntityValue::Light(v) => v.id,
             EntityValue::Decal(_, id) => *id,
             EntityValue::Emitter(v) => v.id,
+            EntityValue::Particles(v) => v.id,
         }
     }
 }
@@ -226,6 +230,23 @@ pub struct AudioEmitter {
     pub occlusion: f32,
 }
 
+/// Партикл-система (этап 17): авторские данные ноды — позиция/attach как
+/// у эмиттера звука, поведение — [`crate::particles::ParticleParams`].
+/// Runtime-состояние симуляции (пулы, время) живёт в
+/// [`World::particle_sim`] и не сериализуется.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ParticlesNode {
+    /// Стабильный идентификатор сущности (из файла сцены / new_uid);
+    /// он же seed симуляции — одинаковые системы детерминированы.
+    pub id: u64,
+    pub name: String,
+    /// id объекта-хозяина (как attach эмиттера); None — свободная.
+    pub attach: Option<u64>,
+    /// Позиция без хозяина (мир); с хозяином — ЛОКАЛЬНЫЙ offset.
+    pub pos: Vec3,
+    pub params: crate::particles::ParticleParams,
+}
+
 /// Аниматор скин-объекта (этап 13d): контроллер клипов для одного
 /// инстанса. Плейбек — состояние времени, не авторские данные: в undo и
 /// сохранение сцены не входит (как pulse у огней).
@@ -259,6 +280,16 @@ pub struct World {
     pub audio_buffers: Arc<graphon_audio::AudioLibrary>,
     /// Эмиттеры звука (этап 11b): что звучит и где.
     pub emitters: Vec<AudioEmitter>,
+    /// Партикл-системы (этап 17): авторские ноды; пулы симуляции — в
+    /// `particle_sim` (кадр снапшота — `particle_frame`). Симуляция и
+    /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
+    pub particles_enabled: bool,
+    pub particles: Vec<ParticlesNode>,
+    /// Симулятор частиц (этап 17): runtime-состояние, не сериализуется.
+    pub particle_sim: crate::particles::ParticleSimulator,
+    /// Готовый кадр частиц последнего шага update() (extract читает его;
+    /// пауза замораживает кадр вместе с остальной симуляцией).
+    particle_frame: crate::particles::ParticleFrame,
     /// Глобальные настройки звука (этап 11b; реверб — 11c).
     pub audio: AudioSettings,
     pub time_s: f32,
@@ -649,6 +680,24 @@ impl World {
         // Текстуры материалов (этап 7b): белый слой 0 + PNG из сцены.
         // Капа числа текстур нет — массив слоёв растёт с библиотекой.
         let mut textures = TextureLibrary::with_white_layer();
+        // Процедурная «мягкая точка» (этап 17): радиальный спад для
+        // билбордов частиц без файловых ассетов (аналог procedural:ping
+        // у звука). Ключ — «procedural:soft».
+        {
+            const S: u32 = 64;
+            let mut soft = vec![0u8; (S * S * 4) as usize];
+            for y in 0..S {
+                for x in 0..S {
+                    let dx = (x as f32 + 0.5) / S as f32 * 2.0 - 1.0;
+                    let dy = (y as f32 + 0.5) / S as f32 * 2.0 - 1.0;
+                    let d = (dx * dx + dy * dy).sqrt().clamp(0.0, 1.0);
+                    let a = ((1.0 - d) * (1.0 - d) * 255.0) as u8;
+                    let i = ((y * S + x) * 4) as usize;
+                    soft[i..i + 4].copy_from_slice(&[255, 255, 255, a]);
+                }
+            }
+            textures.push("procedural:soft".to_string(), &soft, S, S);
+        }
         for tex_ref in scene.texture_refs() {
             match crate::gltf::load_png_rgba(tex_ref) {
                 Ok((rgba, w, h)) => {
@@ -707,6 +756,10 @@ impl World {
             textures,
             audio_buffers,
             emitters: scene.to_audio_emitters(),
+            particles_enabled: true,
+            particles: scene.to_particles(),
+            particle_sim: crate::particles::ParticleSimulator::default(),
+            particle_frame: crate::particles::ParticleFrame::default(),
             audio: scene.audio_settings(),
             time_s: 0.0,
             camera_orbit_radius: scene.camera.orbit_radius,
@@ -823,6 +876,16 @@ impl World {
                 animator.controller.update(&skin.clips, dt);
             }
         }
+        // Частицы (этап 17): матрицы эмиттеров (attach-хозяин × локальный
+        // offset), базис камеры кадра — и шаг симуляции в кадр снапшота.
+        // Флаг выключает и симуляцию, и рендер (кадр пуст).
+        self.particle_frame = if self.particles_enabled {
+            let matrices = self.particle_matrices();
+            let view = self.view_basis();
+            self.particle_sim.update(&self.particles, &matrices, view, &self.textures, dt)
+        } else {
+            Default::default()
+        };
         // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
         // каждый кадр (prev детей честно считается от prev родителя).
         self.recompute_hierarchy();
@@ -1167,7 +1230,11 @@ impl World {
     /// Связана ли сущность с префаб-инстансом (для партиции from_world).
     pub fn is_prefab_linked(&self, id: EntityId) -> bool {
         let raw = match id {
-            EntityId::Object(v) | EntityId::Light(v) | EntityId::Decal(v) | EntityId::Emitter(v) => v,
+            EntityId::Object(v)
+            | EntityId::Light(v)
+            | EntityId::Decal(v)
+            | EntityId::Emitter(v)
+            | EntityId::Particles(v) => v,
         };
         self.prefab_links.contains_key(&raw)
     }
@@ -1184,6 +1251,9 @@ impl World {
             EntityId::Light(v) => self.lights.iter().position(|l| l.id == v).map(EntitySlot::Light),
             EntityId::Decal(v) => self.decal_ids.iter().position(|&d| d == v).map(EntitySlot::Decal),
             EntityId::Emitter(v) => self.emitters.iter().position(|e| e.id == v).map(EntitySlot::Emitter),
+            EntityId::Particles(v) => {
+                self.particles.iter().position(|p| p.id == v).map(EntitySlot::Particles)
+            }
         }
     }
 
@@ -1194,6 +1264,7 @@ impl World {
             EntitySlot::Light(i) => EntityValue::Light(self.lights.get(i)?.clone()),
             EntitySlot::Decal(i) => EntityValue::Decal(self.decals.get(i)?.clone(), *self.decal_ids.get(i)?),
             EntitySlot::Emitter(i) => EntityValue::Emitter(self.emitters.get(i)?.clone()),
+            EntitySlot::Particles(i) => EntityValue::Particles(self.particles.get(i)?.clone()),
         })
     }
 
@@ -1223,6 +1294,11 @@ impl World {
                     *s = v;
                 }
             }
+            (EntitySlot::Particles(i), EntityValue::Particles(v)) => {
+                if let Some(s) = self.particles.get_mut(i) {
+                    *s = v;
+                }
+            }
             _ => log::warn!("set_entity: слот и значение разных типов"),
         }
     }
@@ -1246,6 +1322,10 @@ impl World {
             (EntitySlot::Emitter(i), EntityValue::Emitter(v)) => {
                 let i = i.min(self.emitters.len());
                 self.emitters.insert(i, v);
+            }
+            (EntitySlot::Particles(i), EntityValue::Particles(v)) => {
+                let i = i.min(self.particles.len());
+                self.particles.insert(i, v);
             }
             _ => log::warn!("insert_entity: слот и значение разных типов"),
         }
@@ -1278,6 +1358,13 @@ impl World {
             EntitySlot::Emitter(i) => {
                 if i < self.emitters.len() {
                     Some(EntityValue::Emitter(self.emitters.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::Particles(i) => {
+                if i < self.particles.len() {
+                    Some(EntityValue::Particles(self.particles.remove(i)))
                 } else {
                     None
                 }
@@ -1346,6 +1433,7 @@ impl World {
             .chain(content.lights.iter().map(|l| l.id))
             .chain(content.decals.iter().map(|d| d.id))
             .chain(content.audio.iter().map(|a| a.id))
+            .chain(content.particles.iter().map(|p| p.id))
         {
             let sid = crate::scene::derived_id(instance_id, e);
             id_map.insert(e, sid);
@@ -1443,6 +1531,21 @@ impl World {
                 occlusion: a.occlusion,
             });
         }
+        // Частицы (этап 17): та же семантика attach, что у эмиттеров.
+        for pn in &content.particles {
+            let pos = if pn.attach.is_some() {
+                vec3(pn.pos[0], pn.pos[1], pn.pos[2])
+            } else {
+                instance_trs.transform_point3(vec3(pn.pos[0], pn.pos[1], pn.pos[2]))
+            };
+            self.particles.push(ParticlesNode {
+                id: id_map[&pn.id],
+                name: pn.name.clone(),
+                attach: pn.attach.map(|p| id_map[&p]),
+                pos,
+                params: pn.params.clone(),
+            });
+        }
         // Связи + запись инстанса.
         let entity_ids: Vec<u64> = derived.iter().map(|(s, _)| *s).collect();
         for (sid, tid) in &derived {
@@ -1464,11 +1567,12 @@ impl World {
         self.recompute_hierarchy();
         self.touch();
         log::info!(
-            "инстанс «{name}» (id {instance_id}): {} объектов, {} огней, {} декалей, {} эмиттеров",
+            "инстанс «{name}» (id {instance_id}): {} объектов, {} огней, {} декалей, {} эмиттеров, {} частиц",
             content.objects.len(),
             content.lights.len(),
             content.decals.len(),
-            content.audio.len()
+            content.audio.len(),
+            content.particles.len()
         );
         instance_id
     }
@@ -1550,6 +1654,7 @@ impl World {
         let mut light_slots: Vec<usize> = Vec::new();
         let mut decal_slots: Vec<usize> = Vec::new();
         let mut emitter_slots: Vec<usize> = Vec::new();
+        let mut particles_slots: Vec<usize> = Vec::new();
         for id in &inst.entity_ids {
             if let Some(slot) = self.slot_of(EntityId::Object(*id)) {
                 if let EntitySlot::Object(i) = slot {
@@ -1566,6 +1671,10 @@ impl World {
             } else if let Some(slot) = self.slot_of(EntityId::Emitter(*id)) {
                 if let EntitySlot::Emitter(i) = slot {
                     emitter_slots.push(i);
+                }
+            } else if let Some(slot) = self.slot_of(EntityId::Particles(*id)) {
+                if let EntitySlot::Particles(i) = slot {
+                    particles_slots.push(i);
                 }
             }
         }
@@ -1589,6 +1698,11 @@ impl World {
                 removed.push((EntitySlot::Emitter(i), v));
             }
         }
+        for i in particles_slots.into_iter().rev() {
+            if let Some(v) = self.remove_entity(EntitySlot::Particles(i)) {
+                removed.push((EntitySlot::Particles(i), v));
+            }
+        }
         self.prefab_instances
             .retain(|i| i.instance_id != instance_id);
         for id in &inst.entity_ids {
@@ -1610,6 +1724,7 @@ impl World {
                 .chain(inst.template.lights.iter().map(|l| l.id))
                 .chain(inst.template.decals.iter().map(|d| d.id))
                 .chain(inst.template.audio.iter().map(|a| a.id))
+                .chain(inst.template.particles.iter().map(|p| p.id))
                 .collect();
             // Ноды из add-патчей: их id лежат в самих патчах.
             for p in &inst.patches {
@@ -1674,7 +1789,8 @@ impl World {
                 .slot_of(EntityId::Object(id))
                 .or_else(|| self.slot_of(EntityId::Light(id)))
                 .or_else(|| self.slot_of(EntityId::Decal(id)))
-                .or_else(|| self.slot_of(EntityId::Emitter(id)));
+                .or_else(|| self.slot_of(EntityId::Emitter(id)))
+                .or_else(|| self.slot_of(EntityId::Particles(id)));
             if let Some(slot) = slot {
                 if let Some(v) = self.get_entity(slot) {
                     out.push((slot, v));
@@ -1769,6 +1885,21 @@ impl World {
                 }
                 crate::scene::diff_audio(t, &a)
             }
+            EntityValue::Particles(pn) => {
+                let Some(t) = inst.template.particles.iter().find(|x| x.id == link.template_id)
+                else {
+                    return Vec::new();
+                };
+                let mut a = crate::scene::author_particles(pn);
+                if pn.attach.is_none() {
+                    let p = self
+                        .instance_trs(link.instance_id)
+                        .inverse()
+                        .transform_point3(pn.pos);
+                    a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                }
+                crate::scene::diff_particles(t, &a)
+            }
         }
     }
 
@@ -1842,6 +1973,20 @@ impl World {
                 occlusion: t.occlusion,
             }));
         }
+        if let Some(t) = inst.template.particles.iter().find(|p| p.id == link.template_id) {
+            let pos = if t.attach.is_some() {
+                vec3(t.pos[0], t.pos[1], t.pos[2])
+            } else {
+                itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2]))
+            };
+            return Some(EntityValue::Particles(ParticlesNode {
+                id: sid,
+                name: t.name.clone(),
+                attach: t.attach.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                pos,
+                params: t.params.clone(),
+            }));
+        }
         None
     }
 
@@ -1869,6 +2014,7 @@ impl World {
         let mut lights = Vec::new();
         let mut decals = Vec::new();
         let mut audio = Vec::new();
+        let mut particles = Vec::new();
         for sid in &inst.entity_ids {
             // Объекты (поддерево целиком, родители ремапятся).
             if let Some(idx) = self.instances.iter().position(|o| o.id == *sid) {
@@ -1918,9 +2064,21 @@ impl World {
                 a.id = map[&a.id];
                 a.attach = remap_parents(a.attach, &map);
                 audio.push(a);
+                continue;
+            }
+            // Частицы (этап 17): та же семантика attach, что у эмиттеров.
+            if let Some(pn) = self.particles.iter().find(|p| p.id == *sid) {
+                let mut a = crate::scene::author_particles(pn);
+                if pn.attach.is_none() {
+                    let p = itr_inv.transform_point3(pn.pos);
+                    a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                }
+                a.id = map[&a.id];
+                a.attach = remap_parents(a.attach, &map);
+                particles.push(a);
             }
         }
-        crate::scene::content_scene(inst.name.clone(), objects, lights, decals, audio)
+        crate::scene::content_scene(inst.name.clone(), objects, lights, decals, audio, particles)
     }
 
     /// Применить инстанс к префабу без записи файла: патчи снимаются,
@@ -2009,7 +2167,7 @@ impl World {
         if objects.is_empty() {
             return Err("поддерево не авторовалось".into());
         }
-        let scene = crate::scene::content_scene(name.to_string(), objects, Vec::new(), Vec::new(), Vec::new());
+        let scene = crate::scene::content_scene(name.to_string(), objects, Vec::new(), Vec::new(), Vec::new(), Vec::new());
         // Имя файла: пробелы и разделители → '_'.
         let safe: String = name
             .trim()
@@ -2298,6 +2456,46 @@ impl World {
         (position, view, proj)
     }
 
+    /// Матрицы эмиттеров частиц кадра: attach-хозяин — его ПОЛНАЯ мировая
+    /// матрица × локальный offset (конус факела едет и с поворотом
+    /// хозяина, в отличие от звука — там важна только точка), свободная
+    /// система — трансляция в собственную позицию.
+    fn particle_matrices(&self) -> Vec<Mat4> {
+        self.particles
+            .iter()
+            .map(|p| {
+                let local = Mat4::from_translation(p.pos);
+                match p.attach.and_then(|id| self.index_of_id(id)) {
+                    Some(i) => self.instances[i].instance.transform * local,
+                    None => local,
+                }
+            })
+            .collect()
+    }
+
+    /// Базис камеры кадра (сортировка alpha-систем, растяжка по скорости):
+    /// forward из геометрии взгляда (направление живёт в ТРЕТЬЕЙ СТРОКЕ
+    /// view-матрицы — читаем из тех же данных, что `camera()`).
+    pub(crate) fn view_basis(&self) -> crate::particles::ViewBasis {
+        let eye = self.camera_position();
+        let forward = if self.free_cam {
+            camera_dir(self.free_cam_yaw, self.free_cam_pitch)
+        } else {
+            (self.camera_target - eye).normalize_or_zero()
+        };
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        crate::particles::ViewBasis { eye, forward, right, up }
+    }
+
+    /// Кадр частиц последнего шага update() (диагностика/панель: счётчик
+    /// живых). extract читает его же поле напрямую.
+    pub fn particle_stats(&self) -> (usize, u32) {
+        let systems = self.particle_frame.draws.len();
+        let alive: u32 = self.particle_frame.draws.iter().map(|d| d.count).sum();
+        (systems, alive)
+    }
+
     /// Аудио-снимок кадра (этап 11): слушатель из камеры кадра — та же
     /// точка зрения, что у extract (probe/гизмо/звук видят один мир).
     /// Направление взгляда считается теми же данными, что в `camera()` —
@@ -2408,6 +2606,8 @@ impl World {
                 })
                 .collect(),
             skin_palette,
+            particles_enabled: self.particles_enabled,
+            particles: self.particle_frame.clone(),
             decals: self.decals.clone(),
             sun: Some(self.sun),
             ambient_sky: self.ambient_sky,

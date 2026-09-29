@@ -23,6 +23,7 @@ pub mod passes {
     pub mod indirect;
     pub mod light;
     pub mod outline;
+    pub mod particles;
     pub mod pathtrace;
     pub mod post;
     pub mod shadow;
@@ -67,6 +68,7 @@ mod tests {
                 "ssr",
                 "gi_trace",
                 "gi_apply",
+                "particles",
                 "volumetric_fog",
                 "forward_transparent",
                 "editor_outline",
@@ -112,6 +114,7 @@ mod tests {
             ("glass.wgsl", include_str!("../../../shaders/glass.wgsl")),
             ("outline.wgsl", include_str!("../../../shaders/outline.wgsl")),
             ("preview.wgsl", include_str!("../../../shaders/preview.wgsl")),
+            ("particles.wgsl", include_str!("../../../shaders/particles.wgsl")),
         ] {
             let resolved = resources::resolve_imports(src);
             naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| panic!("{name}: {e}"));

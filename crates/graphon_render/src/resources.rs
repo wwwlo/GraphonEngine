@@ -41,6 +41,14 @@ pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
 /// Начальная ёмкость палитры скиннинга в матрицах (этап 13c): 4 персонажа
 /// по 64 джойнта; растёт через `ensure_skin_capacity`.
 pub const SKIN_PALETTE_INITIAL: u64 = 256;
+/// Начальная ёмкость буфера частиц в записях (этап 17); растёт через
+/// `ensure_particle_capacity`.
+pub const PARTICLE_INITIAL_CAPACITY: u64 = 4096;
+/// Размер буфера частиц в байтах: записи по 48 Б без выравнивания —
+/// биндится целиком, индексация через instance_index.
+pub const fn particle_buffer_size(records: u64) -> u64 {
+    records * (crate::snapshot::PARTICLE_RECORD_FLOATS as u64) * 4
+}
 /// Запись инстанса в storage-буфере: 3 mat4 + 5 vec4 (params2 = webray-
 /// материалы: transmission, ior). 68 f32 = 272 байта.
 pub const INSTANCE_RECORD_SIZE: u64 = 272;
@@ -476,6 +484,8 @@ struct RtGroups {
     glass: BindGroup,
     /// Копия fogged → scene_color (исходник сэмплирования стекла, bgl_blit).
     scene_color_copy: BindGroup,
+    /// Частицы (этап 17): буфер записей + uniform системы + глубина.
+    particles: BindGroup,
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -502,6 +512,7 @@ struct RtLayouts<'a> {
     pt_post: &'a BindGroupLayout,
     indirect_apply: &'a BindGroupLayout,
     glass: &'a BindGroupLayout,
+    particles: &'a BindGroupLayout,
 }
 
 pub struct FrameResources {
@@ -541,6 +552,8 @@ pub struct FrameResources {
     bgl_indirect_apply: BindGroupLayout,
     #[allow(dead_code)]
     bgl_glass: BindGroupLayout,
+    #[allow(dead_code)]
+    bgl_particles: BindGroupLayout,
 
     pub shadow_pipeline: RenderPipeline,
     pub gbuffer_pipeline: RenderPipeline,
@@ -583,6 +596,10 @@ pub struct FrameResources {
     pub indirect_apply_pipeline: RenderPipeline,
     pub glass_pipeline: RenderPipeline,
     pub scene_color_copy_pipeline: RenderPipeline,
+    /// Частицы (этап 17): два режима блендинга — additive (искры/огонь)
+    /// и alpha (дым; записи сортируются на CPU).
+    pub particle_pipeline_additive: RenderPipeline,
+    pub particle_pipeline_alpha: RenderPipeline,
 
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
@@ -600,6 +617,12 @@ pub struct FrameResources {
     /// Вместимость cull-буфера и слотов теней в мешах; растёт с библиотекой
     /// (`ensure_cull_capacity`).
     cull_capacity: u64,
+    /// Частицы (этап 17): записи билбордов (48 Б) + uniforms систем
+    /// (слоты по 256 Б) + статичный квад.
+    pub particle_buffer: Buffer,
+    particle_capacity: u64,
+    pub particle_params_buffer: Buffer,
+    pub particle_vertex_buffer: Buffer,
     /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
     /// него (шейдер берёт то же значение из заголовка буфера).
     frame_mesh_count: u64,
@@ -1508,6 +1531,37 @@ impl FrameResources {
             ],
         });
 
+        // Частицы (этап 17): записи + uniform системы (динамический offset)
+        // + глубина для мягких частиц.
+        let bgl_particles = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl particles"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(
+                            (crate::snapshot::PARTICLE_RECORD_FLOATS * 4) as u64,
+                        ),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+                depth_tex(2),
+            ],
+        });
+
         // --- Шейдеры и пайплайны -----------------------------------------
         let mesh_shader = shader(device, "mesh.wgsl", include_str!("../../../shaders/mesh.wgsl"));
         let shadow_shader =
@@ -2200,6 +2254,84 @@ impl FrameResources {
             cache: None,
         });
 
+        // Частицы (этап 17): квад из статичного вершинного буфера, инстансы
+        // — записи storage-буфера. Depth read-only (тест по готовой глубине,
+        // запись не нужна — прозрачные). Два режима блендинга: additive
+        // (RGB One/One) и классический alpha (записи сортирует CPU).
+        let particle_shader =
+            shader(device, "particles.wgsl", include_str!("../../../shaders/particles.wgsl"));
+        let particle_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: 8,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 0,
+                shader_location: 0,
+            }],
+        };
+        let particle_depth = DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            // Equal-случай разрешаем: частица вплотную к поверхности не
+            // мерцает (строгий Less отрезал бы и её).
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let mk_particle_pipeline =
+            |label: &'static str, blend: BlendState, writes: ColorWrites| {
+                device.create_render_pipeline(&RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_particles)])),
+                    vertex: VertexState {
+                        module: &particle_shader,
+                        entry_point: Some("vs_particles"),
+                        buffers: &[Some(particle_vertex_layout.clone())],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(FragmentState {
+                        module: &particle_shader,
+                        entry_point: Some("fs_particles"),
+                        targets: &[Some(ColorTargetState {
+                            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                            blend: Some(blend),
+                            write_mask: writes,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(particle_depth.clone()),
+                    multisample: MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let particle_pipeline_additive = mk_particle_pipeline(
+            "particles additive",
+            BlendState {
+                color: BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: BlendComponent::REPLACE,
+            },
+            // Канал альфы LightBuffer не трогаем (как indirect_apply).
+            ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+        );
+        let particle_pipeline_alpha = mk_particle_pipeline(
+            "particles alpha",
+            BlendState {
+                color: BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: BlendComponent::REPLACE,
+            },
+            ColorWrites::ALL,
+        );
+
         // FSR 1.0 (фаза 5): EASU (sharpened → upscaled) и RCAS (upscaled →
         // вывод). Оба в формате таргета; шарпénинг только при апскейле.
         let easu_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -2347,6 +2479,36 @@ impl FrameResources {
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        // Частицы (этап 17): буфер записей (растёт через
+        // ensure_particle_capacity), uniforms систем (слот 256 Б на систему)
+        // и статичный квад (2 треугольника, corner ±0.5).
+        let particle_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("particles storage"),
+            size: particle_buffer_size(PARTICLE_INITIAL_CAPACITY),
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let particle_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("particles system params"),
+            size: crate::snapshot::MAX_PARTICLE_SYSTEMS as u64 * 256,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let particle_vertex_buffer = {
+            // Квад 2 треугольниками, corner ±0.5 (то же, что stage::f32_bytes).
+            let quad: Vec<f32> = vec![
+                -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, 0.5,
+            ];
+            let bytes = unsafe {
+                std::slice::from_raw_parts(quad.as_ptr().cast::<u8>(), quad.len() * 4)
+            };
+            use wgpu::util::DeviceExt;
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("particle quad"),
+                contents: bytes,
+                usage: BufferUsages::VERTEX,
+            })
+        };
         // Накопители path tracer'а: слот на пиксель (rgb-сумма, счётчик).
         // Два буфера — ping-pong истории (см. pt_accum_a/b).
         let pt_accum_a = device.create_buffer(&BufferDescriptor {
@@ -2569,6 +2731,8 @@ impl FrameResources {
             &pt_filter_params,
             &instances_buffer,
             &cull_buffer,
+            &particle_buffer,
+            &particle_params_buffer,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -2592,6 +2756,7 @@ impl FrameResources {
                 pt_post: &bgl_pt_post,
                 indirect_apply: &bgl_indirect_apply,
                 glass: &bgl_glass,
+                particles: &bgl_particles,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -2623,6 +2788,7 @@ impl FrameResources {
             bgl_pt_post,
             bgl_indirect_apply,
             bgl_glass,
+            bgl_particles,
             shadow_pipeline,
             shadow_skinned_pipeline,
             gbuffer_pipeline,
@@ -2656,6 +2822,8 @@ impl FrameResources {
             indirect_apply_pipeline,
             glass_pipeline,
             scene_color_copy_pipeline,
+            particle_pipeline_additive,
+            particle_pipeline_alpha,
             frame_buffer,
             lights_buffer,
             cluster_buffer,
@@ -2665,6 +2833,10 @@ impl FrameResources {
             skin_palette_capacity: SKIN_PALETTE_INITIAL,
             instances_buffer,
             cull_buffer,
+            particle_buffer,
+            particle_capacity: PARTICLE_INITIAL_CAPACITY,
+            particle_params_buffer,
+            particle_vertex_buffer,
             ssr_miss_buffer,
             pt_accum_a,
             pt_accum_b,
@@ -2724,6 +2896,8 @@ impl FrameResources {
         pt_filter_params: &Buffer,
         instances_buffer: &Buffer,
         cull_buffer: &Buffer,
+        particle_buffer: &Buffer,
+        particle_params: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -2750,6 +2924,7 @@ impl FrameResources {
             pt_post: pt_post_bgl,
             indirect_apply,
             glass,
+            particles: particles_bgl,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
@@ -3090,6 +3265,13 @@ impl FrameResources {
                 BindGroupEntry { binding: 1, resource: BindingResource::Sampler(linear) },
             ],
         });
+        let particles = Self::build_particles_group(
+            device,
+            particles_bgl,
+            particle_buffer,
+            particle_params,
+            rt,
+        );
         RtGroups {
             light_a,
             light_b,
@@ -3119,6 +3301,7 @@ impl FrameResources {
             indirect_apply,
             glass,
             scene_color_copy,
+            particles,
         }
     }
 
@@ -3389,6 +3572,36 @@ impl FrameResources {
         })
     }
 
+    /// Группа пасса частиц (этап 17): весь буфер записей + uniform системы
+    /// (динамический offset = слот 256 Б) + глубина кадра (depth-fade).
+    #[allow(clippy::too_many_arguments)]
+    fn build_particles_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        particle_buffer: &Buffer,
+        params_buffer: &Buffer,
+        rt: &RenderTargets,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("particles group"),
+            layout,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: particle_buffer.as_entire_binding() },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: params_buffer,
+                        offset: 0,
+                        // Динамический offset выбирает слот системы (256 Б);
+                        // записи адресует instance_index (диапазон дро).
+                        size: BufferSize::new(16),
+                    }),
+                },
+                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&rt.depth) },
+            ],
+        })
+    }
+
     fn build_shadow_vp_group(
         device: &Device,
         layout: &BindGroupLayout,
@@ -3633,6 +3846,8 @@ impl FrameResources {
                 &self.pt_filter_params,
                 &self.instances_buffer,
                 &self.cull_buffer,
+                &self.particle_buffer,
+                &self.particle_params_buffer,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
@@ -3656,6 +3871,7 @@ impl FrameResources {
                     pt_post: &self.bgl_pt_post,
                     indirect_apply: &self.bgl_indirect_apply,
                     glass: &self.bgl_glass,
+                    particles: &self.bgl_particles,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -3840,6 +4056,53 @@ impl FrameResources {
     /// Группа forward-пасса стекла.
     pub fn glass_group(&self) -> &BindGroup {
         &self.groups.glass
+    }
+
+    /// Группа пасса частиц (этап 17).
+    pub fn particle_group(&self) -> &BindGroup {
+        &self.groups.particles
+    }
+
+    /// Квад частиц (статичный вершинный буфер).
+    pub fn particle_quad(&self) -> &Buffer {
+        &self.particle_vertex_buffer
+    }
+
+    pub fn particle_params_buffer(&self) -> &Buffer {
+        &self.particle_params_buffer
+    }
+
+    pub fn particle_buffer(&self) -> &Buffer {
+        &self.particle_buffer
+    }
+
+    /// Гарантирует вместимость буфера записей частиц (этап 17). Группа
+    /// биндит буфер целиком — пересоздаётся вместе с ним.
+    pub fn ensure_particle_capacity(&mut self, device: &Device, records: u64) {
+        if records <= self.particle_capacity {
+            return;
+        }
+        // Округление до 256 записей — пересоздание не на каждую систему.
+        let capacity = (records + 255) & !255;
+        log::info!(
+            "буфер частиц: {} → {} записей (рост сцены)",
+            self.particle_capacity,
+            capacity
+        );
+        self.particle_capacity = capacity;
+        self.particle_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("particles storage"),
+            size: particle_buffer_size(capacity),
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.groups.particles = Self::build_particles_group(
+            device,
+            &self.bgl_particles,
+            &self.particle_buffer,
+            &self.particle_params_buffer,
+            &self.rt,
+        );
     }
 
     /// Группа копии сцены для стекла (fogged → scene_color).

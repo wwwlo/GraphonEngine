@@ -120,6 +120,10 @@ fn main() {
             world.taa_enabled = false;
         }
         // GRAPHON_FOG=0 / GRAPHON_DECALS=0 — A/B тумана и декалей.
+        // GRAPHON_PARTICLES=0 — A/B частиц (этап 17).
+        if std::env::var("GRAPHON_PARTICLES").as_deref() == Ok("0") {
+            world.particles_enabled = false;
+        }
         if std::env::var("GRAPHON_FOG").as_deref() == Ok("0") {
             world.fog_enabled = false;
         }

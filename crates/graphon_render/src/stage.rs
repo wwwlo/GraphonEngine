@@ -63,6 +63,9 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "ssr", run: crate::passes::ssr::run },
         Stage { name: "gi_trace", run: crate::passes::gi::run_trace },
         Stage { name: "gi_apply", run: crate::passes::gi::run_apply },
+        // Частицы (этап 17): до тумана — попадают в него и в scene_color
+        // стекла; см. passes/particles.rs.
+        Stage { name: "particles", run: crate::passes::particles::run },
         Stage { name: "volumetric_fog", run: crate::passes::volumetric_fog::run },
         Stage { name: "forward_transparent", run: crate::passes::forward::run },
         // Оверлей редактора (этап 3): силуэт выделенного объекта. До TAA —
@@ -735,6 +738,37 @@ impl Renderer {
             );
         }
 
+        // Частицы (этап 17): записи кадра + uniforms систем (слой текстуры,
+        // глубина fade). Симуляция уже отработала в мире (World::update).
+        let particle_records = snapshot.particles.records.len() as u64
+            / crate::snapshot::PARTICLE_RECORD_FLOATS as u64;
+        if particle_records > 0 {
+            self.resources
+                .ensure_particle_capacity(device, particle_records);
+            queue.write_buffer(
+                self.resources.particle_buffer(),
+                0,
+                f32_bytes(&snapshot.particles.records),
+            );
+            let mut params = vec![0.0f32; crate::snapshot::MAX_PARTICLE_SYSTEMS * 4];
+            for (i, d) in snapshot
+                .particles
+                .draws
+                .iter()
+                .take(crate::snapshot::MAX_PARTICLE_SYSTEMS)
+                .enumerate()
+            {
+                params[i * 4] = d.texture_layer as f32;
+                params[i * 4 + 1] = d.soft;
+                params[i * 4 + 2] = if d.additive { 1.0 } else { 0.0 };
+            }
+            queue.write_buffer(
+                self.resources.particle_params_buffer(),
+                0,
+                f32_bytes(&params),
+            );
+        }
+
         // Cull-буфер: заголовок (mesh_count) + indirect-аргументы каждый
         // кадр — indexCount статичен, instanceCount = 0 (обнуление счётчиков
         // компакции; cs_zero упразднён). Раскладка динамическая — при росте
@@ -937,6 +971,8 @@ mod pt_scene_tests {
             },
             instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false, skin_base: 0 }],
             skin_palette: vec![],
+            particles: Default::default(),
+            particles_enabled: true,
             decals: vec![],
             sun: None,
             ambient_sky: Vec3::ZERO,

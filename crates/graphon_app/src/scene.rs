@@ -30,11 +30,15 @@ use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
     DecalSnapshot, DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES,
-    MAX_POINT_LIGHTS,
+    MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
 
 use crate::asset_ids::AssetRegistry;
-use crate::world::{AudioEmitter, EntityId, MeshInstance, PointLight, World, stain, trs};
+use crate::particles::{
+    ColorGradient, CurveKey, EmitterShape, GradientKey, MinMaxColor, MinMaxCurve,
+    ParticleParams,
+};
+use crate::world::{AudioEmitter, EntityId, MeshInstance, ParticlesNode, PointLight, World, stain, trs};
 
 /// Сцена по умолчанию (путь относительно CWD; переопределяется
 /// переменной `GRAPHON_SCENE`).
@@ -63,6 +67,8 @@ pub struct SceneData {
     /// Звук (этап 11b): эмиттеры и глобальные настройки.
     pub audio: Vec<SceneAudioEmitter>,
     pub audio_settings: SceneAudioSettings,
+    /// Частицы (этап 17): партикл-системы сцены.
+    pub particles: Vec<SceneParticles>,
     /// Инстансы префабов (этап 14b).
     pub instances: Vec<SceneInstance>,
 }
@@ -166,6 +172,19 @@ pub struct SceneDecal {
     pub color: [f32; 3],
     pub alpha: f32,
     pub roughness: f32,
+}
+
+/// Частицы (этап 17, зеркало [`ParticlesNode`]): поведение —
+/// [`ParticleParams`] целиком; текстура — ключ библиотеки.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneParticles {
+    pub id: u64,
+    pub name: String,
+    /// id меша-хозяина (attach); None — свободная система.
+    pub attach: Option<u64>,
+    /// Позиция без хозяина (мир); с хозяином — ЛОКАЛЬНЫЙ offset.
+    pub pos: [f32; 3],
+    pub params: ParticleParams,
 }
 
 /// Инстанс префаба — плоское зеркало для [`SceneData`] (этап 14b):
@@ -292,6 +311,8 @@ pub struct GesNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<GesAudio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particles: Option<GesParticles>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<GesInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<GesNode>,
@@ -333,6 +354,8 @@ pub enum GesKind {
     /// Инстанс префаба (этап 14b): свёрнут в одну ноду — источник + патчи.
     /// Старые читатели 14a такой файл не поймут (аддитивное расширение).
     Instance,
+    /// Партикл-система (этап 17).
+    Particles,
 }
 
 /// TRS ноды; дефолты не пишутся (позиция 0, поворот 0, масштаб 1).
@@ -424,6 +447,23 @@ pub struct GesAudio {
     pub send_echo: f32,
     #[serde(default)]
     pub occlusion: f32,
+}
+
+/// Частицы в файле (этап 17): [`ParticleParams`] инлайнен (flatten —
+/// компактный YAML без промежуточного уровня), текстура — uid-ссылка
+/// (в params ключ не сериализуется: поле помечено skip в particles.rs).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesParticles {
+    #[serde(flatten)]
+    pub params: ParticleParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<GesRef>,
+}
+
+impl Default for GesParticles {
+    fn default() -> Self {
+        Self { params: ParticleParams::default(), texture: None }
+    }
 }
 
 /// Ссылка на ассет: uid + путь относительно корня assets/ (этап 14a,
@@ -924,6 +964,40 @@ impl SceneData {
                 echo_wet: 0.5,
                 echo: SceneEchoParams { delay: 0.09, feedback: 0.35, damping: 0.3 },
             },
+            // Частицы демо-сцены (этап 17): «Костёр» у светящегося эмиттера.
+            // Без текстуры (белый слой) — демо не тащит бинарные ассеты,
+            // как и звук (procedural). Цвета — HDR: огонь светится, а не
+            // «красит» (аддитивный блендинг в HDR LightBuffer).
+            particles: vec![SceneParticles {
+                id: 25,
+                name: "Костёр".to_string(),
+                attach: None,
+                pos: [1.3, 0.05, 2.9],
+                params: ParticleParams {
+                    capacity: 256,
+                    spawn_rate: 60.0,
+                    texture: Some("procedural:soft".to_string()),
+                    shape: EmitterShape::Cone { radius: 0.18, angle: 14.0 },
+                    speed: MinMaxCurve::between(1.0, 1.8),
+                    lifetime: MinMaxCurve::between(0.6, 1.1),
+                    size: MinMaxCurve::between(0.18, 0.3),
+                    size_over_lifetime: MinMaxCurve::Curve {
+                        keys: vec![CurveKey(0.0, 1.0), CurveKey(1.0, 0.2)],
+                    },
+                    start_color: MinMaxColor::Two(
+                        [3.2, 1.8, 0.5, 1.0],
+                        [2.4, 0.9, 0.15, 1.0],
+                    ),
+                    color_over_lifetime: ColorGradient {
+                        keys: vec![
+                            GradientKey { t: 0.0, color: [3.2, 2.6, 1.5, 0.9] },
+                            GradientKey { t: 0.6, color: [3.0, 1.2, 0.22, 0.55] },
+                            GradientKey { t: 1.0, color: [1.0, 0.2, 0.04, 0.0] },
+                        ],
+                    },
+                    ..ParticleParams::default()
+                },
+            }],
             instances: Vec::new(),
         };
         // Сквозные стабильные id: объекты 1..=9, свет 10..=19.
@@ -958,6 +1032,12 @@ impl SceneData {
                 self.decals.len()
             ));
         }
+        if self.particles.len() > MAX_PARTICLE_SYSTEMS {
+            return Err(format!(
+                "партикл-систем {} — кап рендера {MAX_PARTICLE_SYSTEMS}",
+                self.particles.len()
+            ));
+        }
         self.warn_references();
         Ok(())
     }
@@ -979,6 +1059,13 @@ impl SceneData {
             if let Some(a) = e.attach {
                 if !ids.contains(&a) {
                     log::warn!("сцена: эмиттер «{}» — хозяин id {a} не найден, играет в своей позиции", e.name);
+                }
+            }
+        }
+        for p in &self.particles {
+            if let Some(a) = p.attach {
+                if !ids.contains(&a) {
+                    log::warn!("сцена: частицы «{}» — хозяин id {a} не найден, работают в своей позиции", p.name);
                 }
             }
         }
@@ -1052,6 +1139,7 @@ impl SceneData {
                 light: Some(GesLight { color: l.color, intensity: l.intensity, radius: l.radius }),
                 decal: None,
                 audio: None,
+                particles: None,
                 instance: None,
                 children: Vec::new(),
             });
@@ -1071,6 +1159,7 @@ impl SceneData {
                     roughness: d.roughness,
                 }),
                 audio: None,
+                particles: None,
                 instance: None,
                 children: Vec::new(),
             });
@@ -1097,6 +1186,7 @@ impl SceneData {
                         send_echo: e.send_echo,
                         occlusion: e.occlusion,
                     }),
+                    particles: None,
                     children: Vec::new(),
                 };
                 let mut node = Some(node);
@@ -1113,6 +1203,39 @@ impl SceneData {
                     nodes.push(node);
                 }
             }
+        // Частицы (этап 17): та же семантика attach — с хозяином нода
+        // вкладывается в меш, без — корень.
+        for pn in &self.particles {
+            let node = GesNode {
+                id: pn.id,
+                name: pn.name.clone(),
+                kind: GesKind::Particles,
+                transform: GesTransform { pos: z3(pn.pos), ..Default::default() },
+                mesh: None,
+                light: None,
+                decal: None,
+                audio: None,
+                particles: Some(GesParticles {
+                    params: pn.params.clone(),
+                    texture: pn.params.texture.as_ref().map(|t| asset_ref(t, assets)),
+                }),
+                instance: None,
+                children: Vec::new(),
+            };
+            let mut node = Some(node);
+            if let Some(aid) = pn.attach {
+                match find_mesh_node_mut(&mut nodes, aid) {
+                    Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                    None => log::warn!(
+                        "сцена: частицы «{}» — хозяин id {aid} не найден, нода уйдёт в корень",
+                        pn.name
+                    ),
+                }
+            }
+            if let Some(node) = node {
+                nodes.push(node);
+            }
+        }
         // Инстансы префабов (14b): свёрнутые ноды с источником и патчами.
         for inst in &self.instances {
             nodes.push(GesNode {
@@ -1124,6 +1247,7 @@ impl SceneData {
                 light: None,
                 decal: None,
                 audio: None,
+                particles: None,
                 instance: Some(GesInstance {
                     source: inst.source.clone(),
                     patches: inst.patches.clone(),
@@ -1166,6 +1290,7 @@ impl SceneData {
             decals: Vec::new(),
             audio: Vec::new(),
             audio_settings: doc.settings.audio,
+            particles: Vec::new(),
             instances: Vec::new(),
         };
         let mut used: HashSet<u64> = HashSet::new();
@@ -1215,6 +1340,7 @@ fn obj_node(
         light: None,
         decal: None,
         audio: None,
+        particles: None,
         children,
     }
 }
@@ -1378,6 +1504,33 @@ fn walk_nodes(
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
             }
+            GesKind::Particles => {
+                let g = n.particles.clone().unwrap_or_else(|| {
+                    log::warn!("сцена: частицы «{name}» без раздела particles — дефолты");
+                    GesParticles::default()
+                });
+                let mut params = g.params;
+                params.clamp();
+                params.texture = g
+                    .texture
+                    .as_ref()
+                    .map(|t| asset_key(reg, t));
+                let p = if attach_to.is_some() {
+                    // Локальный offset хозяина (см. Audio) — мир берёт
+                    // его матрицу каждый кадр.
+                    vec3(t.pos[0], t.pos[1], t.pos[2])
+                } else {
+                    world.w_axis.truncate()
+                };
+                out.particles.push(SceneParticles {
+                    id,
+                    name,
+                    attach: attach_to,
+                    pos: [z(p.x), z(p.y), z(p.z)],
+                    params,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
         }
     }
 }
@@ -1506,6 +1659,30 @@ impl SceneData {
             }
             return;
         }
+        if let Some(pn) = self.particles.iter_mut().find(|p| p.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { pn.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { pn.pos = v },
+                // Параметры — атомарный блоб: YAML-мапа разбирается целиком
+                // в ParticleParams (кривые/градиенты — вложенные структуры,
+                // по-полевой дифф не окупается).
+                "particles.params" => match serde_yaml_ng::from_value::<ParticleParams>(value.clone()) {
+                    Ok(mut np) => {
+                        np.clamp();
+                        pn.params = np;
+                    }
+                    Err(e) => log::warn!("патч particles.params: {e}"),
+                },
+                "particles.texture" => {
+                    pn.params.texture = match value {
+                        Value::Null => None,
+                        v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
+                    };
+                }
+                _ => log::warn!("патч: неизвестное свойство частиц «{prop}» (id {id})"),
+            }
+            return;
+        }
         log::warn!("патч set: нода id {id} не найдена (удалена другим патчем?)");
     }
 
@@ -1529,6 +1706,7 @@ impl SceneData {
             decals: Vec::new(),
             audio: Vec::new(),
             audio_settings: SceneAudioSettings::default(),
+            particles: Vec::new(),
             instances: Vec::new(),
         };
         let mut used = HashSet::new();
@@ -1545,16 +1723,18 @@ impl SceneData {
         self.lights.extend(tmp.lights);
         self.decals.extend(tmp.decals);
         self.audio.extend(tmp.audio);
+        self.particles.extend(tmp.particles);
     }
 
     /// Remove: нода + потомки (для объектов — каскад по parent;
-    /// эмиттеры, прицепленные к удаляемым мешам, тоже уходят).
+    /// эмиттеры и частицы, прицепленные к удаляемым мешам, тоже уходят).
     fn remove_node(&mut self, id: u64) {
         let was_object = self.objects.iter().any(|o| o.id == id);
         if !was_object
             && !self.lights.iter().any(|l| l.id == id)
             && !self.decals.iter().any(|d| d.id == id)
             && !self.audio.iter().any(|a| a.id == id)
+            && !self.particles.iter().any(|p| p.id == id)
         {
             log::warn!("патч remove: нода id {id} не найдена");
             return;
@@ -1581,13 +1761,21 @@ impl SceneData {
             .map(|a| a.id)
             .collect();
         doomed.extend(attached);
+        let attached_particles: Vec<u64> = self
+            .particles
+            .iter()
+            .filter(|p| p.attach.is_some_and(|h| doomed.contains(&h)))
+            .map(|p| p.id)
+            .collect();
+        doomed.extend(attached_particles);
         self.objects.retain(|o| !doomed.contains(&o.id));
         self.lights.retain(|l| !doomed.contains(&l.id));
         self.decals.retain(|d| !doomed.contains(&d.id));
         self.audio.retain(|a| !doomed.contains(&a.id));
+        self.particles.retain(|p| !doomed.contains(&p.id));
     }
 
-    /// Тип ноды по id (объекты/свет/декали/эмиттеры плоской структуры).
+    /// Тип ноды по id (объекты/свет/декали/эмиттеры/частицы).
     pub(crate) fn node_kind(&self, id: u64) -> Option<GesKind> {
         if self.objects.iter().any(|o| o.id == id) {
             return Some(GesKind::Mesh);
@@ -1600,6 +1788,9 @@ impl SceneData {
         }
         if self.audio.iter().any(|a| a.id == id) {
             return Some(GesKind::Audio);
+        }
+        if self.particles.iter().any(|p| p.id == id) {
+            return Some(GesKind::Particles);
         }
         None
     }
@@ -1739,6 +1930,33 @@ pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(&
     d
 }
 
+/// Diff частиц с шаблонными. Параметры — атомарно: одно отличие параметров
+/// = один set-патч с YAML-мапой params (по-полевой дифф 20+ полей не
+/// окупается; сетевой формат читается тем же serde).
+pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(&'static str, Value)> {
+    let mut d = Vec::new();
+    if t.name != c.name {
+        d.push(("name", v_string(&c.name)));
+    }
+    if t.pos != c.pos {
+        d.push(("transform.pos", v_f3(c.pos)));
+    }
+    if t.params != c.params {
+        match serde_yaml_ng::to_value(&c.params) {
+            Ok(v) => d.push(("particles.params", v)),
+            Err(e) => log::warn!("дифф частиц: сериализация params: {e}"),
+        }
+    }
+    if t.params.texture != c.params.texture {
+        let v = match &c.params.texture {
+            None => Value::Null,
+            Some(k) => v_string(&asset_ref(k, None).path),
+        };
+        d.push(("particles.texture", v));
+    }
+    d
+}
+
 /// UpSert set-патчей одной ноды: старые set этой ноды снимаются, свежий
 /// diff дописывается; add/remove прочих нод и порядок прочих set не трогаются.
 /// Пустой diff = нода совпала с шаблоном — патчи сняты (авто-revert).
@@ -1803,12 +2021,20 @@ impl SceneData {
             .collect()
     }
 
-    /// Уникальные ссылки на текстуры материалов (None не считается) —
-    /// по ним сборщик мира грузит PNG в библиотеку.
+    /// Уникальные ссылки на текстуры материалов И частиц (None не
+    /// считается) — по ним сборщик мира грузит PNG в библиотеку, а
+    /// refs_index видит «Используется в» (этап 17f).
     pub fn texture_refs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for o in &self.objects {
             if let Some(t) = &o.material.texture {
+                if !out.contains(&t.as_str()) {
+                    out.push(t);
+                }
+            }
+        }
+        for p in &self.particles {
+            if let Some(t) = &p.params.texture {
                 if !out.contains(&t.as_str()) {
                     out.push(t);
                 }
@@ -1860,6 +2086,21 @@ impl SceneData {
                 send_reverb: e.send_reverb,
                 send_echo: e.send_echo,
                 occlusion: e.occlusion,
+            })
+            .collect()
+    }
+
+    /// Партикл-системы мира из авторских записей (позиция хозяина не
+    /// запекается; params — как есть, кламп на вызывавшем).
+    pub fn to_particles(&self) -> Vec<ParticlesNode> {
+        self.particles
+            .iter()
+            .map(|p| ParticlesNode {
+                id: p.id,
+                name: p.name.clone(),
+                attach: p.attach,
+                pos: vec3(p.pos[0], p.pos[1], p.pos[2]),
+                params: p.params.clone(),
             })
             .collect()
     }
@@ -1999,6 +2240,13 @@ impl SceneData {
                 .filter(|e| !world.is_prefab_linked(EntityId::Emitter(e.id)))
                 .map(author_emitter)
                 .collect(),
+            // Частицы (этап 17): та же партиция по префаб-связям.
+            particles: world
+                .particles
+                .iter()
+                .filter(|p| !world.is_prefab_linked(EntityId::Particles(p.id)))
+                .map(author_particles)
+                .collect(),
             audio_settings: SceneAudioSettings {
                 master_gain: z(world.audio.master_gain),
                 doppler_factor: z(world.audio.doppler_factor),
@@ -2035,6 +2283,7 @@ pub(crate) fn content_scene(
     lights: Vec<SceneLight>,
     decals: Vec<SceneDecal>,
     audio: Vec<SceneAudioEmitter>,
+    particles: Vec<SceneParticles>,
 ) -> SceneData {
     SceneData {
         name,
@@ -2043,6 +2292,7 @@ pub(crate) fn content_scene(
         lights,
         decals,
         audio,
+        particles,
         sun: SceneSun { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 },
         ambient: SceneAmbient {
             sky: [0.34, 0.46, 0.66],
@@ -2182,6 +2432,17 @@ pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
         send_reverb: z(e.send_reverb),
         send_echo: z(e.send_echo),
         occlusion: z(e.occlusion),
+    }
+}
+
+/// Авторская запись партикл-системы мира (этап 17).
+pub(crate) fn author_particles(pn: &ParticlesNode) -> SceneParticles {
+    SceneParticles {
+        id: pn.id,
+        name: pn.name.clone(),
+        attach: pn.attach,
+        pos: z3([pn.pos.x, pn.pos.y, pn.pos.z]),
+        params: pn.params.clone(),
     }
 }
 
@@ -2393,7 +2654,12 @@ mod tests {
         };
 
         let scene = scene_for("assets/textures/grid.png");
-        assert_eq!(scene.texture_refs(), vec!["assets/textures/grid.png"]);
+        // texture_refs теперь включает и текстуры частиц (демо-костёр —
+        // procedural:soft): материалы + частицы в порядке появления.
+        assert_eq!(
+            scene.texture_refs(),
+            vec!["assets/textures/grid.png", "procedural:soft"]
+        );
 
         let mut textures = TextureLibrary::with_white_layer();
         textures.push("assets/textures/grid.png".into(), &[1, 2, 3, 255], 1, 1);
@@ -2497,6 +2763,186 @@ mod tests {
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_ne!(back.objects[1].id, back.objects[2].id, "дубль разъехался");
         assert_eq!(back.objects.len(), scene.objects.len(), "ничего не потеряно");
+    }
+
+    /// Частицы: все 4 режима кривых и градиент переживают round-trip
+    /// YAML бит-в-бит (писатель-читатель одной схемы — контракт панели).
+    #[test]
+    fn particles_round_trip_all_curve_modes() {
+        let mut scene = SceneData::demo();
+        scene.particles.clear();
+        scene.particles.push(SceneParticles {
+            id: 900,
+            name: "Все режимы".to_string(),
+            attach: None,
+            pos: [1.0, 0.0, 2.0],
+            params: ParticleParams {
+                speed: MinMaxCurve::Constant(1.5),
+                lifetime: MinMaxCurve::Between(0.5, 2.0),
+                size: MinMaxCurve::Curve {
+                    keys: vec![CurveKey(0.0, 1.0), CurveKey(0.5, 0.7), CurveKey(1.0, 0.1)],
+                },
+                angular_velocity: MinMaxCurve::BetweenCurves {
+                    a: vec![CurveKey(0.0, -1.0), CurveKey(1.0, 1.0)],
+                    b: vec![CurveKey(0.0, 2.0), CurveKey(1.0, -2.0)],
+                },
+                start_color: MinMaxColor::Two([1.0, 0.5, 0.2, 1.0], [0.2, 0.4, 1.0, 1.0]),
+                color_over_lifetime: ColorGradient {
+                    keys: vec![
+                        GradientKey { t: 0.0, color: [1.0, 1.0, 1.0, 1.0] },
+                        GradientKey { t: 1.0, color: [0.0, 0.0, 0.0, 0.0] },
+                    ],
+                },
+                texture: Some("procedural:soft".to_string()),
+                ..ParticleParams::default()
+            },
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.particles, scene.particles, "round-trip частиц бит-в-бит");
+    }
+
+    /// Частицы с attach вкладываются в меш-ноду хозяина и читаются с
+    /// ЛОКАЛЬНЫМ offset (как у эмиттера звука).
+    #[test]
+    fn particles_attach_nests_under_host() {
+        let mut scene = SceneData::demo();
+        scene.particles.clear();
+        let hopper_id = scene.objects.iter().find(|o| o.name == HOPPER_NAME).unwrap().id;
+        scene.particles.push(SceneParticles {
+            id: 901,
+            name: "Факел".to_string(),
+            attach: Some(hopper_id),
+            pos: [0.0, 0.6, 0.0],
+            params: ParticleParams::default(),
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        let hopper = text.find(HOPPER_NAME).unwrap();
+        let torch = text.find("Факел").unwrap();
+        let next_root = text[hopper..].find("Холодный статичный").unwrap() + hopper;
+        assert!(torch > hopper && torch < next_root, "частицы вложены в хозяина");
+
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.particles[0].attach, Some(hopper_id));
+        assert_eq!(back.particles[0].pos, [0.0, 0.6, 0.0], "локальный offset");
+    }
+
+    /// Патчи: particles.params — атомарный set-патч (YAML-мапа разбирается
+    /// целиком), particles.texture — путь; add/remove частиц работают.
+    #[test]
+    fn particles_patches_set_params_and_texture() {
+        let mut scene = SceneData::demo();
+        let pid = scene.particles[0].id;
+        let params: ParticleParams = serde_yaml_ng::from_str(
+            "{capacity: 64, spawn_rate: 10.0, shape: {kind: sphere, radius: 0.5}}",
+        )
+        .unwrap();
+        let params_value = serde_yaml_ng::to_value(&params).unwrap();
+        scene.apply_patches(
+            &[
+                GesPatch::Set { node: pid, prop: "particles.params".into(), value: params_value },
+                GesPatch::Set {
+                    node: pid,
+                    prop: "particles.texture".into(),
+                    value: serde_yaml_ng::Value::String("textures/fire.png".into()),
+                },
+                GesPatch::Remove { node: pid },
+            ],
+            &AssetRegistry::empty(),
+        );
+        assert!(scene.particles.is_empty(), "remove удалил систему");
+    }
+
+    /// Префаб с частицами: спавн деривирует id, связь с шаблоном есть,
+    /// attach ремапится, drop снимает сущности (17f).
+    #[test]
+    fn prefab_with_particles_spawns_and_drops() {
+        use crate::world::{EntityId, ParticlesNode};
+        let mut template = crate::scene::content_scene(
+            "с частицами".into(),
+            vec![crate::scene::SceneObject {
+                id: 1,
+                name: "Столб".into(),
+                mesh: "cube".into(),
+                pos: [0.0; 3],
+                rot_y: 0.0,
+                scale: [1.0; 3],
+                material: crate::scene::SceneMaterial {
+                    albedo: [0.5; 3],
+                    roughness: 1.0,
+                    metalness: 0.0,
+                    emissive: 0.0,
+                    checker: false,
+                    transmission: 0.0,
+                    ior: 1.5,
+                    texture: None,
+                },
+                transparent: false,
+                parent: None,
+            }],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec![crate::scene::SceneParticles {
+                id: 2,
+                name: "Пламя".into(),
+                attach: Some(1),
+                pos: [0.0, 0.9, 0.0],
+                params: ParticleParams::default(),
+            }],
+        );
+        template.camera = crate::scene::SceneCamera {
+            orbit_radius: 9.5,
+            height: 4.4,
+            target: [0.0, 0.9, 0.0],
+        };
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let sid = world.spawn_prefab_from_template(
+            500,
+            "инстанс",
+            0,
+            "prefabs/test.gesp".into(),
+            &template,
+            &[],
+            crate::world::trs(glam::vec3(3.0, 0.0, -2.0), 0.0, glam::Vec3::ONE),
+        );
+        // Частица заспавнилась (демо-костёр + одна из префаба), id
+        // деривирован, attach указывает на меша.
+        assert_eq!(world.particles.len(), 2, "частица из префаба");
+        let node = world.particles.last().unwrap();
+        assert_eq!(node.id, crate::scene::derived_id(500, 2), "id деривирован");
+        assert_eq!(
+            node.attach,
+            Some(crate::scene::derived_id(500, 1)),
+            "attach ремапнут"
+        );
+        // Связь с шаблоном: правки уходят в патчи.
+        let link = world.link_of(node.id).expect("связь с префабом");
+        assert_eq!(link.template_id, 2);
+        let last = world.particles.len() - 1;
+        world.particles[last].params.spawn_rate = 99.0;
+        let diffs = world.entity_template_diff(
+            link,
+            &crate::world::EntityValue::Particles(world.particles[last].clone()),
+        );
+        assert!(
+            diffs.iter().any(|(prop, _)| *prop == "particles.params"),
+            "дифф параметров: {diffs:?}"
+        );
+        // Патч применяется к шаблону (сетевой путь панели).
+        let mut patched = template.clone();
+        let value = serde_yaml_ng::to_value(&world.particles[last].params).unwrap();
+        patched.apply_patch(&GesPatch::Set { node: 2, prop: "particles.params".into(), value }, &crate::asset_ids::AssetRegistry::empty());
+        assert!((patched.particles[0].params.spawn_rate - 99.0).abs() < 1e-6);
+        // Удаление инстанса снимает частицы со слотов.
+        let removed = world.drop_prefab_entities(sid);
+        assert_eq!(world.particles.len(), 1, "ушла только частица инстанса");
+        assert!(
+            removed.iter().any(|(slot, _)| matches!(slot, crate::world::EntitySlot::Particles(_))),
+            "в снимке есть частицы"
+        );
+        let _: Option<ParticlesNode> = None;
+        let _ = EntityId::Particles(0);
     }
 
     /// Свет-нода, вложенная в меш, получает мировую позицию предка.

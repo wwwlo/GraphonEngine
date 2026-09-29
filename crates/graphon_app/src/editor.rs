@@ -28,8 +28,8 @@ use crate::content_browser::Browser;
 use crate::outliner::Outliner;
 use crate::scene::{GesPatch, GesRef, SceneData, decompose_trs};
 use crate::world::{
-    FAR, FOV_DEG, NEAR, AudioEmitter, EntitySlot, EntityValue, MeshInstance, PointLight,
-    PrefabInstance, World, WorldObject, sun_angles, sun_dir_from_angles, trs,
+    FAR, FOV_DEG, NEAR, AudioEmitter, EntitySlot, EntityValue, MeshInstance, ParticlesNode,
+    PointLight, PrefabInstance, World, WorldObject, sun_angles, sun_dir_from_angles, trs,
 };
 
 /// Готовые к отрисовке примитивы UI одного кадра: owned-данные (Send),
@@ -96,6 +96,9 @@ pub struct EditorSession {
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,
     pub anim_fade: f32,
+    /// Плавающее окно «Частицы» (этап 17) и выбранная система (индекс).
+    pub particles_open: bool,
+    pub particles_sel: Option<usize>,
     /// Индекс ссылок ассетов (этап 15f) — «Используется в…» браузера.
     /// Rebuildable: пересобирается лениво при refs_dirty.
     pub refs: crate::refs_index::RefsIndex,
@@ -141,6 +144,11 @@ impl EditorUi {
                 history_open: true,
                 anim_object: None,
                 anim_fade: 0.4,
+                // GRAPHON_PANEL=particles — смоук-хук: панель открыта со
+                // старта (форграунд-синтетика недоступна на залоченном
+                // рабочем столе).
+                particles_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("particles"),
+                particles_sel: None,
                 refs: crate::refs_index::RefsIndex::default(),
                 refs_dirty: true,
             },
@@ -307,6 +315,7 @@ impl EditorUi {
                     ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
                     ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
                     ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
+                    ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
                     if ui
                         .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))
                         .clicked()
@@ -697,6 +706,10 @@ impl EditorUi {
                     }
                 });
 
+            // Частицы (этап 17e): плавающее окно со списком систем,
+            // параметрами и редактором кривых.
+            crate::particles_panel::window_ui(ctx, world, session);
+
             // (Плавающий инспектор (этап 3) заменён док-панелью
             // «Сведения» слева — см. details.rs.)
         });
@@ -731,6 +744,12 @@ enum Command {
     Emitter { idx: usize, before: AudioEmitter, after: AudioEmitter },
     /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
     EmitterAdd { idx: usize, emitter: AudioEmitter },
+    /// Правка партикл-системы (этап 17): было → стало.
+    Particles { idx: usize, before: ParticlesNode, after: ParticlesNode },
+    /// Спавн партикл-системы (этап 17).
+    ParticlesAdd { idx: usize, node: ParticlesNode },
+    /// Удаление партикл-системы (этап 17).
+    ParticlesDelete { idx: usize, node: ParticlesNode },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
     AudioSettings { before: AudioSettings, after: AudioSettings },
     /// Добавление (undo — удалить по индексу, redo — вставить обратно).
@@ -803,6 +822,34 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
                 return Err("индекс эмиттера вне сцены".into());
             } else {
                 world.emitters.insert(idx, emitter.clone());
+            }
+        }
+        Command::Particles { idx, ref before, ref after } => {
+            let slot = world.particles.get_mut(idx).ok_or("частицы вне сцены")?;
+            *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::ParticlesAdd { idx, ref node } => {
+            if undo {
+                if idx >= world.particles.len() {
+                    return Err("индекс частиц вне сцены".into());
+                }
+                world.particles.remove(idx);
+            } else if idx > world.particles.len() {
+                return Err("индекс частиц вне сцены".into());
+            } else {
+                world.particles.insert(idx, node.clone());
+            }
+        }
+        Command::ParticlesDelete { idx, ref node } => {
+            if undo {
+                if idx > world.particles.len() {
+                    return Err("индекс частиц вне сцены".into());
+                }
+                world.particles.insert(idx, node.clone());
+            } else if idx >= world.particles.len() {
+                return Err("индекс частиц вне сцены".into());
+            } else {
+                world.particles.remove(idx);
             }
         }
         Command::AudioSettings { ref before, ref after } => {
@@ -974,6 +1021,21 @@ impl EditorSession {
         self.push(Command::Emitter { idx, before, after });
     }
 
+    /// Правка партикл-системы с поглощением непрерывной цепочки (этап 17).
+    /// Кривые тянут много микроправок — слияние по индексу без сравнения
+    /// содержимого (как push_light).
+    pub(crate) fn push_particles(&mut self, idx: usize, before: ParticlesNode, after: ParticlesNode) {
+        if let Some(Command::Particles { idx: last_idx, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_idx == idx {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::Particles { idx, before, after });
+    }
+
     /// Правка глобальных настроек звука с поглощением цепочки (этап 11c).
     /// Как у солнца: сливается с последней командой настроек независимо
     /// от вклинившихся правок эмиттеров.
@@ -1006,6 +1068,9 @@ impl EditorSession {
                 }
                 (EntitySlot::Emitter(i), EntityValue::Emitter(b), EntityValue::Emitter(a)) => {
                     self.push_emitter(i, b, a);
+                }
+                (EntitySlot::Particles(i), EntityValue::Particles(b), EntityValue::Particles(a)) => {
+                    self.push_particles(i, b, a);
                 }
                 _ => log::warn!("push_entity_edit: слот и значение разных типов"),
             }
@@ -1209,6 +1274,51 @@ impl EditorSession {
         self.push(Command::EmitterAdd { idx, emitter: emitter.clone() });
         world.touch();
         log::info!("эмиттер «{label}» → [{idx}] {} в {:?}", emitter.name, on_ground);
+    }
+
+    /// Спавн партикл-системы в точку дропа (этап 17): луч в землю, дефолт —
+    /// «умный костёр» (живой эффект сразу). Одиночная undo-команда.
+    pub fn spawn_particles_at(
+        &mut self,
+        world: &mut World,
+        screen_px: (f32, f32),
+        viewport_px: (u32, u32),
+    ) {
+        let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
+        let pos = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.05, dz))
+            .unwrap_or_else(|| {
+                let eye = world.camera_position();
+                let dir = (world.camera_target - eye).normalize_or_zero();
+                eye + dir * 3.0
+            });
+        self.spawned += 1;
+        let node = ParticlesNode {
+            id: crate::scene::new_scene_id(),
+            name: format!("Частицы {}", self.spawned),
+            attach: None,
+            pos,
+            params: crate::particles::ParticleParams::default(),
+        };
+        let idx = world.particles.len();
+        world.particles.push(node.clone());
+        self.push(Command::ParticlesAdd { idx, node });
+        self.particles_sel = Some(idx);
+        self.particles_open = true;
+        world.touch();
+        log::info!("партикл-система → [{idx}] в {:?}", pos);
+    }
+
+    /// Удаление партикл-системы по индексу (панель «Частицы»).
+    pub fn delete_particles(&mut self, world: &mut World, idx: usize) {
+        if idx >= world.particles.len() {
+            return;
+        }
+        let node = world.particles.remove(idx);
+        self.push(Command::ParticlesDelete { idx, node });
+        self.particles_sel = None;
+        world.touch();
+        log::info!("партикл-система [{idx}] удалена");
     }
 
     /// Дублирование выделенного: копия со сдвигом +0.6 по XZ и «(копия)».
@@ -1439,6 +1549,7 @@ impl EditorSession {
                 world.scene_path = self.scene_path.clone();
                 self.selected = None;
                 self.gizmo_drag = None;
+                self.particles_sel = None;
                 self.undo.clear();
                 self.redo.clear();
                 log::info!(
@@ -1998,7 +2109,28 @@ fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
             if toggle(ui, session.history_open, "История", &paint_history_icon) {
                 session.history_open = !session.history_open;
             }
+            if toggle(ui, session.particles_open, "Частицы", &paint_particles_icon) {
+                session.particles_open = !session.particles_open;
+            }
         });
+}
+
+/// «Частицы»: язычок пламени с двумя искрами.
+fn paint_particles_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let c = rect.center();
+    let base = egui::pos2(c.x, c.y + 7.0);
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x - 4.5, base.y),
+            egui::pos2(c.x + 4.5, base.y),
+            egui::pos2(c.x, base.y - 10.0),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    p.circle_filled(egui::pos2(c.x - 7.5, c.y - 1.0), 1.5, color);
+    p.circle_filled(egui::pos2(c.x + 7.5, c.y - 1.0), 1.5, color);
 }
 
 /// Окно-«монитор»: рамка с полосой заголовка.
@@ -2138,6 +2270,54 @@ mod tests {
         assert!((px.y - h / 2.0).abs() < 0.5, "y: {}", px.y);
     }
 
+    /// Частицы (этап 17): спавн → правка параметров (push_particles со
+    /// слиянием цепочки) → undo разворачивает всё, redo повторяет.
+    #[test]
+    fn particles_commands_undo_redo() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+
+        // Спавн: система появилась, окно панели открыто, выбор стоит.
+        session.spawn_particles_at(&mut world, (640.0, 360.0), (1280, 720));
+        let base = world.particles.len();
+        let idx = base - 1;
+        assert_eq!(world.particles[idx].name, "Частицы 1");
+        assert!(session.particles_open);
+        assert_eq!(session.particles_sel, Some(idx));
+
+        // Правка параметров: две микроправки подряд сливаются в одну
+        // команду (ползунки тянут много кадров).
+        let before = world.particles[idx].clone();
+        let mut after = before.clone();
+        after.params.spawn_rate = 5.0;
+        world.particles[idx] = after.clone();
+        session.push_particles(idx, before, after.clone());
+        let mut after2 = after.clone();
+        after2.params.spawn_rate = 7.5;
+        world.particles[idx] = after2.clone();
+        session.push_particles(idx, after, after2);
+        assert_eq!(session.undo.len(), 2, "спавн + слитая правка");
+
+        // Undo: сначала правка, затем спавн.
+        session.undo(&mut world);
+        assert!((world.particles[idx].params.spawn_rate - 40.0).abs() < 1e-6, "правка откатилась");
+        session.undo(&mut world);
+        assert_eq!(world.particles.len(), base - 1, "спавн откатился");
+
+        // Redo повторяет обе.
+        session.redo(&mut world);
+        assert_eq!(world.particles.len(), base, "спавн вернулся");
+        session.redo(&mut world);
+        assert!((world.particles[idx].params.spawn_rate - 7.5).abs() < 1e-6, "правка вернулась");
+
+        // Удаление и его undo.
+        session.delete_particles(&mut world, idx);
+        assert_eq!(world.particles.len(), base - 1);
+        session.undo(&mut world);
+        assert_eq!(world.particles.len(), base, "удаление отменено");
+        assert!((world.particles[idx].params.spawn_rate - 7.5).abs() < 1e-6);
+    }
+
     /// Пустая сессия для командных тестов (конструктор требует окно —
     /// egui_winit::State без winit не построить).
     fn test_session() -> EditorSession {
@@ -2157,6 +2337,8 @@ mod tests {
             history_open: true,
             anim_object: None,
             anim_fade: 0.4,
+            particles_open: false,
+            particles_sel: None,
             refs: crate::refs_index::RefsIndex::default(),
             refs_dirty: true,
         }
@@ -2431,7 +2613,7 @@ mod tests {
             intensity: 5.0,
             radius: 4.0,
         };
-        crate::scene::content_scene("шаблон".into(), vec![root, child], vec![lamp], Vec::new(), Vec::new())
+        crate::scene::content_scene("шаблон".into(), vec![root, child], vec![lamp], Vec::new(), Vec::new(), Vec::new())
     }
 
     /// Спавн шаблона в мир демо-сцены; возвращает (мир, root scene-id).
@@ -2526,6 +2708,7 @@ mod tests {
             light: None,
             decal: None,
             audio: None,
+            particles: None,
             instance: None,
             children: Vec::new(),
         };

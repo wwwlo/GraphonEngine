@@ -146,6 +146,28 @@ mod tests {
         }
     }
 
+    /// Сцена с партикл-системой: текстура частиц обязана попасть в индекс
+    /// (этап 17f — «Используется в» видит ссылки частиц).
+    fn scene_yaml_particles(texture: &str) -> String {
+        format!(
+            "scene:
+  version: 1
+  name: t
+settings:
+  camera: {{ orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }}
+  sun: {{ dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }}
+  ambient: {{ sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }}
+nodes:
+  - id: 1
+    name: fire
+    kind: particles
+    particles:
+      capacity: 32
+      texture: {{ path: \"{texture}\" }}
+"
+        )
+    }
+
     fn scene_yaml(mesh_source: &str, texture: Option<&str>, instance: Option<&str>) -> String {
         let mut s = String::from(
             "scene:\n  version: 1\n  name: t\nsettings:\n  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }\n  sun: { dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }\n  ambient: { sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }\nnodes:\n",
@@ -225,5 +247,23 @@ mod tests {
         assert_eq!(asset_rel_from_key("assets/sounds/s.wav"), Some("sounds/s.wav".into()));
         assert_eq!(asset_rel_from_key("procedural:plane"), None);
         assert_eq!(asset_rel_from_key(""), None);
+    }
+
+    /// Текстура партикл-системы видна в обоих направлениях индекса (17f).
+    #[test]
+    fn particles_texture_in_index() {
+        let t = TempDir::new("particles_refs");
+        std::fs::write(t.0.join("fire.ges"), scene_yaml_particles("textures/ember.png")).unwrap();
+        let index = RefsIndex::build(&t.0);
+        assert_eq!(
+            index.users_of("textures/ember.png"),
+            &["fire.ges".to_string()][..],
+            "users_of видит текстуру частиц"
+        );
+        assert_eq!(
+            index.uses_of("fire.ges"),
+            &["textures/ember.png".to_string()][..],
+            "uses_of сцены включает текстуру частиц"
+        );
     }
 }

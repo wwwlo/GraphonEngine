@@ -118,6 +118,12 @@ pub struct RenderSnapshot {
     /// Палитра скиннинга кадра (этап 13c): плоский массив joint-матриц,
     /// блоки адресуются Object.info.y (= InstanceSnapshot.skin_base).
     pub skin_palette: Vec<Mat4>,
+    /// Частицы кадра (этап 17): записи билбордов + дро-батчи систем.
+    /// Мир симулирует на CPU, рендер только рисует буфер (GPU-путь позже
+    /// заменит писателя буфера, контракт не меняется).
+    pub particles: ParticleFrame,
+    /// Частицы включены (A/B-фототесты GRAPHON_PARTICLES=0).
+    pub particles_enabled: bool,
     pub decals: Vec<DecalSnapshot>,
     pub sun: Option<DirectionalSnapshot>,
     pub ambient_sky: Vec3,
@@ -173,3 +179,66 @@ pub const MAX_INSTANCES: usize = 4096;
 
 /// Максимум декалей (тот же пул uniform-буферов).
 pub const MAX_DECALS: usize = 16;
+
+/// Максимум партикл-систем в сцене (этап 17): per-system uniform-буферы
+/// в стиле декалей + пулы CPU-симуляции.
+pub const MAX_PARTICLE_SYSTEMS: usize = 16;
+
+// ─── Частицы (этап 17) ───────────────────────────────────────────────────
+
+/// Число f32 на частицу в буфере рендера (зеркало Particle в
+/// shaders/particles.wgsl: 3 × vec4).
+pub const PARTICLE_RECORD_FLOATS: usize = 12;
+
+/// Запись частицы для рендера (48 байт): билборд строит VS.
+#[derive(Clone, Copy, Debug)]
+pub struct ParticleRecord {
+    pub pos: Vec3,
+    pub size: f32,
+    /// RGBA в линейном пространстве.
+    pub color: [f32; 4],
+    /// Угол в плоскости экрана (радианы).
+    pub rot: f32,
+    /// Растяжка по скорости (множитель длины; 0 — круглый билборд).
+    pub stretch: f32,
+    /// Скорость в VIEW-пространстве (xy; длина = скорость — по ней
+    /// растягивается квад).
+    pub vel_view: [f32; 2],
+}
+
+impl ParticleRecord {
+    /// Плоская запись (порядок зеркалит shaders/particles.wgsl).
+    pub fn write(&self, out: &mut Vec<f32>) {
+        out.extend_from_slice(&[self.pos.x, self.pos.y, self.pos.z, self.size]);
+        out.extend_from_slice(&self.color);
+        out.extend_from_slice(&[self.rot, self.stretch, self.vel_view[0], self.vel_view[1]]);
+    }
+}
+
+/// Один дро-батч системы: диапазон записей + состояние пайплайна.
+#[derive(Clone, Debug)]
+pub struct ParticleDraw {
+    /// Индекс первой записи в общем буфере.
+    pub first: u32,
+    pub count: u32,
+    /// Слой текстуры в material-массиве (0 — белый).
+    pub texture_layer: u32,
+    /// Additive-блендинг (иначе alpha).
+    pub additive: bool,
+    /// Глубина fade мягких частиц (0 — выкл).
+    pub soft: f32,
+}
+
+/// Кадр частиц: единственное, что уходит в рендер (как skin_palette).
+#[derive(Clone, Default, Debug)]
+pub struct ParticleFrame {
+    /// Плоский массив записей (12 f32 на частицу).
+    pub records: Vec<f32>,
+    pub draws: Vec<ParticleDraw>,
+}
+
+impl ParticleFrame {
+    pub fn is_empty(&self) -> bool {
+        self.draws.iter().all(|d| d.count == 0)
+    }
+}
