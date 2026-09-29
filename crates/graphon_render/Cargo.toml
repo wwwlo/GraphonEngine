@@ -8,6 +8,7 @@ license.workspace = true
 glam = "0.33.8"
 graphon_gfx = { version = "0.1.0", path = "../graphon_gfx" }
 log = "0.4.34"
+lz4_flex = "0.11"
 wgpu = "30.0.1"
 
 [dev-dependencies]

@@ -10,6 +10,7 @@ pub mod bvh;
 pub mod csm;
 pub mod debug_view;
 pub mod draw_list;
+pub mod gem;
 pub mod mesh;
 pub mod preview;
 pub mod passes {

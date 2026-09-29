@@ -166,7 +166,8 @@ impl MeshLibrary {
 /// Границы из геометрии: центр/радиус описывающей сферы + AABB.
 /// Радиус — от ЦЕНТРА AABB до самой дальней вершины (сфера вокруг центра,
 /// не вокруг origin — куллинг честный для мешей со смещённым origin).
-fn compute_bounds(cpu: &CpuMesh) -> ([f32; 3], f32, [f32; 3], [f32; 3]) {
+/// pub (этап 16): писатель .gem запекает те же bounds в header файла.
+pub fn compute_bounds(cpu: &CpuMesh) -> ([f32; 3], f32, [f32; 3], [f32; 3]) {
     let mut aabb_min = [f32::MAX; 3];
     let mut aabb_max = [f32::MIN; 3];
     for v in &cpu.vertices {

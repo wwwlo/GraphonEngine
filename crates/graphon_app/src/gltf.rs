@@ -560,4 +560,65 @@ mod tests {
             .any(|m| !m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-4)),
             "у Fox иерархия с переносами — инверсы неединичные");
     }
+
+    /// Этап 16a: fox glTF → .gem + .gesk → чтение даёт тот же контент,
+    /// что прямой glTF-импорт: геометрия бит-в-бит, скин-данные равны,
+    /// скелет и клипы на месте, палитра rest-позы совпадает.
+    #[test]
+    fn fox_glb_gem_round_trip() {
+        let path = repo_path("assets/meshes/fox.glb");
+        if !path.is_file() {
+            return;
+        }
+        let (cpu, skin) =
+            load_gltf_skin(path.to_str().unwrap(), Some("fox1")).expect("fox грузится");
+
+        let dir = std::env::temp_dir().join(format!("ge_gem_fox_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gem_path = dir.join("fox.gem");
+        let gesk_path = dir.join("fox.gesk");
+        graphon_render::gem::write_skeleton(&gesk_path, &skin.skeleton, &skin.clips).unwrap();
+        graphon_render::gem::write_mesh(
+            &gem_path,
+            "fox1",
+            &cpu,
+            Some(&graphon_render::gem::GemSkinSource {
+                joints: &skin.joints,
+                weights: &skin.weights,
+                skeleton_uid: 0,
+                skeleton_path: "fox.gesk".into(),
+            }),
+        )
+        .unwrap();
+
+        let mesh = graphon_render::gem::read_mesh(&gem_path).expect(".gem читается");
+        assert_eq!(mesh.name, "fox1");
+        assert_eq!(mesh.cpu.indices, cpu.indices);
+        assert_eq!(mesh.cpu.vertices.len(), cpu.vertices.len());
+        for (a, b) in mesh.cpu.vertices.iter().zip(&cpu.vertices) {
+            for i in 0..8 {
+                assert_eq!(a[i].to_bits(), b[i].to_bits(), "вершина {a:?}");
+            }
+        }
+        let parts = mesh.skin.expect("скин в .gem");
+        assert_eq!(parts.joints, skin.joints);
+        assert_eq!(parts.skeleton_path, "fox.gesk");
+
+        let (skel, clips) =
+            graphon_render::gem::read_skeleton(&gesk_path).expect(".gesk читается");
+        assert_eq!(skel.num_joints(), skin.skeleton.num_joints());
+        assert_eq!(skel.names, skin.skeleton.names);
+        assert_eq!(skel.parents, skin.skeleton.parents);
+        assert_eq!(clips.len(), skin.clips.len());
+        for (a, b) in clips.iter().zip(skin.clips.iter()) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.channels.len(), b.channels.len());
+        }
+        // Палитра rest-позы из восстановленного скелета совпадает с glTF-ным.
+        let pal_a = skel.skin_matrices(&skel.rest_local.clone());
+        let pal_b = skin.skeleton.skin_matrices(&skin.skeleton.rest_local.clone());
+        assert!(pal_a.iter().zip(&pal_b).all(|(m1, m2)| m1.abs_diff_eq(*m2, 1e-5)));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
