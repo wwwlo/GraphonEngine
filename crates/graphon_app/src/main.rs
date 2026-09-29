@@ -534,6 +534,7 @@ impl App {
     /// Завершение жеста ЛКМ: короткий без дельты — клик по вьюпорту →
     /// выбор объекта под точкой начала жеста (или снятие выделения, если
     /// мимо геометрии). Длинный жест был вращением камеры — не трогаем.
+    /// Shift-клик (этап 24e) — добавить/убрать в мультиселект.
     fn finish_click(&mut self, window: Arc<Window>, origin: (f64, f64)) {
         let size = window.inner_size();
         let probe = self.world.probe(
@@ -545,7 +546,16 @@ impl App {
         );
         let selected = probe.hit.then_some(probe.object_index);
         if let Some(editor) = &mut self.editor {
-            editor.session.selected = selected;
+            if self.mods.shift_key() {
+                if let Some(i) = selected {
+                    editor.session.toggle_extra(&self.world, i);
+                }
+            } else {
+                editor.session.selected = selected;
+                if selected.is_none() {
+                    editor.session.extra_selected.clear();
+                }
+            }
         }
         match selected {
             Some(i) => log::info!("выбран [{}] {}", i, self.world.instances[i].name),
@@ -732,6 +742,16 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::KeyN) => {
                             if let Some(editor) = &mut self.editor {
                                 editor.session.new_scene(&mut self.world);
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyC) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.copy_selected(&mut self.world);
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyV) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.paste_clipboard(&mut self.world);
                             }
                         }
                         PhysicalKey::Code(KeyCode::KeyZ) => {

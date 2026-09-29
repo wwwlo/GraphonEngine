@@ -348,16 +348,24 @@ fn draw_node(
             }
         }
         // Строка выбора (объект и пустышка — взаимоисключимые выделения).
+        // Shift-клик (этап 24e) — мультиселект объектов.
         let label = ui.selectable_label(selected, &name);
         if label.clicked() {
+            let shift = ui.input(|i| i.modifiers.shift);
             match node {
                 OutNode::Object(idx) => {
-                    session.selected = Some(idx);
-                    session.selected_group = None;
+                    if shift {
+                        session.toggle_extra(world, idx);
+                    } else {
+                        session.selected = Some(idx);
+                        session.selected_group = None;
+                        session.extra_selected.clear();
+                    }
                 }
                 OutNode::Group(gi) => {
                     session.selected_group = Some(gi);
                     session.selected = None;
+                    session.extra_selected.clear();
                 }
             }
         }

@@ -81,6 +81,13 @@ pub struct EditorSession {
     /// Выделенная камера (индекс в World::cameras, этап 21). Камеры не
     /// рендерятся — выбор строкой «Иерархии»; гизмо двигает позу.
     pub selected_camera: Option<usize>,
+    /// Мультиселект (этап 24e): id объектов СВЕРХ якоря `selected`.
+    /// На id, не на индексах — переживает перестановки и undo; исчезнувшие
+    /// подрезает sync_selection. Гизмо и «Сведения» остаются на якоре.
+    pub extra_selected: Vec<u64>,
+    /// Буфер копипаста (этап 24e): авторские записи объектов; id при
+    /// вставке новые, parent сбрасывается в корень.
+    copied: Vec<crate::scene::SceneObject>,
     /// Снимок мира на входе в Play (этап 21c): выход откатывает правки
     /// симуляции. None — вне Play.
     play_snapshot: Option<crate::world::WorldSnapshot>,
@@ -144,6 +151,8 @@ impl EditorUi {
                 selected: None,
                 selected_group: None,
                 selected_camera: None,
+                extra_selected: Vec::new(),
+                copied: Vec::new(),
                 play_snapshot: None,
                 scene_path: String::new(),
                 spawned: 0,
@@ -860,6 +869,9 @@ enum Command {
     /// Спавн декали (этап 24c): undo — удалить (с id из параллельного
     /// вектора), redo — вернуть.
     DecalAdd { idx: usize, decal: DecalSnapshot, id: u64 },
+    /// Пачка команд одной операцией (мультиселект-удаление 24e,
+    /// вставка копипастом): redo — по порядку, undo — в обратном.
+    Batch { cmds: Vec<Command> },
     /// Правка солнца (этап 8): было → стало.
     Sun { before: DirectionalSnapshot, after: DirectionalSnapshot },
     /// Правка заполняющего света (этап 8): было → стало.
@@ -985,6 +997,17 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
                 return Err("индекс эмиттера вне сцены".into());
             } else {
                 world.emitters.insert(idx, emitter.clone());
+            }
+        }
+        Command::Batch { ref cmds } => {
+            if undo {
+                for c in cmds.iter().rev() {
+                    apply_command(world, c, true)?;
+                }
+            } else {
+                for c in cmds {
+                    apply_command(world, c, false)?;
+                }
             }
         }
         Command::Particles { idx, ref before, ref after } => {
@@ -1398,6 +1421,46 @@ impl EditorSession {
                 self.selected_camera = None;
             }
         }
+        // Мультиселект (24e): исчезнувшие id (undo чужой операции,
+        // загрузка сцены) вылетают из выделения.
+        self.extra_selected
+            .retain(|id| world.instances.iter().any(|o| o.id == *id));
+    }
+
+    /// Индексы всех выделенных объектов: якорь + мультиселект, валидные,
+    /// без дублей, по возрастанию.
+    fn selected_object_indices(&self, world: &World) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        if let Some(i) = self.selected.filter(|i| *i < world.instances.len()) {
+            out.push(i);
+        }
+        for id in &self.extra_selected {
+            if let Some(i) = world.instances.iter().position(|o| o.id == *id) {
+                if !out.contains(&i) {
+                    out.push(i);
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// Shift-клик по объекту: добавить/убрать из мультиселекта. Якорь
+    /// (гизмо, «Сведения») не трогается; якорь-пустышка/камера сбрасывается
+    /// — мультиселект собирается только вокруг объектов.
+    pub fn toggle_extra(&mut self, world: &World, idx: usize) {
+        let Some(id) = world.instances.get(idx).map(|o| o.id) else { return };
+        if self.selected_group.is_some() || self.selected_camera.is_some() {
+            self.selected_group = None;
+            self.selected_camera = None;
+            self.selected = Some(idx);
+            return;
+        }
+        if let Some(p) = self.extra_selected.iter().position(|x| *x == id) {
+            self.extra_selected.remove(p);
+        } else if self.selected != Some(idx) {
+            self.extra_selected.push(id);
+        }
     }
 
     /// Спавн объекта в центр экрана (панель, старая точка входа).
@@ -1778,6 +1841,78 @@ impl EditorSession {
         log::info!("дублирован [{}] → [{}] «{}»", idx, new_idx, world.instances[new_idx].name);
     }
 
+    /// Копировать выделенные объекты (этап 24e, Ctrl+C): авторские записи
+    /// ([`crate::scene::author_object`]) в буфер сессии. Префаб-сущности
+    /// пропускаются — копия инстанса это спавн префаба.
+    pub fn copy_selected(&mut self, world: &mut World) {
+        let mut buf = Vec::new();
+        for i in self.selected_object_indices(world) {
+            if world.link_of(world.instances[i].id).is_some() {
+                continue;
+            }
+            if let Some(obj) = crate::scene::author_object(world, i) {
+                buf.push(obj);
+            }
+        }
+        if buf.is_empty() {
+            log::info!("копировать нечего — нет выделенных объектов");
+            return;
+        }
+        self.copied = buf;
+        log::info!("скопировано {} объектов", self.copied.len());
+    }
+
+    /// Вставить из буфера (этап 24e, Ctrl+V): новые id, имя «(копия)»,
+    /// в корень со сдвигом; одна undo-команда Batch. Выделение — на
+    /// последней вставленной.
+    pub fn paste_clipboard(&mut self, world: &mut World) {
+        if self.copied.is_empty() {
+            log::info!("буфер копипаста пуст");
+            return;
+        }
+        self.gizmo_drag = None;
+        let mut cmds = Vec::new();
+        let mut last_idx = None;
+        for src in &self.copied {
+            let mut obj = src.clone();
+            obj.id = crate::scene::new_scene_id();
+            obj.name = format!("{} (копия)", obj.name);
+            obj.parent = None;
+            let transform = trs(
+                vec3(src.pos[0] + 0.6, src.pos[1], src.pos[2] + 0.6),
+                vec3(src.rot_x, src.rot_y, src.rot_z),
+                vec3(src.scale[0], src.scale[1], src.scale[2]),
+            );
+            let idx = world.instances.len();
+            world.instances.push(WorldObject {
+                id: obj.id,
+                name: obj.name.clone(),
+                parent: None,
+                local: transform,
+                physics: obj.physics.map(crate::scene::physics_to_body),
+                behaviors: obj.behaviors.clone(),
+                enabled: obj.enabled,
+                instance: MeshInstance {
+                    mesh: crate::scene::resolve_mesh(&world.meshes, &obj.mesh),
+                    transform,
+                    prev_transform: transform,
+                    material: obj.material.to_material(&world.textures),
+                    transparent: obj.transparent,
+                },
+            });
+            cmds.push(Command::Add { idx, obj: world.instances[idx].clone() });
+            last_idx = Some(idx);
+        }
+        if let Some(i) = last_idx {
+            self.selected = Some(i);
+        }
+        self.extra_selected.clear();
+        world.recompute_hierarchy();
+        world.touch();
+        self.push(Command::Batch { cmds });
+        log::info!("вставлено {} объектов", self.copied.len());
+    }
+
     /// Удаление выделенного. Жест драга гизмо ссылается на индекс — сброс.
     /// Дети удаляемого отвязываются с ЗАПЕКАНИЕМ мирового трансформа
     /// (local = текущий мир) — не прыгают. Нюанс undo: сама отвязка детей
@@ -1829,6 +1964,46 @@ impl EditorSession {
             self.push(Command::GroupDelete { idx: gi, node });
             self.selected_group = None;
             log::info!("пустышка «{name}» удалена (дети отвязаны в корень)");
+            return;
+        }
+        // Мультиселект (этап 24e): есть доп. выделение — удалить ВСЕ
+        // выделенные свободные объекты одной командой Batch (по убыванию
+        // индексов: удаление старших не двигает младшие, LIFO-undo
+        // вставляет по возрастанию и восстанавливает позиции).
+        if !self.extra_selected.is_empty()
+            && self.selected_group.is_none()
+            && self.selected_camera.is_none()
+        {
+            self.gizmo_drag = None;
+            let indices = self.selected_object_indices(world);
+            let mut cmds = Vec::new();
+            for i in indices.into_iter().rev() {
+                if world.link_of(world.instances[i].id).is_some() {
+                    log::warn!(
+                        "«{}» — сущность префаба: удалите инстанс целиком (контекстное меню)",
+                        world.instances[i].name
+                    );
+                    continue;
+                }
+                let id = world.instances[i].id;
+                for c in &mut world.instances {
+                    if c.parent == Some(id) {
+                        c.local = c.instance.transform;
+                        c.parent = None;
+                    }
+                }
+                let obj = world.instances.remove(i);
+                cmds.push(Command::Delete { idx: i, obj });
+            }
+            if cmds.is_empty() {
+                return;
+            }
+            self.selected = None;
+            self.extra_selected.clear();
+            let count = cmds.len();
+            self.push(Command::Batch { cmds });
+            world.touch();
+            log::info!("удалено объектов: {count} (мультиселект)");
             return;
         }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
@@ -2032,6 +2207,7 @@ impl EditorSession {
                 self.gizmo_drag = None;
                 self.particles_sel = None;
                 self.selected_camera = None;
+                self.extra_selected.clear();
                 self.undo.clear();
                 self.redo.clear();
                 log::info!(
@@ -2121,6 +2297,8 @@ impl EditorSession {
         self.selected_camera = None;
         self.particles_sel = None;
         self.gizmo_drag = None;
+        self.extra_selected.clear();
+        self.copied.clear();
         self.undo.clear();
         self.redo.clear();
         world.touch();
@@ -3640,6 +3818,8 @@ mod tests {
             selected: None,
             selected_group: None,
             selected_camera: None,
+            extra_selected: Vec::new(),
+            copied: Vec::new(),
             play_snapshot: None,
             scene_path: String::new(),
             spawned: 0,
@@ -3704,6 +3884,76 @@ mod tests {
         assert!(session.undo.is_empty() && session.redo.is_empty());
         assert_eq!(session.scene_path, String::new());
         assert!(!world.playing);
+    }
+
+    /// Мультиселект (этап 24e): shift-клик собирает id, удаление пачкой —
+    /// одна undo-команда, позиции восстанавливаются; sync_selection
+    /// подрезает исчезнувшие id.
+    #[test]
+    fn multi_select_delete_batch_undo() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let total = world.instances.len();
+        assert!(total >= 3, "в демо достаточно объектов");
+        let id_a = world.instances[0].id;
+        let id_b = world.instances[1].id;
+
+        session.selected = Some(0);
+        session.toggle_extra(&world, 1);
+        session.toggle_extra(&world, 2);
+        assert_eq!(session.extra_selected, vec![id_b, world.instances[2].id]);
+        // Повторный shift-клик снимает.
+        session.toggle_extra(&world, 1);
+        assert_eq!(session.extra_selected.len(), 1);
+
+        session.toggle_extra(&world, 1);
+        session.delete_selected(&mut world);
+        // Якорь [0] + доп. [1] и [2] — три объекта.
+        assert_eq!(world.instances.len(), total - 3, "удалены якорь + доп.");
+        assert!(session.selected.is_none() && session.extra_selected.is_empty());
+
+        session.undo(&mut world);
+        assert_eq!(world.instances.len(), total, "undo вернул все");
+        assert_eq!(world.instances[0].id, id_a, "позиции восстановлены");
+        assert_eq!(world.instances[1].id, id_b);
+        session.redo(&mut world);
+        assert_eq!(world.instances.len(), total - 3, "redo повторил");
+    }
+
+    /// Копипаст (этап 24e): вставка даёт новые id и «(копия)», одна
+    /// undo-команда снимает всю пачку.
+    #[test]
+    fn copy_paste_batch_undo() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let total = world.instances.len();
+
+        session.selected = Some(0);
+        session.toggle_extra(&world, 1);
+        session.copy_selected(&mut world);
+        assert_eq!(session.copied.len(), 2);
+        session.paste_clipboard(&mut world);
+        assert_eq!(world.instances.len(), total + 2);
+        assert!(world.instances[total].name.ends_with("(копия)"));
+        assert_ne!(world.instances[total].id, id_of(&world, 0), "id новый");
+        assert_eq!(session.selected, Some(total + 1), "якорь на последней");
+
+        session.undo(&mut world);
+        assert_eq!(world.instances.len(), total, "undo снял пачку");
+        session.redo(&mut world);
+        assert_eq!(world.instances.len(), total + 2, "redo вернул пачку");
+
+        // Исчезнувший id (undo за спиной сессии) вылетает из выделения.
+        session.undo(&mut world);
+        session.sync_selection(&world);
+        assert!(
+            session.extra_selected.iter().all(|id| world.instances.iter().any(|o| &o.id == id)),
+            "мёртвых id в выделении нет"
+        );
+    }
+
+    fn id_of(world: &World, idx: usize) -> u64 {
+        world.instances[idx].id
     }
 
     /// Глаз видимости (этап 24c): toggle enabled — undo-команда, скрытый
