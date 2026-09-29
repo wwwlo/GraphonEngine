@@ -1,12 +1,8 @@
 //! «Импорт как сцену» (этапы 18b/18c, аналог Import Scene Unigine):
 //! иерархия glTF/GLB/.blend → префаб `.gesp` рядом с source. Ноды с мешами
-//! становятся меш-нодами шаблона (вложенность = иерархия), PBR-факторы
-//! материалов первого примитива — материалом ноды.
-//!
-//! Осознанные границы (модель трансформа редактора — pos + rot_y + scale):
-//! пустые узлы-группы glTF в шаблон не попадают — их трансформы композилются
-//! в потомков (мировые раскладки сохраняются); поворот сводится к yaw —
-//! наклоны (pitch/roll) и зеркаления не представимы и предупреждают.
+//! становятся меш-нодами шаблона, ПУСТЫЕ узлы — нодами kind: group (этап 20;
+//! прежде схлопывались), PBR-факторы материалов первого примитива —
+//! материалом ноды. Локали пишутся 1:1 из glTF (этап 19: полный Эйлер YXZ).
 
 use std::path::Path;
 
@@ -21,8 +17,8 @@ use crate::scene::{GesDocument, GesHeader, GesKind, GesMaterial, GesMesh, GesNod
 pub struct PrefabImport {
     pub rel: String,
     pub mesh_nodes: usize,
-    /// Пустых узлов glTF, чьи трансформы вкомпозированы в потомков.
-    pub collapsed: usize,
+    /// Пустых узлов glTF, ставших нодами kind: group (этап 20).
+    pub groups: usize,
 }
 
 impl Default for GesNode {
@@ -92,13 +88,13 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         source_rel: rel.replace('\\', "/"),
         uid,
         mesh_nodes: 0,
-        collapsed: 0,
+        groups: 0,
         materials: 0,
         warned_multi: false,
     };
     let mut roots = Vec::new();
     for node in scene.nodes() {
-        b.visit(&node, Mat4::IDENTITY, Mat4::IDENTITY, None, &mut roots);
+        b.visit(&node, None, &mut roots);
     }
     if roots.is_empty() {
         return Err(format!("импорт сцены {rel}: в сцене нет нод с мешами"));
@@ -128,14 +124,14 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         Err(_) => format!("{name}.gesp"),
     };
     log::info!(
-        "импорт сцены: {rel} → {gesp_rel} (меш-нод {}, пустых схлопнуто {})",
+        "импорт сцены: {rel} → {gesp_rel} (меш-нод {}, пустышек {})",
         b.mesh_nodes,
-        b.collapsed
+        b.groups
     );
     Ok(PrefabImport {
         rel: gesp_rel,
         mesh_nodes: b.mesh_nodes,
-        collapsed: b.collapsed,
+        groups: b.groups,
     })
 }
 
@@ -144,37 +140,34 @@ struct Builder {
     source_rel: String,
     uid: u64,
     mesh_nodes: usize,
-    collapsed: usize,
+    groups: usize,
     materials: usize,
     warned_multi: bool,
 }
 
 impl Builder {
-    /// DFS по нодам glTF. `parent_world` — композиция трансформ над нодой
-    /// (включая схлопнутые предки), `kept_world` — мир ближайшего СОХРАНЁННОГО
-    /// предка (относительно него пишется локаль), `parent_id` — id ноды
-    /// шаблона-родителя (None — корень шаблона).
-    fn visit(
-        &mut self,
-        node: &gltf::Node,
-        parent_world: Mat4,
-        kept_world: Mat4,
-        parent_id: Option<u64>,
-        out: &mut Vec<GesNode>,
-    ) {
+    /// DFS по нодам glTF. Локаль ноды пишется 1:1 из glTF-TRS (каждый
+    /// родитель сохраняется — схлопывания больше нет), `parent_id` — id
+    /// ноды шаблона-родителя (None — корень шаблона).
+    fn visit(&mut self, node: &gltf::Node, parent_id: Option<u64>, out: &mut Vec<GesNode>) {
         let (t, r, s) = node.transform().decomposed();
-        let local = Mat4::from_scale_rotation_translation(
-            Vec3::from_array(s),
-            glam::Quat::from_array(r),
-            Vec3::from_array(t),
-        );
-        let world = parent_world * local;
+        // Кватернион → канонический Эйлер YXZ движка (этап 19).
+        let (ey, ex, ez) = glam::Quat::from_array(r).to_euler(glam::EulerRot::YXZ);
+        let transform = GesTransform {
+            pos: [crate::scene::z(t[0]), crate::scene::z(t[1]), crate::scene::z(t[2])],
+            rot_x: crate::scene::z(ex),
+            rot_y: crate::scene::z(ey),
+            rot_z: crate::scene::z(ez),
+            scale: [
+                crate::scene::z(s[0]),
+                crate::scene::z(s[1]),
+                crate::scene::z(s[2]),
+            ],
+        };
         let index = node.index();
 
         match node.mesh() {
             Some(mesh) => {
-                let rel_mat = kept_world.inverse() * world;
-                let transform = decompose_transform(&rel_mat);
                 self.mesh_nodes += 1;
                 let (material, transparent, has_material) = ges_material_of(&mesh);
                 if has_material {
@@ -211,18 +204,30 @@ impl Builder {
                 out.push(ges);
                 let slot = out.last_mut().expect("нода только что добавлена");
                 for child in node.children() {
-                    self.visit(&child, world, world, Some(id), &mut slot.children);
+                    self.visit(&child, Some(id), &mut slot.children);
                 }
             }
             None => {
-                // Пустой узел: в шаблоне не представим — трансформ остаётся
-                // в parent_world для потомков, они поднимаются к kept-предку.
-                let children: Vec<gltf::Node> = node.children().collect();
-                if !children.is_empty() {
-                    self.collapsed += 1;
-                }
-                for child in children {
-                    self.visit(&child, world, kept_world, parent_id, out);
+                // Пустой узел (этап 20): нода kind: group — носитель детей.
+                self.groups += 1;
+                let id = node_id(index);
+                let name = node
+                    .name()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("Группа {}", self.groups));
+                let ges = GesNode {
+                    id,
+                    name,
+                    kind: GesKind::Group,
+                    transform,
+                    children: Vec::new(),
+                    ..Default::default()
+                };
+                out.push(ges);
+                let slot = out.last_mut().expect("нода только что добавлена");
+                for child in node.children() {
+                    self.visit(&child, Some(id), &mut slot.children);
                 }
             }
         }
@@ -258,27 +263,6 @@ impl Builder {
 fn node_id(node_index: usize) -> u64 {
     let h = asset_ids::fnv1a(format!("gltf-node:{node_index}").as_bytes());
     if h == 0 { 1 } else { h }
-}
-
-/// TRS-матрица → GesTransform (этап 19: полный эйлеров поворот YXZ —
-/// наклоны glTF больше не теряются). Зеркаление (det < 0) не представимо
-/// масштабом — предупреждение, зеркальная ось отбрасывается декомпозицией.
-fn decompose_transform(m: &Mat4) -> GesTransform {
-    let det = m
-        .x_axis
-        .truncate()
-        .dot(m.y_axis.truncate().cross(m.z_axis.truncate()));
-    if det < 0.0 {
-        log::warn!("импорт сцены: зеркальная трансформа (det < 0) сведена без отражения");
-    }
-    let (pos, rot, scale) = crate::scene::decompose_trs(*m);
-    GesTransform {
-        pos: [pos.x, pos.y, pos.z],
-        rot_x: rot.x,
-        rot_y: rot.y,
-        rot_z: rot.z,
-        scale: [scale.x, scale.y, scale.z],
-    }
 }
 
 /// PBR-факторы материала первого примитива (этап 18c) → материал ноды.
@@ -387,7 +371,7 @@ mod tests {
             let info = import_as_prefab("meshes/hier.gltf", &reg).expect("импорт");
             assert_eq!(info.rel, "meshes/hier.gesp");
             assert_eq!(info.mesh_nodes, 2, "два меш-узла");
-            assert_eq!(info.collapsed, 2, "корень и середина схлопнуты");
+            assert_eq!(info.groups, 2, "оба пустых узла стали group-нодами");
 
             // Файл читается движком: структура и материалы на месте.
             let doc_src =
@@ -395,14 +379,17 @@ mod tests {
             let scene =
                 SceneData::from_ges_str(&doc_src, &reg).expect("шаблон читается SceneData");
             assert_eq!(scene.objects.len(), 2);
+            // Пустышки: корень с поворотом 90° вокруг Y, середина с +10 по X.
+            assert_eq!(scene.groups.len(), 2);
+            let root = scene.groups.iter().find(|g| g.name == "Корень").expect("группа");
+            assert!((root.rot_y - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "{}", root.rot_y);
+            let mid = scene.groups.iter().find(|g| g.name == "Пустой").expect("группа");
+            assert_eq!(mid.parent, Some(root.id), "вложенность = иерархия");
+            assert!((mid.pos[0] - 10.0).abs() < 1e-5);
             let red = scene.objects.iter().find(|o| o.name == "Красный").expect("нода");
-            // Локаль относительно схлопнутых предков: мир = R_y(90°)·T(10)·
-            // T(1,2,3)·S(2) — перенос повёрнут предком: (3, 2, −11).
-            assert!((red.pos[0] - 3.0).abs() < 1e-4, "{:?}", red.pos);
-            assert!((red.pos[2] + 11.0).abs() < 1e-4, "{:?}", red.pos);
-            assert!((red.scale[0] - 2.0).abs() < 1e-4, "{:?}", red.scale);
-            assert!((red.scale[1] - 2.0).abs() < 1e-4, "{:?}", red.scale);
-            assert!((red.rot_y - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "{}", red.rot_y);
+            // Локали пишутся 1:1 (композицию сделает иерархия при спавне).
+            assert_eq!(red.pos, [1.0, 2.0, 3.0]);
+            assert!((red.scale[0] - 2.0).abs() < 1e-5);
             assert!(red.transparent, "alphaMode MASK → прозрачность");
             assert!((red.material.albedo[0] - 0.8).abs() < 1e-5);
             assert!((red.material.metalness - 0.25).abs() < 1e-5);
@@ -448,30 +435,19 @@ mod tests {
             let doc_src =
                 std::fs::read_to_string(t.0.join("assets/meshes/tilt.gesp")).unwrap();
             let scene = SceneData::from_ges_str(&doc_src, &reg).expect("читается");
-            // Ожидание: rel-матрица = Rx(90°)·T(10) · [локаль glTF-ноды].
-            let rx = glam::Mat4::from_quat(glam::Quat::from_rotation_x(
-                std::f32::consts::FRAC_PI_2,
-            ));
-            let mid = rx * glam::Mat4::from_translation(glam::Vec3::new(10.0, 0.0, 0.0));
-            let red_expected = mid
-                * glam::Mat4::from_translation(glam::Vec3::new(1.0, 2.0, 3.0))
-                * glam::Mat4::from_scale(glam::Vec3::splat(2.0));
-            let mut checked = 0;
-            for o in &scene.objects {
-                let local = crate::world::trs(
-                    glam::vec3(o.pos[0], o.pos[1], o.pos[2]),
-                    glam::vec3(o.rot_x, o.rot_y, o.rot_z),
-                    glam::vec3(o.scale[0], o.scale[1], o.scale[2]),
-                );
-                let expected = if o.name == "Красный" { red_expected } else { mid };
-                assert!(
-                    local.abs_diff_eq(expected, 1e-4),
-                    "{:?}: {local:?} vs {expected:?}",
-                    o.name
-                );
-                checked += 1;
-            }
-            assert_eq!(checked, 2, "обе меш-ноды проверены");
+            // Наклон корня (Rx 90°) живёт в group-ноде: эйлер X = ±π/2.
+            let root = scene.groups.iter().find(|g| g.name == "Корень").expect("группа");
+            assert!(
+                ((root.rot_x.abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-4),
+                "rot_x {}",
+                root.rot_x
+            );
+            // Локали меш-нод — чистый glTF-TRS без композиции.
+            let red = scene.objects.iter().find(|o| o.name == "Красный").expect("нода");
+            assert_eq!(red.pos, [1.0, 2.0, 3.0]);
+            assert_eq!(red.rot_x, 0.0);
+            let gray = scene.objects.iter().find(|o| o.name == "Серый").expect("нода");
+            assert_eq!(gray.pos, [0.0, 0.0, 0.0]);
         });
     }
 
@@ -505,7 +481,7 @@ mod tests {
             let info = import_as_prefab("meshes/crystal.gltf", &reg).expect("импорт");
             assert_eq!(info.rel, "meshes/crystal.gesp");
             assert_eq!(info.mesh_nodes, 1);
-            assert_eq!(info.collapsed, 0, "у crystal единственный узел с мешом");
+            assert_eq!(info.groups, 0, "у crystal единственный узел с мешом");
 
             let src = std::fs::read_to_string("assets/meshes/crystal.gesp").unwrap();
             let scene = SceneData::from_ges_str(&src, &reg).expect("шаблон читается");

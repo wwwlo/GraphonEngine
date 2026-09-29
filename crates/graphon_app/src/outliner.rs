@@ -36,7 +36,7 @@ pub struct Outliner {
     /// Раскрытые узлы (по имени; при активном фильтре дерево раскрыто).
     expanded: HashSet<String>,
     /// Цель дропа текущего драга: индекс наведённой строки (кадр от panel_ui).
-    drop_target: Option<usize>,
+    drop_target: Option<u64>,
 }
 
 impl Outliner {
@@ -65,22 +65,34 @@ fn mesh_kind(mesh: &str) -> MeshKind {
     }
 }
 
-/// Структура дерева: корни + дети по индексу. Родство по стабильному id
-/// (этап 14a); сам себе родитель и цикл — корень (как в recompute_hierarchy).
-/// Чистая функция — тесты гоняют её без UI.
-fn build_tree(
-    instances: &[crate::world::WorldObject],
-) -> (Vec<usize>, Vec<Vec<usize>>) {
-    let n = instances.len();
+/// Узел дерева аутлайнера: объект или пустышка (этап 20).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum OutNode {
+    Object(usize),
+    Group(usize),
+}
+
+/// Плоский список узлов дерева (объекты, затем пустышки).
+struct FlatNode {
+    node: OutNode,
+    id: u64,
+    parent: Option<u64>,
+}
+
+/// Структура дерева: корни + дети по индексу плоского списка. Родство по
+/// стабильному id (этап 14a); сам себе родитель и цикл — корень (как в
+/// recompute_hierarchy). Чистая функция — тесты гоняют её без UI.
+fn build_tree(nodes: &[FlatNode]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let n = nodes.len();
     let mut index_by_id: HashMap<u64, usize> = HashMap::with_capacity(n);
-    for (i, o) in instances.iter().enumerate() {
-        index_by_id.entry(o.id).or_insert(i);
+    for (i, nd) in nodes.iter().enumerate() {
+        index_by_id.entry(nd.id).or_insert(i);
     }
-    let mut parent_of: Vec<Option<usize>> = instances
+    let mut parent_of: Vec<Option<usize>> = nodes
         .iter()
         .enumerate()
-        .map(|(i, o)| {
-            o.parent
+        .map(|(i, nd)| {
+            nd.parent
                 .and_then(|p| index_by_id.get(&p).copied())
                 .filter(|&pi| pi != i)
         })
@@ -163,6 +175,14 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     if ui.button("＋Пол").clicked() {
                         session.add_object(world, viewport_px, "plane");
                     }
+                    // Пустышка (этап 20): transform-only носитель детей.
+                    if ui
+                        .button("＋Пустышка")
+                        .on_hover_text("Узел-группа: несёт детей, ничего не рисует")
+                        .clicked()
+                    {
+                        session.add_group(world, viewport_px);
+                    }
                     // Тот же импорт, что в Content Browser: glTF/GLB/.blend
                     // копируются в assets/ и попадают в библиотеки мира.
                     if ui
@@ -174,7 +194,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     }
                 });
                 ui.horizontal(|ui| {
-                    let has_sel = session.selected.is_some();
+                    let has_sel = session.selected.is_some() || session.selected_group.is_some();
                     if ui
                         .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
                         .on_disabled_hover_text("нет выделения")
@@ -192,14 +212,26 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 });
             });
 
-            let (roots, children) = build_tree(&world.instances);
+            // Единый плоский список: объекты, затем пустышки (этап 20).
+            let mut flat: Vec<FlatNode> = world
+                .instances
+                .iter()
+                .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
+                .collect();
+            for (i, o) in world.instances.iter().enumerate() {
+                flat[i].node = OutNode::Object(i);
+            }
+            for (i, g) in world.groups.iter().enumerate() {
+                flat.push(FlatNode { node: OutNode::Group(i), id: g.id, parent: g.parent });
+            }
+            let (roots, children) = build_tree(&flat);
             let query = session.outliner.search.trim().to_lowercase();
             let searching = !query.is_empty();
 
             egui::CentralPanel::no_frame().show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     for &r in &roots {
-                        draw_node(ui, world, session, &children, r, 0, &query, searching);
+                        draw_node(ui, world, session, &flat, &children, r, 0, &query, searching);
                     }
                     // Пустое место под деревом: клик — снять выделение.
                     // (Дроп сюда = открепление: строка-источник получает
@@ -208,6 +240,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                         .allocate_response(vec2(ui.available_width(), 48.0), Sense::click());
                     if resp.clicked() {
                         session.selected = None;
+                        session.selected_group = None;
                     }
                 });
             });
@@ -220,18 +253,31 @@ fn draw_node(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
+    flat: &[FlatNode],
     children: &[Vec<usize>],
-    idx: usize,
+    fi: usize,
     depth: usize,
     query: &str,
     searching: bool,
 ) {
+    let node = flat[fi].node;
     // Локальные копии: дальше мир заимствуется мутабельно.
-    let (name, kind) = {
-        let o = &world.instances[idx];
-        (o.name.clone(), mesh_kind(world.meshes.name_of(o.instance.mesh)))
+    let (name, kind, selected, id) = match node {
+        OutNode::Object(idx) => {
+            let o = &world.instances[idx];
+            (
+                o.name.clone(),
+                Some(mesh_kind(world.meshes.name_of(o.instance.mesh))),
+                session.selected == Some(idx),
+                o.id,
+            )
+        }
+        OutNode::Group(gi) => {
+            let g = &world.groups[gi];
+            (g.name.clone(), None, session.selected_group == Some(gi), g.id)
+        }
     };
-    let has_children = !children[idx].is_empty();
+    let has_children = !children[fi].is_empty();
     let expanded = searching || session.outliner.expanded.contains(&name);
     if !matches_filter(&name, query) {
         return;
@@ -249,16 +295,35 @@ fn draw_node(
                 }
             }
         }
-        // Иконка типа меша.
+        // Иконка: тип меша или окружность-пустышка.
         let (ic, _) = ui.allocate_exact_size(vec2(14.0, ROW_H), Sense::hover());
-        paint_kind(ui.painter(), ic, kind);
-        // Строка выбора.
-        let label = ui.selectable_label(session.selected == Some(idx), &name);
+        match kind {
+            Some(k) => paint_kind(ui.painter(), ic, k),
+            None => {
+                let c = ic.center();
+                ui.painter().circle_stroke(
+                    c,
+                    4.0,
+                    Stroke::new(1.5, egui::Color32::from_rgb(0xc8, 0xcb, 0xd0)),
+                );
+            }
+        }
+        // Строка выбора (объект и пустышка — взаимоисключимые выделения).
+        let label = ui.selectable_label(selected, &name);
         if label.clicked() {
-            session.selected = Some(idx);
+            match node {
+                OutNode::Object(idx) => {
+                    session.selected = Some(idx);
+                    session.selected_group = None;
+                }
+                OutNode::Group(gi) => {
+                    session.selected_group = Some(gi);
+                    session.selected = None;
+                }
+            }
         }
         // Бейдж префаб-инстанса (14b): ромб перед именем связи.
-        if world.link_of(world.instances[idx].id).is_some() {
+        if world.link_of(id).is_some() {
             ui.label(
                 egui::RichText::new("◈")
                     .color(egui::Color32::from_rgb(0x38, 0xa0, 0xff))
@@ -266,60 +331,70 @@ fn draw_node(
             )
             .on_hover_text("сущность префаб-инстанса");
         }
-        row_drag_and_menu(ui, world, session, idx, &label);
+        row_drag_and_menu(ui, world, session, node, id, &label);
     });
 
     if expanded {
-        for &c in &children[idx] {
-            draw_node(ui, world, session, children, c, depth + 1, query, searching);
+        for &c in &children[fi] {
+            draw_node(ui, world, session, flat, children, c, depth + 1, query, searching);
         }
     }
 }
 
-/// Драг строки (груз = индекс), подсветка цели дропа, дроп и меню.
+/// Драг строки (груз = узел), подсветка цели дропа, дроп и меню.
+/// Источник и цель — объект ИЛИ пустышка (этап 20).
 fn row_drag_and_menu(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
-    idx: usize,
+    node: OutNode,
+    id: u64,
     label: &egui::Response,
 ) {
     if label.drag_started() {
-        egui::DragAndDrop::set_payload(ui.ctx(), idx);
+        egui::DragAndDrop::set_payload(ui.ctx(), node);
         session.outliner.drop_target = None;
     }
 
-    let dragging = egui::DragAndDrop::payload::<usize>(ui.ctx()).map(|arc| *arc);
+    let dragging = egui::DragAndDrop::payload::<OutNode>(ui.ctx()).map(|arc| *arc);
     if let Some(dragged) = dragging {
-        if dragged != idx && label.hovered() {
+        if dragged != node && label.hovered() {
             // Единственная наведённая строка становится целью дропа.
-            session.outliner.drop_target = Some(idx);
+            session.outliner.drop_target = Some(id);
             ui.painter()
                 .rect_stroke(label.rect, 2.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
         }
         // Release обрабатывает СТРОКА-ИСТОЧНИК (egui держит жест на ней):
         // цель — последняя наведённая строка; мимо строк — корень.
-        if dragged == idx && label.drag_stopped() {
+        if dragged == node && label.drag_stopped() {
             let target = session.outliner.drop_target.take();
             egui::DragAndDrop::clear_payload(ui.ctx());
+            let reparent = |world: &mut World, src: OutNode, parent: Option<u64>| {
+                let res = match src {
+                    OutNode::Object(i) => world.set_parent(i, parent),
+                    OutNode::Group(i) => world.set_parent_group(i, parent),
+                };
+                let ok = res.is_ok();
+                if let Err(e) = res {
+                    log::warn!("{e}");
+                }
+                ok
+            };
             match target {
-                Some(t) if t != idx => {
-                    let target_id = world.instances[t].id;
-                    let dragged_name = world.instances[dragged].name.clone();
-                    match world.set_parent(dragged, Some(target_id)) {
-                        Ok(()) => log::info!("«{dragged_name}» прикреплён к «{}»", world.instances[t].name),
-                        Err(e) => log::warn!("{e}"),
+                Some(tid) if tid != id => {
+                    let target_name = node_name(world, tid);
+                    let dragged_name = node_name(world, id);
+                    if reparent(world, dragged, Some(tid)) {
+                        log::info!("«{dragged_name}» прикреплён к «{target_name}»");
                     }
                 }
                 _ => {
                     // Дроп мимо строк — открепление; совпадение с самим
                     // собой — просто отмена жеста.
-                    if let Some(t) = target {
-                        let _ = t; // t == idx — отмена
-                    } else {
-                        match world.set_parent(dragged, None) {
-                            Ok(()) => log::info!("«{}» откреплён в корень", world.instances[dragged].name),
-                            Err(e) => log::warn!("{e}"),
+                    if target.is_none() {
+                        let dragged_name = node_name(world, id);
+                        if reparent(world, dragged, None) {
+                            log::info!("«{dragged_name}» откреплён в корень");
                         }
                     }
                 }
@@ -328,17 +403,18 @@ fn row_drag_and_menu(
     }
 
     label.context_menu(|ui| {
-        let name = world.instances[idx].name.clone();
+        let name = node_name(world, id);
         ui.label(egui::RichText::new(format!("«{name}»")).weak());
         ui.separator();
         // Сущность префаб-инстанса (14b): прикрепления запрещены (структуру
         // шаблона не переприкрепляешь), вместо них — операции префаба.
-        if let Some(link) = world.link_of(world.instances[idx].id) {
+        if let Some(link) = world.link_of(id) {
             ui.label(egui::RichText::new("◈ префаб-инстанс").weak());
             if ui.button("Вернуть ноду из префаба").clicked() {
-                let slot = world.slot_of(crate::world::EntityId::Object(
-                    world.instances[idx].id,
-                ));
+                let slot = world.slot_of(match node {
+                    OutNode::Object(_) => crate::world::EntityId::Object(id),
+                    OutNode::Group(_) => crate::world::EntityId::Group(id),
+                });
                 if let Some(slot) = slot {
                     session.revert_entity(world, slot);
                 }
@@ -360,35 +436,62 @@ fn row_drag_and_menu(
             }
             return;
         }
-        let sel = session.selected;
+        // Цель «прикрепить» — любое выделение (объект или пустышка).
+        let sel_id = match (session.selected, session.selected_group) {
+            (Some(i), _) if i < world.instances.len() => Some(world.instances[i].id),
+            (None, Some(g)) if g < world.groups.len() => Some(world.groups[g].id),
+            _ => None,
+        };
+        let parent_now = match node {
+            OutNode::Object(i) => world.instances[i].parent,
+            OutNode::Group(i) => world.groups[i].parent,
+        };
         if ui
             .add_enabled(
-                sel.is_some() && sel != Some(idx),
+                sel_id.is_some() && sel_id != Some(id),
                 egui::Button::new("Прикрепить к выделенному"),
             )
             .clicked()
         {
-            let target_id = world.instances[sel.unwrap()].id;
-            match world.set_parent(idx, Some(target_id)) {
-                Ok(()) => log::info!("«{name}» прикреплён к выделенному"),
-                Err(e) => log::warn!("{e}"),
+            if reparent_node(world, node, sel_id) {
+                log::info!("«{name}» прикреплён к выделенному");
             }
             ui.close();
         }
         if ui
-            .add_enabled(
-                world.instances[idx].parent.is_some(),
-                egui::Button::new("Открепить (в корень)"),
-            )
+            .add_enabled(parent_now.is_some(), egui::Button::new("Открепить (в корень)"))
             .clicked()
         {
-            match world.set_parent(idx, None) {
-                Ok(()) => log::info!("«{name}» откреплён в корень"),
-                Err(e) => log::warn!("{e}"),
+            if reparent_node(world, node, None) {
+                log::info!("«{name}» откреплён в корень");
             }
             ui.close();
         }
     });
+}
+
+/// Имя узла по id (объект или пустышка) — для логов и меню.
+fn node_name(world: &World, id: u64) -> String {
+    world
+        .instances
+        .iter()
+        .find(|o| o.id == id)
+        .map(|o| o.name.clone())
+        .or_else(|| world.groups.iter().find(|g| g.id == id).map(|g| g.name.clone()))
+        .unwrap_or_else(|| format!("id {id}"))
+}
+
+/// Прикрепить узел к родителю-id (или в корень) по его виду.
+fn reparent_node(world: &mut World, src: OutNode, parent: Option<u64>) -> bool {
+    let res = match src {
+        OutNode::Object(i) => world.set_parent(i, parent),
+        OutNode::Group(i) => world.set_parent_group(i, parent),
+    };
+    if let Err(e) = res {
+        log::warn!("{e}");
+        return false;
+    }
+    true
 }
 
 /// Дроп на пустое место убран отдельным обработчиком: строка-источник
@@ -527,7 +630,11 @@ mod tests {
             obj("Внук", 4, Some(3)),
             obj("Сирота", 5, Some(999)),
         ];
-        let (roots, children) = build_tree(&objs);
+        let nodes: Vec<FlatNode> = objs
+            .iter()
+            .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
+            .collect();
+        let (roots, children) = build_tree(&nodes);
         assert_eq!(roots, vec![0, 1, 4], "сирота — корень");
         assert_eq!(children[1], vec![2]);
         assert_eq!(children[2], vec![3]);
@@ -545,7 +652,11 @@ mod tests {
             obj("D", 4, None),
         ];
         // Оба участника цикла B→C→B становятся корнями (как в recompute).
-        let (roots, children) = build_tree(&objs);
+        let nodes: Vec<FlatNode> = objs
+            .iter()
+            .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
+            .collect();
+        let (roots, children) = build_tree(&nodes);
         assert_eq!(roots, vec![0, 1, 2, 3]);
         assert!(children.iter().all(|c| c.is_empty()));
     }
@@ -558,7 +669,11 @@ mod tests {
             obj("Ребёнок", 2, Some(1)),
         ];
         objs[0].name = "Другое имя".into();
-        let (roots, children) = build_tree(&objs);
+        let nodes: Vec<FlatNode> = objs
+            .iter()
+            .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
+            .collect();
+        let (roots, children) = build_tree(&nodes);
         assert_eq!(roots, vec![0]);
         assert_eq!(children[0], vec![1]);
     }

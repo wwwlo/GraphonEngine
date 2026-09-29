@@ -32,3 +32,15 @@ nodes:
     transform: { pos: [1.8, 0.0, 0.0], rot_x: 0.35, rot_y: -0.4, rot_z: 0.2 }
     mesh:
       source: { uid: 8267678985515251729, path: "meshes/crystal.gltf#Crystal" }
+  - id: 912
+    name: "Родитель-пустышка"
+    kind: group
+    # Этап 20: нода-пустышка — носитель детей (вложенность = иерархия),
+    # ребёнок композируется с её трансформом.
+    transform: { pos: [0.0, 2.6, -2.2], rot_z: 0.15 }
+    children:
+      - id: 913
+        name: "Кристалл на пустышке"
+        kind: mesh
+        mesh:
+          source: { uid: 8267678985515251729, path: "meshes/crystal.gltf#Crystal" }

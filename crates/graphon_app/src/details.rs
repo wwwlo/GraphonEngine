@@ -8,7 +8,7 @@
 
 use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, vec2};
 
-use crate::editor::{EditorSession, inspect_object};
+use crate::editor::{EditorSession, inspect_group, inspect_object};
 use crate::world::World;
 
 const ACCENT: Color32 = Color32::from_rgb(0x38, 0xa0, 0xff);
@@ -43,9 +43,12 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Место под угловую иконку-переключатель (рисуется поверх).
                     ui.add_space(26.0);
-                    match session.selected {
-                        Some(idx) if idx < world.instances.len() => {
+                    match (session.selected, session.selected_group) {
+                        (Some(idx), _) if idx < world.instances.len() => {
                             ui.small(format!("[{}] id {}", idx, world.instances[idx].id));
+                        }
+                        (None, Some(gi)) if gi < world.groups.len() => {
+                            ui.small(format!("[{}] id {}", gi, world.groups[gi].id));
                         }
                         _ => {
                             ui.small("нет выбора");
@@ -55,15 +58,22 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
             });
             ui.separator();
 
-            // Невалидный индекс (объект удалён) — снять выделение.
+            // Невалидный индекс (узел удалён) — снять выделение.
             if let Some(idx) = session.selected {
                 if idx >= world.instances.len() {
                     session.selected = None;
                 }
             }
-            match session.selected {
-                Some(idx) => inspect_object(ui, world, idx, session),
-                None => {
+            if let Some(gi) = session.selected_group {
+                if gi >= world.groups.len() {
+                    session.selected_group = None;
+                }
+            }
+            // Объект имеет приоритет: клик по вьюпорту всегда выделяет объект.
+            match (session.selected, session.selected_group) {
+                (Some(idx), _) => inspect_object(ui, world, idx, session),
+                (None, Some(gi)) => inspect_group(ui, world, gi, session),
+                (None, None) => {
                     ui.add_space(8.0);
                     ui.small("Выберите объект —");
                     ui.small("ЛКМ по вьюпорту или");

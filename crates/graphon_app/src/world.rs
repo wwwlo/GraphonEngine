@@ -18,7 +18,8 @@ use crate::scene::{
     DEFAULT_SCENE_PATH, GesNode, GesPatch, GesRef, HOPPER_NAME, SceneData, new_scene_id,
 };
 
-/// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы).
+/// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
+/// пустышка).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityId {
     Object(u64),
@@ -26,6 +27,7 @@ pub enum EntityId {
     Decal(u64),
     Emitter(u64),
     Particles(u64),
+    Group(u64),
 }
 
 /// Сущность мира по индексу вектора (для undo-команд префабов).
@@ -36,6 +38,7 @@ pub enum EntitySlot {
     Decal(usize),
     Emitter(usize),
     Particles(usize),
+    Group(usize),
 }
 
 /// Снимок значения сущности (undo-команды префабов; всё Clone).
@@ -46,6 +49,7 @@ pub enum EntityValue {
     Decal(DecalSnapshot, u64),
     Emitter(AudioEmitter),
     Particles(ParticlesNode),
+    Group(GroupNode),
 }
 
 impl EntityValue {
@@ -57,6 +61,7 @@ impl EntityValue {
             EntityValue::Decal(_, id) => *id,
             EntityValue::Emitter(v) => v.id,
             EntityValue::Particles(v) => v.id,
+            EntityValue::Group(v) => v.id,
         }
     }
 }
@@ -87,6 +92,23 @@ pub struct WorldObject {
     /// читают только его; синхронизируется `recompute_hierarchy`.
     pub local: Mat4,
     pub instance: MeshInstance,
+}
+
+/// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей
+/// (объекты/пустышки) и хост attach (звук/частицы). Не рендерится; в файл
+/// пишется нодой kind: group (scene::SceneGroup).
+#[derive(Clone, Debug)]
+pub struct GroupNode {
+    /// Стабильный идентификатор сущности (из файла сцены / new_uid).
+    pub id: u64,
+    pub name: String,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень.
+    pub parent: Option<u64>,
+    /// Локальный трансформ (относительно родителя; у корней = мировой).
+    pub local: Mat4,
+    /// Композированный мир (recompute_hierarchy); читают дети и attach.
+    pub transform: Mat4,
+    pub prev_transform: Mat4,
 }
 
 /// Точечный свет мира. Цвет — АВТОРСКИЙ (без интенсивности): правки
@@ -285,6 +307,9 @@ pub struct World {
     /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
     pub particles_enabled: bool,
     pub particles: Vec<ParticlesNode>,
+    /// Пустышки (этап 20): transform-only ноды иерархии — не рендерятся,
+    /// но участвуют в композиции и адресуются как сущности.
+    pub groups: Vec<GroupNode>,
     /// Симулятор частиц (этап 17): runtime-состояние, не сериализуется.
     pub particle_sim: crate::particles::ParticleSimulator,
     /// Готовый кадр частиц последнего шага update() (extract читает его;
@@ -754,6 +779,25 @@ impl World {
             meshes: Arc::new(library),
             textures,
             audio_buffers,
+            groups: scene
+                .groups
+                .iter()
+                .map(|g| {
+                    let local = trs(
+                        vec3(g.pos[0], g.pos[1], g.pos[2]),
+                        vec3(g.rot_x, g.rot_y, g.rot_z),
+                        vec3(g.scale[0], g.scale[1], g.scale[2]),
+                    );
+                    GroupNode {
+                        id: g.id,
+                        name: g.name.clone(),
+                        parent: g.parent,
+                        local,
+                        transform: local,
+                        prev_transform: local,
+                    }
+                })
+                .collect(),
             emitters: scene.to_audio_emitters(),
             particles_enabled: true,
             particles: scene.to_particles(),
@@ -1068,10 +1112,25 @@ impl World {
 
     /// Мировая матрица родителя объекта `idx` (None — корень, родитель не
     /// найден или сам на себе).
+    /// Мировой трансформ структурной сущности по id (объект или пустышка):
+    /// резолв родителей, attach звука/частиц, авторинг.
+    pub(crate) fn world_transform_of(&self, id: u64) -> Option<Mat4> {
+        if let Some(o) = self.instances.iter().find(|o| o.id == id) {
+            return Some(o.instance.transform);
+        }
+        self.groups.iter().find(|g| g.id == id).map(|g| g.transform)
+    }
+
     fn parent_world_of(&self, idx: usize) -> Option<Mat4> {
-        let p = self.instances.get(idx)?.parent?;
-        let pi = self.index_of_id(p)?;
-        (pi != idx).then(|| self.instances[pi].instance.transform)
+        let o = self.instances.get(idx)?;
+        let p = o.parent?;
+        (p != o.id).then(|| ()).and_then(|_| self.world_transform_of(p))
+    }
+
+    fn group_parent_world_of(&self, idx: usize) -> Option<Mat4> {
+        let g = self.groups.get(idx)?;
+        let p = g.parent?;
+        (p != g.id).then(|| ()).and_then(|_| self.world_transform_of(p))
     }
 
     /// Композиция мировых трансформов иерархии (этап 10 + 14a): ссылка на
@@ -1084,42 +1143,89 @@ impl World {
     /// Прыгун пропускается — его transform/prev пишет update().
     /// Неизвестный родитель и циклы — корень с warn.
     pub fn recompute_hierarchy(&mut self) {
-        // Владеющая карта id → индекс: ключи не держат заём instances
-        // (ниже он нужен мутабельным). Вызывается каждый кадр — n мал,
-        // аллокации копеечные.
-        let by_id: std::collections::HashMap<u64, usize> = self
+        // Единая иерархия объектов И пустышек (этап 20): родители могут быть
+        // обоих видов, поэтому резолв идёт по плоскому списку узлов, а
+        // результаты пишутся обратно по kind. Владеющие копии — заёмы нет.
+        #[derive(Clone, Copy)]
+        enum H {
+            Object(usize),
+            Group(usize),
+        }
+        let n_obj = self.instances.len();
+        let mut by_id: std::collections::HashMap<u64, H> = self
             .instances
             .iter()
             .enumerate()
-            .map(|(i, o)| (o.id, i))
+            .map(|(i, o)| (o.id, H::Object(i)))
             .collect();
-        let n = self.instances.len();
-        let mut resolved = vec![false; n];
-        // Родители обрабатываются раньше детей: резолв идёт проходами,
-        // родитель считается готовым, только если он уже скомпозирован
-        // (его instance.transform читают дети).
-        for _ in 0..n {
+        by_id.extend(self.groups.iter().enumerate().map(|(i, g)| (g.id, H::Group(i))));
+        struct Node {
+            h: H,
+            id: u64,
+            parent: Option<u64>,
+            local: Mat4,
+            // Текущие мир/prev: прыгун их сеет в буферы (его матрицы пишет
+            // update(), recompute их не трогает — дети композируются от них).
+            world0: Mat4,
+            prev0: Mat4,
+            hopper: bool,
+            name_log: String,
+        }
+        let mut nodes: Vec<Node> = self
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(i, o)| Node {
+                h: H::Object(i),
+                id: o.id,
+                parent: o.parent,
+                local: o.local,
+                world0: o.instance.transform,
+                prev0: o.instance.prev_transform,
+                hopper: Some(i) == self.hopper_index,
+                name_log: o.name.clone(),
+            })
+            .collect();
+        nodes.extend(self.groups.iter().enumerate().map(|(i, g)| Node {
+            h: H::Group(i),
+            id: g.id,
+            parent: g.parent,
+            local: g.local,
+            world0: g.transform,
+            prev0: g.prev_transform,
+            hopper: false,
+            name_log: g.name.clone(),
+        }));
+        let total = nodes.len();
+        let flat = |h: H| match h {
+            H::Object(i) => i,
+            H::Group(i) => n_obj + i,
+        };
+        let mut resolved = vec![false; total];
+        let mut worlds = vec![Mat4::IDENTITY; total];
+        let mut prevs = vec![Mat4::IDENTITY; total];
+        // Родители обрабатываются раньше детей: резолв проходами (родитель
+        // готов, только если уже скомпозирован — его мир читают дети).
+        for _ in 0..=total {
             let mut progressed = false;
-            for i in 0..n {
+            for i in 0..total {
                 if resolved[i] {
                     continue;
                 }
-                if Some(i) == self.hopper_index {
+                if nodes[i].hopper {
                     // Трансформ/prev прыгуна пишет update() (траектория) —
-                    // помечаем готовым: дети композируются от его матриц.
+                    // сеем текущие матрицы: дети композируются от них.
+                    worlds[i] = nodes[i].world0;
+                    prevs[i] = nodes[i].prev0;
                     resolved[i] = true;
                     progressed = true;
                     continue;
                 }
-                let (parent_world, parent_prev, ready) = match self.instances[i].parent {
+                let (pw, pp, ready) = match nodes[i].parent {
                     None => (None, None, true),
-                    Some(p) => match by_id.get(&p).copied() {
-                        Some(pi) if pi == i => (None, None, true), // сам себе родитель
-                        Some(pi) if resolved[pi] => (
-                            Some(self.instances[pi].instance.transform),
-                            Some(self.instances[pi].instance.prev_transform),
-                            true,
-                        ),
+                    Some(p) if p == nodes[i].id => (None, None, true), // сам себе родитель
+                    Some(p) => match by_id.get(&p).copied().map(flat) {
+                        Some(pi) if resolved[pi] => (Some(worlds[pi]), Some(prevs[pi]), true),
                         Some(_) => (None, None, false), // родитель ещё не готов
                         None => (None, None, true),     // родителя нет — корень
                     },
@@ -1127,16 +1233,9 @@ impl World {
                 if !ready {
                     continue;
                 }
-                let local = self.instances[i].local;
-                let o = &mut self.instances[i];
-                o.instance.transform = match parent_world {
-                    Some(pw) => pw * local,
-                    None => local,
-                };
-                o.instance.prev_transform = match parent_prev {
-                    Some(pp) => pp * local,
-                    None => local,
-                };
+                let local = nodes[i].local;
+                worlds[i] = pw.map_or(local, |pw| pw * local);
+                prevs[i] = pp.map_or(local, |pp| pp * local);
                 resolved[i] = true;
                 progressed = true;
             }
@@ -1146,17 +1245,26 @@ impl World {
         }
         // Неразрешённые (цикл A→B→A) — корни: трансформы не должны остаться
         // несинхронизированными с local.
-        for i in 0..n {
+        for i in 0..total {
             if !resolved[i] {
                 log::warn!(
-                    "«{}»: цикл в иерархии — объект трактуется как корень",
-                    self.instances[i].name
+                    "«{}»: цикл в иерархии — узел трактуется как корень",
+                    nodes[i].name_log
                 );
-                let local = self.instances[i].local;
-                let o = &mut self.instances[i];
-                o.instance.transform = local;
-                o.instance.prev_transform = local;
+                worlds[i] = nodes[i].local;
+                prevs[i] = nodes[i].local;
             }
+        }
+        for (i, o) in self.instances.iter_mut().enumerate() {
+            if Some(i) == self.hopper_index {
+                continue; // матрицы прыгуна — собственность update()
+            }
+            o.instance.transform = worlds[i];
+            o.instance.prev_transform = prevs[i];
+        }
+        for (i, g) in self.groups.iter_mut().enumerate() {
+            g.transform = worlds[n_obj + i];
+            g.prev_transform = prevs[n_obj + i];
         }
     }
 
@@ -1173,47 +1281,102 @@ impl World {
         self.recompute_hierarchy();
     }
 
-    /// Смена родителя (attach/detach, этап 10 + 14a): мировой трансформ
-    /// СОХРАНЯЕТСЯ — объект не прыгает при перепривязке. Родитель
-    /// адресуется стабильным id. Отказ: сам себе родитель или цикл
-    /// (объект — предок нового родителя).
+    /// То же для пустышки (этап 20): дети (объекты/пустышки) едут вместе.
+    pub fn set_group_world_transform(&mut self, idx: usize, world: Mat4) {
+        let local = match self.group_parent_world_of(idx) {
+            Some(pw) => pw.inverse() * world,
+            None => world,
+        };
+        if let Some(g) = self.groups.get_mut(idx) {
+            g.local = local;
+        }
+        self.recompute_hierarchy();
+    }
+
+    /// Смена родителя объекта (attach/detach, этап 10 + 14a): мировой
+    /// трансформ СОХРАНЯЕТСЯ. Родитель — стабильный id объекта/пустышки.
     pub fn set_parent(&mut self, idx: usize, parent: Option<u64>) -> Result<(), String> {
         let Some(o) = self.instances.get(idx) else {
             return Err("индекс вне сцены".into());
         };
-        if parent == Some(o.id) {
-            return Err("объект не может быть родителем самому себе".into());
+        self.reparent(o.id, parent)
+    }
+
+    /// То же для пустышки (этап 20).
+    pub fn set_parent_group(&mut self, idx: usize, parent: Option<u64>) -> Result<(), String> {
+        let Some(g) = self.groups.get(idx) else {
+            return Err("индекс вне сцены".into());
+        };
+        self.reparent(g.id, parent)
+    }
+
+    /// Единый reparent по стабильному id: источник и родитель — объект ИЛИ
+    /// пустышка (этап 20). Отказы: сам себе родитель, префаб-связанность
+    /// любой из сторон, цикл (новый родитель — потомок источника).
+    fn reparent(&mut self, id: u64, parent: Option<u64>) -> Result<(), String> {
+        let is_object = self.index_of_id(id).is_some();
+        let (name, world) = if is_object {
+            let o = &self.instances[self.index_of_id(id).expect("проверено")];
+            (o.name.clone(), o.instance.transform)
+        } else {
+            match self.groups.iter().find(|g| g.id == id) {
+                Some(g) => (g.name.clone(), g.transform),
+                None => return Err("индекс вне сцены".into()),
+            }
+        };
+        if parent == Some(id) {
+            return Err("узел не может быть родителем самому себе".into());
         }
         // Префаб-инстансы (14b): структура шаблона не переприкрепляется —
         // только патчи/revert (reparent-патча в 14b нет).
-        if self.prefab_links.contains_key(&o.id)
+        if self.prefab_links.contains_key(&id)
             || parent.is_some_and(|p| self.prefab_links.contains_key(&p))
         {
             return Err(
                 "структуру префаб-инстанса нельзя менять прикреплением — патчи/revert".into(),
             );
         }
-        let name = o.name.clone();
         if let Some(p) = parent {
-            let mut cur = self.index_of_id(p);
+            // Цикл: идти по предкам нового родителя (объекты и пустышки).
+            let mut cur = Some(p);
             let mut steps = 0;
-            while let Some(i) = cur {
-                if i == idx {
+            while let Some(cid) = cur {
+                if cid == id {
                     return Err(format!("цикл: id {p} — потомок «{name}»"));
                 }
                 steps += 1;
-                if steps > self.instances.len() {
+                if steps > self.instances.len() + self.groups.len() {
                     break;
                 }
-                cur = self.instances[i].parent.and_then(|p| self.index_of_id(p));
+                cur = self
+                    .instances
+                    .iter()
+                    .find(|x| x.id == cid)
+                    .and_then(|x| x.parent)
+                    .or_else(|| {
+                        self.groups.iter().find(|g| g.id == cid).and_then(|g| g.parent)
+                    });
             }
         }
-        let world = self.instances[idx].instance.transform;
-        self.instances[idx].parent = parent;
-        self.instances[idx].local = match self.parent_world_of(idx) {
-            Some(pw) => pw.inverse() * world,
-            None => world,
-        };
+        if is_object {
+            let idx = self.index_of_id(id).expect("проверено");
+            self.instances[idx].parent = parent;
+            self.instances[idx].local = match self.parent_world_of(idx) {
+                Some(pw) => pw.inverse() * world,
+                None => world,
+            };
+        } else {
+            let idx = self
+                .groups
+                .iter()
+                .position(|g| g.id == id)
+                .expect("проверено");
+            self.groups[idx].parent = parent;
+            self.groups[idx].local = match self.group_parent_world_of(idx) {
+                Some(pw) => pw.inverse() * world,
+                None => world,
+            };
+        }
         self.recompute_hierarchy();
         self.touch();
         Ok(())
@@ -1233,7 +1396,8 @@ impl World {
             | EntityId::Light(v)
             | EntityId::Decal(v)
             | EntityId::Emitter(v)
-            | EntityId::Particles(v) => v,
+            | EntityId::Particles(v)
+            | EntityId::Group(v) => v,
         };
         self.prefab_links.contains_key(&raw)
     }
@@ -1253,6 +1417,7 @@ impl World {
             EntityId::Particles(v) => {
                 self.particles.iter().position(|p| p.id == v).map(EntitySlot::Particles)
             }
+            EntityId::Group(v) => self.groups.iter().position(|g| g.id == v).map(EntitySlot::Group),
         }
     }
 
@@ -1264,6 +1429,7 @@ impl World {
             EntitySlot::Decal(i) => EntityValue::Decal(self.decals.get(i)?.clone(), *self.decal_ids.get(i)?),
             EntitySlot::Emitter(i) => EntityValue::Emitter(self.emitters.get(i)?.clone()),
             EntitySlot::Particles(i) => EntityValue::Particles(self.particles.get(i)?.clone()),
+            EntitySlot::Group(i) => EntityValue::Group(self.groups.get(i)?.clone()),
         })
     }
 
@@ -1298,6 +1464,11 @@ impl World {
                     *s = v;
                 }
             }
+            (EntitySlot::Group(i), EntityValue::Group(v)) => {
+                if let Some(s) = self.groups.get_mut(i) {
+                    *s = v;
+                }
+            }
             _ => log::warn!("set_entity: слот и значение разных типов"),
         }
     }
@@ -1325,6 +1496,10 @@ impl World {
             (EntitySlot::Particles(i), EntityValue::Particles(v)) => {
                 let i = i.min(self.particles.len());
                 self.particles.insert(i, v);
+            }
+            (EntitySlot::Group(i), EntityValue::Group(v)) => {
+                let i = i.min(self.groups.len());
+                self.groups.insert(i, v);
             }
             _ => log::warn!("insert_entity: слот и значение разных типов"),
         }
@@ -1364,6 +1539,13 @@ impl World {
             EntitySlot::Particles(i) => {
                 if i < self.particles.len() {
                     Some(EntityValue::Particles(self.particles.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::Group(i) => {
+                if i < self.groups.len() {
+                    Some(EntityValue::Group(self.groups.remove(i)))
                 } else {
                     None
                 }
@@ -1429,6 +1611,7 @@ impl World {
         for e in content
             .objects
             .iter().map(|o| o.id)
+            .chain(content.groups.iter().map(|g| g.id))
             .chain(content.lights.iter().map(|l| l.id))
             .chain(content.decals.iter().map(|d| d.id))
             .chain(content.audio.iter().map(|a| a.id))
@@ -1471,6 +1654,25 @@ impl World {
                     material: o.material.to_material(&self.textures),
                     transparent: o.transparent,
                 },
+            });
+        }
+        // Пустышки шаблона (этап 20): безродительские получают instance_trs
+        // (как корни-объекты), остальные — шаблонно-локальные.
+        for g in content.groups.iter() {
+            let id = id_map[&g.id];
+            let local = trs(
+                vec3(g.pos[0], g.pos[1], g.pos[2]),
+                vec3(g.rot_x, g.rot_y, g.rot_z),
+                vec3(g.scale[0], g.scale[1], g.scale[2]),
+            );
+            let world_local = if g.parent.is_none() { instance_trs * local } else { local };
+            self.groups.push(GroupNode {
+                id,
+                name: g.name.clone(),
+                parent: g.parent.map(|p| id_map[&p]),
+                local: world_local,
+                transform: world_local,
+                prev_transform: world_local,
             });
         }
         let root_entity = match root_entity {
@@ -1654,6 +1856,7 @@ impl World {
         let mut decal_slots: Vec<usize> = Vec::new();
         let mut emitter_slots: Vec<usize> = Vec::new();
         let mut particles_slots: Vec<usize> = Vec::new();
+        let mut group_slots: Vec<usize> = Vec::new();
         for id in &inst.entity_ids {
             if let Some(slot) = self.slot_of(EntityId::Object(*id)) {
                 if let EntitySlot::Object(i) = slot {
@@ -1674,6 +1877,10 @@ impl World {
             } else if let Some(slot) = self.slot_of(EntityId::Particles(*id)) {
                 if let EntitySlot::Particles(i) = slot {
                     particles_slots.push(i);
+                }
+            } else if let Some(slot) = self.slot_of(EntityId::Group(*id)) {
+                if let EntitySlot::Group(i) = slot {
+                    group_slots.push(i);
                 }
             }
         }
@@ -1702,6 +1909,11 @@ impl World {
                 removed.push((EntitySlot::Particles(i), v));
             }
         }
+        for i in group_slots.into_iter().rev() {
+            if let Some(v) = self.remove_entity(EntitySlot::Group(i)) {
+                removed.push((EntitySlot::Group(i), v));
+            }
+        }
         self.prefab_instances
             .retain(|i| i.instance_id != instance_id);
         for id in &inst.entity_ids {
@@ -1720,6 +1932,7 @@ impl World {
                 .template
                 .objects
                 .iter().map(|o| o.id)
+                .chain(inst.template.groups.iter().map(|g| g.id))
                 .chain(inst.template.lights.iter().map(|l| l.id))
                 .chain(inst.template.decals.iter().map(|d| d.id))
                 .chain(inst.template.audio.iter().map(|a| a.id))
@@ -1786,6 +1999,7 @@ impl World {
         for &id in ids {
             let slot = self
                 .slot_of(EntityId::Object(id))
+                .or_else(|| self.slot_of(EntityId::Group(id)))
                 .or_else(|| self.slot_of(EntityId::Light(id)))
                 .or_else(|| self.slot_of(EntityId::Decal(id)))
                 .or_else(|| self.slot_of(EntityId::Emitter(id)))
@@ -1839,6 +2053,30 @@ impl World {
                     a.scale = t.scale;
                 }
                 crate::scene::diff_object(t, &a)
+            }
+            EntityValue::Group(g) => {
+                let Some(t) = inst.template.groups.iter().find(|x| x.id == link.template_id)
+                else {
+                    return Vec::new();
+                };
+                let Some(mut a) = self
+                    .groups
+                    .iter()
+                    .position(|x| x.id == g.id)
+                    .and_then(|i| crate::scene::author_group(self, i))
+                else {
+                    return Vec::new();
+                };
+                // Безродительская пустышка — уровень инстанса (как корень-
+                // объект): instance_trs уже в её мировом трансформе.
+                if g.parent.is_none() {
+                    a.pos = t.pos;
+                    a.rot_x = t.rot_x;
+                    a.rot_y = t.rot_y;
+                    a.rot_z = t.rot_z;
+                    a.scale = t.scale;
+                }
+                crate::scene::diff_group(t, &a)
             }
             EntityValue::Light(l) => {
                 let Some(t) = inst.template.lights.iter().find(|x| x.id == link.template_id)
@@ -1934,6 +2172,22 @@ impl World {
                 },
             }));
         }
+        if let Some(t) = inst.template.groups.iter().find(|g| g.id == link.template_id) {
+            let local = trs(
+                vec3(t.pos[0], t.pos[1], t.pos[2]),
+                vec3(t.rot_x, t.rot_y, t.rot_z),
+                vec3(t.scale[0], t.scale[1], t.scale[2]),
+            );
+            let world_local = if t.parent.is_none() { itr * local } else { local };
+            return Some(EntityValue::Group(GroupNode {
+                id: sid,
+                name: t.name.clone(),
+                parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                local: world_local,
+                transform: world_local,
+                prev_transform: world_local,
+            }));
+        }
         if let Some(t) = inst.template.lights.iter().find(|l| l.id == link.template_id) {
             return Some(EntityValue::Light(PointLight {
                 id: sid,
@@ -2012,6 +2266,7 @@ impl World {
             map.insert(*sid, id2tid(*sid));
         }
         let mut objects = Vec::new();
+        let mut groups = Vec::new();
         let mut lights = Vec::new();
         let mut decals = Vec::new();
         let mut audio = Vec::new();
@@ -2035,6 +2290,25 @@ impl World {
                         o.scale = [s.x, s.y, s.z];
                     }
                     objects.push(o);
+                }
+                continue;
+            }
+            // Пустышки (этап 20): безродительским — шаблонная локаль
+            // (itr⁻¹ ∘ мир), с родителем — локаль как есть.
+            if let Some(gi) = self.groups.iter().position(|g| g.id == *sid) {
+                if let Some(mut a) = crate::scene::author_group(self, gi) {
+                    a.id = map[&a.id];
+                    a.parent = remap_parents(a.parent, &map);
+                    if a.parent.is_none() {
+                        let w = self.groups[gi].transform;
+                        let (p, rot, sc) = crate::scene::decompose_trs(itr_inv * w);
+                        a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                        a.rot_x = crate::scene::z(rot.x);
+                        a.rot_y = crate::scene::z(rot.y);
+                        a.rot_z = crate::scene::z(rot.z);
+                        a.scale = [sc.x, sc.y, sc.z];
+                    }
+                    groups.push(a);
                 }
                 continue;
             }
@@ -2081,7 +2355,7 @@ impl World {
                 particles.push(a);
             }
         }
-        crate::scene::content_scene(inst.name.clone(), objects, lights, decals, audio, particles)
+        crate::scene::content_scene(inst.name.clone(), objects, lights, decals, audio, particles, groups)
     }
 
     /// Применить инстанс к префабу без записи файла: патчи снимаются,
@@ -2158,6 +2432,12 @@ impl World {
                     grew = true;
                 }
             }
+            for g in &self.groups {
+                if !ids.contains(&g.id) && g.parent.is_some_and(|p| ids.contains(&p)) {
+                    ids.push(g.id);
+                    grew = true;
+                }
+            }
             if !grew {
                 break;
             }
@@ -2167,10 +2447,23 @@ impl World {
             .filter_map(|id| self.index_of_id(*id))
             .filter_map(|i| crate::scene::author_object(self, i))
             .collect();
+        let groups: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.groups.iter().position(|g| g.id == *id))
+            .filter_map(|i| crate::scene::author_group(self, i))
+            .collect();
         if objects.is_empty() {
             return Err("поддерево не авторовалось".into());
         }
-        let scene = crate::scene::content_scene(name.to_string(), objects, Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let scene = crate::scene::content_scene(
+            name.to_string(),
+            objects,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            groups,
+        );
         // Имя файла: пробелы и разделители → '_'.
         let safe: String = name
             .trim()
@@ -2468,8 +2761,8 @@ impl World {
             .iter()
             .map(|p| {
                 let local = Mat4::from_translation(p.pos);
-                match p.attach.and_then(|id| self.index_of_id(id)) {
-                    Some(i) => self.instances[i].instance.transform * local,
+                match p.attach.and_then(|id| self.world_transform_of(id)) {
+                    Some(host) => host * local,
                     None => local,
                 }
             })
@@ -2527,8 +2820,8 @@ impl World {
             .emitters
             .iter()
             .map(|e| {
-                let pos = match e.attach.and_then(|id| self.index_of_id(id)) {
-                    Some(i) => self.instances[i].instance.transform.w_axis.truncate(),
+                let pos = match e.attach.and_then(|id| self.world_transform_of(id)) {
+                    Some(host) => host.w_axis.truncate(),
                     None => e.pos,
                 };
                 graphon_audio::EmitterFrame {
@@ -3319,5 +3612,91 @@ mod tests {
         }
         // Зенит: направление верное, азимут вырожден в 0.
         assert!(sun_dir_from_angles(0.0, 90.0).abs_diff_eq(Vec3::Y, 1e-5));
+    }
+
+    /// Пустышка (этап 20): объект-ребёнок композируется с миром пустышки,
+    /// двигается вместе с ней (гизмо-путь), attach резолвится на пустышку,
+    /// round-trip через файл сохраняет структуру.
+    #[test]
+    fn group_hierarchy_attach_and_round_trip() {
+        use crate::scene::{SceneGroup, content_scene};
+        let mat = crate::scene::SceneMaterial {
+            albedo: [0.5; 3],
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive: 0.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+            texture: None,
+        };
+        let template = content_scene(
+            "группа".into(),
+            vec![crate::scene::SceneObject {
+                id: 2,
+                name: "Груз".into(),
+                mesh: "cube".into(),
+                pos: [1.0, 0.5, 0.0],
+                rot_x: 0.0,
+                rot_y: 0.0,
+                rot_z: 0.0,
+                scale: [1.0; 3],
+                material: mat,
+                transparent: false,
+                parent: Some(1),
+            }],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec![SceneGroup {
+                id: 1,
+                name: "Пустышка".into(),
+                pos: [5.0, 0.0, 0.0],
+                rot_x: 0.0,
+                rot_y: 0.0,
+                rot_z: 0.0,
+                scale: [1.0; 3],
+                parent: None,
+            }],
+        );
+        let mut world = World::from_scene_in(&template, &crate::asset_ids::AssetRegistry::empty());
+        assert_eq!(world.groups.len(), 1);
+
+        // Композиция: мир объекта = мир пустышки × локаль (5+1 = 6).
+        let ow = world.instances[0].instance.transform.w_axis.x;
+        assert!((ow - 6.0).abs() < 1e-4, "мир ребёнка {ow}");
+
+        // Гизмо-путь: двигаем пустышку — ребёнок едет (5+5+1 = 11).
+        world.set_group_world_transform(0, trs(vec3(10.0, 0.0, 0.0), Vec3::ZERO, Vec3::ONE));
+        let after = world.instances[0].instance.transform.w_axis.x;
+        assert!((after - 11.0).abs() < 1e-4, "ребёнок уехал с пустышкой: {after}");
+
+        // Attach (звук/частицы) резолвится на пустышку.
+        let host = world.world_transform_of(1).expect("пустышка в мире");
+        assert_eq!(host, world.groups[0].transform);
+
+        // Round-trip через файл: структура и вложенность сохраняются.
+        let scene = crate::scene::SceneData::from_world(&world);
+        let text = scene.to_ges_string(None).expect("сериализация");
+        assert!(text.contains("kind: group"));
+        let back = crate::scene::SceneData::from_ges_str(
+            &text,
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .expect("разбор");
+        assert_eq!(back.groups.len(), 1);
+        assert_eq!(back.groups[0].name, "Пустышка");
+        let child_back = back.objects.iter().find(|o| o.id == 2).expect("ребёнок");
+        assert_eq!(child_back.parent, Some(1), "ребёнок остался в группе");
+        // Мировая раскладка после перезагрузки та же (11 по X).
+        let back_world = World::from_scene_in(&back, &crate::asset_ids::AssetRegistry::empty());
+        let child = back_world
+            .instances
+            .iter()
+            .find(|o| o.id == 2)
+            .expect("ребёнок в мире");
+        let x = child.instance.transform.w_axis.x;
+        assert!((x - 11.0).abs() < 1e-4, "мир ребёнка после round-trip {x}");
     }
 }

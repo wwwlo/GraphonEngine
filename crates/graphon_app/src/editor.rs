@@ -28,8 +28,9 @@ use crate::content_browser::Browser;
 use crate::outliner::Outliner;
 use crate::scene::{GesPatch, GesRef, SceneData, decompose_trs};
 use crate::world::{
-    FAR, FOV_DEG, NEAR, AudioEmitter, EntitySlot, EntityValue, MeshInstance, ParticlesNode,
-    PointLight, PrefabInstance, World, WorldObject, sun_angles, sun_dir_from_angles, trs,
+    FAR, FOV_DEG, NEAR, AudioEmitter, EntitySlot, EntityValue, GroupNode, MeshInstance,
+    ParticlesNode, PointLight, PrefabInstance, World, WorldObject, sun_angles,
+    sun_dir_from_angles, trs,
 };
 
 /// Готовые к отрисовке примитивы UI одного кадра: owned-данные (Send),
@@ -71,6 +72,10 @@ pub struct EditorSession {
     /// Выделенный объект (индекс в World::instances) — выбор кликом по
     /// вьюпорту или строкой аутлайнера; пишет его и в snapshot.selected.
     pub selected: Option<usize>,
+    /// Выделенная пустышка (индекс в World::groups, этап 20). Пустышки не
+    /// рендерятся — выбираются только строкой «Иерархии»; гизмо и
+    /// «Сведения» работают с ней как с объектом.
+    pub selected_group: Option<usize>,
     /// Путь файла сцены для Ctrl+S/Ctrl+O (инициализируется путём загрузки).
     pub scene_path: String,
     /// Счётчик заспавненных объектов — для имён «Куб N».
@@ -125,6 +130,7 @@ impl EditorUi {
             session: EditorSession {
                 visible: true,
                 selected: None,
+                selected_group: None,
                 scene_path: String::new(),
                 spawned: 0,
                 gizmo_drag: None,
@@ -205,9 +211,19 @@ impl EditorUi {
 
         // Гизмо не двигаем у анимированного (прыгуна): update() перезаписывает
         // transform каждый кадр — драг был бы бесполезен.
-        let gizmo_idx = session.selected.filter(|i| *i < world.instances.len()).filter(|i| {
-            world.hopper_index != Some(*i)
-        });
+        // Цель гизмо: объект (не прыгун) или пустышка (этап 20).
+        let gizmo_node = if let Some(i) = session
+            .selected
+            .filter(|i| *i < world.instances.len())
+            .filter(|i| world.hopper_index != Some(*i))
+        {
+            Some(GizmoNode::Object(i))
+        } else {
+            session
+                .selected_group
+                .filter(|i| *i < world.groups.len())
+                .map(GizmoNode::Group)
+        };
         // Физический размер вьюпорта — точка спавна новых объектов (луч из
         // центра экрана в землю). egui работает в points, мир — в пикселях.
         let win_px = {
@@ -243,8 +259,8 @@ impl EditorUi {
             window_toggles_ui(ctx, session);
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
-            if let Some(idx) = gizmo_idx.filter(|_| !camera_grabbed) {
-                gizmo_ui(ctx, world, idx, session);
+            if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
+                gizmo_ui(ctx, world, node, session);
             }
             // Крестик окна пишется в локальную копию: &mut в .open()
             // конфликтовал бы с заимствованием session в замыкании.
@@ -750,6 +766,13 @@ enum Command {
     ParticlesAdd { idx: usize, node: ParticlesNode },
     /// Удаление партикл-системы (этап 17).
     ParticlesDelete { idx: usize, node: ParticlesNode },
+    /// Правка пустышки (этап 20): было → стало.
+    Group { idx: usize, before: GroupNode, after: GroupNode },
+    /// Спавн пустышки (этап 20).
+    GroupAdd { idx: usize, node: GroupNode },
+    /// Удаление пустышки (этап 20; дети остаются отвязанными — как у
+    /// объектов, отвязка детей в историю не входит).
+    GroupDelete { idx: usize, node: GroupNode },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
     AudioSettings { before: AudioSettings, after: AudioSettings },
     /// Добавление (undo — удалить по индексу, redo — вставить обратно).
@@ -850,6 +873,34 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
                 return Err("индекс частиц вне сцены".into());
             } else {
                 world.particles.remove(idx);
+            }
+        }
+        Command::Group { idx, ref before, ref after } => {
+            let slot = world.groups.get_mut(idx).ok_or("пустышка вне сцены")?;
+            *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::GroupAdd { idx, ref node } => {
+            if undo {
+                if idx >= world.groups.len() {
+                    return Err("индекс пустышки вне сцены".into());
+                }
+                world.groups.remove(idx);
+            } else if idx > world.groups.len() {
+                return Err("индекс пустышки вне сцены".into());
+            } else {
+                world.groups.insert(idx, node.clone());
+            }
+        }
+        Command::GroupDelete { idx, ref node } => {
+            if undo {
+                if idx > world.groups.len() {
+                    return Err("индекс пустышки вне сцены".into());
+                }
+                world.groups.insert(idx, node.clone());
+            } else if idx >= world.groups.len() {
+                return Err("индекс пустышки вне сцены".into());
+            } else {
+                world.groups.remove(idx);
             }
         }
         Command::AudioSettings { ref before, ref after } => {
@@ -1072,6 +1123,9 @@ impl EditorSession {
                 (EntitySlot::Particles(i), EntityValue::Particles(b), EntityValue::Particles(a)) => {
                     self.push_particles(i, b, a);
                 }
+                (EntitySlot::Group(i), EntityValue::Group(b), EntityValue::Group(a)) => {
+                    self.push(Command::Group { idx: i, before: b, after: a });
+                }
                 _ => log::warn!("push_entity_edit: слот и значение разных типов"),
             }
             return;
@@ -1153,6 +1207,39 @@ impl EditorSession {
     }
 
     /// Спавн объекта в центр экрана (панель, старая точка входа).
+    /// Создать пустышку (этап 20) в точке под прицелом (центр вьюпорта,
+    /// луч в землю). Кнопка «+Пустышка» в футере «Иерархии».
+    pub fn add_group(&mut self, world: &mut World, viewport_px: (f32, f32)) {
+        let viewport_u32 = (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32);
+        let (ro, rd) = world.screen_ray(
+            (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
+            viewport_u32,
+            FOV_DEG,
+            NEAR,
+            FAR,
+        );
+        let pos = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| world.camera_target);
+        self.spawned += 1;
+        let node = GroupNode {
+            id: crate::scene::new_scene_id(),
+            name: format!("Пустышка {}", self.spawned),
+            parent: None,
+            local: trs(pos, Vec3::ZERO, Vec3::ONE),
+            transform: trs(pos, Vec3::ZERO, Vec3::ONE),
+            prev_transform: trs(pos, Vec3::ZERO, Vec3::ONE),
+        };
+        let idx = world.groups.len();
+        world.groups.push(node.clone());
+        world.recompute_hierarchy();
+        world.touch();
+        self.push(Command::GroupAdd { idx, node });
+        self.selected = None;
+        self.selected_group = Some(idx);
+        log::info!("пустышка «{}» создана", world.groups[idx].name);
+    }
+
     pub fn add_object(&mut self, world: &mut World, viewport_px: (f32, f32), mesh: &str) {
         self.spawn_mesh_at(
             world,
@@ -1210,6 +1297,7 @@ impl EditorSession {
         world.instances.push(obj.clone());
         self.push(Command::Add { idx, obj });
         self.selected = Some(idx);
+        self.selected_group = None;
         world.touch();
         log::info!("добавлен [{}] {} в {:?}", idx, world.instances[idx].name, pos);
     }
@@ -1323,6 +1411,29 @@ impl EditorSession {
 
     /// Дублирование выделенного: копия со сдвигом +0.6 по XZ и «(копия)».
     pub fn duplicate_selected(&mut self, world: &mut World) {
+        // Пустышка: копия узла БЕЗ детей, в корень, со сдвигом (как у
+        // объектов); трансформ из мировой матрицы.
+        if let Some(gi) = self.selected_group.filter(|i| *i < world.groups.len()) {
+            let g = &world.groups[gi];
+            let (pos, rot, scale) = decompose_trs(g.transform);
+            let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, scale);
+            let node = GroupNode {
+                id: crate::scene::new_scene_id(),
+                name: g.name.clone(),
+                parent: None,
+                local,
+                transform: local,
+                prev_transform: local,
+            };
+            let new_idx = world.groups.len();
+            world.groups.push(node.clone());
+            world.recompute_hierarchy();
+            world.touch();
+            self.push(Command::GroupAdd { idx: new_idx, node });
+            self.selected = None;
+            self.selected_group = Some(new_idx);
+            return;
+        }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
             log::info!("дублировать нечего — нет выделения");
             return;
@@ -1350,6 +1461,7 @@ impl EditorSession {
         world.instances.insert(new_idx, obj.clone());
         self.push(Command::Add { idx: new_idx, obj });
         self.selected = Some(new_idx);
+        self.selected_group = None;
         world.touch();
         log::info!("дублирован [{}] → [{}] «{}»", idx, new_idx, world.instances[new_idx].name);
     }
@@ -1360,6 +1472,41 @@ impl EditorSession {
     /// в историю не пишется (чередование Edit+Delete ломало бы LIFO-индексы)
     /// — undo вернёт родителя, дети останутся корнями.
     pub fn delete_selected(&mut self, world: &mut World) {
+        // Пустышка: дети (объекты/пустышки) отвязываются в корень — репарент
+        // сохраняет мировые трансформы (нюанс undo тот же, что у объектов:
+        // отвязка детей в историю не пишется).
+        if let Some(gi) = self.selected_group.filter(|i| *i < world.groups.len()) {
+            let gid = world.groups[gi].id;
+            let name = world.groups[gi].name.clone();
+            let child_objects: Vec<usize> = world
+                .instances
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.parent == Some(gid))
+                .map(|(i, _)| i)
+                .collect();
+            let child_groups: Vec<usize> = world
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.parent == Some(gid))
+                .map(|(i, _)| i)
+                .collect();
+            for i in child_objects {
+                let _ = world.set_parent(i, None);
+            }
+            for i in child_groups {
+                let _ = world.set_parent_group(i, None);
+            }
+            let Some(node) = world.groups.get(gi).cloned() else { return };
+            world.groups.remove(gi);
+            world.recompute_hierarchy();
+            world.touch();
+            self.push(Command::GroupDelete { idx: gi, node });
+            self.selected_group = None;
+            log::info!("пустышка «{name}» удалена (дети отвязаны в корень)");
+            return;
+        }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
             log::info!("удалить нечего — нет выделения");
             return;
@@ -1648,10 +1795,13 @@ struct GizmoDrag {
     plane_u: Vec3,
     plane_v: Vec3,
     /// Последний угол указателя в базисе (дельты накапливаются через
-    /// wrap_pi — переход через ±π не разворачивает драг).
+    /// wrap_pi — переход через ±π не разворачивает жест).
     angle_last: f32,
     angle_total: f32,
-    before: WorldObject,
+    /// Снимок «до» — слот + значение (объект или пустышка); при отпускании
+    /// пара уходит в push_entity_edit (свободные и префаб-сущности).
+    slot: EntitySlot,
+    before: EntityValue,
 }
 
 /// Дельта вдоль оси из луча указателя: луч пересекает плоскость драга,
@@ -1795,15 +1945,43 @@ fn point_in_quad(p: egui::Pos2, quad: &[egui::Pos2; 4]) -> bool {
 /// пересечение (луч через [`World::screen_ray`], тот же, что у пробы).
 /// egui работает в points, вся гизмо-математика — в физических пикселях:
 /// на границе умножаем/делим на pixels_per_point.
-fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut EditorSession) {
+/// Цель гизмо: объект или пустышка (этап 20).
+#[derive(Clone, Copy, PartialEq)]
+enum GizmoNode {
+    Object(usize),
+    Group(usize),
+}
+
+impl GizmoNode {
+    fn world_transform(&self, world: &World) -> Option<Mat4> {
+        match *self {
+            GizmoNode::Object(i) => world.instances.get(i).map(|o| o.instance.transform),
+            GizmoNode::Group(i) => world.groups.get(i).map(|g| g.transform),
+        }
+    }
+
+    fn slot(&self) -> EntitySlot {
+        match *self {
+            GizmoNode::Object(i) => EntitySlot::Object(i),
+            GizmoNode::Group(i) => EntitySlot::Group(i),
+        }
+    }
+}
+
+fn gizmo_ui(
+    ctx: &egui::Context,
+    world: &mut World,
+    node: GizmoNode,
+    session: &mut EditorSession,
+) {
     let ppp = ctx.pixels_per_point();
     // egui 0.36: экранная область — Option в raw input (вьюпорт-модель).
     let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return; };
     let w = screen.width() * ppp;
     let h = screen.height() * ppp;
 
-    let Some(obj) = world.instances.get(idx) else { return };
-    let (origin, euler, scale) = decompose_trs(obj.instance.transform);
+    let Some(transform) = node.world_transform(world) else { return };
+    let (origin, euler, scale) = decompose_trs(transform);
 
     let (_, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
     let vp = proj * view;
@@ -1959,19 +2137,22 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
                             plane_angle(ro, rd, origin, handle.axis())
                         });
                         if !handle.is_rot() || start.is_some() {
+                            let slot = node.slot();
+                            let Some(before) = world.get_entity(slot) else { return };
                             session.gizmo_drag = Some(GizmoDrag {
                                 handle,
                                 origin0: origin,
                                 euler,
                                 scale,
-                                world0: world.instances[idx].instance.transform,
+                                world0: transform,
                                 plane_u: start
                                     .map_or_else(|| plane_basis(handle.axis()).0, |(u, _, _)| u),
                                 plane_v: start
                                     .map_or_else(|| plane_basis(handle.axis()).1, |(_, v, _)| v),
                                 angle_last: start.map_or(0.0, |(_, _, a)| a),
                                 angle_total: 0.0,
-                                before: world.instances[idx].clone(),
+                                slot,
+                                before,
                             });
                         }
                     }
@@ -2030,8 +2211,11 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
                         if let Some(m) = new_transform {
                             // Мировой трансформ конвертируется в локальную
                             // систему (родитель мог быть повёрнут); дети
-                            // перекопозируются и едут вместе с объектом.
-                            world.set_world_transform(idx, m);
+                            // перекопозируются и едут вместе с узлом.
+                            match node {
+                                GizmoNode::Object(i) => world.set_world_transform(i, m),
+                                GizmoNode::Group(i) => world.set_group_world_transform(i, m),
+                            }
                             world.touch();
                         }
                     }
@@ -2040,19 +2224,108 @@ fn gizmo_ui(ctx: &egui::Context, world: &mut World, idx: usize, session: &mut Ed
                         // Драг целиком — одна undo-команда «было → стало»
                         // (клик без движения историю не засоряет).
                         if let Some(d) = session.gizmo_drag.take() {
-                            let after = world.instances[idx].clone();
-                            if d.before.instance.transform != after.instance.transform {
-                                session.push_entity_edit(
-                                    world,
-                                    EntitySlot::Object(idx),
-                                    EntityValue::Object(d.before),
-                                    EntityValue::Object(after),
-                                );
+                            let Some(after) = world.get_entity(d.slot) else { return };
+                            if d.before.id() != after.id()
+                                || match (&d.before, &after) {
+                                    (EntityValue::Object(a), EntityValue::Object(b)) => {
+                                        a.instance.transform != b.instance.transform
+                                    }
+                                    (EntityValue::Group(a), EntityValue::Group(b)) => {
+                                        a.transform != b.transform
+                                    }
+                                    _ => true,
+                                }
+                            {
+                                session.push_entity_edit(world, d.slot, d.before, after);
                             }
                         }
                     }
             }
         });
+}
+
+/// Инспектор пустышки (этап 20): имя и трансформ; префаб-связанная —
+/// бейдж и revert. Материала нет — рисовать нечего.
+pub(crate) fn inspect_group(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    gi: usize,
+    session: &mut EditorSession,
+) {
+    let Some(g) = world.groups.get(gi) else { return };
+    let before = g.clone();
+    let name = before.name.clone();
+    let (mut pos, rot, mut scale) = decompose_trs(before.transform);
+    let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
+
+    let mut dirty_name = false;
+    let mut dirty_transform = false;
+
+    // Сущность префаб-инстанса: бейдж + revert (тот же механизм, что у
+    // объектов — слоты обобщены).
+    if let Some(link) = world.link_of(world.groups[gi].id) {
+        let source = world
+            .prefab_instances
+            .iter()
+            .find(|i| i.instance_id == link.instance_id)
+            .map(|i| i.source_path.clone())
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("◈ префаб").weak());
+            ui.small(&source);
+        });
+        if ui.button("Вернуть ноду из префаба").clicked() {
+            session.revert_entity(world, EntitySlot::Group(gi));
+            return;
+        }
+        ui.separator();
+    }
+
+    let mut name_edit = name.clone();
+    ui.horizontal(|ui| {
+        ui.label("Имя");
+        dirty_name |= ui
+            .add(egui::TextEdit::singleline(&mut name_edit).desired_width(150.0))
+            .changed();
+    });
+
+    ui.separator();
+    ui.label("Трансформ");
+    dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+    dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
+    dirty_transform |= drag_vec3(ui, "Масштаб", &mut scale, 0.05);
+
+    if !dirty_name && !dirty_transform {
+        return;
+    }
+    let mut after = before.clone();
+    if dirty_name {
+        after.name = name_edit;
+    }
+    if dirty_transform {
+        let rot_rad = vec3(
+            rot_deg.x.to_radians(),
+            rot_deg.y.to_radians(),
+            rot_deg.z.to_radians(),
+        );
+        // Мировой трансформ → локаль родителя (дети едут вместе).
+        let m = trs(pos, rot_rad, scale);
+        after.local = match world_transform_of_parent(world, before.parent) {
+            Some(pw) => pw.inverse() * m,
+            None => m,
+        };
+    }
+    let slot = EntitySlot::Group(gi);
+    let Some(before_v) = world.get_entity(slot) else { return };
+    world.set_entity(slot, EntityValue::Group(after.clone()));
+    world.recompute_hierarchy();
+    world.touch();
+    session.push_entity_edit(world, slot, before_v, EntityValue::Group(after));
+}
+
+/// Мир родителя пустышки (объект или пустышка) для локализации правки.
+fn world_transform_of_parent(world: &World, parent: Option<u64>) -> Option<glam::Mat4> {
+    world.world_transform_of(parent?)
 }
 
 /// Линейный канал → sRGB (для color picker egui, который оперирует
@@ -2545,6 +2818,7 @@ mod tests {
         EditorSession {
             visible: true,
             selected: None,
+            selected_group: None,
             scene_path: String::new(),
             spawned: 0,
             gizmo_drag: None,
@@ -2838,7 +3112,15 @@ mod tests {
             intensity: 5.0,
             radius: 4.0,
         };
-        crate::scene::content_scene("шаблон".into(), vec![root, child], vec![lamp], Vec::new(), Vec::new(), Vec::new())
+        crate::scene::content_scene(
+            "шаблон".into(),
+            vec![root, child],
+            vec![lamp],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// Спавн шаблона в мир демо-сцены; возвращает (мир, root scene-id).
@@ -3140,4 +3422,36 @@ mod tests {
     }
 
 
+
+    /// Пустышка (этап 20): спавн → выделение → удаление → undo возвращает
+    /// узел; delete отвязывает детей (объект выживает в корне).
+    #[test]
+    fn group_spawn_delete_undo() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        session.add_group(&mut world, (800.0, 600.0));
+        assert_eq!(world.groups.len(), 1, "пустышка заспавнена");
+        assert!(session.selected_group.is_some(), "выделена");
+        let gid = world.groups[0].id;
+
+        // Ребёнок-объект: attach к пустышке через set_parent.
+        let child = world.index_of_name("Глиняный куб").unwrap();
+        world
+            .set_parent(child, Some(gid))
+            .expect("объект прикреплён к пустышке");
+        let before = world.instances[child].instance.transform.w_axis.x;
+
+        // Удаление: ребёнок отвязывается с запеканием мира (остаётся на месте).
+        session.delete_selected(&mut world);
+        assert!(world.groups.is_empty(), "пустышка удалена");
+        assert_eq!(world.instances[child].parent, None, "ребёнок отвязан");
+        let after = world.instances[child].instance.transform.w_axis.x;
+        assert!((before - after).abs() < 1e-4, "мир ребёнка сохранён");
+
+        // Undo возвращает пустышку (дети остаются в корне — тот же нюанс
+        // undo, что у объектов).
+        session.undo(&mut world);
+        assert_eq!(world.groups.len(), 1, "undo вернул пустышку");
+        session.delete_selected(&mut world); // выделение сброшено — ничто
+    }
 }
