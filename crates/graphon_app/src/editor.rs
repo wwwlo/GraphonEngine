@@ -1975,16 +1975,32 @@ enum GizmoHandle {
     RotX,
     RotY,
     RotZ,
+    /// Ручки масштаба (этап 24b): квадратные наконечники на продолжениях
+    /// осей — тянут компоненту масштаба; ScaleCenter — центр (равномерно).
+    ScaleX,
+    ScaleY,
+    ScaleZ,
+    ScaleCenter,
 }
 
 impl GizmoHandle {
-    /// Ось (у PlaneXz — нормаль плоскости; у Rot* — ось кольца).
+    /// Ось (у PlaneXz — нормаль плоскости; у Rot* — ось кольца;
+    /// ScaleCenter — заглушка, у него оси нет).
     fn axis(self) -> Vec3 {
         match self {
-            GizmoHandle::AxisX | GizmoHandle::RotX => Vec3::X,
-            GizmoHandle::AxisY | GizmoHandle::RotY => Vec3::Y,
-            GizmoHandle::AxisZ | GizmoHandle::RotZ => Vec3::Z,
-            GizmoHandle::PlaneXz => Vec3::Y,
+            GizmoHandle::AxisX | GizmoHandle::RotX | GizmoHandle::ScaleX => Vec3::X,
+            GizmoHandle::AxisY | GizmoHandle::RotY | GizmoHandle::ScaleY => Vec3::Y,
+            GizmoHandle::AxisZ | GizmoHandle::RotZ | GizmoHandle::ScaleZ => Vec3::Z,
+            GizmoHandle::PlaneXz | GizmoHandle::ScaleCenter => Vec3::Y,
+        }
+    }
+
+    /// Компонента масштаба для Scale*-ручек (0=X, 1=Y, 2=Z).
+    fn scale_index(self) -> usize {
+        match self {
+            GizmoHandle::ScaleX | GizmoHandle::AxisX => 0,
+            GizmoHandle::ScaleY | GizmoHandle::AxisY => 1,
+            _ => 2,
         }
     }
 
@@ -1992,12 +2008,21 @@ impl GizmoHandle {
         matches!(self, GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ)
     }
 
+    fn is_scale(self) -> bool {
+        matches!(
+            self,
+            GizmoHandle::ScaleX | GizmoHandle::ScaleY | GizmoHandle::ScaleZ | GizmoHandle::ScaleCenter
+        )
+    }
+
     fn stroke(self, hovered: bool) -> egui::Stroke {
         let (r, g, b) = match self {
-            GizmoHandle::AxisX | GizmoHandle::RotX => (215, 60, 50),
-            GizmoHandle::AxisY | GizmoHandle::RotY => (70, 200, 90),
-            GizmoHandle::AxisZ | GizmoHandle::RotZ => (70, 120, 235),
+            GizmoHandle::AxisX | GizmoHandle::RotX | GizmoHandle::ScaleX => (215, 60, 50),
+            GizmoHandle::AxisY | GizmoHandle::RotY | GizmoHandle::ScaleY => (70, 200, 90),
+            GizmoHandle::AxisZ | GizmoHandle::RotZ | GizmoHandle::ScaleZ => (70, 120, 235),
             GizmoHandle::PlaneXz => (235, 200, 70),
+            // Равномерный масштаб — белый, как центральная точка.
+            GizmoHandle::ScaleCenter => (240, 240, 240),
         };
         let brighten = |c: u8| c.saturating_add(if hovered { 40 } else { 0 });
         egui::Stroke::new(
@@ -2010,8 +2035,15 @@ impl GizmoHandle {
 /// Длина стрелок и полуразмер квада — в мировых единицах.
 const GIZMO_AXIS_LEN: f32 = 1.4;
 const GIZMO_PLANE_HALF: f32 = 0.42;
+/// Длина лучей масштаба (этап 24b) — за стрелками переноса.
+const GIZMO_SCALE_LEN: f32 = 2.1;
+/// Полуширина квадратного наконечника масштаба, физические px.
+const GIZMO_SCALE_TIP_PX: f32 = 4.0;
 /// Порог попадания в ось (физические пиксели).
 const GIZMO_HIT_PX: f32 = 10.0;
+/// Шаг снапа масштаба по Ctrl (фиксированный, как в Unity — у масштаба
+/// свой инкремент, не шаг сетки).
+const GIZMO_SCALE_SNAP: f32 = 0.1;
 /// Шаг снапа по умолчанию (мировых единиц) — настройка `grid_step`
 /// (этап 24a), константа осталась дефолтом тестов.
 const GIZMO_SNAP: f32 = 0.25;
@@ -2035,6 +2067,9 @@ struct GizmoDrag {
     /// wrap_pi — переход через ±π не разворачивает жест).
     angle_last: f32,
     angle_total: f32,
+    /// Стартовый экранный радиус «указатель — origin» (равномерный
+    /// масштаб: фактор = текущий радиус / стартовый).
+    dist0: f32,
     /// Снимок «до» — слот + значение (объект или пустышка); при отпускании
     /// пара уходит в push_entity_edit (свободные и префаб-сущности).
     slot: EntitySlot,
@@ -2088,6 +2123,20 @@ fn snap(v: f32, enabled: bool, step: f32) -> f32 {
     } else {
         v
     }
+}
+
+/// Новый масштаб по оси (этап 24b): приращение по оси драга, компонента
+/// зажата снизу 0.01 — нулевая/отрицательная ось вырождает трансформ.
+fn scale_axis(scale0: Vec3, idx: usize, delta: f32) -> Vec3 {
+    let mut s = scale0;
+    s[idx] = (s[idx] + delta).max(0.01);
+    s
+}
+
+/// Равномерный масштаб (ручка в центре): фактор = отношение экранных
+/// радиусов «указатель — origin»; минимум 0.01 по всем компонентам.
+fn scale_uniform(scale0: Vec3, dist0: f32, dist: f32) -> Vec3 {
+    (scale0 * (dist / dist0.max(4.0))).max(Vec3::splat(0.01))
 }
 
 /// Устойчивый ортонормированный базис (u, v) плоскости с нормалью axis.
@@ -2236,6 +2285,12 @@ fn gizmo_ui(
         (GizmoHandle::AxisY, to_screen(vp, w, h, origin + Vec3::Y * GIZMO_AXIS_LEN)),
         (GizmoHandle::AxisZ, to_screen(vp, w, h, origin + Vec3::Z * GIZMO_AXIS_LEN)),
     ];
+    // Лучи масштаба (этап 24b) — продолжения осей за стрелками.
+    let scale_ends = [
+        (GizmoHandle::ScaleX, to_screen(vp, w, h, origin + Vec3::X * GIZMO_SCALE_LEN)),
+        (GizmoHandle::ScaleY, to_screen(vp, w, h, origin + Vec3::Y * GIZMO_SCALE_LEN)),
+        (GizmoHandle::ScaleZ, to_screen(vp, w, h, origin + Vec3::Z * GIZMO_SCALE_LEN)),
+    ];
     let plane_quad: Option<[egui::Pos2; 4]> = (|| {
         let s = GIZMO_PLANE_HALF;
         let corners = [
@@ -2289,14 +2344,32 @@ fn gizmo_ui(
     let ctrl = ctx.input(|i| i.modifiers.ctrl);
     let dragging = session.gizmo_drag.as_ref().map(|d| d.handle);
 
-    // Хит-тест: оси приоритетнее квада; активный драг всегда подсвечен.
+    // Хит-тест: ручки масштаба (наконечники и центр) приоритетнее —
+    // они дальше от origin и поверх стрелок переноса; активный драг
+    // всегда подсвечен.
     let hovered = pointer.and_then(|p| {
         let mut best: Option<(f32, GizmoHandle)> = None;
-        for (h, end) in ends {
+        for (h, end) in scale_ends {
             if let Some(end) = end {
-                let d = dist_to_segment(p, origin_px, end);
-                if d <= GIZMO_HIT_PX && best.is_none_or(|(bd, _)| d < bd) {
+                let d = p.distance(end);
+                if d <= GIZMO_HIT_PX + GIZMO_SCALE_TIP_PX && best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, h));
+                }
+            }
+        }
+        if best.is_none() {
+            let d = p.distance(origin_px);
+            if d <= GIZMO_HIT_PX {
+                best = Some((d, GizmoHandle::ScaleCenter));
+            }
+        }
+        if best.is_none() {
+            for (h, end) in ends {
+                if let Some(end) = end {
+                    let d = dist_to_segment(p, origin_px, end);
+                    if d <= GIZMO_HIT_PX && best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, h));
+                    }
                 }
             }
         }
@@ -2347,6 +2420,26 @@ fn gizmo_ui(
                     painter.add(egui::Shape::line(pts, stroke));
                 }
             }
+            // Лучи масштаба: продолжения осей с квадратными наконечниками
+            // (этап 24b) — под стрелками переноса.
+            for (h, end) in scale_ends {
+                if let Some(end) = end {
+                    let active = hovered == Some(h);
+                    let stroke = h.stroke(active);
+                    painter.line_segment([origin_px / ppp, end / ppp], stroke);
+                    painter.rect_filled(
+                        egui::Rect::from_center_size(
+                            end / ppp,
+                            egui::vec2(
+                                GIZMO_SCALE_TIP_PX * 2.0,
+                                GIZMO_SCALE_TIP_PX * 2.0,
+                            ),
+                        ),
+                        1.5,
+                        stroke.color,
+                    );
+                }
+            }
             // Оси-стрелки.
             for (h, end) in ends {
                 if let Some(end) = end {
@@ -2356,7 +2449,13 @@ fn gizmo_ui(
                     painter.circle_filled(end / ppp, if active { 5.0 } else { 4.0 }, stroke.color);
                 }
             }
-            painter.circle_filled(origin_px / ppp, 3.0, egui::Color32::WHITE);
+            // Центр — ручка равномерного масштаба: растёт при ховере.
+            let center_active = hovered == Some(GizmoHandle::ScaleCenter);
+            painter.circle_filled(
+                origin_px / ppp,
+                if center_active { 5.0 } else { 3.0 },
+                egui::Color32::WHITE,
+            );
 
             // Ловушка драга: аллоцируется при ховере ручки или во время
             // активного драга — egui держит взаимодействие за виджетом,
@@ -2394,6 +2493,8 @@ fn gizmo_ui(
                                     .map_or_else(|| plane_basis(handle.axis()).1, |(_, v, _)| v),
                                 angle_last: start.map_or(0.0, |(_, _, a)| a),
                                 angle_total: 0.0,
+                                dist0: pointer
+                                    .map_or(1.0, |p| p.distance(origin_px).max(4.0)),
                                 slot,
                                 before,
                             });
@@ -2426,6 +2527,21 @@ fn gizmo_ui(
                                         d.scale,
                                     )
                                 })
+                            }
+                            h @ (GizmoHandle::ScaleX | GizmoHandle::ScaleY | GizmoHandle::ScaleZ) => {
+                                // Приращение компоненты масштаба = дельта по
+                                // оси в мировых единицах; Ctrl — инкремент 0.1.
+                                axis_delta(ro, rd, d.origin0, h.axis()).map(|delta| {
+                                    let delta = snap(delta, ctrl, GIZMO_SCALE_SNAP);
+                                    trs(d.origin0, d.euler, scale_axis(d.scale, h.scale_index(), delta))
+                                })
+                            }
+                            GizmoHandle::ScaleCenter => {
+                                // Равномерный масштаб: фактор = экранный
+                                // радиус указателя / стартовый.
+                                let dist = pointer.map_or(d.dist0, |p| p.distance(origin_px));
+                                let s = scale_uniform(d.scale, d.dist0, dist);
+                                Some(trs(d.origin0, d.euler, s))
                             }
                             h @ (GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ) => {
                                 let axis = h.axis();
@@ -3151,8 +3267,9 @@ mod tests {
     }
 
     use super::{
-        EditorSession, UiFrame, axis_delta, decompose_trs, lin2srgb, plane_angle, plane_basis,
-        plane_xz_delta, snap, snap_angle, srgb2lin, to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
+        EditorSession, GizmoHandle, UiFrame, axis_delta, decompose_trs, lin2srgb, plane_angle,
+        plane_basis, plane_xz_delta, scale_axis, scale_uniform, snap, snap_angle, srgb2lin,
+        to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
     };
     use crate::world::{FOV_DEG, World};
     use glam::{Vec3, vec3};
@@ -3249,6 +3366,31 @@ mod tests {
         // шага (защита от деления).
         assert!((snap(0.62, true, 1.0) - 1.0).abs() < 1e-6);
         assert!((snap(0.62, true, 0.0) - 0.62).abs() < 1e-6);
+    }
+
+    /// Ручки масштаба (этап 24b): компонента растёт по дельте с полом
+    /// 0.01; равномерный масштаб — фактор экранных радиусов.
+    #[test]
+    fn scale_handles_grow_with_floor() {
+        let s0 = Vec3::new(1.0, 2.0, 0.5);
+        // Ось X: +0.4 → 1.4, остальные не тронуты.
+        let s = scale_axis(s0, 0, 0.4);
+        assert!((s.x - 1.4).abs() < 1e-5 && s.y == 2.0 && s.z == 0.5);
+        // Пол: −5 по X → 0.01, не отрицательная.
+        let s = scale_axis(s0, 0, -5.0);
+        assert!((s.x - 0.01).abs() < 1e-6);
+        // Равномерный: радиус удвоился — масштаб удвоился; нулевой dist0
+        // защищён (деление на max(4.0)); пол 0.01 на всех компонентах.
+        let s = scale_uniform(s0, 50.0, 100.0);
+        assert!((s.x - 2.0).abs() < 1e-5 && (s.z - 1.0).abs() < 1e-5);
+        let s = scale_uniform(s0, 0.0, 100.0);
+        assert!((s.x - 25.0).abs() < 1e-4);
+        let s = scale_uniform(s0, 50.0, 0.0);
+        assert!((s.x - 0.01).abs() < 1e-6 && (s.y - 0.01).abs() < 1e-6);
+        // Индекс компоненты у осевых ручек масштаба.
+        assert_eq!(GizmoHandle::ScaleX.scale_index(), 0);
+        assert_eq!(GizmoHandle::ScaleY.scale_index(), 1);
+        assert_eq!(GizmoHandle::ScaleZ.scale_index(), 2);
     }
 
     /// Экранная проекция: точка, в которую смотрит камера, — центр экрана
@@ -3669,7 +3811,7 @@ mod tests {
 
         // Семантика 14b: instance_trs композируется ПОВЕРХ корневой ноды
         // шаблона: root.world = inst_trs ∘ [0, 0.5, 0].
-        let inst_trs = trs(Vec3::new(3.0, 0.0, -2.0), Vec3::ZERO, Vec3::ONE);
+        let _inst_trs = trs(Vec3::new(3.0, 0.0, -2.0), Vec3::ZERO, Vec3::ONE);
         let root = world
             .instances
             .iter()
