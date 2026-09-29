@@ -425,36 +425,40 @@ impl Rng {
     }
 }
 
-/// Диспетчер файловых ссылок мешей по расширению (этап 7c): `.blend`
-/// конвертируется Blender'ом ([`crate::blend`]), остальное — glTF
-/// ([`crate::gltf`]). Единая точка: сцена .ges и редактор кладут в
+/// Диспетчер файловых ссылок мешей по расширению (этапы 7c/13/16b):
+/// `.gem` читается напрямую, `.blend` конвертируется Blender'ом в
+/// runtime-GLB ([`crate::blend`]), glTF-семейство идёт через runtime-.gem
+/// ([`crate::gem_convert`]). Единая точка: сцена .ges и редактор кладут в
 /// библиотеку через неё, формат ссылок один — "file:путь#имя".
 pub(crate) fn load_file_mesh(r#ref: &str) -> Result<(String, CpuMesh), String> {
     load_file_mesh_full(r#ref).map(|(name, cpu, _)| (name, cpu))
 }
 
-/// Полная версия диспетчера (этап 13a): glTF со скином возвращает ещё и
-/// SkinAsset (скелет + клипы + JOINTS/WEIGHTS). glTF без скина и .blend
-/// дают None — статичные меши.
+/// Полная версия диспетчера (этап 13a): меш со скином возвращает ещё и
+/// SkinAsset (скелет + клипы + JOINTS/WEIGHTS), статичный — None.
 pub(crate) fn load_file_mesh_full(
     r#ref: &str,
 ) -> Result<(String, CpuMesh, Option<SkinAsset>), String> {
-    let path = r#ref
+    let rest = r#ref
         .strip_prefix("file:")
-        .and_then(|rest| rest.split('#').next())
-        .unwrap_or_default();
-    if path.to_ascii_lowercase().ends_with(".blend") {
-        return crate::blend::load_blend_ref(r#ref).map(|(name, cpu)| (name, cpu, None));
+        .ok_or_else(|| format!("«{}»: не file-ссылка", r#ref))?;
+    let (path_str, name) = match rest.split_once('#') {
+        Some((p, n)) => (p, Some(n)),
+        None => (rest, None),
+    };
+    let resolved = crate::gltf::resolve_asset_path(path_str);
+    let lower = path_str.to_ascii_lowercase();
+    if lower.ends_with(".gem") {
+        let (cpu, skin) = crate::gem_convert::load_gem_full(&resolved)?;
+        return Ok((r#ref.to_string(), cpu, skin));
     }
-    let name = r#ref.split('#').nth(1).map(|s| s.to_string());
-    match crate::gltf::load_gltf_skin(path, name.as_deref()) {
-        Ok((cpu, skin)) => Ok((r#ref.to_string(), cpu, Some(skin))),
-        // Не скин (или битый скин) — обычный меш; скиновая ошибка видна в warn.
-        Err(skin_err) => match crate::gltf::load_gltf_ref(r#ref) {
-            Ok((name, cpu)) => Ok((name, cpu, None)),
-            Err(e) => Err(format!("{skin_err}; {e}")),
-        },
+    if lower.ends_with(".blend") {
+        let glb = crate::blend::ensure_glb(&resolved)?;
+        return crate::gem_convert::load_via_gem(&resolved, &glb, name)
+            .map(|(cpu, skin)| (r#ref.to_string(), cpu, skin));
     }
+    crate::gem_convert::load_via_gem(&resolved, &resolved, name)
+        .map(|(cpu, skin)| (r#ref.to_string(), cpu, skin))
 }
 
 impl World {
@@ -2506,9 +2510,10 @@ mod tests {
         // Регистр расширения не важен.
         let err = load_file_mesh("file:нет_такой.BLEND").unwrap_err();
         assert!(err.contains("Blender"), "{err}");
-        // glTF-ветка: ошибка с её префиксом.
+        // glTF-ветка идёт через runtime-.gem (этап 16b): ошибка с gem-префиксом.
         let err = load_file_mesh("file:нет_такой.glb#Куб").unwrap_err();
-        assert!(err.contains("glTF"), "{err}");
+        assert!(err.contains("gem"), "{err}");
+        assert!(!err.contains("Blender"), "{err}");
         // Ссылка вообще не file: — отклонена до выбора формата.
         let err = load_file_mesh("sphere").unwrap_err();
         assert!(err.contains("не file-ссылка"), "{err}");

@@ -8,6 +8,7 @@ pub mod content_browser;
 pub mod details;
 pub mod editor;
 pub mod editor_settings;
+pub mod gem_convert;
 pub mod gltf;
 pub mod outliner;
 pub mod probe;

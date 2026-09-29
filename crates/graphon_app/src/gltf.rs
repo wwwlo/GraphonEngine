@@ -71,23 +71,43 @@ pub(crate) fn resolve_asset_path_in(root: &Path, path: &str) -> std::path::PathB
     p.to_path_buf()
 }
 
+/// Выбор меша файла: по имени; `mesh_N` (синтетика read_mesh_names для
+/// безымянных) — по индексу, только если меш и правда безымянный.
+/// `None` — первый меш.
+fn pick_mesh<'a>(
+    path: &str,
+    meshes: &'a [gltf::Mesh<'a>],
+    name: Option<&str>,
+) -> Result<gltf::Mesh<'a>, String> {
+    match name {
+        None => meshes
+            .first()
+            .cloned()
+            .ok_or_else(|| format!("glTF {path}: мешей нет")),
+        Some(n) => {
+            if let Some(m) = meshes.iter().find(|m| m.name() == Some(n)) {
+                return Ok(m.clone());
+            }
+            if let Some(idx) = n.strip_prefix("mesh_").and_then(|s| s.parse::<usize>().ok()) {
+                if let Some(m) = meshes.get(idx) {
+                    if m.name().is_none() {
+                        return Ok(m.clone());
+                    }
+                }
+            }
+            let available: Vec<&str> = meshes.iter().map(|m| m.name().unwrap_or("?")).collect();
+            Err(format!("glTF {path}: меш «{n}» не найден, есть: {available:?}"))
+        }
+    }
+}
+
 /// Загрузка меша из glTF-файла. `name = None` — первый меш файла.
 pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String> {
     let resolved = resolve_asset_path(path);
     let path = resolved.to_str().unwrap_or(path);
     let (document, buffers, _images) = gltf::import(path).map_err(|e| format!("glTF {path}: {e}"))?;
     let meshes: Vec<_> = document.meshes().collect();
-    let mesh = match name {
-        Some(n) => meshes
-            .iter()
-            .find(|m| m.name() == Some(n))
-            .ok_or_else(|| {
-                let available: Vec<&str> =
-                    meshes.iter().map(|m| m.name().unwrap_or("?")).collect();
-                format!("glTF {path}: меш «{n}» не найден, есть: {available:?}")
-            })?,
-        None => meshes.first().ok_or_else(|| format!("glTF {path}: мешей нет"))?,
-    };
+    let mesh = pick_mesh(path, &meshes, name)?;
 
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
@@ -299,13 +319,7 @@ pub fn load_gltf_skin(path: &str, name: Option<&str>) -> Result<(CpuMesh, SkinAs
     // --- Геометрия + скин-данные вершин (первый меш с примитивами со
     // скелетными атрибутами; имя ищется как в load_gltf_mesh).
     let meshes: Vec<_> = document.meshes().collect();
-    let mesh = match name {
-        Some(n) => meshes
-            .iter()
-            .find(|m| m.name() == Some(n))
-            .ok_or_else(|| format!("glTF {path}: меш «{n}» не найден"))?,
-        None => meshes.first().ok_or_else(|| format!("glTF {path}: мешей нет"))?,
-    };
+    let mesh = pick_mesh(path, &meshes, name)?;
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
