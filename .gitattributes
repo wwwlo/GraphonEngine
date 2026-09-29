@@ -2,3 +2,5 @@
 *.gesp text eol=lf
 *.ron text eol=lf
 *.wgsl text eol=lf
+*.gem -text
+*.gesk -text

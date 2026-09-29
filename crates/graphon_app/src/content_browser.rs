@@ -59,11 +59,12 @@ pub struct KindFilters {
     pub scene: bool,
     pub prefab: bool,
     pub sound: bool,
+    pub skeleton: bool,
 }
 
 impl Default for KindFilters {
     fn default() -> Self {
-        Self { mesh: true, texture: true, scene: true, prefab: true, sound: true }
+        Self { mesh: true, texture: true, scene: true, prefab: true, sound: true, skeleton: true }
     }
 }
 
@@ -77,11 +78,12 @@ impl KindFilters {
             AssetKind::Scene => self.scene,
             AssetKind::Prefab => self.prefab,
             AssetKind::Sound => self.sound,
+            AssetKind::Skeleton => self.skeleton,
         }
     }
 
     fn any_off(&self) -> bool {
-        !(self.mesh && self.texture && self.scene && self.prefab && self.sound)
+        !(self.mesh && self.texture && self.scene && self.prefab && self.sound && self.skeleton)
     }
 
     /// Имена включённых типов (сериализация в сохранённый поиск).
@@ -92,6 +94,7 @@ impl KindFilters {
         if self.scene { out.push("Scene".into()); }
         if self.prefab { out.push("Prefab".into()); }
         if self.sound { out.push("Sound".into()); }
+        if self.skeleton { out.push("Skeleton".into()); }
         out
     }
 
@@ -103,6 +106,7 @@ impl KindFilters {
         self.scene = names.is_empty() || has("Scene");
         self.prefab = names.is_empty() || has("Prefab");
         self.sound = names.is_empty() || has("Sound");
+        self.skeleton = names.is_empty() || has("Skeleton");
     }
 }
 
@@ -112,7 +116,8 @@ impl KindFilters {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AssetKind {
     Folder,
-    /// glTF/GLB — на диске; сетка раскрывает файл в тайлы по мешам внутри.
+    /// glTF/GLB/.blend — на диске; сетка раскрывает файл в тайлы по мешам
+    /// внутри. .gem (этап 16c) — нативный формат, один меш на файл.
     Mesh,
     /// PNG-альбедо.
     Texture,
@@ -122,6 +127,8 @@ pub enum AssetKind {
     Prefab,
     /// WAV — на диске; двойной клик — превью, драг — эмиттер (этап 11d).
     Sound,
+    /// Скелет + клипы .gesk (этап 16c): ассет-данные, не спавнится.
+    Skeleton,
 }
 
 /// Запись листинга: имя, путь относительно корня (с «/»), тип.
@@ -139,11 +146,12 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         .to_str()?
         .to_ascii_lowercase();
     match ext.as_str() {
-        "gltf" | "glb" | "blend" => Some(AssetKind::Mesh),
+        "gltf" | "glb" | "blend" | "gem" => Some(AssetKind::Mesh),
         "png" => Some(AssetKind::Texture),
         "ges" => Some(AssetKind::Scene),
         "gesp" => Some(AssetKind::Prefab),
         "wav" => Some(AssetKind::Sound),
+        "gesk" => Some(AssetKind::Skeleton),
         _ => None,
     }
 }
@@ -151,7 +159,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
 /// Подкаталог корня для типа ассета (куда импорт кладёт файл).
 pub fn subdir_of(kind: AssetKind) -> &'static str {
     match kind {
-        AssetKind::Mesh => "meshes",
+        AssetKind::Mesh | AssetKind::Skeleton => "meshes",
         AssetKind::Texture => "textures",
         AssetKind::Scene => "scenes",
         AssetKind::Prefab => "prefabs",
@@ -469,6 +477,13 @@ pub fn is_blend(path: &Path) -> bool {
         .map_or(false, |e| e.eq_ignore_ascii_case("blend"))
 }
 
+/// Нативный .gem ли это (этап 16c; регистр расширения не важен).
+pub fn is_gem(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map_or(false, |e| e.eq_ignore_ascii_case("gem"))
+}
+
 // ─── Отрисовка панели ────────────────────────────────────────────────────
 
 /// Кадр Content Browser. Вызывается из `EditorUi::build` с корневым `Ui`
@@ -532,13 +547,15 @@ pub fn browser_ui(
                     ("Сцены", 2),
                     ("Префабы", 3),
                     ("Звук", 4),
+                    ("Скелеты", 5),
                 ] {
                     let mut on = match field {
                         0 => session.browser.filters.mesh,
                         1 => session.browser.filters.texture,
                         2 => session.browser.filters.scene,
                         3 => session.browser.filters.prefab,
-                        _ => session.browser.filters.sound,
+                        4 => session.browser.filters.sound,
+                        _ => session.browser.filters.skeleton,
                     };
                     if ui.toggle_value(&mut on, label).changed() {
                         match field {
@@ -546,7 +563,8 @@ pub fn browser_ui(
                             1 => session.browser.filters.texture = on,
                             2 => session.browser.filters.scene = on,
                             3 => session.browser.filters.prefab = on,
-                            _ => session.browser.filters.sound = on,
+                            4 => session.browser.filters.sound = on,
+                            _ => session.browser.filters.skeleton = on,
                         }
                         session.browser.listing = None;
                     }
@@ -880,6 +898,22 @@ fn entry_tiles(
             }
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
+        AssetKind::Skeleton => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+                paint_sound_big(p, r);
+            });
+            // Подпись на hover (файл читается только под курсором): число
+            // джойнтов/клипов.
+            let resp = if resp.hovered() {
+                let info = graphon_render::gem::read_skeleton(&PathBuf::from(ROOT).join(&rel))
+                    .map(|(s, c)| format!("{} джойнтов, {} клипов", s.num_joints(), c.len()));
+                resp.on_hover_text(info.unwrap_or_else(|_| "скелет не читается".into()))
+            } else {
+                resp
+            };
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
     }
 }
 
@@ -982,6 +1016,8 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         AssetKind::Sound => session.spawn_emitter_at(world, screen, viewport, &drag.key, &drag.label),
         // Префаб: спавн инстанса в точку дропа (этап 14b).
         AssetKind::Prefab => session.spawn_prefab_at(world, screen, viewport, &drag.key),
+        // Скелет — данные скиновых мешей, сам по себе не спавнится.
+        AssetKind::Skeleton => log::info!(".gesk не спавнится — он подключается мешем"),
         _ => session.spawn_mesh_at(world, screen, viewport, &drag.key),
     }
 }
@@ -1052,8 +1088,8 @@ fn builtin_tiles(
 pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
         .add_filter(
-            "Ассеты (glTF, blend, PNG, GES, WAV)",
-            &["gltf", "glb", "blend", "png", "ges", "gesp", "wav"],
+            "Ассеты (glTF, blend, GEM, PNG, GES, WAV)",
+            &["gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav"],
         )
         .set_title("Импорт ассетов")
         .pick_files()
@@ -1107,6 +1143,7 @@ fn import_one(world: &mut World, src: &Path) -> bool {
     // источник истины для ссылок «uid + путь» в сценах .ges.
     let meta_kind = match kind {
         AssetKind::Mesh => crate::asset_ids::MetaKind::Mesh,
+        AssetKind::Skeleton => crate::asset_ids::MetaKind::Skeleton,
         AssetKind::Texture => crate::asset_ids::MetaKind::Texture,
         AssetKind::Scene => crate::asset_ids::MetaKind::Scene,
         AssetKind::Prefab => crate::asset_ids::MetaKind::Prefab,
@@ -1119,6 +1156,28 @@ fn import_one(world: &mut World, src: &Path) -> bool {
 
     match kind {
         AssetKind::Mesh => {
+            // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
+            if is_gem(&dest) {
+                match crate::gem_convert::load_gem_full(&dest) {
+                    Ok((cpu, skin)) => {
+                        let mut meshes = Arc::make_mut(&mut world.meshes);
+                        let key = format!("file:{rel}");
+                        match skin {
+                            Some(skin) => {
+                                meshes.push_skinned(key, cpu, skin);
+                            }
+                            None => {
+                                meshes.push(key, cpu);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("импорт {rel}: {e}");
+                        return false;
+                    }
+                }
+                return true;
+            }
             // .blend сперва конвертируется в GLB (Blender, кэш по mtime),
             // дальше — общий glTF-путь (этап 7c).
             let mesh_src = if is_blend(&dest) {
@@ -1148,6 +1207,9 @@ fn import_one(world: &mut World, src: &Path) -> bool {
                 }
             }
         }
+        // Скелет + клипы (.gesk, этап 16c): файл на диске и .meta; в
+        // библиотеки не грузится — читается вместе со скиновым .gem.
+        AssetKind::Skeleton => {}
         AssetKind::Texture => {
             match load_png_rgba(dest.to_str().unwrap_or_default()) {
                 Ok((rgba, w, h)) => {
@@ -1405,6 +1467,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Scene => "Сцена",
         AssetKind::Prefab => "Префаб",
         AssetKind::Sound => "Звук",
+        AssetKind::Skeleton => "Скелет",
         AssetKind::Folder => "Папка",
     }
 }
@@ -1472,6 +1535,52 @@ fn apply_channel_mask(rgba: &[u8], mask: [bool; 4]) -> Vec<u8> {
     out
 }
 
+/// Экспорт мешей ассета-источника в первоклассные .gem/.gesk (этап 16c):
+/// файлы появляются рядом с source и сразу грузятся в библиотеку под
+/// ключами «file:<rel>» — превью, спавн и сцены работают как с .gem.
+fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
+    let path = PathBuf::from(ROOT).join(rel);
+    let src = if is_blend(&path) {
+        match crate::blend::ensure_glb(&path) {
+            Ok(glb) => glb,
+            Err(e) => {
+                log::warn!("экспорт {rel}: {e}");
+                return;
+            }
+        }
+    } else {
+        path
+    };
+    let items = match crate::gem_convert::export_source_gems(&src) {
+        Ok(items) => items,
+        Err(e) => {
+            log::warn!("экспорт {rel}: {e}");
+            return;
+        }
+    };
+    // rel экспортированных файлов: папка source + имя файла (сепаратор «/»).
+    let parent = Path::new(rel).parent().and_then(|p| p.to_str()).unwrap_or("");
+    {
+        let meshes = Arc::make_mut(&mut world.meshes);
+        for it in &items {
+            let file = it.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let rel_gem = if parent.is_empty() { file } else { format!("{parent}/{file}") };
+            let key = format!("file:{rel_gem}");
+            match &it.skin {
+                Some(skin) => {
+                    meshes.push_skinned(key, it.cpu.clone(), skin.clone());
+                }
+                None => {
+                    meshes.push(key, it.cpu.clone());
+                }
+            }
+        }
+    }
+    world.rescan_assets();
+    session.refs_dirty = true;
+    session.browser.invalidate();
+}
+
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
 fn asset_context_menu(
     resp: &egui::Response,
@@ -1488,8 +1597,10 @@ fn asset_context_menu(
             session.browser.listing = None;
             ui.close();
         }
-        if matches!(kind, AssetKind::Mesh | AssetKind::Texture | AssetKind::Sound)
-            && ui.button("⟳ Реимпорт").on_hover_text("Перечитать ассет с диска на месте").clicked()
+        if matches!(
+            kind,
+            AssetKind::Mesh | AssetKind::Texture | AssetKind::Sound | AssetKind::Skeleton
+        ) && ui.button("⟳ Реимпорт").on_hover_text("Перечитать ассет с диска на месте").clicked()
         {
             match world.reimport_asset(rel) {
                 Ok(()) => {
@@ -1498,6 +1609,18 @@ fn asset_context_menu(
                 }
                 Err(e) => log::warn!("{e}"),
             }
+        }
+        // Экспорт в нативный формат (этап 16c, воркфлоу Unigine): рядом с
+        // source появляются <stem>.gem (+ .gesk при скине) и грузятся в
+        // библиотеку. У самого .gem источника — не предлагается.
+        if kind == AssetKind::Mesh && !is_gem(&PathBuf::from(ROOT).join(rel))
+            && ui
+                .button("Экспорт в .gem")
+                .on_hover_text("Конвертировать меши файла в нативный формат (.gem/.gesk)")
+                .clicked()
+        {
+            export_to_gem(world, session, rel);
+            ui.close();
         }
         if ui.button("🔗 Используется в…").clicked() {
             session.browser.params_open = true;
@@ -1766,6 +1889,10 @@ mod tests {
         assert_eq!(classify("grid.png"), Some(AssetKind::Texture));
         assert_eq!(classify("demo.ges"), Some(AssetKind::Scene));
         assert_eq!(classify("box.gesp"), Some(AssetKind::Prefab), "префаб — свой тип (14b спавн)");
+        assert_eq!(classify("fox.gem"), Some(AssetKind::Mesh), "нативный меш — тайл без раскрытия");
+        assert_eq!(classify("FOX.GEM"), Some(AssetKind::Mesh));
+        assert_eq!(classify("fox.gesk"), Some(AssetKind::Skeleton), "скелет — свой тип (16c)");
+        assert_eq!(subdir_of(AssetKind::Skeleton), "meshes", ".gesk живёт рядом с мешами");
         assert_eq!(classify("demo.ron"), None, "формат RON выведен (14a)");
         assert_eq!(classify("box.ges.meta"), None, "sidecar реестра скрыт");
         assert_eq!(classify("crystal.bin"), None);

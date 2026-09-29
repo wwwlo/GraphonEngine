@@ -869,27 +869,34 @@ impl World {
     }
 
     /// Реимпорт меша: имена мешей файла (для .blend — после конверсии
-    /// runtime) → замена загруженных ключей «file:rel#имя» на месте.
+    /// runtime; .gem — один ключ без «#имя», этап 16c) → замена загруженных
+    /// ключей «file:rel#имя» на месте.
     fn reimport_mesh(
         &mut self,
         root: &std::path::Path,
         rel: &str,
         path: &std::path::Path,
     ) -> Result<(), String> {
-        let mesh_src = if crate::content_browser::is_blend(path) {
-            crate::blend::ensure_glb(path)?
+        let keys: Vec<String> = if crate::content_browser::is_gem(path) {
+            vec![format!("file:{rel}")]
         } else {
-            path.to_path_buf()
+            let mesh_src = if crate::content_browser::is_blend(path) {
+                crate::blend::ensure_glb(path)?
+            } else {
+                path.to_path_buf()
+            };
+            crate::content_browser::read_mesh_names(&mesh_src)
+                .iter()
+                .map(|n| format!("file:{rel}#{n}"))
+                .collect()
         };
-        let names = crate::content_browser::read_mesh_names(&mesh_src);
-        if names.is_empty() {
+        if keys.is_empty() {
             return Err(format!("реимпорт {rel}: мешей нет или файл не читается"));
         }
         let mut replaced = 0usize;
-        for n in &names {
-            let key = format!("file:{rel}#{n}");
-            let Some(id) = self.meshes.id_of(&key) else { continue };
-            match load_file_mesh_full(&key) {
+        for key in &keys {
+            let Some(id) = self.meshes.id_of(key) else { continue };
+            match load_file_mesh_full(key) {
                 Ok((_, cpu, skin)) => {
                     if Arc::make_mut(&mut self.meshes).replace(id, cpu, skin) {
                         replaced += 1;

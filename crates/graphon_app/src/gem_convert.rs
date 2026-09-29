@@ -205,6 +205,96 @@ pub fn load_via_gem(
     convert_all(meta_source, gltf_path, Some(&name))
 }
 
+/// Один экспортированный первоклассный ассет: путь файла (rel от корня
+/// ассетов считает вызывающий), имя меша, контент для библиотеки.
+pub struct ExportedMesh {
+    pub path: PathBuf,
+    pub name: String,
+    pub cpu: CpuMesh,
+    pub skin: Option<SkinAsset>,
+}
+
+/// Символы, ломающие ссылку «file:путь#имя» и пути, — в '_'.
+fn sanitize_file_part(s: &str) -> String {
+    s.chars()
+        .map(|c| if " #:/\\<>|\"?*".contains(c) { '_' } else { c })
+        .collect()
+}
+
+/// Экспорт source (glTF/GLB; .blend — только после blend::ensure_glb) в
+/// первоклассные ассеты рядом с source (этап 16c, воркфлоу Unigine:
+/// импорт → нативные файлы в проекте). Один меш → `<stem>.gem`, многие →
+/// `<stem>_<имя>.gem`; скелет — `<stem>.gesk`/`<stem>_<скелет>.gesk`.
+/// Повторный экспорт ПЕРЕЗАПИСЫВАЕТ свои канонические имена (как реимпорт
+/// Unigine): источник изменился — файлы обновляются, мусор не копится.
+pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
+    let names = crate::content_browser::read_mesh_names(source);
+    if names.is_empty() {
+        return Err(format!("gem: {} — мешей нет или файл не читается", source.display()));
+    }
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "mesh".to_string());
+    let dir = source.parent().unwrap_or(Path::new(".")).to_path_buf();
+
+    let mut written_skeletons: Vec<(String, String)> = Vec::new();
+    let mut out = Vec::new();
+    for name in &names {
+        let loaded = match crate::gltf::load_gltf_skin(source.to_str().unwrap_or_default(), Some(name)) {
+            Ok((cpu, skin)) => Some((cpu, Some(skin))),
+            Err(_) => crate::gltf::load_gltf_mesh(source.to_str().unwrap_or_default(), Some(name))
+                .ok()
+                .map(|cpu| (cpu, None)),
+        };
+        let Some((cpu, skin)) = loaded else { continue };
+        let safe_name = sanitize_file_part(name);
+        let path = dir.join(if names.len() == 1 {
+            format!("{stem}.gem")
+        } else {
+            format!("{stem}_{safe_name}.gem")
+        });
+        let mut skeleton_path = String::new();
+        if let Some(skin) = &skin {
+            let skel_name = if skin.skeleton.name.is_empty() {
+                "skeleton".to_string()
+            } else {
+                skin.skeleton.name.clone()
+            };
+            skeleton_path = match written_skeletons.iter().find(|(n, _)| *n == skel_name) {
+                Some((_, file)) => file.clone(),
+                None => {
+                    let gesk_file = if written_skeletons.is_empty() && names.len() == 1 {
+                        format!("{stem}.gesk")
+                    } else {
+                        format!("{stem}_{}.gesk", sanitize_file_part(&skel_name))
+                    };
+                    graphon_render::gem::write_skeleton(
+                        &dir.join(&gesk_file),
+                        &skin.skeleton,
+                        &skin.clips,
+                    )?;
+                    written_skeletons.push((skel_name, gesk_file.clone()));
+                    gesk_file
+                }
+            };
+        }
+        let skin_src = skin.as_ref().map(|s| graphon_render::gem::GemSkinSource {
+            joints: &s.joints,
+            weights: &s.weights,
+            skeleton_uid: 0,
+            skeleton_path: skeleton_path.clone(),
+        });
+        graphon_render::gem::write_mesh(&path, name, &cpu, skin_src.as_ref())?;
+        out.push(ExportedMesh { path, name: name.clone(), cpu, skin });
+    }
+    if out.is_empty() {
+        return Err(format!("gem: {} — ни один меш не экспортирован", source.display()));
+    }
+    log::info!("gem: {} → {} ассетов .gem", source.display(), out.len());
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +364,42 @@ mod tests {
         let err = load_via_gem(Path::new("нет_такого.gltf"), Path::new("нет_такого.gltf"), None)
             .unwrap_err();
         assert!(err.contains("мешей нет"), "{err}");
+    }
+
+    /// Экспорт в первоклассные ассеты (16c): fox из временной папки →
+    /// fox.gem + fox.gesk рядом; загрузка даёт тот же скин, повторный
+    /// экспорт перезаписывает канонические имена без мусора.
+    #[test]
+    fn export_source_gems_fox() {
+        let src = repo_path("assets/meshes/fox.glb");
+        if !src.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ge_gem_export_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("fox.glb");
+        std::fs::copy(&src, &source).unwrap();
+
+        let items = export_source_gems(&source).expect("экспорт");
+        assert_eq!(items.len(), 1, "один меш — один .gem");
+        assert_eq!(items[0].path, dir.join("fox.gem"));
+        assert!(dir.join("fox.gesk").is_file(), "скелет рядом");
+
+        // Загруженный первоклассный .gem эквивалентен прямому glTF-импорту.
+        let (cpu, skin) = load_gem_full(&items[0].path).expect("чтение");
+        let (cpu_ref, skin_ref) =
+            crate::gltf::load_gltf_skin(source.to_str().unwrap(), Some("fox1")).unwrap();
+        assert_eq!(cpu.indices, cpu_ref.indices);
+        let skin = skin.expect("скин на месте");
+        assert_eq!(skin.skeleton.num_joints(), skin_ref.skeleton.num_joints());
+        assert_eq!(skin.clips.len(), 3);
+
+        // Повторный экспорт: те же имена, ничего лишнего (перезапись).
+        let before: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        export_source_gems(&source).expect("повторный экспорт");
+        let after: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(before.len(), after.len(), "реэкспорт не плодит файлов");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

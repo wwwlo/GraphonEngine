@@ -42,6 +42,8 @@ pub const RUNTIMES_DIR: &str = ".runtimes";
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MetaKind {
     Mesh,
+    /// Скелет + клипы (.gesk, этап 16c) — ассет-данные без меша.
+    Skeleton,
     Texture,
     Scene,
     Prefab,
@@ -56,7 +58,8 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         .to_str()?
         .to_ascii_lowercase();
     match ext.as_str() {
-        "gltf" | "glb" | "blend" => Some(MetaKind::Mesh),
+        "gltf" | "glb" | "blend" | "gem" => Some(MetaKind::Mesh),
+        "gesk" => Some(MetaKind::Skeleton),
         "png" => Some(MetaKind::Texture),
         "ges" => Some(MetaKind::Scene),
         "gesp" => Some(MetaKind::Prefab),
@@ -465,6 +468,8 @@ mod tests {
         assert_eq!(meta_kind_of("box.gesp"), Some(MetaKind::Prefab));
         assert_eq!(meta_kind_of("x.png"), Some(MetaKind::Texture));
         assert_eq!(meta_kind_of("x.wav"), Some(MetaKind::Sound));
+        assert_eq!(meta_kind_of("x.gem"), Some(MetaKind::Mesh), "нативный меш — Mesh (16c)");
+        assert_eq!(meta_kind_of("x.gesk"), Some(MetaKind::Skeleton));
         assert_eq!(meta_kind_of("x.glb.meta"), None, "sidecar не ассет");
         assert_eq!(meta_kind_of("x.bin"), None);
     }
