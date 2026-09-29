@@ -123,6 +123,8 @@ pub struct SceneObject {
     pub transparent: bool,
     /// Физика ноды (этап 22): None — сущность вне симуляции.
     pub physics: Option<GesPhysics>,
+    /// Поведения геймплея (этап 23): тикаются в Play.
+    pub behaviors: Vec<GesBehavior>,
     /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
     /// имя/индекс: переименования и перестановки его не ломают.
     pub parent: Option<u64>,
@@ -376,6 +378,8 @@ pub struct GesNode {
     pub camera: Option<GesCamera>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<GesPhysics>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behaviors: Vec<GesBehavior>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<GesInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -645,6 +649,33 @@ fn default_mass() -> f32 {
 
 fn is_one_f(v: &f32) -> bool {
     *v == 1.0
+}
+
+/// Поведение ноды (этап 23): библиотека встроенных компонентов геймплея.
+/// Параметры — авторские данные (.ges), состояние (фаза, hp, скорость) —
+/// runtime Play и не сериализуется. Список `behaviors:` — композируемый.
+// Внутренний тег `type:` — чистый YAML без тегов (!rotate): читается
+// любым парсером, автор пишет его без сюрпризов.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GesBehavior {
+    /// Вращение вокруг локального origin, градусов/сек по осям.
+    Rotate { speed: [f32; 3] },
+    /// Маятник вдоль оси: pos = base + axis * sin(phase) * distance.
+    #[serde(rename = "pingpong")]
+    PingPong { axis: [f32; 3], distance: f32, speed: f32 },
+    /// Персонаж (капсула + физика): WASD от InputState, прыжок.
+    FpsController { speed: f32, jump_speed: f32 },
+    /// Камера следует за нодой: eye = target.pos + offset, взгляд на цель.
+    FollowCamera { target: u64, offset: [f32; 3] },
+    /// Здоровье (события урона — этап позже).
+    Health { hp: f32 },
+}
+
+impl Default for GesBehavior {
+    fn default() -> Self {
+        GesBehavior::Rotate { speed: [0.0, 45.0, 0.0] }
+    }
 }
 
 /// Настройки физики сцены: гравитация (м/с²). Дефолт не пишется —
@@ -1058,6 +1089,7 @@ impl SceneData {
                 material: material.clone(),
                 transparent,
                 physics: None,
+                behaviors: Vec::new(),
                 parent: None,
             }
         };
@@ -1408,6 +1440,7 @@ impl SceneData {
                     scale: [1.0; 3],
                 },
                 physics: None,
+                behaviors: Vec::new(),
                 mesh: None,
                 light: None,
                 decal: None,
@@ -1440,6 +1473,7 @@ impl SceneData {
                 instance: None,
                 camera: None,
                 physics: None,
+                behaviors: Vec::new(),
                 children: Vec::new(),
             });
         }
@@ -1462,6 +1496,7 @@ impl SceneData {
                 instance: None,
                 camera: None,
                 physics: None,
+                behaviors: Vec::new(),
                 children: Vec::new(),
             });
         }
@@ -1478,6 +1513,7 @@ impl SceneData {
                 instance: None,
                 camera: None,
                 physics: None,
+                behaviors: Vec::new(),
                 audio: Some(GesAudio {
                         buffer: asset_ref(&e.buffer, assets),
                         gain: e.gain,
@@ -1525,6 +1561,7 @@ impl SceneData {
                 instance: None,
                 camera: None,
                 physics: None,
+                behaviors: Vec::new(),
                 children: Vec::new(),
             };
             let mut node = Some(node);
@@ -1555,6 +1592,7 @@ impl SceneData {
                 particles: None,
                 camera: None,
                 physics: None,
+                behaviors: Vec::new(),
                 instance: Some(GesInstance {
                     source: inst.source.clone(),
                     patches: inst.patches.clone(),
@@ -1679,6 +1717,7 @@ fn tree_node(
                 },
                 instance: None,
                 physics: o.physics,
+                behaviors: o.behaviors.clone(),
                 mesh: Some(GesMesh {
                     source: mesh_ref(&o.mesh, assets),
                     transparent: o.transparent,
@@ -1741,6 +1780,7 @@ fn tree_node(
                 particles: None,
                 camera: None,
                 physics: None,
+                behaviors: Vec::new(),
                 children,
             }
         }
@@ -1857,6 +1897,7 @@ fn walk_nodes(
                     material: scene_material(&mesh.material, reg),
                     transparent: mesh.transparent,
                     physics: n.physics,
+                    behaviors: n.behaviors.clone(),
                     parent: parent_obj.filter(|p| *p != id),
                 });
                 walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
@@ -2083,6 +2124,17 @@ impl SceneData {
                         match serde_yaml_ng::from_value::<GesPhysics>(value.clone()) {
                             Ok(p) => o.physics = Some(p),
                             Err(e) => log::warn!("патч physics: {e}"),
+                        }
+                    }
+                }
+                // Поведения — атомарный список (этап 23); Null снимает.
+                "behaviors" => {
+                    if value.is_null() {
+                        o.behaviors = Vec::new();
+                    } else {
+                        match serde_yaml_ng::from_value::<Vec<GesBehavior>>(value.clone()) {
+                            Ok(b) => o.behaviors = b,
+                            Err(e) => log::warn!("патч behaviors: {e}"),
                         }
                     }
                 }
@@ -2543,7 +2595,14 @@ impl SceneData {
         &self,
         library: &MeshLibrary,
         textures: &TextureLibrary,
-    ) -> Vec<(u64, String, Option<u64>, MeshInstance, Option<graphon_physics::BodyParams>)> {
+    ) -> Vec<(
+        u64,
+        String,
+        Option<u64>,
+        MeshInstance,
+        Option<graphon_physics::BodyParams>,
+        Vec<GesBehavior>,
+    )> {
         self.objects
             .iter()
             .map(|o| {
@@ -2564,6 +2623,7 @@ impl SceneData {
                         transparent: o.transparent,
                     },
                     o.physics.map(physics_to_body),
+                    o.behaviors.clone(),
                 )
             })
             .collect()
@@ -2985,6 +3045,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         },
         transparent: o.instance.transparent,
         physics: o.physics.map(body_to_physics),
+        behaviors: o.behaviors.clone(),
         parent: o.parent,
     })
 }
@@ -3240,6 +3301,43 @@ mod tests {
         assert_eq!(text, back.to_ges_string(None).unwrap());
     }
 
+    /// Поведения (этап 23): round-trip списка бит-в-бит, патч set/Null.
+    #[test]
+    fn behaviors_round_trip_and_patch() {
+        use crate::scene::GesBehavior;
+        let mut s = scene_with_camera();
+        s.objects[1].behaviors = vec![
+            GesBehavior::Rotate { speed: [10.0, 45.0, 0.0] },
+            GesBehavior::PingPong { axis: [0.0, 1.0, 0.0], distance: 2.0, speed: 1.5 },
+        ];
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("behaviors:"), "список пишется");
+        assert!(text.contains("rotate") && text.contains("pingpong"));
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[1].behaviors, s.objects[1].behaviors);
+        assert_eq!(text, back.to_ges_string(None).unwrap());
+
+        // Патч: список меняется атомарно (внутренний тег type:), Null снимает.
+        let yaml = "- type: rotate\n  speed: [0.0, 90.0, 0.0]\n- type: health\n  hp: 50.0";
+        let value: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&yaml).expect("yaml behaviors");
+        s.apply_patch(
+            &GesPatch::Set { node: s.objects[1].id, prop: "behaviors".into(), value },
+            &AssetRegistry::empty(),
+        );
+        assert_eq!(s.objects[1].behaviors.len(), 2);
+        assert!(matches!(s.objects[1].behaviors[1], GesBehavior::Health { hp: 50.0 }));
+        s.apply_patch(
+            &GesPatch::Set {
+                node: s.objects[1].id,
+                prop: "behaviors".into(),
+                value: Value::Null,
+            },
+            &AssetRegistry::empty(),
+        );
+        assert!(s.objects[1].behaviors.is_empty());
+    }
+
     /// Патч physics — атомарный блок: set меняет целиком, Null снимает.
     #[test]
     fn physics_patch_set_and_clear() {
@@ -3336,6 +3434,7 @@ mod tests {
                 name: format!("Камень {i}"),
                 mesh: "cube".to_string(),
                 physics: None,
+                behaviors: Vec::new(),
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,
@@ -3689,6 +3788,7 @@ mod tests {
                 name: "Столб".into(),
                 mesh: "cube".into(),
                 physics: None,
+                behaviors: Vec::new(),
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,

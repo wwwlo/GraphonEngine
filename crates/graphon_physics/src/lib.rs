@@ -19,7 +19,11 @@ use rapier3d::geometry::{
 };
 use rapier3d::na as nalgebra;
 use rapier3d::na::UnitQuaternion;
-use rapier3d::pipeline::{PhysicsPipeline, QueryFilter, QueryPipeline};
+use rapier3d::control::KinematicCharacterController;
+use rapier3d::geometry::CollisionEvent;
+use rapier3d::pipeline::{
+    ChannelEventCollector, PhysicsPipeline, QueryFilter, QueryPipeline,
+};
 
 /// Вид тела (авторский параметр ноды .ges `physics.body`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -82,6 +86,11 @@ pub struct PhysicsWorld {
     query: QueryPipeline,
     pipeline: PhysicsPipeline,
     integration: IntegrationParameters,
+    events: ChannelEventCollector,
+    /// Приёмник событий столкновений (crossbeam, реэкспорт rapier).
+    collision_rx: rapier3d::crossbeam::channel::Receiver<CollisionEvent>,
+    /// Начатые столкновения последнего шага: пары id сущностей.
+    collision_starts: Vec<(u64, u64)>,
     entries: HashMap<u64, BodyEntry>,
     /// Порядок вставки — детерминированный обход для тестов/логов.
     order: Vec<u64>,
@@ -90,7 +99,12 @@ pub struct PhysicsWorld {
 impl PhysicsWorld {
     /// Мир с гравитацией (м/с²; дефолт сцены — (0, −9.81, 0)).
     pub fn new(gravity: Vec3) -> Self {
+        let (collision_tx, collision_rx) = rapier3d::crossbeam::channel::unbounded();
+        let (force_tx, force_rx) = rapier3d::crossbeam::channel::unbounded();
+        let _ = force_rx; // силы событий пока не читаем
         Self {
+            collision_rx,
+            events: ChannelEventCollector::new(collision_tx, force_tx),
             gravity,
             bodies: RigidBodySet::new(),
             colliders: ColliderSet::new(),
@@ -103,6 +117,7 @@ impl PhysicsWorld {
             query: QueryPipeline::new(),
             pipeline: PhysicsPipeline::new(),
             integration: IntegrationParameters::default(),
+            collision_starts: Vec::new(),
             entries: HashMap::new(),
             order: Vec::new(),
         }
@@ -146,20 +161,25 @@ impl PhysicsWorld {
         let rigid = self.bodies.insert(builder.build());
 
         let half = |v: f32| v.max(1e-3);
+        // События столкновений — только у коллайдеров с флагом ActiveEvents.
         let shape = match params.collider {
             ColliderKind::Box => ColliderBuilder::cuboid(
                 half(scale.x * 0.5),
                 half(scale.y * 0.5),
                 half(scale.z * 0.5),
             )
+            .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
             .build(),
             ColliderKind::Sphere => {
-                ColliderBuilder::ball(half(scale.x.max(scale.y).max(scale.z) * 0.5)).build()
+                ColliderBuilder::ball(half(scale.x.max(scale.y).max(scale.z) * 0.5))
+                    .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
+                    .build()
             }
             ColliderKind::Capsule => ColliderBuilder::capsule_y(
                 half(scale.y * 0.5),
                 half(scale.x * 0.4),
             )
+            .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
             .build(),
         };
         let collider = self.colliders.insert_with_parent(shape, rigid, &mut self.bodies);
@@ -186,7 +206,8 @@ impl PhysicsWorld {
         true
     }
 
-    /// Шаг симуляции (детерминированный f32).
+    /// Шаг симуляции (детерминированный f32). Начатые столкновения
+    /// собираются в буфер — [`PhysicsWorld::take_collision_starts`].
     pub fn step(&mut self, dt: f32) {
         self.integration.dt = dt;
         self.pipeline.step(
@@ -202,8 +223,61 @@ impl PhysicsWorld {
             &mut self.ccd_solver,
             Some(&mut self.query),
             &(),
-            &(),
+            &self.events,
         );
+        self.collision_starts.clear();
+        while let Ok(event) = self.collision_rx.try_recv() {
+            if let CollisionEvent::Started(ha, hb, _) = event {
+                if let (Some(ida), Some(idb)) = (self.collider_id(ha), self.collider_id(hb)) {
+                    self.collision_starts.push((ida, idb));
+                }
+            }
+        }
+    }
+
+    fn collider_id(&self, handle: rapier3d::geometry::ColliderHandle) -> Option<u64> {
+        self.entries
+            .iter()
+            .find(|(_, e)| e.collider == handle)
+            .map(|(id, _)| *id)
+    }
+
+    /// Начатые столкновения последнего шага (пары id) и очистка буфера.
+    pub fn take_collision_starts(&mut self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut self.collision_starts)
+    }
+
+    /// Движение «персонажа» с коллизиями (этап 23): виртуальная капсула
+    /// в позе `pos`, желаемый сдвиг за кадр → фактический (со скольжением
+    /// по стенам и стопом в пол) + флаг «стоит на земле».
+    /// Тело в PhysicsWorld не заводится — позицию интегрирует зовущий.
+    pub fn move_character(
+        &mut self,
+        pos: Vec3,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+    ) -> (Vec3, bool) {
+        self.query.update(&self.colliders);
+        let controller = KinematicCharacterController::default();
+        let shape = rapier3d::geometry::SharedShape::capsule_y(
+            half_height.max(1e-3),
+            radius.max(1e-3),
+        );
+        let iso = nalgebra::Isometry3::translation(pos.x, pos.y, pos.z);
+        let result = controller.move_shape(
+            dt,
+            &self.bodies,
+            &self.colliders,
+            &self.query,
+            &*shape.0,
+            &iso,
+            to_na_vec(desired),
+            QueryFilter::default(),
+            |_| {},
+        );
+        (from_na_vec(&result.translation), result.grounded)
     }
 
     /// Мировая матрица тела (None — id неизвестен).
@@ -372,6 +446,68 @@ mod tests {
         assert!(!world.remove_body(5), "повторное удаление — false");
         assert!(world.is_empty());
         assert!(world.cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X, 50.0).is_none());
+    }
+
+    /// Событие столкновения: падающий куб касается пола — пара (куб, пол)
+    /// в буфере начатых.
+    #[test]
+    fn collision_start_events_fire() {
+        let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let floor = Mat4::from_translation(Vec3::new(0.0, -0.1, 0.0))
+            * Mat4::from_scale(Vec3::new(10.0, 0.2, 10.0));
+        world.add_body(1, &BodyParams::default(), floor);
+        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
+        world.add_body(2, &dyn_params, Mat4::from_translation(Vec3::new(0.0, 1.2, 0.0)));
+        let mut seen = false;
+        for _ in 0..90 {
+            world.step(1.0 / 60.0);
+            for (a, b) in world.take_collision_starts() {
+                if (a == 1 && b == 2) || (a == 2 && b == 1) {
+                    seen = true;
+                }
+            }
+            if seen {
+                break;
+            }
+        }
+        assert!(seen, "столкновение куб-пол поймано");
+    }
+
+    /// Персонаж (капсула) ходит по полу, гравитация тянет, стоп в полу.
+    #[test]
+    fn character_walks_on_floor() {
+        let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let floor = Mat4::from_translation(Vec3::new(0.0, -0.1, 0.0))
+            * Mat4::from_scale(Vec3::new(10.0, 0.2, 10.0));
+        world.add_body(1, &BodyParams::default(), floor);
+        // Персонаж: капсула r=0.4, полувысота 0.5, старт на высоте 3.
+        let mut pos = Vec3::new(0.0, 3.0, 0.0);
+        let mut grounded = false;
+        for _ in 0..120 {
+            let (d, g) = world.move_character(
+                pos,
+                Vec3::new(0.0, -9.81 * (1.0 / 60.0), 0.0),
+                0.4,
+                0.5,
+                1.0 / 60.0,
+            );
+            pos += d;
+            grounded = g;
+        }
+        // Пол на y=0: низ капсулы = pos.y − 0.5 − 0.4 ≈ 0 → pos.y ≈ 0.9.
+        assert!(grounded, "персонаж на земле");
+        assert!((pos.y - 0.9).abs() < 0.1, "стоп в полу: y = {pos}");
+        // Шаг вперёд: перемещение по X при коллизиях не блокировано.
+        let before = pos;
+        let (d, _) = world.move_character(
+            pos,
+            Vec3::new(2.0 * (1.0 / 60.0), 0.0, 0.0),
+            0.4,
+            0.5,
+            1.0 / 60.0,
+        );
+        pos += d;
+        assert!(pos.x > before.x + 0.02, "ходьба работает: dx = {}", pos.x - before.x);
     }
 
     /// Сфера строится и коллизит: падает на пол и останавливается на r.

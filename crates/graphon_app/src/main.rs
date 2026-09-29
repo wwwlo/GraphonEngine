@@ -270,6 +270,24 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
+        // Play: ввод подаётся ДО update — поведения (FPS-контроллер) и
+        // физика тикают этим же кадром.
+        if self.world.playing {
+            if self.grab != Grab::None {
+                let (dx, dy) = self.mouse_delta;
+                self.mouse_delta = (0.0, 0.0);
+                self.game_input.look.0 += dx as f32;
+                self.game_input.look.1 += dy as f32;
+            }
+            self.game_input.move_up = (self
+                .game_input
+                .action(graphon_app::input::GameAction::Jump)
+                as i32
+                - self.game_input.action(graphon_app::input::GameAction::Crouch) as i32)
+                as f32;
+            self.world.play_update(&self.game_input, dt);
+            self.game_input.end_frame();
+        }
         self.world.update(dt);
 
         // Авто-серия фототеста: тик по кадрам главного цикла.
@@ -291,24 +309,10 @@ impl App {
             }
         }
 
-        // Свободная камера: дельта мыши → взгляд, WASD → полёт.
-        // Ввод применяется только при активном захвате курсора.
-        // В Play (этап 21) ввод уходит в мир игровым снимком InputState:
-        // редакторская камера и её хоткеи спят до выхода из Play.
-        if self.world.playing {
-            if self.grab != Grab::None {
-                let (dx, dy) = self.mouse_delta;
-                self.mouse_delta = (0.0, 0.0);
-                self.game_input.look.0 += dx as f32;
-                self.game_input.look.1 += dy as f32;
-            }
-            self.game_input.move_up = (self.game_input.action(graphon_app::input::GameAction::Jump)
-                as i32
-                - self.game_input.action(graphon_app::input::GameAction::Crouch) as i32)
-                as f32;
-            self.world.play_update(&self.game_input, dt);
-            self.game_input.end_frame();
-        } else if self.grab != Grab::None {
+        // Свободная камера редактора: дельта мыши → взгляд, WASD → полёт.
+        // Ввод применяется только при активном захвате курсора. В Play
+        // ввод уходит в мир ДО update (см. выше) — здесь только редактор.
+        if !self.world.playing && self.grab != Grab::None {
             let (dx, dy) = self.mouse_delta;
             self.mouse_delta = (0.0, 0.0);
             self.world.rotate_camera(

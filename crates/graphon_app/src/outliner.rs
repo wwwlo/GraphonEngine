@@ -689,6 +689,7 @@ mod tests {
             parent,
             local: t,
             physics: None,
+            behaviors: Vec::new(),
             instance: MeshInstance {
                 mesh: MeshId::CUBE,
                 transform: t,

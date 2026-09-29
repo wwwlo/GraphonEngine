@@ -1436,6 +1436,7 @@ impl EditorSession {
             },
             // Спавн без физики: включается в «Сведениях».
             physics: None,
+            behaviors: Vec::new(),
         };
         let idx = world.instances.len();
         world.instances.push(obj.clone());
@@ -2545,6 +2546,25 @@ fn world_transform_of_parent(world: &World, parent: Option<u64>) -> Option<glam:
     world.world_transform_of(parent?)
 }
 
+/// Короткая подпись поведения для списка «Сведений» (этап 23).
+fn behavior_label(b: &crate::scene::GesBehavior) -> String {
+    use crate::scene::GesBehavior as G;
+    match *b {
+        G::Rotate { speed } => format!(
+            "rotate [{:.0} {:.0} {:.0}]°/с",
+            speed[0], speed[1], speed[2]
+        ),
+        G::PingPong { distance, speed, .. } => {
+            format!("pingpong d={distance:.1} w={speed:.1}")
+        }
+        G::FpsController { speed, jump_speed } => {
+            format!("fps_controller v={speed:.1} jump={jump_speed:.1}")
+        }
+        G::FollowCamera { target, .. } => format!("follow_camera → {target}"),
+        G::Health { hp } => format!("health {hp:.0}"),
+    }
+}
+
 /// Правка гравитации Play (этап 22): главный тулбар, без undo (как огни).
 fn dirty_gravity_ui(ui: &mut egui::Ui, world: &mut World) {
     let mut g = world.physics_gravity;
@@ -2704,6 +2724,8 @@ pub(crate) fn inspect_object(
     let mut dirty_name = false;
     let mut dirty_transform = false;
     let mut dirty_material = false;
+    // Поведения: Some(новый список) — применить (этап 23).
+    let mut before_behaviors_override: Option<Vec<crate::scene::GesBehavior>> = None;
 
     // Сущность префаб-инстанса (14b): бейдж с источником + revert ноды.
     // Обычные поля ниже правятся как у свободных объектов — история сама
@@ -2775,6 +2797,45 @@ pub(crate) fn inspect_object(
             world.textures.name_of(mat.texture).to_string()
         }
     ));
+    // Поведения (этап 23): список + добавление/удаление; undo как у прочих.
+    ui.separator();
+    ui.label("Поведения");
+    let mut behaviors = before.behaviors.clone();
+    let mut dirty_behaviors = false;
+    let mut remove: Option<usize> = None;
+    for (bi, b) in behaviors.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.small(behavior_label(b));
+            if ui.small_button("✕").on_hover_text("Убрать поведение").clicked() {
+                remove = Some(bi);
+            }
+        });
+    }
+    if let Some(bi) = remove.take() {
+        behaviors.remove(bi);
+        dirty_behaviors = true;
+    }
+    egui::ComboBox::from_id_salt("add_behavior")
+        .selected_text("＋ Добавить…")
+        .show_ui(ui, |ui| {
+            use crate::scene::GesBehavior as G;
+            for (label, b) in [
+                ("Вращение (rotate)", G::Rotate { speed: [0.0, 45.0, 0.0] }),
+                ("Маятник (pingpong)", G::PingPong { axis: [0.0, 1.0, 0.0], distance: 1.0, speed: 1.0 }),
+                ("Персонаж (fps_controller)", G::FpsController { speed: 4.0, jump_speed: 4.5 }),
+                ("Здоровье (health)", G::Health { hp: 100.0 }),
+            ] {
+                if ui.selectable_label(true, label).clicked() {
+                    behaviors.push(b);
+                    dirty_behaviors = true;
+                }
+            }
+        });
+    if dirty_behaviors {
+        // Параметры существующих не мутились — добавление/удаление точечно.
+        before_behaviors_override = Some(behaviors);
+    }
+
     // Физика (этап 22): вид тела, коллайдер, масса; добавление/снятие —
     // те же undo-команды, что у прочих полей (push_entity_edit).
     ui.separator();
@@ -2850,7 +2911,13 @@ pub(crate) fn inspect_object(
 
     // Применение: один &mut-заём, transform пересобирается целиком;
     // итог уходит в историю (непрерывные ползунки сливаются в один шаг).
-    if dirty_name || dirty_transform || dirty_material || dirty_physics {
+    let behaviors_override = before_behaviors_override.take();
+    if dirty_name
+        || dirty_transform
+        || dirty_material
+        || dirty_physics
+        || behaviors_override.is_some()
+    {
         // Переименование больше ничего не ребиндит: дети ссылаются на
         // родителя по стабильному id (этап 14a).
         if dirty_name && !name_edit.trim().is_empty() {
@@ -2864,6 +2931,9 @@ pub(crate) fn inspect_object(
             }
             if dirty_physics {
                 obj.physics = physics;
+            }
+            if let Some(b) = behaviors_override {
+                obj.behaviors = b;
             }
         }
         if dirty_transform {
@@ -3470,6 +3540,7 @@ mod tests {
             mesh: "cube".into(),
             pos: [0.0, 0.5, 0.0],
             physics: None,
+            behaviors: Vec::new(),
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -3492,6 +3563,7 @@ mod tests {
             name: "Голова".into(),
             mesh: "sphere".into(),
             physics: None,
+            behaviors: Vec::new(),
             pos: [0.0, 1.3, 0.0],
             rot_x: 0.0,
             rot_y: 0.0,
@@ -3604,6 +3676,7 @@ mod tests {
             transform: Default::default(),
             camera: None,
             physics: None,
+            behaviors: Vec::new(),
             mesh: Some(crate::scene::GesMesh {
                 source: GesRef { uid: 0, path: "procedural:cube".into() },
                 transparent: false,

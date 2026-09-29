@@ -755,13 +755,48 @@ Gameplay-raycast API отдельно от рендерного BVH. Панел�
   патчи set/Null, Play-симуляция (упал/лежит/статика на месте),
   restore, Play без физики.
 
-## Этап 23 — геймплей-слой — план
+## Этап 23 — геймплей-слой (поведения + EventBus) — готов
 
-- **23a**: трейт Behavior + библиотека встроенных компонентов (Rotator,
-  PingPong Mover, FpsController, FollowCamera, Health), параметры в .ges.
-  EventBus: OnStart/OnUpdate/OnCollision/OnTrigger/кастомные. API
-  спавна/удаления сущностей из поведений. Хоппер по имени (world.rs)
-  переезжает на компонент.
+Библиотека встроенных компонентов-поведений: параметры — авторские
+данные в .ges, состояние (фаза, vel_y, hp) — runtime Play и не
+сериализуется. Список `behaviors:` композируемый. Тик только в Play,
+поза пишется в transform (+prev — velocity/TAA честные).
+
+Реализовано (2026-09-29):
+
+- **формат .ges**: `GesBehavior` с внутренним тегом `type:` (чистый YAML
+  без `!тегов`): `rotate {speed}` (градусы/с по осям, += к локальному
+  Эйлеру YXZ), `pingpong {axis, distance, speed}` (pos = base +
+  axis·sin(фаза)·distance), `fps_controller {speed, jump_speed}`,
+  `follow_camera {target, offset}` (eye = цель + offset, взгляд на
+  цель, перебивает fly-камеру), `health {hp}`. Поле `behaviors` у
+  GesNode/WorldObject — едет в undo-снимках и префабах; патч set по
+  prop `behaviors` атомарен (внутренний тег), Null снимает.
+- **мир**: `BehaviorState::from_ges` строит рантайм-состояния при
+  `start_play`; тик Rotate/PingPong/FpsController/FollowCamera в
+  `play_behaviors_tick` (только Play). FPS-контроллер: WASD по yaw
+  игровой камеры, гравитация копится в воздухе, прыжок только с земли,
+  движение через `PhysicsWorld::move_character` (капсула,
+  KinematicCharacterController — этап 22). EventBus: `GameEvent`, шина
+  кадра `play_events`, `drain_game_events`; столкновения физики
+  (CollisionEvent::Started, `ActiveEvents::COLLISION_EVENTS` +
+  `ChannelEventCollector` в graphon_physics) — `CollisionStart {a, b}`.
+  API спавна из геймплея: `spawn_gameplay_object` (процедурный меш +
+  трансформ + тело в Play; вне undo — откат снимком Play).
+- **ввод** (main.rs): в Play InputState подаётся ДО `world.update` —
+  поведения и физика тикают тем же кадром; дельты мыши при захвате —
+  во взгляд, Jump/Crouch → вверх/вниз.
+- **UI**: «Сведения» — секция «Поведения» (список с лейблами,
+  добавить/удалить, undo через push_entity_edit).
+- Смоук: `assets/scenes/behavior_smoke.ges` + `GRAPHON_PLAY=1
+  GRAPHON_SETTLE=2|120` — вертушка повёрнута на 135°, маятник уехал по
+  X на 2·sin(4)≈1.5 м (`artifacts/behavior_smoke_t0.png` vs
+  `behavior_smoke_t2s.png`).
+- Тесты: 286 workspace. graphon_app: round-trip списка бит-в-бит +
+  патчи set/Null, тики (rotate только в Play, pingpong, fps-контроллер
+  ходит и прыгает, follow_camera ведёт play_cam), EventBus
+  (столкновение в шине кадра), spawn API. graphon_physics: события
+  столкновения, ходьба капсулы по полу.
 - **23b (позже)**: визуальные скрипты egui-snarl → тот же Behavior.
 
 ## Этап 24 — редакторский полиш — план
