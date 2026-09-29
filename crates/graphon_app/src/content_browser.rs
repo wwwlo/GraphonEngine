@@ -1169,8 +1169,10 @@ fn import_one(world: &mut World, src: &Path) -> bool {
                 }
                 return true;
             }
-            // .blend сперва конвертируется в GLB (Blender, кэш по mtime),
-            // дальше — общий glTF-путь (этап 7c).
+            // .blend сперва конвертируется в GLB (Blender, кэш по mtime) —
+            // он нужен для списка имён; сами меши грузит ЕДИНЫЙ диспетчер
+            // (этап 18a): runtime-.gem, скины, настройки импорта — как при
+            // загрузке сцены.
             let mesh_src = if is_blend(&dest) {
                 match crate::blend::ensure_glb(&dest) {
                     Ok(glb) => glb,
@@ -1189,18 +1191,10 @@ fn import_one(world: &mut World, src: &Path) -> bool {
             }
             let meshes = Arc::make_mut(&mut world.meshes);
             for n in &names {
-                match crate::gltf::load_gltf_mesh(mesh_src.to_str().unwrap_or_default(), Some(n)) {
-                    Ok((cpu, morphs)) => {
-                        let key = format!("file:{rel}#{n}");
-                        meshes.push_full(
-                            key,
-                            graphon_render::mesh::LoadedMesh {
-                                cpu,
-                                skin: None,
-                                morphs: morphs.map(std::sync::Arc::new),
-                                bvh: None,
-                            },
-                        );
+                let key = format!("file:{rel}#{n}");
+                match crate::world::load_file_mesh_full(&key) {
+                    Ok((_, lm)) => {
+                        meshes.push_full(key, lm);
                     }
                     Err(e) => log::warn!("импорт {rel}#{n}: {e}"),
                 }
@@ -1581,6 +1575,28 @@ fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
     session.browser.invalidate();
 }
 
+/// «Импорт как сцену» (этапы 18b/18c): иерархия source → префаб .gesp
+/// рядом с source. Файл-данные, мир не трогается — без undo (как импорт).
+fn import_scene_as_prefab(world: &mut World, session: &mut EditorSession, rel: &str) {
+    match crate::importer::import_as_prefab(rel, &world.assets) {
+        Ok(info) => {
+            world.rescan_assets();
+            session.refs_dirty = true;
+            session.browser.invalidate_asset(&info.rel);
+            // Ключ тайла префаба — сам rel (см. entry_tiles).
+            session.browser.selected = Some(info.rel.clone());
+            log::info!(
+                "готово: {} (меш-нод {}, пустых схлопнуто {}, наклонов сведено {})",
+                info.rel,
+                info.mesh_nodes,
+                info.collapsed,
+                info.approximated
+            );
+        }
+        Err(e) => log::warn!("{e}"),
+    }
+}
+
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
 fn asset_context_menu(
     resp: &egui::Response,
@@ -1620,6 +1636,17 @@ fn asset_context_menu(
                 .clicked()
         {
             export_to_gem(world, session, rel);
+            ui.close();
+        }
+        // Импорт как сцену (этапы 18b/18c): иерархия glTF → префаб .gesp
+        // рядом с source, PBR-факторы материалов — в материалы нод.
+        if kind == AssetKind::Mesh && !is_gem(&PathBuf::from(ROOT).join(rel))
+            && ui
+                .button("Импорт как сцену (.gesp)")
+                .on_hover_text("Иерархия файла → префаб: ноды с мешами, материалы, спавн из браузера")
+                .clicked()
+        {
+            import_scene_as_prefab(world, session, rel);
             ui.close();
         }
         if ui.button("🔗 Используется в…").clicked() {
@@ -1716,6 +1743,66 @@ fn params_ui(
             });
             ui.end_row();
         });
+
+    // Настройки импорта (этап 18a): масштаб/UV для glTF/GLB/.blend.
+    // Применение пишет .meta и реимпортирует — runtime-.gem
+    // переконвертируется (отпечаток настроек в проверке свежести).
+    if kind == AssetKind::Mesh && !is_gem(&PathBuf::from(ROOT).join(&rel)) {
+        ui.add_space(4.0);
+        ui.strong("Настройки импорта");
+        let mut st = entry
+            .as_ref()
+            .and_then(|e| e.settings.clone())
+            .unwrap_or_default();
+        egui::Grid::new("import_settings_grid")
+            .num_columns(2)
+            .spacing([10.0, 3.0])
+            .show(ui, |ui| {
+                ui.label("Масштаб");
+                ui.add(
+                    egui::DragValue::new(&mut st.scale)
+                        .speed(0.01)
+                        .range(0.001..=1000.0),
+                );
+                ui.end_row();
+                ui.label("Перевернуть V (UV)");
+                ui.checkbox(&mut st.flip_uv_v, "");
+                ui.end_row();
+            });
+        ui.horizontal(|ui| {
+            let changed = st
+                != entry
+                    .as_ref()
+                    .and_then(|e| e.settings.clone())
+                    .unwrap_or_default();
+            if ui
+                .add_enabled(changed, egui::Button::new("Применить и реимпорт"))
+                .clicked()
+            {
+                let path = PathBuf::from(ROOT).join(&rel);
+                if crate::asset_ids::set_settings(&path, &st) {
+                    match world.reimport_asset(&rel) {
+                        Ok(()) => {
+                            session.browser.invalidate_asset(&rel);
+                            log::info!("настройки импорта применены: {rel}");
+                        }
+                        Err(e) => log::warn!("{e}"),
+                    }
+                } else {
+                    log::warn!("настройки {rel}: .meta не записан");
+                }
+            }
+            if changed && ui.small_button("Сбросить").clicked() {
+                let path = PathBuf::from(ROOT).join(&rel);
+                if crate::asset_ids::set_settings(&path, &Default::default())
+                    && world.reimport_asset(&rel).is_ok()
+                {
+                    session.browser.invalidate_asset(&rel);
+                    log::info!("настройки импорта сброшены: {rel}");
+                }
+            }
+        });
+    }
 
     // Реимпорт (этап 15c) — для типов с загружаемым контентом.
     if matches!(kind, AssetKind::Mesh | AssetKind::Texture | AssetKind::Sound) {

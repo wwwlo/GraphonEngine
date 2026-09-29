@@ -10,6 +10,7 @@ pub mod editor;
 pub mod editor_settings;
 pub mod gem_convert;
 pub mod gltf;
+pub mod importer;
 pub mod outliner;
 pub mod probe;
 pub mod refs_index;

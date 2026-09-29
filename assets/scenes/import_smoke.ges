@@ -1,0 +1,33 @@
+# Смоук этапа 18 (Import System): инстанс префаба, сгенерированного
+# «Импортом как сцену» из meshes/crystal.gltf (тест importer.rs
+# crystal_import_as_prefab_repo_smoke перегенерирует его канонически),
+# рядом — тот же меш напрямую. Проверка: спавн шаблона из .gesp,
+# резолв ссылок «file:путь#имя» из шаблона, настройки импорта в .meta.
+# Запуск: GRAPHON_SCENE=assets/scenes/import_smoke.ges
+scene:
+  version: 1
+  name: "Смоук импорта"
+settings:
+  camera: { orbit_radius: 8.0, height: 3.6, target: [0.0, 0.8, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: "Пол"
+    kind: mesh
+    transform: { scale: [14.0, 1.0, 14.0] }
+    mesh:
+      source: { path: "procedural:plane" }
+      material: { albedo: [0.7, 0.7, 0.7], roughness: 0.9, checker: true }
+  - id: 910
+    name: "Кристалл из префаба"
+    kind: instance
+    transform: { pos: [-1.8, 0.0, 0.0], rot_y: 0.4 }
+    instance:
+      source: { uid: 2681311115645380820, path: "meshes/crystal.gesp" }
+  - id: 911
+    name: "Кристалл напрямую"
+    kind: mesh
+    transform: { pos: [1.8, 0.0, 0.0], rot_y: -0.4 }
+    mesh:
+      source: { uid: 8267678985515251729, path: "meshes/crystal.gltf#Crystal" }

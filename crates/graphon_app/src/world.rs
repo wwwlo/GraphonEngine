@@ -518,15 +518,14 @@ impl World {
                     scene.lights.len(),
                     scene.decals.len()
                 );
-                Self::from_scene(&scene)
+                Self::from_scene_in(&scene, &assets)
             }
             Err(e) => {
                 log::warn!("Сцена {path}: {e} — откат на встроенную демо-сцену");
-                Self::from_scene(&SceneData::demo())
+                Self::from_scene_in(&SceneData::demo(), &assets)
             }
         };
         world.scene_path = path;
-        world.assets = assets;
         world.asset_db = asset_db;
         world.apply_anim_env();
         world
@@ -620,6 +619,13 @@ impl World {
     /// — из сцены, режимы рендера — дефолты. Анимации (прыгун, орбиты
     /// огней) остаются частью симуляции — см. `update()`.
     pub fn from_scene(scene: &SceneData) -> Self {
+        Self::from_scene_in(scene, &crate::asset_ids::AssetRegistry::empty())
+    }
+
+    /// То же с реестром ассетов (этап 18): реестр нужен ДО спавна —
+    /// инстансы из сцены резолвят свои uid-ссылки при спавне, а пустой
+    /// реестр молча ронял их на путь-фолбэк (и терялся после Ctrl+O).
+    pub fn from_scene_in(scene: &SceneData, assets: &crate::asset_ids::AssetRegistry) -> Self {
         // Библиотека мешей (этап 7): процедурные слоты 0..3 + файловые из
         // сцены. Неудачная загрузка — куб-заглушка с warn, мир живёт.
         // Капа числа мешей нет — раскладка рендера растёт с библиотекой.
@@ -695,7 +701,7 @@ impl World {
         let mut world = Self {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
-            assets: crate::asset_ids::AssetRegistry::empty(),
+            assets: assets.clone(),
             asset_db: crate::asset_db::AssetDatabase::default(),
             meshes: Arc::new(library),
             textures,

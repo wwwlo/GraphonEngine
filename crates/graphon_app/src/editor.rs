@@ -1429,9 +1429,13 @@ impl EditorSession {
     /// Ctrl+O: загрузка файла сцены. Мир заменяется целиком; индексы и
     /// история относятся к прежнему миру — выделение и undo/redo сбрасываются.
     pub fn load_scene(&mut self, world: &mut World) {
-        match SceneData::load(&self.scene_path, &world.assets) {
+        // Реестр в мир должен попасть ДО спавна инстансов (этап 18):
+        // uid-ссылки резолвятся при спавне, прежний from_scene терял
+        // реестр — ссылки жили на путь-фолбэке, Ctrl+S писал uid: 0.
+        let assets = world.assets.clone();
+        match SceneData::load(&self.scene_path, &assets) {
             Ok(scene) => {
-                *world = World::from_scene(&scene);
+                *world = World::from_scene_in(&scene, &assets);
                 world.scene_path = self.scene_path.clone();
                 self.selected = None;
                 self.gizmo_drag = None;

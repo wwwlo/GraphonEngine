@@ -86,18 +86,60 @@ pub fn fnv1a(data: &[u8]) -> u64 {
     h
 }
 
-/// Настройки импорта ассета (этап 15a): расширяемый контейнер — поля
-/// добавляются serde-default'ом, старые .meta остаются валидными.
-/// Конкретные параметры появятся вместе с потребностями пайплайна.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
-pub struct ImportSettings {}
+/// Настройки импорта ассета (этап 18a): расширяемый контейнер — поля
+/// добавляются serde-default'ом, старые .meta остаются валидными. Живут в
+/// `.meta` source-ассета и применяются при загрузке glTF/GLB/.blend
+/// (масштаб вершин; скелет/клипы масштабируются вместе с мешем).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct ImportSettings {
+    /// Равномерный масштаб геометрии (positions и дельты морфов).
+    #[serde(default = "default_import_scale", skip_serializing_if = "is_scale_one")]
+    pub scale: f32,
+    /// Перевернуть V текстурных координат (v' = 1 − v): источник с
+    /// противоположной конвенцией origin'а UV.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_uv_v: bool,
+}
+
+fn default_import_scale() -> f32 {
+    1.0
+}
+
+fn is_scale_one(v: &f32) -> bool {
+    *v == 1.0
+}
+
+impl Default for ImportSettings {
+    fn default() -> Self {
+        Self { scale: 1.0, flip_uv_v: false }
+    }
+}
+
+impl ImportSettings {
+    /// Все поля по умолчанию — применять нечего.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Отпечаток настроек импорта: входит в проверку свежести runtime-конверсии
+/// (.gem) — смена настроек делает конверсию устаревшей без правки source.
+/// Сериализация не участвует (семантика полей, не их YAML-вид).
+pub fn settings_fingerprint(s: &ImportSettings) -> u64 {
+    let mut bytes = Vec::with_capacity(9);
+    bytes.extend_from_slice(&s.scale.to_bits().to_le_bytes());
+    bytes.push(u8::from(s.flip_uv_v));
+    fnv1a(&bytes)
+}
 
 /// Отпечаток runtime-конверсии в .meta source-ассета: хэш source на момент
-/// последней успешной конверсии. Совпадает с текущим хэшем — runtime свеж,
-/// конверсию можно не повторять (и Blender не нужен).
+/// последней успешной конверсии + отпечаток настроек импорта, с которыми
+/// она сделана (этап 18a: смена настроек устаревает конверсию).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RuntimeInfo {
     pub hash: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<u64>,
 }
 
 /// Содержимое .meta. Незнакомые поля при разборе пропускаются — формат
@@ -128,8 +170,25 @@ pub struct MetaRecord {
     pub size: Option<u64>,
     pub mtime: Option<u64>,
     pub settings: Option<ImportSettings>,
-    /// Хэш source на момент последней конверсии (только для .blend).
+    /// Хэш source на момент последней конверсии (.blend, glTF → .gem).
     pub runtime_hash: Option<u64>,
+    /// Отпечаток настроек, с которыми конверсия сделана (этап 18a).
+    pub runtime_settings: Option<u64>,
+}
+
+impl MetaRecord {
+    /// Свежа ли runtime-конверсия для текущих настроек: совпадает и хэш
+    /// source, и отпечаток настроек. Запись без отпечатка настроек считается
+    /// конверсией «по умолчанию» — старые .meta не переконвертируются зря.
+    pub fn runtime_fresh(&self, settings: &ImportSettings) -> bool {
+        if self.runtime_hash.is_none() {
+            return false;
+        }
+        match self.runtime_settings {
+            Some(fp) => fp == settings_fingerprint(settings),
+            None => settings.is_default(),
+        }
+    }
 }
 
 /// Результат обновления .meta: свежая запись + признак того, что хэш
@@ -173,6 +232,7 @@ pub fn read_meta(file: &Path) -> Option<MetaRecord> {
         mtime: m.mtime,
         settings: m.settings,
         runtime_hash: m.runtime.map(|r| r.hash),
+        runtime_settings: m.runtime.and_then(|r| r.settings),
     })
 }
 
@@ -236,10 +296,9 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
             size: Some(size),
             mtime: Some(mtime),
             settings: existing.as_ref().and_then(|m| m.settings.clone()),
-            runtime: existing
-                .as_ref()
-                .and_then(|m| m.runtime_hash)
-                .map(|hash| RuntimeInfo { hash }),
+            runtime: existing.as_ref().and_then(|m| {
+                m.runtime_hash.map(|hash| RuntimeInfo { hash, settings: m.runtime_settings })
+            }),
         })
         .ok()?;
         fs::write(meta_path_of(file), body).ok()?;
@@ -253,14 +312,22 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
             mtime: Some(mtime),
             settings: existing.as_ref().and_then(|m| m.settings.clone()),
             runtime_hash: existing.as_ref().and_then(|m| m.runtime_hash),
+            runtime_settings: existing.as_ref().and_then(|m| m.runtime_settings),
         },
         hash_changed,
     })
 }
 
-/// Записать в .meta отпечаток успешной конверсии (этап 15b). .meta нет —
-/// заводится. false — записать не удалось.
+/// Записать в .meta отпечаток успешной конверсии (этап 15b) БЕЗ настроек
+/// (настройки не участвуют — так живёт .blend → GLB: Blender-вывод от
+/// настроек импорта не зависит). .meta нет — заводится. false — не записать.
 pub fn set_runtime_hash(file: &Path, hash: u64) -> bool {
+    set_runtime_info(file, hash, None)
+}
+
+/// Отпечаток конверсии С настройками (этап 18a): runtime-.gem пайплайн —
+/// смена настроек импорта должна устаревать конверсию.
+pub fn set_runtime_info(file: &Path, hash: u64, settings: Option<u64>) -> bool {
     let mut meta = read_meta(file).map_or_else(
         || MetaFile {
             uid: new_uid(),
@@ -282,10 +349,43 @@ pub fn set_runtime_hash(file: &Path, hash: u64) -> bool {
             size: m.size,
             mtime: m.mtime,
             settings: m.settings,
-            runtime: m.runtime_hash.map(|hash| RuntimeInfo { hash }),
+            runtime: m.runtime_hash.map(|hash| RuntimeInfo { hash, settings: m.runtime_settings }),
         },
     );
-    meta.runtime = Some(RuntimeInfo { hash });
+    meta.runtime = Some(RuntimeInfo { hash, settings });
+    match serde_yaml_ng::to_string(&meta) {
+        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Записать настройки импорта в .meta (этап 18a): read-modify-write,
+/// остальные поля (uid/отпечаток/runtime) переживают. false — не записать.
+pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
+    let meta = match read_meta(file) {
+        Some(m) => MetaFile {
+            uid: m.uid,
+            kind: m.kind,
+            hash: m.hash,
+            size: m.size,
+            mtime: m.mtime,
+            settings: Some(settings.clone()),
+            runtime: m.runtime_hash.map(|hash| RuntimeInfo { hash, settings: m.runtime_settings }),
+        },
+        None => MetaFile {
+            uid: new_uid(),
+            kind: meta_kind_of(
+                file.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default(),
+            ),
+            hash: None,
+            size: None,
+            mtime: None,
+            settings: Some(settings.clone()),
+            runtime: None,
+        },
+    };
     match serde_yaml_ng::to_string(&meta) {
         Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
         Err(_) => false,
@@ -536,5 +636,61 @@ mod tests {
         assert_eq!(meta.runtime_hash, r.record.hash, "runtime-хэш записан");
         let again = refresh_meta(&file, MetaKind::Mesh).expect("refresh после");
         assert_eq!(again.record.runtime_hash, r.record.hash, "поле пережило");
+    }
+
+    /// Настройки импорта (18a): set_settings пишет в .meta, refresh и
+    /// set_runtime_info их переживают; отпечаток различает настройки.
+    #[test]
+    fn import_settings_round_trip() {
+        let t = TempDir::new("settings");
+        let file = t.0.join("model.glb");
+        std::fs::write(&file, b"mesh").unwrap();
+        let r = refresh_meta(&file, MetaKind::Mesh).expect("refresh");
+        let hash = r.record.hash.unwrap();
+        assert!(set_runtime_info(&file, hash, Some(7)));
+
+        let st = ImportSettings { scale: 2.5, flip_uv_v: true };
+        assert!(set_settings(&file, &st), "запись настроек");
+        let meta = read_meta(&file).expect("чтение");
+        assert_eq!(meta.settings, Some(st.clone()));
+        assert_eq!(meta.runtime_hash, Some(hash), "runtime пережил set_settings");
+
+        // refresh не теряет ни настройки, ни runtime-отпечаток.
+        let again = refresh_meta(&file, MetaKind::Mesh).expect("refresh после");
+        assert_eq!(again.record.settings.as_ref(), Some(&st));
+        assert_eq!(again.record.runtime_settings, Some(7));
+
+        // Отпечаток: равные настройки равны, разные различны; дефолт —
+        // валидное значение (не 0-заглушка).
+        assert_eq!(settings_fingerprint(&st), settings_fingerprint(&st));
+        assert_ne!(settings_fingerprint(&st), settings_fingerprint(&Default::default()));
+        assert_ne!(
+            settings_fingerprint(&ImportSettings { scale: 2.5, flip_uv_v: false }),
+            settings_fingerprint(&st)
+        );
+    }
+
+    /// Свежесть runtime по настройкам (18a): запись без отпечатка настроек
+    /// свежа только для дефолтных; с отпечатком — по совпадению.
+    #[test]
+    fn runtime_fresh_by_settings() {
+        let custom = ImportSettings { scale: 0.5, flip_uv_v: false };
+        let mut rec = MetaRecord {
+            uid: 1,
+            kind: Some(MetaKind::Mesh),
+            hash: Some(10),
+            size: None,
+            mtime: None,
+            settings: None,
+            runtime_hash: None,
+            runtime_settings: None,
+        };
+        assert!(!rec.runtime_fresh(&ImportSettings::default()), "runtime нет — не свеж");
+        rec.runtime_hash = Some(10);
+        assert!(rec.runtime_fresh(&ImportSettings::default()), "дефолт: свежо");
+        assert!(!rec.runtime_fresh(&custom), "старая конверсия не знает настройку");
+        rec.runtime_settings = Some(settings_fingerprint(&custom));
+        assert!(rec.runtime_fresh(&custom), "отпечаток совпал");
+        assert!(!rec.runtime_fresh(&ImportSettings::default()), "дефолт больше не свеж");
     }
 }

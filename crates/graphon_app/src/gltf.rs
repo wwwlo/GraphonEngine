@@ -49,6 +49,94 @@ pub fn load_gltf_ref(r#ref: &str) -> Result<(String, CpuMesh), String> {
     Ok((r#ref.to_string(), cpu))
 }
 
+// ─── Настройки импорта (этап 18a) ─────────────────────────────────────────
+
+/// Применить настройки импорта к статичному мешу: масштаб позиций (и дельт
+/// морфов — они тоже позиции), переворот V UV. Дефолтные настройки — no-op.
+pub fn apply_import_settings(
+    cpu: &mut CpuMesh,
+    morphs: &mut Option<MorphTargets>,
+    s: &crate::asset_ids::ImportSettings,
+) {
+    if s.is_default() {
+        return;
+    }
+    let (sc, flip) = (s.scale, s.flip_uv_v);
+    for v in &mut cpu.vertices {
+        v[0] *= sc;
+        v[1] *= sc;
+        v[2] *= sc;
+        if flip {
+            v[7] = 1.0 - v[7];
+        }
+    }
+    if let Some(morphs) = morphs {
+        for deltas in &mut morphs.deltas {
+            for (_, d) in deltas {
+                *d = [d[0] * sc, d[1] * sc, d[2] * sc];
+            }
+        }
+    }
+}
+
+/// Применить настройки к скин-ассету: геометрия масштабируется как
+/// статичная, вместе с ней — скелет (rest-переносы и переводы inverse
+/// биндов: p' = s·p ⇒ M' = S·M·S⁻¹ — линейные части не меняются) и
+/// трансляционные каналы клипов. Джойнты/веса вершин не трогаются.
+pub fn apply_import_settings_skin(skin: &mut SkinAsset, s: &crate::asset_ids::ImportSettings) {
+    if s.is_default() {
+        return;
+    }
+    let sc = s.scale;
+    let skeleton = std::sync::Arc::make_mut(&mut skin.skeleton);
+    for rest in &mut skeleton.rest_local {
+        rest.t *= sc;
+    }
+    for m in &mut skeleton.inverse_binds {
+        // Трансляция матрицы — 4-й столбец (w_axis), «столбцовый» glam.
+        m.w_axis.x *= sc;
+        m.w_axis.y *= sc;
+        m.w_axis.z *= sc;
+    }
+    let clips = std::sync::Arc::make_mut(&mut skin.clips);
+    for clip in clips.iter_mut() {
+        for ch in &mut clip.channels {
+            // Масштабируются только трансляции: M' = S·M·S⁻¹ оставляет
+            // локальный масштаб S' = S, ротации не трогаются.
+            if ch.target == ChannelTarget::Translation {
+                if let ChannelValues::Vec3(values) = &mut ch.values {
+                    for t in values {
+                        *t *= sc;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Загрузка меша с настройками импорта (этап 18a).
+pub fn load_gltf_mesh_s(
+    path: &str,
+    name: Option<&str>,
+    s: &crate::asset_ids::ImportSettings,
+) -> Result<(CpuMesh, Option<MorphTargets>), String> {
+    let (mut cpu, mut morphs) = load_gltf_mesh(path, name)?;
+    apply_import_settings(&mut cpu, &mut morphs, s);
+    Ok((cpu, morphs))
+}
+
+/// Загрузка скин-меша с настройками импорта (этап 18a).
+pub fn load_gltf_skin_s(
+    path: &str,
+    name: Option<&str>,
+    s: &crate::asset_ids::ImportSettings,
+) -> Result<(CpuMesh, SkinAsset, Option<MorphTargets>), String> {
+    let (mut cpu, mut skin, mut morphs) = load_gltf_skin(path, name)?;
+    apply_import_settings(&mut cpu, &mut morphs, s);
+    apply_import_settings_skin(&mut skin, s);
+    Ok((cpu, skin, morphs))
+}
+
 /// Путь ассета → существующий файл: как задан, иначе относительно корня
 /// ассетов «assets/». Ссылки Content Browser и сохранённых сцен живут
 /// относительно корня («meshes/x.glb»), загрузка идёт от CWD процесса —
@@ -635,6 +723,60 @@ mod tests {
             .iter()
             .any(|m| !m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-4)),
             "у Fox иерархия с переносами — инверсы неединичные");
+    }
+
+    /// Настройки импорта (18a): масштаб позиций и переворот V; скин
+    /// масштабируется согласованно — rest-переносы, переводы inverse биндов
+    /// и трансляции клипов, джойнты/веса вершин не трогаются.
+    #[test]
+    fn import_settings_scale_static_and_skin() {
+        let path = repo_path("assets/meshes/crystal.gltf");
+        let s = crate::asset_ids::ImportSettings { scale: 2.0, flip_uv_v: true };
+        let (plain, _) = load_gltf_mesh(path.to_str().unwrap(), Some("Crystal")).unwrap();
+        let (scaled, _) = load_gltf_mesh_s(path.to_str().unwrap(), Some("Crystal"), &s).unwrap();
+        assert_eq!(scaled.indices, plain.indices, "топология не меняется");
+        for (a, b) in scaled.vertices.iter().zip(&plain.vertices) {
+            assert!((a[0] - b[0] * 2.0).abs() < 1e-5);
+            assert!((a[7] - (1.0 - b[7])).abs() < 1e-6, "V перевёрнут");
+        }
+
+        let fox = repo_path("assets/meshes/fox.glb");
+        if !fox.is_file() {
+            return;
+        }
+        let (cpu, skin, _) = load_gltf_skin(fox.to_str().unwrap(), Some("fox1")).unwrap();
+        let (cpu2, skin2, _) =
+            load_gltf_skin_s(fox.to_str().unwrap(), Some("fox1"), &s).unwrap();
+        assert_eq!(cpu2.vertices.len(), cpu.vertices.len());
+        assert_eq!(skin2.joints, skin.joints, "джойнты вершин не тронуты");
+        for (a, b) in cpu2.vertices.iter().zip(&cpu.vertices) {
+            assert!((a[1] - b[1] * 2.0).abs() < 1e-4);
+        }
+        for (rest2, rest) in skin2.skeleton.rest_local.iter().zip(&skin.skeleton.rest_local) {
+            assert!((rest2.t - rest.t * 2.0).abs().max_element() < 1e-4);
+        }
+        for (m2, m) in skin2.skeleton.inverse_binds.iter().zip(&skin.skeleton.inverse_binds) {
+            // Перевод — четвёртая СТРОКА (w-компоненты базисных осей),
+            // w_axis.w остаётся единицей.
+            assert!((m2.w_axis.truncate() - m.w_axis.truncate() * 2.0).abs_diff_eq(glam::Vec3::ZERO, 1e-4));
+            assert_eq!(m2.w_axis.w, 1.0);
+        }
+        // Кадр клипа: трансляции масштабированы, ротации бит-в-бит.
+        let clip = &skin.clips[0];
+        let clip2 = skin2.clips.iter().find(|c| c.name == clip.name).unwrap();
+        for (ch2, ch) in clip2.channels.iter().zip(&clip.channels) {
+            match (&ch2.values, &ch.values) {
+                (ChannelValues::Vec3(a), ChannelValues::Vec3(b)) => {
+                    for (v2, v) in a.iter().zip(b) {
+                        assert!((v2 - v * 2.0).abs().max_element() < 1e-4);
+                    }
+                }
+                (ChannelValues::Quat(a), ChannelValues::Quat(b)) => {
+                    assert!(a.iter().zip(b).all(|(q2, q)| q2 == q));
+                }
+                _ => unreachable!("каналы одного типа"),
+            }
+        }
     }
 
     /// Морф-таргеты glTF (этап 16g): фиксура morph_quad.gltf — 2 таргета

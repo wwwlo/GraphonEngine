@@ -42,8 +42,9 @@ fn runtime_gesk_path(source: &Path, uid: u64, skeleton_name: &str) -> PathBuf {
 }
 
 /// Свежий runtime-.gem меша, если есть. Только чтение; свежесть = mtime и
-/// размер source совпадают с записанными И `runtime.hash` совпадает с
-/// отпечатком контента (тот же протокол, что у fresh_runtime_glb).
+/// размер source совпадают с записанными, `runtime.hash` совпадает с
+/// отпечатком контента И отпечаток настроек импорта — с текущими (18a:
+/// смена настроек переконвертирует без правки source).
 fn fresh_gem_path(source: &Path, mesh_name: &str) -> Option<PathBuf> {
     let meta = asset_ids::read_meta(source)?;
     let gem = runtime_gem_path(source, meta.uid, mesh_name);
@@ -52,7 +53,9 @@ fn fresh_gem_path(source: &Path, mesh_name: &str) -> Option<PathBuf> {
     if cur_size != size || cur_mtime != mtime {
         return None;
     }
-    (gem.is_file() && meta.runtime_hash == Some(hash)).then_some(gem)
+    let settings = meta.settings.clone().unwrap_or_default();
+    (gem.is_file() && meta.runtime_fresh(&settings) && meta.runtime_hash == Some(hash))
+        .then_some(gem)
 }
 
 /// Полная загрузка `.gem`: геометрия + скин (скелет из sibling `.gesk`) +
@@ -105,6 +108,9 @@ fn convert_all(
     let refreshed = asset_ids::refresh_meta(meta_source, MetaKind::Mesh)
         .ok_or_else(|| format!("gem: {} — .meta недоступен", meta_source.display()))?;
     let uid = refreshed.record.uid;
+    // Настройки импорта (18a): применяются к каждому мешу ДО записи .gem —
+    // в runtime-файле лежит уже готовая геометрия.
+    let settings = refreshed.record.settings.clone().unwrap_or_default();
     let dir = runtime_dir(meta_source, uid);
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("gem {}: папка runtime: {e}", dir.display()))?;
@@ -113,14 +119,16 @@ fn convert_all(
     let mut result: Option<LoadedMesh> = None;
     for name in &names {
         // Скин-путь с фолбэком на статичный; морфы несут оба (16g).
-        let loaded = match crate::gltf::load_gltf_skin(
+        let loaded = match crate::gltf::load_gltf_skin_s(
             gltf_path.to_str().unwrap_or_default(),
             Some(name),
+            &settings,
         ) {
             Ok((cpu, skin, morphs)) => Some((cpu, Some(skin), morphs)),
-            Err(_) => crate::gltf::load_gltf_mesh(
+            Err(_) => crate::gltf::load_gltf_mesh_s(
                 gltf_path.to_str().unwrap_or_default(),
                 Some(name),
+                &settings,
             )
             .ok()
             .map(|(cpu, morphs)| (cpu, None, morphs)),
@@ -171,7 +179,11 @@ fn convert_all(
         }
     }
 
-    if !asset_ids::set_runtime_hash(meta_source, refreshed.record.hash.unwrap_or_default()) {
+    if !asset_ids::set_runtime_info(
+        meta_source,
+        refreshed.record.hash.unwrap_or_default(),
+        Some(asset_ids::settings_fingerprint(&settings)),
+    ) {
         log::warn!(
             "gem: {} — .meta не обновлён, конверсия повторится",
             meta_source.display()
@@ -369,6 +381,49 @@ mod tests {
         let (cpu_ref, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
         assert_eq!(lm.cpu.indices, cpu_ref.indices);
         assert!(fresh_gem_path(&source, "Crystal").is_some());
+    }
+
+    /// Настройки импорта (18a): смена настроек устаревает runtime-.gem и
+    /// конверсия применяется заново (масштаб вершин, переворот V).
+    #[test]
+    fn settings_change_triggers_reconvert() {
+        // Копия в песочницу: тест не трогает .meta репозитория.
+        let dir = std::env::temp_dir().join(format!("ge_gem_settings_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = repo_path("assets/meshes/crystal.gltf");
+        let bin = repo_path("assets/meshes/crystal.bin");
+        if !src.is_file() || !bin.is_file() {
+            return;
+        }
+        std::fs::copy(&src, dir.join("crystal.gltf")).unwrap();
+        std::fs::copy(&bin, dir.join("crystal.bin")).unwrap();
+        let source = dir.join("crystal.gltf");
+
+        let (cpu_ref, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
+        let lm = load_via_gem(&source, &source, None).expect("конверсия");
+        assert_eq!(lm.cpu.indices, cpu_ref.indices, "дефолт: без изменений");
+        assert!(fresh_gem_path(&source, "Crystal").is_some(), "runtime свежий");
+
+        // Масштаб ×2: старый runtime больше не свеж, переконверсия применяет.
+        assert!(asset_ids::set_settings(&source, &asset_ids::ImportSettings { scale: 2.0, flip_uv_v: false }));
+        assert!(fresh_gem_path(&source, "Crystal").is_none(), "настройки устарели");
+        let scaled = load_via_gem(&source, &source, None).expect("переконверсия");
+        assert_eq!(scaled.cpu.vertices.len(), cpu_ref.vertices.len());
+        for (a, b) in scaled.cpu.vertices.iter().zip(&cpu_ref.vertices) {
+            assert!((a[0] - b[0] * 2.0).abs() < 1e-5, "{a:?} vs {b:?}");
+            assert!((a[7] - b[7]).abs() < 1e-6, "V не тронут без flip");
+        }
+        assert!(fresh_gem_path(&source, "Crystal").is_some(), "снова свежий");
+
+        // Переворот V: v' = 1 − v, без переконверсии геометрии позиций.
+        assert!(asset_ids::set_settings(&source, &asset_ids::ImportSettings { scale: 2.0, flip_uv_v: true }));
+        let flipped = load_via_gem(&source, &source, None).expect("переконверсия 2");
+        for (a, b) in flipped.cpu.vertices.iter().zip(&cpu_ref.vertices) {
+            assert!((a[7] - (1.0 - b[7])).abs() < 1e-6, "{a:?} vs {b:?}");
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Отсутствующий source — внятная ошибка, а не паника.
