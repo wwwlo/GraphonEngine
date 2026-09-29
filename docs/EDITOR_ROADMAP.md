@@ -649,3 +649,56 @@ Transform-only нода иерархии (аналог dummy Unigine): груп�
   пустышки висит в воздухе (artifacts/phase1_final.png).
 - Не входит: групповое дублирование поддерева (пустышка дублируется без
   детей), rotate-гизмо локальными осями (кольца мировые).
+
+## Этап 21 — Play mode: камера-сущность, абстракция ввода, игрок — план
+
+Аналог «Играть» в UE/Unity: редактор замирает, сцена тикает как игра.
+
+- **21a камера-сущность**: `kind: camera` в .ges (fov/near/far, serde-дефолты
+  через `default="..."`), параллельный Vec в World по образцу PointLight,
+  Details + «＋Камера» в Иерархии + иконка в вьюпорте. `SceneCamera`
+  (орбита) остаётся редакторской; Play рендерит из камеры-сущности, при
+  отсутствии — фолбэк на редакторскую.
+- **21b ввод**: `input.rs` — `InputState` (оси move/look + action-флаги),
+  сбор в main.rs из winit; клавиши только по `PhysicalKey` (русская
+  раскладка), дельты мыши — `DeviceEvent::MouseMotion` (raw). Маппинг по
+  умолчанию в коде. В Play gameplay-ввод приоритетнее редакторского,
+  Esc = выход из Play.
+- **21c Play/Stop**: кнопка + F5. On Play — полный снимок мира (по образцу
+  undo-снимков); On Stop — восстановление, `touch()`. Undo-история не
+  трогается. Гизмо/грид скрыты, панели сворачиваются (F1 остаётся).
+- **21d игрок-заготовка**: компонент `fly_camera { speed, sensitivity }`
+  в .ges, тикается в Play из InputState. Персонажный контроллер — с
+  этапом 22 (физика).
+- Тесты: round-trip .ges с камерой (demo.ges байт-в-байт не меняется),
+  PhysicalKey-маппинг, Play→Stop восстановление, действия ввода.
+
+## Этап 22 — физика (rapier3d) — план
+
+Новый крейт `graphon_physics` над rapier3d (чистый Rust, без линковки).
+Компоненты `collider` (box/sphere/capsule/trimesh из .gem) и `rigidbody`
+(static/dynamic/kinematic) в .ges с serde-дефолтами. Симуляция только в
+Play, фиксированный шаг 1/60 аккумулятором, синк transform↔rigidbody.
+В редакторе коллайдеры рисуются как гизмо/outline. Character controller =
+KinematicCharacterController + FpsController поверх InputState 21b.
+Gameplay-raycast API отдельно от рендерного BVH. Панель «Физика»
+(гравитация), undo на правки компонентов.
+
+## Этап 23 — геймплей-слой — план
+
+- **23a**: трейт Behavior + библиотека встроенных компонентов (Rotator,
+  PingPong Mover, FpsController, FollowCamera, Health), параметры в .ges.
+  EventBus: OnStart/OnUpdate/OnCollision/OnTrigger/кастомные. API
+  спавна/удаления сущностей из поведений. Хоппер по имени (world.rs)
+  переезжает на компонент.
+- **23b (позже)**: визуальные скрипты egui-snarl → тот же Behavior.
+
+## Этап 24 — редакторский полиш — план
+
+Grid-пасс (editor-only, скрыт в Play) + настраиваемый шаг снапа;
+мультиселект сразу на id (undo-стек сейчас индексный — главный риск),
+box-select, копипаст; scale-гизмо; создание света/декали/камеры из UI;
+enabled-флаг сущности + глаз в Иерархии; undo дыр (назначение текстур,
+ре-парентинг); New Scene / Save As (rfd); UI настроек сцены (туман/
+экспозиция). Вне скоупа: terrain, шрифты/HUD, материальные ассеты,
+таймлайн анимации, cubemap-небо.
