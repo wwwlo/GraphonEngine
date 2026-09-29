@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use graphon_render::gem;
-use graphon_render::mesh::{CpuMesh, SkinAsset};
+use graphon_render::mesh::{CpuMesh, LoadedMesh, SkinAsset};
 
 use crate::asset_ids::{self, MetaKind};
 
@@ -55,9 +55,10 @@ fn fresh_gem_path(source: &Path, mesh_name: &str) -> Option<PathBuf> {
     (gem.is_file() && meta.runtime_hash == Some(hash)).then_some(gem)
 }
 
-/// Полная загрузка `.gem`: геометрия + скин со скелетом из sibling `.gesk`.
-/// Путь скелета из header'а резолвится относительно папки `.gem`-файла.
-pub fn load_gem_full(path: &Path) -> Result<(CpuMesh, Option<SkinAsset>), String> {
+/// Полная загрузка `.gem`: геометрия + скин (скелет из sibling `.gesk`) +
+/// морфы + запечённый BVH. Путь скелета из header'а резолвится относительно
+/// папки `.gem`-файла.
+pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
     let mesh = graphon_render::gem::read_mesh(path)?;
     let skin = match mesh.skin {
         None => None,
@@ -80,17 +81,22 @@ pub fn load_gem_full(path: &Path) -> Result<(CpuMesh, Option<SkinAsset>), String
             })
         }
     };
-    Ok((mesh.cpu, skin))
+    Ok(LoadedMesh {
+        cpu: mesh.cpu,
+        skin,
+        morphs: mesh.morphs.map(std::sync::Arc::new),
+        bvh: mesh.bvh,
+    })
 }
 
 /// Конвертирует ВСЕ меши glTF-файла в `.gem` (+ `.gesk` на скелет) и
-/// возвращает (имя, геометрия, скин) меша `want` (None — первый).
-/// Отпечаток source пишется в `.meta` после успешной записи всех файлов.
+/// возвращает `LoadedMesh` меша `want` (None — первый). Отпечаток source
+/// пишется в `.meta` после успешной записи всех файлов.
 fn convert_all(
     meta_source: &Path,
     gltf_path: &Path,
     want: Option<&str>,
-) -> Result<(CpuMesh, Option<SkinAsset>), String> {
+) -> Result<LoadedMesh, String> {
     let names = crate::content_browser::read_mesh_names(gltf_path);
     if names.is_empty() {
         return Err(format!("gem: {} — мешей нет или файл не читается", gltf_path.display()));
@@ -104,22 +110,22 @@ fn convert_all(
         .map_err(|e| format!("gem {}: папка runtime: {e}", dir.display()))?;
 
     let mut written_skeletons: Vec<String> = Vec::new();
-    let mut result: Option<(CpuMesh, Option<SkinAsset>)> = None;
+    let mut result: Option<LoadedMesh> = None;
     for name in &names {
-        // Скин-путь с фолбэком на статичный — как в диспетчере загрузки.
+        // Скин-путь с фолбэком на статичный; морфы несут оба (16g).
         let loaded = match crate::gltf::load_gltf_skin(
             gltf_path.to_str().unwrap_or_default(),
             Some(name),
         ) {
-            Ok((cpu, skin)) => Some((cpu, Some(skin))),
+            Ok((cpu, skin, morphs)) => Some((cpu, Some(skin), morphs)),
             Err(_) => crate::gltf::load_gltf_mesh(
                 gltf_path.to_str().unwrap_or_default(),
                 Some(name),
             )
             .ok()
-            .map(|cpu| (cpu, None)),
+            .map(|(cpu, morphs)| (cpu, None, morphs)),
         };
-        let Some((cpu, skin)) = loaded else { continue };
+        let Some((cpu, skin, morphs)) = loaded else { continue };
         let mut skeleton_path = String::new();
         if let Some(skin) = &skin {
             let skel_name = if skin.skeleton.name.is_empty() {
@@ -153,9 +159,15 @@ fn convert_all(
             name,
             &cpu,
             skin_src.as_ref(),
+            morphs.as_ref(),
         )?;
         if *name == want_name {
-            result = Some((cpu, skin));
+            result = Some(LoadedMesh {
+                cpu,
+                skin,
+                morphs: morphs.map(std::sync::Arc::new),
+                bvh: None, // BVH зашит в записанный .gem; читается при загрузке
+            });
         }
     }
 
@@ -175,7 +187,7 @@ pub fn load_via_gem(
     meta_source: &Path,
     gltf_path: &Path,
     want: Option<&str>,
-) -> Result<(CpuMesh, Option<SkinAsset>), String> {
+) -> Result<LoadedMesh, String> {
     let started = std::time::Instant::now();
     // Имя первого меша известно только из файла (synthetic mesh_N — тоже
     // по порядку), поэтому want = None требует дешёвого JSON-парса имён.
@@ -212,6 +224,7 @@ pub struct ExportedMesh {
     pub name: String,
     pub cpu: CpuMesh,
     pub skin: Option<SkinAsset>,
+    pub morphs: Option<std::sync::Arc<graphon_render::mesh::MorphTargets>>,
 }
 
 /// Символы, ломающие ссылку «file:путь#имя» и пути, — в '_'.
@@ -242,12 +255,12 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
     let mut out = Vec::new();
     for name in &names {
         let loaded = match crate::gltf::load_gltf_skin(source.to_str().unwrap_or_default(), Some(name)) {
-            Ok((cpu, skin)) => Some((cpu, Some(skin))),
+            Ok((cpu, skin, morphs)) => Some((cpu, Some(skin), morphs)),
             Err(_) => crate::gltf::load_gltf_mesh(source.to_str().unwrap_or_default(), Some(name))
                 .ok()
-                .map(|cpu| (cpu, None)),
+                .map(|(cpu, morphs)| (cpu, None, morphs)),
         };
-        let Some((cpu, skin)) = loaded else { continue };
+        let Some((cpu, skin, morphs)) = loaded else { continue };
         let safe_name = sanitize_file_part(name);
         let path = dir.join(if names.len() == 1 {
             format!("{stem}.gem")
@@ -285,8 +298,8 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
             skeleton_uid: 0,
             skeleton_path: skeleton_path.clone(),
         });
-        graphon_render::gem::write_mesh(&path, name, &cpu, skin_src.as_ref())?;
-        out.push(ExportedMesh { path, name: name.clone(), cpu, skin });
+        graphon_render::gem::write_mesh(&path, name, &cpu, skin_src.as_ref(), morphs.as_ref())?;
+        out.push(ExportedMesh { path, name: name.clone(), cpu, skin, morphs: morphs.map(std::sync::Arc::new) });
     }
     if out.is_empty() {
         return Err(format!("gem: {} — ни один меш не экспортирован", source.display()));
@@ -318,30 +331,30 @@ mod tests {
             return;
         }
         // Эталон — прямой glTF-импорт.
-        let (cpu_ref, skin_ref) =
+        let (cpu_ref, skin_ref, _) =
             crate::gltf::load_gltf_skin(source.to_str().unwrap(), Some("fox1")).unwrap();
 
-        let (cpu, skin) = load_via_gem(&source, &source, Some("fox1")).expect("конверсия");
-        assert_eq!(cpu.vertices.len(), cpu_ref.vertices.len());
-        assert_eq!(cpu.indices, cpu_ref.indices);
-        let skin = skin.expect("скин в runtime-.gem");
+        let lm = load_via_gem(&source, &source, Some("fox1")).expect("конверсия");
+        assert_eq!(lm.cpu.vertices.len(), cpu_ref.vertices.len());
+        assert_eq!(lm.cpu.indices, cpu_ref.indices);
+        let skin = lm.skin.expect("скин в runtime-.gem");
         assert_eq!(skin.skeleton.num_joints(), skin_ref.skeleton.num_joints());
         assert_eq!(skin.clips.len(), skin_ref.clips.len());
 
         // Свежий gem больше не конвертирует: файл читается напрямую.
         let gem_path = fresh_gem_path(&source, "fox1").expect("gem свежий после конверсии");
         assert!(gem_path.is_file());
-        let (cpu2, skin2) = load_gem_full(&gem_path).expect("gem читается");
-        assert_eq!(cpu2.vertices.len(), cpu_ref.vertices.len());
-        assert_eq!(skin2.expect("скин").clips.len(), 3);
+        let lm2 = load_gem_full(&gem_path).expect("gem читается");
+        assert_eq!(lm2.cpu.vertices.len(), cpu_ref.vertices.len());
+        assert_eq!(lm2.skin.expect("скин").clips.len(), 3);
 
         // Диспетчер world.rs даёт тот же контент по обычной ссылке.
         let r#ref = format!("file:{}#fox1", source.display());
-        let (name, cpu3, skin3) =
+        let (name, loaded) =
             crate::world::load_file_mesh_full(&r#ref).expect("диспетчер");
         assert_eq!(name, r#ref);
-        assert_eq!(cpu3.indices, cpu_ref.indices);
-        assert_eq!(skin3.expect("скин").skeleton.num_joints(), 24);
+        assert_eq!(loaded.cpu.indices, cpu_ref.indices);
+        assert_eq!(loaded.skin.expect("скин").skeleton.num_joints(), 24);
     }
 
     /// Статичный glTF тоже идёт через .gem (без .gesk — скина нет).
@@ -351,10 +364,10 @@ mod tests {
         if !source.is_file() {
             return;
         }
-        let (cpu, skin) = load_via_gem(&source, &source, None).expect("конверсия");
-        assert!(skin.is_none(), "у кристалла нет скина");
-        let cpu_ref = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
-        assert_eq!(cpu.indices, cpu_ref.indices);
+        let lm = load_via_gem(&source, &source, None).expect("конверсия");
+        assert!(lm.skin.is_none(), "у кристалла нет скина");
+        let (cpu_ref, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
+        assert_eq!(lm.cpu.indices, cpu_ref.indices);
         assert!(fresh_gem_path(&source, "Crystal").is_some());
     }
 
@@ -386,11 +399,11 @@ mod tests {
         assert!(dir.join("fox.gesk").is_file(), "скелет рядом");
 
         // Загруженный первоклассный .gem эквивалентен прямому glTF-импорту.
-        let (cpu, skin) = load_gem_full(&items[0].path).expect("чтение");
-        let (cpu_ref, skin_ref) =
+        let lm = load_gem_full(&items[0].path).expect("чтение");
+        let (cpu_ref, skin_ref, _) =
             crate::gltf::load_gltf_skin(source.to_str().unwrap(), Some("fox1")).unwrap();
-        assert_eq!(cpu.indices, cpu_ref.indices);
-        let skin = skin.expect("скин на месте");
+        assert_eq!(lm.cpu.indices, cpu_ref.indices);
+        let skin = lm.skin.expect("скин на месте");
         assert_eq!(skin.skeleton.num_joints(), skin_ref.skeleton.num_joints());
         assert_eq!(skin.clips.len(), 3);
 

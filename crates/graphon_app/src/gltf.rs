@@ -12,7 +12,7 @@ use glam::{Mat4, Quat, Vec3};
 use graphon_render::anim::{
     Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton, MAX_JOINTS,
 };
-use graphon_render::mesh::{CpuMesh, SkinAsset};
+use graphon_render::mesh::{CpuMesh, MorphTargets, SkinAsset};
 
 /// Декодирование PNG в RGBA8 (текстуры материалов, этап 7b). Кодеков —
 /// минимум: PNG покрывает ассеты движка, JPG/базовые URI — позже.
@@ -44,7 +44,8 @@ pub fn load_gltf_ref(r#ref: &str) -> Result<(String, CpuMesh), String> {
         Some((p, n)) => (p, Some(n)),
         None => (rest, None),
     };
-    let cpu = load_gltf_mesh(path, name)?;
+    // Морфы здесь не нужны: ссылки тянутся через диспетчер/конвертер (16g).
+    let (cpu, _morphs) = load_gltf_mesh(path, name)?;
     Ok((r#ref.to_string(), cpu))
 }
 
@@ -101,8 +102,45 @@ fn pick_mesh<'a>(
     }
 }
 
+/// Морф-таргеты примитивов меша (этап 16g): только дельты позиций
+/// (MORPH_TARGET_POSITION), сплющенные в разреженные списки по вершинам
+/// единого массива (`bases` — стартовые смещения вершин примитивов).
+/// Нормальные/тангентные дельты glTF движок не читает (вершинный формат
+/// фиксирован). None — у меша нет морфов.
+fn collect_morphs(
+    path: &str,
+    mesh: &gltf::Mesh,
+    buffers: &[gltf::buffer::Data],
+    bases: &[u32],
+) -> Option<MorphTargets> {
+    let mut deltas: Vec<Vec<(u32, [f32; 3])>> = Vec::new();
+    for (pi, primitive) in mesh.primitives().enumerate() {
+        let base = bases.get(pi).copied().unwrap_or(0);
+        let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|d| d.0.as_slice()));
+        for (ti, (pos, _normals, _tangents)) in reader.read_morph_targets().enumerate() {
+            if deltas.len() <= ti {
+                deltas.push(Vec::new());
+            }
+            let Some(iter) = pos else { continue };
+            for (i, d) in iter.enumerate() {
+                if d == [0.0, 0.0, 0.0] {
+                    continue; // разреженное хранение: нулевые дельты не пишем
+                }
+                deltas[ti].push((base + i as u32, d));
+            }
+        }
+    }
+    if deltas.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = (0..deltas.len()).map(|i| format!("morph_{i}")).collect();
+    log::info!("glTF {path}: морф-таргетов {}", deltas.len());
+    Some(MorphTargets { names, deltas })
+}
+
 /// Загрузка меша из glTF-файла. `name = None` — первый меш файла.
-pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String> {
+/// Возвращает ещё и морф-таргеты (этап 16g), если у меша они есть.
+pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<(CpuMesh, Option<MorphTargets>), String> {
     let resolved = resolve_asset_path(path);
     let path = resolved.to_str().unwrap_or(path);
     let (document, buffers, _images) = gltf::import(path).map_err(|e| format!("glTF {path}: {e}"))?;
@@ -113,10 +151,12 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String>
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
+    let mut bases: Vec<u32> = Vec::new();
     let mut has_normals = true;
     for primitive in mesh.primitives() {
         let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|d| d.0.as_slice()));
         let base = positions.len() as u32;
+        bases.push(base);
         let prim_positions: Vec<[f32; 3]> = reader
             .read_positions()
             .ok_or_else(|| format!("glTF {path}: примитив без позиций"))?
@@ -155,7 +195,15 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String>
     if !has_normals {
         cpu = flat_shade(&cpu);
     }
-    Ok(cpu)
+    // Морфы индексируются вершинами единого массива — после flat_shade
+    // вершины дублированы и индексы дельт невалидны: без нормалей морфы
+    // не читаем (морфные файлы нормали носят всегда).
+    let morphs = if has_normals {
+        collect_morphs(path, &mesh, &buffers, &bases)
+    } else {
+        None
+    };
+    Ok((cpu, morphs))
 }
 
 /// Плоские нормали: вершины дублируются по треугольникам, нормаль = нормаль
@@ -194,7 +242,10 @@ fn flat_shade(cpu: &CpuMesh) -> CpuMesh {
 /// JOINTS_0/WEIGHTS_0; CUBICSPLINE-клипы пропускаются с warn (MVP —
 /// Step/Linear); вершины без нормалей получают flat-shade с расширением
 /// скин-данных по индексам (выравнивание массивов сохраняется).
-pub fn load_gltf_skin(path: &str, name: Option<&str>) -> Result<(CpuMesh, SkinAsset), String> {
+pub fn load_gltf_skin(
+    path: &str,
+    name: Option<&str>,
+) -> Result<(CpuMesh, SkinAsset, Option<MorphTargets>), String> {
     let resolved = resolve_asset_path(path);
     let path = resolved.to_str().unwrap_or(path);
     let (document, buffers, _images) = gltf::import(path).map_err(|e| format!("glTF {path}: {e}"))?;
@@ -326,10 +377,12 @@ pub fn load_gltf_skin(path: &str, name: Option<&str>) -> Result<(CpuMesh, SkinAs
     let mut joints: Vec<[u32; 4]> = Vec::new();
     let mut weights: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
+    let mut bases: Vec<u32> = Vec::new();
     let mut has_normals = true;
     for primitive in mesh.primitives() {
         let reader = primitive.reader(|b| Some(read_buffer(b)));
         let base = positions.len() as u32;
+        bases.push(base);
         let prim_pos: Vec<[f32; 3]> = reader
             .read_positions()
             .ok_or_else(|| format!("glTF {path}: примитив без позиций"))?
@@ -401,6 +454,13 @@ pub fn load_gltf_skin(path: &str, name: Option<&str>) -> Result<(CpuMesh, SkinAs
         joints = expanded_j;
         weights = expanded_w;
     }
+    // Морфы (16g) индексируются вершинами единого массива — после
+    // flat-shade индексы дельт невалидны, так же как со скином.
+    let morphs = if has_normals {
+        collect_morphs(path, &mesh, &buffers, &bases)
+    } else {
+        None
+    };
 
     // --- Клипы: все анимации файла (CUBICSPLINE — пропуск с warn).
     let mut clips: Vec<Clip> = Vec::new();
@@ -462,7 +522,8 @@ pub fn load_gltf_skin(path: &str, name: Option<&str>) -> Result<(CpuMesh, SkinAs
         }
     }
 
-    Ok((cpu, SkinAsset { joints, weights, skeleton: std::sync::Arc::new(skeleton), clips: std::sync::Arc::new(clips) }))
+    let skin = SkinAsset { joints, weights, skeleton: std::sync::Arc::new(skeleton), clips: std::sync::Arc::new(clips) };
+    Ok((cpu, skin, morphs))
 }
 
 /// 64 байта → 16 f32 (обратные бинд-матрицы из буфера glTF).
@@ -494,11 +555,12 @@ mod tests {
     #[test]
     fn crystal_gltf_loads() {
         let path = repo_path("assets/meshes/crystal.gltf");
-        let cpu = load_gltf_mesh(
+        let (cpu, morphs) = load_gltf_mesh(
             path.to_str().unwrap(),
             Some("Crystal"),
         )
         .expect("кристалл грузится");
+        assert!(morphs.is_none(), "у кристалла нет морфов");
         assert_eq!(cpu.indices.len(), 24, "8 граней × 3");
         assert_eq!(cpu.vertices.len(), 24, "плоское затенение дублирует вершины");
         assert!(cpu
@@ -516,7 +578,7 @@ mod tests {
         let asset = lib.asset(id);
         assert!(asset.bounds_radius > 0.9 && asset.bounds_radius < 1.1, "{}", asset.bounds_radius);
         // Явное имя опционально: без "#имя" берётся первый меш файла.
-        let cpu_first = load_gltf_mesh(path.to_str().unwrap(), None).expect("первый меш");
+        let (cpu_first, _) = load_gltf_mesh(path.to_str().unwrap(), None).expect("первый меш");
         assert_eq!(cpu_first.indices.len(), 24);
     }
 
@@ -525,7 +587,7 @@ mod tests {
     #[test]
     fn stick_gltf_skin_loads() {
         let path = repo_path("assets/meshes/stick.gltf");
-        let (cpu, skin) =
+        let (cpu, skin, _morphs) =
             load_gltf_skin(path.to_str().unwrap(), Some("Panel")).expect("скин грузится");
         assert_eq!(skin.skeleton.num_joints(), 2);
         assert_eq!(skin.skeleton.names, vec!["Root", "Tip"]);
@@ -562,7 +624,7 @@ mod tests {
         if !path.is_file() {
             return;
         }
-        let (cpu, skin) =
+        let (cpu, skin, _morphs) =
             load_gltf_skin(path.to_str().unwrap(), Some("fox1")).expect("fox грузится");
         assert_eq!(skin.skeleton.num_joints(), 24);
         assert_eq!(skin.clips.len(), 3, "Survey/Walk/Run");
@@ -575,6 +637,26 @@ mod tests {
             "у Fox иерархия с переносами — инверсы неединичные");
     }
 
+    /// Морф-таргеты glTF (этап 16g): фиксура morph_quad.gltf — 2 таргета
+    /// с дельтами позиций; нулевые дельты отброшены, применение веса
+    /// поднимает вершину.
+    #[test]
+    fn morph_quad_gltf_loads() {
+        let path = repo_path("assets/meshes/morph_quad.gltf");
+        if !path.is_file() {
+            return;
+        }
+        let (cpu, morphs) =
+            load_gltf_mesh(path.to_str().unwrap(), Some("MorphQuad")).expect("квад грузится");
+        let morphs = morphs.expect("морфы читаются");
+        assert_eq!(morphs.names, vec!["morph_0", "morph_1"]);
+        assert_eq!(morphs.deltas[0], vec![(0, [0.0, 1.5, 0.0])], "нули отброшены");
+        assert_eq!(morphs.deltas[1].len(), 2);
+        let baked = morphs.apply(&cpu, &[1.0, 0.0]);
+        assert!((baked.vertices[0][1] - 1.5).abs() < 1e-6, "спайк вершины 0");
+        assert!(baked.vertices[1][1].abs() < 1e-6, "вершина 1 не тронута");
+    }
+
     /// Этап 16a: fox glTF → .gem + .gesk → чтение даёт тот же контент,
     /// что прямой glTF-импорт: геометрия бит-в-бит, скин-данные равны,
     /// скелет и клипы на месте, палитра rest-позы совпадает.
@@ -584,8 +666,9 @@ mod tests {
         if !path.is_file() {
             return;
         }
-        let (cpu, skin) =
+        let (cpu, skin, morphs) =
             load_gltf_skin(path.to_str().unwrap(), Some("fox1")).expect("fox грузится");
+        assert!(morphs.is_none(), "у fox морфов нет");
 
         let dir = std::env::temp_dir().join(format!("ge_gem_fox_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -602,6 +685,7 @@ mod tests {
                 skeleton_uid: 0,
                 skeleton_path: "fox.gesk".into(),
             }),
+            morphs.as_ref(),
         )
         .unwrap();
 
@@ -609,10 +693,13 @@ mod tests {
         assert_eq!(mesh.name, "fox1");
         assert_eq!(mesh.cpu.indices, cpu.indices);
         assert_eq!(mesh.cpu.vertices.len(), cpu.vertices.len());
+        // Позиции/UV бит-в-бит; нормали — в допуске октэдрального SNORM16.
         for (a, b) in mesh.cpu.vertices.iter().zip(&cpu.vertices) {
-            for i in 0..8 {
-                assert_eq!(a[i].to_bits(), b[i].to_bits(), "вершина {a:?}");
+            for i in [0, 1, 2, 6, 7] {
+                assert_eq!(a[i].to_bits(), b[i].to_bits(), "pos/uv {a:?}");
             }
+            let dot = a[3] * b[3] + a[4] * b[4] + a[5] * b[5];
+            assert!(dot > 1.0 - 1e-5, "нормаль {a:?} vs {b:?}, dot={dot}");
         }
         let parts = mesh.skin.expect("скин в .gem");
         assert_eq!(parts.joints, skin.joints);

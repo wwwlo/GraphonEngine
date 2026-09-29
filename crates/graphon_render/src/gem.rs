@@ -14,7 +14,10 @@
 //! ```text
 //! u32  magic "GEM1"
 //! u32  version = 1
-//! u32  flags (бит0 = has_skin)
+//! u32  flags — бит0 has_skin; бит1 QUANT_NRM (нормали октэдральные
+//!              SNORM16 блоком NRM1, VERT = 20 Б); бит2 IDX8 / бит3 IDX16
+//!              (ширина индексов; ни то ни другое — u32); бит4 HAS_BVH
+//!              (блок TRIS); биты 5+ не определены — читатель отвергает
 //! str  name                     — u32 длина + UTF-8 байты
 //! u32  vertex_count
 //! u32  index_count
@@ -26,9 +29,19 @@
 //! block table × block_count:
 //!   u32 fourcc, u8 algo (0=raw, 1=lz4), u8[3] pad,
 //!   u64 offset (от начала файла), u64 uncompressed, u64 compressed
-//! payloads: VERT ([f32;8]×vertex_count), IDXC (u32×index_count),
-//!           SKNJ ([u32;4]×n) + SKNW ([f32;4]×n) — при has_skin
+//! payloads:
+//!   VERT — [f32;8]×n (32 Б, legacy) или [f32;5]×n (pos+uv, 20 Б при
+//!          QUANT_NRM)
+//!   NRM1 — [i16;2]×n, октэдральный код нормали (только при QUANT_NRM)
+//!   IDXC — u8/u16/u32 × index_count, по флагам ширины
+//!   SKNJ ([u32;4]×n) + SKNW ([f32;4]×n) — только при has_skin
+//!   TRIS — запечённый треугольный BVH (формат в шапке tri_bvh.rs)
+//!   MRPH — морф-таргеты: u32 count; дальше на каждый: str name,
+//!          u32 sparse_len, (u32 вершина, f32 дельта[3]) × sparse_len
 //! ```
+//! Писатель (16e) всегда квантует нормали, выбирает минимальную ширину
+//! индексов и запекает BVH; читатель понимает и legacy-раскладку (без
+//! флагов — как файлы этапа 16a), и все варианты флагов.
 //!
 //! # Формат .gesk
 //! ```text
@@ -58,19 +71,33 @@ use lz4_flex::{compress, decompress};
 use crate::anim::{
     Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton, MAX_JOINTS,
 };
-use crate::mesh::{compute_bounds, CpuMesh};
+use crate::mesh::{compute_bounds, CpuMesh, MorphTargets};
+use crate::tri_bvh::TriBvh;
 
 const GEM_MAGIC: u32 = fourcc(b"GEM1");
 const GESK_MAGIC: u32 = fourcc(b"GESK");
 const FORMAT_VERSION: u32 = 1;
 const FLAG_HAS_SKIN: u32 = 1 << 0;
+/// Нормали октэдральные SNORM16 (блок NRM1), VERT = 20 Б (этап 16e).
+const FLAG_QUANT_NRM: u32 = 1 << 1;
+/// Индексы u8 (этап 16e).
+const FLAG_IDX8: u32 = 1 << 2;
+/// Индексы u16 (этап 16e); ни IDX8 ни IDX16 — u32.
+const FLAG_IDX16: u32 = 1 << 3;
+/// Блок TRIS — запечённый треугольный BVH (этап 16f).
+const FLAG_HAS_BVH: u32 = 1 << 4;
+const FLAG_KNOWN: u32 =
+    FLAG_HAS_SKIN | FLAG_QUANT_NRM | FLAG_IDX8 | FLAG_IDX16 | FLAG_HAS_BVH;
 
 const BLOCK_VERT: u32 = fourcc(b"VERT");
+const BLOCK_NRM: u32 = fourcc(b"NRM1");
 const BLOCK_IDXC: u32 = fourcc(b"IDXC");
 const BLOCK_SKNJ: u32 = fourcc(b"SKNJ");
 const BLOCK_SKNW: u32 = fourcc(b"SKNW");
 const BLOCK_IBND: u32 = fourcc(b"IBND");
 const BLOCK_CLIP: u32 = fourcc(b"CLIP");
+const BLOCK_TRIS: u32 = fourcc(b"TRIS");
+const BLOCK_MRPH: u32 = fourcc(b"MRPH");
 
 const ALGO_RAW: u8 = 0;
 const ALGO_LZ4: u8 = 1;
@@ -112,14 +139,67 @@ pub struct GemSkinSource<'a> {
     pub skeleton_path: String,
 }
 
-/// Прочитанный `.gem`: геометрия + скин-части. Скелет/клипы грузятся
-/// отдельно по `skeleton_path` ([`read_skeleton`]) — так их можно шарить
-/// между мешами, как у Unigine `.skeleton`.
+/// Прочитанный `.gem`: геометрия + скин-части + морфы + запечённый BVH.
+/// Скелет/клипы грузятся отдельно по `skeleton_path` ([`read_skeleton`]) —
+/// так их можно шарить между мешами, как у Unigine `.skeleton`.
 #[derive(Debug)]
 pub struct GemMesh {
     pub name: String,
     pub cpu: CpuMesh,
     pub skin: Option<GemSkinParts>,
+    /// Морф-таргеты (этап 16g), если в файле есть блок MRPH.
+    pub morphs: Option<MorphTargets>,
+    /// Запечённый треугольный BVH (этап 16f), если есть блок TRIS.
+    pub bvh: Option<TriBvh>,
+}
+
+/// Октэдральное кодирование единичной нормали в SNORM16×2 (этап 16e):
+/// максимум угловой ошибки ~5·10⁻⁴ рад — ниже любого шейдингового порога.
+/// Нулевая нормаль кодируется в +Y (валидное значение вместо NaN).
+fn oct_encode(v: [f32; 3]) -> [i16; 2] {
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len < 1e-12 {
+        return [0, i16::MAX];
+    }
+    let inv = 1.0 / len;
+    let (mut x, mut y, z) = (v[0] * inv, v[1] * inv, v[2] * inv);
+    let inv_l1 = 1.0 / (x.abs() + y.abs() + z.abs());
+    x *= inv_l1;
+    y *= inv_l1;
+    if z < 0.0 {
+        // Складываем нижнюю полусферу на боковые грани октэдра.
+        let px = x;
+        x = (1.0 - y.abs()) * sign(px);
+        y = (1.0 - px.abs()) * sign(y);
+    }
+    [quant_snorm16(x), quant_snorm16(y)]
+}
+
+/// Обратное [`oct_encode`]: октэдральная пара → единичная нормаль.
+fn oct_decode(q: [i16; 2]) -> [f32; 3] {
+    let x = q[0] as f32 / 32767.0;
+    let y = q[1] as f32 / 32767.0;
+    let z = 1.0 - x.abs() - y.abs();
+    let (nx, ny) = if z < 0.0 {
+        let px = x;
+        ((1.0 - y.abs()) * sign(px), (1.0 - px.abs()) * sign(y))
+    } else {
+        (x, y)
+    };
+    let len = (nx * nx + ny * ny + z * z).sqrt();
+    if len < 1e-12 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [nx / len, ny / len, z / len]
+    }
+}
+
+fn sign(f: f32) -> f32 {
+    if f >= 0.0 { 1.0 } else { -1.0 }
+}
+
+fn quant_snorm16(f: f32) -> i16 {
+    (f.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
 #[derive(Debug)]
@@ -216,11 +296,33 @@ fn write_blocks(w: &mut BinWriter, blocks: &[PreparedBlock]) {
     }
 }
 
-/// Пишет `.gem` в байты. `skin = None` — статичный меш.
+/// Payload блока MRPH: u32 count; на каждый морф: str name, u32 sparse_len,
+/// (u32 вершина, f32 дельта[3]) × sparse_len.
+fn morphs_payload(morphs: &MorphTargets) -> Result<Vec<u8>, String> {
+    let mut w = BinWriter::new();
+    w.u32(morphs.names.len() as u32);
+    for (name, deltas) in morphs.names.iter().zip(&morphs.deltas) {
+        w.str(name);
+        w.u32(deltas.len() as u32);
+        for &(vi, d) in deltas {
+            w.u32(vi);
+            w.f32(d[0]);
+            w.f32(d[1]);
+            w.f32(d[2]);
+        }
+    }
+    Ok(w.out)
+}
+
+/// Пишет `.gem` в байты. `skin = None` — статичный меш; `morphs` — морф-
+/// таргеты (этап 16g). Писатель всегда: квантует нормали (октэдр SNORM16),
+/// выбирает минимальную ширину индексов, запекает треугольный BVH —
+/// читатель понимает и эту раскладку, и legacy без флагов (16a).
 pub fn write_mesh_bytes(
     name: &str,
     cpu: &CpuMesh,
     skin: Option<&GemSkinSource>,
+    morphs: Option<&MorphTargets>,
 ) -> Result<Vec<u8>, String> {
     if name.len() > MAX_NAME {
         return Err(format!("gem: имя меша слишком длинное ({} Б)", name.len()));
@@ -239,21 +341,65 @@ pub fn write_mesh_bytes(
             ));
         }
     }
+    if let Some(m) = morphs {
+        for (mi, deltas) in m.deltas.iter().enumerate() {
+            for &(vi, _) in deltas {
+                if vi as usize >= cpu.vertices.len() {
+                    return Err(format!(
+                        "gem: морф {} — дельта вершины {} из {}",
+                        m.names.get(mi).map(String::as_str).unwrap_or("?"),
+                        vi,
+                        cpu.vertices.len()
+                    ));
+                }
+            }
+        }
+    }
     let (center, radius, aabb_min, aabb_max) = compute_bounds(cpu);
 
-    let mut blocks = vec![
-        prepare_block(BLOCK_VERT, pod_bytes(&cpu.vertices)),
-        prepare_block(BLOCK_IDXC, pod_bytes(&cpu.indices)),
-    ];
+    let mut flags = FLAG_QUANT_NRM;
+    let mut blocks = Vec::new();
+    // VERT: pos+uv (20 Б/вершину); нормали — отдельным блоком NRM1.
+    let packed: Vec<[f32; 5]> = cpu
+        .vertices
+        .iter()
+        .map(|v| [v[0], v[1], v[2], v[6], v[7]])
+        .collect();
+    blocks.push(prepare_block(BLOCK_VERT, pod_bytes(&packed)));
+    let nrms: Vec<[i16; 2]> = cpu.vertices.iter().map(|v| oct_encode([v[3], v[4], v[5]])).collect();
+    blocks.push(prepare_block(BLOCK_NRM, pod_bytes(&nrms)));
+    // IDXC: минимальная ширина по максимуму индекса.
+    let max_idx = cpu.indices.iter().copied().max().unwrap_or(0);
+    let idx_payload: Vec<u8> = if max_idx < 256 {
+        flags |= FLAG_IDX8;
+        cpu.indices.iter().map(|&i| i as u8).collect()
+    } else if max_idx < 65536 {
+        flags |= FLAG_IDX16;
+        cpu.indices.iter().flat_map(|&i| (i as u16).to_le_bytes()).collect()
+    } else {
+        cpu.indices.iter().flat_map(|&i| i.to_le_bytes()).collect()
+    };
+    blocks.push(prepare_block(BLOCK_IDXC, &idx_payload));
     if let Some(s) = skin {
+        flags |= FLAG_HAS_SKIN;
         blocks.push(prepare_block(BLOCK_SKNJ, pod_bytes(s.joints)));
         blocks.push(prepare_block(BLOCK_SKNW, pod_bytes(s.weights)));
+    }
+    // TRIS: запечённый треугольный BVH (у меша без треугольников блока нет).
+    if !cpu.indices.is_empty() {
+        flags |= FLAG_HAS_BVH;
+        blocks.push(prepare_block(BLOCK_TRIS, &TriBvh::build(cpu).write_bytes()));
+    }
+    if let Some(m) = morphs {
+        if !m.names.is_empty() {
+            blocks.push(prepare_block(BLOCK_MRPH, &morphs_payload(m)?));
+        }
     }
 
     let mut w = BinWriter::new();
     w.u32(GEM_MAGIC);
     w.u32(FORMAT_VERSION);
-    w.u32(if skin.is_some() { FLAG_HAS_SKIN } else { 0 });
+    w.u32(flags);
     w.str(name);
     w.u32(vertex_count);
     w.u32(index_count);
@@ -276,8 +422,9 @@ pub fn write_mesh(
     name: &str,
     cpu: &CpuMesh,
     skin: Option<&GemSkinSource>,
+    morphs: Option<&MorphTargets>,
 ) -> Result<(), String> {
-    let bytes = write_mesh_bytes(name, cpu, skin)?;
+    let bytes = write_mesh_bytes(name, cpu, skin, morphs)?;
     std::fs::write(path, bytes)
         .map_err(|e| format!("gem: не удалось записать {}: {e}", path.display()))
 }
@@ -569,15 +716,21 @@ fn read_magic_and_version(r: &mut BinReader, expected: u32, what: &str) -> Resul
     Ok(())
 }
 
-/// Читает `.gem` из байтов.
+/// Читает `.gem` из байтов: и текущую раскладку (квантованные нормали,
+/// переменная ширина индексов, TRIS/MRPH), и legacy этапа 16a.
 pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
     let mut r = BinReader::new(data);
     read_magic_and_version(&mut r, GEM_MAGIC, "gem")?;
     let flags = r.u32()?;
-    if flags & !FLAG_HAS_SKIN != 0 {
+    if flags & !FLAG_KNOWN != 0 {
         return Err(format!("gem: неизвестные флаги {flags:#x}"));
     }
+    if flags & FLAG_IDX8 != 0 && flags & FLAG_IDX16 != 0 {
+        return Err("gem: флаги IDX8 и IDX16 взаимоисключающие".to_string());
+    }
     let has_skin = flags & FLAG_HAS_SKIN != 0;
+    let quant_nrm = flags & FLAG_QUANT_NRM != 0;
+    let has_bvh = flags & FLAG_HAS_BVH != 0;
     let name = r.str()?;
     let vertex_count = r.u32()? as usize;
     let index_count = r.u32()? as usize;
@@ -596,26 +749,74 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
     let block_count = r.u32()?;
     let table = read_block_table(&mut r, block_count)?;
 
-    let vert = block_bytes(data, unique_block(&table, BLOCK_VERT)?)?;
-    expect_len(BLOCK_VERT, vert.len(), vertex_count as u64 * 32)?;
-    let vertices: Vec<[f32; 8]> = vert
-        .chunks_exact(32)
-        .map(|c| {
-            let mut v = [0f32; 8];
-            for (i, b) in c.chunks_exact(4).enumerate() {
-                v[i] = f32::from_le_bytes(b.try_into().unwrap());
-            }
-            v
-        })
-        .collect();
+    // --- Геометрия: VERT (32 Б legacy / 20 Б с квантованными нормалями).
+    let vert_entry = unique_block(&table, BLOCK_VERT)?;
+    let vert_bytes = block_bytes(data, vert_entry)?;
+    let expect_vert = vertex_count as u64 * if quant_nrm { 20 } else { 32 };
+    expect_len(BLOCK_VERT, vert_bytes.len(), expect_vert)?;
+    let read_f32 = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
+    let mut vertices: Vec<[f32; 8]> = Vec::with_capacity(vertex_count);
+    if quant_nrm {
+        let nrm = block_bytes(data, unique_block(&table, BLOCK_NRM)?)?;
+        expect_len(BLOCK_NRM, nrm.len(), vertex_count as u64 * 4)?;
+        for (chunk, nq) in vert_bytes.chunks_exact(20).zip(nrm.chunks_exact(4)) {
+            let n = oct_decode([
+                i16::from_le_bytes(nq[0..2].try_into().unwrap()),
+                i16::from_le_bytes(nq[2..4].try_into().unwrap()),
+            ]);
+            vertices.push([
+                read_f32(&chunk[0..4]),
+                read_f32(&chunk[4..8]),
+                read_f32(&chunk[8..12]),
+                n[0],
+                n[1],
+                n[2],
+                read_f32(&chunk[12..16]),
+                read_f32(&chunk[16..20]),
+            ]);
+        }
+    } else {
+        // Legacy-раскладка: NRM1 без флага — битый файл.
+        if table.iter().any(|e| e.fourcc == BLOCK_NRM) {
+            return Err("gem: блок NRM1 без флага QUANT_NRM".to_string());
+        }
+        for chunk in vert_bytes.chunks_exact(32) {
+            vertices.push([
+                read_f32(&chunk[0..4]),
+                read_f32(&chunk[4..8]),
+                read_f32(&chunk[8..12]),
+                read_f32(&chunk[12..16]),
+                read_f32(&chunk[16..20]),
+                read_f32(&chunk[20..24]),
+                read_f32(&chunk[24..28]),
+                read_f32(&chunk[28..32]),
+            ]);
+        }
+    }
 
+    // --- Индексы: ширина по флагам (u8/u16/u32), в рантайме — u32.
+    let idx_width: usize = if flags & FLAG_IDX8 != 0 {
+        1
+    } else if flags & FLAG_IDX16 != 0 {
+        2
+    } else {
+        4
+    };
     let idx = block_bytes(data, unique_block(&table, BLOCK_IDXC)?)?;
-    expect_len(BLOCK_IDXC, idx.len(), index_count as u64 * 4)?;
-    let indices: Vec<u32> = idx
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
-        .collect();
+    expect_len(BLOCK_IDXC, idx.len(), index_count as u64 * idx_width as u64)?;
+    let indices: Vec<u32> = match idx_width {
+        1 => idx.iter().map(|&b| b as u32).collect(),
+        2 => idx
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes(c.try_into().unwrap()) as u32)
+            .collect(),
+        _ => idx
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect(),
+    };
 
+    // --- Скин.
     let skin = if let Some((uid, path)) = skeleton {
         let sknj = block_bytes(data, unique_block(&table, BLOCK_SKNJ)?)?;
         expect_len(BLOCK_SKNJ, sknj.len(), vertex_count as u64 * 16)?;
@@ -646,7 +847,59 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
         None
     };
 
-    Ok(GemMesh { name, cpu: CpuMesh { vertices, indices }, skin })
+    // --- Запечённый BVH (этап 16f): флаг ↔ блок обязаны совпадать.
+    let tris_present = table.iter().any(|e| e.fourcc == BLOCK_TRIS);
+    let bvh = if has_bvh {
+        let payload = block_bytes(data, unique_block(&table, BLOCK_TRIS)?)?;
+        Some(TriBvh::read_bytes(&payload)?)
+    } else {
+        if tris_present {
+            return Err("gem: блок TRIS без флага HAS_BVH".to_string());
+        }
+        None
+    };
+
+    // --- Морф-таргеты (этап 16g): опциональный блок, ровно один.
+    let morphs = match table.iter().filter(|e| e.fourcc == BLOCK_MRPH).count() {
+        0 => None,
+        1 => {
+            let payload = block_bytes(data, unique_block(&table, BLOCK_MRPH)?)?;
+            Some(parse_morphs(&payload)?)
+        }
+        n => return Err(format!("gem: блоков MRPH {n} — допустим один")),
+    };
+
+    Ok(GemMesh {
+        name,
+        cpu: CpuMesh { vertices, indices },
+        skin,
+        morphs,
+        bvh,
+    })
+}
+
+/// Разбор блока MRPH: разреженные дельты позиций.
+fn parse_morphs(payload: &[u8]) -> Result<MorphTargets, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    if count > 4096 {
+        return Err(format!("gem: морфов {count} — слишком много"));
+    }
+    let mut names = Vec::with_capacity(count as usize);
+    let mut deltas = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        names.push(r.str()?);
+        let n = r.u32()? as usize;
+        // Кап аллокации от размера payload: запись ≥ 8 Б на дельту.
+        let mut d = Vec::with_capacity(n.min(payload.len() / 8 + 1));
+        for _ in 0..n {
+            let vi = r.u32()?;
+            let dv = [r.f32()?, r.f32()?, r.f32()?];
+            d.push((vi, dv));
+        }
+        deltas.push(d);
+    }
+    Ok(MorphTargets { names, deltas })
 }
 
 /// Читает `.gem` с диска.
@@ -822,15 +1075,38 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    /// Позиции/UV бит-в-бит, нормали — в допуске октэдрального SNORM16
+    /// (этап 16e: писатель всегда квантует).
+    fn assert_vertices_round_trip(a: &[[f32; 8]], b: &[[f32; 8]]) {
+        assert_eq!(a.len(), b.len());
+        for (v, w) in a.iter().zip(b) {
+            for i in [0, 1, 2, 6, 7] {
+                assert_eq!(v[i].to_bits(), w[i].to_bits(), "pos/uv {v:?} vs {w:?}");
+            }
+            let dot = v[3] * w[3] + v[4] * w[4] + v[5] * w[5];
+            assert!(dot > 1.0 - 1e-5, "нормаль {v:?} vs {w:?}, dot={dot}");
+        }
+    }
+
     #[test]
-    fn mesh_round_trip_bit_exact() {
+    fn mesh_round_trip() {
         let cpu = test_mesh();
-        let bytes = write_mesh_bytes("тест-меш", &cpu, None).unwrap();
+        let bytes = write_mesh_bytes("тест-меш", &cpu, None, None).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         assert_eq!(read.name, "тест-меш");
         assert!(read.skin.is_none());
-        assert_vertices_bit_exact(&read.cpu.vertices, &cpu.vertices);
+        assert!(read.morphs.is_none());
+        assert!(read.bvh.is_some(), "писатель запекает BVH");
+        assert_vertices_round_trip(&read.cpu.vertices, &cpu.vertices);
         assert_indices_bit_exact(&read.cpu.indices, &cpu.indices);
+        // Рейкаст по прочитанному BVH бьёт в грань куба (как в tri_bvh).
+        let hit = read
+            .bvh
+            .as_ref()
+            .unwrap()
+            .raycast(&read.cpu, glam::Vec3::new(5.0, 0.0, 0.0), glam::Vec3::NEG_X)
+            .unwrap();
+        assert!((hit.t - 4.5).abs() < 1e-4);
     }
 
     #[test]
@@ -846,7 +1122,7 @@ mod tests {
             skeleton_uid: 77,
             skeleton_path: "fox.gesk".into(),
         };
-        let bytes = write_mesh_bytes("fox1", &cpu, Some(&skin)).unwrap();
+        let bytes = write_mesh_bytes("fox1", &cpu, Some(&skin), None).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         assert_eq!(read.name, "fox1");
         let parts = read.skin.expect("скин прочитан");
@@ -858,7 +1134,142 @@ mod tests {
                 assert_eq!(w[i].to_bits(), orig[i].to_bits());
             }
         }
-        assert_vertices_bit_exact(&read.cpu.vertices, &cpu.vertices);
+        assert_vertices_round_trip(&read.cpu.vertices, &cpu.vertices);
+    }
+
+    /// Квантованные нормали: обратное октэдральное декодирование даёт
+    /// единичные нормали с ничтожной угловой ошибкой (этап 16e).
+    #[test]
+    fn oct_quantization_error_is_negligible() {
+        for k in 0..720 {
+            let phi = k as f32 * std::f32::consts::PI / 180.0;
+            let theta = k as f32 * 0.017;
+            let v = [phi.sin() * theta.cos(), theta.sin(), phi.cos() * theta.cos()];
+            let d = oct_decode(oct_encode(v));
+            let dot = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+            assert!(dot > 1.0 - 1e-5, "v {v:?} → {d:?}, dot={dot}");
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "длина {len}");
+        }
+        // Нулевая нормаль не даёт NaN — валидное значение.
+        let d = oct_decode(oct_encode([0.0, 0.0, 0.0]));
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        assert!((len - 1.0).abs() < 1e-5);
+    }
+
+    /// Переменная ширина индексов (этап 16e): <256 вершин — u8,
+    /// <65536 — u16, больше — u32; читатель разворачивает в u32.
+    #[test]
+    fn idx_width_is_picked_by_max_index() {
+        let peek = |indices: &[u32]| {
+            let vertices: Vec<[f32; 8]> = (0..=indices.iter().copied().max().unwrap_or(0) as usize)
+                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+                .collect();
+            let cpu = CpuMesh { vertices, indices: indices.to_vec() };
+            let bytes = write_mesh_bytes("m", &cpu, None, None).unwrap();
+            let read = read_mesh_bytes(&bytes).unwrap();
+            assert_indices_bit_exact(&read.cpu.indices, &cpu.indices);
+            bytes
+        };
+        // 4 индекса (макс 3) → u8: VERT(20·4)+NRM(4·4)+IDXC(4·1)+TRIS+хедер.
+        let small = peek(&[0, 1, 2, 0, 2, 3]);
+        // Тот же меш в legacy-раскладке занимал бы 32·4+16·4+6·4 —
+        // квантованный файл с u8-индексами заметно меньше.
+        let small_legacy_equiv = 4 * 32 + 4 * 16 + 6 * 4 + 128;
+        assert!(small.len() < small_legacy_equiv, "{} vs {small_legacy_equiv}", small.len());
+
+        // Меш на 300 вершин (макс индекс 299) → u16.
+        let mut indices = Vec::new();
+        for i in 0..100u32 {
+            indices.extend([i * 3, i * 3 + 1, i * 3 + 2]);
+        }
+        peek(&indices);
+
+        // Меш на 70k вершин (макс индекс 69999) → u32.
+        let mut big_indices = vec![0u32, 1, 2];
+        big_indices.push(69999);
+        big_indices.extend([0, 2, 69999]);
+        let big = peek(&big_indices);
+        assert!(big.len() > 69999 * 20 / 1000, "файл не пустой");
+
+        // Прямая проверка ширины: читаем таблицу блоков из файла.
+        let widths = |indices: &[u32]| -> u64 {
+            let vertices: Vec<[f32; 8]> = (0..=indices.iter().copied().max().unwrap_or(0) as usize)
+                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+                .collect();
+            let cpu = CpuMesh { vertices, indices: indices.to_vec() };
+            let bytes = write_mesh_bytes("m", &cpu, None, None).unwrap();
+            let mut r = BinReader::new(&bytes);
+            read_magic_and_version(&mut r, GEM_MAGIC, "gem").unwrap();
+            let flags = r.u32().unwrap();
+            if flags & FLAG_IDX8 != 0 {
+                1
+            } else if flags & FLAG_IDX16 != 0 {
+                2
+            } else {
+                4
+            }
+        };
+        assert_eq!(widths(&[0, 1, 2]), 1, "мелкий меш — u8");
+        assert_eq!(widths(&big_indices), 4, "70k вершин — u32");
+    }
+
+    /// Блок TRIS: BVH читается из файла и рейкастит (этап 16f); у меша
+    /// без треугольников блока и флага нет.
+    #[test]
+    fn bvh_block_round_trip() {
+        let empty = CpuMesh { vertices: vec![], indices: vec![] };
+        let bytes = write_mesh_bytes("empty", &empty, None, None).unwrap();
+        let read = read_mesh_bytes(&bytes).unwrap();
+        assert!(read.bvh.is_none(), "пустой меш — без BVH");
+
+        let cpu = test_mesh();
+        let bytes = write_mesh_bytes("m", &cpu, None, None).unwrap();
+        let read = read_mesh_bytes(&bytes).unwrap();
+        let bvh = read.bvh.expect("BVH запечён");
+        let hit = bvh
+            .raycast(&read.cpu, glam::Vec3::new(0.1, 3.0, 0.2), glam::Vec3::NEG_Y)
+            .expect("хит");
+        // Точка внутри footprint'а куба — верхняя грань куба (y=0.5).
+        assert!((hit.t - 2.5).abs() < 1e-4, "t={}", hit.t);
+    }
+
+    /// Морф-таргеты (этап 16g): round-trip разреженных дельт и применение.
+    #[test]
+    fn morphs_round_trip_and_apply() {
+        let cpu = test_mesh();
+        let morphs = MorphTargets {
+            names: vec!["спайк".into(), "спад".into()],
+            deltas: vec![
+                vec![(0, [0.0, 1.0, 0.0]), (2, [0.5, 0.0, 0.0])],
+                vec![(0, [0.0, -2.0, 0.0])],
+            ],
+        };
+        let bytes = write_mesh_bytes("m", &cpu, None, Some(&morphs)).unwrap();
+        let read = read_mesh_bytes(&bytes).unwrap();
+        let m = read.morphs.expect("морфы прочитаны");
+        assert_eq!(m.names, morphs.names);
+        assert_eq!(m.deltas, morphs.deltas);
+
+        // Применение: вес 1 первого морфа поднимает вершину 0.
+        let spiked = m.apply(&cpu, &[1.0, 0.0]);
+        assert!((spiked.vertices[0][1] - (cpu.vertices[0][1] + 1.0)).abs() < 1e-6);
+        // Веса короче списка — остальные нулевые; вершина 2 сдвинута.
+        let both = m.apply(&cpu, &[0.5]);
+        assert!((both.vertices[2][0] - (cpu.vertices[2][0] + 0.25)).abs() < 1e-6);
+        assert!((both.vertices[0][1] - (cpu.vertices[0][1] + 0.5)).abs() < 1e-6);
+    }
+
+    /// Дельта морфа вне диапазона вершин отвергается на записи.
+    #[test]
+    fn morph_out_of_range_is_rejected() {
+        let cpu = test_mesh();
+        let morphs = MorphTargets {
+            names: vec!["битый".into()],
+            deltas: vec![vec![(999_999, [0.0, 1.0, 0.0])]],
+        };
+        let err = write_mesh_bytes("m", &cpu, None, Some(&morphs)).unwrap_err();
+        assert!(err.contains("999999"), "{err}");
     }
 
     #[test]
@@ -875,22 +1286,29 @@ mod tests {
                 skeleton_uid: 0,
                 skeleton_path: "s.gesk".into(),
             }),
+            None,
         )
         .unwrap_err();
         assert!(err.contains("не выровнены"), "{err}");
     }
 
-    /// Большой однородный меш обязан сжаться: LZ4-блоки реально используются.
+    /// Большой однородный меш обязан сжаться: квантование нормалей, узкие
+    /// индексы и LZ4 вместе дают файл вдвое меньше legacy-раскладки.
     #[test]
     fn big_mesh_lz4_blocks_shrink_file() {
         let vertices: Vec<[f32; 8]> = (0..8192).map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]).collect();
         let indices: Vec<u32> = (0..16384).map(|i| i % 8192).collect();
         let cpu = CpuMesh { vertices, indices };
-        let bytes = write_mesh_bytes("big", &cpu, None).unwrap();
+        let bytes = write_mesh_bytes("big", &cpu, None, None).unwrap();
+        // Legacy: 32 Б/вершину + 4 Б/индекс; сейчас: 20+4 Б/вершину + 2 Б/индекс.
         let raw_size = 8192 * 32 + 16384 * 4 + 128;
-        assert!(bytes.len() < raw_size, "файл {} Б не меньше сырых {raw_size} Б", bytes.len());
+        assert!(
+            bytes.len() * 2 < raw_size,
+            "файл {} Б не вдвое меньше сырых {raw_size} Б",
+            bytes.len()
+        );
         let read = read_mesh_bytes(&bytes).unwrap();
-        assert_vertices_bit_exact(&read.cpu.vertices, &cpu.vertices);
+        assert_vertices_round_trip(&read.cpu.vertices, &cpu.vertices);
     }
 
     fn test_skeleton() -> Skeleton {
@@ -1046,7 +1464,7 @@ mod tests {
 
     #[test]
     fn wrong_magic_is_error() {
-        let mut bytes = write_mesh_bytes("m", &test_mesh(), None).unwrap();
+        let mut bytes = write_mesh_bytes("m", &test_mesh(), None, None).unwrap();
         bytes[0..4].copy_from_slice(b"NOPE");
         let err = read_mesh_bytes(&bytes).unwrap_err();
         assert!(err.contains("магия"), "{err}");
@@ -1056,7 +1474,7 @@ mod tests {
 
     #[test]
     fn unknown_version_is_error() {
-        let mut bytes = write_mesh_bytes("m", &test_mesh(), None).unwrap();
+        let mut bytes = write_mesh_bytes("m", &test_mesh(), None, None).unwrap();
         bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
         let err = read_mesh_bytes(&bytes).unwrap_err();
         assert!(err.contains("версия 2"), "{err}");
@@ -1064,7 +1482,7 @@ mod tests {
 
     #[test]
     fn truncated_file_is_error() {
-        let bytes = write_mesh_bytes("m", &test_mesh(), None).unwrap();
+        let bytes = write_mesh_bytes("m", &test_mesh(), None, None).unwrap();
         let cut = &bytes[..bytes.len() / 2];
         assert!(read_mesh_bytes(cut).is_err(), "обрыв обязан ловиться");
         let skel = write_skeleton_bytes(&test_skeleton(), &test_clips()).unwrap();
@@ -1122,7 +1540,7 @@ mod tests {
     /// сверка размеров payload отсекает их до Vec::with_capacity.
     #[test]
     fn absurd_counts_are_rejected() {
-        let mut bytes = write_mesh_bytes("m", &test_mesh(), None).unwrap();
+        let mut bytes = write_mesh_bytes("m", &test_mesh(), None, None).unwrap();
         // vertex_count в header: magic+version+flags (12) + str (4+1).
         let vc_off = 4 + 4 + 4 + 4 + 1;
         let start = u32::from_le_bytes(bytes[vc_off..vc_off + 4].try_into().unwrap());
@@ -1137,7 +1555,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ge_gem_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let cpu = test_mesh();
-        write_mesh(&dir.join("m.gem"), "m", &cpu, None).unwrap();
+        write_mesh(&dir.join("m.gem"), "m", &cpu, None, None).unwrap();
         write_skeleton(&dir.join("m.gesk"), &test_skeleton(), &test_clips()).unwrap();
         let mesh = read_mesh(&dir.join("m.gem")).unwrap();
         assert_eq!(mesh.name, "m");

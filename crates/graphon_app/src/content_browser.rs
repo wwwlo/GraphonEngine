@@ -1159,17 +1159,8 @@ fn import_one(world: &mut World, src: &Path) -> bool {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
             if is_gem(&dest) {
                 match crate::gem_convert::load_gem_full(&dest) {
-                    Ok((cpu, skin)) => {
-                        let mut meshes = Arc::make_mut(&mut world.meshes);
-                        let key = format!("file:{rel}");
-                        match skin {
-                            Some(skin) => {
-                                meshes.push_skinned(key, cpu, skin);
-                            }
-                            None => {
-                                meshes.push(key, cpu);
-                            }
-                        }
+                    Ok(lm) => {
+                        Arc::make_mut(&mut world.meshes).push_full(format!("file:{rel}"), lm);
                     }
                     Err(e) => {
                         log::warn!("импорт {rel}: {e}");
@@ -1199,9 +1190,17 @@ fn import_one(world: &mut World, src: &Path) -> bool {
             let meshes = Arc::make_mut(&mut world.meshes);
             for n in &names {
                 match crate::gltf::load_gltf_mesh(mesh_src.to_str().unwrap_or_default(), Some(n)) {
-                    Ok(cpu) => {
+                    Ok((cpu, morphs)) => {
                         let key = format!("file:{rel}#{n}");
-                        meshes.push(key, cpu);
+                        meshes.push_full(
+                            key,
+                            graphon_render::mesh::LoadedMesh {
+                                cpu,
+                                skin: None,
+                                morphs: morphs.map(std::sync::Arc::new),
+                                bvh: None,
+                            },
+                        );
                     }
                     Err(e) => log::warn!("импорт {rel}#{n}: {e}"),
                 }
@@ -1566,14 +1565,15 @@ fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
             let file = it.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let rel_gem = if parent.is_empty() { file } else { format!("{parent}/{file}") };
             let key = format!("file:{rel_gem}");
-            match &it.skin {
-                Some(skin) => {
-                    meshes.push_skinned(key, it.cpu.clone(), skin.clone());
-                }
-                None => {
-                    meshes.push(key, it.cpu.clone());
-                }
-            }
+            meshes.push_full(
+                key,
+                graphon_render::mesh::LoadedMesh {
+                    cpu: it.cpu.clone(),
+                    skin: it.skin.clone(),
+                    morphs: it.morphs.clone(),
+                    bvh: None,
+                },
+            );
         }
     }
     world.rescan_assets();

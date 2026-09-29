@@ -37,6 +37,7 @@ pub mod resources;
 pub mod snapshot;
 pub mod stage;
 pub mod textures;
+pub mod tri_bvh;
 
 pub use debug_view::DebugView;
 pub use snapshot::RenderSnapshot;

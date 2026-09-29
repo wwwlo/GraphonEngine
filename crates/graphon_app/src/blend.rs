@@ -436,6 +436,7 @@ pub fn load_blend_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String
     let path = resolved.to_str().unwrap_or(path);
     let glb = ensure_glb(Path::new(path))?;
     crate::gltf::load_gltf_mesh(glb.to_str().unwrap_or_default(), name)
+        .map(|(cpu, _morphs)| cpu)
         .map_err(|e| e.replace(&format!("glTF {}:", glb.display()), &format!("Blender {path}:")))
 }
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3, vec3};
 
 use graphon_render::anim::AnimationController;
-use graphon_render::mesh::{CpuMesh, MeshId, MeshLibrary, SkinAsset};
+use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary, SkinAsset};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, InstanceSnapshot, LightSnapshot,
@@ -431,14 +431,12 @@ impl Rng {
 /// ([`crate::gem_convert`]). Единая точка: сцена .ges и редактор кладут в
 /// библиотеку через неё, формат ссылок один — "file:путь#имя".
 pub(crate) fn load_file_mesh(r#ref: &str) -> Result<(String, CpuMesh), String> {
-    load_file_mesh_full(r#ref).map(|(name, cpu, _)| (name, cpu))
+    load_file_mesh_full(r#ref).map(|(name, lm)| (name, lm.cpu))
 }
 
-/// Полная версия диспетчера (этап 13a): меш со скином возвращает ещё и
-/// SkinAsset (скелет + клипы + JOINTS/WEIGHTS), статичный — None.
-pub(crate) fn load_file_mesh_full(
-    r#ref: &str,
-) -> Result<(String, CpuMesh, Option<SkinAsset>), String> {
+/// Полная версия диспетчера (этапы 13a/16e–16g): `LoadedMesh` — геометрия,
+/// скин, морфы и запечённый BVH.
+pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), String> {
     let rest = r#ref
         .strip_prefix("file:")
         .ok_or_else(|| format!("«{}»: не file-ссылка", r#ref))?;
@@ -449,16 +447,43 @@ pub(crate) fn load_file_mesh_full(
     let resolved = crate::gltf::resolve_asset_path(path_str);
     let lower = path_str.to_ascii_lowercase();
     if lower.ends_with(".gem") {
-        let (cpu, skin) = crate::gem_convert::load_gem_full(&resolved)?;
-        return Ok((r#ref.to_string(), cpu, skin));
+        let lm = crate::gem_convert::load_gem_full(&resolved)?;
+        return Ok((r#ref.to_string(), lm));
     }
     if lower.ends_with(".blend") {
         let glb = crate::blend::ensure_glb(&resolved)?;
         return crate::gem_convert::load_via_gem(&resolved, &glb, name)
-            .map(|(cpu, skin)| (r#ref.to_string(), cpu, skin));
+            .map(|lm| (r#ref.to_string(), lm));
     }
     crate::gem_convert::load_via_gem(&resolved, &resolved, name)
-        .map(|(cpu, skin)| (r#ref.to_string(), cpu, skin))
+        .map(|lm| (r#ref.to_string(), lm))
+}
+
+/// GRAPHON_MORPH="индекс:вес,…" (этап 16g, диагностика): статически запечь
+/// веса морф-таргетов в геометрию при загрузке — визуальный смоук морфов
+/// без GPU-пути (анимация весов — будущий этап).
+fn bake_env_morphs(loaded: &mut LoadedMesh) {
+    let Ok(spec) = std::env::var("GRAPHON_MORPH") else {
+        return;
+    };
+    let Some(morphs) = loaded.morphs.clone() else {
+        return;
+    };
+    let mut weights = vec![0.0f32; morphs.names.len()];
+    for pair in spec.split(',') {
+        let Some((idx, w)) = pair.split_once(':') else {
+            continue;
+        };
+        if let (Ok(i), Ok(w)) = (idx.trim().parse::<usize>(), w.trim().parse::<f32>()) {
+            if i < weights.len() {
+                weights[i] = w;
+            }
+        }
+    }
+    if weights.iter().any(|&w| w != 0.0) {
+        loaded.cpu = morphs.apply(&loaded.cpu, &weights);
+        log::info!("GRAPHON_MORPH: запечены веса {weights:?} ({:?})", morphs.names);
+    }
 }
 
 impl World {
@@ -601,21 +626,16 @@ impl World {
         let mut library = MeshLibrary::procedural();
         for mesh_ref in scene.file_mesh_refs() {
             match load_file_mesh_full(mesh_ref) {
-                Ok((name, cpu, skin)) => {
+                Ok((name, mut loaded)) => {
+                    bake_env_morphs(&mut loaded);
                     log::info!(
-                        "меш «{name}»: {} вершин, {} индексов{}",
-                        cpu.vertices.len(),
-                        cpu.indices.len(),
-                        if skin.is_some() { ", скин" } else { "" }
+                        "меш «{name}»: {} вершин, {} индексов{}{}",
+                        loaded.cpu.vertices.len(),
+                        loaded.cpu.indices.len(),
+                        if loaded.skin.is_some() { ", скин" } else { "" },
+                        if loaded.morphs.is_some() { ", морфы" } else { "" }
                     );
-                    match skin {
-                        Some(skin) => {
-                            library.push_skinned(name, cpu, skin);
-                        }
-                        None => {
-                            library.push(name, cpu);
-                        }
-                    }
+                    library.push_full(name, loaded);
                 }
                 Err(e) => log::warn!("{e} — объект получит куб-заглушку"),
             }
@@ -897,8 +917,14 @@ impl World {
         for key in &keys {
             let Some(id) = self.meshes.id_of(key) else { continue };
             match load_file_mesh_full(key) {
-                Ok((_, cpu, skin)) => {
-                    if Arc::make_mut(&mut self.meshes).replace(id, cpu, skin) {
+                Ok((_, lm)) => {
+                    if Arc::make_mut(&mut self.meshes).replace_full(
+                        id,
+                        lm.cpu,
+                        lm.skin,
+                        lm.morphs,
+                        lm.bvh,
+                    ) {
                         replaced += 1;
                     }
                 }

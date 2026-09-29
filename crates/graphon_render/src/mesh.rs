@@ -13,6 +13,7 @@ use std::sync::Arc;
 use wgpu::{Buffer, BufferUsages, Device, VertexBufferLayout, VertexAttribute, VertexFormat, VertexStepMode};
 
 use crate::anim::{Clip, Skeleton};
+use crate::tri_bvh::TriBvh;
 
 /// Хэндл меша — индекс в [`MeshLibrary`]. Процедурные слоты стабильны:
 /// 0 = plane (земля-шахматка, неявная в прокси), 1 = cube (юнит-куб),
@@ -45,6 +46,50 @@ pub struct SkinAsset {
     pub clips: Arc<Vec<Clip>>,
 }
 
+/// Морф-таргеты (этап 16g): разреженные дельты позиций по вершинам меша
+/// (MORPH_TARGET_POSITION glTF; дельты нормалей/тангентов движок не читает
+/// — вершинный формат фиксирован). Имена — «morph_N», если glTF не дал
+/// своих (targetNames).
+#[derive(Clone, Debug, Default)]
+pub struct MorphTargets {
+    pub names: Vec<String>,
+    /// По морфу: (индекс вершины, дельта позиции) — нулевые дельты
+    /// отброшены при импорте.
+    pub deltas: Vec<Vec<(u32, [f32; 3])>>,
+}
+
+impl MorphTargets {
+    /// base + Σ wᵢ·deltaᵢ. Веса короче списка морфов — нулевые; вершины
+    /// вне диапазона (битые дельты) пропускаются.
+    pub fn apply(&self, base: &CpuMesh, weights: &[f32]) -> CpuMesh {
+        let mut out = base.clone();
+        for (mi, w) in weights.iter().enumerate() {
+            let Some(deltas) = self.deltas.get(mi) else { break };
+            if *w == 0.0 {
+                continue;
+            }
+            for &(vi, d) in deltas {
+                if let Some(v) = out.vertices.get_mut(vi as usize) {
+                    v[0] += w * d[0];
+                    v[1] += w * d[1];
+                    v[2] += w * d[2];
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Полный результат загрузчика меша (этапы 16e–16g): геометрия + скин +
+/// морфы + запечённый BVH (.gem несёт все четыре; glTF-пути — без BVH).
+#[derive(Debug)]
+pub struct LoadedMesh {
+    pub cpu: CpuMesh,
+    pub skin: Option<SkinAsset>,
+    pub morphs: Option<Arc<MorphTargets>>,
+    pub bvh: Option<TriBvh>,
+}
+
 /// Один меш библиотеки: геометрия + предвычисленные границы.
 #[derive(Clone)]
 pub struct MeshAsset {
@@ -61,6 +106,10 @@ pub struct MeshAsset {
     pub aabb_max: [f32; 3],
     /// Скин (этап 13a): None — статичный меш.
     pub skin: Option<SkinAsset>,
+    /// Морф-таргеты (этап 16g): None — меш без морфов.
+    pub morphs: Option<Arc<MorphTargets>>,
+    /// Запечённый треугольный BVH (этап 16f): приходит из .gem; CPU-рейкаст.
+    pub bvh: Option<TriBvh>,
     /// Поколение контента (этап 15c): растёт при replace — рендер по нему
     /// перезаливает GPU-буферы (реимпорт ассета на месте, MeshId стабилен).
     pub generation: u64,
@@ -103,6 +152,8 @@ impl MeshLibrary {
             aabb_min,
             aabb_max,
             skin: None,
+            morphs: None,
+            bvh: None,
             generation: 0,
         });
         MeshId(self.assets.len() as u32 - 1)
@@ -111,11 +162,26 @@ impl MeshLibrary {
     /// Замена контента на месте (этап 15c, реимпорт ассета): MeshId и имя
     /// стабильны — инстансы/аниматоры/префабы не ремапятся, рендер
     /// перезаливает буферы по выросшему поколению. false — id вне библиотеки.
+    /// Морфы/BVH сбрасываются — полная версия ниже.
     pub fn replace(&mut self, id: MeshId, cpu: CpuMesh, skin: Option<SkinAsset>) -> bool {
+        self.replace_full(id, cpu, skin, None, None)
+    }
+
+    /// Полная замена (этап 16g): реимпорт несёт морфы и BVH из .gem.
+    pub fn replace_full(
+        &mut self,
+        id: MeshId,
+        cpu: CpuMesh,
+        skin: Option<SkinAsset>,
+        morphs: Option<Arc<MorphTargets>>,
+        bvh: Option<TriBvh>,
+    ) -> bool {
         let Some(asset) = self.assets.get_mut(id.0 as usize) else { return false };
         let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
         asset.cpu = cpu;
         asset.skin = skin;
+        asset.morphs = morphs;
+        asset.bvh = bvh;
         asset.bounds_center = center;
         asset.bounds_radius = radius;
         asset.aabb_min = aabb_min;
@@ -129,6 +195,21 @@ impl MeshLibrary {
         let id = self.push(name, cpu);
         if let Some(asset) = self.assets.get_mut(id.0 as usize) {
             asset.skin = Some(skin);
+        }
+        id
+    }
+
+    /// Полное добавление (этапы 16e–16g): скин + морфы + запечённый BVH.
+    pub fn push_full(
+        &mut self,
+        name: String,
+        loaded: LoadedMesh,
+    ) -> MeshId {
+        let id = self.push(name, loaded.cpu);
+        if let Some(asset) = self.assets.get_mut(id.0 as usize) {
+            asset.skin = loaded.skin;
+            asset.morphs = loaded.morphs;
+            asset.bvh = loaded.bvh;
         }
         id
     }
