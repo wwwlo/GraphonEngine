@@ -84,6 +84,8 @@ pub fn default_stages() -> Vec<Stage> {
         // в композите до тонмапа.
         Stage { name: "bloom_down", run: crate::passes::bloom::run_down },
         Stage { name: "bloom_up", run: crate::passes::bloom::run_up },
+        // Автоэкспозиция (Beautify): замер и адаптация до композита.
+        Stage { name: "exposure", run: crate::passes::exposure::run },
         Stage { name: "post_composite", run: crate::passes::post::run_composite },
         Stage { name: "cas_sharpen", run: crate::passes::post::run_cas },
         Stage { name: "blit_to_swapchain", run: crate::passes::blit::run },
@@ -218,7 +220,7 @@ fn build_frame_uniform(
 
 /// PostParams → плоский f32-массив (56 × f32 = 224 Б, побайтно зеркалит
 /// struct PostParams в shaders/composite.wgsl; 14 × vec4).
-fn build_post_params(p: &crate::snapshot::PostSettingsSnapshot) -> Vec<f32> {
+fn build_post_params(p: &crate::snapshot::PostSettingsSnapshot, dt: f32) -> Vec<f32> {
     let mut u = Vec::with_capacity(56);
     fn v4(u: &mut Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
         u.extend_from_slice(&[x, y, z, w]);
@@ -228,7 +230,7 @@ fn build_post_params(p: &crate::snapshot::PostSettingsSnapshot) -> Vec<f32> {
     v4(&mut u, p.flare_intensity, p.flare_ghosts, p.flare_halo, p.flare_occlusion);
     v4(&mut u, p.dirt_strength, 0.0, 0.0, 0.0);
     v4(&mut u, p.dof_focus_dist, p.dof_range, p.dof_max_coc, p.dof_radius);
-    v4(&mut u, p.auto_exposure, p.exposure_key, p.metering_center, 0.0);
+    v4(&mut u, p.auto_exposure, p.exposure_key, p.metering_center, dt);
     v4(&mut u, p.exposure_min, p.exposure_max, p.adapt_speed_up, p.adapt_speed_down);
     v4(&mut u, p.saturation, p.contrast, p.temperature, 0.0);
     v4(&mut u, p.ca_strength, p.grain_intensity, p.grain_size, p.pixelate);
@@ -548,6 +550,8 @@ pub struct Renderer {
     pt_prev_key: Option<u64>,
     /// Масштаб внутреннего рендера (фаза 3: апскейл; 1.0 = натив).
     render_scale: f32,
+    /// Время прошлого кадра (dt для адаптации автоэкспозиции).
+    prev_time_s: f32,
     /// Оффскрин-превью мешей для Content Browser (этап 9c), лениво.
     preview: Option<crate::preview::Preview>,
     /// Мини-Renderer превью материал-шаров (SG7d): полный конвейер на 128²,
@@ -582,6 +586,7 @@ impl Renderer {
             prev_csm: None,
             pt_prev_key: None,
             render_scale: scale,
+            prev_time_s: 0.0,
             preview: None,
             sg_preview: None,
         }
@@ -902,7 +907,10 @@ impl Renderer {
         );
 
         // Параметры пост-стека (Beautify-каталог): единый uniform-буфер.
-        let post_params = build_post_params(&snapshot.post);
+        // dt кадра — скорость адаптации автоэкспозиции (первый кадр: от нуля).
+        let dt = (snapshot.time_s - self.prev_time_s).max(1e-3);
+        self.prev_time_s = snapshot.time_s;
+        let post_params = build_post_params(&snapshot.post, dt);
         queue.write_buffer(
             &self.resources.post_params_buffer,
             0,

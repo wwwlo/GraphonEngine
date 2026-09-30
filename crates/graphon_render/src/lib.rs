@@ -16,6 +16,7 @@ pub mod preview;
 pub mod passes {
     pub mod blit;
     pub mod bloom;
+    pub mod exposure;
     pub mod cull;
     pub mod decals;
     pub mod forward;
@@ -82,6 +83,7 @@ mod tests {
                 "shader_post",
                 "bloom_down",
                 "bloom_up",
+                "exposure",
                 "post_composite",
                 "cas_sharpen",
                 "blit_to_swapchain",

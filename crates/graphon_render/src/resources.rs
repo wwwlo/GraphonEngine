@@ -11,7 +11,7 @@ use wgpu::{
     BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent, BlendState, Buffer,
     BufferBinding, BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState,
     ColorWrites, CompareFunction, DepthStencilState, Device, Extent3d, FilterMode, FragmentState,
-    MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
+    ComputePipeline, ComputePipelineDescriptor, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, Queue,
     ShaderModuleDescriptor, ShaderSource, Texture, TextureDescriptor, TextureDimension,
     TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
@@ -164,6 +164,14 @@ fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
         label: Some(label),
         source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolved)),
     })
+}
+
+/// Начальное состояние автоэкспозиции: adapted = 1.0 (нейтраль первого кадра).
+fn exposure_buffer_mapped_init(buffer: &Buffer) {
+    let mut data = buffer.get_mapped_range_mut(0..16).unwrap();
+    data.copy_from_slice(&[1.0f32.to_ne_bytes(), [0; 4], [0; 4], [0; 4]].concat());
+    drop(data);
+    buffer.unmap();
 }
 
 fn uniform_buffer(device: &Device, label: &str, size: u64) -> Buffer {
@@ -549,6 +557,8 @@ struct RtGroups {
     /// d0..d3; up — (узкий слой, слой своего размера) для up3..up0.
     bloom_down: [BindGroup; 6],
     bloom_up: [BindGroup; 4],
+    /// Автоэкспозиция: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
+    exposure: [BindGroup; 2],
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -577,6 +587,7 @@ struct RtLayouts<'a> {
     glass: &'a BindGroupLayout,
     particles: &'a BindGroupLayout,
     bloom: &'a BindGroupLayout,
+    exposure: &'a BindGroupLayout,
 }
 
 /// Скомпилированный surface-вариант шейдер-графа (SG2). Ошибка валидации
@@ -640,6 +651,7 @@ pub struct FrameResources {
     bgl_sky: BindGroupLayout,
     bgl_composite: BindGroupLayout,
     bgl_bloom: BindGroupLayout,
+    bgl_exposure: BindGroupLayout,
     bgl_blit: BindGroupLayout,
     #[allow(dead_code)]
     bgl_sg_post: BindGroupLayout,
@@ -694,6 +706,7 @@ pub struct FrameResources {
     pub bloom_down0_pipeline: RenderPipeline,
     pub bloom_down_pipeline: RenderPipeline,
     pub bloom_up_pipeline: RenderPipeline,
+    pub exposure_pipeline: ComputePipeline,
     pub decal_pipeline: RenderPipeline,
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
     pub fog_apply_pipeline: RenderPipeline,
@@ -730,6 +743,7 @@ pub struct FrameResources {
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
     pub post_params_buffer: Buffer,
+    pub exposure_buffer: Buffer,
     pub cluster_buffer: Buffer,
     pub gi_proxy_buffer: Buffer,
     /// Вместимость gi_proxy_buffer (байт); растёт по требованию.
@@ -1128,6 +1142,16 @@ impl FrameResources {
                 color_tex(14, true), // pt_display_pol_b (пост-полировка, флаг shadows.w)
                 color_tex(16, true), // bloom up0 (½-res, пост-стек Beautify)
                 BindGroupLayoutEntry {
+                    binding: 17,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: BindingType::Texture {
@@ -1221,6 +1245,39 @@ impl FrameResources {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        // Автоэкспозиция: TAA-выход + сэмплер + состояние (storage rw).
+        let bgl_exposure = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl exposure"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
+                    },
                     count: None,
                 },
             ],
@@ -2218,6 +2275,18 @@ impl FrameResources {
             cache: None,
         });
 
+        // Автоэкспозиция (Beautify): compute-редукция средней яркости.
+        let exposure_shader =
+            shader(device, "exposure.wgsl", include_str!("../../../shaders/exposure.wgsl"));
+        let exposure_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("eye adaptation"),
+            layout: Some(&pl(&[Some(&bgl_frame_compute), Some(&bgl_exposure)])),
+            module: &exposure_shader,
+            entry_point: Some("cs_exposure"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
         // Декаль: blend по альфе в GBuffer0, остальные MRT не трогает.
         let decal_alpha = BlendState {
             color: BlendComponent {
@@ -2757,6 +2826,15 @@ impl FrameResources {
         let frame_buffer = uniform_buffer(device, "frame uniform", FRAME_UNIFORM_SIZE);
         let lights_buffer = uniform_buffer(device, "lights uniform", LIGHTS_UNIFORM_SIZE);
         let post_params_buffer = uniform_buffer(device, "post params", POST_PARAMS_SIZE);
+        // Состояние автоэкспозиции (adapted живёт между кадрами; ресайз не
+        // пересоздаёт — адаптация не рвётся).
+        let exposure_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("exposure state"),
+            size: 16,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        exposure_buffer_mapped_init(&exposure_buffer);
         let cluster_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("light clusters"),
             size: CLUSTER_BUFFER_SIZE,
@@ -3059,6 +3137,7 @@ impl FrameResources {
             &cull_buffer,
             &particle_buffer,
             &particle_params_buffer,
+            &exposure_buffer,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -3084,6 +3163,7 @@ impl FrameResources {
                 glass: &bgl_glass,
                 particles: &bgl_particles,
                 bloom: &bgl_bloom,
+                exposure: &bgl_exposure,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -3111,6 +3191,7 @@ impl FrameResources {
             bgl_sky,
             bgl_composite,
             bgl_bloom,
+            bgl_exposure,
             bgl_blit,
             bgl_sg_post,
             bgl_ssao,
@@ -3148,6 +3229,7 @@ impl FrameResources {
             bloom_down0_pipeline,
             bloom_down_pipeline,
             bloom_up_pipeline,
+            exposure_pipeline,
             blit_pipeline,
             ssao_pipeline,
             taa_pipeline,
@@ -3178,6 +3260,7 @@ impl FrameResources {
             frame_buffer,
             lights_buffer,
             post_params_buffer,
+            exposure_buffer,
             cluster_buffer,
             gi_proxy_buffer,
             gi_proxy_capacity: GI_PROXY_BUFFER_SIZE,
@@ -3258,6 +3341,7 @@ impl FrameResources {
         cull_buffer: &Buffer,
         particle_buffer: &Buffer,
         particle_params: &Buffer,
+        exposure_buffer: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -3286,6 +3370,7 @@ impl FrameResources {
             glass,
             particles: particles_bgl,
             bloom,
+            exposure,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
@@ -3466,6 +3551,7 @@ impl FrameResources {
             pt_display_pol: &'a TextureView,
             bloom: &'a TextureView,
             linear: &'a Sampler,
+            exposure_state: &'a Buffer,
         ) -> Vec<BindGroupEntry<'a>> {
             vec![
                 BindGroupEntry { binding: 0, resource: tex(view) },
@@ -3483,6 +3569,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 11, resource: tex(pt_display) },
                 BindGroupEntry { binding: 14, resource: tex(pt_display_pol) },
                 BindGroupEntry { binding: 16, resource: tex(bloom) },
+                BindGroupEntry { binding: 17, resource: exposure_state.as_entire_binding() },
             ]
         }
         // Теневая история — та же, что читает light-пасс этого паритета:
@@ -3506,6 +3593,7 @@ impl FrameResources {
                 &rt.pt_display_pol_b,
                 &rt.bloom_u0,
                 linear,
+                exposure_buffer,
             ),
         });
         let composite_b = device.create_bind_group(&BindGroupDescriptor {
@@ -3527,6 +3615,7 @@ impl FrameResources {
                 &rt.pt_display_pol_b,
                 &rt.bloom_u0,
                 linear,
+                exposure_buffer,
             ),
         });
         // Bloom (Beautify): down — [0,1] выход TAA по паритету (как читает
@@ -3561,6 +3650,23 @@ impl FrameResources {
                     BindGroupEntry { binding: 0, resource: tex(&bloom_up_src[j]) },
                     BindGroupEntry { binding: 1, resource: tex(&bloom_up_add[j]) },
                     BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
+                ],
+            })
+        });
+        // Автоэкспозиция: [0] пари 0 (источник taa_b — как у композита),
+        // [1] пари 1 (taa_a); состояние общее.
+        let exposure_src = [&rt.taa_b, &rt.taa_a];
+        let exposure_groups: [BindGroup; 2] = std::array::from_fn(|p| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("exposure"),
+                layout: exposure,
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: tex(&exposure_src[p]) },
+                    BindGroupEntry { binding: 1, resource: BindingResource::Sampler(linear) },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: exposure_buffer.as_entire_binding(),
+                    },
                 ],
             })
         });
@@ -3704,6 +3810,7 @@ impl FrameResources {
             particles,
             bloom_down: bloom_down_groups,
             bloom_up: bloom_up_groups,
+            exposure: exposure_groups,
         }
     }
 
@@ -4253,6 +4360,7 @@ impl FrameResources {
                 &self.cull_buffer,
                 &self.particle_buffer,
                 &self.particle_params_buffer,
+                &self.exposure_buffer,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
@@ -4278,6 +4386,7 @@ impl FrameResources {
                     glass: &self.bgl_glass,
                     particles: &self.bgl_particles,
                     bloom: &self.bgl_bloom,
+                    exposure: &self.bgl_exposure,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -4956,6 +5065,11 @@ impl FrameResources {
     }
 
     /// Композит-группа по паритету (читает выход TAA этого кадра).
+    /// Автоэкспозиция: группа по паритету (источник — выход TAA).
+    pub fn exposure_group(&self, parity: u32) -> &BindGroup {
+        &self.groups.exposure[parity as usize]
+    }
+
     /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..5] мипы.
     pub fn bloom_down_group(&self, idx: usize) -> &BindGroup {
         &self.groups.bloom_down[idx]

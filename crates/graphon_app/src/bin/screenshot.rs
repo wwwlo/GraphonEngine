@@ -161,6 +161,13 @@ fn main() {
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
         }
+        // GRAPHON_AUTOEXPOSURE=1 — автоэкспозиция (0 = ручная, дефолт).
+        if let Ok(v) = std::env::var("GRAPHON_AUTOEXPOSURE") {
+            world.post.auto_exposure = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_EXPOSURE_KEY") {
+            world.post.exposure_key = v.parse::<f32>().unwrap_or(0.18);
+        }
         // GRAPHON_BLOOM=0 — выключить; =N — интенсивность (A/B пост-стека).
         if let Ok(v) = std::env::var("GRAPHON_BLOOM") {
             world.post.bloom_intensity = v.parse::<f32>().unwrap_or(0.0);

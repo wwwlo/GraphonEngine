@@ -21,6 +21,14 @@
 @group(1) @binding(14) var pt_display_pol: texture_2d<f32>;
 // Bloom up0 (½-res, пост-стек Beautify): адд в HDR до тонмапа, только mode 0.
 @group(1) @binding(16) var bloom_tex: texture_2d<f32>;
+// Состояние автоэкспозиции (adapted пишет compute-стадия exposure).
+struct ExposureState {
+    adapted: f32,
+    pad0: f32,
+    pad1: f32,
+    pad2: f32,
+}
+@group(1) @binding(17) var<storage, read> exposure_state: ExposureState;
 
 // ACES fitted (Stephen Hill, fit for RRT+ODT). Аргументы mat3x3f — столбцы
 // GLSL-листинга Hill: сумма столбцов = (1,1,1), серое остаётся серым на всех
@@ -134,7 +142,8 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     // mode — frame.params.y; нумерация задана в debug_view.rs (DebugView::mode):
     //   Кадр 0–5, Геометрия 6–8, Тени 9–10, GI 11–16, Трассировка 17–18.
     let mode = i32(frame.params.y + 0.5);
-    let exposure = frame.params.z;
+    // Автоэкспозиция (Beautify): адаптированное значение вместо ручного.
+    let exposure = select(frame.params.z, exposure_state.adapted, post.exposure.x > 0.5);
     let hdr = textureSampleLevel(light_buffer, linear_sampler, in.uv, 0).rgb;
 
     var color = vec3f(0.0);
