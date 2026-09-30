@@ -20,10 +20,16 @@
 @group(1) @binding(2) var scene_color: texture_2d<f32>; // копия LightBuffer до стекла
 @group(1) @binding(3) var g_depth: texture_depth_2d;
 @group(1) @binding(4) var linear_sampler: sampler;
+// Альбедо-массив материалов (SG3): декларация дублирует mesh.wgsl — слоты
+// g0b3/b4 уже заняты bgl_frame, раскладка не меняется. Нужен шейдер-графам
+// стекла (SampleTexture).
+@group(0) @binding(3) var material_tex: texture_2d_array<f32>;
+@group(0) @binding(4) var material_sampler: sampler;
 
 struct VsIn {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
 };
 
 struct GlassVsOut {
@@ -31,6 +37,7 @@ struct GlassVsOut {
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
     @location(2) @interpolate(flat) obj: u32,
+    @location(3) uv: vec2f,
 };
 
 @vertex
@@ -43,6 +50,7 @@ fn vs_glass(in: VsIn, @builtin(instance_index) ii: u32) -> GlassVsOut {
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
     out.obj = oi;
+    out.uv = in.uv;
     return out;
 }
 
@@ -139,5 +147,10 @@ fn fs_glass(in: GlassVsOut) -> @location(0) vec4f {
 
     // Шлик-смесь: на скользящих углах — зеркало, лоб — окно.
     let f = schlick_reflectance(max(dot(-unit_rd, n), 0.0), eta);
-    return vec4f(mix(refr_color, refl_color, f), 1.0);
+    // Шейдер-граф (SG3): блок заменяется кодогенератором; итог обязан
+    // определить sg_glass_color (дефолт — чистая смесь).
+    //%SG_BEGIN%
+    let sg_glass_color = mix(refr_color, refl_color, f);
+    //%SG_END%
+    return vec4f(sg_glass_color, 1.0);
 }

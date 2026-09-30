@@ -132,6 +132,7 @@ fn main() {
                             transmission: 0.0,
                             ior: 1.5,
                             texture: 0,
+                            shader: 0,
                         },
                         transparent: false,
                     },

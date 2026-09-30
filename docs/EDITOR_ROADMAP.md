@@ -833,3 +833,43 @@ Gameplay-raycast API отдельно от рендерного BVH. Панел�
 - **Остатки этапа**: box-select рамкой; перетаскивание гизмо всех
   выделенных (сейчас — только якорь); мультиселект пустышек/камер.
   **23b** (визуальные скрипты egui-snarl) — отдельный этап.
+
+## Этап SG1–SG6 — шейдер-графы — готов
+
+Ассеты `.gsg` (YAML + .meta uid), компиляция в WGSL, редактор на egui-snarl
+0.12. Спецификация и ловушки — `docs/SHADER_GRAPH.md`; кратко:
+
+- **SG1 модель+кодоген**: dataflow-DAG с типизированными портами (f32…vec4,
+  сплат скаляра), сшивка `let sg{id}_{порт}` в топопорядке по id, маркеры
+  `%SG_BEGIN%/%SG_END%` в mesh.wgsl (пустой граф ≡ дефолт), naga-валидация
+  до GPU; `.gsg` канонический round-trip (тесты trap-strings, демо через
+  `gsgdump`). Ловушка: WGSL не плюёт типы в `+`/`-` — сплат руками;
+  `#import` резолвить ДО naga/wgpu (у каждого своя копия резолва).
+- **SG2 surface-варианты**: флаг инстанса в `params2.z` → cs_cull исключает,
+  CPU-списки в хвосте cull-буфера (слоты 256 записей, 256Б-выравнивание),
+  `ShaderLibrary`-кэш по (uid, hash), ошибка компиляции = дефолтный пайплайн.
+  Тени целы: shadow-пасс рисует все инстансы прямым дро. Смоук-уроки:
+  голый `fract(uv.x*8)` в roughness давал зеркальные полосы и блик солнца
+  на всю грань; плоский emissive 0.21 выжигал LightBuffer (умножать на
+  albedo и лить слабо).
+- **SG3 стекло**: те же маркеры в glass.wgsl (туда добавлен uv в VsIn и
+  декларации material_tex g0b3/b4 — раскладка не менялась); класс графа
+  обязан совпадать с прозрачностью инстанса (extract зануляет чужой класс).
+- **SG4 пост**: стадия `shader_post` ПЕРЕД post_composite; источник —
+  выход TAA по паритету (НЕ light_buffer — композит читает taa_out!),
+  ping-pong post_a/post_b, последний граф пишет taa_out; одиночный —
+  через post_a + readback-блит (fmt HDR, не общий blit). GRAPHON_POST=0.
+- **SG5 ассеты**: MetaKind/AssetKind `ShaderGraph`, classify/subdir
+  `shader_graphs/`, тайлы с рисованной иконкой нод, DnD — назначить
+  выделенному (`Command::ShaderAssign`), Детали: строка «Граф» + Снять;
+  персистентность — `material.shader` в `.ges` (uid-ссылка), round-trip
+  тест. editor.rsLesson: `io.open('w')` усекает файл ДО падения write —
+  всегда писать после успешных замен (editor.rs восстановлен из git,
+  4665 строк, потерь нет).
+- **SG6 редактор**: окно Ctrl+G (GRAPHON_PANEL=shadergraph — смоук),
+  snarl-модель ↔ `ShaderGraph` пересборкой после кадра; undo — снапшоты
+  YAML (`Command::ShaderGraph`, слияние по rel); вкладка WGSL с ошибками
+  naga; сохранение канонического .gsg. egui-snarl 0.12 API: PinId — usize,
+  `PinInfo::with_fill`, viewer `connect(from: &OutPin, to: &InPin, snarl)`.
+- Тесты: 315 workspace (было 290+). Смоуки: A/B surface/glass/post PNG в
+  `artifacts/sg_ab/`, скриншот панели `ui_panel.png`.

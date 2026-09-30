@@ -78,4 +78,21 @@ pub fn run(ctx: &mut FrameContext) {
             ctx.resources.indirect_args_offset(m, true),
         );
     }
+
+    // Шейдер-графы стекла (SG3): прозрачные с кастомным tint кулл пропустил
+    // (из trans-списков) — рисуем по CPU-спискам вариантом графа; ошибка
+    // компиляции — дефолтный glass-пайплайн.
+    for gd in ctx.resources.glass_graph_draws() {
+        let variant = ctx.resources.surface_variant(gd.variant);
+        let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+        let pipeline = match &variant.glass {
+            Some(p) if variant.error.is_none() => p,
+            _ => &ctx.resources.glass_pipeline,
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_bind_group(1, ctx.resources.glass_group(), &[gd.byte_offset]);
+        pass.draw_indexed(0..gpu.index_count, 0, 0..gd.count);
+    }
 }

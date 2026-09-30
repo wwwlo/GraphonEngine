@@ -1,6 +1,7 @@
 //! Игровой мир graphon_app: тест-сцена фазы 1 и extract-снапшот.
 //! Симуляция ничего не знает о GPU — рендер получает только `extract()`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3, vec3};
@@ -385,6 +386,12 @@ pub struct World {
     pub play_cam: PlayCamera,
     /// Симулятор частиц (этап 17): runtime-состояние, не сериализуется.
     pub particle_sim: crate::particles::ParticleSimulator,
+    /// Шейдер-графы (SG2): загруженные .gsg по uid (загрузчик сцены/редактор;
+    /// смоук — GRAPHON_SHADER_GRAPH назначает граф всем меш-инстансам).
+    pub shader_graphs: HashMap<u64, graphon_render::ShaderGraph>,
+    /// Пост-графы кадра (SG4): упорядоченный список uid (смоук —
+    /// GRAPHON_POST_GRAPH=путь, повторяется = несколько в цепочке).
+    pub post_graph_uids: Vec<u64>,
     /// Готовый кадр частиц последнего шага update() (extract читает его;
     /// пауза замораживает кадр вместе с остальной симуляцией).
     particle_frame: crate::particles::ParticleFrame,
@@ -721,7 +728,96 @@ impl World {
         world.scene_path = path;
         world.asset_db = asset_db;
         world.apply_anim_env();
+        world.apply_shader_graph_env();
+        world.apply_post_graph_env();
         world
+    }
+
+    /// Смоук-хук пост-графов (SG4): GRAPHON_POST_GRAPH=путь[,путь…] —
+    /// цепочка fullscreen-эффектов до тонмапа. GRAPHON_POST=0 гасит.
+    fn apply_post_graph_env(&mut self) {
+        if std::env::var("GRAPHON_POST").as_deref() == Ok("0") {
+            return;
+        }
+        let Ok(list) = std::env::var("GRAPHON_POST_GRAPH") else {
+            return;
+        };
+        for path in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            match self.load_shader_graph(path) {
+                Ok(uid) => {
+                    let kind = self.shader_graphs.get(&uid).map(|g| g.kind);
+                    if kind == Some(graphon_render::SgKind::Post) {
+                        self.post_graph_uids.push(uid);
+                        log::info!("GRAPHON_POST_GRAPH: «{path}» в цепочке (uid {uid})");
+                    } else {
+                        log::warn!("GRAPHON_POST_GRAPH: «{path}» — не пост-граф ({kind:?})");
+                    }
+                }
+                Err(e) => log::warn!("GRAPHON_POST_GRAPH: {e}"),
+            }
+        }
+    }
+
+    /// Смоук-хук шейдер-графов (SG2): GRAPHON_SHADER_GRAPH=путь.gsg —
+    /// загрузить граф и назначить всем меш-инстансам (A/B-фототесты).
+    fn apply_shader_graph_env(&mut self) {
+        let Ok(path) = std::env::var("GRAPHON_SHADER_GRAPH") else {
+            return;
+        };
+        if path.trim().is_empty() {
+            return;
+        }
+        match self.load_shader_graph(&path) {
+            Ok(uid) => {
+                for o in &mut self.instances {
+                    o.instance.material.shader = uid;
+                }
+                log::info!(
+                    "GRAPHON_SHADER_GRAPH: «{path}» назначен всем {} инстансам (uid {uid})",
+                    self.instances.len()
+                );
+            }
+            Err(e) => log::warn!("GRAPHON_SHADER_GRAPH: {e}"),
+        }
+    }
+
+    /// Загрузка .gsg в мир (SG2): uid — из sidecar .meta (ensure_uid, единый
+    /// с будущей ассетной интеграцией SG5). Повторная загрузка того же пути
+    /// обновляет граф по тому же uid.
+    pub fn load_shader_graph(&mut self, path: &str) -> Result<u64, String> {
+        use crate::asset_ids::{MetaKind, ensure_uid};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::ShaderGraph)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let text = std::fs::read_to_string(&resolved)
+            .map_err(|e| format!("{path}: чтение: {e}"))?;
+        let graph = graphon_render::ShaderGraph::from_gsg_str(&text)
+            .map_err(|e| format!("{path}: {e}"))?;
+        self.shader_graphs.insert(uid, graph);
+        Ok(uid)
+    }
+
+    /// Обновить граф в мире из текста (undo/redo SG6: Command::ShaderGraph).
+    /// Путь — rel ассета; .meta даёт стабильный uid.
+    pub fn store_shader_graph(&mut self, path: &str, text: &str) -> Result<u64, String> {
+        use crate::asset_ids::{MetaKind, ensure_uid};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::ShaderGraph)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let graph = graphon_render::ShaderGraph::from_gsg_str(text)
+            .map_err(|e| format!("{path}: {e}"))?;
+        self.shader_graphs.insert(uid, graph);
+        self.touch();
+        Ok(uid)
+    }
+
+    /// Назначить шейдер-граф меш-инстансу по индексу (панель/Details, SG5).
+    /// uid = 0 — снять граф (дефолтная поверхность).
+    pub fn assign_shader_graph(&mut self, instance: usize, uid: u64) {
+        if let Some(o) = self.instances.get_mut(instance) {
+            o.instance.material.shader = uid;
+            self.touch();
+        }
     }
 
     /// Плейбек-переключатели из env (этап 13d; вызывается только из new()).
@@ -961,6 +1057,8 @@ impl World {
             particles_enabled: true,
             particles: scene.to_particles(),
             particle_sim: crate::particles::ParticleSimulator::default(),
+            shader_graphs: HashMap::new(),
+            post_graph_uids: Vec::new(),
             particle_frame: crate::particles::ParticleFrame::default(),
             audio: scene.audio_settings(),
             time_s: 0.0,
@@ -2217,6 +2315,14 @@ impl World {
             } else {
                 local
             };
+            // Шейдер-граф (SG5): прогрузка до push (заём self на мутацию).
+            let mut material = o.material.to_material(&self.textures);
+            if let Some(path) = &o.material.shader {
+                match self.load_shader_graph(path) {
+                    Ok(uid) => material.shader = uid,
+                    Err(e) => log::warn!("шейдер-граф «{path}»: {e}"),
+                }
+            }
             self.instances.push(WorldObject {
                 id,
                 name: o.name.clone(),
@@ -2226,7 +2332,7 @@ impl World {
                     mesh: crate::scene::resolve_mesh(&self.meshes, &o.mesh),
                     transform: world_local,
                     prev_transform: world_local,
-                    material: o.material.to_material(&self.textures),
+                    material,
                     transparent: o.transparent,
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
@@ -3117,6 +3223,7 @@ impl World {
                 transmission: 0.0,
                 ior: 1.5,
                 texture: 0,
+                shader: 0,
             },
             MaterialSnapshot {
                 albedo: vec3(0.30, 0.34, 0.44),
@@ -3127,6 +3234,7 @@ impl World {
                 transmission: 0.0,
                 ior: 1.5,
                 texture: 0,
+                shader: 0,
             },
             MaterialSnapshot {
                 albedo: vec3(0.46, 0.38, 0.30),
@@ -3137,6 +3245,7 @@ impl World {
                 transmission: 0.0,
                 ior: 1.5,
                 texture: 0,
+                shader: 0,
             },
         ];
         let mut placed = 0;
@@ -3532,13 +3641,22 @@ impl World {
                 // вовсе (ни в кулл, ни в тени). skin_bases параллелен
                 // исходному instances — индекс i честный до фильтра.
                 .filter(|(_, o)| o.enabled)
-                .map(|(i, o)| InstanceSnapshot {
-                    mesh: o.instance.mesh,
-                    model: o.instance.transform,
-                    prev_model: o.instance.prev_transform,
-                    material: o.instance.material,
-                    transparent: o.instance.transparent,
-                    skin_base: skin_bases[i],
+                .map(|(i, o)| {
+                    let mut material = o.instance.material;
+                    // Граф обязан совпадать классом с веткой рендера (SG3):
+                    // Surface — непрозрачные (gbuffer), Glass — прозрачные
+                    // (forward). Чужой класс или незагруженный граф — дефолт.
+                    if material.shader != 0 && !self.graph_applies(material.shader, o.instance.transparent) {
+                        material.shader = 0;
+                    }
+                    InstanceSnapshot {
+                        mesh: o.instance.mesh,
+                        model: o.instance.transform,
+                        prev_model: o.instance.prev_transform,
+                        material,
+                        transparent: o.instance.transparent,
+                        skin_base: skin_bases[i],
+                    }
                 })
                 .collect(),
             skin_palette,
@@ -3586,6 +3704,47 @@ impl World {
             editor_grid: None,
             exposure: self.exposure,
             fog_density: self.fog_density,
+            // Шейдер-графы кадра (SG2): уникальные uid инстансов; у
+            // ненагруженных графов uid обнуляется — дефолтная поверхность,
+            // а не исчезновение из кадра.
+            surface_graphs: {
+                let mut out: Vec<(u64, graphon_render::ShaderGraph)> = Vec::new();
+                for o in &self.instances {
+                    let uid = o.instance.material.shader;
+                    if uid == 0
+                        || out.iter().any(|(u, _)| *u == uid)
+                        || !self.graph_applies(uid, o.instance.transparent)
+                    {
+                        continue;
+                    }
+                    if let Some(g) = self.shader_graphs.get(&uid) {
+                        out.push((uid, g.clone()));
+                    } else {
+                        log::warn!("шейдер-граф uid {uid} не загружен — дефолтная поверхность");
+                    }
+                }
+                out
+            },
+            // Пост-цепочка (SG4): только существующие пост-графы.
+            post_graphs: self
+                .post_graph_uids
+                .iter()
+                .filter_map(|uid| {
+                    self.shader_graphs.get(uid).map(|g| (*uid, g.clone()))
+                })
+                .collect(),
+        }
+    }
+
+    /// Применим ли граф к инстансу: класс графа обязан совпадать с веткой
+    /// рендера (Surface — непрозрачные, Glass — прозрачные) и быть загружен.
+    fn graph_applies(&self, uid: u64, transparent: bool) -> bool {
+        match self.shader_graphs.get(&uid) {
+            Some(g) => matches!(
+                (g.kind, transparent),
+                (graphon_render::SgKind::Surface, false) | (graphon_render::SgKind::Glass, true)
+            ),
+            None => false,
         }
     }
 }
@@ -3758,6 +3917,7 @@ mod tests {
                 transmission: 0.0,
                 ior: 1.5,
                 texture: None,
+            shader: None,
             },
             transparent: false,
             physics: Some(GesPhysics {
@@ -4691,6 +4851,7 @@ mod tests {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+        shader: None,
         };
         let template = content_scene(
             "группа".into(),

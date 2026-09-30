@@ -8,6 +8,7 @@ use glam::{Mat4, Vec3};
 
 use crate::debug_view::DebugView;
 use crate::mesh::{MeshId, MeshLibrary};
+use crate::shader_graph::ShaderGraph;
 use crate::textures::TextureLibrary;
 
 /// Камера на момент кадра (все матрицы предвычислены — рендер не считает).
@@ -39,6 +40,10 @@ pub struct MaterialSnapshot {
     /// Слой альбедо-текстуры в material-массиве (этап 7b); 0 — без текстуры
     /// (белый слой: albedo × 1).
     pub texture: u32,
+    /// Шейдер-граф поверхности (этап SG2): uid ассета .gsg, 0 — дефолтный
+    /// PBR-путь. CPU-поле: вариант пайплайна выбирает draw-группировка,
+    /// GPU-запись Object не меняется (флаг в params2.z ставит stage).
+    pub shader: u64,
 }
 
 impl Default for MaterialSnapshot {
@@ -52,6 +57,7 @@ impl Default for MaterialSnapshot {
             transmission: 0.0,
             ior: 1.5,
             texture: 0,
+            shader: 0,
         }
     }
 }
@@ -174,6 +180,13 @@ pub struct RenderSnapshot {
     /// Плотность тумана у земли (этап 24d, настройка сцены; дефолт 0.004).
     /// Выключенный туман stage зануляет сам.
     pub fog_density: f32,
+    /// Шейдер-графы кадра (этап SG2): (uid, граф) для всех использованных
+    /// материалами инстансов. Рендер лениво компилирует варианты пайплайнов
+    /// (кэш по uid+hash графа — правки графа перекомпилируются).
+    pub surface_graphs: Vec<(u64, ShaderGraph)>,
+    /// Пост-графы кадра (SG4): цепочка по порядку, последний пишет
+    /// light_buffer (composite ниже не меняется).
+    pub post_graphs: Vec<(u64, ShaderGraph)>,
 }
 
 /// Параметры сетки редактора (этап 24a): линии в плоскости y=0 вокруг

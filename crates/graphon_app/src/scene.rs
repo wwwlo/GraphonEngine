@@ -201,6 +201,9 @@ pub struct SceneMaterial {
     /// Ключ альбедо-текстуры в библиотеке ("assets/textures/x.png");
     /// None — без текстуры.
     pub texture: Option<String>,
+    /// Шейдер-граф (SG5): путь .gsg относительно корня ассетов; None —
+    /// дефолтная поверхность.
+    pub shader: Option<String>,
 }
 
 /// Точечный свет: цвет хранится до умножения на intensity — слайдеры
@@ -543,6 +546,9 @@ pub struct GesMaterial {
     pub ior: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<GesRef>,
+    /// Шейдер-граф (SG5): uid-ссылка на .gsg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<GesRef>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -918,6 +924,7 @@ impl Default for GesMaterial {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+            shader: None,
         }
     }
 }
@@ -1009,6 +1016,7 @@ fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> GesMaterial {
         transmission: m.transmission,
         ior: m.ior,
         texture: m.texture.as_ref().map(|t| asset_ref(t, reg)),
+        shader: m.shader.as_ref().map(|t| asset_ref(t, reg)),
     }
 }
 
@@ -1022,6 +1030,7 @@ fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMaterial {
         transmission: g.transmission,
         ior: g.ior,
         texture: g.texture.as_ref().map(|t| asset_key(reg, t)),
+        shader: g.shader.as_ref().map(|t| asset_key(reg, t)),
     }
 }
 
@@ -1104,6 +1113,7 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+        shader: None,
         };
         let clay = SceneMaterial {
             albedo: [0.78, 0.36, 0.20],
@@ -1114,6 +1124,7 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+        shader: None,
         };
         let rough_blue = SceneMaterial {
             albedo: [0.18, 0.42, 0.85],
@@ -1124,6 +1135,7 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+        shader: None,
         };
         let metal = SceneMaterial {
             albedo: [0.95, 0.93, 0.90],
@@ -1134,6 +1146,7 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+        shader: None,
         };
         let glowing = SceneMaterial {
             albedo: [1.0, 0.45, 0.10],
@@ -1144,6 +1157,7 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+        shader: None,
         };
         // webray KDielectricMat: прозрачность, ior 1.5 (стекло).
         let glass = SceneMaterial {
@@ -1155,6 +1169,7 @@ impl SceneData {
             transmission: 1.0,
             ior: 1.5,
             texture: None,
+        shader: None,
         };
         let obj = |name: &str, mesh: &str, pos: [f32; 3], rot_y: f32, scale: [f32; 3], material: &SceneMaterial, transparent: bool| {
             SceneObject {
@@ -3155,6 +3170,11 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
             } else {
                 Some(world.textures.name_of(m.texture).to_string())
             },
+            shader: if m.shader == 0 {
+                None
+            } else {
+                world.assets.path_of(m.shader).map(str::to_string)
+            },
         },
         transparent: o.instance.transparent,
         physics: o.physics.map(body_to_physics),
@@ -3316,6 +3336,9 @@ impl SceneMaterial {
                 .as_deref()
                 .and_then(|name| textures.id_of(name))
                 .unwrap_or(0),
+            // Шейдер-граф (SG5): назначение через .ges придёт с ассетной
+            // интеграцией; сцена пока всегда дефолтная поверхность.
+            shader: 0,
         }
     }
 }
@@ -3624,6 +3647,7 @@ mod tests {
                     transmission: 0.0,
                     ior: 1.5,
                     texture: None,
+                shader: None,
                 },
                 transparent: false,
                 parent: None,
@@ -3679,6 +3703,23 @@ mod tests {
         for (i, t) in traps.iter().enumerate() {
             assert_eq!(back.objects[i].name, *t, "ловушка {t:?} испорчена");
         }
+    }
+
+    /// Шейдер-граф в материале (SG5): ссылка переживает .ges round-trip.
+    #[test]
+    fn shader_ref_round_trip() {
+        let mut scene = SceneData::demo();
+        scene.objects[0].material.shader = Some("shader_graphs/demo.gsg".into());
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("shader_graphs/demo.gsg"), "ссылка не записана");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        // asset_key без реестра нормализует путь под корень («assets/…») —
+        // обе формы резолвятся resolve_asset_path при загрузке.
+        let path = back.objects[0].material.shader.as_deref().unwrap_or_default();
+        assert!(path.ends_with("shader_graphs/demo.gsg"), "ссылка испорчена: {path}");
+        // Без графа поле не пишется вовсе (каноническая компактность).
+        let plain = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!plain.contains("shader:"), "пустой shader не должен писаться");
     }
 
     /// Стабильные id: round-trip через файл сохраняет id всех сущностей
@@ -3979,6 +4020,7 @@ mod tests {
                     transmission: 0.0,
                     ior: 1.5,
                     texture: None,
+                shader: None,
                 },
                 transparent: false,
                 parent: None,

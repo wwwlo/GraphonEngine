@@ -108,6 +108,43 @@ pub fn run(ctx: &mut FrameContext) {
             ctx.resources.indirect_args_offset(m, false),
         );
     }
+
+    // Шейдер-графы (SG2): инстансы с кастомной поверхностью кулл пропустил —
+    // рисуем их здесь, по CPU-спискам в хвосте cull-буфера, вариантом
+    // пайплайна своего графа (ошибка компиляции — дефолтный пайплайн).
+    for gd in ctx.resources.graph_draws() {
+        let variant = ctx.resources.surface_variant(gd.variant);
+        let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+        let (geometry, _) = ctx.resources.geometry(gd.mesh as usize);
+        let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
+            match variant.error {
+                Some(_) => (
+                    &ctx.resources.gbuffer_pipeline,
+                    &ctx.resources.gbuffer_skinned_pipeline,
+                ),
+                None => match (&variant.gbuffer, &variant.gbuffer_skinned) {
+                    (Some(p), Some(ps)) => (p, ps),
+                    _ => (
+                        &ctx.resources.gbuffer_pipeline,
+                        &ctx.resources.gbuffer_skinned_pipeline,
+                    ),
+                },
+            };
+        match &gpu.skin_buffer {
+            Some(skin) => {
+                pass.set_pipeline(pipeline_skinned);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
+            }
+            None => {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+            }
+        }
+        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+        pass.draw_indexed(0..gpu.index_count, 0, 0..gd.count);
+    }
 }
 
 #[cfg(test)]

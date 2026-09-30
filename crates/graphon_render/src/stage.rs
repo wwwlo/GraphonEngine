@@ -4,6 +4,7 @@
 //! (Frame-uniform, CSM, per-object буферы) собирается здесь до прогонов стадий;
 //! сами стадии только кодируют GPU-команды.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use glam::{Mat4, Vec3, vec3, vec4};
@@ -13,7 +14,7 @@ use crate::bvh::{self, Aabb};
 use crate::csm::fit_cascades;
 use crate::mesh::{MeshId, MeshLibrary};
 use crate::resources::{
-    cull_header_args_words, CLUSTER_SLICES, CLUSTER_TILES, CULL_ARGS_BASE, CULL_ARGS_STRIDE,
+    self, cull_header_args_words, CLUSTER_SLICES, CLUSTER_TILES, CULL_ARGS_BASE, CULL_ARGS_STRIDE,
     FrameResources,
 };
 use crate::debug_view::DebugView;
@@ -76,6 +77,9 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "editor_outline", run: crate::passes::outline::run },
         Stage { name: "taa", run: crate::passes::taa::run },
         Stage { name: "path_trace", run: crate::passes::pathtrace::run },
+        // Шейдер-графы пост-обработки (SG4): цепочка fullscreen-пассов над
+        // HDR до тонмапа; последний пишет light_buffer — composite как раньше.
+        Stage { name: "shader_post", run: crate::passes::post::run_shader_post },
         Stage { name: "post_composite", run: crate::passes::post::run_composite },
         Stage { name: "cas_sharpen", run: crate::passes::post::run_cas },
         Stage { name: "blit_to_swapchain", run: crate::passes::blit::run },
@@ -294,8 +298,14 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
         instance.material.emissive_intensity,
         if instance.material.checker { 1.0 } else { 0.0 },
     ]);
-    // params2 (webray-материалы): transmission, ior — резерв.
-    u.extend_from_slice(&[instance.material.transmission, instance.material.ior, 0.0, 0.0]);
+    // params2 (webray-материалы): transmission, ior; z — флаг шейдер-графа
+    // (SG2): cs_cull исключает такие непрозрачные из стандартных списков.
+    u.extend_from_slice(&[
+        instance.material.transmission,
+        instance.material.ior,
+        if instance.material.shader != 0 { 1.0 } else { 0.0 },
+        0.0,
+    ]);
     u.extend_from_slice(&[center.x, center.y, center.z, radius]);
     u.extend_from_slice(&[
         instance.mesh.0 as f32,
@@ -802,6 +812,93 @@ impl Renderer {
             args[CULL_ARGS_BASE as usize + (mesh_count + m) * CULL_ARGS_STRIDE as usize] = count;
         }
         queue.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
+
+        // Шейдер-графы (SG2): компиляция вариантов + CPU-списки граф-
+        // инстансов в хвосте cull-буфера (кулл их пропустил, gbuffer-пасс
+        // рисует по слотам с динамическим offset). Прозрачные с графом
+        // остаются в glass-списках с дефолтной поверхностью (этап SG3).
+        let graph_variants: Vec<(u64, &crate::shader_graph::ShaderGraph)> = {
+            let mut seen: std::collections::HashMap<u64, &crate::shader_graph::ShaderGraph> =
+                std::collections::HashMap::new();
+            for (uid, g) in &snapshot.surface_graphs {
+                seen.insert(*uid, g);
+            }
+            for (uid, g) in &snapshot.post_graphs {
+                seen.insert(*uid, g);
+            }
+            seen.into_iter().collect()
+        };
+        self.resources.ensure_surface_variants(device, &graph_variants);
+        let variant_of: HashMap<u64, usize> = self
+            .resources
+            .surface_variants
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.uid, i))
+            .collect();
+        let mut buckets: Vec<(usize, u32, Vec<u32>)> = Vec::new();
+        let mut glass_buckets: Vec<(usize, u32, Vec<u32>)> = Vec::new();
+        let mut bucket_of: HashMap<(usize, u32), usize> = HashMap::new();
+        let mut glass_bucket_of: HashMap<(usize, u32), usize> = HashMap::new();
+        for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
+            if inst.material.shader == 0 {
+                continue;
+            }
+            let Some(&vi) = variant_of.get(&inst.material.shader) else {
+                continue;
+            };
+            // Класс графа делит бакеты: Surface — gbuffer-непрозрачные,
+            // Glass — forward-прозрачные (extract не пускает граф не в свой
+            // класс, здесь просто раскладываем по прозрачности).
+            let (list, index_of, key) = if inst.transparent {
+                (&mut glass_buckets, &mut glass_bucket_of, (vi, inst.mesh.0))
+            } else {
+                (&mut buckets, &mut bucket_of, (vi, inst.mesh.0))
+            };
+            let idx = match index_of.get(&key) {
+                Some(&idx) => idx,
+                None => {
+                    list.push((vi, inst.mesh.0, Vec::new()));
+                    index_of.insert(key, list.len() - 1);
+                    list.len() - 1
+                }
+            };
+            list[idx].2.push(i as u32);
+        }
+        if buckets.len() + glass_buckets.len() > resources::MAX_GRAPH_DRAWS {
+            log::warn!(
+                "граф-инстансов больше {} дро-бакетов — хвост кадра не нарисован",
+                resources::MAX_GRAPH_DRAWS
+            );
+        }
+        let mut region =
+            vec![0u32; resources::MAX_GRAPH_DRAWS * resources::GRAPH_SLOT_ENTRIES as usize];
+        self.resources.graph_draws.clear();
+        self.resources.glass_graph_draws.clear();
+        let mut slot = 0usize;
+        for (draws, list) in [
+            (&mut self.resources.graph_draws, &buckets),
+            (&mut self.resources.glass_graph_draws, &glass_buckets),
+        ] {
+            for (vi, mesh, indices) in list.iter().take(resources::MAX_GRAPH_DRAWS - slot) {
+                let n = indices.len().min(resources::GRAPH_SLOT_ENTRIES as usize);
+                region[slot * resources::GRAPH_SLOT_ENTRIES as usize
+                    ..slot * resources::GRAPH_SLOT_ENTRIES as usize + n]
+                    .copy_from_slice(&indices[..n]);
+                draws.push(resources::GraphDraw {
+                    variant: *vi,
+                    mesh: *mesh,
+                    byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot),
+                    count: n as u32,
+                });
+                slot += 1;
+            }
+        }
+        queue.write_buffer(
+            self.resources.cull_buffer(),
+            (resources::cull_graph_words_base(mesh_count as u64) * 4) as u64,
+            cluster_bytes(&region),
+        );
         // Слоты фильтра vs_shadow: слот m = mesh m (identity), по 64 слова —
         // пишутся один раз на размер библиотеки.
         if self.shadow_ids_written < mesh_count {
@@ -1011,6 +1108,8 @@ mod pt_scene_tests {
             editor_grid: None,
             exposure: 1.0,
             fog_density: crate::stage::FOG_DENSITY,
+            surface_graphs: Vec::new(),
+            post_graphs: Vec::new(),
         }
     }
 

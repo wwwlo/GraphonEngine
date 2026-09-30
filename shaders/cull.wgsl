@@ -71,6 +71,13 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
         return; // инстанс ссылается на меш вне библиотеки кадра
     }
     let transparent = instances[i].info.z > 0.5;
+    // Шейдер-граф (SG2/SG3): инстансы с кастомной поверхностью рисуют
+    // gbuffer/forward-пассы по CPU-спискам в хвосте буфера — из стандартных
+    // списков исключаются целиком. Тени не страдают: shadow-пасс рисует все
+    // инстансы прямым дро, минуя списки.
+    if (instances[i].params2.z > 0.5) {
+        return;
+    }
     let trans_args = ARGS_BASE + mesh_count * ARGS_STRIDE;
     let list_base = (trans_args + mesh_count * ARGS_STRIDE + LIST_ALIGN - 1u)
         & ~(LIST_ALIGN - 1u);

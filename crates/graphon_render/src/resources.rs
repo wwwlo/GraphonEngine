@@ -23,6 +23,7 @@ use crate::csm::SHADOW_ATLAS_SIZE;
 use crate::draw_list::SHADOW_CASCADES;
 use crate::passes::gbuffer as gbuffer_spec;
 use crate::mesh::{GpuMesh, MeshId, MeshLibrary, skin_layout, vertex_layout};
+use crate::shader_graph::{SgKind, ShaderGraph};
 use crate::snapshot::{MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
@@ -79,9 +80,23 @@ pub fn cull_list_base(mesh_count: u64) -> u64 {
 pub fn cull_trans_list_base(mesh_count: u64) -> u64 {
     cull_list_base(mesh_count) + mesh_count * MAX_INSTANCES as u64
 }
-/// Аргументы (opaque+trans) + списки ×2.
+/// Шейдер-графы (SG2): база региона CPU-списков граф-инстансов (в словах).
+/// Слоты по GRAPH_SLOT_ENTRIES записей, выравнивание 1024 Б — годится для
+/// динамических offset'ов биндинга cull.
+pub fn cull_graph_words_base(mesh_count: u64) -> u64 {
+    cull_trans_list_base(mesh_count) + mesh_count * MAX_INSTANCES as u64
+}
+/// Максимум дро-бакетов (вариант × меш) граф-инстансов за кадр.
+pub const MAX_GRAPH_DRAWS: usize = 64;
+/// Записей инстансов в одном слоте граф-списка (1 КБ).
+pub const GRAPH_SLOT_ENTRIES: u64 = 256;
+/// Смещение в байтах слота k региона граф-списков.
+pub fn cull_graph_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
+    ((cull_graph_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
+}
+/// Аргументы (opaque+trans) + списки ×2 + регион граф-списков.
 pub fn cull_buffer_size(mesh_count: u64) -> u64 {
-    (cull_trans_list_base(mesh_count) + mesh_count * MAX_INSTANCES as u64) * 4
+    (cull_graph_words_base(mesh_count) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES) * 4
 }
 /// Слов в буфере до конца аргументов: заголовок + аргументы opaque+trans.
 pub fn cull_header_args_words(mesh_count: u64) -> u64 {
@@ -264,6 +279,10 @@ pub struct RenderTargets {
     pub taa_b: TextureView,
     /// Промежуточный sRGB-таргет композита (читается blit-стадией).
     pub intermediate: TextureView,
+    /// Шейдер-графы (SG4): ping-pong цепочки пост-эффектов; последний граф
+    /// пишет light_buffer, эти двое — промежуточные шаги.
+    pub post_a: TextureView,
+    pub post_b: TextureView,
     #[allow(dead_code)]
     keep_alive: Vec<Texture>,
 }
@@ -312,6 +331,8 @@ impl RenderTargets {
         let taa_a = make("taa a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let taa_b = make("taa b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let intermediate = make("intermediate", target_format);
+        let post_a = make("post graph a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        let post_b = make("post graph b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let sharpened = make("sharpened", target_format);
         let ssr_miss = make("ssr miss", TextureFormat::R8Unorm);
         let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
@@ -419,6 +440,8 @@ impl RenderTargets {
             taa_a,
             taa_b,
             intermediate,
+            post_a,
+            post_b,
             sharpened,
             upscaled,
             ssr_miss,
@@ -516,6 +539,54 @@ struct RtLayouts<'a> {
     particles: &'a BindGroupLayout,
 }
 
+/// Скомпилированный surface-вариант шейдер-графа (SG2). Ошибка валидации
+/// не роняет кадр: вариант рисуется дефолтным gbuffer-пайплайном, текст —
+/// в панель редактора.
+pub(crate) struct SurfaceVariant {
+    pub uid: u64,
+    pub kind: SgKind,
+    pub error: Option<String>,
+    pub gbuffer: Option<RenderPipeline>,
+    pub gbuffer_skinned: Option<RenderPipeline>,
+    /// Forward-пайплайн стекла (SG3; только у графов kind == Glass).
+    pub glass: Option<RenderPipeline>,
+    /// Fullscreen-пайплайн пост-эффекта (SG4; kind == Post).
+    pub post: Option<RenderPipeline>,
+}
+
+/// Один дро граф-инстансов (SG2): CPU-список в слоте хвоста cull-буфера.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GraphDraw {
+    /// Индекс в surface_variants.
+    pub variant: usize,
+    pub mesh: u32,
+    /// Байт-смещение слота списка — динамический offset биндинга cull.
+    pub byte_offset: u32,
+    pub count: u32,
+}
+
+/// MRT-цели gbuffer-пайплайна (общие дефолтному пути и surface-вариантам).
+fn gbuffer_target_states() -> [Option<ColorTargetState>; 6] {
+    [
+        Some(ColorTargetState { format: gbuffer_spec::LIGHT_BUFFER_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
+        Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[0], blend: None, write_mask: ColorWrites::ALL }),
+        Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[1], blend: None, write_mask: ColorWrites::ALL }),
+        Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[2], blend: None, write_mask: ColorWrites::ALL }),
+        Some(ColorTargetState { format: gbuffer_spec::VELOCITY_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
+        Some(ColorTargetState { format: TextureFormat::R32Uint, blend: None, write_mask: ColorWrites::ALL }),
+    ]
+}
+
+/// FNV-1a по байтам (локальный — ассетный живёт в graphon_app).
+fn fnv1a(data: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in data.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 pub struct FrameResources {
     // Лейауты (публичные используются тестами/расширениями).
     pub bgl_frame: BindGroupLayout,
@@ -529,6 +600,8 @@ pub struct FrameResources {
     bgl_sky: BindGroupLayout,
     bgl_composite: BindGroupLayout,
     bgl_blit: BindGroupLayout,
+    #[allow(dead_code)]
+    bgl_sg_post: BindGroupLayout,
     bgl_ssao: BindGroupLayout,
     bgl_taa: BindGroupLayout,
     #[allow(dead_code)]
@@ -635,6 +708,14 @@ pub struct FrameResources {
     /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
     /// него (шейдер берёт то же значение из заголовка буфера).
     frame_mesh_count: u64,
+    /// Шейдер-графы (SG2): скомпилированные surface-варианты + хэши графов,
+    /// из которых они собраны (правка графа — перекомпиляция).
+    pub(crate) surface_variants: Vec<SurfaceVariant>,
+    variant_hashes: HashMap<u64, u64>,
+    /// Дро-бакеты граф-инстансов текущего кадра (вариант × меш).
+    pub(crate) graph_draws: Vec<GraphDraw>,
+    /// То же для прозрачных (стекло, SG3).
+    pub(crate) glass_graph_draws: Vec<GraphDraw>,
     pub ssr_miss_buffer: Buffer,
     /// Path tracer: накопитель sum/count (слот = пиксель, 16 байт).
     /// Накопители webray-трассировщика: ping-pong (паритет frame_index % 2).
@@ -659,6 +740,15 @@ pub struct FrameResources {
     /// Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
     material_tex: Texture,
     material_sampler: Sampler,
+    /// View массива для групп, которые frame_group не разделяет (SG4: пост).
+    material_tex_view: TextureView,
+    /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
+    /// (нечётный), 2 = post_a, 3 = post_b. Ресайз/рост массива — пересборка.
+    post_groups: [BindGroup; 4],
+    /// Readback одиночного пост-графа: post_a → light_buffer (формат HDR,
+    /// потому не общий blit_pipeline — тот собран под свопчейн).
+    pub post_blit_pipeline: RenderPipeline,
+    post_blit_group: BindGroup,
     /// Число слоёв material_tex; растёт с библиотекой (`ensure_textures`).
     material_tex_layers: u32,
     textures_uploaded: usize,
@@ -992,6 +1082,32 @@ impl FrameResources {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        // Шейдер-графы (SG4): входы пост-пасса — цвет, глубина, сэмплер,
+        // альбедо-массив (зеркалит shaders/post_graph.wgsl).
+        let bgl_sg_post = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl sg post"),
+            entries: &[
+                color_tex(0, true), // scene_color
+                depth_tex(1),       // g_depth
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -1659,14 +1775,7 @@ impl FrameResources {
             cache: None,
         });
 
-        let gbuffer_targets: [Option<ColorTargetState>; 6] = [
-            Some(ColorTargetState { format: gbuffer_spec::LIGHT_BUFFER_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
-            Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[0], blend: None, write_mask: ColorWrites::ALL }),
-            Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[1], blend: None, write_mask: ColorWrites::ALL }),
-            Some(ColorTargetState { format: gbuffer_spec::GBUFFER_FORMATS[2], blend: None, write_mask: ColorWrites::ALL }),
-            Some(ColorTargetState { format: gbuffer_spec::VELOCITY_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
-            Some(ColorTargetState { format: TextureFormat::R32Uint, blend: None, write_mask: ColorWrites::ALL }),
-        ];
+        let gbuffer_targets = gbuffer_target_states();
         let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer"),
             layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_geometry)])),
@@ -1895,6 +2004,27 @@ impl FrameResources {
             cache: None,
         });
 
+        let post_blit_targets = [Some(ColorTargetState {
+            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        let post_blit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("sg post readback blit"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_blit)])),
+            vertex: fullscreen_vertex_state(&blit_shader),
+            fragment: Some(FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_blit"),
+                targets: &post_blit_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let blit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("blit copy"),
             layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_blit)])),
@@ -2823,6 +2953,21 @@ impl FrameResources {
             },
             (&linear_sampler, &comparison_sampler),
         );
+        let post_groups = Self::build_post_groups(
+            device,
+            &rt,
+            &bgl_sg_post,
+            &material_tex_view,
+            &linear_sampler,
+        );
+        let post_blit_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sg post blit"),
+            layout: &bgl_blit,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&rt.post_a) },
+                BindGroupEntry { binding: 1, resource: BindingResource::Sampler(&linear_sampler) },
+            ],
+        });
 
         Self {
             bgl_frame,
@@ -2832,6 +2977,7 @@ impl FrameResources {
             bgl_sky,
             bgl_composite,
             bgl_blit,
+            bgl_sg_post,
             bgl_ssao,
             bgl_taa,
             bgl_decal,
@@ -2915,6 +3061,10 @@ impl FrameResources {
             pt_sample,
             frame_group,
             material_tex,
+            material_tex_view,
+            post_groups,
+            post_blit_pipeline,
+            post_blit_group,
             material_sampler,
             material_tex_layers: INITIAL_TEXTURE_LAYERS,
             textures_uploaded: 0,
@@ -2924,6 +3074,10 @@ impl FrameResources {
             cull_group,
             cull_capacity: INITIAL_MESH_CAPACITY,
             frame_mesh_count: 0,
+            surface_variants: Vec::new(),
+            variant_hashes: HashMap::new(),
+            graph_draws: Vec::new(),
+            glass_graph_draws: Vec::new(),
             bgl_shadow_vp,
             decal_buffers,
             decal_groups,
@@ -3874,6 +4028,7 @@ impl FrameResources {
     pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) {
         if self.rt.size != internal || self.rt.full_size != full {
             self.rt = RenderTargets::new(device, self.target_format, internal, full);
+            self.rebuild_post_groups(device);
             let (vol, view, grid) = fog_volume(device, internal);
             self.fog_volume = vol;
             self.fog_volume_view = view;
@@ -3964,6 +4119,282 @@ impl FrameResources {
         (&self.geometry_group, offset as u32)
     }
 
+    /// Группы пост-графов (SG4): 0/1/2 — вход light_buffer/post_a/post_b.
+    /// Глубина и альбедо-массив общие.
+    fn build_post_groups(
+        device: &Device,
+        rt: &RenderTargets,
+        bgl: &BindGroupLayout,
+        material_view: &TextureView,
+        sampler: &Sampler,
+    ) -> [BindGroup; 4] {
+        // 0 = taa_b (чётный кадр — выход TAA композита), 1 = taa_a (нечётный),
+        // 2 = post_a, 3 = post_b (ping-pong цепочки).
+        [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b].map(|src| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("sg post group"),
+                layout: bgl,
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: BindingResource::TextureView(src) },
+                    BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&rt.depth) },
+                    BindGroupEntry { binding: 2, resource: BindingResource::Sampler(sampler) },
+                    BindGroupEntry { binding: 3, resource: BindingResource::TextureView(material_view) },
+                ],
+            })
+        })
+    }
+
+    fn rebuild_post_groups(&mut self, device: &Device) {
+        self.post_groups = Self::build_post_groups(
+            device,
+            &self.rt,
+            &self.bgl_sg_post,
+            &self.material_tex_view,
+            &self.linear_sampler,
+        );
+        self.post_blit_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sg post blit"),
+            layout: &self.bgl_blit,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&self.rt.post_a) },
+                BindGroupEntry { binding: 1, resource: BindingResource::Sampler(&self.linear_sampler) },
+            ],
+        });
+    }
+
+    /// Входная группа пост-пасса: 0 = taa_b (чётный кадр), 1 = taa_a
+    /// (нечётный), 2 = post_a, 3 = post_b.
+    pub fn post_group(&self, idx: usize) -> &BindGroup {
+        &self.post_groups[idx]
+    }
+
+    /// Группа readback-блита (источник post_a).
+    pub fn post_blit_group(&self) -> &BindGroup {
+        &self.post_blit_group
+    }
+
+    /// Компиляция surface-вариантов (SG2): новые (uid, hash) собираются,
+    /// изменившиеся — пересобираются. Ошибка кодогенерации/валидации не
+    /// роняет кадр: вариант помечается error, gbuffer-пасс рисует его
+    /// инстансы дефолтным пайплайном.
+    pub fn ensure_surface_variants(&mut self, device: &Device, graphs: &[(u64, &ShaderGraph)]) {
+        for (uid, graph) in graphs {
+            let hash = fnv1a(&graph.to_gsg_string().unwrap_or_default());
+            if self.variant_hashes.get(uid) == Some(&hash) {
+                continue;
+            }
+            let variant = self.compile_surface_variant(device, *uid, graph);
+            match self.surface_variants.iter().position(|v| v.uid == *uid) {
+                Some(i) => self.surface_variants[i] = variant,
+                None => self.surface_variants.push(variant),
+            }
+            self.variant_hashes.insert(*uid, hash);
+        }
+    }
+
+    fn compile_surface_variant(
+        &self,
+        device: &Device,
+        uid: u64,
+        graph: &ShaderGraph,
+    ) -> SurfaceVariant {
+        use crate::shader_graph::{self, template_for};
+        let label = format!("sg {uid}");
+        let (template, _) = template_for(graph.kind);
+        let src = match shader_graph::fragment_source(template, Some(graph)) {
+            Ok(s) => s,
+            Err(e) => {
+                return SurfaceVariant {
+                    uid,
+                    kind: graph.kind,
+                    error: Some(e.to_string()),
+                    gbuffer: None,
+                    gbuffer_skinned: None,
+                    glass: None,
+                    post: None,
+                }
+            }
+        };
+        if let Err(e) = shader_graph::validate_wgsl(&src) {
+            return SurfaceVariant {
+                uid,
+                kind: graph.kind,
+                error: Some(e),
+                gbuffer: None,
+                gbuffer_skinned: None,
+                glass: None,
+                post: None,
+            };
+        }
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&label),
+            // #import раскрывается здесь же — wgpu не знает директиву движка
+            // (validate_wgsl резолвит у себя, сюда приходит сырой шаблон).
+            source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+        });
+        // Класс графа выбирает пайплайн-семейство: Surface — gbuffer (MRT,
+        // запись глубины), Glass — forward-дро по trans-спискам (цвет-replace,
+        // глубина read-only).
+        match graph.kind {
+            SgKind::Surface => {
+                let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some(&label),
+                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry)],
+                    immediate_size: 0,
+                });
+                let targets = gbuffer_target_states();
+                let static_buffers = [Some(vertex_layout())];
+                let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+                let make = |entry: &str, skinned: bool| {
+                    device.create_render_pipeline(&RenderPipelineDescriptor {
+                        label: Some(&format!("{label} gbuffer")),
+                        layout: Some(&layout),
+                        vertex: VertexState {
+                            module: &module,
+                            entry_point: Some(entry),
+                            buffers: if skinned {
+                                &skinned_buffers[..]
+                            } else {
+                                &static_buffers[..]
+                            },
+                            compilation_options: Default::default(),
+                        },
+                        fragment: Some(FragmentState {
+                            module: &module,
+                            entry_point: Some("fs_gbuffer"),
+                            targets: &targets,
+                            compilation_options: Default::default(),
+                        }),
+                        primitive: PrimitiveState::default(),
+                        depth_stencil: Some(DepthStencilState {
+                            format: gbuffer_spec::DEPTH_FORMAT,
+                            depth_write_enabled: Some(true),
+                            depth_compare: Some(CompareFunction::Less),
+                            stencil: Default::default(),
+                            bias: Default::default(),
+                        }),
+                        multisample: MultisampleState::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+                };
+                SurfaceVariant {
+                    uid,
+                    kind: graph.kind,
+                    error: None,
+                    gbuffer: Some(make("vs_mesh", false)),
+                    gbuffer_skinned: Some(make("vs_mesh_skinned", true)),
+                    glass: None,
+                    post: None,
+                }
+            }
+            SgKind::Glass => {
+                let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some(&label),
+                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_glass)],
+                    immediate_size: 0,
+                });
+                let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+                    label: Some(&format!("{label} glass")),
+                    layout: Some(&layout),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some("vs_glass"),
+                        buffers: &[Some(vertex_layout())],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_glass"),
+                        targets: &[Some(ColorTargetState {
+                            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                            blend: None,
+                            write_mask: ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: gbuffer_spec::DEPTH_FORMAT,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(CompareFunction::Less),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                });
+                SurfaceVariant {
+                    uid,
+                    kind: graph.kind,
+                    error: None,
+                    gbuffer: None,
+                    gbuffer_skinned: None,
+                    glass: Some(pipeline),
+                    post: None,
+                }
+            }
+            SgKind::Post => {
+                let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some(&label),
+                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_sg_post)],
+                    immediate_size: 0,
+                });
+                let targets = [Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })];
+                let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+                    label: Some(&format!("{label} post")),
+                    layout: Some(&layout),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some("vs_fullscreen"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_post"),
+                        targets: &targets,
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                });
+                SurfaceVariant {
+                    uid,
+                    kind: graph.kind,
+                    error: None,
+                    gbuffer: None,
+                    gbuffer_skinned: None,
+                    glass: None,
+                    post: Some(pipeline),
+                }
+            }
+        }
+    }
+
+    /// Вариант по индексу (индексы стабильны в пределах кадра).
+    pub fn surface_variant(&self, idx: usize) -> &SurfaceVariant {
+        &self.surface_variants[idx]
+    }
+
+    /// Дро-бакеты граф-инстансов текущего кадра (заполняет stage.prepare).
+    pub fn graph_draws(&self) -> &[GraphDraw] {
+        &self.graph_draws
+    }
+
+    /// Дро-бакеты прозрачных граф-инстансов (стекло, SG3).
+    pub fn glass_graph_draws(&self) -> &[GraphDraw] {
+        &self.glass_graph_draws
+    }
+
     /// Ленивое создание GPU-буферов мешей из библиотеки снапшота: новые
     /// (файловые) меши заливаются при первом появлении, дальше — кэш по id.
     /// Реимпорт (этап 15c): выросло поколение меша — буферы пересоздаются.
@@ -4035,6 +4466,7 @@ impl FrameResources {
                 dimension: Some(TextureViewDimension::D2Array),
                 ..Default::default()
             });
+            self.material_tex_view = view.clone();
             // Массив новый — заливать все слои заново.
             self.textures_uploaded = 0;
             self.texture_gens.clear();
@@ -4048,6 +4480,8 @@ impl FrameResources {
                 &view,
                 &self.material_sampler,
             );
+            // Пост-графы биндят тот же массив (SG4) — группы пересобираются.
+            self.rebuild_post_groups(device);
         }
         let capacity = self.material_tex_layers as usize;
         let count = library.len().min(capacity);

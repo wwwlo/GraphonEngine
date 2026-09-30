@@ -36,12 +36,14 @@ pub mod passes {
     pub mod volumetric_fog;
 }
 pub mod resources;
+pub mod shader_graph;
 pub mod snapshot;
 pub mod stage;
 pub mod textures;
 pub mod tri_bvh;
 
 pub use debug_view::DebugView;
+pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
 pub use snapshot::{EditorGrid, RenderSnapshot};
 pub use stage::{FrameContext, Renderer, Stage, default_stages};
 
@@ -76,6 +78,7 @@ mod tests {
                 "editor_outline",
                 "taa",
                 "path_trace",
+                "shader_post",
                 "post_composite",
                 "cas_sharpen",
                 "blit_to_swapchain",
@@ -149,7 +152,25 @@ mod tests {
         assert_eq!(resources::cull_trans_args_base(mm), 4 + mm * 8);
         assert_eq!(resources::cull_list_base(mm), 192);
         assert_eq!(resources::cull_trans_list_base(mm), 192 + mm * 4096);
-        assert_eq!(resources::cull_buffer_size(mm), (192 + 2 * mm * 4096) * 4);
+        // Регион граф-списков (SG2) — за прозрачными, слоты по 256 записей.
+        assert_eq!(
+            resources::cull_graph_words_base(mm),
+            192 + 2 * mm * 4096
+        );
+        // Слот выровнен на 256 Б (динамические offset'ы биндинга cull).
+        for slot in 0..resources::MAX_GRAPH_DRAWS {
+            assert_eq!(
+                resources::cull_graph_slot_bytes(mm, slot) % 256,
+                0,
+                "slot={slot}: смещение не выровнено"
+            );
+        }
+        assert_eq!(
+            resources::cull_buffer_size(mm),
+            (resources::cull_graph_words_base(mm)
+                + resources::MAX_GRAPH_DRAWS as u64 * resources::GRAPH_SLOT_ENTRIES)
+                * 4
+        );
         assert_eq!(resources::cull_header_args_words(mm), 4 + 2 * mm * 8);
         // Инварианты при произвольном числе мешей (кап снят).
         for n in [1u64, 2, 5, 8, 9, 17, 100, 103] {

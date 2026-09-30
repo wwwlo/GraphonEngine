@@ -60,11 +60,21 @@ pub struct KindFilters {
     pub prefab: bool,
     pub sound: bool,
     pub skeleton: bool,
+    /// Шейдер-графы (.gsg, этап SG5).
+    pub shader: bool,
 }
 
 impl Default for KindFilters {
     fn default() -> Self {
-        Self { mesh: true, texture: true, scene: true, prefab: true, sound: true, skeleton: true }
+        Self {
+            mesh: true,
+            texture: true,
+            scene: true,
+            prefab: true,
+            sound: true,
+            skeleton: true,
+            shader: true,
+        }
     }
 }
 
@@ -79,11 +89,18 @@ impl KindFilters {
             AssetKind::Prefab => self.prefab,
             AssetKind::Sound => self.sound,
             AssetKind::Skeleton => self.skeleton,
+            AssetKind::ShaderGraph => self.shader,
         }
     }
 
     fn any_off(&self) -> bool {
-        !(self.mesh && self.texture && self.scene && self.prefab && self.sound && self.skeleton)
+        !(self.mesh
+            && self.texture
+            && self.scene
+            && self.prefab
+            && self.sound
+            && self.skeleton
+            && self.shader)
     }
 
     /// Имена включённых типов (сериализация в сохранённый поиск).
@@ -129,6 +146,9 @@ pub enum AssetKind {
     Sound,
     /// Скелет + клипы .gesk (этап 16c): ассет-данные, не спавнится.
     Skeleton,
+    /// Шейдер-граф .gsg (этап SG5): двойной клик — редактор графа (SG6),
+    /// драг на выделенный объект — назначить материалу.
+    ShaderGraph,
 }
 
 /// Запись листинга: имя, путь относительно корня (с «/»), тип.
@@ -152,6 +172,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gesp" => Some(AssetKind::Prefab),
         "wav" => Some(AssetKind::Sound),
         "gesk" => Some(AssetKind::Skeleton),
+        "gsg" => Some(AssetKind::ShaderGraph),
         _ => None,
     }
 }
@@ -164,6 +185,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::Scene => "scenes",
         AssetKind::Prefab => "prefabs",
         AssetKind::Sound => "sounds",
+        AssetKind::ShaderGraph => "shader_graphs",
         AssetKind::Folder => "",
     }
 }
@@ -898,6 +920,29 @@ fn entry_tiles(
             }
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
+        AssetKind::ShaderGraph => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+                paint_graph_big(p, r);
+            });
+            // Двойной клик — открыть редактор графа (SG6).
+            if resp.double_clicked() {
+                session.shader_editing = Some(rel.clone());
+                session.shader_editor_open = true;
+            }
+            // Драг — груз: дроп на выделенный объект назначает материалу.
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset { key: rel.clone(), label: e.name.clone(), kind: AssetKind::ShaderGraph },
+                );
+            }
+            if resp.drag_stopped() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                drop_payload(ui, world, session, pos);
+            }
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
         AssetKind::Skeleton => {
             let rel = e.rel.clone();
             let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
@@ -1018,6 +1063,20 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         AssetKind::Prefab => session.spawn_prefab_at(world, screen, viewport, &drag.key),
         // Скелет — данные скиновых мешей, сам по себе не спавнится.
         AssetKind::Skeleton => log::info!(".gesk не спавнится — он подключается мешем"),
+        // Шейдер-граф (SG5): назначить выделенному объекту (материал).
+        AssetKind::ShaderGraph => {
+            let Some(instance) = session.selected else {
+                log::info!("шейдер-граф назначается выделенному объекту — выделения нет");
+                return;
+            };
+            match world.load_shader_graph(&drag.key) {
+                Ok(uid) => {
+                    session.assign_shader(world, instance, uid);
+                    log::info!("граф «{}» назначен инстансу {instance}", drag.label);
+                }
+                Err(e) => log::warn!("шейдер-граф «{}»: {e}", drag.label),
+            }
+        }
         _ => session.spawn_mesh_at(world, screen, viewport, &drag.key),
     }
 }
@@ -1089,7 +1148,7 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
         .add_filter(
             "Ассеты (glTF, blend, GEM, PNG, GES, WAV)",
-            &["gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav"],
+            &["gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav", "gsg"],
         )
         .set_title("Импорт ассетов")
         .pick_files()
@@ -1148,6 +1207,7 @@ fn import_one(world: &mut World, src: &Path) -> bool {
         AssetKind::Scene => crate::asset_ids::MetaKind::Scene,
         AssetKind::Prefab => crate::asset_ids::MetaKind::Prefab,
         AssetKind::Sound => crate::asset_ids::MetaKind::Sound,
+        AssetKind::ShaderGraph => crate::asset_ids::MetaKind::ShaderGraph,
         AssetKind::Folder => unreachable!("classify не возвращает Folder для файлов"),
     };
     if crate::asset_ids::ensure_uid(&dest, meta_kind).is_none() {
@@ -1155,6 +1215,8 @@ fn import_one(world: &mut World, src: &Path) -> bool {
     }
 
     match kind {
+        // Шейдер-граф (SG5): компиляция ленивая, при назначении материалу.
+        AssetKind::ShaderGraph => {}
         AssetKind::Mesh => {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
             if is_gem(&dest) {
@@ -1372,6 +1434,24 @@ fn paint_tex_placeholder(p: &egui::Painter, rect: Rect) {
 }
 
 /// Иконка звука: нота с волной-хвостом (этап 11d).
+/// Иконка шейдер-графа: три ноды и провода (SG5).
+fn paint_graph_big(p: &egui::Painter, rect: Rect) {
+    let c = rect.center();
+    let node = |pos: Pos2, color: Color32| {
+        p.rect_filled(Rect::from_center_size(pos, vec2(26.0, 16.0)), 3.0, color.gamma_multiply(0.9));
+        p.rect_stroke(Rect::from_center_size(pos, vec2(26.0, 16.0)), 3.0, Stroke::new(1.2, color), StrokeKind::Middle);
+    };
+    let a = c + vec2(-26.0, -18.0);
+    let b = c + vec2(-26.0, 20.0);
+    let out = c + vec2(28.0, 0.0);
+    let wire = Stroke::new(1.5, Color32::from_rgb(0x9a, 0x7a, 0xd0));
+    p.line_segment([a + vec2(13.0, 0.0), out - vec2(13.0, 0.0)], wire);
+    p.line_segment([b + vec2(13.0, 0.0), out - vec2(13.0, 0.0)], wire);
+    node(a, Color32::from_rgb(0x7a, 0xb8, 0x6a));
+    node(b, Color32::from_rgb(0x6a, 0x9a, 0xd0));
+    node(out, Color32::from_rgb(0xd0, 0x9a, 0x6a));
+}
+
 fn paint_sound_big(p: &egui::Painter, rect: Rect) {
     let note = Color32::from_rgb(0xc8, 0x9b, 0x3c);
     let c = rect.center();
@@ -1461,6 +1541,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Prefab => "Префаб",
         AssetKind::Sound => "Звук",
         AssetKind::Skeleton => "Скелет",
+        AssetKind::ShaderGraph => "Шейдер-граф",
         AssetKind::Folder => "Папка",
     }
 }

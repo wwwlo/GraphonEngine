@@ -88,6 +88,11 @@ pub struct EditorSession {
     /// Буфер копипаста (этап 24e): авторские записи объектов; id при
     /// вставке новые, parent сбрасывается в корень.
     copied: Vec<crate::scene::SceneObject>,
+    /// Редактор шейдер-графов (SG6): открыт ли и какой ассет (.gsg rel).
+    pub shader_editor_open: bool,
+    pub shader_editing: Option<String>,
+    /// Стейт панели snarl (между кадрами).
+    pub shader_panel: crate::shader_graph_panel::PanelState,
     /// Снимок мира на входе в Play (этап 21c): выход откатывает правки
     /// симуляции. None — вне Play.
     play_snapshot: Option<crate::world::WorldSnapshot>,
@@ -153,6 +158,13 @@ impl EditorUi {
                 selected_camera: None,
                 extra_selected: Vec::new(),
                 copied: Vec::new(),
+                shader_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph"),
+                shader_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph") {
+                    Some(String::new())
+                } else {
+                    None
+                },
+                shader_panel: Default::default(),
                 play_snapshot: None,
                 scene_path: String::new(),
                 spawned: 0,
@@ -415,6 +427,7 @@ impl EditorUi {
                     ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
                     ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
                     ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
+                    ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
                     // Физика (этап 22): гравитация Play — правки напрямую
                     // + touch (как огни, этап 6); тела считаются в Play.
                     ui.separator();
@@ -838,6 +851,11 @@ impl EditorUi {
             // параметрами и редактором кривых.
             crate::particles_panel::window_ui(ctx, world, session);
 
+            // Шейдер-графы (SG6): редактор узлов на egui-snarl.
+            if session.shader_editor_open {
+                crate::shader_graph_panel::show(ctx, world, session);
+            }
+
             // (Плавающий инспектор (этап 3) заменён док-панелью
             // «Сведения» слева — см. details.rs.)
         });
@@ -878,6 +896,10 @@ enum Command {
     Ambient { sky_before: Vec3, sky_after: Vec3, ground_before: Vec3, ground_after: Vec3 },
     /// Правка эмиттера звука (этап 11c): было → стало.
     Emitter { idx: usize, before: AudioEmitter, after: AudioEmitter },
+    /// Назначение шейдер-графа материалу (SG5): uid 0 = дефолтная поверхность.
+    ShaderAssign { idx: usize, before: u64, after: u64 },
+    /// Правка шейдер-графа (SG6): снапшоты YAML-текста .gsg по rel-пути.
+    ShaderGraph { rel: String, before: String, after: String },
     /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
     EmitterAdd { idx: usize, emitter: AudioEmitter },
     /// Правка партикл-системы (этап 17): было → стало.
@@ -986,6 +1008,14 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
         Command::Emitter { idx, ref before, ref after } => {
             let slot = world.emitters.get_mut(idx).ok_or("эмиттер вне сцены")?;
             *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::ShaderAssign { idx, before, after } => {
+            let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
+            slot.instance.material.shader = if undo { before } else { after };
+            world.touch();
+        }
+        Command::ShaderGraph { ref rel, ref before, ref after } => {
+            world.store_shader_graph(rel, if undo { before } else { after })?;
         }
         Command::EmitterAdd { idx, ref emitter } => {
             if undo {
@@ -1289,6 +1319,48 @@ impl EditorSession {
             }
         }
         self.push(Command::Particles { idx, before, after });
+    }
+
+    /// Назначение шейдер-графа материалу с поглощением цепочки (SG5):
+    /// драги на тот же объект сливаются в одну команду.
+    pub(crate) fn push_shader_assign(&mut self, idx: usize, before: u64, after: u64) {
+        if let Some(Command::ShaderAssign { idx: last_idx, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_idx == idx {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::ShaderAssign { idx, before, after });
+    }
+
+    /// Правка шейдер-графа с поглощением цепочки (SG6): последовательные
+    /// правки одного ассета сливаются в одну команду.
+    pub(crate) fn push_shader_graph(&mut self, rel: String, before: String, after: String) {
+        if let Some(Command::ShaderGraph { rel: last_rel, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_rel == rel {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::ShaderGraph { rel, before, after });
+    }
+
+    /// Назначить шейдер-граф объекту (SG5): cmd + touch.
+    pub fn assign_shader(&mut self, world: &mut World, instance: usize, uid: u64) {
+        let Some(slot) = world.instances.get(instance) else { return };
+        let before = slot.instance.material.shader;
+        if before == uid {
+            return;
+        }
+        if let Some(slot) = world.instances.get_mut(instance) {
+            slot.instance.material.shader = uid;
+        }
+        world.touch();
+        self.push_shader_assign(instance, before, uid);
     }
 
     /// Правка глобальных настроек звука с поглощением цепочки (этап 11c).
@@ -3302,6 +3374,29 @@ pub(crate) fn inspect_object(
             world.textures.name_of(mat.texture).to_string()
         }
     ));
+    // Шейдер-граф (SG5): назначение драгом .gsg из браузера на выделенный
+    // объект; здесь — статус и снятие. Открытие редактора — SG6.
+    ui.horizontal(|ui| {
+        ui.label("Граф:");
+        if mat.shader == 0 {
+            ui.label("нет (DnD .gsg из браузера)");
+        } else {
+            let path = world
+                .assets
+                .path_of(mat.shader)
+                .unwrap_or("<не в реестре>")
+                .to_string();
+            ui.label(path);
+            if ui.small_button("Снять").clicked() {
+                session.assign_shader(world, idx, 0);
+                // Материал перечитан из мира — обновим копию кадра.
+                if let Some(slot) = world.instances.get(idx) {
+                    mat = slot.instance.material;
+                }
+                dirty_material = false;
+            }
+        }
+    });
     // Поведения (этап 23): список + добавление/удаление; undo как у прочих.
     ui.separator();
     ui.label("Поведения");
@@ -3820,6 +3915,9 @@ mod tests {
             selected_camera: None,
             extra_selected: Vec::new(),
             copied: Vec::new(),
+            shader_editor_open: false,
+            shader_editing: None,
+            shader_panel: Default::default(),
             play_snapshot: None,
             scene_path: String::new(),
             spawned: 0,
@@ -4239,6 +4337,7 @@ mod tests {
                 transmission: 0.0,
                 ior: 1.5,
                 texture: None,
+            shader: None,
             },
             transparent: false,
             parent: None,

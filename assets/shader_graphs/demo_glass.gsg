@@ -1,0 +1,23 @@
+version: 1
+kind: glass
+name: 'Демо-стекло: холодный tint'
+nodes:
+- id: 1
+  pos:
+  - 60.0
+  - 80.0
+  kind: constant-color
+  value:
+  - 0.92
+  - 0.97
+  - 1.0
+- id: 2
+  pos:
+  - 340.0
+  - 80.0
+  kind: glass-output
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0

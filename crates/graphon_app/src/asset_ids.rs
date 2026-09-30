@@ -48,6 +48,8 @@ pub enum MetaKind {
     Scene,
     Prefab,
     Sound,
+    /// Шейдер-граф (.gsg, этап SG5): узловый граф → WGSL.
+    ShaderGraph,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -64,6 +66,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "ges" => Some(MetaKind::Scene),
         "gesp" => Some(MetaKind::Prefab),
         "wav" => Some(MetaKind::Sound),
+        "gsg" => Some(MetaKind::ShaderGraph),
         _ => None,
     }
 }

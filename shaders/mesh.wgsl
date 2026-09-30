@@ -100,7 +100,13 @@ struct GBufferOut {
 @fragment
 fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let object = instances[in.obj];
+    // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
+    // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
+    // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive.
+    //%SG_BEGIN%
     var albedo = object.albedo.rgb;
+    var sg_rough = object.params.x;
+    var sg_metal = object.params.y;
     if (object.params.w > 0.5) {
         // Процедурная шахматка по world XZ (земля тест-сцены).
         let c = floor(in.world.x * 1.5) + floor(in.world.z * 1.5);
@@ -113,6 +119,9 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
         let tex = textureSample(material_tex, material_sampler, in.uv, layer);
         albedo = albedo * tex.rgb;
     }
+    let sg_albedo = albedo;
+    let sg_emissive = albedo * object.params.z;
+    //%SG_END%
 
     let n_view = (frame.view * vec4f(in.normal, 0.0)).xyz;
 
@@ -121,10 +130,10 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let ndc_prev = in.clip_prev.xy / in.clip_prev.w;
 
     var out: GBufferOut;
-    out.light = vec4f(albedo * object.params.z, 1.0);
-    out.gbuffer0 = vec4f(albedo, 1.0);
-    out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(object.params.x, 0.045, 1.0), 1.0);
-    out.gbuffer2 = vec4f(clamp(object.params.y, 0.0, 1.0), 0.04, 0.0, 1.0);
+    out.light = vec4f(sg_emissive, 1.0);
+    out.gbuffer0 = vec4f(sg_albedo, 1.0);
+    out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);
+    out.gbuffer2 = vec4f(clamp(sg_metal, 0.0, 1.0), 0.04, 0.0, 1.0);
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     out.mask = vec4u(0u);
     return out;
