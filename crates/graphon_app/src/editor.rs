@@ -102,6 +102,8 @@ pub struct EditorSession {
     pub behavior_editing: Option<String>,
     /// Стейт панели snarl (между кадрами).
     pub shader_panel: crate::shader_graph_panel::PanelState,
+    /// Стейт панели визуальных скриптов (23b, между кадрами).
+    pub behavior_panel: crate::behavior_panel::PanelState,
     /// Снимок мира на входе в Play (этап 21c): выход откатывает правки
     /// симуляции. None — вне Play.
     play_snapshot: Option<crate::world::WorldSnapshot>,
@@ -184,6 +186,7 @@ impl EditorUi {
                     None
                 },
                 shader_panel: Default::default(),
+                behavior_panel: Default::default(),
                 behavior_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("behavior"),
                 behavior_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("behavior") {
                     Some(String::new())
@@ -487,6 +490,7 @@ impl EditorUi {
                     ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
                     ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
                     ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
+                    ui.checkbox(&mut session.behavior_editor_open, "Визуальный скрипт");
                     // Физика (этап 22): гравитация Play — правки напрямую
                     // + touch (как огни, этап 6); тела считаются в Play.
                     ui.separator();
@@ -961,6 +965,11 @@ impl EditorUi {
             // Шейдер-графы (SG6): редактор узлов на egui-snarl.
             if session.shader_editor_open {
                 crate::shader_graph_panel::show(ctx, world, session, &previews);
+            }
+
+            // Визуальные скрипты (23b): редактор узлов поведения.
+            if session.behavior_editor_open {
+                crate::behavior_panel::show(ctx, world, session);
             }
 
             // (Плавающий инспектор (этап 3) заменён док-панелью
@@ -1505,6 +1514,19 @@ impl EditorSession {
             }
         }
         self.push(Command::ShaderGraph { rel, before, after });
+    }
+
+    /// Правка визуального скрипта с merge подряд идущих правок одного .geb.
+    pub(crate) fn push_behavior_graph(&mut self, rel: String, before: String, after: String) {
+        if let Some(Command::BehaviorGraph { rel: last_rel, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_rel == rel {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::BehaviorGraph { rel, before, after });
     }
 
     /// Назначить шейдер-граф объекту (SG5): cmd + touch.
@@ -4583,6 +4605,7 @@ mod tests {
             shader_editor_open: false,
             shader_editing: None,
             shader_panel: Default::default(),
+            behavior_panel: Default::default(),
             behavior_editor_open: false,
             behavior_editing: None,
             play_snapshot: None,

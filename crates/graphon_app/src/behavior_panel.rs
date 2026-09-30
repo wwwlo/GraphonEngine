@@ -1,0 +1,618 @@
+//! Редактор визуальных скриптов (этап 23b-d): плавающее окно на egui-snarl.
+//!
+//! Модель графа — [`BehaviorGraph`]; snarl хранит живую копию нод и
+//! позиции. После каждого кадра модель пересобирается из snarl; переменные
+//! графа редактируются в шапке (отдельное поле панели). Структурные правки
+//! пишутся в undo снапшотами YAML-текста .geb (Command::BehaviorGraph,
+//! цепочка сливается по rel). Запись на диск — кнопка «Сохранить».
+
+use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer};
+use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
+
+use crate::behavior_graph::{
+    BgEdge, BgNode, BgNodeKind, BgPort, BgType, BgVar, CompareOp, BehaviorGraph, BG_VERSION,
+};
+use crate::editor::EditorSession;
+use crate::input::{GameAction, ALL_ACTIONS};
+use crate::world::World;
+
+/// Состояние панели (живёт в EditorSession — переживает кадры).
+#[derive(Default)]
+pub struct PanelState {
+    /// Живой граф редактора (копия нод + позиции).
+    pub snarl: Snarl<BgNode>,
+    /// Какой ассет загружен (rel-путь; пустая строка — новый несохранённый).
+    pub loaded: Option<String>,
+    /// Имя из ассета (заголовок/имя файла при первом сохранении).
+    pub name: String,
+    /// Переменные графа (вне snarl — редактируются в шапке).
+    pub vars: Vec<BgVar>,
+    /// Показать ошибки компиляции.
+    pub errors_open: bool,
+}
+
+impl PanelState {
+    /// Загрузить ассет в редактор (если ещё не он).
+    pub fn ensure_loaded(&mut self, rel: &str) {
+        if self.loaded.as_deref() == Some(rel) {
+            return;
+        }
+        let resolved = crate::gltf::resolve_asset_path(rel);
+        match std::fs::read_to_string(&resolved)
+            .map_err(|e| e.to_string())
+            .and_then(|t| BehaviorGraph::from_geb_str(&t).map_err(|e| e.to_string()))
+        {
+            Ok(g) => self.load_from(g, rel),
+            Err(e) => {
+                log::warn!("визуальный скрипт «{rel}»: {e}");
+                self.loaded = Some(rel.to_string());
+            }
+        }
+    }
+
+    /// Новый пустой граф (редактирование без ассета).
+    pub fn ensure_blank(&mut self) {
+        if self.loaded.is_some() {
+            return;
+        }
+        self.load_from(BehaviorGraph::new("Новый скрипт"), "");
+    }
+
+    fn load_from(&mut self, g: BehaviorGraph, rel: &str) {
+        self.snarl = Snarl::new();
+        for n in &g.nodes {
+            self.snarl.insert_node(egui::Pos2::new(n.pos[0], n.pos[1]), n.clone());
+        }
+        for e in &g.edges {
+            let from = match g.nodes.iter().position(|n| n.id == e.from_node) {
+                Some(i) => OutPinId { node: egui_snarl::NodeId(i), output: e.from_port as usize },
+                None => continue,
+            };
+            let to = match g.nodes.iter().position(|n| n.id == e.to_node) {
+                Some(i) => InPinId { node: egui_snarl::NodeId(i), input: e.to_port as usize },
+                None => continue,
+            };
+            self.snarl.connect(from, to);
+        }
+        self.name = g.name.clone();
+        self.vars = g.vars.clone();
+        self.loaded = Some(rel.to_string());
+    }
+
+    /// Модель из snarl (id ноды = бизнес-id в ноде; рёбра — wires).
+    pub fn model(&self) -> BehaviorGraph {
+        let mut nodes: Vec<BgNode> = Vec::new();
+        for (pos, n) in self.snarl.nodes_pos() {
+            nodes.push(BgNode { id: n.id, pos: [pos.x, pos.y], kind: n.kind.clone() });
+        }
+        let mut edges: Vec<BgEdge> = Vec::new();
+        for (from, to) in self.snarl.wires() {
+            edges.push(BgEdge {
+                from_node: node_id(&self.snarl, from.node),
+                from_port: from.output as u32,
+                to_node: node_id(&self.snarl, to.node),
+                to_port: to.input as u32,
+            });
+        }
+        edges.sort_by_key(|e| (e.to_node, e.to_port, e.from_node, e.from_port));
+        BehaviorGraph {
+            version: BG_VERSION,
+            name: self.name.clone(),
+            vars: self.vars.clone(),
+            nodes,
+            edges,
+        }
+    }
+
+    /// Результат компиляции (вкладка «Ошибки»).
+    pub fn diagnostics(&self) -> Result<String, String> {
+        self.model()
+            .compile()
+            .map(|_| "компиляция ок".to_string())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Записать .geb на диск (каноническая форма) и обновить мировую копию.
+    pub fn save(&self, world: &mut World) -> Result<String, String> {
+        let g = self.model();
+        let text = g.to_geb_string().map_err(|e| e.to_string())?;
+        let rel = match self.loaded.as_deref() {
+            Some(rel) if !rel.is_empty() => rel.to_string(),
+            _ => {
+                let safe: String = self
+                    .name
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                    .collect();
+                format!("behaviors/{safe}.geb")
+            }
+        };
+        let path = crate::gltf::resolve_asset_path(&rel);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("каталог: {e}"))?;
+        }
+        std::fs::write(&path, &text).map_err(|e| format!("запись: {e}"))?;
+        world.load_behavior_graph(&rel)?;
+        Ok(rel)
+    }
+}
+
+fn node_id(snarl: &Snarl<BgNode>, idx: egui_snarl::NodeId) -> u64 {
+    snarl.get_node(idx).map(|n| n.id).unwrap_or(0)
+}
+
+/// Цвет пина по типу (exec — красный, данные — по сорту значения).
+fn pin_color(t: BgType) -> egui::Color32 {
+    match t {
+        BgType::Exec => egui::Color32::from_rgb(0xe0, 0x60, 0x50),
+        BgType::F32 => egui::Color32::from_rgb(0xa0, 0xa6, 0xb0),
+        BgType::Bool => egui::Color32::from_rgb(0x8a, 0xc0, 0x8a),
+        BgType::Vec3 => egui::Color32::from_rgb(0xd8, 0xa8, 0x68),
+        BgType::Entity => egui::Color32::from_rgb(0xa8, 0x88, 0xd8),
+    }
+}
+
+fn pin_info(t: BgType) -> PinInfo {
+    PinInfo::circle().with_fill(pin_color(t))
+}
+
+/// События структурных правок из колбэков вьюера.
+#[derive(Default)]
+struct Events {
+    changed: bool,
+}
+
+/// Вьюер snarl: пины из портовой таблицы, палитра в контекстном меню.
+struct GraphViewer<'a> {
+    events: &'a mut Events,
+}
+
+impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
+    fn title(&mut self, node: &BgNode) -> String {
+        node.kind.title().to_string()
+    }
+
+    fn inputs(&mut self, node: &BgNode) -> usize {
+        node.kind.inputs().len()
+    }
+
+    fn outputs(&mut self, node: &BgNode) -> usize {
+        node.kind.outputs().len()
+    }
+
+    fn show_input(
+        &mut self,
+        pin: &InPin,
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<BgNode>,
+    ) -> impl SnarlPin + 'static {
+        let (name, ty) = port_of(snarl, pin.id.node, pin.id.input as u32, false);
+        ui.label(egui::RichText::new(name).small());
+        pin_info(ty)
+    }
+
+    fn show_output(
+        &mut self,
+        pin: &OutPin,
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<BgNode>,
+    ) -> impl SnarlPin + 'static {
+        let (name, ty) = port_of(snarl, pin.id.node, pin.id.output as u32, true);
+        ui.label(egui::RichText::new(name).small());
+        pin_info(ty)
+    }
+
+    fn has_body(&mut self, node: &BgNode) -> bool {
+        matches!(
+            node.kind,
+            BgNodeKind::OnKey { .. }
+                | BgNodeKind::Delay { .. }
+                | BgNodeKind::SpawnObject { .. }
+                | BgNodeKind::SetVar { .. }
+                | BgNodeKind::GetVar { .. }
+                | BgNodeKind::Log { .. }
+                | BgNodeKind::Compare { .. }
+                | BgNodeKind::ConstantScalar { .. }
+                | BgNodeKind::ConstantBool { .. }
+                | BgNodeKind::ConstantVec3 { .. }
+        )
+    }
+
+    fn show_body(
+        &mut self,
+        node_id: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<BgNode>,
+    ) {
+        let mut changed = false;
+        if let Some(node) = snarl.get_node_mut(node_id) {
+            match &mut node.kind {
+                BgNodeKind::OnKey { action } => {
+                    ui.horizontal(|ui| {
+                        for a in ALL_ACTIONS {
+                            if ui
+                                .selectable_label(*action == a, action_label(a))
+                                .clicked()
+                            {
+                                *action = a;
+                                changed = true;
+                            }
+                        }
+                    });
+                }
+                BgNodeKind::Delay { seconds } => {
+                    ui.horizontal(|ui| {
+                        ui.label("сек:");
+                        if ui.add(egui::DragValue::new(seconds).speed(0.05)).changed() {
+                            changed = true;
+                        }
+                    });
+                }
+                BgNodeKind::SpawnObject { mesh } => {
+                    ui.add_sized(
+                        [140.0, 18.0],
+                        egui::TextEdit::singleline(mesh).hint_text("procedural:cube"),
+                    );
+                    changed = true; // ввод пути — посимвольно; снапшоты схлопнутся
+                }
+                BgNodeKind::SetVar { var } | BgNodeKind::GetVar { var } => {
+                    ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(var).hint_text("имя"));
+                    changed = true;
+                }
+                BgNodeKind::Log { text } => {
+                    ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(text));
+                    changed = true;
+                }
+                BgNodeKind::Compare { op } => {
+                    ui.horizontal(|ui| {
+                        for (candidate, label) in [
+                            (CompareOp::Less, "<"),
+                            (CompareOp::Greater, ">"),
+                            (CompareOp::Equal, "="),
+                        ] {
+                            if ui.selectable_label(*op == candidate, label).clicked() {
+                                *op = candidate;
+                                changed = true;
+                            }
+                        }
+                    });
+                }
+                BgNodeKind::ConstantScalar { value } => {
+                    if ui.add(egui::DragValue::new(value).speed(0.05)).changed() {
+                        changed = true;
+                    }
+                }
+                BgNodeKind::ConstantBool { value } => {
+                    if ui.checkbox(value, "").changed() {
+                        changed = true;
+                    }
+                }
+                BgNodeKind::ConstantVec3 { value } => {
+                    for (axis, name) in value.iter_mut().zip(["x", "y", "z"]) {
+                        ui.horizontal(|ui| {
+                            ui.label(name);
+                            if ui.add(egui::DragValue::new(axis).speed(0.05)).changed() {
+                                changed = true;
+                            }
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            self.events.changed = true;
+        }
+    }
+
+    /// Валидация коннекта: строгая типизация (exec только в exec, данные —
+    /// своего сорта). Data-вход один — прежнее ребро вытесняется; exec-вход
+    /// принимает несколько (порядок исполнения — канонический).
+    fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<BgNode>) {
+        let (want, is_exec_in) = match snarl.get_node(to.id.node) {
+            Some(n) => match n.kind.inputs().get(to.id.input as usize) {
+                Some(p) => (p.ty, p.ty == BgType::Exec),
+                None => return,
+            },
+            None => return,
+        };
+        let got = match snarl.get_node(from.id.node) {
+            Some(n) => match n.kind.outputs().get(from.id.output as usize) {
+                Some(p) => p.ty,
+                None => return,
+            },
+            None => return,
+        };
+        if got != want {
+            return;
+        }
+        if !is_exec_in {
+            // Data-вход — одно ребро: старые вытесняются.
+            let old: Vec<OutPinId> = to.remotes.iter().copied().collect();
+            for r in old {
+                snarl.disconnect(r, to.id);
+            }
+        }
+        snarl.connect(from.id, to.id);
+        self.events.changed = true;
+    }
+
+    fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<BgNode>) {
+        snarl.disconnect(from.id, to.id);
+        self.events.changed = true;
+    }
+
+    /// Палитра нод: правый клик по фону, категории.
+    fn show_graph_menu(&mut self, pos: egui::Pos2, ui: &mut egui::Ui, snarl: &mut Snarl<BgNode>) {
+        ui.set_min_width(150.0);
+        ui.label(egui::RichText::new("Добавить ноду").small());
+        let next_id = snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+        let mut spawn: Option<BgNodeKind> = None;
+        let pick = |ui: &mut egui::Ui, k: BgNodeKind| -> Option<BgNodeKind> {
+            ui.button(k.title()).clicked().then_some(k)
+        };
+        ui.menu_button("События", |ui| {
+            for k in [
+                BgNodeKind::OnStart,
+                BgNodeKind::OnUpdate,
+                BgNodeKind::OnKey { action: GameAction::Jump },
+                BgNodeKind::OnCollision,
+            ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        ui.menu_button("Поток", |ui| {
+            for k in [
+                BgNodeKind::Branch,
+                BgNodeKind::Sequence,
+                BgNodeKind::Delay { seconds: 1.0 },
+            ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        ui.menu_button("Действия", |ui| {
+            for k in [
+                BgNodeKind::Translate,
+                BgNodeKind::Rotate,
+                BgNodeKind::SetEnabled,
+                BgNodeKind::SpawnObject { mesh: "procedural:cube".to_string() },
+                BgNodeKind::Destroy,
+                BgNodeKind::SetVar { var: String::new() },
+                BgNodeKind::Log { text: String::new() },
+            ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        ui.menu_button("Данные", |ui| {
+            for k in [
+                BgNodeKind::ConstantScalar { value: 0.0 },
+                BgNodeKind::ConstantBool { value: true },
+                BgNodeKind::ConstantVec3 { value: [0.0; 3] },
+                BgNodeKind::GetVar { var: String::new() },
+                BgNodeKind::SelfEntity,
+                BgNodeKind::OtherEntity,
+                BgNodeKind::DeltaTime,
+                BgNodeKind::Time,
+                BgNodeKind::MoveInput,
+            ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        ui.menu_button("Математика", |ui| {
+            for k in [
+                BgNodeKind::Add,
+                BgNodeKind::Subtract,
+                BgNodeKind::Multiply,
+                BgNodeKind::Divide,
+                BgNodeKind::Lerp,
+                BgNodeKind::Compare { op: CompareOp::Less },
+                BgNodeKind::Not,
+                BgNodeKind::And,
+            ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        if let Some(kind) = spawn {
+            snarl.insert_node(pos, BgNode { id: next_id, pos: [pos.x, pos.y], kind });
+            self.events.changed = true;
+        }
+    }
+
+    fn has_node_menu(&mut self, _node: &BgNode) -> bool {
+        true
+    }
+
+    fn show_node_menu(
+        &mut self,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<BgNode>,
+    ) {
+        if ui.button("Удалить").clicked() {
+            ui.close();
+            snarl.remove_node(node);
+            self.events.changed = true;
+        }
+    }
+}
+
+/// (имя, тип) порта ноды: вход или выход из портовой таблицы.
+fn port_of(snarl: &Snarl<BgNode>, idx: egui_snarl::NodeId, port: u32, out: bool) -> (&'static str, BgType) {
+    let table: &[BgPort] = match snarl.get_node(idx) {
+        Some(n) if out => n.kind.outputs(),
+        Some(n) => n.kind.inputs(),
+        None => &[],
+    };
+    table
+        .get(port as usize)
+        .map(|p| (p.name, p.ty))
+        .unwrap_or(("?", BgType::F32))
+}
+
+fn action_label(a: GameAction) -> &'static str {
+    match a {
+        GameAction::Jump => "прыжок",
+        GameAction::Sprint => "бег",
+        GameAction::Crouch => "присед",
+        GameAction::Interact => "E",
+        GameAction::Fire => "огонь",
+    }
+}
+
+/// Показ окна (вызывается из run_ui после прочих окон).
+pub fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let Some(rel) = session.behavior_editing.clone() else {
+        session.behavior_editor_open = false;
+        return;
+    };
+    if rel.is_empty() {
+        session.behavior_panel.ensure_blank();
+    } else {
+        session.behavior_panel.ensure_loaded(&rel);
+    }
+    let panel = &mut session.behavior_panel;
+
+    let mut open = session.behavior_editor_open;
+    // Снимок «до» кадра — на случай структурной правки в нём.
+    let before = panel.model().to_geb_string().unwrap_or_default();
+    let mut changed = false;
+    let mut save_requested = false;
+
+    egui::Window::new(format!("Визуальный скрипт — {}", panel.name))
+        .open(&mut open)
+        .default_size([920.0, 640.0])
+        .resizable(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Имя:");
+                if ui.text_edit_singleline(&mut panel.name).changed() {
+                    changed = true;
+                }
+                ui.separator();
+                if ui.button("Сохранить (Ctrl+S)").clicked() {
+                    save_requested = true;
+                }
+                ui.toggle_value(&mut panel.errors_open, "Ошибки");
+            });
+            // Переменные графа (шапка): имя + значение + ✕, добавление ниже.
+            let mut var_changed = false;
+            let mut remove: Option<usize> = None;
+            for (i, v) in panel.vars.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut v.name));
+                    if ui.add(egui::DragValue::new(&mut v.value).speed(0.05)).changed() {
+                        var_changed = true;
+                    }
+                    if ui.button("✕").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                panel.vars.remove(i);
+                var_changed = true;
+            }
+            if ui.button("+ Переменная").clicked() {
+                panel
+                    .vars
+                    .push(BgVar { name: format!("var{}", panel.vars.len()), value: 0.0 });
+                var_changed = true;
+            }
+            if var_changed {
+                changed = true;
+            }
+            if panel.errors_open {
+                match panel.diagnostics() {
+                    Ok(msg) => {
+                        ui.colored_label(egui::Color32::from_rgb(0x90, 0xc0, 0x90), msg);
+                    }
+                    Err(e) => {
+                        ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
+                    }
+                }
+                ui.separator();
+            }
+            let style = SnarlStyle::default();
+            let mut events = Events::default();
+            let mut viewer = GraphViewer { events: &mut events };
+            panel.snarl.show(&mut viewer, &style, "behavior_graph", ui);
+            if events.changed {
+                changed = true;
+            }
+        });
+
+    session.behavior_editor_open = open;
+    if save_requested {
+        match panel.save(world) {
+            Ok(saved) => {
+                log::info!("визуальный скрипт сохранён: {saved}");
+                session.behavior_editing = Some(saved.clone());
+            }
+            Err(e) => log::warn!("сохранение скрипта: {e}"),
+        }
+    }
+    if changed && open {
+        let after = panel.model().to_geb_string().unwrap_or_default();
+        if before != after {
+            session.push_behavior_graph(rel.clone(), before, after);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// snarl-модель ↔ BehaviorGraph без потерь: загрузка в панель и
+    /// пересборка дают канонически равный граф (включая переменные).
+    #[test]
+    fn panel_model_round_trip() {
+        let mut g = BehaviorGraph::new("вертушка");
+        g.vars = vec![BgVar { name: "счёт".into(), value: 1.5 }];
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnStart },
+            BgNode { id: 2, pos: [160.0, 0.0], kind: BgNodeKind::Delay { seconds: 0.5 } },
+            BgNode { id: 3, pos: [340.0, 0.0], kind: BgNodeKind::Rotate },
+            BgNode { id: 4, pos: [340.0, 160.0], kind: BgNodeKind::ConstantVec3 { value: [0.0, 90.0, 0.0] } },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 2, from_port: 0, to_node: 3, to_port: 0 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 1 },
+        ];
+        let canonical = g.to_geb_string().unwrap();
+        let mut panel = PanelState::default();
+        panel.load_from(g, "");
+        assert_eq!(panel.model().to_geb_string().unwrap(), canonical);
+        // Диагностика валидного графа зелёная.
+        assert!(panel.diagnostics().is_ok());
+    }
+
+    /// Кривой граф виден в диагностике панели (ExecFanIn-аналог: два
+    /// data-ребра в один вход).
+    #[test]
+    fn panel_diagnostics_report_errors() {
+        let mut g = BehaviorGraph::new("битый");
+        g.vars = vec![BgVar { name: "x".into(), value: 0.0 }];
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::GetVar { var: "нет".into() } },
+        ];
+        let mut panel = PanelState::default();
+        panel.load_from(g, "");
+        assert!(panel.diagnostics().is_err(), "необъявленная переменная — ошибка");
+    }
+}
