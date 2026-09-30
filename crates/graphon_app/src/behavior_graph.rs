@@ -1195,6 +1195,16 @@ mod tests {
         assert_eq!(BehaviorGraph::from_geb_str(&s).unwrap(), g);
     }
 
+    /// Демо-ассет в репо каноничен и компилируется (Delay-петля: 90°/0.5с).
+    #[test]
+    fn repo_demo_geb_is_canonical_and_compiles() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors/demo.geb");
+        let text = std::fs::read_to_string(path).expect("демо .geb в репо");
+        let g = BehaviorGraph::from_geb_str(&text).expect("разбор");
+        assert_eq!(g.to_geb_string().unwrap(), text, "каноническая форма байт-в-байт");
+        g.compile().expect("компиляция");
+    }
+
     /// Портовые таблицы согласованы: exec-вход первый у не-событий,
     /// дефолты совпадают по типу с портом.
     #[test]

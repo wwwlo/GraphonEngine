@@ -76,6 +76,22 @@ fn main() {
 
     let make_world = |view: DebugView| {
         let mut world = World::new();
+        // Смоук-хук 23b: GRAPHON_SCENE=path.ges — загрузить сцену из файла
+        // (behavior_smoke и пр.: поведения/скрипты едут из .ges).
+        if let Ok(path) = std::env::var("GRAPHON_SCENE") {
+            let reg = graphon_app::asset_ids::AssetRegistry::scan(std::path::Path::new(
+                graphon_app::asset_ids::ASSETS_ROOT,
+            ));
+            let scene = std::fs::read_to_string(graphon_app::gltf::resolve_asset_path(&path))
+                .map_err(|e| format!("{path}: {e}"))
+                .and_then(|t| {
+                    graphon_app::scene::SceneData::from_ges_str(&t, &reg).map_err(|e| e)
+                });
+            match scene {
+                Ok(s) => world = World::from_scene_in(&s, &reg),
+                Err(e) => log::warn!("GRAPHON_SCENE: {e} — демо-сцена"),
+            }
+        }
         // Стресс-тест фазы 5: GRAPHON_ROCKS=N — поле из N «камней».
         if let Ok(n) = std::env::var("GRAPHON_ROCKS") {
             if let Ok(n) = n.parse::<usize>() {

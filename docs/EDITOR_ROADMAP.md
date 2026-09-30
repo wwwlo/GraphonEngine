@@ -797,7 +797,30 @@ Gameplay-raycast API отдельно от рендерного BVH. Панел�
   ходит и прыгает, follow_camera ведёт play_cam), EventBus
   (столкновение в шине кадра), spawn API. graphon_physics: события
   столкновения, ходьба капсулы по полу.
-- **23b (позже)**: визуальные скрипты egui-snarl → тот же Behavior.
+
+## Этап 23b — визуальные скрипты (.geb) — готов
+
+Реализовано (2026-09-30, пять коммитов 23b-a…23b-e). Событийные графы с
+exec- и data-линиями, интерпретатор в play-слое, редактор на egui-snarl.
+Спецификация и ловушки — `docs/BEHAVIOR_GRAPHS.md`; кратко:
+
+- **23b-a модель**: `BgNodeKind` (события/поток/действия/данные/
+  математика), `.geb` канонический round-trip + `.meta` uid,
+  `compile()` — рёбра/типы/data-fan-in/циклы data/переменные. Exec-вход
+  мульти (паттерн «вход в цикл»), data-вход один.
+- **23b-b интерпретатор**: активации OnStart/OnUpdate/OnKey (грани нажатий
+  в InputState)/OnCollision (шина кадра — живёт один тик), Delay
+  (отложенные продолжения), лимит 1000 шагов рвёт цикл без Delay;
+  `WorldObject.behavior_graph`, `play_bg_tick`, `remove_gameplay_object`.
+- **23b-c привязка**: `behavior_graph` в .ges (uid-ссылка как
+  material.shader), резолв в from_scene_in/префабах, патч-проп,
+  `Command::BehaviorAssign` (undo+merge), строка «Скрипт» в Детали.
+- **23b-d редактор**: панель egui-snarl (палитра/тела нод/переменные в
+  шапке/вкладка «Ошибки»), undo-снапшоты YAML `Command::BehaviorGraph`.
+- **23b-e браузер**: тип .geb в Content Browser (иконка с exec-стрелкой,
+  двойной клик — редактор, DnD — назначить), демо `assets/behaviors/
+  demo.geb` + скрипт-куб в behavior_smoke.ges, хук GRAPHON_SCENE в
+  скриншот-бине, A/B в artifacts/behavior_ab/.
 
 ## Этап 24 — редакторский полиш — готов
 
