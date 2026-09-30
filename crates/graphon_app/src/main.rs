@@ -383,12 +383,26 @@ impl App {
 
         let mut snapshot = self.world.extract(aspect, FOV_DEG, NEAR, FAR);
         // Выделение редактора живёт в EditorSession — в снапшот на кадр.
+        // Мультиподсветка (этап 25c): якорь + все выделенные объекты
+        // (пустышки/камеры не рендерятся — хулла у них нет).
         snapshot.selected = self
             .editor
             .as_ref()
-            .and_then(|e| e.session.selected)
-            .filter(|i| *i < self.world.instances.len())
-            .map(|i| i as u32);
+            .map(|e| {
+                let mut sel: Vec<u32> = Vec::new();
+                if let Some(i) = e.session.selected {
+                    if i < self.world.instances.len() {
+                        sel.push(i as u32);
+                    }
+                }
+                for id in &e.session.extra_selected {
+                    if let Some(i) = self.world.instances.iter().position(|o| o.id == *id) {
+                        sel.push(i as u32);
+                    }
+                }
+                sel
+            })
+            .unwrap_or_default();
         // Сетка земли (этап 24a): только в редакторском вьюпорте вне Play
         // (скриншотный бин и Play не инжектируют — сетки там нет).
         snapshot.editor_grid = self

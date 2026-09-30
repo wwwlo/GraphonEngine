@@ -2922,6 +2922,114 @@ struct GizmoDrag {
     /// пара уходит в push_entity_edit (свободные и префаб-сущности).
     slot: EntitySlot,
     before: EntityValue,
+    /// Соседи мульти-драга (этап 25c): остальные выделенные со снимками на
+    /// старте жеста. Та же дельта применяется каждому вокруг его origin.
+    /// Пусто — драг только якоря.
+    others: Vec<GizmoDragPeer>,
+}
+
+/// Сосед мульти-драга (этап 25c): снимок сущности на старте жеста —
+/// тот же набор полей, что у якоря ([`GizmoDrag`]).
+struct GizmoDragPeer {
+    slot: EntitySlot,
+    before: EntityValue,
+    origin0: Vec3,
+    euler: Vec3,
+    scale: Vec3,
+    world0: Mat4,
+}
+
+/// Цепочка предков сущности по id (объекты и пустышки; камеры — корни).
+/// Циклы в иерархии уже разрезает recompute_hierarchy — здесь просто стоп.
+fn ancestor_ids(world: &World, id: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut cur = world
+        .instances
+        .iter()
+        .find(|o| o.id == id)
+        .and_then(|o| o.parent)
+        .or_else(|| world.groups.iter().find(|g| g.id == id).and_then(|g| g.parent));
+    while let Some(pid) = cur {
+        if out.contains(&pid) || out.len() > 64 {
+            break;
+        }
+        out.push(pid);
+        cur = world
+            .instances
+            .iter()
+            .find(|o| o.id == pid)
+            .and_then(|o| o.parent)
+            .or_else(|| world.groups.iter().find(|g| g.id == pid).and_then(|g| g.parent));
+    }
+    out
+}
+
+/// Набор соседей мульти-драга (этап 25c): все выделенные, кроме якоря-
+/// гизмо; прыгун исключён (его матрицы пишет симуляция), сущности с
+/// выделенным предком исключены — они едут с родителем (иначе двойное
+/// смещение: родитель уже увёз ребёнка). Чистая функция — тестируется
+/// без UI.
+fn multi_drag_peers(world: &World, anchor_id: u64, extra: &[u64]) -> Vec<GizmoDragPeer> {
+    let mut peers = Vec::new();
+    for id in extra {
+        if *id == anchor_id {
+            continue;
+        }
+        let Some(slot) = EditorSession::entity_slot_of_id(world, *id) else {
+            continue;
+        };
+        if matches!(slot, EntitySlot::Object(i) if world.hopper_index == Some(i)) {
+            continue;
+        }
+        if ancestor_ids(world, *id)
+            .iter()
+            .any(|a| *a == anchor_id || extra.contains(a))
+        {
+            continue;
+        }
+        let transform = match slot {
+            EntitySlot::Object(i) => world.instances.get(i).map(|o| o.instance.transform),
+            EntitySlot::Group(i) => world.groups.get(i).map(|g| g.transform),
+            EntitySlot::Camera(i) => world.cameras.get(i).map(|c| c.transform),
+            _ => None,
+        };
+        let Some(world0) = transform else { continue };
+        let (origin0, euler, scale) = decompose_trs(world0);
+        let Some(before) = world.get_entity(slot) else { continue };
+        peers.push(GizmoDragPeer {
+            slot,
+            before,
+            origin0,
+            euler,
+            scale,
+            world0,
+        });
+    }
+    peers
+}
+
+/// Правка драга одной сущности: сравнение трансформа «было/стало» — клик
+/// без движения историю не засоряет. Мульти-драг (25c) зовёт её для
+/// якоря и каждого соседа; пачка потом схлопывается в один Batch.
+fn push_drag_edit(
+    session: &mut EditorSession,
+    world: &mut World,
+    slot: EntitySlot,
+    before: EntityValue,
+) {
+    let Some(after) = world.get_entity(slot) else { return };
+    let changed = before.id() != after.id()
+        || match (&before, &after) {
+            (EntityValue::Object(a), EntityValue::Object(b)) => {
+                a.instance.transform != b.instance.transform
+            }
+            (EntityValue::Group(a), EntityValue::Group(b)) => a.transform != b.transform,
+            (EntityValue::Camera(a), EntityValue::Camera(b)) => a.transform != b.transform,
+            _ => true,
+        };
+    if changed {
+        session.push_entity_edit(world, slot, before, after);
+    }
 }
 
 /// Дельта вдоль оси из луча указателя: луч пересекает плоскость драга,
@@ -3329,6 +3437,9 @@ fn gizmo_ui(
                         if !handle.is_rot() || start.is_some() {
                             let slot = node.slot();
                             let Some(before) = world.get_entity(slot) else { return };
+                            // Соседи мульти-драга (25c): остальные выделенные
+                            // со снимками на старте.
+                            let others = multi_drag_peers(world, before.id(), &session.extra_selected);
                             session.gizmo_drag = Some(GizmoDrag {
                                 handle,
                                 origin0: origin,
@@ -3345,6 +3456,7 @@ fn gizmo_ui(
                                     .map_or(1.0, |p| p.distance(origin_px).max(4.0)),
                                 slot,
                                 before,
+                                others,
                             });
                         }
                     }
@@ -3355,22 +3467,42 @@ fn gizmo_ui(
                     {
                         let (ro, rd) =
                             world.screen_ray((p.x, p.y), (w as u32, h as u32), FOV_DEG, NEAR, FAR);
+                        // Те же параметры жеста соседям (25c): перенос — та
+                        // же дельта, поворот — тот же мировой кватернион,
+                        // масштаб — те же приращения компонент; каждый
+                        // вокруг своего origin — TRS остаётся TRS.
+                        let mut peer_ms: Vec<Mat4> = Vec::with_capacity(d.others.len());
                         let new_transform = match d.handle {
                             GizmoHandle::PlaneXz => plane_xz_delta(ro, rd, d.origin0).map(|(dx, dz)| {
+                                let (dx, dz) = (
+                                    snap(dx, ctrl, session.grid_step),
+                                    snap(dz, ctrl, session.grid_step),
+                                );
+                                for peer in &d.others {
+                                    peer_ms.push(trs(
+                                        vec3(peer.origin0.x + dx, peer.origin0.y, peer.origin0.z + dz),
+                                        peer.euler,
+                                        peer.scale,
+                                    ));
+                                }
                                 trs(
-                                    Vec3::new(
-                                        d.origin0.x + snap(dx, ctrl, session.grid_step),
-                                        d.origin0.y,
-                                        d.origin0.z + snap(dz, ctrl, session.grid_step),
-                                    ),
+                                    Vec3::new(d.origin0.x + dx, d.origin0.y, d.origin0.z + dz),
                                     d.euler,
                                     d.scale,
                                 )
                             }),
                             h @ (GizmoHandle::AxisX | GizmoHandle::AxisY | GizmoHandle::AxisZ) => {
                                 axis_delta(ro, rd, d.origin0, h.axis()).map(|delta| {
+                                    let delta = snap(delta, ctrl, session.grid_step);
+                                    for peer in &d.others {
+                                        peer_ms.push(trs(
+                                            peer.origin0 + h.axis() * delta,
+                                            peer.euler,
+                                            peer.scale,
+                                        ));
+                                    }
                                     trs(
-                                        d.origin0 + h.axis() * snap(delta, ctrl, session.grid_step),
+                                        d.origin0 + h.axis() * delta,
                                         d.euler,
                                         d.scale,
                                     )
@@ -3381,6 +3513,13 @@ fn gizmo_ui(
                                 // оси в мировых единицах; Ctrl — инкремент 0.1.
                                 axis_delta(ro, rd, d.origin0, h.axis()).map(|delta| {
                                     let delta = snap(delta, ctrl, GIZMO_SCALE_SNAP);
+                                    for peer in &d.others {
+                                        peer_ms.push(trs(
+                                            peer.origin0,
+                                            peer.euler,
+                                            scale_axis(peer.scale, h.scale_index(), delta),
+                                        ));
+                                    }
                                     trs(d.origin0, d.euler, scale_axis(d.scale, h.scale_index(), delta))
                                 })
                             }
@@ -3388,8 +3527,14 @@ fn gizmo_ui(
                                 // Равномерный масштаб: фактор = экранный
                                 // радиус указателя / стартовый.
                                 let dist = pointer.map_or(d.dist0, |p| p.distance(origin_px));
-                                let s = scale_uniform(d.scale, d.dist0, dist);
-                                Some(trs(d.origin0, d.euler, s))
+                                for peer in &d.others {
+                                    peer_ms.push(trs(
+                                        peer.origin0,
+                                        peer.euler,
+                                        scale_uniform(peer.scale, d.dist0, dist),
+                                    ));
+                                }
+                                Some(trs(d.origin0, d.euler, scale_uniform(d.scale, d.dist0, dist)))
                             }
                             h @ (GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ) => {
                                 let axis = h.axis();
@@ -3407,11 +3552,17 @@ fn gizmo_ui(
                                     d.angle_total += wrap_pi(angle - d.angle_last);
                                     d.angle_last = angle;
                                     let total = snap_angle(d.angle_total, ctrl);
-                                    // Поворот вокруг МИРОВОЙ оси через origin
-                                    // объекта: линейная часть и перенос.
-                                    let mut m =
-                                        Mat4::from_quat(glam::Quat::from_axis_angle(axis, total))
-                                            * d.world0;
+                                    // Поворот вокруг МИРОВОЙ оси через СВОЙ
+                                    // origin каждого: линейная часть = R·L,
+                                    // перенос на месте.
+                                    let rot =
+                                        Mat4::from_quat(glam::Quat::from_axis_angle(axis, total));
+                                    for peer in &d.others {
+                                        let mut m = rot * peer.world0;
+                                        m.w_axis = peer.world0.w_axis;
+                                        peer_ms.push(m);
+                                    }
+                                    let mut m = rot * d.world0;
                                     m.w_axis = d.world0.w_axis;
                                     Some(m)
                                 } else {
@@ -3420,38 +3571,38 @@ fn gizmo_ui(
                             }
                         };
                         if let Some(m) = new_transform {
-                            // Мировой трансформ конвертируется в локальную
-                            // систему (родитель мог быть повёрнут); дети
-                            // перекопозируются и едут вместе с узлом.
-                            match node {
-                                GizmoNode::Object(i) => world.set_world_transform(i, m),
-                                GizmoNode::Group(i) => world.set_group_world_transform(i, m),
-                                GizmoNode::Camera(i) => world.set_camera_world_transform(i, m),
+                            // Пачка (25c): якорь + соседи одной записью —
+                            // один recompute_hierarchy на всех; дети едут
+                            // вместе с узлами. Мировой трансформ конвертируется
+                            // в локальную систему (родитель мог быть повёрнут).
+                            let mut items: Vec<(EntitySlot, Mat4)> =
+                                Vec::with_capacity(peer_ms.len() + 1);
+                            items.push((node.slot(), m));
+                            for (peer, m) in d.others.iter().zip(peer_ms) {
+                                items.push((peer.slot, m));
                             }
+                            world.set_world_transform_batch(&items);
                             world.touch();
                         }
                     }
                 }
                     if resp.drag_stopped() {
-                        // Драг целиком — одна undo-команда «было → стало»
-                        // (клик без движения историю не засоряет).
+                        // Драг целиком — одна undo-команда (Batch при
+                        // мульти-драге, 25c). Правки идут через обычный
+                        // push_entity_edit (коалесинг цепочек и живые патчи
+                        // префабов живут там), затем дрейнуются из истории
+                        // в одну пачку.
                         if let Some(d) = session.gizmo_drag.take() {
-                            let Some(after) = world.get_entity(d.slot) else { return };
-                            if d.before.id() != after.id()
-                                || match (&d.before, &after) {
-                                    (EntityValue::Object(a), EntityValue::Object(b)) => {
-                                        a.instance.transform != b.instance.transform
-                                    }
-                                    (EntityValue::Group(a), EntityValue::Group(b)) => {
-                                        a.transform != b.transform
-                                    }
-                                    (EntityValue::Camera(a), EntityValue::Camera(b)) => {
-                                        a.transform != b.transform
-                                    }
-                                    _ => true,
-                                }
-                            {
-                                session.push_entity_edit(world, d.slot, d.before, after);
+                            let hist = session.undo.len();
+                            push_drag_edit(session, world, d.slot, d.before);
+                            for peer in d.others {
+                                push_drag_edit(session, world, peer.slot, peer.before);
+                            }
+                            let pushed = session.undo.len() - hist;
+                            if pushed > 1 {
+                                let cmds: Vec<Command> = session.undo.drain(hist..).collect();
+                                session.push(Command::Batch { cmds });
+                                log::info!("мульти-драг: {pushed} сущностей одной командой");
                             }
                         }
                     }
@@ -4149,9 +4300,9 @@ mod tests {
     }
 
     use super::{
-        EditorSession, GizmoHandle, UiFrame, axis_delta, decompose_trs, lin2srgb, plane_angle,
-        plane_basis, plane_xz_delta, scale_axis, scale_uniform, snap, snap_angle, srgb2lin,
-        to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
+        EditorSession, GizmoHandle, UiFrame, axis_delta, decompose_trs, lin2srgb, multi_drag_peers,
+        plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform, snap, snap_angle,
+        srgb2lin, to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
     };
     use crate::world::{FAR, FOV_DEG, NEAR, World};
     use glam::{Vec3, vec3};
@@ -4577,6 +4728,68 @@ mod tests {
                 && session.extra_selected.is_empty(),
             "рамка мимо снимает выделение"
         );
+    }
+
+    /// Соседи мульти-драга (этап 25c): ребёнок с выделенным родителем
+    /// исключён (едет с родителем), прыгун исключён, пустышка/камера —
+    /// полноценные участники.
+    #[test]
+    fn multi_drag_peers_filter_hierarchy_and_hopper() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        // Якорь — пустышка; прыгун берётся по факту (hopper_index), отец —
+        // инстанс 0, ребёнок — первый не-прыгун дальше него.
+        session.add_group(&mut world, (1280.0, 720.0));
+        let anchor = world.groups.last().unwrap().id;
+        let hop_idx = world.hopper_index.expect("в демо есть прыгун");
+        let hopper = world.instances[hop_idx].id;
+        let parent_idx = (0..world.instances.len()).find(|i| *i != hop_idx).unwrap();
+        let child_idx = (0..world.instances.len()).find(|i| *i != hop_idx && *i != parent_idx).unwrap();
+        let parent_id = world.instances[parent_idx].id;
+        let child_id = world.instances[child_idx].id;
+        world.instances[child_idx].parent = Some(parent_id);
+        session.add_camera(&mut world, (1280.0, 720.0));
+        let cam_id = world.cameras.last().unwrap().id;
+
+        let extra = [parent_id, hopper, child_id, cam_id];
+        let peers = multi_drag_peers(&world, anchor, &extra);
+        let ids: Vec<u64> = peers.iter().map(|p| p.before.id()).collect();
+        assert!(ids.contains(&parent_id), "родитель — участник");
+        assert!(ids.contains(&cam_id), "камера — участник");
+        assert!(
+            !ids.contains(&child_id),
+            "ребёнок с выделенным родителем исключён"
+        );
+        assert!(!ids.contains(&hopper), "прыгун исключён");
+        // Цепочка предков: у ребёнка — отец, у отца — корень (None).
+        assert_eq!(super::ancestor_ids(&world, child_id), vec![parent_id]);
+        assert!(super::ancestor_ids(&world, parent_id).is_empty());
+    }
+
+    /// Батч-запись мировых трансформов (этап 25c) эквивалентна одиночным
+    /// set_world_transform: локали в системах родителей, миры recomputed.
+    #[test]
+    fn world_transform_batch_matches_single() {
+        let mut a = World::from_scene(&crate::scene::SceneData::demo());
+        let mut b = World::from_scene(&crate::scene::SceneData::demo());
+        let m0 = trs(vec3(1.0, 2.0, 3.0), Vec3::ZERO, Vec3::ONE);
+        let m1 = trs(vec3(-4.0, 0.5, 2.0), Vec3::ZERO, Vec3::ONE);
+        a.set_world_transform(0, m0);
+        a.set_world_transform(1, m1);
+        b.set_world_transform_batch(&[
+            (crate::world::EntitySlot::Object(0), m0),
+            (crate::world::EntitySlot::Object(1), m1),
+        ]);
+        assert_eq!(
+            a.instances[0].instance.transform,
+            b.instances[0].instance.transform
+        );
+        assert_eq!(
+            a.instances[1].instance.transform,
+            b.instances[1].instance.transform
+        );
+        assert_eq!(a.instances[0].local, b.instances[0].local);
+        assert_eq!(a.instances[1].local, b.instances[1].local);
     }
 
     /// Копипаст (этап 24e): вставка даёт новые id и «(копия)», одна

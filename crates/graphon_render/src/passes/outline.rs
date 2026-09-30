@@ -1,22 +1,19 @@
 //! `editor_outline` — оверлей редактора (этап 3): силуэт выделенного
 //! объекта инвертированным хуллом поверх сцены.
 //!
-//! Один дро на кадр: вершины меша выделенного инстанса, растянутые вдоль
-//! нормалей в шейдере; `first_instance = индекс выделения` — шейдер читает
-//! запись инстанса напрямую из storage-буфера (bgl_geometry g1b0), cull-список
-//! ему не нужен. Цвет пишется в `fogged` (вход TAA — края сглаживаются),
-//! глубина read-only: хулл честно перекрывается остальной сценой.
+//! Один дро на ВЫДЕЛЕННЫЙ инстанс (этап 25c — мультиподсветка; группировка
+//! по мешу — один бинд и один дро на меш за кадр): вершины меша, растянутые
+//! вдоль нормалей в шейдере; `first_instance = индекс выделения` — шейдер
+//! читает запись инстанса напрямую из storage-буфера (bgl_geometry g1b0),
+//! cull-список ему не нужен. Цвет пишется в `fogged` (вход TAA — края
+//! сглаживаются), глубина read-only: хулл честно перекрывается остальной
+//! сценой.
 
 /// Стадия `editor_outline`: рисует только при активном выделении.
 pub fn run(ctx: &mut crate::stage::FrameContext) {
-    let Some(selected) = ctx.snapshot.selected else {
+    if ctx.snapshot.selected.is_empty() {
         return;
-    };
-    let idx = selected as usize;
-    let Some(instance) = ctx.snapshot.instances.get(idx) else {
-        return;
-    };
-    let gpu = &ctx.resources.meshes[&instance.mesh];
+    }
     let rt = &ctx.resources.rt;
 
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -45,9 +42,31 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
     // напрямую по instance_index, cull-биндинг (g1b1) не используется.
     let (geometry, _) = ctx.resources.geometry(0);
     pass.set_bind_group(1, geometry, &[0]);
-    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-    pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-    // instance_index стартует с индекса выделенного (instances = idx..idx+1).
-    let first = selected;
-    pass.draw_indexed(0..gpu.index_count, 0, first..first + 1);
+
+    // Группировка выделения по мешу: (меш → индексы инстансов) — бинд и
+    // дро на меш, порядок несуществен (хуллы не перекрывают друг друга по
+    // цвету: пишут одно и то же значение).
+    let mut by_mesh: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
+    for &sel in &ctx.snapshot.selected {
+        if let Some(instance) = ctx.snapshot.instances.get(sel as usize) {
+            by_mesh.entry(instance.mesh.0).or_default().push(sel);
+        }
+    }
+    for (mesh, sels) in by_mesh {
+        // Индексы одного меша подряд — компактный мульти-дро.
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for &sel in &sels {
+            match runs.last_mut() {
+                Some((_, end)) if *end == sel => *end += 1,
+                _ => runs.push((sel, sel + 1)),
+            }
+        }
+        let Some(instance) = ctx.snapshot.instances.get(sels[0] as usize) else { continue };
+        let Some(gpu) = ctx.resources.meshes.get(&instance.mesh) else { continue };
+        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        for (first, last) in runs {
+            pass.draw_indexed(0..gpu.index_count, 0, first..last);
+        }
+    }
 }

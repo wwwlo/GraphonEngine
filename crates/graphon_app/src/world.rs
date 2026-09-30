@@ -1984,6 +1984,43 @@ impl World {
         // recompute_hierarchy не нужен: камера в иерархии не участвует.
     }
 
+    /// Мульти-применение мировых трансформов (этап 25c): пачка правок
+    /// гизмо с ОДНИМ recompute_hierarchy на всех — N вызовов
+    /// set_world_transform давали бы N полных пересчётов иерархии за кадр
+    /// драга. Предполагается, что предки из пачки в ней же отсутствуют
+    /// (фильтр мульти-драга) — порядок пар не важен.
+    pub fn set_world_transform_batch(&mut self, items: &[(EntitySlot, Mat4)]) {
+        for (slot, m) in items {
+            match *slot {
+                EntitySlot::Object(i) => {
+                    let local = match self.parent_world_of(i) {
+                        Some(pw) => pw.inverse() * *m,
+                        None => *m,
+                    };
+                    if let Some(o) = self.instances.get_mut(i) {
+                        o.local = local;
+                    }
+                }
+                EntitySlot::Group(i) => {
+                    let local = match self.group_parent_world_of(i) {
+                        Some(pw) => pw.inverse() * *m,
+                        None => *m,
+                    };
+                    if let Some(g) = self.groups.get_mut(i) {
+                        g.local = local;
+                    }
+                }
+                EntitySlot::Camera(i) => {
+                    if let Some(c) = self.cameras.get_mut(i) {
+                        c.transform = *m;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.recompute_hierarchy();
+    }
+
     /// Смена родителя объекта (attach/detach, этап 10 + 14a): мировой
     /// трансформ СОХРАНЯЕТСЯ. Родитель — стабильный id объекта/пустышки.
     pub fn set_parent(&mut self, idx: usize, parent: Option<u64>) -> Result<(), String> {
@@ -3745,7 +3782,7 @@ impl World {
             // Редактор (этап 3): версия сцены — в ключ сброса PT/GI,
             // выделение подставляет App (живёт в EditorUi).
             scene_version: self.scene_version,
-            selected: None,
+            selected: Vec::new(),
             // Сетка редактора (24a) — инжектирует App, extract всегда None.
             editor_grid: None,
             exposure: self.exposure,
