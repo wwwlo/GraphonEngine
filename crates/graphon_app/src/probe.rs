@@ -162,7 +162,7 @@ fn unproject(m: glam::Mat4, ndc: Vec3) -> Vec3 {
 
 /// Консервативный масштаб единичной сферы модель-матрицей — норма самой
 /// «растягивающей» колонны 3×3 (оценка сверху макс. сингулярного числа).
-fn max_column_norm(model: glam::Mat4) -> f32 {
+pub(crate) fn max_column_norm(model: glam::Mat4) -> f32 {
     model
         .x_axis
         .truncate()

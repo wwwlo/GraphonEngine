@@ -543,6 +543,9 @@ impl App {
         app.game_input.release_all();
         app.mouse_delta = (0.0, 0.0);
         app.click_origin = None;
+        if let Some(editor) = &mut app.editor {
+            editor.session.box_select = None;
+        }
         let _ = window.set_cursor_grab(CursorGrabMode::None);
         window.set_cursor_visible(true);
     }
@@ -1085,6 +1088,10 @@ impl ApplicationHandler for App {
                                 }
                             });
                             self.click_delta = 0.0;
+                            // Хвост прошлой рамки не переживёт новый жест.
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.box_select = None;
+                            }
                         }
                     }
                     ElementState::Released => {
@@ -1096,6 +1103,23 @@ impl ApplicationHandler for App {
                         {
                             if self.click_delta <= CLICK_MAX_DELTA {
                                 self.finish_click(window, origin);
+                            } else if let Some(editor) = &mut self.editor {
+                                // Рамка box-select (этап 25b): выделить всё,
+                                // чья проекция попала в прямоугольник жеста.
+                                if let Some(((x0, y0), (x1, y1))) =
+                                    editor.session.box_select.take()
+                                {
+                                    let size = window.inner_size();
+                                    let add = self.mods.shift_key();
+                                    editor.session.finish_box_select(
+                                        &mut self.world,
+                                        size.width as f32,
+                                        size.height as f32,
+                                        (x0, y0),
+                                        (x1, y1),
+                                        add,
+                                    );
+                                }
                             }
                         }
                     }
@@ -1118,8 +1142,27 @@ impl ApplicationHandler for App {
                 // Позиция свободного курсора — прицел пробы координат (C);
                 // нужна всегда, пока курсор бегает по окну. При Locked он
                 // зажат в точке и молчит — прицелом служит центр экрана.
+                let prev_cursor = self.cursor_pos;
                 if self.grab != Grab::Locked {
                     self.cursor_pos = Some((position.x, position.y));
+                }
+                // Дельта жеста ЛКМ без захвата (рамка box-select, этап 25b):
+                // порог отличает клик от рамки, текущий угол едет в сессию.
+                if self.grab == Grab::None && self.click_origin.is_some() {
+                    if let Some(prev) = prev_cursor {
+                        self.click_delta +=
+                            (position.x - prev.0).abs() + (position.y - prev.1).abs();
+                    }
+                    if self.click_delta > CLICK_MAX_DELTA {
+                        if let (Some(origin), Some(editor)) =
+                            (self.click_origin, self.editor.as_mut())
+                        {
+                            editor.session.box_select = Some((
+                                (origin.0 as f32, origin.1 as f32),
+                                (position.x as f32, position.y as f32),
+                            ));
+                        }
+                    }
                 }
                 // Панорама (этап 8): драг с зажатой средней кнопкой. Эктанный
                 // Y растёт вниз, «вперёд» камеры — при тяге вниз (сцена

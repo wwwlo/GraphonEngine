@@ -90,6 +90,10 @@ pub struct EditorSession {
     /// (объекты/пустышки/камеры — этап 25a); id при вставке новые, parent
     /// сбрасывается в корень.
     copied: Vec<CopiedEntity>,
+    /// Рамка box-select (этап 25b): углы прямоугольника в физических
+    /// пикселях окна. Заполняет App в жесте ЛКМ, рисует editor,
+    /// завершает finish_box_select на отпускании кнопки.
+    pub box_select: Option<((f32, f32), (f32, f32))>,
     /// Редактор шейдер-графов (SG6): открыт ли и какой ассет (.gsg rel).
     pub shader_editor_open: bool,
     pub shader_editing: Option<String>,
@@ -169,6 +173,7 @@ impl EditorUi {
                 selected_camera: None,
                 extra_selected: Vec::new(),
                 copied: Vec::new(),
+                box_select: None,
                 shader_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph"),
                 shader_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph") {
                     Some(String::new())
@@ -320,6 +325,34 @@ impl EditorUi {
             // панели при перекрытии всегда забирают клики себе).
             if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
                 gizmo_ui(ctx, world, node, session);
+            }
+            // Рамка box-select (этап 25b): полупрозрачная заливка с
+            // контуром; углы приходят в физических пикселях — egui
+            // рисует в points, делим на pixels_per_point.
+            if let Some(((x0, y0), (x1, y1))) = session.box_select {
+                if let Some(screen) = ctx.input(|i| i.raw.screen_rect) {
+                    let ppp = ctx.pixels_per_point();
+                    egui::Area::new(egui::Id::new("editor_box_select"))
+                        .fixed_pos(screen.min)
+                        .show(ctx, |ui| {
+                            let p = ui.painter_at(screen);
+                            let rect = egui::Rect::from_min_max(
+                                egui::pos2(x0.min(x1) / ppp, y0.min(y1) / ppp),
+                                egui::pos2(x1.max(x0) / ppp, y1.max(y0) / ppp),
+                            );
+                            p.rect_filled(
+                                rect,
+                                0.0,
+                                egui::Color32::from_rgba_unmultiplied(0x38, 0xa0, 0xff, 26),
+                            );
+                            p.rect_stroke(
+                                rect,
+                                0.0,
+                                egui::Stroke::new(1.5, egui::Color32::from_rgb(0x38, 0xa0, 0xff)),
+                                egui::StrokeKind::Inside,
+                            );
+                        });
+                }
             }
             // Крестик окна пишется в локальную копию: &mut в .open()
             // конфликтовал бы с заимствованием session в замыкании.
@@ -1693,6 +1726,114 @@ impl EditorSession {
         } else {
             self.extra_selected.push(id);
         }
+    }
+
+    /// Переякорить выделение на сущность по id (любой тип).
+    fn set_anchor_by_id(&mut self, world: &World, id: u64) {
+        match Self::entity_slot_of_id(world, id) {
+            Some(EntitySlot::Object(i)) => {
+                self.selected = Some(i);
+                self.selected_group = None;
+                self.selected_camera = None;
+            }
+            Some(EntitySlot::Group(i)) => {
+                self.selected_group = Some(i);
+                self.selected = None;
+                self.selected_camera = None;
+            }
+            Some(EntitySlot::Camera(i)) => {
+                self.selected_camera = Some(i);
+                self.selected = None;
+                self.selected_group = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Завершение рамки box-select (этап 25b): выделить сущности, чья
+    /// экранная проекция пересекает прямоугольник. Меши — центр bounding-
+    /// сферы и её экранный радиус; пустышки/камеры — точка. add (Shift) —
+    /// добавить к текущему выделению, иначе заменить; якорь — сущность,
+    /// ближайшая к центру рамки. Пустая рамка без Shift снимает выделение.
+    pub fn finish_box_select(
+        &mut self,
+        world: &mut World,
+        w: f32,
+        h: f32,
+        a: (f32, f32),
+        b: (f32, f32),
+        add: bool,
+    ) {
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(a.0.min(b.0), a.1.min(b.1)),
+            egui::pos2(a.0.max(b.0), a.1.max(b.1)),
+        );
+        let center = rect.center();
+        let (_, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
+        let vp = proj * view;
+        // Правый вектор камеры (строка 0 view-матрицы) — точка «центр +
+        // радиус вправо» даёт экранный радиус bounding-сферы.
+        let right = view.row(0).truncate();
+        // Попавшие: id + дистанция центра до центра рамки (для якоря).
+        let mut hits: Vec<(u64, f32)> = Vec::new();
+        let mut test = |pos: Vec3, radius: f32, id: u64, hits: &mut Vec<(u64, f32)>| {
+            let Some(s) = to_screen(vp, w, h, pos) else { return };
+            let r_px = if radius > 0.0 {
+                to_screen(vp, w, h, pos + right * radius).map_or(0.0, |e| e.distance(s))
+            } else {
+                0.0
+            };
+            let closest = egui::pos2(
+                s.x.clamp(rect.min.x, rect.max.x),
+                s.y.clamp(rect.min.y, rect.max.y),
+            );
+            if s.distance(closest) <= r_px {
+                hits.push((id, s.distance(center)));
+            }
+        };
+        for (i, o) in world.instances.iter().enumerate() {
+            if world.hopper_index == Some(i) {
+                continue;
+            }
+            let asset = world.meshes.asset(o.instance.mesh);
+            let r = asset.bounds_radius * crate::probe::max_column_norm(o.instance.transform);
+            let p = o
+                .instance
+                .transform
+                .transform_point3(Vec3::from(asset.bounds_center));
+            test(p, r, o.id, &mut hits);
+        }
+        for g in &world.groups {
+            test(g.transform.w_axis.truncate(), 0.0, g.id, &mut hits);
+        }
+        for c in &world.cameras {
+            test(c.transform.w_axis.truncate(), 0.0, c.id, &mut hits);
+        }
+        hits.sort_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal));
+        if add {
+            let anchor = self.anchor_id(world);
+            for (id, _) in &hits {
+                if Some(*id) != anchor && !self.extra_selected.contains(id) {
+                    self.extra_selected.push(*id);
+                }
+            }
+            if !hits.is_empty() && anchor.is_none() {
+                self.set_anchor_by_id(world, hits[0].0);
+            }
+            return;
+        }
+        self.selected = None;
+        self.selected_group = None;
+        self.selected_camera = None;
+        self.extra_selected.clear();
+        let mut it = hits.iter();
+        if let Some((first, _)) = it.next() {
+            self.set_anchor_by_id(world, *first);
+        }
+        for (id, _) in it {
+            self.extra_selected.push(*id);
+        }
+        log::info!("рамка: {} сущностей в выделении", hits.len());
     }
 
     /// Спавн объекта в центр экрана (панель, старая точка входа).
@@ -4012,7 +4153,7 @@ mod tests {
         plane_basis, plane_xz_delta, scale_axis, scale_uniform, snap, snap_angle, srgb2lin,
         to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
     };
-    use crate::world::{FOV_DEG, World};
+    use crate::world::{FAR, FOV_DEG, NEAR, World};
     use glam::{Vec3, vec3};
 
     /// UiFrame пересекает границу потоков в Job::Frame — контракт Send
@@ -4205,6 +4346,7 @@ mod tests {
             selected_camera: None,
             extra_selected: Vec::new(),
             copied: Vec::new(),
+            box_select: None,
             shader_editor_open: false,
             shader_editing: None,
             shader_panel: Default::default(),
@@ -4379,6 +4521,62 @@ mod tests {
         session.redo(&mut world);
         assert_eq!(world.groups.len(), groups0 + 2);
         assert_eq!(world.instances.len(), total + 1);
+    }
+
+    /// Box-select (этап 25b): рамка вокруг проекции объекта выделяет его
+    /// якорем; Shift-рамка добавляет второго в мультиселект, не трогая
+    /// якорь; рамка на пустом месте снимает выделение.
+    #[test]
+    fn box_select_projection_and_shift_add() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let (w, h) = (1280.0f32, 720.0f32);
+        let (_, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
+        let vp = proj * view;
+        let p0 = world.instances[0].instance.transform.w_axis.truncate();
+        let p1 = world.instances[1].instance.transform.w_axis.truncate();
+        let (Some(s0), Some(s1)) = (to_screen(vp, w, h, p0), to_screen(vp, w, h, p1)) else {
+            // Камера демо-сцены смотрит мимо объектов — тест неприменим.
+            return;
+        };
+        // Точечная рамка вокруг первого объекта: bounding-сфера даёт hit.
+        session.finish_box_select(&mut world, w, h, (s0.x, s0.y), (s0.x, s0.y), false);
+        assert_eq!(session.selected, Some(0), "ближайший к центру — якорь");
+        // Shift-рамка вокруг второго: в мультиселект, якорь на месте.
+        session.finish_box_select(&mut world, w, h, (s1.x, s1.y), (s1.x, s1.y), true);
+        assert_eq!(session.selected, Some(0));
+        assert!(
+            session.extra_selected.contains(&world.instances[1].id),
+            "второй объект добавлен shift-рамкой"
+        );
+    }
+
+    /// Box-select (этап 25b): рамка по центру ловит пустышку, спавн в
+    /// точке центрального луча; рамка за пределами проекций снимает
+    /// выделение. (Пустая сцена не годится — камера там вырожденная.)
+    #[test]
+    fn box_select_clears_on_empty_rect() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let (w, h) = (1280.0f32, 720.0f32);
+        // Пустышка в точке пересечения центрального луча с землёй — её
+        // проекция совпадает с центром экрана (тот же луч). add_group
+        // принимает РАЗМЕР вьюпорта: луч идёт из его центра.
+        session.add_group(&mut world, (1280.0, 720.0));
+        // Рамка 12×12 вокруг центра (точная точка не годится — дрейф f32
+        // в проекции длинного луча даёт субпиксельное расхождение).
+        session.finish_box_select(&mut world, w, h, (634.0, 354.0), (646.0, 366.0), false);
+        assert!(session.selected_group.is_some(), "группа в центре рамки — якорь");
+        // Рамка вне досягаемости проекций демо-сцены (объекты у начала
+        // координат, экранное эхо — единицы тысяч px) — снять всё.
+        session.finish_box_select(&mut world, w, h, (5000.0, 5000.0), (5100.0, 5100.0), false);
+        assert!(
+            session.selected.is_none()
+                && session.selected_group.is_none()
+                && session.selected_camera.is_none()
+                && session.extra_selected.is_empty(),
+            "рамка мимо снимает выделение"
+        );
     }
 
     /// Копипаст (этап 24e): вставка даёт новые id и «(копия)», одна
