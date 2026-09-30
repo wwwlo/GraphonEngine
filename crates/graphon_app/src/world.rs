@@ -11,7 +11,7 @@ use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary, SkinAsset};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, InstanceSnapshot, LightSnapshot,
-    MaterialSnapshot, RenderSnapshot,
+    MaterialSnapshot, PostSettingsSnapshot, RenderSnapshot,
 };
 use graphon_render::DebugView;
 
@@ -372,6 +372,8 @@ pub struct World {
     pub fog_density: f32,
     /// Экспозиция композита (этап 24d, из настроек сцены).
     pub exposure: f32,
+    /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика.
+    pub post: PostSettingsSnapshot,
     /// Физический мир Play (этап 22): строится в start_play, шагает в
     /// update фиксированными шагами, тело → трансформ объекта. None вне
     /// Play (физика — только в игре, редактор статичен).
@@ -1136,6 +1138,7 @@ impl World {
             ),
             fog_density: scene.fog_density,
             exposure: scene.exposure,
+            post: PostSettingsSnapshot::default(),
             play_physics: None,
             physics_accum: 0.0,
             play_behaviors: Vec::new(),
@@ -4023,6 +4026,7 @@ impl World {
             // Сетка редактора (24a) — инжектирует App, extract всегда None.
             editor_grid: None,
             exposure: self.exposure,
+            post: self.post,
             fog_density: self.fog_density,
             // Шейдер-графы кадра (SG2): уникальные uid инстансов; у
             // ненагруженных графов uid обнуляется — дефолтная поверхность,

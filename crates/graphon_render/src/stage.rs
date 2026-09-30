@@ -212,6 +212,31 @@ fn build_frame_uniform(
     u
 }
 
+/// PostParams → плоский f32-массив (56 × f32 = 224 Б, побайтно зеркалит
+/// struct PostParams в shaders/composite.wgsl; 14 × vec4).
+fn build_post_params(p: &crate::snapshot::PostSettingsSnapshot) -> Vec<f32> {
+    let mut u = Vec::with_capacity(56);
+    fn v4(u: &mut Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
+        u.extend_from_slice(&[x, y, z, w]);
+    }
+    v4(&mut u, p.bloom_threshold, p.bloom_knee, p.bloom_intensity, p.bloom_spread);
+    v4(&mut u, p.anamorphic_intensity, p.anamorphic_threshold, 0.0, 0.0);
+    v4(&mut u, p.flare_intensity, p.flare_ghosts, p.flare_halo, p.flare_occlusion);
+    v4(&mut u, p.dirt_strength, 0.0, 0.0, 0.0);
+    v4(&mut u, p.dof_focus_dist, p.dof_range, p.dof_max_coc, p.dof_radius);
+    v4(&mut u, p.auto_exposure, p.exposure_key, p.metering_center, 0.0);
+    v4(&mut u, p.exposure_min, p.exposure_max, p.adapt_speed_up, p.adapt_speed_down);
+    v4(&mut u, p.saturation, p.contrast, p.temperature, 0.0);
+    v4(&mut u, p.ca_strength, p.grain_intensity, p.grain_size, p.pixelate);
+    v4(&mut u, p.vignette_strength, p.vignette_roundness, p.vignette_softness, 0.0);
+    v4(&mut u, p.vignette_color[0], p.vignette_color[1], p.vignette_color[2], 0.0);
+    v4(&mut u, p.purkinje, p.purkinje_threshold, p.daltonize, 0.0);
+    v4(&mut u, p.bands, p.night_vision, p.thermal, 0.0);
+    v4(&mut u, p.godrays_strength, 0.0, 0.0, 0.0);
+    debug_assert_eq!(u.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
+    u
+}
+
 /// Кап истории temporal-накопителя webray. У Unigine `frame_count` = 50
 /// (`render_indirect_diffuse_temporal_filtering_frame_count`), но у них это
 /// фильтр ПОВЕРХ денойза и цветового клампа; у нас накапливается сырой
@@ -699,6 +724,7 @@ impl Renderer {
             selected: Vec::new(),
             editor_grid: None,
             exposure: 1.0,
+            post: Default::default(),
             fog_density: FOG_DENSITY,
             surface_graphs: vec![(uid, graph.clone())],
             post_graphs: Vec::new(),
@@ -869,6 +895,14 @@ impl Renderer {
             &self.resources.lights_buffer,
             0,
             frame_uniform_as_bytes(&lights_uniform),
+        );
+
+        // Параметры пост-стека (Beautify-каталог): единый uniform-буфер.
+        let post_params = build_post_params(&snapshot.post);
+        queue.write_buffer(
+            &self.resources.post_params_buffer,
+            0,
+            frame_uniform_as_bytes(&post_params),
         );
 
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
@@ -1273,6 +1307,7 @@ mod pt_scene_tests {
             selected: Vec::new(),
             editor_grid: None,
             exposure: 1.0,
+            post: Default::default(),
             fog_density: crate::stage::FOG_DENSITY,
             surface_graphs: Vec::new(),
             post_graphs: Vec::new(),

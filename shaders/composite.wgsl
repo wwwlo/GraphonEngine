@@ -20,6 +20,26 @@
 // pol_b вместо pt_display.
 @group(1) @binding(14) var pt_display_pol: texture_2d<f32>;
 
+// Параметры пост-стека (Beautify-каталог): единый uniform, побайтно зеркалит
+// build_post_params в stage.rs (14 × vec4 = 224 Б). Дефолты нейтральны.
+struct PostParams {
+    bloom: vec4f,        // threshold, knee, intensity, spread
+    anamorphic: vec4f,   // intensity, threshold
+    flare: vec4f,        // intensity, ghosts, halo, occlusion
+    dirt: vec4f,         // strength
+    dof: vec4f,          // focus_dist, range, max_coc, radius
+    exposure: vec4f,     // auto(0/1), key, metering_center
+    adapt: vec4f,        // min, max, speed_up, speed_down
+    grade: vec4f,        // saturation, contrast, temperature
+    optics: vec4f,       // ca, grain_intensity, grain_size, pixelate
+    vignette: vec4f,     // strength, roundness, softness
+    vignette_col: vec4f, // r, g, b
+    creative: vec4f,     // purkinje, purkinje_threshold, daltonize
+    fx: vec4f,           // bands, nightvision, thermal
+    godrays: vec4f,      // strength, fog_volume_count
+}
+@group(1) @binding(15) var<uniform> post: PostParams;
+
 // ACES fitted (Stephen Hill, fit for RRT+ODT). Аргументы mat3x3f — столбцы
 // GLSL-листинга Hill: сумма столбцов = (1,1,1), серое остаётся серым на всех
 // уровнях. Транспонированная запись давала белый → маджента («картинка розовит»).
@@ -46,6 +66,22 @@ fn tonemap_aces(color: vec3f) -> vec3f {
     return clamp(ACES_OUT * c, vec3f(0.0), vec3f(1.0));
 }
 
+// Грейд после тонмапа (нейтраль sat=1, contrast=1, temp=0 — без изменений).
+fn apply_grade(color: vec3f) -> vec3f {
+    let luma = dot(color, vec3f(0.2126, 0.7152, 0.0722));
+    var c = mix(vec3f(luma), color, post.grade.x);
+    c = clamp((c - 0.5) * post.grade.y + 0.5, vec3f(0.0), vec3f(1.0));
+    c *= vec3f(1.0 + post.grade.z * 0.1, 1.0, 1.0 - post.grade.z * 0.1);
+    return c;
+}
+
+// Виньетка (дефолты 0.22/0.85/0 = прежний хардкод 1 − 0.22·r², цвет чёрный).
+fn apply_vignette(color: vec3f, uv: vec2f) -> vec3f {
+    let r = length((uv - 0.5) * vec2f(1.0, post.vignette.y));
+    let f = clamp(1.0 - post.vignette.x * pow(r, 2.0 + post.vignette.z * 2.0), 0.0, 1.0);
+    return color * f + post.vignette_col.rgb * (1.0 - f);
+}
+
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4f {
     // mode — frame.params.y; нумерация задана в debug_view.rs (DebugView::mode):
@@ -56,10 +92,8 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
 
     var color = vec3f(0.0);
     if (mode == 0) {
-        // final (Кадр): exposure → ACES → виньетка → пульс аномалий по маске.
-        color = tonemap_aces(hdr * exposure);
-        let r = length((in.uv - 0.5) * vec2f(1.0, 0.85));
-        color *= 1.0 - 0.22 * r * r;
+        // final (Кадр): exposure → ACES → грейд → виньетка → пульс по маске.
+        color = apply_vignette(apply_grade(tonemap_aces(hdr * exposure)), in.uv);
 
         let mask = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
         if ((mask & 1u) != 0u) {
@@ -137,12 +171,11 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         color = tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure);
     } else if (mode == 18) {
         // path_trace (Трассировка): сойдшийся кадр path-трассировщика — тот же
-        // тонмаппинг, что и final (без пульса масок), для сравнения с эталоном.
+        // тонмаппинг с грейдом и виньеткой, что и final (без пульса масок),
+        // для сравнения с эталоном.
         let raw = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
         let pol = textureSampleLevel(pt_display_pol, linear_sampler, in.uv, 0).rgb;
-        color = tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure);
-        let r = length((in.uv - 0.5) * vec2f(1.0, 0.85));
-        color *= 1.0 - 0.22 * r * r;
+        color = apply_vignette(apply_grade(tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure)), in.uv);
     }
     return vec4f(color, 1.0);
 }

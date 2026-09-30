@@ -110,6 +110,114 @@ pub struct LightSnapshot {
     pub radius: f32,
 }
 
+/// Параметры пост-стека (каталог Beautify 3): единый uniform-буфер PostParams
+/// (14 × vec4 = 224 Б, зеркалит build_post_params в stage.rs и PostParams в
+/// shaders/composite.wgsl). Все дефолты нейтральны — выключенный эффект не
+/// меняет картинку (приём тумана: сила 0 = passthrough).
+#[derive(Clone, Copy, Debug)]
+pub struct PostSettingsSnapshot {
+    // Bloom (21b): порог с мягким коленом, сила, множитель радиуса.
+    pub bloom_threshold: f32,
+    pub bloom_knee: f32,
+    pub bloom_intensity: f32,
+    pub bloom_spread: f32,
+    // Anamorphic-блики (21g): горизонтальный стрейч яркого пасса.
+    pub anamorphic_intensity: f32,
+    pub anamorphic_threshold: f32,
+    // Sun lens flares (21g): ghosts/гало/окклюзия.
+    pub flare_intensity: f32,
+    pub flare_ghosts: f32,
+    pub flare_halo: f32,
+    pub flare_occlusion: f32,
+    // Lens dirt (21g): оверлей поверх bloom.
+    pub dirt_strength: f32,
+    // DoF (21f): фокус и диапазон в мировых единицах; max_coc = 0 — выкл.
+    pub dof_focus_dist: f32,
+    pub dof_range: f32,
+    pub dof_max_coc: f32,
+    pub dof_radius: f32,
+    // Автоэкспозиция (21e): 0 = ручная (snapshot.exposure), metering 0 = кадр, 1 = центр.
+    pub auto_exposure: f32,
+    pub exposure_key: f32,
+    pub metering_center: f32,
+    // Адаптация (21e): клампы и раздельные скорости.
+    pub exposure_min: f32,
+    pub exposure_max: f32,
+    pub adapt_speed_up: f32,
+    pub adapt_speed_down: f32,
+    // Грейд (21c): нейтраль 1/1/0.
+    pub saturation: f32,
+    pub contrast: f32,
+    pub temperature: f32,
+    // Оптика (21d): аберрация, зерно, пикселизация.
+    pub ca_strength: f32,
+    pub grain_intensity: f32,
+    pub grain_size: f32,
+    pub pixelate: f32,
+    // Виньетка (21d): дефолт = прежний хардкод (0.22, 0.85, чистый r²).
+    pub vignette_strength: f32,
+    pub vignette_roundness: f32,
+    pub vignette_softness: f32,
+    pub vignette_color: [f32; 3],
+    // Креатив (21c): Purkinje и Daltonize.
+    pub purkinje: f32,
+    pub purkinje_threshold: f32,
+    pub daltonize: f32,
+    // Прочее (21d): кинополосы, пресеты ночного/теплового зрения.
+    pub bands: f32,
+    pub night_vision: f32,
+    pub thermal: f32,
+    // God rays (21h): множитель солнечного инскаттера тумана (нейтраль 1.0).
+    pub godrays_strength: f32,
+}
+
+impl Default for PostSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            bloom_threshold: 1.0,
+            bloom_knee: 0.5,
+            bloom_intensity: 0.0,
+            bloom_spread: 1.0,
+            anamorphic_intensity: 0.0,
+            anamorphic_threshold: 1.0,
+            flare_intensity: 0.0,
+            flare_ghosts: 4.0,
+            flare_halo: 0.0,
+            flare_occlusion: 1.0,
+            dirt_strength: 0.0,
+            dof_focus_dist: 8.0,
+            dof_range: 6.0,
+            dof_max_coc: 0.0,
+            dof_radius: 8.0,
+            auto_exposure: 0.0,
+            exposure_key: 0.18,
+            metering_center: 0.0,
+            exposure_min: 0.25,
+            exposure_max: 4.0,
+            adapt_speed_up: 1.5,
+            adapt_speed_down: 0.9,
+            saturation: 1.0,
+            contrast: 1.0,
+            temperature: 0.0,
+            ca_strength: 0.0,
+            grain_intensity: 0.0,
+            grain_size: 1.0,
+            pixelate: 0.0,
+            vignette_strength: 0.22,
+            vignette_roundness: 0.85,
+            vignette_softness: 0.0,
+            vignette_color: [0.0, 0.0, 0.0],
+            purkinje: 0.0,
+            purkinje_threshold: 0.3,
+            daltonize: 0.0,
+            bands: 0.0,
+            night_vision: 0.0,
+            thermal: 0.0,
+            godrays_strength: 1.0,
+        }
+    }
+}
+
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
     pub time_s: f32,
@@ -178,6 +286,8 @@ pub struct RenderSnapshot {
     pub editor_grid: Option<EditorGrid>,
     /// Экспозиция композита (этап 24d, настройка сцены; дефолт 1.0).
     pub exposure: f32,
+    /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика и пр.
+    pub post: PostSettingsSnapshot,
     /// Плотность тумана у земли (этап 24d, настройка сцены; дефолт 0.004).
     /// Выключенный туман stage зануляет сам.
     pub fog_density: f32,

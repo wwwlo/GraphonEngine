@@ -31,6 +31,9 @@ use crate::snapshot::{MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 pub const FRAME_UNIFORM_SIZE: u64 = 800;
 /// Uniform-массив точечного света: 32 × { vec4 pos_radius, vec4 color }.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 32) as u64;
+/// Параметры пост-стека (Beautify-каталог): 14 × vec4 (PostParams в
+/// shaders/composite.wgsl, сборка — build_post_params в stage.rs).
+pub const POST_PARAMS_SIZE: u64 = 224;
 /// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
 pub const CLUSTER_TILES: u32 = 16;
 pub const CLUSTER_SLICES: u32 = 16;
@@ -685,6 +688,7 @@ pub struct FrameResources {
 
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
+    pub post_params_buffer: Buffer,
     pub cluster_buffer: Buffer,
     pub gi_proxy_buffer: Buffer,
     /// Вместимость gi_proxy_buffer (байт); растёт по требованию.
@@ -1060,6 +1064,16 @@ impl FrameResources {
                 color_tex(11, true), // pt_display (HDR-среднее path tracer'а)
                 color_tex(12, true), // gi_applied (сцена + indirect, полное разрешение)
                 color_tex(14, true), // pt_display_pol_b (пост-полировка, флаг shadows.w)
+                BindGroupLayoutEntry {
+                    binding: 15,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(POST_PARAMS_SIZE),
+                    },
+                    count: None,
+                },
                 BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -2626,6 +2640,7 @@ impl FrameResources {
         // --- Uniform-буферы и группы --------------------------------------
         let frame_buffer = uniform_buffer(device, "frame uniform", FRAME_UNIFORM_SIZE);
         let lights_buffer = uniform_buffer(device, "lights uniform", LIGHTS_UNIFORM_SIZE);
+        let post_params_buffer = uniform_buffer(device, "post params", POST_PARAMS_SIZE);
         let cluster_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("light clusters"),
             size: CLUSTER_BUFFER_SIZE,
@@ -2926,6 +2941,7 @@ impl FrameResources {
             &cull_buffer,
             &particle_buffer,
             &particle_params_buffer,
+            &post_params_buffer,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -3039,6 +3055,7 @@ impl FrameResources {
             particle_pipeline_alpha,
             frame_buffer,
             lights_buffer,
+            post_params_buffer,
             cluster_buffer,
             gi_proxy_buffer,
             gi_proxy_capacity: GI_PROXY_BUFFER_SIZE,
@@ -3119,6 +3136,7 @@ impl FrameResources {
         cull_buffer: &Buffer,
         particle_buffer: &Buffer,
         particle_params: &Buffer,
+        post_params: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -3325,6 +3343,7 @@ impl FrameResources {
             pt_display: &'a TextureView,
             pt_display_pol: &'a TextureView,
             linear: &'a Sampler,
+            post_params: &'a Buffer,
         ) -> Vec<BindGroupEntry<'a>> {
             vec![
                 BindGroupEntry { binding: 0, resource: tex(view) },
@@ -3341,6 +3360,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 10, resource: tex(shadow_hist) },
                 BindGroupEntry { binding: 11, resource: tex(pt_display) },
                 BindGroupEntry { binding: 14, resource: tex(pt_display_pol) },
+                BindGroupEntry { binding: 15, resource: post_params.as_entire_binding() },
             ]
         }
         // Теневая история — та же, что читает light-пасс этого паритета:
@@ -3363,6 +3383,7 @@ impl FrameResources {
                 &rt.pt_display,
                 &rt.pt_display_pol_b,
                 linear,
+                post_params,
             ),
         });
         let composite_b = device.create_bind_group(&BindGroupDescriptor {
@@ -3383,6 +3404,7 @@ impl FrameResources {
                 &rt.pt_display,
                 &rt.pt_display_pol_b,
                 linear,
+                post_params,
             ),
         });
         let blit = device.create_bind_group(&BindGroupDescriptor {
@@ -4070,6 +4092,7 @@ impl FrameResources {
                 &self.cull_buffer,
                 &self.particle_buffer,
                 &self.particle_params_buffer,
+                &self.post_params_buffer,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
