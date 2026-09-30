@@ -64,6 +64,31 @@ fn apply_vignette(color: vec3f, uv: vec2f) -> vec3f {
     return color * f + post.vignette_col.rgb * (1.0 - f);
 }
 
+// Purkinje (Beautify): при яркости ниже порога — обесцвечивание и сдвиг в
+// синий (скотопическое зрение); strength 0 — без изменений.
+fn apply_purkinje(color: vec3f) -> vec3f {
+    let luma = dot(color, vec3f(0.2126, 0.7152, 0.0722));
+    let k = post.creative.x * saturate((post.creative.y - luma) / max(post.creative.y, 1e-4));
+    let scotopic = luma * vec3f(0.62, 0.75, 1.35);
+    return mix(color, scotopic, k);
+}
+
+// Daltonize (рецепт Daltonize.org, дейтеранопия): сдвиг красных/зелёных
+// различий в читаемые дальтониками каналы; strength 0 — без изменений.
+fn apply_daltonize(color: vec3f) -> vec3f {
+    let sim = vec3f(
+        dot(color, vec3f(0.625, 0.375, 0.0)),
+        dot(color, vec3f(0.7, 0.3, 0.0)),
+        dot(color, vec3f(0.0, 0.3, 0.7)),
+    );
+    let error = color - sim;
+    var correction = vec3f(0.0);
+    correction.g = 0.7 * error.r + error.g;
+    correction.b = 0.7 * error.r + error.b;
+    let fixed = clamp(color + correction, vec3f(0.0), vec3f(1.0));
+    return mix(color, fixed, post.creative.z);
+}
+
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4f {
     // mode — frame.params.y; нумерация задана в debug_view.rs (DebugView::mode):
@@ -74,11 +99,14 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
 
     var color = vec3f(0.0);
     if (mode == 0) {
-        // final (Кадр): exposure → ACES → грейд → виньетка → пульс по маске.
-        // Bloom (Beautify) аддится в HDR до тонмапа.
+        // final (Кадр): exposure → ACES → грейд → Purkinje/Daltonize →
+        // виньетка → пульс по маске. Bloom (Beautify) аддится в HDR до ACES.
         let bloom = textureSampleLevel(bloom_tex, linear_sampler, in.uv, 0.0).rgb;
         let hdr_full = hdr + bloom * post.bloom.z;
-        color = apply_vignette(apply_grade(tonemap_aces(hdr_full * exposure)), in.uv);
+        color = apply_vignette(
+            apply_daltonize(apply_purkinje(apply_grade(tonemap_aces(hdr_full * exposure)))),
+            in.uv,
+        );
 
         let mask = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
         if ((mask & 1u) != 0u) {
@@ -156,11 +184,16 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         color = tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure);
     } else if (mode == 18) {
         // path_trace (Трассировка): сойдшийся кадр path-трассировщика — тот же
-        // тонмаппинг с грейдом и виньеткой, что и final (без пульса масок),
-        // для сравнения с эталоном.
+        // тонмаппинг с грейд/Purkinje/Daltonize/виньеткой, что и final (без
+        // пульса масок), для сравнения с эталоном.
         let raw = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
         let pol = textureSampleLevel(pt_display_pol, linear_sampler, in.uv, 0).rgb;
-        color = apply_vignette(apply_grade(tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure)), in.uv);
+        color = apply_vignette(
+            apply_daltonize(apply_purkinje(
+                apply_grade(tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure)),
+            )),
+            in.uv,
+        );
     }
     return vec4f(color, 1.0);
 }

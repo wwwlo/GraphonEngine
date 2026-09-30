@@ -165,6 +165,13 @@ fn main() {
         if let Ok(v) = std::env::var("GRAPHON_BLOOM") {
             world.post.bloom_intensity = v.parse::<f32>().unwrap_or(0.0);
         }
+        // GRAPHON_PURKINJE=N / GRAPHON_DALTONIZE=N — сила креатив-эффектов.
+        if let Ok(v) = std::env::var("GRAPHON_PURKINJE") {
+            world.post.purkinje = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_DALTONIZE") {
+            world.post.daltonize = v.parse::<f32>().unwrap_or(0.0);
+        }
         // GRAPHON_GI_MODE=webray|ssrtgi|off — прямой выбор непрямого
         // осветителя (parные флаги ниже — совместимость).
         if let Ok(mode) = std::env::var("GRAPHON_GI_MODE") {
