@@ -6,3 +6,4 @@ Cargo.lock.orig
 .idea/
 *.log
 artifacts/
+_research/
