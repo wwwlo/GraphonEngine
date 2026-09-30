@@ -8,6 +8,12 @@
 @group(1) @binding(0) var volume: texture_storage_3d<rgba16float, write>;
 @group(1) @binding(1) var shadow_atlas: texture_depth_2d;
 @group(1) @binding(2) var shadow_sampler: sampler_comparison;
+// Локальные туманные объёмы (число активных — post.godrays.y).
+struct FogVolume {
+    center_radius: vec4f,
+    tint_density: vec4f,
+}
+@group(1) @binding(3) var<uniform> fog_volumes: array<FogVolume, 16>;
 
 @compute @workgroup_size(4, 4, 4)
 fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
@@ -35,7 +41,23 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     let world = (frame.inv_view * vec4f(view, 1.0)).xyz;
 
     // Высотный профиль плотности (земля на y=0).
-    let density = frame.fog.x * exp(-max(world.y, 0.0) * frame.fog.y);
+    var density = frame.fog.x * exp(-max(world.y, 0.0) * frame.fog.y);
+
+    // Локальные туманные объёмы: сфера с квадратичным спадом от центра.
+    // Цветной scatter объёма — per-meter коэффициент, глобальной плотностью
+    // НЕ умножается (она своя у объёма).
+    var vol_scatter = vec3f(0.0);
+    let vol_count = i32(post.godrays.y + 0.5);
+    for (var v = 0; v < vol_count; v++) {
+        let fv = fog_volumes[v];
+        let d = length(world - fv.center_radius.xyz);
+        let r = max(fv.center_radius.w, 1e-4);
+        if (d < r) {
+            let fall = 1.0 - (d / r) * (d / r);
+            density += fv.tint_density.w * fall;
+            vol_scatter += fv.tint_density.rgb * (fv.tint_density.w * fall);
+        }
+    }
 
     var scatter = vec3f(0.0);
     if (density > 1e-6) {
@@ -85,5 +107,5 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 
-    textureStore(volume, vec3i(gid), vec4f(scatter * density, density));
+    textureStore(volume, vec3i(gid), vec4f(scatter * density + vol_scatter, density));
 }

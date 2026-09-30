@@ -247,6 +247,8 @@ pub struct RenderSnapshot {
     pub ambient_sky: Vec3,
     pub ambient_ground: Vec3,
     pub lights: Vec<LightSnapshot>,
+    /// Локальные туманные объёмы (кап MAX_FOG_VOLUMES).
+    pub fog_volumes: Vec<FogVolumeSnapshot>,
     pub debug_view: DebugView,
     /// Диагностика: LightBuffer = карта видимости CSM (значение теней).
     pub shadow_debug: bool,
@@ -327,6 +329,21 @@ pub const MAX_INSTANCES: usize = 4096;
 
 /// Максимум декалей (тот же пул uniform-буферов).
 pub const MAX_DECALS: usize = 16;
+
+/// Локальный туманный объём (Beautify-каталога нет — дополнение к глобальному
+/// froxel-туману): сфера с локальной плотностью и цветным инскаттером.
+#[derive(Clone, Copy, Debug)]
+pub struct FogVolumeSnapshot {
+    pub center: Vec3,
+    pub radius: f32,
+    /// Цвет инскаттера (линейный, альбедо тумана).
+    pub tint: Vec3,
+    /// Пиковая плотность в центре (1/м).
+    pub density: f32,
+}
+
+/// Максимум туманных объёмов в кадре (uniform-буфер 16 × 32 Б).
+pub const MAX_FOG_VOLUMES: usize = 16;
 
 /// Максимум партикл-систем в сцене (этап 17): per-system uniform-буферы
 /// в стиле декалей + пулы CPU-симуляции.

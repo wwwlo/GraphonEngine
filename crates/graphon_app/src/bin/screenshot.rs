@@ -169,6 +169,10 @@ fn main() {
         if let Ok(v) = std::env::var("GRAPHON_DOF_FOCUS") {
             world.post.dof_focus_dist = v.parse::<f32>().unwrap_or(8.0);
         }
+        // GRAPHON_VOLUMES=0 — убрать локальные туманные объёмы (A/B).
+        if std::env::var("GRAPHON_VOLUMES").as_deref() == Ok("0") {
+            world.fog_volumes.clear();
+        }
         // GRAPHON_GODRAYS=N — множитель солнечного инскаттера тумана
         // (0 = выкл, 1 = физичный дефолт; >1 — усиленные шахты).
         if let Ok(v) = std::env::var("GRAPHON_GODRAYS") {

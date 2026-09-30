@@ -10,8 +10,8 @@ use graphon_render::anim::AnimationController;
 use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary, SkinAsset};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
-    CameraSnapshot, DecalSnapshot, DirectionalSnapshot, InstanceSnapshot, LightSnapshot,
-    MaterialSnapshot, PostSettingsSnapshot, RenderSnapshot,
+    CameraSnapshot, DecalSnapshot, DirectionalSnapshot, FogVolumeSnapshot, InstanceSnapshot,
+    LightSnapshot, MaterialSnapshot, PostSettingsSnapshot, RenderSnapshot,
 };
 use graphon_render::DebugView;
 
@@ -374,6 +374,9 @@ pub struct World {
     pub exposure: f32,
     /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика.
     pub post: PostSettingsSnapshot,
+    /// Локальные туманные объёмы (v1: захардкожены вокруг аномальных огней;
+    /// .ges-нода и редактор — отдельный этап).
+    pub fog_volumes: Vec<FogVolumeSnapshot>,
     /// Физический мир Play (этап 22): строится в start_play, шагает в
     /// update фиксированными шагами, тело → трансформ объекта. None вне
     /// Play (физика — только в игре, редактор статичен).
@@ -1139,6 +1142,28 @@ impl World {
             fog_density: scene.fog_density,
             exposure: scene.exposure,
             post: PostSettingsSnapshot::default(),
+            // Аномальные объёмы на координатах одноимённых огней demo-сцены:
+            // цветное свечение в тумане + шахты огней внутри плотности.
+            fog_volumes: vec![
+                FogVolumeSnapshot {
+                    center: vec3(3.4, 0.6, 2.6),
+                    radius: 2.2,
+                    tint: vec3(0.05, 0.75, 0.62),
+                    density: 0.10,
+                },
+                FogVolumeSnapshot {
+                    center: vec3(-3.8, 0.6, 3.1),
+                    radius: 2.4,
+                    tint: vec3(0.75, 0.28, 0.06),
+                    density: 0.10,
+                },
+                FogVolumeSnapshot {
+                    center: vec3(0.2, 0.6, -4.4),
+                    radius: 2.2,
+                    tint: vec3(0.45, 0.12, 0.65),
+                    density: 0.10,
+                },
+            ],
             play_physics: None,
             physics_accum: 0.0,
             play_behaviors: Vec::new(),
@@ -4027,6 +4052,7 @@ impl World {
             editor_grid: None,
             exposure: self.exposure,
             post: self.post,
+            fog_volumes: self.fog_volumes.clone(),
             fog_density: self.fog_density,
             // Шейдер-графы кадра (SG2): уникальные uid инстансов; у
             // ненагруженных графов uid обнуляется — дефолтная поверхность,

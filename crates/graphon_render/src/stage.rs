@@ -224,7 +224,11 @@ fn build_frame_uniform(
 
 /// PostParams → плоский f32-массив (56 × f32 = 224 Б, побайтно зеркалит
 /// struct PostParams в shaders/composite.wgsl; 14 × vec4).
-fn build_post_params(p: &crate::snapshot::PostSettingsSnapshot, dt: f32) -> Vec<f32> {
+fn build_post_params(
+    p: &crate::snapshot::PostSettingsSnapshot,
+    dt: f32,
+    fog_volume_count: usize,
+) -> Vec<f32> {
     let mut u = Vec::with_capacity(56);
     fn v4(u: &mut Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
         u.extend_from_slice(&[x, y, z, w]);
@@ -242,7 +246,7 @@ fn build_post_params(p: &crate::snapshot::PostSettingsSnapshot, dt: f32) -> Vec<
     v4(&mut u, p.vignette_color[0], p.vignette_color[1], p.vignette_color[2], 0.0);
     v4(&mut u, p.purkinje, p.purkinje_threshold, p.daltonize, 0.0);
     v4(&mut u, p.bands, p.night_vision, p.thermal, p.frame_width);
-    v4(&mut u, p.godrays_strength, 0.0, 0.0, 0.0);
+    v4(&mut u, p.godrays_strength, fog_volume_count as f32, 0.0, 0.0);
     debug_assert_eq!(u.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
     u
 }
@@ -738,6 +742,7 @@ impl Renderer {
             editor_grid: None,
             exposure: 1.0,
             post: Default::default(),
+            fog_volumes: Vec::new(),
             fog_density: FOG_DENSITY,
             surface_graphs: vec![(uid, graph.clone())],
             post_graphs: Vec::new(),
@@ -914,11 +919,28 @@ impl Renderer {
         // dt кадра — скорость адаптации автоэкспозиции (первый кадр: от нуля).
         let dt = (snapshot.time_s - self.prev_time_s).max(1e-3);
         self.prev_time_s = snapshot.time_s;
-        let post_params = build_post_params(&snapshot.post, dt);
+        let post_params =
+            build_post_params(&snapshot.post, dt, snapshot.fog_volumes.len().min(crate::snapshot::MAX_FOG_VOLUMES));
         queue.write_buffer(
             &self.resources.post_params_buffer,
             0,
             frame_uniform_as_bytes(&post_params),
+        );
+
+        // Локальные туманные объёмы (2 × vec4 на объём).
+        let mut volumes_uniform = vec![0.0f32; crate::snapshot::MAX_FOG_VOLUMES * 8];
+        for (i, fv) in snapshot.fog_volumes.iter().take(crate::snapshot::MAX_FOG_VOLUMES).enumerate() {
+            let base = i * 8;
+            volumes_uniform[base..base + 4].copy_from_slice(&[
+                fv.center.x, fv.center.y, fv.center.z, fv.radius,
+            ]);
+            volumes_uniform[base + 4..base + 8]
+                .copy_from_slice(&[fv.tint.x, fv.tint.y, fv.tint.z, fv.density]);
+        }
+        queue.write_buffer(
+            &self.resources.fog_volumes_buffer,
+            0,
+            frame_uniform_as_bytes(&volumes_uniform),
         );
 
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
@@ -1324,6 +1346,7 @@ mod pt_scene_tests {
             editor_grid: None,
             exposure: 1.0,
             post: Default::default(),
+            fog_volumes: Vec::new(),
             fog_density: crate::stage::FOG_DENSITY,
             surface_graphs: Vec::new(),
             post_graphs: Vec::new(),

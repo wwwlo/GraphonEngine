@@ -34,6 +34,8 @@ pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 32) as u64;
 /// Параметры пост-стека (Beautify-каталог): 14 × vec4 (PostParams в
 /// shaders/composite.wgsl, сборка — build_post_params в stage.rs).
 pub const POST_PARAMS_SIZE: u64 = 224;
+/// Uniform-массив туманных объёмов: 16 × { vec4 center_radius, vec4 tint_density }.
+pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32) as u64;
 /// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
 pub const CLUSTER_TILES: u32 = 16;
 pub const CLUSTER_SLICES: u32 = 16;
@@ -757,6 +759,7 @@ pub struct FrameResources {
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
     pub post_params_buffer: Buffer,
+    pub fog_volumes_buffer: Buffer,
     pub exposure_buffer: Buffer,
     pub cluster_buffer: Buffer,
     pub gi_proxy_buffer: Buffer,
@@ -1360,6 +1363,16 @@ impl FrameResources {
                     binding: 2,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(FOG_VOLUMES_UNIFORM_SIZE),
+                    },
                     count: None,
                 },
             ],
@@ -2919,6 +2932,7 @@ impl FrameResources {
         let frame_buffer = uniform_buffer(device, "frame uniform", FRAME_UNIFORM_SIZE);
         let lights_buffer = uniform_buffer(device, "lights uniform", LIGHTS_UNIFORM_SIZE);
         let post_params_buffer = uniform_buffer(device, "post params", POST_PARAMS_SIZE);
+        let fog_volumes_buffer = uniform_buffer(device, "fog volumes", FOG_VOLUMES_UNIFORM_SIZE);
         // Состояние автоэкспозиции (adapted живёт между кадрами; ресайз не
         // пересоздаёт — адаптация не рвётся).
         let exposure_buffer = device.create_buffer(&BufferDescriptor {
@@ -3231,6 +3245,7 @@ impl FrameResources {
             &particle_buffer,
             &particle_params_buffer,
             &exposure_buffer,
+            &fog_volumes_buffer,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -3359,6 +3374,7 @@ impl FrameResources {
             frame_buffer,
             lights_buffer,
             post_params_buffer,
+            fog_volumes_buffer,
             exposure_buffer,
             cluster_buffer,
             gi_proxy_buffer,
@@ -3441,6 +3457,7 @@ impl FrameResources {
         particle_buffer: &Buffer,
         particle_params: &Buffer,
         exposure_buffer: &Buffer,
+        fog_volumes_buffer: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -3568,6 +3585,7 @@ impl FrameResources {
                 },
                 BindGroupEntry { binding: 1, resource: tex(atlas) },
                 BindGroupEntry { binding: 2, resource: BindingResource::Sampler(comparison) },
+                BindGroupEntry { binding: 3, resource: fog_volumes_buffer.as_entire_binding() },
             ],
         });
         let fog_apply = device.create_bind_group(&BindGroupDescriptor {
@@ -4494,6 +4512,7 @@ impl FrameResources {
                 &self.particle_buffer,
                 &self.particle_params_buffer,
                 &self.exposure_buffer,
+                &self.fog_volumes_buffer,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
