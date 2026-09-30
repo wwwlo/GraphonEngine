@@ -276,6 +276,20 @@ impl EditorUi {
             WindowEvent::KeyboardInput { .. } | WindowEvent::Ime { .. } => {
                 self.ctx.egui_wants_keyboard_input()
             }
+            // Файлы из проводника ОС (DB2): копим в очередь браузера,
+            // импортирует drain_os_drops в очередном кадре build.
+            WindowEvent::DroppedFile(path) => {
+                self.session.browser.os_drops.push(path.clone());
+                true
+            }
+            WindowEvent::HoveredFile(_) => {
+                self.session.browser.os_hover = true;
+                true
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.session.browser.os_hover = false;
+                true
+            }
             _ => resp.consumed,
         }
     }
@@ -350,7 +364,15 @@ impl EditorUi {
             (s.width as f32, s.height as f32)
         };
 
+        // Файлы из проводника ОС (DB2): импорт каждый кадр, панель браузера
+        // может быть закрыта — очередь копится с window_event.
+        crate::content_browser::drain_os_drops(world, session);
+
         let full = self.ctx.run_ui(raw, |ctx| {
+            // Файлы висят над окном — рамка-подсказка (DB2).
+            if session.browser.os_hover {
+                crate::content_browser::os_drop_overlay(ctx, &session.browser);
+            }
             if !session.visible {
                 return;
             }

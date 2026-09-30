@@ -96,6 +96,31 @@ impl EditorSettings {
         self.favorite_assets.iter().any(|s| s == rel)
     }
 
+    /// Путь избранного ассета после переноса/переименования файла (DB1).
+    pub fn replace_asset_rel(&mut self, old: &str, new: &str) {
+        for s in &mut self.favorite_assets {
+            if s == old {
+                *s = new.to_string();
+            }
+        }
+    }
+
+    /// Префикс-замена после переименования папки (DB1): её строка в
+    /// избранных папках и все избранные ассеты внутри неё.
+    pub fn replace_folder_rel(&mut self, old: &str, new: &str) {
+        for s in &mut self.favorite_folders {
+            if s == old {
+                *s = new.to_string();
+            }
+        }
+        let prefix = format!("{old}/");
+        for s in &mut self.favorite_assets {
+            if let Some(tail) = s.strip_prefix(prefix.as_str()) {
+                *s = format!("{new}/{tail}");
+            }
+        }
+    }
+
     /// Сохранённый поиск с таким именем — заменяется, иначе добавляется.
     pub fn upsert_search(&mut self, search: SavedSearch) {
         match self.saved_searches.iter_mut().find(|s| s.name == search.name) {
@@ -155,6 +180,20 @@ mod tests {
         assert!(!s.toggle_folder("meshes"), "убрана");
         assert_eq!(s.favorite_assets, ["textures/grid.png", "meshes/crate.glb"], "папки не задели ассеты");
         assert!(s.favorite_folders.is_empty());
+    }
+
+    /// Замена путей избранного после переноса/переименования (DB1):
+    /// точная — для файла, префиксная — для папки (с её содержимым).
+    #[test]
+    fn replace_rel_updates_favorites() {
+        let mut s = EditorSettings::default();
+        s.favorite_folders = vec!["scenes".into()];
+        s.favorite_assets = vec!["scenes/a.png".into(), "meshes/b.glb".into()];
+        s.replace_asset_rel("meshes/b.glb", "packs/b.glb");
+        assert_eq!(s.favorite_assets, ["scenes/a.png", "packs/b.glb"]);
+        s.replace_folder_rel("scenes", "cinematic");
+        assert_eq!(s.favorite_folders, ["cinematic"]);
+        assert_eq!(s.favorite_assets, ["cinematic/a.png", "packs/b.glb"], "ассет внутри папки уехал с ней");
     }
 
     /// Сохранённые поиски: upsert по имени заменяет, remove удаляет.

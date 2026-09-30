@@ -347,6 +347,220 @@ pub fn unique_dest(dir: &Path, file_name: &str) -> PathBuf {
     candidate // крайне маловероятно; затирание — меньшее зло
 }
 
+// ─── Перенос и переименование (drag-and-drop, DB1) ───────────────────────
+
+/// Корректность нового имени: не пустое, без разделителей пути, не
+/// скрытое (точка в начале — служебные: .meta, .runtimes).
+fn valid_entry_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
+}
+
+/// Перемещение файла ассета на новый rel: файл + sidecar .meta (+ свежий
+/// runtime-GLB конверсии .blend, этап 15b). Цель проверяется заранее:
+/// при ошибке rename состояние на диске не меняется.
+fn fs_move_rel(root: &Path, old_rel: &str, new_rel: &str) -> Result<(), String> {
+    let src = root.join(old_rel);
+    let dst = root.join(new_rel);
+    if !src.is_file() {
+        return Err(format!("{ROOT}/{old_rel}: файла нет"));
+    }
+    if dst.exists() {
+        return Err(format!("{ROOT}/{new_rel}: уже существует"));
+    }
+    // Runtime-кэш ищется ДО переименования: fresh_runtime_glb сверяет
+    // mtime/size source с .meta — после rename источник «устареет».
+    let runtime =
+        if is_blend(&src) { crate::blend::fresh_runtime_glb(&src) } else { None };
+    // fs::rename на Windows требует существующую папку назначения.
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    std::fs::rename(&src, &dst).map_err(|e| format!("{old_rel} → {new_rel}: {e}"))?;
+    // Sidecar .meta — источник uid (14a): переезжает вместе с файлом,
+    // чтобы ссылки сцен «uid + путь» продолжили резолвиться. Был без
+    // .meta (импортирован вручную) — заводим на новом месте.
+    let meta_src = crate::asset_ids::meta_path_of(&src);
+    let meta_dst = crate::asset_ids::meta_path_of(&dst);
+    if meta_src.is_file() {
+        if let Err(e) = std::fs::rename(&meta_src, &meta_dst) {
+            log::warn!(".meta не переехал ({old_rel}): {e}");
+        }
+    } else if let Some(kind) = crate::asset_ids::meta_kind_of(last_seg(new_rel)) {
+        crate::asset_ids::ensure_uid(&dst, kind);
+    }
+    // Runtime-GLB переезжает вместе с .blend, иначе конверсия заново.
+    if let Some(rt) = runtime {
+        let hex = rt.parent().and_then(|p| p.file_name().map(|h| h.to_os_string()));
+        let fname = rt.file_name().map(|f| f.to_os_string());
+        if let (Some(hex), Some(fname), Some(to_parent)) = (hex, fname, dst.parent()) {
+            let to_dir = to_parent.join(crate::asset_ids::RUNTIMES_DIR).join(hex);
+            if std::fs::create_dir_all(&to_dir).is_ok() {
+                let _ = std::fs::rename(rt, to_dir.join(fname));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Перенос файла в папку `dest_dir` (rel; "" — корень) с тем же именем.
+/// Перенос в свою папку — no-op (Ok со старым rel).
+fn fs_move(root: &Path, old_rel: &str, dest_dir: &str) -> Result<String, String> {
+    let new_rel = if dest_dir.is_empty() {
+        last_seg(old_rel).to_string()
+    } else {
+        format!("{dest_dir}/{}", last_seg(old_rel))
+    };
+    if new_rel == old_rel {
+        return Ok(old_rel.to_string());
+    }
+    fs_move_rel(root, old_rel, &new_rel)?;
+    Ok(new_rel)
+}
+
+/// Переименование файла в той же папке.
+fn fs_rename(root: &Path, old_rel: &str, new_name: &str) -> Result<String, String> {
+    if !valid_entry_name(new_name) {
+        return Err(format!("имя «{new_name}» не годится"));
+    }
+    let new_rel = match parent_of(old_rel) {
+        "" => new_name.to_string(),
+        p => format!("{p}/{new_name}"),
+    };
+    if new_rel == old_rel {
+        return Ok(old_rel.to_string());
+    }
+    fs_move_rel(root, old_rel, &new_rel)?;
+    Ok(new_rel)
+}
+
+/// Переименование папки: дети и их .meta уезжают вместе с каталогом
+/// (fs::rename каталога), префиксы ссылок чинит рескан реестра.
+fn fs_rename_dir(root: &Path, old_rel: &str, new_name: &str) -> Result<String, String> {
+    if !valid_entry_name(new_name) {
+        return Err(format!("имя «{new_name}» не годится"));
+    }
+    let new_rel = match parent_of(old_rel) {
+        "" => new_name.to_string(),
+        p => format!("{p}/{new_name}"),
+    };
+    if new_rel == old_rel {
+        return Ok(old_rel.to_string());
+    }
+    let src = root.join(old_rel);
+    let dst = root.join(&new_rel);
+    if !src.is_dir() {
+        return Err(format!("{ROOT}/{old_rel}: папки нет"));
+    }
+    if dst.exists() {
+        return Err(format!("{ROOT}/{new_rel}: уже существует"));
+    }
+    std::fs::rename(&src, &dst).map_err(|e| format!("{old_rel} → {new_rel}: {e}"))?;
+    Ok(new_rel)
+}
+
+/// Свободное имя «Новая папка[_N]» в `dir` и создание каталога.
+/// Возвращает rel созданной папки.
+fn new_folder_at(root: &Path, dir: &str) -> String {
+    let base = "Новая папка";
+    for i in 0..1000 {
+        let name = if i == 0 { base.to_string() } else { format!("{base}_{i}") };
+        let rel = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        if !root.join(&rel).exists() {
+            if let Err(e) = std::fs::create_dir_all(root.join(&rel)) {
+                log::warn!("новая папка {rel}: {e}");
+            }
+            return rel;
+        }
+    }
+    dir.to_string() // крайне маловероятно
+}
+
+/// Открытые из файла редакторы (сцена, шейдер-граф, скрипт) продолжают
+/// работать по новому пути — иначе Ctrl+S пересоздаст старый файл.
+fn retarget_open_editors(session: &mut EditorSession, old_rel: &str, new_rel: &str) {
+    let old = format!("{ROOT}/{old_rel}");
+    let new = format!("{ROOT}/{new_rel}");
+    if session.scene_path == old {
+        session.scene_path = new;
+    } else if session.scene_path.starts_with(&format!("{old}/")) {
+        let tail = session.scene_path[old.len()..].to_string();
+        session.scene_path = format!("{new}{tail}");
+    }
+    if session.shader_editing.as_deref() == Some(old_rel) {
+        session.shader_editing = Some(new_rel.to_string());
+    }
+    if session.behavior_editing.as_deref() == Some(old_rel) {
+        session.behavior_editing = Some(new_rel.to_string());
+    }
+}
+
+/// Реакция на дисковое изменение переноса/переименования: свежий реестр
+/// (uid-карта), индекс ссылок и кэши панели (листинг, дерево, превью).
+fn after_fs_change(world: &mut World, session: &mut EditorSession, old_rel: &str) {
+    world.rescan_assets();
+    session.refs_dirty = true;
+    session.browser.invalidate_asset(old_rel);
+    session.browser.tree_dirs.clear();
+}
+
+/// Дроп тайла на папку дерева: перенос файла + обновление избранных
+/// ассетов, реестра uid и кэшей панели.
+fn move_asset(world: &mut World, session: &mut EditorSession, old_rel: &str, dest_dir: &str) {
+    match fs_move(&PathBuf::from(ROOT), old_rel, dest_dir) {
+        Ok(new_rel) if new_rel == old_rel => {}
+        Ok(new_rel) => {
+            session.browser.settings.replace_asset_rel(old_rel, &new_rel);
+            session.browser.settings.save();
+            retarget_open_editors(session, old_rel, &new_rel);
+            after_fs_change(world, session, old_rel);
+            log::info!("{old_rel} → {new_rel}");
+        }
+        Err(e) => log::warn!("перенос: {e}"),
+    }
+}
+
+/// Переименование файла (попап из контекст-меню тайла).
+fn rename_asset(world: &mut World, session: &mut EditorSession, old_rel: &str, new_name: &str) {
+    match fs_rename(&PathBuf::from(ROOT), old_rel, new_name) {
+        Ok(new_rel) if new_rel == old_rel => {}
+        Ok(new_rel) => {
+            session.browser.settings.replace_asset_rel(old_rel, &new_rel);
+            session.browser.settings.save();
+            retarget_open_editors(session, old_rel, &new_rel);
+            after_fs_change(world, session, old_rel);
+            log::info!("{old_rel} → {new_rel}");
+        }
+        Err(e) => log::warn!("переименование: {e}"),
+    }
+}
+
+/// Переименование папки дерева (inline-редактирование строки).
+fn rename_folder(world: &mut World, session: &mut EditorSession, old_rel: &str, new_name: &str) {
+    match fs_rename_dir(&PathBuf::from(ROOT), old_rel, new_name) {
+        Ok(new_rel) if new_rel == old_rel => {}
+        Ok(new_rel) => {
+            session.browser.settings.replace_folder_rel(old_rel, &new_rel);
+            session.browser.settings.save();
+            retarget_open_editors(session, old_rel, &new_rel);
+            after_fs_change(world, session, old_rel);
+            log::info!("папка {old_rel} → {new_rel}");
+        }
+        Err(e) => log::warn!("переименование папки: {e}"),
+    }
+}
+
+/// «Новая папка» в `dir` (rel; "" — корень): создание на диске, сразу
+/// inline-переименование новой строки дерева.
+fn new_folder(session: &mut EditorSession, dir: &str) {
+    let rel = new_folder_at(&PathBuf::from(ROOT), dir);
+    session.browser.listing = None;
+    session.browser.tree_dirs.clear();
+    session.browser.expanded.insert(dir.to_string());
+    session.browser.editing = Some(rel.clone());
+    session.browser.edit_buffer = last_seg(&rel).to_string();
+    session.browser.edit_focus_pending = true;
+}
+
 /// Груз для перетаскивания тайла ассета в вьюпорт.
 #[derive(Clone)]
 struct DragAsset {
@@ -356,6 +570,9 @@ struct DragAsset {
     label: String,
     /// Тип — дроп ведёт себя по-разному: меш спавнит объект, звук — эмиттер.
     kind: AssetKind,
+    /// Файл ассета (rel от корня) — дроп на строку дерева переносит его.
+    /// Пусто у встроенных мешей: они процедурные, файла на диске нет.
+    rel: String,
 }
 
 // ─── Состояние панели ────────────────────────────────────────────────────
@@ -415,6 +632,25 @@ pub struct Browser {
     pub tex_channels: [bool; 4],
     /// Кэш превью параметров: (rel, маска, GPU-текстура).
     params_tex: Option<(String, [bool; 4], egui::TextureHandle)>,
+    /// Папка-цель переноса при драге из сетки (rel; кадр от `tree_ui` —
+    /// строки сами выставляют её, пока над ними висит груз).
+    drop_folder: Option<String>,
+    /// Папка в inline-переименовании (rel) — строка дерева рисует TextEdit.
+    editing: Option<String>,
+    /// Буфер inline-редактирования / попапа переименования.
+    edit_buffer: String,
+    /// Попап переименования файла (rel).
+    rename_file: Option<String>,
+    /// Буфер попапа переименования файла.
+    rename_buffer: String,
+    /// Поле запроса фокуса TextEdit: выставляется вместе с `editing`/
+    /// `rename_file`, съедается на первом кадре редактирования.
+    edit_focus_pending: bool,
+    /// Файлы, перетащенные из проводника ОС (DB2): копятся в
+    /// window_event, импортируются в текущую папку браузера.
+    pub os_drops: Vec<PathBuf>,
+    /// Над окном висят файлы из проводника — рамка-подсказка.
+    pub os_hover: bool,
 }
 
 impl Browser {
@@ -672,7 +908,7 @@ pub fn browser_ui(
                 .min_size(110.0)
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                        tree_ui(ui, session);
+                        tree_ui(ui, world, session);
                     });
                 });
 
@@ -706,19 +942,46 @@ pub fn browser_ui(
         let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("cb_dnd_zone")));
         painter.rect_stroke(viewport, 0.0, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
     }
+    // Попап переименования файла (DB1).
+    rename_popup(ui, world, session);
+}
+
+/// Строка дерева как цель переноса (DB1): пока над ней висит груз из
+/// сетки — запомнить папку и подсветить строку.
+fn tree_drop_target(ui: &mut egui::Ui, session: &mut EditorSession, resp: &egui::Response, rel: &str) {
+    if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
+        return;
+    }
+    if resp.hovered() {
+        session.browser.drop_folder = Some(rel.to_string());
+    }
+    if session.browser.drop_folder.as_deref() == Some(rel) {
+        ui.painter().rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+    }
 }
 
 /// Дерево папок: корень, виртуальные «Встроенные», затем поддерево каталогов.
-fn tree_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
+fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    // Подсветка цели переноса живёт кадр: строки ниже выставят её заново,
+    // если над ними висит груз.
+    session.browser.drop_folder = None;
     let cwd = session.browser.cwd.clone();
 
     // Корень ассетов.
     ui.horizontal(|ui| {
         paint_folder_icon(ui);
         ui.add_space(16.0);
-        if ui.selectable_label(cwd.is_empty(), ROOT).clicked() {
+        let lbl = ui.selectable_label(cwd.is_empty(), ROOT);
+        if lbl.clicked() {
             session.browser.navigate("");
         }
+        tree_drop_target(ui, session, &lbl, "");
+        lbl.context_menu(|ui| {
+            if ui.button("Новая папка").clicked() {
+                new_folder(session, "");
+                ui.close();
+            }
+        });
     });
     // Виртуальная папка процедурных мешей.
     ui.horizontal(|ui| {
@@ -765,16 +1028,18 @@ fn tree_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
             }
         });
     }
-    // Избранные папки: клик — навигация.
+    // Избранные папки: клик — навигация, драг из сетки — цель переноса.
     for folder in session.browser.settings.favorite_folders.clone() {
         ui.horizontal(|ui| {
             ui.add_space(18.0);
             paint_folder_icon(ui);
             ui.add_space(17.0);
-            if ui.selectable_label(cwd == folder, last_seg(&folder)).clicked() {
+            let lbl = ui.selectable_label(cwd == folder, last_seg(&folder));
+            if lbl.clicked() {
                 session.browser.navigate(&folder);
                 session.browser.expanded.insert(folder.clone());
             }
+            tree_drop_target(ui, session, &lbl, &folder);
             // Убрать из избранного.
             if ui.small_button("×").clicked() {
                 session.browser.settings.toggle_folder(&folder);
@@ -786,12 +1051,13 @@ fn tree_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
 
     // Поддерево каталогов из кэша (раскрытие — по треугольнику).
     let dirs = session.browser.tree_dirs.clone();
-    tree_dir_rows(ui, session, &dirs, "", 0.0);
+    tree_dir_rows(ui, world, session, &dirs, "", 0.0);
 }
 
 /// Строки поддерева каталогов с префиксом `parent`.
 fn tree_dir_rows(
     ui: &mut egui::Ui,
+    world: &mut World,
     session: &mut EditorSession,
     dirs: &[String],
     parent: &str,
@@ -812,28 +1078,66 @@ fn tree_dir_rows(
             }
             paint_folder_icon(ui);
             ui.add_space(16.0);
-            let lbl = ui.selectable_label(cwd == *d, name);
-            if lbl.clicked() {
-                session.browser.navigate(d);
-                // Навигация по папке неявно раскрывает её ветку.
-                session.browser.expanded.insert(d.clone());
-            }
-            // Контекст-меню папки: избранное (этап 15e).
-            lbl.context_menu(|ui| {
-                let fav = session.browser.settings.is_folder_favorite(d);
-                if ui
-                    .button(if fav { "Убрать из избранного" } else { "★ Папку в избранное" })
-                    .clicked()
-                {
-                    session.browser.settings.toggle_folder(d);
-                    session.browser.settings.save();
-                    session.browser.listing = None;
-                    ui.close();
+            // Inline-переименование (Enter/фокус-потеря — фиксация, Esc —
+            // отмена).
+            if session.browser.editing.as_deref() == Some(d.as_str()) {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut session.browser.edit_buffer)
+                        .desired_width(110.0)
+                        .id_salt(("cb_rename", d.as_str())),
+                );
+                if session.browser.edit_focus_pending {
+                    edit.request_focus();
+                    session.browser.edit_focus_pending = false;
                 }
-            });
+                let (enter, esc) =
+                    ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                if esc {
+                    session.browser.editing = None;
+                } else if enter || edit.lost_focus() {
+                    let new_name = session.browser.edit_buffer.trim().to_string();
+                    session.browser.editing = None;
+                    if valid_entry_name(&new_name) && new_name != name {
+                        rename_folder(world, session, d, &new_name);
+                    }
+                }
+            } else {
+                let lbl = ui.selectable_label(cwd == *d, name);
+                if lbl.clicked() {
+                    session.browser.navigate(d);
+                    // Навигация по папке неявно раскрывает её ветку.
+                    session.browser.expanded.insert(d.clone());
+                }
+                // Цель переноса: драг тайла из сетки над строкой (DB1).
+                tree_drop_target(ui, session, &lbl, d);
+                // Контекст-меню папки: избранное (этап 15e), новая папка,
+                // переименование (DB1).
+                lbl.context_menu(|ui| {
+                    let fav = session.browser.settings.is_folder_favorite(d);
+                    if ui
+                        .button(if fav { "Убрать из избранного" } else { "★ Папку в избранное" })
+                        .clicked()
+                    {
+                        session.browser.settings.toggle_folder(d);
+                        session.browser.settings.save();
+                        session.browser.listing = None;
+                        ui.close();
+                    }
+                    if ui.button("Новая папка").clicked() {
+                        new_folder(session, d);
+                        ui.close();
+                    }
+                    if ui.button("Переименовать").clicked() {
+                        session.browser.editing = Some(d.clone());
+                        session.browser.edit_buffer = last_seg(d).to_string();
+                        session.browser.edit_focus_pending = true;
+                        ui.close();
+                    }
+                });
+            }
         });
         if session.browser.expanded.contains(d) {
-            tree_dir_rows(ui, session, dirs, d, depth + 1.0);
+            tree_dir_rows(ui, world, session, dirs, d, depth + 1.0);
         }
     }
 }
@@ -924,7 +1228,12 @@ fn entry_tiles(
             if resp.drag_started() {
                 egui::DragAndDrop::set_payload(
                     ui.ctx(),
-                    DragAsset { key: rel.clone(), label: e.name.clone(), kind: AssetKind::Prefab },
+                    DragAsset {
+                        key: rel.clone(),
+                        label: e.name.clone(),
+                        kind: AssetKind::Prefab,
+                        rel: rel.clone(),
+                    },
                 );
             }
             if resp.drag_stopped() {
@@ -948,7 +1257,7 @@ fn entry_tiles(
             if resp.drag_started() {
                 egui::DragAndDrop::set_payload(
                     ui.ctx(),
-                    DragAsset { key, label: e.name.clone(), kind: AssetKind::Sound },
+                    DragAsset { key, label: e.name.clone(), kind: AssetKind::Sound, rel: rel.clone() },
                 );
             }
             if resp.drag_stopped() {
@@ -1024,7 +1333,12 @@ fn entry_tiles(
             if resp.drag_started() {
                 egui::DragAndDrop::set_payload(
                     ui.ctx(),
-                    DragAsset { key: rel.clone(), label: e.name.clone(), kind: AssetKind::ShaderGraph },
+                    DragAsset {
+                        key: rel.clone(),
+                        label: e.name.clone(),
+                        kind: AssetKind::ShaderGraph,
+                        rel: rel.clone(),
+                    },
                 );
             }
             if resp.drag_stopped() {
@@ -1051,6 +1365,7 @@ fn entry_tiles(
                         key: rel.clone(),
                         label: e.name.clone(),
                         kind: AssetKind::BehaviorGraph,
+                        rel: rel.clone(),
                     },
                 );
             }
@@ -1143,7 +1458,12 @@ fn mesh_tile_actions(
     if resp.drag_started() {
         egui::DragAndDrop::set_payload(
             ui.ctx(),
-            DragAsset { key: key.to_string(), label: label.to_string(), kind: AssetKind::Mesh },
+            DragAsset {
+                key: key.to_string(),
+                label: label.to_string(),
+                kind: AssetKind::Mesh,
+                rel: asset_rel.to_string(),
+            },
         );
     }
     if resp.drag_stopped() {
@@ -1156,13 +1476,119 @@ fn mesh_tile_actions(
     }
 }
 
+/// Попап переименования файла (контекст-меню тайла): Enter/«ОК» —
+/// переименовать, Esc/«Отмена» — закрыть.
+fn rename_popup(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let Some(rel) = session.browser.rename_file.clone() else { return };
+    let (mut commit, mut close) = (false, false);
+    egui::Window::new("Переименовать")
+        .id(Id::new("cb_rename_file"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ui.ctx(), |ui| {
+            ui.label(format!("{ROOT}/{rel}"));
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut session.browser.rename_buffer)
+                    .desired_width(220.0),
+            );
+            if session.browser.edit_focus_pending {
+                edit.request_focus();
+                session.browser.edit_focus_pending = false;
+            }
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                commit = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("ОК").clicked() {
+                    commit = true;
+                }
+                if ui.button("Отмена").clicked() {
+                    close = true;
+                }
+            });
+        });
+    if commit {
+        let new_name = session.browser.rename_buffer.trim().to_string();
+        rename_asset(world, session, &rel, &new_name);
+        close = true;
+    }
+    if close {
+        session.browser.rename_file = None;
+        session.browser.edit_focus_pending = false;
+    }
+}
+
+/// Файлы, перетащенные из проводника ОС (DB2): копия в текущую папку
+/// браузера. Виртуальные папки («Встроенные», «Избранное») — по типу
+/// ассета, как кнопка «Импорт». Вызывается из EditorUi::build каждый кадр
+/// (панель может быть закрыта — очередь копится с window_event).
+pub fn drain_os_drops(world: &mut World, session: &mut EditorSession) {
+    let paths = std::mem::take(&mut session.browser.os_drops);
+    if paths.is_empty() {
+        return;
+    }
+    // Дроп означает конец жеста: снять рамку-подсказку.
+    session.browser.os_hover = false;
+    let cwd = match session.browser.cwd.as_str() {
+        "" | BUILTIN_REL | FAVORITES_REL => None,
+        other => Some(other.to_string()),
+    };
+    let mut imported = 0usize;
+    for p in &paths {
+        if import_one(world, p, cwd.as_deref()) {
+            imported += 1;
+        }
+    }
+    session.browser.invalidate();
+    if imported > 0 {
+        // Реестр uid: у новых ассетов .meta завёл import_copy.
+        world.rescan_assets();
+        // Индекс ссылок устарел: сцены могли получить новые ассеты.
+        session.refs_dirty = true;
+    }
+    log::info!("импорт из проводника: {imported}/{} файл(ов)", paths.len());
+}
+
+/// Рамка-подсказка, пока над окном висят файлы из проводника (DB2).
+pub fn os_drop_overlay(ctx: &egui::Context, browser: &Browser) {
+    let screen = ctx.viewport_rect();
+    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("cb_os_drop")));
+    painter.rect_stroke(screen, 0.0, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
+    let label = match browser.cwd.as_str() {
+        "" => "Отпустите для импорта в assets/".to_string(),
+        BUILTIN_REL | FAVORITES_REL => "Отпустите для импорта (по типу ассета)".to_string(),
+        other => format!("Отпустите для импорта в {ROOT}/{other}"),
+    };
+    let _ = painter.text(
+        screen.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(18.0),
+        ACCENT,
+    );
+}
+
 /// Дроп груза: над вьюпортом — спавн в точке курсора (луч в землю);
 /// над панелью — отмена перетаскивания. Меш спавнит объект, звук —
-/// эмиттер (этап 11d).
+/// эмиттер (этап 11d). Дроп на строку дерева — перенос файла (DB1).
 fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, pos: Option<Pos2>) {
     let drag = egui::DragAndDrop::payload::<DragAsset>(ui.ctx());
     egui::DragAndDrop::clear_payload(ui.ctx());
     let (Some(drag), Some(pos)) = (drag, pos) else { return };
+    // Дроп на строку дерева — перенос файла (DB1): цель запомнила tree_ui
+    // этого же кадра (дерево рисуется раньше сетки).
+    if let Some(dest) = session.browser.drop_folder.take() {
+        if drag.rel.is_empty() {
+            log::info!("встроенные меши процедурные — переносить нечего");
+        } else {
+            move_asset(world, session, &drag.rel, &dest);
+        }
+        return;
+    }
     let over_viewport = session
         .browser
         .panel_top
@@ -1289,7 +1715,7 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let mut last_kind = None;
     let mut imported = 0usize;
     for f in &files {
-        if import_one(world, f) {
+        if import_one(world, f, None) {
             imported += 1;
             last_kind = classify(&f.file_name().unwrap_or_default().to_string_lossy());
         }
@@ -1309,42 +1735,49 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     log::info!("импорт завершён: {imported} файл(ов)");
 }
 
-/// Импорт одного файла: false — файл пропущен (причина в логе).
-fn import_one(world: &mut World, src: &Path) -> bool {
-    let raw_name = src.file_name().map(|n| n.to_string_lossy().into_owned());
-    let Some(raw_name) = raw_name else { return false };
-    let Some(kind) = classify(&raw_name) else {
-        log::warn!("импорт: «{raw_name}» — нераспознанный тип");
-        return false;
-    };
+/// Копия файла ассета в `root`/папку назначения + sidecar .meta с uid
+/// (14a). `dest_dir` — None: подкаталог по типу ассета (кнопка «Импорт»),
+/// Some(rel): указанная папка (дроп из проводника). Возвращает (путь,
+/// rel, тип); None — тип не распознан или копирование не удалось.
+fn import_copy(
+    root: &Path,
+    src: &Path,
+    dest_dir: Option<&str>,
+) -> Option<(PathBuf, String, AssetKind)> {
+    let raw_name = src.file_name().map(|n| n.to_string_lossy().into_owned())?;
+    let kind = classify(&raw_name)?;
     // «#» ломает разбор ссылки «file:путь#имя» — заменяем при копировании.
     let file_name = raw_name.replace('#', "_");
-    let dest = unique_dest(&PathBuf::from(ROOT).join(subdir_of(kind)), &file_name);
+    let dir_rel = dest_dir.unwrap_or(subdir_of(kind));
+    let dest_dir_abs = root.join(dir_rel);
+    std::fs::create_dir_all(&dest_dir_abs).ok(); // папки может не быть на диске
+    let dest = unique_dest(&dest_dir_abs, &file_name);
     if let Err(e) = std::fs::copy(src, &dest) {
         log::warn!("импорт {raw_name}: копирование не удалось: {e}");
-        return false;
+        return None;
     }
-    let rel = format!(
-        "{}/{}",
-        subdir_of(kind),
-        dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(file_name)
-    );
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or(file_name);
+    let rel = if dir_rel.is_empty() { name.clone() } else { format!("{dir_rel}/{name}") };
     // Стабильный uid ассета (этап 14a): sidecar .meta рядом с файлом —
     // источник истины для ссылок «uid + путь» в сценах .ges.
-    let meta_kind = match kind {
-        AssetKind::Mesh => crate::asset_ids::MetaKind::Mesh,
-        AssetKind::Skeleton => crate::asset_ids::MetaKind::Skeleton,
-        AssetKind::Texture => crate::asset_ids::MetaKind::Texture,
-        AssetKind::Scene => crate::asset_ids::MetaKind::Scene,
-        AssetKind::Prefab => crate::asset_ids::MetaKind::Prefab,
-        AssetKind::Sound => crate::asset_ids::MetaKind::Sound,
-        AssetKind::ShaderGraph => crate::asset_ids::MetaKind::ShaderGraph,
-        AssetKind::BehaviorGraph => crate::asset_ids::MetaKind::BehaviorGraph,
-        AssetKind::Folder => unreachable!("classify не возвращает Folder для файлов"),
-    };
-    if crate::asset_ids::ensure_uid(&dest, meta_kind).is_none() {
-        log::warn!("импорт {rel}: .meta не записан — ассет без uid (ссылки по пути)");
+    if let Some(meta_kind) = crate::asset_ids::meta_kind_of(&name) {
+        if crate::asset_ids::ensure_uid(&dest, meta_kind).is_none() {
+            log::warn!("импорт {rel}: .meta не записан — ассет без uid (ссылки по пути)");
+        }
     }
+    Some((dest, rel, kind))
+}
+
+/// Импорт одного файла: false — файл пропущен (причина в логе).
+/// `dest_dir` — целевая папка (rel от корня; дроп из проводника — текущая
+/// папка браузера), None — по типу ассета, как у кнопки «Импорт».
+fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
+    let Some((dest, rel, kind)) = import_copy(&PathBuf::from(ROOT), src, dest_dir) else {
+        return false;
+    };
 
     match kind {
         // Шейдер-граф (SG5): компиляция ленивая, при назначении материалу.
@@ -1846,6 +2279,12 @@ fn asset_context_menu(
             session.browser.settings.toggle_asset(rel);
             session.browser.settings.save();
             session.browser.listing = None;
+            ui.close();
+        }
+        if ui.button("Переименовать").clicked() {
+            session.browser.rename_file = Some(rel.to_string());
+            session.browser.rename_buffer = last_seg(rel).to_string();
+            session.browser.edit_focus_pending = true;
             ui.close();
         }
         if matches!(
@@ -2442,5 +2881,164 @@ mod tests {
         assert_eq!(layer, 1, "слой 0 — зарезервированный белый");
         assert_eq!(lib.id_of("assets/textures/test_grid.png"), Some(layer));
         assert_eq!(lib.name_of(layer), "assets/textures/test_grid.png");
+    }
+
+    // ─── Перенос и переименование (DB1/DB2) ───────────────────────────
+
+    /// Файл-заглушка с родительскими папками.
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"data").unwrap();
+    }
+
+    /// Перенос файла: файл и sidecar .meta переезжают, uid сохраняется.
+    #[test]
+    fn fs_move_moves_file_and_meta() {
+        let t = TempDir::new("mv_file");
+        let root = t.0.clone();
+        let src = root.join("meshes/a.glb");
+        touch(&src);
+        let uid = crate::asset_ids::ensure_uid(&src, crate::asset_ids::MetaKind::Mesh).unwrap();
+        let new_rel = fs_move(&root, "meshes/a.glb", "textures").unwrap();
+        assert_eq!(new_rel, "textures/a.glb");
+        assert!(root.join("textures/a.glb").is_file());
+        assert!(!src.exists(), "старый файл ушёл");
+        assert!(!crate::asset_ids::meta_path_of(&src).exists(), "старый .meta ушёл");
+        assert_eq!(
+            crate::asset_ids::read_meta(&root.join("textures/a.glb")).unwrap().uid,
+            uid,
+            "uid пережил перенос"
+        );
+    }
+
+    /// Перенос поверх существующего — ошибка, никто не пострадал.
+    #[test]
+    fn fs_move_rejects_collision() {
+        let t = TempDir::new("mv_clash");
+        let root = t.0.clone();
+        touch(&root.join("meshes/a.glb"));
+        touch(&root.join("textures/a.glb"));
+        let err = fs_move(&root, "meshes/a.glb", "textures").unwrap_err();
+        assert!(err.contains("уже существует"));
+        assert!(root.join("meshes/a.glb").is_file(), "исходник на месте");
+        assert!(root.join("textures/a.glb").is_file(), "цель не тронута");
+    }
+
+    /// Перенос в свою же папку — no-op.
+    #[test]
+    fn fs_move_same_dir_is_noop() {
+        let t = TempDir::new("mv_noop");
+        let root = t.0.clone();
+        touch(&root.join("meshes/a.glb"));
+        assert_eq!(fs_move(&root, "meshes/a.glb", "meshes").unwrap(), "meshes/a.glb");
+        assert!(root.join("meshes/a.glb").is_file());
+    }
+
+    /// Переименование файла в той же папке, .meta следует за файлом;
+    /// плохие имена отвергаются.
+    #[test]
+    fn fs_rename_file_keeps_meta() {
+        let t = TempDir::new("ren_file");
+        let root = t.0.clone();
+        let src = root.join("meshes/a.glb");
+        touch(&src);
+        let uid = crate::asset_ids::ensure_uid(&src, crate::asset_ids::MetaKind::Mesh).unwrap();
+        assert_eq!(fs_rename(&root, "meshes/a.glb", "b.glb").unwrap(), "meshes/b.glb");
+        assert!(root.join("meshes/b.glb").is_file());
+        assert_eq!(crate::asset_ids::read_meta(&root.join("meshes/b.glb")).unwrap().uid, uid);
+        assert!(!crate::asset_ids::meta_path_of(&src).exists());
+        assert!(fs_rename(&root, "meshes/b.glb", "sub/b.glb").is_err(), "слэш в имени");
+        assert!(fs_rename(&root, "meshes/b.glb", ".meta").is_err(), "скрытое имя");
+        assert!(fs_rename(&root, "meshes/b.glb", "").is_err(), "пустое имя");
+    }
+
+    /// Переименование папки: дети (и их .meta) уезжают вместе с каталогом.
+    #[test]
+    fn fs_rename_dir_moves_children() {
+        let t = TempDir::new("ren_dir");
+        let root = t.0.clone();
+        let child = root.join("pack/x.glb");
+        touch(&child);
+        crate::asset_ids::ensure_uid(&child, crate::asset_ids::MetaKind::Mesh);
+        touch(&root.join("pack/sub/y.png"));
+        assert_eq!(fs_rename_dir(&root, "pack", "bag").unwrap(), "bag");
+        assert!(root.join("bag/x.glb").is_file());
+        assert!(root.join("bag/sub/y.png").is_file());
+        assert!(
+            crate::asset_ids::meta_path_of(&root.join("bag/x.glb")).is_file(),
+            ".meta уехал вместе с папкой"
+        );
+        assert!(!root.join("pack").exists());
+        // Занятое имя и плохое имя — ошибки.
+        touch(&root.join("bag2/f.txt"));
+        assert!(fs_rename_dir(&root, "bag", "bag2").is_err());
+        assert!(fs_rename_dir(&root, "bag", "..").is_err());
+    }
+
+    /// Свежий runtime-GLB конверсии .blend переезжает вместе с source
+    /// (иначе .blend конвертировался бы заново).
+    #[test]
+    fn fs_move_relocates_fresh_runtime_glb() {
+        let t = TempDir::new("mv_runtime");
+        let root = t.0.clone();
+        let src = root.join("meshes/x.blend");
+        touch(&src);
+        let rec = crate::asset_ids::refresh_meta(&src, crate::asset_ids::MetaKind::Mesh)
+            .unwrap()
+            .record;
+        crate::asset_ids::set_runtime_hash(&src, rec.hash.unwrap());
+        // Путь runtime-кэша (blend.rs): <папка>/.runtimes/<2hex uid>/<uid>.glb.
+        let rt_dir = src
+            .parent()
+            .unwrap()
+            .join(".runtimes")
+            .join(format!("{:02x}", (rec.uid >> 56) as u8));
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        let rt = rt_dir.join(format!("{:016x}.glb", rec.uid));
+        std::fs::write(&rt, b"glb").unwrap();
+        assert_eq!(
+            crate::blend::fresh_runtime_glb(&src).map(|p| p == rt),
+            Some(true),
+            "runtime свежий до переноса"
+        );
+        let new_src = root.join(fs_move(&root, "meshes/x.blend", "packs").unwrap());
+        let new_rt = crate::blend::fresh_runtime_glb(&new_src).expect("runtime свеж и на новом месте");
+        assert!(new_rt.starts_with(new_src.parent().unwrap().join(".runtimes")));
+        assert_eq!(
+            new_rt.file_name(),
+            rt.file_name(),
+            "тот же файл кэша, в .runtimes новой папки"
+        );
+    }
+
+    /// «Новая папка»: свободное имя с суффиксом, вложенность.
+    #[test]
+    fn new_folder_picks_free_name() {
+        let t = TempDir::new("new_dir");
+        let root = t.0.clone();
+        assert_eq!(new_folder_at(&root, ""), "Новая папка");
+        assert!(root.join("Новая папка").is_dir());
+        assert_eq!(new_folder_at(&root, ""), "Новая папка_1");
+        assert_eq!(new_folder_at(&root, "Новая папка"), "Новая папка/Новая папка");
+    }
+
+    /// Копия импорта в указанную папку (дроп из проводника): файл + .meta,
+    /// коллизия → уникальный суффикс, нераспознанный тип — None.
+    #[test]
+    fn import_copy_into_given_folder() {
+        let t = TempDir::new("imp_copy");
+        let root = t.0.clone();
+        let src = t.0.join("good.png");
+        std::fs::write(&src, b"png").unwrap();
+        let (dest, rel, kind) = import_copy(&root, &src, Some("custom")).unwrap();
+        assert_eq!(rel, "custom/good.png");
+        assert_eq!(kind, AssetKind::Texture);
+        assert!(dest.is_file());
+        assert!(crate::asset_ids::read_meta(&dest).is_some(), ".meta создан");
+        let (_, rel2, _) = import_copy(&root, &src, Some("custom")).unwrap();
+        assert_eq!(rel2, "custom/good_1.png", "коллизия — суффикс");
+        let txt = t.0.join("note.txt");
+        std::fs::write(&txt, b"x").unwrap();
+        assert!(import_copy(&root, &txt, Some("custom")).is_none(), "тип не распознан");
     }
 }
