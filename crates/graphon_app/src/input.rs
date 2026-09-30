@@ -40,6 +40,9 @@ pub struct InputState {
     /// Дельта мыши за кадр (px); сбрасывается [`InputState::end_frame`].
     pub look: (f32, f32),
     actions: [bool; ALL_ACTIONS.len()],
+    /// Нажатия-за-кадр (грань «не зажато → зажато», этап 23b): авто-повтор
+    /// и удержание не тикают. Сбрасываются [`InputState::end_frame`].
+    pressed: [bool; ALL_ACTIONS.len()],
 }
 
 impl InputState {
@@ -47,10 +50,18 @@ impl InputState {
         self.actions[ALL_ACTIONS.iter().position(|&x| x == a).unwrap_or(0)]
     }
 
+    /// Действие нажато ИМЕННО в этом кадре (для OnKey визуальных скриптов).
+    pub fn pressed(&self, a: GameAction) -> bool {
+        self.pressed[ALL_ACTIONS.iter().position(|&x| x == a).unwrap_or(0)]
+    }
+
     pub fn set_action(&mut self, a: GameAction, pressed: bool) {
-        if let Some(i) = ALL_ACTIONS.iter().position(|&x| x == a) {
-            self.actions[i] = pressed;
+        let Some(i) = ALL_ACTIONS.iter().position(|&x| x == a) else { return };
+        // Грань: повторный Press (авто-повтор клавиши) грань не даёт.
+        if pressed && !self.actions[i] {
+            self.pressed[i] = true;
         }
+        self.actions[i] = pressed;
     }
 
     /// Физическая клавиша → действие (раскладконезависимо).
@@ -67,10 +78,12 @@ impl InputState {
         }
     }
 
-    /// Сброс покадровых величин (дельты мыши). Зажатые оси/действия живут
-    /// до отпускания клавиш — их сбрасывает [`InputState::release_all`].
+    /// Сброс покадровых величин (дельты мыши, нажатия-грани). Зажатые
+    /// оси/действия живут до отпускания клавиш — их сбрасывает
+    /// [`InputState::release_all`].
     pub fn end_frame(&mut self) {
         self.look = (0.0, 0.0);
+        self.pressed = [false; ALL_ACTIONS.len()];
     }
 
     /// Полный сброс (выход из Play, потеря фокуса окна): залипшие клавиши
@@ -119,11 +132,22 @@ mod tests {
         assert!(!input.action(GameAction::Jump));
         input.set_action(GameAction::Jump, true);
         assert!(input.action(GameAction::Jump));
+        assert!(input.pressed(GameAction::Jump), "первое нажатие — грань");
+        // Авто-повор в том же кадре новой грани не даёт (флаг и так живёт
+        // до end_frame — кадр один, нажатие одно).
+        input.set_action(GameAction::Jump, true);
+        assert!(input.pressed(GameAction::Jump));
         input.look = (3.0, -4.0);
         input.end_frame();
         assert_eq!(input.look, (0.0, 0.0));
+        assert!(!input.pressed(GameAction::Jump));
+        assert!(input.action(GameAction::Jump), "зажатие живёт до отпускания");
+        input.set_action(GameAction::Jump, false);
+        input.set_action(GameAction::Jump, true);
+        assert!(input.pressed(GameAction::Jump), "новое нажатие после отпускания");
         input.release_all();
         assert!(!input.action(GameAction::Jump));
+        assert!(!input.pressed(GameAction::Jump));
         assert_eq!(input, InputState::default());
     }
 

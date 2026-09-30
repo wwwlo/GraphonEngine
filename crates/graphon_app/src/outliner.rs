@@ -776,6 +776,7 @@ mod tests {
             local: t,
             physics: None,
             behaviors: Vec::new(),
+            behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
                 mesh: MeshId::CUBE,

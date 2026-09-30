@@ -20,12 +20,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::world::World;
+
 /// Версия формата .geb (несовместимые правки модели — инкремент).
 pub const BG_VERSION: u32 = 1;
 
 /// Лимит exec-шагов на тик одной сущности: защита от цикла потока без
 /// выхода (легален структурно). Превышение — warn раз и стоп ветки.
-pub const BG_STEP_LIMIT: u32 = 10_000;
+/// Значение с запасом для легальных петель (реальные циклы рвёт Delay);
+/// шаг — рекурсия walk→exec_node, глубина ограничена тем же числом.
+pub const BG_STEP_LIMIT: u32 = 1_000;
 
 // ─── Типы и значения портов ──────────────────────────────────────────────
 
@@ -562,7 +566,24 @@ pub struct BgPlan {
     pub data_order: Vec<u64>,
 }
 
-// ─── Интерпретатор (исполнение — этап 23b-b; тикает из world.rs) ─────────
+// ─── Интерпретатор ───────────────────────────────────────────────────────
+//
+// Исполнение — тик из world.rs (play_bg_tick): активации событий кадра,
+// возобновление созревших Delay, exec-проход от активации. Мир читает и
+// мутирует ТОЛЬКО ноды-действия через API world.rs (bg_*); data-подграф
+// чистый — вычисляется от рёбер и дефолтов, мир не трогает (v1).
+
+/// Контекст тика: то, что скрипт видит о кадре. Собирает world.rs.
+pub struct BgCtx<'a> {
+    /// Дельта кадра (сек).
+    pub dt: f32,
+    /// Игровое время Play (сек от старта; пауза не тикает).
+    pub play_time: f32,
+    /// Снимок ввода кадра (нажатия-грани — для OnKey).
+    pub input: &'a crate::input::InputState,
+    /// События шины кадра (OnCollision).
+    pub events: &'a [crate::world::GameEvent],
+}
 
 /// Состояние исполнения графа на сущности: переменные, отложенные Delay,
 /// флаг «OnStart уже активирован». Заводится в start_play, не сериализуется.
@@ -574,10 +595,382 @@ pub struct BgRuntime {
     pub pending: Vec<(f32, u64)>,
     /// OnStart отработал.
     pub started: bool,
-    /// Лимит шагов на тик (превышение — warn раз и обрыв ветки).
-    steps: u32,
+    /// Шаги текущего тика (лимит [`BG_STEP_LIMIT`]).
+    pub(crate) steps: u32,
     /// Раз предупреждённые сообщения (лимит шагов, нет переменной).
     warned: std::collections::HashSet<&'static str>,
+}
+
+impl BgRuntime {
+    /// Начальное состояние под граф: переменные — стартовые значения.
+    pub fn from_graph(g: &BehaviorGraph) -> Self {
+        BgRuntime {
+            vars: g.vars.iter().map(|v| v.value).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Чтение переменной (порядок vars = порядок графа). Нет — 0 + warn раз.
+    fn get_var(&mut self, plan: &BgPlan, name: &str) -> f32 {
+        match plan.graph.vars.iter().position(|v| v.name == name) {
+            Some(i) => self.vars.get(i).copied().unwrap_or(0.0),
+            None => {
+                self.warn_once("var-read", format!("переменная «{name}» не объявлена"));
+                0.0
+            }
+        }
+    }
+
+    fn set_var(&mut self, plan: &BgPlan, name: &str, value: f32) {
+        if let Some(i) = plan.graph.vars.iter().position(|v| v.name == name) {
+            if let Some(slot) = self.vars.get_mut(i) {
+                *slot = value;
+            }
+        } else {
+            self.warn_once("var-write", format!("переменная «{name}» не объявлена"));
+        }
+    }
+
+    /// Предупредить один раз на тик-сессию (лог не заливается).
+    fn warn_once(&mut self, key: &'static str, msg: impl fmt::Display) {
+        if self.warned.insert(key) {
+            log::warn!("скрипт: {msg}");
+        }
+    }
+}
+
+/// Тик одного скрипта одной сущности. Порядок: OnStart (один раз) →
+/// возобновлённые Delay → OnUpdate → OnKey → OnCollision; активации — по
+/// возрастанию id нод (детерминизм от раскладки файла не зависит).
+pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, ctx: &BgCtx) {
+    rt.steps = 0;
+    // Второй участник коллизии: первое событие шины с участием сущности.
+    let mut other = 0u64;
+    for ev in ctx.events {
+        let crate::world::GameEvent::CollisionStart { a, b } = *ev;
+        let o = if a == self_id {
+            b
+        } else if b == self_id {
+            a
+        } else {
+            continue;
+        };
+        other = o;
+        break;
+    }
+    // Активации кадра.
+    let mut activations: Vec<(u64, u32)> = Vec::new();
+    if !rt.started {
+        rt.started = true;
+        activations.extend(
+            plan.graph
+                .nodes
+                .iter()
+                .filter(|n| matches!(n.kind, BgNodeKind::OnStart))
+                .map(|n| (n.id, 0)),
+        );
+    }
+    for n in &plan.graph.nodes {
+        match &n.kind {
+            BgNodeKind::OnUpdate => activations.push((n.id, 0)),
+            BgNodeKind::OnKey { action } if ctx.input.pressed(*action) => {
+                activations.push((n.id, 0))
+            }
+            BgNodeKind::OnCollision if other != 0 => activations.push((n.id, 0)),
+            _ => {}
+        }
+    }
+    activations.sort_unstable();
+    // Возобновление Delay — до свежих активаций (порядок кадра стабильный).
+    let due: Vec<u64> = rt
+        .pending
+        .iter()
+        .filter(|(t, _)| *t <= ctx.play_time)
+        .map(|(_, n)| *n)
+        .collect();
+    rt.pending.retain(|(t, _)| *t > ctx.play_time);
+    for node in due {
+        walk(world, self_id, plan, rt, ctx, other, node, 0);
+    }
+    for (node, port) in activations {
+        walk(world, self_id, plan, rt, ctx, other, node, port);
+    }
+}
+
+/// Исполнение exec-выхода (узел, порт): продолжения по рёбрам.
+fn walk(
+    world: &mut World,
+    self_id: u64,
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    ctx: &BgCtx,
+    other: u64,
+    from_node: u64,
+    from_port: u32,
+) {
+    let Some(edges) = plan.exec_outs.get(&(from_node, from_port)) else { return };
+    for edge in edges {
+        exec_node(world, self_id, plan, rt, ctx, other, edge.to_node);
+    }
+}
+
+/// Исполнение ноды-цели: действие + переход по «далее» (порт 0).
+fn exec_node(
+    world: &mut World,
+    self_id: u64,
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    ctx: &BgCtx,
+    other: u64,
+    node_id: u64,
+) {
+    rt.steps += 1;
+    if rt.steps > BG_STEP_LIMIT {
+        rt.warn_once("steps", "лимит шагов скрипта — ветка оборвана (цикл без Delay?)");
+        return;
+    }
+    let Some(node) = plan.graph.nodes.iter().find(|n| n.id == node_id) else { return };
+    // Продолжение действия (exec-выход «далее», порт 0). Макрос, не замыкание:
+    // замыкание мутабельно захватывает rt на всё время match.
+    macro_rules! next {
+        () => {
+            walk(world, self_id, plan, rt, ctx, other, node_id, 0)
+        };
+    }
+    match &node.kind {
+        // События и data-ноды exec-целями не бывают (типизация портов).
+        BgNodeKind::OnStart
+        | BgNodeKind::OnUpdate
+        | BgNodeKind::OnKey { .. }
+        | BgNodeKind::OnCollision
+        | BgNodeKind::ConstantScalar { .. }
+        | BgNodeKind::ConstantBool { .. }
+        | BgNodeKind::ConstantVec3 { .. }
+        | BgNodeKind::GetVar { .. }
+        | BgNodeKind::SelfEntity
+        | BgNodeKind::OtherEntity
+        | BgNodeKind::DeltaTime
+        | BgNodeKind::Time
+        | BgNodeKind::MoveInput
+        | BgNodeKind::Add
+        | BgNodeKind::Subtract
+        | BgNodeKind::Multiply
+        | BgNodeKind::Divide
+        | BgNodeKind::Lerp
+        | BgNodeKind::Compare { .. }
+        | BgNodeKind::Not
+        | BgNodeKind::And => {}
+        BgNodeKind::Branch => {
+            let cond = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
+            walk(world, self_id, plan, rt, ctx, other, node_id, if cond { 0 } else { 1 });
+        }
+        BgNodeKind::Sequence => {
+            walk(world, self_id, plan, rt, ctx, other, node_id, 0);
+            walk(world, self_id, plan, rt, ctx, other, node_id, 1);
+        }
+        // Latent: продолжение (порт 0) созреет через seconds игрового времени.
+        BgNodeKind::Delay { seconds } => {
+            rt.pending.push((ctx.play_time + seconds.max(0.0), node_id));
+        }
+        BgNodeKind::Translate => {
+            let d = eval_in_vec3(plan, rt, ctx, self_id, other, node_id, 1);
+            world.bg_translate(self_id, glam::vec3(d[0], d[1], d[2]));
+            next!();
+        }
+        BgNodeKind::Rotate => {
+            let d = eval_in_vec3(plan, rt, ctx, self_id, other, node_id, 1);
+            world.bg_rotate(self_id, glam::vec3(d[0], d[1], d[2]));
+            next!();
+        }
+        BgNodeKind::SetEnabled => {
+            let value = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
+            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            world.bg_set_enabled(if target == 0 { self_id } else { target }, value);
+            next!();
+        }
+        BgNodeKind::SpawnObject { mesh } => {
+            // Позиция без входа — позиция сущности.
+            let pos = if plan.incoming_data.contains_key(&(node_id, 1)) {
+                let p = eval_in_vec3(plan, rt, ctx, self_id, other, node_id, 1);
+                glam::vec3(p[0], p[1], p[2])
+            } else {
+                world.bg_self_pos(self_id).unwrap_or(glam::Vec3::ZERO)
+            };
+            world.spawn_gameplay_object(
+                &format!("Скрипт: {mesh}"),
+                mesh,
+                crate::world::trs(pos, glam::Vec3::ZERO, glam::Vec3::ONE),
+                None,
+            );
+            next!();
+        }
+        BgNodeKind::Destroy => {
+            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 1);
+            world.remove_gameplay_object(if target == 0 { self_id } else { target });
+            // Продолжение легально: действия по уничтоженной цели — мимо.
+            next!();
+        }
+        BgNodeKind::SetVar { var } => {
+            let value = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1);
+            rt.set_var(plan, var, value);
+            next!();
+        }
+        BgNodeKind::Log { text } => {
+            log::info!("[скрипт] {text}");
+            next!();
+        }
+    }
+}
+
+/// Значение data-ВЫХОДА ноды (рекурсия по data-подграфу — ацикличен,
+/// проверяет compile; глубина ≤ числа нод).
+fn eval_out(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    ctx: &BgCtx,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    _port: u32,
+) -> Option<BgValue> {
+    let n = plan.graph.nodes.iter().find(|n| n.id == node)?;
+    let f32_in = |p: u32, rt: &mut BgRuntime| eval_in_f32(plan, rt, ctx, self_id, other, node, p);
+    let value = match &n.kind {
+        BgNodeKind::ConstantScalar { value } => BgValue::F32(*value),
+        BgNodeKind::ConstantBool { value } => BgValue::Bool(*value),
+        BgNodeKind::ConstantVec3 { value } => BgValue::Vec3(*value),
+        BgNodeKind::GetVar { var } => BgValue::F32(rt.get_var(plan, var)),
+        BgNodeKind::SelfEntity => BgValue::Entity(self_id),
+        BgNodeKind::OtherEntity => BgValue::Entity(if other != 0 { other } else { self_id }),
+        BgNodeKind::DeltaTime => BgValue::F32(ctx.dt),
+        BgNodeKind::Time => BgValue::F32(ctx.play_time),
+        BgNodeKind::MoveInput => BgValue::Vec3([
+            ctx.input.move_forward,
+            ctx.input.move_strafe,
+            ctx.input.move_up,
+        ]),
+        BgNodeKind::Add => {
+            let (a, b) = (f32_in(0, rt), f32_in(1, rt));
+            BgValue::F32(a + b)
+        }
+        BgNodeKind::Subtract => {
+            let (a, b) = (f32_in(0, rt), f32_in(1, rt));
+            BgValue::F32(a - b)
+        }
+        BgNodeKind::Multiply => {
+            let (a, b) = (f32_in(0, rt), f32_in(1, rt));
+            BgValue::F32(a * b)
+        }
+        BgNodeKind::Divide => {
+            let (a, b) = (f32_in(0, rt), f32_in(1, rt));
+            BgValue::F32(if b == 0.0 { 0.0 } else { a / b })
+        }
+        BgNodeKind::Lerp => {
+            let (a, b, t) = (f32_in(0, rt), f32_in(1, rt), f32_in(2, rt));
+            BgValue::F32(a + (b - a) * t)
+        }
+        BgNodeKind::Compare { op } => {
+            let (a, b) = (f32_in(0, rt), f32_in(1, rt));
+            BgValue::Bool(match op {
+                CompareOp::Less => a < b,
+                CompareOp::Greater => a > b,
+                CompareOp::Equal => a == b,
+            })
+        }
+        BgNodeKind::Not => BgValue::Bool(!eval_in_bool(plan, rt, ctx, self_id, other, node, 0)),
+        BgNodeKind::And => BgValue::Bool(
+            eval_in_bool(plan, rt, ctx, self_id, other, node, 0)
+                && eval_in_bool(plan, rt, ctx, self_id, other, node, 1),
+        ),
+        // События/поток/действия — не data-источники (типизация это уже
+        // отсекла на рёбрах; сюда попадает только битый файл мимо compile).
+        _ => return None,
+    };
+    Some(value)
+}
+
+/// Значение data-ВХОДА: ребро → вычисление источника, иначе дефолт порта.
+fn eval_in(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    ctx: &BgCtx,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> BgValue {
+    if let Some(e) = plan.incoming_data.get(&(node, port)) {
+        if let Some(v) = eval_out(plan, rt, ctx, self_id, other, e.from_node, e.from_port) {
+            return v;
+        }
+    }
+    plan.graph
+        .nodes
+        .iter()
+        .find(|n| n.id == node)
+        .and_then(|n| n.kind.inputs().get(port as usize))
+        .and_then(|p| p.default)
+        .unwrap_or(BgValue::F32(0.0))
+}
+
+fn eval_in_f32(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    ctx: &BgCtx,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> f32 {
+    match eval_in(plan, rt, ctx, self_id, other, node, port) {
+        BgValue::F32(v) => v,
+        _ => 0.0,
+    }
+}
+
+fn eval_in_bool(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    ctx: &BgCtx,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> bool {
+    match eval_in(plan, rt, ctx, self_id, other, node, port) {
+        BgValue::Bool(v) => v,
+        _ => false,
+    }
+}
+
+fn eval_in_vec3(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    ctx: &BgCtx,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> [f32; 3] {
+    match eval_in(plan, rt, ctx, self_id, other, node, port) {
+        BgValue::Vec3(v) => v,
+        _ => [0.0; 3],
+    }
+}
+
+fn eval_in_entity(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    ctx: &BgCtx,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> u64 {
+    match eval_in(plan, rt, ctx, self_id, other, node, port) {
+        BgValue::Entity(v) => v,
+        _ => 0,
+    }
 }
 
 // ─── Тесты ───────────────────────────────────────────────────────────────
@@ -838,5 +1231,235 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ── Интерпретатор (23b-b) ──
+
+    use crate::input::InputState;
+    use crate::world::{GameEvent, MeshInstance, World};
+
+    /// Мир с одной подопытной сущностью в начале координат.
+    fn world_with_object() -> (World, u64) {
+        let mut world = World::new();
+        let id = 4242u64;
+        world.instances.push(crate::world::WorldObject {
+            id,
+            name: "подопытный".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            physics: None,
+            behaviors: vec![],
+            behavior_graph: None,
+            enabled: true,
+            instance: MeshInstance {
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: glam::Mat4::IDENTITY,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+            },
+        });
+        (world, id)
+    }
+
+    /// Тик с дефолтным вводом и пустой шиной событий.
+    fn run(
+        world: &mut World,
+        id: u64,
+        plan: &BgPlan,
+        rt: &mut BgRuntime,
+        input: &InputState,
+        events: &[GameEvent],
+        dt: f32,
+        t: f32,
+    ) {
+        let ctx = BgCtx { dt, play_time: t, input, events };
+        tick(world, id, plan, rt, &ctx);
+    }
+
+    /// OnUpdate → Translate: действие тикает каждый кадр, дельта из константы.
+    #[test]
+    fn translate_runs_every_update() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("едет");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 160.0, 0.0, BgNodeKind::Translate),
+            n(3, 320.0, 0.0, BgNodeKind::ConstantVec3 { value: [1.0, 0.0, 0.0] }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        for i in 1..=3 {
+            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+        }
+        let pos = world.bg_self_pos(id).unwrap();
+        assert!((pos.x - 3.0).abs() < 1e-4, "сдвиг за 3 кадра, было {pos:?}");
+    }
+
+    /// Branch берёт ровно одну ветку по условию.
+    #[test]
+    fn branch_takes_one_pin() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("развилка");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 40.0, BgNodeKind::Branch),
+            n(3, 160.0, 200.0, BgNodeKind::ConstantBool { value: true }),
+            n(4, 360.0, 0.0, BgNodeKind::Translate),
+            n(6, 360.0, 200.0, BgNodeKind::ConstantVec3 { value: [1.0, 0.0, 0.0] }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 4, 0), e(6, 0, 4, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        let pos = world.bg_self_pos(id).unwrap();
+        assert!((pos.x - 1.0).abs() < 1e-4);
+        // Одноразовость OnStart: второй тик ничего не меняет.
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        assert!((world.bg_self_pos(id).unwrap().x - 1.0).abs() < 1e-4);
+    }
+
+    /// Трансформ подопытного (он в хвосте instances — демо-сцена впереди).
+    fn obj_transform(world: &World, id: u64) -> glam::Mat4 {
+        world.instances.iter().find(|o| o.id == id).unwrap().instance.transform
+    }
+
+    /// Delay откладывает продолжение на игровое время.
+    #[test]
+    fn delay_defers_continuation() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("таймер");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::Delay { seconds: 0.5 }),
+            n(3, 340.0, 0.0, BgNodeKind::Rotate),
+            n(4, 340.0, 160.0, BgNodeKind::ConstantVec3 { value: [0.0, 90.0, 0.0] }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(4, 0, 3, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        let before = obj_transform(&world, id);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 0.25, 0.25);
+        assert_eq!(obj_transform(&world, id), before, "до срока — не двигается");
+        run(&mut world, id, &plan, &mut rt, &input, &[], 0.35, 0.6);
+        assert_eq!(obj_transform(&world, id), before, "0.6 < 0.25+0.5 — ещё нет");
+        run(&mut world, id, &plan, &mut rt, &input, &[], 0.2, 0.8);
+        let after = obj_transform(&world, id);
+        assert_ne!(after, before, "после срока — повернулся");
+        run(&mut world, id, &plan, &mut rt, &input, &[], 0.1, 0.9);
+        assert_eq!(obj_transform(&world, id), after, "одноразово");
+    }
+
+    /// Переменные: SetVar/Add/GetVar копят счётчик.
+    #[test]
+    fn variables_accumulate() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("счётчик");
+        g.vars = vec![BgVar { name: "x".into(), value: 0.0 }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "x".into() }),
+            n(3, 340.0, 0.0, BgNodeKind::Add),
+            n(4, 340.0, 140.0, BgNodeKind::GetVar { var: "x".into() }),
+            n(5, 340.0, 260.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(4, 0, 3, 0), e(5, 0, 3, 1), e(3, 0, 2, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        for i in 1..=3 {
+            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+        }
+        assert_eq!(rt.vars[0], 3.0);
+    }
+
+    /// OnCollision: активация по событию шины, OtherEntity — второй участник.
+    #[test]
+    fn collision_destroys_other() {
+        let (mut world, id) = world_with_object();
+        world.instances.push(crate::world::WorldObject {
+            id: 777,
+            name: "жертва".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            physics: None,
+            behaviors: vec![],
+            behavior_graph: None,
+            enabled: true,
+            instance: MeshInstance {
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: glam::Mat4::IDENTITY,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+            },
+        });
+        let mut g = BehaviorGraph::new("кара");
+        g.nodes = vec![
+            n(2, 0.0, 0.0, BgNodeKind::OnCollision),
+            n(3, 340.0, 0.0, BgNodeKind::Destroy),
+            n(4, 340.0, 160.0, BgNodeKind::OtherEntity),
+        ];
+        g.edges = vec![e(2, 0, 3, 0), e(4, 0, 3, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        let events = [GameEvent::CollisionStart { a: id, b: 777 }];
+        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
+        assert!(world.instances.iter().any(|o| o.id == id), "своё живо");
+        assert!(!world.instances.iter().any(|o| o.id == 777), "другое удалено");
+        // Кадр без событий: OnCollision молчит (тут уже нечего удалять,
+        // проверяем отсутствие паники на пустой активации).
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+    }
+
+    /// OnKey: грань нажатия — одно исполнение на нажатие, удержание молчит.
+    #[test]
+    fn on_key_fires_on_press_edge() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("прыжок");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnKey { action: GameAction::Jump }),
+            n(2, 160.0, 0.0, BgNodeKind::Translate),
+            n(3, 340.0, 0.0, BgNodeKind::ConstantVec3 { value: [0.0, 1.0, 0.0] }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let mut input = InputState::default();
+        input.set_action(GameAction::Jump, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        assert!((world.bg_self_pos(id).unwrap().y - 1.0).abs() < 1e-4);
+        // Удержание: грань погашена end_frame'ом, второй кадр не двигает.
+        input.end_frame();
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        assert!((world.bg_self_pos(id).unwrap().y - 1.0).abs() < 1e-4);
+        // Отпустили и нажали снова — новая грань.
+        input.set_action(GameAction::Jump, false);
+        input.set_action(GameAction::Jump, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 3.0 / 60.0);
+        assert!((world.bg_self_pos(id).unwrap().y - 2.0).abs() < 1e-4);
+    }
+
+    /// Цикл потока без Delay (Rotate сам в себя) рвётся лимитом шагов.
+    #[test]
+    fn runaway_loop_hits_step_limit() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("бесконечность");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::Rotate),
+            n(3, 340.0, 0.0, BgNodeKind::ConstantVec3 { value: [360.0, 0.0, 0.0] }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 2, 0)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        assert_eq!(rt.steps, BG_STEP_LIMIT + 1, "обрыв на лимите");
     }
 }

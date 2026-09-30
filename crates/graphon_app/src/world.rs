@@ -103,6 +103,9 @@ pub struct WorldObject {
     /// Поведения геймплея (этап 23): авторские параметры (.ges), тикаются
     /// в Play. Состояние (фаза/hp) — в play_behaviors.
     pub behaviors: Vec<crate::scene::GesBehavior>,
+    /// Визуальный скрипт (этап 23b): uid загруженного .geb. Авторская
+    /// ссылка {uid, path} живёт в .ges (scene.rs), здесь — резолв uid.
+    pub behavior_graph: Option<u64>,
     /// Видимость (этап 24c): false — не рендерится (extract фильтрует),
     /// без физики в Play и без тика поведений. Глаз в «Иерархии».
     pub enabled: bool,
@@ -378,6 +381,15 @@ pub struct World {
     /// Поведения Play (этап 23): id сущности → рантайм-состояния. Заводится
     /// в start_play, тикается в update (только в Play).
     play_behaviors: Vec<(u64, Vec<BehaviorState>)>,
+    /// Визуальные скрипты Play (этап 23b): скомпилированные планы + их
+    /// состояние, по одной записи на сущность с назначенным .geb.
+    play_bg: Vec<PlayBg>,
+    /// Игровое время Play (сек; для нод Time и Delay). Пауза не тикает.
+    play_time_s: f32,
+    /// Загруженные .geb по uid (этап 23b; сцена/панель/браузер).
+    pub behavior_graphs: HashMap<u64, crate::behavior_graph::BehaviorGraph>,
+    /// Пути .geb по uid: rel-ключ («behaviors/x.geb») — панель/браузер.
+    pub behavior_graph_paths: HashMap<u64, String>,
     /// Снимок ввода кадра для поведений (main.rs подаёт до update).
     play_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.
@@ -505,12 +517,22 @@ impl BehaviorState {
     }
 }
 
-/// Событие геймплея (этап 23, EventBus): копится за кадр, дренится
-/// потребителем ([`World::drain_game_events`]).
+/// Событие геймплея (этап 23, EventBus): шина живёт ОДИН кадр — её читает
+/// OnCollision визуальных скриптов (23b), после их тика чистится;
+/// [`World::drain_game_events`] — для внешних потребителей.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GameEvent {
     /// Тела начали контакт (id сущностей, порядок не важен).
     CollisionStart { a: u64, b: u64 },
+}
+
+/// Визуальный скрипт на сущности (этап 23b): скомпилированный план + его
+/// рантайм. Заводится в start_play из `WorldObject.behavior_graph`,
+/// не сериализуется (восстанавливается компиляцией графа).
+pub struct PlayBg {
+    pub entity: u64,
+    pub plan: crate::behavior_graph::BgPlan,
+    pub rt: crate::behavior_graph::BgRuntime,
 }
 
 /// Снимок мутируемого контента мира для Play/Stop (этап 21c).
@@ -1041,6 +1063,7 @@ impl World {
                     instance,
                     physics,
                     behaviors,
+                    behavior_graph: None,
                     enabled,
                 },
             )
@@ -1082,6 +1105,10 @@ impl World {
                 .collect(),
             cameras: scene.to_cameras(),
             playing: false,
+            play_bg: Vec::new(),
+            play_time_s: 0.0,
+            behavior_graphs: HashMap::new(),
+            behavior_graph_paths: HashMap::new(),
             physics_gravity: Vec3::new(
                 scene.physics.gravity[0],
                 scene.physics.gravity[1],
@@ -1234,6 +1261,8 @@ impl World {
         };
         // Поведения Play (этап 23): вращение/маятник/камера/персонаж.
         self.play_behaviors_tick(dt);
+        // Визуальные скрипты Play (этап 23b): события кадра → exec-проход.
+        self.play_bg_tick(dt);
         // Физика Play (этап 22): фиксированный шаг 1/60 аккумулятором,
         // результат — обратно в трансформы корневых объектов (prev = старый
         // кадр, velocity/TAA честные).
@@ -1403,6 +1432,7 @@ impl World {
             local: transform,
             physics,
             behaviors: Vec::new(),
+            behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
                 mesh: crate::scene::resolve_mesh(&self.meshes, mesh),
@@ -1487,6 +1517,35 @@ impl World {
         if !self.play_behaviors.is_empty() {
             log::info!("play: поведений у {} сущностей", self.play_behaviors.len());
         }
+        // Визуальные скрипты (этап 23b): компиляция назначенных .geb.
+        self.play_bg.clear();
+        self.play_time_s = 0.0;
+        let assigned: Vec<(u64, bool, Option<u64>)> = self
+            .instances
+            .iter()
+            .map(|o| (o.id, o.enabled, o.behavior_graph))
+            .collect();
+        for (id, enabled, uid) in assigned {
+            let Some(uid) = uid else { continue };
+            if !enabled {
+                continue;
+            }
+            let Some(g) = self.behavior_graphs.get(&uid) else {
+                log::warn!("play: скрипт {uid} не загружен (сущность {id})");
+                continue;
+            };
+            match g.compile() {
+                Ok(plan) => self.play_bg.push(PlayBg {
+                    entity: id,
+                    rt: crate::behavior_graph::BgRuntime::from_graph(g),
+                    plan,
+                }),
+                Err(e) => log::warn!("play: скрипт «{}»: {e}", g.name),
+            }
+        }
+        if !self.play_bg.is_empty() {
+            log::info!("play: визуальных скриптов у {} сущностей", self.play_bg.len());
+        }
         self.play_cam = match self.play_source_camera() {
             Some(c) => {
                 // Взгляд камеры — вдоль −Z (look_at-конвенция trs()).
@@ -1535,8 +1594,160 @@ impl World {
         self.play_physics = None;
         self.physics_accum = 0.0;
         self.play_behaviors.clear();
+        self.play_bg.clear();
         self.play_events.clear();
         log::info!("play: стоп (восстановление из снимка — редактор)");
+    }
+
+    /// Тик визуальных скриптов Play (этап 23b): активации событий кадра,
+    /// созревшие Delay, exec-проход. Шина коллизий живёт кадр: после тика
+    /// чистится — скрипты её единственный потребитель (авторские поведения
+    /// Health пассивны, edit-дренажа нет).
+    fn play_bg_tick(&mut self, dt: f32) {
+        if !self.playing {
+            return;
+        }
+        self.play_time_s += dt;
+        let entities: Vec<u64> = self.play_bg.iter().map(|p| p.entity).collect();
+        for entity in entities {
+            let Some(idx) = self.play_bg.iter().position(|p| p.entity == entity) else {
+                continue;
+            };
+            let Some(obj) = self.instances.iter().find(|o| o.id == entity) else {
+                // Сущность уничтожена чужим скриптом — хвост не нужен.
+                self.play_bg.remove(idx);
+                continue;
+            };
+            if !obj.enabled {
+                continue;
+            }
+            // borrow: entry вынимается — tick требует &mut World целиком.
+            let mut entry = self.play_bg.remove(idx);
+            let events = std::mem::take(&mut self.play_events);
+            let input = self.play_input_state;
+            let ctx = crate::behavior_graph::BgCtx {
+                dt,
+                play_time: self.play_time_s,
+                input: &input,
+                events: &events,
+            };
+            crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &ctx);
+            self.play_events = events;
+            // Уничтоженный сам себя (Destroy своя) — запись не возвращается.
+            if self.instances.iter().any(|o| o.id == entity) {
+                self.play_bg.push(entry);
+            }
+        }
+        self.play_events.clear();
+    }
+
+    // ─── API скриптов (этап 23b): мутации из behavior_graph::tick ──────────
+
+    /// Позиция сущности (SpawnObject без входа позиции).
+    pub(crate) fn bg_self_pos(&self, id: u64) -> Option<Vec3> {
+        self.instances
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| o.instance.transform.w_axis.truncate())
+    }
+
+    /// Сдвиг сущности в мире (delta к позиции; масштаб, как у авторских
+    /// поведений, — 1: trs-пересборка от decompose).
+    pub(crate) fn bg_translate(&mut self, id: u64, delta: Vec3) {
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
+        let pos = o.instance.transform.w_axis.truncate();
+        let rot = decompose_trs_of(&o.instance.transform);
+        let m = trs(pos + delta, rot, Vec3::ONE);
+        o.instance.prev_transform = o.instance.transform;
+        o.local = m;
+        o.instance.transform = m;
+    }
+
+    /// Поворот сущности (дельта Эйлера YXZ, ГРАДУСЫ — как у BehaviorState
+    /// Rotate).
+    pub(crate) fn bg_rotate(&mut self, id: u64, degrees: Vec3) {
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
+        let pos = o.instance.transform.w_axis.truncate();
+        let mut rot = decompose_trs_of(&o.instance.transform);
+        rot += vec3(
+            degrees.x.to_radians(),
+            degrees.y.to_radians(),
+            degrees.z.to_radians(),
+        );
+        let m = trs(pos, rot, Vec3::ONE);
+        o.instance.prev_transform = o.instance.transform;
+        o.local = m;
+        o.instance.transform = m;
+    }
+
+    /// Включить/выключить сущность (глаз «Иерархии»).
+    pub(crate) fn bg_set_enabled(&mut self, id: u64, enabled: bool) {
+        if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
+            o.enabled = enabled;
+        }
+    }
+
+    /// Удаление объекта из геймплея (этап 23b, симметрично
+    /// [`World::spawn_gameplay_object`]): вне undo — снимок Play откатит.
+    /// Дети (объекты и пустышки) переезжают в корень, тело физики сносится.
+    pub fn remove_gameplay_object(&mut self, id: u64) -> bool {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return false };
+        self.instances.remove(idx);
+        for c in &mut self.instances {
+            if c.parent == Some(id) {
+                c.parent = None;
+            }
+        }
+        for g in &mut self.groups {
+            if g.parent == Some(id) {
+                g.parent = None;
+            }
+        }
+        if let Some(phys) = self.play_physics.as_mut() {
+            phys.remove_body(id);
+        }
+        self.recompute_hierarchy();
+        self.touch();
+        true
+    }
+
+    /// Загрузка .geb по пути ассета (этап 23b): uid из .meta — стабильный.
+    /// Повторный вызов перечитывает (правки из панели).
+    pub fn load_behavior_graph(&mut self, path: &str) -> Result<u64, String> {
+        use crate::asset_ids::{MetaKind, ensure_uid};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::BehaviorGraph)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let text = std::fs::read_to_string(&resolved)
+            .map_err(|e| format!("{path}: чтение: {e}"))?;
+        let graph = crate::behavior_graph::BehaviorGraph::from_geb_str(&text)
+            .map_err(|e| format!("{path}: {e}"))?;
+        self.behavior_graphs.insert(uid, graph);
+        self.behavior_graph_paths.insert(uid, graph_rel_key(path));
+        Ok(uid)
+    }
+
+    /// Обновить скрипт в мире из текста (undo/redo панели, этап 23b).
+    pub fn store_behavior_graph(&mut self, path: &str, text: &str) -> Result<u64, String> {
+        use crate::asset_ids::{MetaKind, ensure_uid};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::BehaviorGraph)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let graph = crate::behavior_graph::BehaviorGraph::from_geb_str(text)
+            .map_err(|e| format!("{path}: {e}"))?;
+        self.behavior_graphs.insert(uid, graph);
+        self.behavior_graph_paths.insert(uid, graph_rel_key(path));
+        self.touch();
+        Ok(uid)
+    }
+
+    /// uid загруженного скрипта по rel-пути ассета (браузер/панель).
+    pub fn behavior_uid_of(&self, rel: &str) -> Option<u64> {
+        let key = graph_rel_key(rel);
+        self.behavior_graph_paths
+            .iter()
+            .find(|(_, p)| **p == key)
+            .map(|(uid, _)| *uid)
     }
 
     /// Шаг Play: поведение активной камеры из [`InputState`] (этап 21d —
@@ -2420,6 +2631,7 @@ impl World {
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
                 behaviors: o.behaviors.clone(),
+                behavior_graph: None,
                 enabled: o.enabled,
             });
         }
@@ -2943,6 +3155,7 @@ impl World {
                 },
                 physics: t.physics.map(crate::scene::physics_to_body),
                 behaviors: t.behaviors.clone(),
+                behavior_graph: None,
                 enabled: t.enabled,
             }));
         }
@@ -3355,6 +3568,7 @@ impl World {
                 local: transform,
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 instance: MeshInstance {
                     mesh,
@@ -4243,27 +4457,42 @@ mod tests {
         assert!((eye.z - (target.z + 4.0)).abs() < 1e-3, "eye.z = target.z+4");
     }
 
-    /// EventBus: столкновение в Play попадает в шину событий кадра.
+    /// EventBus (23b): столкновение доходит до скриптов — OnCollision
+    /// активируется от шины кадра. Шина живёт ОДИН кадр: потребитель —
+    /// визуальные скрипты, после их тика она чистится.
     #[test]
     fn play_events_collision_start() {
+        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BehaviorGraph, BgVar};
         let mut world = World::from_scene(&scene_with_physics());
+        let mut g = BehaviorGraph::new("толчок");
+        g.vars = vec![BgVar { name: "hit".into(), value: 0.0 }];
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnCollision },
+            BgNode { id: 2, pos: [160.0, 0.0], kind: BgNodeKind::SetVar { var: "hit".into() } },
+            BgNode { id: 3, pos: [340.0, 0.0], kind: BgNodeKind::ConstantScalar { value: 1.0 } },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+        ];
+        world.behavior_graphs.insert(9, g);
+        let idx = world.instances.iter().position(|o| o.id == 200).expect("падающий куб");
+        world.instances[idx].behavior_graph = Some(9);
+        let id = world.instances[idx].id;
         world.start_play();
-        let mut seen = false;
+        let mut hit = false;
         for _ in 0..180 {
             world.update(1.0 / 60.0);
-            for ev in world.drain_game_events() {
-                if let crate::world::GameEvent::CollisionStart { .. } = ev {
-                    seen = true;
+            if let Some(entry) = world.play_bg.iter().find(|p| p.entity == id) {
+                if entry.rt.vars[0] > 0.0 {
+                    hit = true;
+                    break;
                 }
             }
-            if seen {
-                break;
-            }
         }
-        assert!(seen, "CollisionStart пойман в шине событий");
-        // Вне Play событий нет.
+        assert!(hit, "OnCollision сработал от шины событий");
         world.stop_play();
-        assert!(world.drain_game_events().is_empty());
+        assert!(world.drain_game_events().is_empty(), "вне Play шина пуста");
     }
 
     /// Spawn-API геймплея: объект появляется (в Play — с физическим
@@ -4913,6 +5142,42 @@ mod tests {
         let mut world = World::from_scene(&scene);
         world.update(1.0 / 60.0);
         assert_eq!(world.instances.len(), 1);
+    }
+
+    /// Play-интеграция скриптов (23b): назначенный .geb компилируется в
+    /// start_play, тикается в update (OnStart → Rotate), снимается в stop.
+    #[test]
+    fn play_bg_ticks_scripts() {
+        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BehaviorGraph};
+        let mut scene = crate::scene::SceneData::demo();
+        scene.objects.truncate(1);
+        let mut world = World::from_scene(&scene);
+        let mut g = BehaviorGraph::new("вертушка");
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnStart },
+            BgNode { id: 2, pos: [160.0, 0.0], kind: BgNodeKind::Rotate },
+            BgNode {
+                id: 3,
+                pos: [340.0, 0.0],
+                kind: BgNodeKind::ConstantVec3 { value: [0.0, 90.0, 0.0] },
+            },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+        ];
+        world.behavior_graphs.insert(7, g);
+        world.instances[0].behavior_graph = Some(7);
+        let before = world.instances[0].instance.transform;
+        world.start_play();
+        assert_eq!(world.play_bg.len(), 1, "скрипт скомпилирован и назначен");
+        world.update(1.0 / 60.0);
+        assert_ne!(
+            world.instances[0].instance.transform, before,
+            "OnStart → Rotate повернул объект"
+        );
+        world.stop_play();
+        assert!(world.play_bg.is_empty(), "стоп Play снимает скрипты");
     }
 
     /// Мутации контента двигают счётчик версии сцены (хук сброса

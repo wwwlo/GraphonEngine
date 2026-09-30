@@ -2022,6 +2022,7 @@ impl EditorSession {
             // Спавн без физики: включается в «Сведениях».
             physics: None,
             behaviors: Vec::new(),
+            behavior_graph: None,
             enabled: true,
         };
         let idx = world.instances.len();
@@ -2281,6 +2282,7 @@ impl EditorSession {
                         local: transform,
                         physics: obj.physics.map(crate::scene::physics_to_body),
                         behaviors: obj.behaviors.clone(),
+                        behavior_graph: None,
                         enabled: obj.enabled,
                         instance: MeshInstance {
                             mesh: crate::scene::resolve_mesh(&world.meshes, &obj.mesh),
