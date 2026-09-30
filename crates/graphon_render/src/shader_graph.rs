@@ -23,6 +23,26 @@ pub const SG_VERSION: u32 = 1;
 pub const SG_BEGIN: &str = "//%SG_BEGIN%";
 pub const SG_END: &str = "//%SG_END%";
 
+/// Эпилог surface-блока (SG7b): tangent-space нормаль графа → мир через
+/// screen-space TBN (cotangent frame по производным мировой позиции и UV).
+/// Читает sg_normal (порт normal выхода; (0,0,1) — «карты нет»), пишет
+/// n_view — его код ниже маркеров ждёт так же, как раньше ждала строка с
+/// in.normal. Эпилог в шаблоне не живёт: дефолтный пайплайн (без графа)
+/// компилирует mesh.wgsl как есть, а генератор дописывает его в блок.
+/// select, не ветвление — dpdx обязаны быть в uniform control flow.
+pub const SURFACE_EPILOGUE: &str = concat!(
+    "    // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.\n",
+    "    let sg_t1 = dpdx(in.world);\n",
+    "    let sg_t2 = dpdy(in.world);\n",
+    "    let sg_u1 = dpdx(in.uv);\n",
+    "    let sg_u2 = dpdy(in.uv);\n",
+    "    let sg_tan = normalize(sg_t1 * sg_u2.y - sg_t2 * sg_u1.y);\n",
+    "    let sg_bit = normalize(sg_t2 * sg_u1.x - sg_t1 * sg_u2.x);\n",
+    "    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);\n",
+    "    let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));\n",
+    "    let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;\n",
+);
+
 /// Базовый исходник object-шейдера — шаблон кодогенерации surface-графов
 /// (вариант пайплайна = mesh.wgsl с заменённым блоком между маркерами).
 pub const MESH_WGSL: &str = include_str!("../../../shaders/mesh.wgsl");
@@ -35,7 +55,10 @@ pub const POST_WGSL: &str = include_str!("../../../shaders/post_graph.wgsl");
 /// которые блок обязан определить (их читает код после маркеров).
 pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
     match kind {
-        SgKind::Surface => (MESH_WGSL, &["sg_albedo", "sg_rough", "sg_metal", "sg_emissive"]),
+        SgKind::Surface => (
+            MESH_WGSL,
+            &["sg_albedo", "sg_rough", "sg_metal", "sg_emissive", "sg_normal"],
+        ),
         SgKind::Glass => (GLASS_WGSL, &["sg_glass_color"]),
         SgKind::Post => (POST_WGSL, &["sg_color"]),
     }
@@ -104,7 +127,8 @@ pub enum SgKind {
 }
 
 /// Вид ноды. Портовые таблицы — [`SgNodeKind::inputs`]/[`SgNodeKind::outputs`].
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+/// Clone без Copy: ConstantTexture несёт путь (String).
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SgNodeKind {
     // ── Входы фрагмента ──
@@ -129,6 +153,23 @@ pub enum SgNodeKind {
     /// Сэмпл альбедо-слоя материала (object.info.w). Вход uv по умолчанию —
     /// UV меша; выходы rgb (vec3, линейный после sRGB-декода) и alpha.
     SampleTexture,
+    /// Текстура по пути ассета (SG7a): при сборке кадра `World::extract`
+    /// переписывает ноду в [`SgNodeKind::BakedTexture`] — слой библиотеки
+    /// становится константой WGSL. Ключ — как у материалов
+    /// («assets/textures/x.png»); нет в библиотеке — белый слой 0.
+    ConstantTexture {
+        path: String,
+    },
+    /// Запечённая текстура (SG7a, внутренняя): результат запекания
+    /// ConstantTexture; в .gsg не пишется, слой — константа в WGSL, поэтому
+    /// входит в хэш графа (смена слоя = перекомпиляция варианта).
+    BakedTexture {
+        layer: u32,
+    },
+    /// Нормал-карта из слоя материала (SG7b): сэмпл + приближённая поправка
+    /// pow(1/2.2) против sRGB-декода массива; выход — tangent-space нормаль
+    /// [-1,1] на порт normal выхода поверхности.
+    SampleNormal,
     /// Цвет кадра пост-пасса (SG4): сэмпл входного HDR. Вход uv —
     /// экранные текстурные координаты.
     SceneColor,
@@ -196,7 +237,7 @@ pub struct SgPort {
 
 impl SgNodeKind {
     /// Отображаемое имя (палитра редактора, SG6).
-    pub fn title(self) -> &'static str {
+    pub fn title(&self) -> &'static str {
         match self {
             SgNodeKind::Uv => "UV",
             SgNodeKind::WorldPos => "Позиция (мир)",
@@ -207,6 +248,9 @@ impl SgNodeKind {
             SgNodeKind::ObjectMetalness => "Металличность материала",
             SgNodeKind::ObjectEmissive => "Свечение материала",
             SgNodeKind::SampleTexture => "Образец текстуры",
+            SgNodeKind::ConstantTexture { .. } => "Текстура (путь)",
+            SgNodeKind::BakedTexture { .. } => "Текстура (слой)",
+            SgNodeKind::SampleNormal => "Нормал-карта",
             SgNodeKind::SceneColor => "Цвет кадра",
             SgNodeKind::SceneDepth => "Глубина (линейная)",
             SgNodeKind::ConstantScalar { .. } => "Число",
@@ -238,7 +282,7 @@ impl SgNodeKind {
 
     /// Входные порты. У каждого есть значение по умолчанию — граф без
     /// подключений валиден и регенерирует дефолтную поверхность.
-    pub fn inputs(self) -> &'static [SgPort] {
+    pub fn inputs(&self) -> &'static [SgPort] {
         const UV: &[SgPort] = &[];
         const SCALAR_IN: &[SgPort] = &[SgPort {
             name: "x",
@@ -251,7 +295,10 @@ impl SgNodeKind {
             default: "vec3f(0.0)",
         }];
         match self {
-            SgNodeKind::SampleTexture => &[SgPort {
+            SgNodeKind::SampleTexture
+            | SgNodeKind::ConstantTexture { .. }
+            | SgNodeKind::BakedTexture { .. }
+            | SgNodeKind::SampleNormal => &[SgPort {
                 name: "uv",
                 ty: SgType::Vec2,
                 default: "in.uv",
@@ -316,6 +363,9 @@ impl SgNodeKind {
                 // sg_albedo (эмитится строкой раньше) — семантика дефолтного
                 // пути «albedo × интенсивность» сохраняется.
                 SgPort { name: "emissive", ty: SgType::Vec3, default: "sg_albedo * object.params.z" },
+                // Нормал-карта (SG7b): tangent-space, (0,0,1) — геометрическая
+                // нормаль (epilogue select возвращает бит-в-бит прежний путь).
+                SgPort { name: "normal", ty: SgType::Vec3, default: "vec3f(0.0, 0.0, 1.0)" },
             ],
             SgNodeKind::GlassOutput => &[SgPort {
                 name: "tint",
@@ -332,14 +382,21 @@ impl SgNodeKind {
     }
 
     /// Типы выходных портов по индексу.
-    pub fn outputs(self) -> &'static [SgType] {        match self {
+    pub fn outputs(&self) -> &'static [SgType] {        match self {
             SgNodeKind::Uv => &[SgType::Vec2],
             SgNodeKind::WorldPos | SgNodeKind::Normal | SgNodeKind::ObjectAlbedo => &[SgType::Vec3],
             SgNodeKind::Time
             | SgNodeKind::ObjectRoughness
             | SgNodeKind::ObjectMetalness
             | SgNodeKind::ObjectEmissive => &[SgType::Scalar],
-            SgNodeKind::SampleTexture => &[SgType::Vec3, SgType::Scalar],
+            SgNodeKind::SampleTexture
+            | SgNodeKind::ConstantTexture { .. }
+            | SgNodeKind::BakedTexture { .. } => &[SgType::Vec3, SgType::Scalar],
+            SgNodeKind::SampleNormal => &[SgType::Vec3],
+            SgNodeKind::SceneColor => &[SgType::Vec3],
+            // Линейная глубина — скаляр (полиморфная арифметика с ней
+            // доминируется правильно, без «везения» vec*scalar).
+            SgNodeKind::SceneDepth => &[SgType::Scalar],
             SgNodeKind::SplitVec2 => &[SgType::Scalar, SgType::Scalar],
             SgNodeKind::SplitVec3 => &[SgType::Scalar, SgType::Scalar, SgType::Scalar],
             SgNodeKind::CombineVec3 => &[SgType::Vec3],
@@ -355,7 +412,7 @@ impl SgNodeKind {
 
     /// Число выходов для валидации рёбер: константы имеют один «виртуальный»
     /// выход (инлайнятся литералом, без let — потому outputs() пуст).
-    pub fn output_count(self) -> usize {
+    pub fn output_count(&self) -> usize {
         match self {
             SgNodeKind::ConstantScalar { .. } | SgNodeKind::ConstantColor { .. } => 1,
             _ => self.outputs().len(),
@@ -364,7 +421,7 @@ impl SgNodeKind {
 
     /// WGSL-выражение ноды с подставленными выражениями входов.
     /// Возвращает None для узлов без выходов (SurfaceOutput).
-    fn expr(self, ins: &[String], out: usize) -> String {
+    fn expr(&self, ins: &[String], out: usize) -> String {
         match self {
             SgNodeKind::Uv => "in.uv".into(),
             SgNodeKind::WorldPos => "in.world".into(),
@@ -374,15 +431,33 @@ impl SgNodeKind {
             SgNodeKind::ObjectRoughness => "object.params.x".into(),
             SgNodeKind::ObjectMetalness => "object.params.y".into(),
             SgNodeKind::ObjectEmissive => "object.params.z".into(),
-            SgNodeKind::SampleTexture => {
+            SgNodeKind::SampleTexture
+            | SgNodeKind::ConstantTexture { .. }
+            | SgNodeKind::BakedTexture { .. } => {
+                // Слой: у SampleTexture — материал (info.w); запечённая —
+                // константа; незапечённый ConstantTexture (панель/тесты до
+                // extract) — белый слой 0.
+                let layer = match self {
+                    SgNodeKind::SampleTexture => "i32(object.info.w + 0.5)".to_string(),
+                    SgNodeKind::BakedTexture { layer } => format!("{layer}"),
+                    _ => "0".to_string(),
+                };
                 let sample = format!(
-                    "textureSample(material_tex, material_sampler, {}, i32(object.info.w + 0.5))",
+                    "textureSample(material_tex, material_sampler, {}, {layer})",
                     ins[0]
                 );
                 match out {
                     0 => format!("{sample}.rgb"),
                     _ => format!("{sample}.a"),
                 }
+            }
+            SgNodeKind::SampleNormal => {
+                // Массив sRGB: декод уже съел гамму — pow(1/2.2) возвращает
+                // закодированный байт, *2−1 → tangent-space [-1,1].
+                format!(
+                    "normalize(pow(textureSample(material_tex, material_sampler, {}, i32(object.info.w + 0.5)).rgb, vec3f(0.4545454545454545)) * 2.0 - vec3f(1.0))",
+                    ins[0]
+                )
             }
             SgNodeKind::SceneColor => format!(
                 "textureSampleLevel(scene_color, linear_sampler, {}, 0.0).rgb",
@@ -392,7 +467,7 @@ impl SgNodeKind {
                 "linear_depth(textureLoad(g_depth, vec2i({} * vec2f(textureDimensions(g_depth))), 0))",
                 ins[0]
             ),
-            SgNodeKind::ConstantScalar { value } => fmt_f32(value),
+            SgNodeKind::ConstantScalar { value } => fmt_f32(*value),
             SgNodeKind::ConstantColor { value } => format!(
                 "vec3f({}, {}, {})",
                 fmt_f32(value[0]),
@@ -659,6 +734,11 @@ fn surface_block(graph: &ShaderGraph) -> Result<String, SgError> {
     }
     let mut s = lines.join("\n");
     s.push('\n');
+    if graph.kind == SgKind::Surface {
+        // Эпилог TBN (SG7b): n_view обязан определить и блок графа, и
+        // дефолтное тело шаблона (внутри маркеров).
+        s.push_str(SURFACE_EPILOGUE);
+    }
     Ok(s)
 }
 
@@ -702,7 +782,7 @@ impl<'g> Codegen<'g> {
             if !reachable.insert(id) {
                 continue;
             }
-            let kind = nodes.get(&id).expect("reachable: узел графа").kind;
+            let kind = &nodes.get(&id).expect("reachable: узел графа").kind;
             for (port_idx, _port) in kind.inputs().iter().enumerate() {
                 if let Some(e) = incoming.get(&(id, port_idx as u32)) {
                     if nodes.get(&e.from_node).is_none()
@@ -718,7 +798,7 @@ impl<'g> Codegen<'g> {
         // Обратные списки для Кана (только по достижимым).
         let mut dependents: HashMap<u64, Vec<u64>> = HashMap::new();
         for &id in &reachable {
-            let kind = nodes[&id].kind;
+            let kind = &nodes[&id].kind;
             for (port_idx, _port) in kind.inputs().iter().enumerate() {
                 if let Some(e) = incoming.get(&(id, port_idx as u32)) {
                     dependents.entry(e.from_node).or_default().push(id);
@@ -729,7 +809,7 @@ impl<'g> Codegen<'g> {
         // Константы не проходят через out_expr (без let) — конечность
         // проверяем сканом достижимого множества.
         for &id in &reachable {
-            match nodes[&id].kind {
+            match &nodes[&id].kind {
                 SgNodeKind::ConstantScalar { value } if !value.is_finite() => {
                     return Err(SgError::BadConstant { node: id });
                 }
@@ -749,7 +829,7 @@ impl<'g> Codegen<'g> {
 
     /// Зависимости узла (источники подключённых рёбер) в достижимом множестве.
     fn deps_ready(&self, id: u64, done: &BTreeSet<u64>) -> bool {
-        let kind = self.nodes[&id].kind;
+        let kind = &self.nodes[&id].kind;
         kind.inputs().iter().enumerate().all(|(port_idx, _)| {
             match self.incoming.get(&(id, port_idx as u32)) {
                 Some(e) => done.contains(&e.from_node),
@@ -765,7 +845,7 @@ impl<'g> Codegen<'g> {
     /// Тип выхода (узел, порт) с учётом полиморфных нод.
     fn out_type(&self, id: u64, port: u32) -> SgType {
         let node = self.node(id);
-        match node.kind {
+        match &node.kind {
             // Константы: тип из вида (инлайнятся без let).
             SgNodeKind::ConstantScalar { .. } => SgType::Scalar,
             SgNodeKind::ConstantColor { .. } => SgType::Vec3,
@@ -808,8 +888,8 @@ impl<'g> Codegen<'g> {
     /// Выражение источника ребра: константы инлайнятся литералом,
     /// остальные — ссылка на let sg{id}_{порт}.
     fn src_expr(&self, e: SgEdge) -> String {
-        match self.node(e.from_node).kind {
-            SgNodeKind::ConstantScalar { value } => fmt_f32(value),
+        match &self.node(e.from_node).kind {
+            SgNodeKind::ConstantScalar { value } => fmt_f32(*value),
             SgNodeKind::ConstantColor { value } => format!(
                 "vec3f({}, {}, {})",
                 fmt_f32(value[0]),
@@ -832,7 +912,7 @@ impl<'g> Codegen<'g> {
                 let src = self.src_expr(*e);
                 // Полиморфные ноды принимают любой тип (доминирующий
                 // выводится в out_expr); типизированные проверяют строго.
-                if self.is_polymorphic(self.node(id).kind) {
+                if self.is_polymorphic(&self.node(id).kind) {
                     return Ok(src);
                 }
                 let got = self.out_type(e.from_node, e.from_port);
@@ -848,7 +928,7 @@ impl<'g> Codegen<'g> {
         }
     }
 
-    fn is_polymorphic(&self, kind: SgNodeKind) -> bool {
+    fn is_polymorphic(&self, kind: &SgNodeKind) -> bool {
         matches!(
             kind,
             SgNodeKind::Add
@@ -873,7 +953,7 @@ impl<'g> Codegen<'g> {
     /// Выражение выхода (узел, порт) с проверкой типов входов.
     fn out_expr(&self, id: u64, out_port: usize) -> Result<String, SgError> {
         let node = self.node(id);
-        let poly = self.is_polymorphic(node.kind);
+        let poly = self.is_polymorphic(&node.kind);
         let dominant = self.out_type(id, 0);
         let mut ins = Vec::with_capacity(node.kind.inputs().len());
         for p in node.kind.inputs() {
@@ -911,6 +991,31 @@ pub fn validate_wgsl(src: &str) -> Result<(), String> {
     .validate(&module)
     .map_err(|e| format!("{e:?}"))?;
     Ok(())
+}
+
+/// Запекание текстур (SG7a): ноды `ConstantTexture { path }` переписываются
+/// в `BakedTexture { layer }` — слой библиотеки текстур становится константой
+/// WGSL (новых биндингов нет). Вызывается на клоне графа при сборке кадра
+/// (`World::extract`) и при запросе превью; мировая копия остаётся сырой.
+/// `resolve` — ключ → слой (None — нет в библиотеке: слой 0, белый).
+/// Возвращает ненайденные пути (для warn вызывающего).
+pub fn bake_textures(
+    graph: &mut ShaderGraph,
+    resolve: &mut dyn FnMut(&str) -> Option<u32>,
+) -> Vec<String> {
+    let mut missing = Vec::new();
+    for n in &mut graph.nodes {
+        if let SgNodeKind::ConstantTexture { path } = &mut n.kind {
+            match resolve(path) {
+                Some(layer) => n.kind = SgNodeKind::BakedTexture { layer },
+                None => {
+                    missing.push(path.clone());
+                    n.kind = SgNodeKind::BakedTexture { layer: 0 };
+                }
+            }
+        }
+    }
+    missing
 }
 
 // ─── Тесты ───────────────────────────────────────────────────────────────
@@ -1293,20 +1398,125 @@ mod tests {
         assert_eq!(fmt_f32(0.0), "0.0");
     }
 
-    /// Демо-ассет в репо каноничен и генерирует валидный модуль.
+    /// SG7a: ConstantTexture запекается в BakedTexture — слой становится
+    /// константой WGSL (новых биндингов нет).
+    #[test]
+    fn constant_texture_bakes_to_layer_constant() {
+        let mut g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "текстура".into(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ConstantTexture { path: "assets/textures/grid.png".into() }),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0)],
+        };
+        let missing = bake_textures(&mut g, &mut |p| {
+            (p == "assets/textures/grid.png").then_some(3)
+        });
+        assert!(missing.is_empty());
+        assert!(matches!(g.nodes[0].kind, SgNodeKind::BakedTexture { layer: 3 }));
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("textureSample(material_tex, material_sampler, in.uv, 3).rgb"));
+        // Запечённый слой входит в канонический текст (и значит в хэш
+        // варианта — смена слоя перекомпилирует).
+        assert!(g.to_gsg_string().unwrap().contains("layer: 3"));
+    }
+
+    /// SG7a: нет пути в библиотеке — белый слой 0 + путь в отчёте.
+    #[test]
+    fn missing_texture_bakes_to_white_layer() {
+        let mut g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "мимо".into(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ConstantTexture { path: "assets/textures/нет.png".into() }),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0)],
+        };
+        let missing = bake_textures(&mut g, &mut |_| None);
+        assert_eq!(missing, vec!["assets/textures/нет.png".to_string()]);
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains(", in.uv, 0).rgb"));
+    }
+
+    /// SG7b: нода нормал-карты — сэмпл + sRGB-поправка, выход на порт normal
+    /// выхода поверхности; эпилог TBN попадает в блок.
+    #[test]
+    fn sample_normal_feeds_tbn_epilogue() {
+        let mut g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "рельеф".into(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::SampleNormal),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 4)],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("pow(textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).rgb"));
+        assert!(src.contains("let sg_normal = sg1_0;"));
+        assert!(src.contains("select(in.normal, sg_n_world"));
+        // Незапечённый ConstantTexture (панель до extract) валиден: белый слой.
+        let mut g2 = g.clone();
+        g2.nodes[0].kind = SgNodeKind::ConstantTexture { path: "x.png".into() };
+        validate_wgsl(&fragment_source(MESH_WGSL, Some(&g2)).unwrap()).unwrap();
+    }
+
+    /// SG7b: пустой граф определяет sg_normal по умолчанию — эпилог
+    /// возвращает геометрическую нормаль (select-ветка «карты нет»).
+    #[test]
+    fn empty_graph_default_normal_is_geometric() {
+        let g = ShaderGraph::new_surface("пустой");
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg_normal = vec3f(0.0, 0.0, 1.0);"));
+        assert!(src.contains("let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;"));
+    }
+
+    /// Демо-ассеты в репо каноничны и генерируют валидные модули (все .gsg
+    /// дерева assets/shader_graphs).
     #[test]
     fn repo_demo_gsg_is_canonical_and_valid() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
             .unwrap()
-            .join("assets/shader_graphs/demo.gsg");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            panic!("нет {} — прогони: cargo run --bin gsgdump", path.display());
+            .join("assets/shader_graphs");
+        let mut checked = 0;
+        let Ok(read) = std::fs::read_dir(&root) else {
+            panic!("нет {} — прогони: cargo run --bin gsgdump", root.display());
         };
-        let g = ShaderGraph::from_gsg_str(&text).unwrap();
-        assert_eq!(g.to_gsg_string().unwrap(), text, "демо .gsg не каноничен");
-        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
-        validate_wgsl(&src).unwrap();
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("gsg") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                panic!("нет {} — прогони: cargo run --bin gsgdump", path.display());
+            };
+            let g = ShaderGraph::from_gsg_str(&text)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(
+                g.to_gsg_string().unwrap(),
+                text,
+                "{} не каноничен",
+                path.display()
+            );
+            let template = template_for(g.kind).0;
+            let src = fragment_source(template, Some(&g))
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            validate_wgsl(&src)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            checked += 1;
+        }
+        assert!(checked >= 3, "демо-ассеты .gsg пропали ({checked})");
     }
 }

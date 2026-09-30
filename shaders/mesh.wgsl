@@ -102,7 +102,8 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let object = instances[in.obj];
     // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
     // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
-    // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive.
+    // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive/sg_normal
+    // и n_view (эпилог TBN, SG7b — shader_graph::SURFACE_EPILOGUE).
     //%SG_BEGIN%
     var albedo = object.albedo.rgb;
     var sg_rough = object.params.x;
@@ -121,9 +122,18 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     }
     let sg_albedo = albedo;
     let sg_emissive = albedo * object.params.z;
+    let sg_normal = vec3f(0.0, 0.0, 1.0);
+    // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.
+    let sg_t1 = dpdx(in.world);
+    let sg_t2 = dpdy(in.world);
+    let sg_u1 = dpdx(in.uv);
+    let sg_u2 = dpdy(in.uv);
+    let sg_tan = normalize(sg_t1 * sg_u2.y - sg_t2 * sg_u1.y);
+    let sg_bit = normalize(sg_t2 * sg_u1.x - sg_t1 * sg_u2.x);
+    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);
+    let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
+    let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
     //%SG_END%
-
-    let n_view = (frame.view * vec4f(in.normal, 0.0)).xyz;
 
     // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).
     let ndc_now = in.clip_now.xy / in.clip_now.w;

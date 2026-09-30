@@ -82,7 +82,7 @@ impl PanelState {
         let mut nodes: Vec<SgNode> = Vec::new();
         for (idx, (pos, n)) in self.snarl.nodes_pos().enumerate() {
             let _ = idx;
-            nodes.push(SgNode { id: n.id, pos: [pos.x, pos.y], kind: n.kind });
+            nodes.push(SgNode { id: n.id, pos: [pos.x, pos.y], kind: n.kind.clone() });
         }
         let mut edges: Vec<shader_graph::SgEdge> = Vec::new();
         for (from, to) in self.snarl.wires() {
@@ -168,7 +168,7 @@ fn out_type(node: &SgNode, port: u32) -> SgType {
     }
 }
 
-fn is_polymorphic(kind: SgNodeKind) -> bool {
+fn is_polymorphic(kind: &SgNodeKind) -> bool {
     matches!(
         kind,
         SgNodeKind::Add
@@ -197,9 +197,11 @@ struct Events {
 }
 
 /// Вьюер snarl: пины из портовой таблицы, палитра в контекстном меню.
+/// `textures` — имена слоёв библиотеки (подсказка ConstantTexture, SG7a).
 struct GraphViewer<'a> {
     events: &'a mut Events,
     kind: SgKind,
+    textures: &'a [String],
 }
 
 impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
@@ -234,7 +236,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         let (name, ty) = match snarl.get_node(pin.id.node) {
             Some(node) => (
                 match node.kind {
-                    SgNodeKind::SampleTexture => ["rgb", "a"][pin.id.output as usize % 2],
+                    SgNodeKind::SampleTexture
+                    | SgNodeKind::ConstantTexture { .. }
+                    | SgNodeKind::BakedTexture { .. } => ["rgb", "a"][pin.id.output as usize % 2],
                     SgNodeKind::SplitVec2 => ["x", "y"][pin.id.output as usize % 2],
                     SgNodeKind::SplitVec3 => ["x", "y", "z"][pin.id.output as usize % 3],
                     _ => "out",
@@ -248,7 +252,12 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     }
 
     fn has_body(&mut self, node: &SgNode) -> bool {
-        matches!(node.kind, SgNodeKind::ConstantScalar { .. } | SgNodeKind::ConstantColor { .. })
+        matches!(
+            node.kind,
+            SgNodeKind::ConstantScalar { .. }
+                | SgNodeKind::ConstantColor { .. }
+                | SgNodeKind::ConstantTexture { .. }
+        )
     }
 
     fn show_body(&mut self, node_id: egui_snarl::NodeId, _inputs: &[InPin], _outputs: &[OutPin], ui: &mut egui::Ui, snarl: &mut Snarl<SgNode>) {
@@ -269,6 +278,23 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     *value = [lin(srgb[0]), lin(srgb[1]), lin(srgb[2])];
                 }
             }
+            SgNodeKind::ConstantTexture { path } => {
+                // Ключ библиотеки («assets/textures/x.png»); запекается в
+                // слой при сборке кадра (SG7a). Нет в библиотеке — белый.
+                ui.add_sized(
+                    [120.0, 18.0],
+                    egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
+                );
+                let key = path.trim();
+                let found =
+                    key.is_empty() || self.textures.iter().any(|n| n == key);
+                if !found {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
+                        "нет в библиотеке — белый слой",
+                    );
+                }
+            }
             _ => {}
         }
     }
@@ -284,7 +310,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     .get(to.id.input as usize)
                     .map(|p: &SgPort| p.ty)
                     .unwrap_or(SgType::Scalar),
-                is_polymorphic(n.kind),
+                is_polymorphic(&n.kind),
             ),
             None => return,
         };
@@ -306,7 +332,6 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         snarl.connect(from.id, to.id);
         self.events.changed = true;
     }
-
     fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<SgNode>) {
         snarl.disconnect(from.id, to.id);
         self.events.changed = true;
@@ -338,7 +363,13 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             }
         });
         ui.menu_button("Текстуры и экран", |ui| {
-            for k in [SgNodeKind::SampleTexture, SgNodeKind::SceneColor, SgNodeKind::SceneDepth] {
+            for k in [
+                SgNodeKind::SampleTexture,
+                SgNodeKind::ConstantTexture { path: String::new() },
+                SgNodeKind::SampleNormal,
+                SgNodeKind::SceneColor,
+                SgNodeKind::SceneDepth,
+            ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
                 }
@@ -418,7 +449,12 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
 }
 
 /// Показ окна (вызывается из run_ui после прочих окон).
-pub fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+pub fn show(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &crate::content_browser::PreviewStore,
+) {
     let Some(rel) = session.shader_editing.clone() else {
         session.shader_editor_open = false;
         return;
@@ -464,7 +500,10 @@ pub fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             }
             let style = SnarlStyle::default();
             let mut events = Events::default();
-            let mut viewer = GraphViewer { events: &mut events, kind: panel.kind };
+            let tex_names: Vec<String> = (0..world.textures.len() as u32)
+                .map(|l| world.textures.name_of(l).to_string())
+                .collect();
+            let mut viewer = GraphViewer { events: &mut events, kind: panel.kind, textures: &tex_names };
             panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
             if events.changed {
                 changed = true;
@@ -476,7 +515,15 @@ pub fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         match panel.save(world) {
             Ok(saved) => {
                 log::info!("шейдер-граф сохранён: {saved}");
-                session.shader_editing = Some(saved);
+                session.shader_editing = Some(saved.clone());
+                // Превью материал-шара протухло (SG7d): сняв кэши, тайл
+                // браузера перезапросит кадр со свежим графом.
+                if let Some(uid) = world.shader_uid_of(&saved) {
+                    let key = format!("sgpreview:{uid}");
+                    session.browser.thumbs.remove(&key);
+                    session.browser.pending_previews.remove(&key);
+                    previews.lock().unwrap().remove(&key);
+                }
             }
             Err(e) => log::warn!("сохранение графа: {e}"),
         }

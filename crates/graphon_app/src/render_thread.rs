@@ -12,7 +12,7 @@ use graphon_gfx::Gfx;
 use graphon_render::mesh::MeshId;
 use graphon_render::{RenderSnapshot, Renderer};
 
-use crate::content_browser::{PREVIEW_SIZE, PreviewStore};
+use crate::content_browser::{PREVIEW_SIZE, PreviewStore, SgPreviewRequest};
 use crate::editor::UiFrame;
 
 /// Задание рендер-потоку.
@@ -21,12 +21,14 @@ pub enum Job {
     /// сохранить кадр в PNG (фототест теней, клавиши P/T); `ui` — готовые
     /// примитивы панели редактора (этап 2), рисуются поверх сцены;
     /// `previews` — запросы 3D-превью мешей (id, имя) для Content Browser
-    /// (этап 9c), обрабатываются ≤2 за кадр.
+    /// (этап 9c); `sg_previews` — превью материал-шаров (SG7d). И те и
+    /// другие обрабатываются ≤2 за кадр.
     Frame {
         snapshot: Box<RenderSnapshot>,
         photo: Option<std::path::PathBuf>,
         ui: Option<UiFrame>,
         previews: Vec<(u32, String)>,
+        sg_previews: Vec<SgPreviewRequest>,
     },
     /// Окно изменило размер.
     Resize(u32, u32),
@@ -59,8 +61,13 @@ impl RenderThread {
 
     pub fn send(&self, job: Job) {
         if let Some(tx) = &self.tx {
-            // Ошибка = рендер-поток умер; кадр просто пропускается.
-            let _ = tx.send(job);
+            if let Err(job) = tx.send(job) {
+                // Рендер-поток умер: задание уйдёт вместе с каналом — гасим
+                // дельты UI, иначе epaint паникует на Drop.
+                if let Job::Frame { ui: Some(mut ui), .. } = job.0 {
+                    ui.textures_delta.clear();
+                }
+            }
         }
     }
 }
@@ -74,6 +81,114 @@ impl Drop for RenderThread {
             let _ = handle.join();
         }
     }
+}
+
+/// Задание в разобранном виде: снапшот opaque (`S`), чтобы слияние очереди
+/// было тестируемым без GPU-типов.
+enum Pending<S> {
+    Resize(u32, u32),
+    Frame {
+        snapshot: S,
+        photo: Option<std::path::PathBuf>,
+        ui: Option<UiFrame>,
+        previews: Vec<(u32, String)>,
+        sg_previews: Vec<SgPreviewRequest>,
+    },
+    Exit,
+}
+
+fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
+    match job {
+        Job::Resize(w, h) => Pending::Resize(w, h),
+        Job::Exit => Pending::Exit,
+        Job::Frame { snapshot, photo, ui, previews, sg_previews } => {
+            Pending::Frame { snapshot, photo, ui, previews, sg_previews }
+        }
+    }
+}
+
+/// Кадр в разобранном виде (поля [`Job::Frame`]).
+struct FrameJob<S> {
+    snapshot: S,
+    photo: Option<std::path::PathBuf>,
+    ui: Option<UiFrame>,
+    previews: Vec<(u32, String)>,
+    sg_previews: Vec<SgPreviewRequest>,
+}
+
+/// Итог слияния очереди за одно пробуждение рендер-потока.
+struct Batch<S> {
+    resize: Option<(u32, u32)>,
+    frame: Option<FrameJob<S>>,
+    exit: bool,
+}
+
+/// Схлопывает накопившиеся задания: ресайзы — в последний (промежуточные
+/// configure'ы при драге незачем), кадры — в самый свежий (устаревший
+/// снапшот кодировать незачем). Редкие запросы не теряются: фото
+/// объединяется, превью копятся с дедупом. `Exit` прерывает разбор — всё
+/// после него игнорируется.
+fn coalesce<S>(
+    first: Pending<S>,
+    rest: impl IntoIterator<Item = Pending<S>>,
+) -> Batch<S> {
+    let mut batch = Batch { resize: None, frame: None, exit: false };
+    for job in std::iter::once(first).chain(rest.into_iter()) {
+        match job {
+            Pending::Resize(w, h) => batch.resize = Some((w, h)),
+            Pending::Exit => {
+                batch.exit = true;
+                break;
+            }
+            Pending::Frame { snapshot, photo, ui, previews, sg_previews } => {
+                batch.frame = Some(match batch.frame.take() {
+                    None => FrameJob { snapshot, photo, ui, previews, sg_previews },
+                    Some(mut prev) => {
+                        prev.snapshot = snapshot;
+                        prev.photo = prev.photo.or(photo);
+                        for req in previews {
+                            if !prev.previews.contains(&req) {
+                                prev.previews.push(req);
+                            }
+                        }
+                        for req in sg_previews {
+                            if !prev.sg_previews.iter().any(|r| r.key == req.key) {
+                                prev.sg_previews.push(req);
+                            }
+                        }
+                        // Примитивы и масштаб — от свежего кадра; дельты
+                        // текстур копятся: свежие примитивы могут ссылаться
+                        // на текстуры промежуточных кадров, а epaint
+                        // паникует на Drop с необработанными дельтами
+                        // (панику рендер-потока при ресайзе окна ловили).
+                        match (prev.ui.as_mut(), ui) {
+                            (Some(old), Some(new)) => {
+                                old.textures_delta.append(new.textures_delta);
+                                old.primitives = new.primitives;
+                                old.pixels_per_point = new.pixels_per_point;
+                            }
+                            // Панель скрыта: примитивы гасим, но дельты
+                            // остаются — paint_ui применяет их даже при
+                            // пустых примитивах (free освобождает GPU-
+                            // текстуры).
+                            (Some(old), None) => old.primitives.clear(),
+                            (None, Some(new)) => prev.ui = Some(new),
+                            (None, None) => {}
+                        }
+                        prev
+                    }
+                });
+            }
+        }
+    }
+    batch
+}
+
+/// Свопчейн → текущий размер окна (нулевые размеры — свёрнутое окно —
+/// игнорируются внутри [`Gfx::resize`]).
+fn sync_size(gfx: &mut Gfx, window: &Window) {
+    let size = window.inner_size();
+    gfx.resize(size.width, size.height);
 }
 
 fn run(
@@ -111,101 +226,155 @@ fn run(
     // рендер-поток (vsync), а главный поток не успевает за очередью.
     window.request_redraw();
     loop {
-        let job = match rx.recv() {
+        let first = match rx.recv() {
             Ok(job) => job,
             Err(_) => return, // отправитель умер
         };
-        match job {
-            Job::Resize(w, h) => {
-                gfx.resize(w, h);
-                window.request_redraw();
+        // Дренируем накопившееся без блокировки: при драге окна в канале
+        // копятся ресайзы и устаревшие кадры — достаточно самого свежего.
+        let batch = coalesce(
+            pending(first),
+            std::iter::from_fn(|| rx.try_recv().ok().map(pending)),
+        );
+        if batch.exit {
+            // Уходящие кадры (слитый в батче и хвост очереди) умрут вместе
+            // с каналом: гасим дельты UI, иначе epaint паникует на Drop
+            // при завершении.
+            if let Some(FrameJob { ui: Some(mut ui), .. }) = batch.frame {
+                ui.textures_delta.clear();
             }
-            Job::Exit => return,
-            Job::Frame { snapshot, photo, ui, previews: requests } => {
-                let frame = match gfx.acquire_frame() {
-                    wgpu::CurrentSurfaceTexture::Success(f)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-                    wgpu::CurrentSurfaceTexture::Outdated => {
-                        gfx.resize(window.inner_size().width, window.inner_size().height);
-                        window.request_redraw();
-                        continue;
-                    }
-                    status => {
-                        log::warn!("surface status: {status:?}");
-                        // Пауза, чтобы вечный отказ surface не превратился
-                        // в горячий цикл main ↔ render.
-                        std::thread::sleep(Duration::from_millis(10));
-                        window.request_redraw();
-                        continue;
-                    }
-                };
-                let target = frame.texture.create_view(&Default::default());
-
-                let size = (gfx.config.width, gfx.config.height);
-                // Аспект извлечён на главном потоке от размера окна — он
-                // масштаб-инвариантен (внутренние таргеты той же пропорции).
-                let t0 = Instant::now();
-                let commands = renderer.render(&gfx.device, &gfx.queue, &snapshot, &target, size);
-                encode_ms += t0.elapsed().as_secs_f32() * 1e3;
-                encode_n += 1;
-                gfx.queue.submit(Some(commands));
-                // Фото — копия показанного кадра (финальный композит с CAS).
-                // Копия обязана уйти в очередь до present: после present
-                // текстура свопчейна невалидна. Копия идёт ДО оверлея egui —
-                // фототесты получают чистый кадр без панели.
-                if let Some(path) = photo {
-                    let bgra = matches!(
-                        gfx.surface_format(),
-                        wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Bgra8Unorm
-                    );
-                    capture_png(&gfx.device, &gfx.queue, &frame.texture, size, bgra, &path);
-                }
-                // Оверлей панели редактора: рисуется ПОСЛЕ submit'а сцены —
-                // submission'ы одной очереди исполняются по порядку, UI
-                // ложится поверх кадра (LoadOp::Load, без очистки).
-                if let Some(ui) = ui {
-                    paint_ui(&mut egui_renderer, &gfx, &target, size, ui);
-                }
-                gfx.queue.present(frame);
-
-                // 3D-превью мешей Content Browser (этап 9c): не более двух
-                // за кадр — readback синхронный, очередь (≤ мешей в сцене)
-                // исчерпывается за несколько кадров без рывков темпа.
-                for (id, name) in requests.iter().take(2) {
-                    let ready = previews.lock().unwrap().contains_key(name);
-                    if ready {
-                        continue;
-                    }
-                    if let Some(rgba) = renderer.render_preview(
-                        &gfx.device,
-                        &gfx.queue,
-                        &snapshot.meshes,
-                        MeshId(*id),
-                    ) {
-                        let image = egui::ColorImage::from_rgba_unmultiplied(
-                            [PREVIEW_SIZE, PREVIEW_SIZE],
-                            &rgba,
-                        );
-                        previews.lock().unwrap().insert(name.clone(), image);
-                    }
-                }
-
-                // Кадр на экране — можно готовить следующий: темп кадра
-                // задаёт vsync, очередь в канале не растёт.
-                window.request_redraw();
-
-                fps.1 += 1;
-                let elapsed = fps.0.elapsed();
-                if elapsed >= Duration::from_secs(1) {
-                    log::info!(
-                        "fps: {:.0} (рендер-поток), encode {:.2} ms/кадр",
-                        fps.1 as f32 / elapsed.as_secs_f32(),
-                        encode_ms / encode_n.max(1) as f32,
-                    );
-                    fps = (Instant::now(), 0);
-                    (encode_ms, encode_n) = (0.0, 0);
+            for job in rx.try_iter() {
+                if let Job::Frame { ui: Some(mut ui), .. } = job {
+                    ui.textures_delta.clear();
                 }
             }
+            return;
+        }
+        if let Some((w, h)) = batch.resize {
+            gfx.resize(w, h);
+        }
+        let Some(frame_job) = batch.frame else {
+            // Кадра нет (только ресайз): главный поток готовит следующий.
+            window.request_redraw();
+            continue;
+        };
+
+        // Окно могло измениться, пока кадр ехал по каналу: свопчейн
+        // приводим к текущему размеру ДО acquire — презентуемый кадр всегда
+        // совпадает с окном, DWM не растягивает устаревшую картинку.
+        sync_size(&mut gfx, &window);
+        // Acquire с повтором на месте: Outdated при драге — норма, круг
+        // «рендер → главный → рендер» на каждый тик мыши незачем.
+        let mut frame = None;
+        for _ in 0..4 {
+            match gfx.acquire_frame() {
+                wgpu::CurrentSurfaceTexture::Success(f)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                    frame = Some(f);
+                    break;
+                }
+                wgpu::CurrentSurfaceTexture::Outdated => sync_size(&mut gfx, &window),
+                status => {
+                    log::warn!("surface status: {status:?}");
+                    // Пауза, чтобы вечный отказ surface не превратился
+                    // в горячий цикл main ↔ render.
+                    std::thread::sleep(Duration::from_millis(10));
+                    break;
+                }
+            }
+        }
+        let Some(frame) = frame else {
+            window.request_redraw();
+            continue;
+        };
+        let FrameJob { snapshot, photo, ui, previews: requests, sg_previews: sg_requests } = frame_job;
+            let target = frame.texture.create_view(&Default::default());
+
+            let size = (gfx.config.width, gfx.config.height);
+            // Аспект извлечён на главном потоке от размера окна — он
+            // масштаб-инвариантен (внутренние таргеты той же пропорции).
+            let t0 = Instant::now();
+            let commands = renderer.render(&gfx.device, &gfx.queue, &snapshot, &target, size);
+            encode_ms += t0.elapsed().as_secs_f32() * 1e3;
+            encode_n += 1;
+            gfx.queue.submit(Some(commands));
+            // Фото — копия показанного кадра (финальный композит с CAS).
+            // Копия обязана уйти в очередь до present: после present
+            // текстура свопчейна невалидна. Копия идёт ДО оверлея egui —
+            // фототесты получают чистый кадр без панели.
+            if let Some(path) = photo {
+                let bgra = matches!(
+                    gfx.surface_format(),
+                    wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Bgra8Unorm
+                );
+                capture_png(&gfx.device, &gfx.queue, &frame.texture, size, bgra, &path);
+            }
+            // Оверлей панели редактора: рисуется ПОСЛЕ submit'а сцены —
+            // submission'ы одной очереди исполняются по порядку, UI
+            // ложится поверх кадра (LoadOp::Load, без очистки).
+            if let Some(ui) = ui {
+                paint_ui(&mut egui_renderer, &gfx, &target, size, ui);
+            }
+            gfx.queue.present(frame);
+
+            // 3D-превью мешей Content Browser (этап 9c): не более двух
+            // за кадр — readback синхронный, очередь (≤ мешей в сцене)
+            // исчерпывается за несколько кадров без рывков темпа.
+            for (id, name) in requests.iter().take(2) {
+                let ready = previews.lock().unwrap().contains_key(name);
+                if ready {
+                    continue;
+                }
+                if let Some(rgba) = renderer.render_preview(
+                    &gfx.device,
+                    &gfx.queue,
+                    &snapshot.meshes,
+                    MeshId(*id),
+                ) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [PREVIEW_SIZE, PREVIEW_SIZE],
+                        &rgba,
+                    );
+                    previews.lock().unwrap().insert(name.clone(), image);
+                }
+            }
+
+            // Превью материал-шаров (SG7d): те же ≤2 за кадр, ключ
+            // «sgpreview:{uid}»; граф запечён на главном потоке.
+            for req in sg_requests.iter().take(2) {
+                let ready = previews.lock().unwrap().contains_key(&req.key);
+                if ready {
+                    continue;
+                }
+                if let Some(rgba) = renderer.render_material_preview(
+                    &gfx.device,
+                    &gfx.queue,
+                    req.uid,
+                    &req.graph,
+                    &snapshot.textures,
+                ) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [PREVIEW_SIZE, PREVIEW_SIZE],
+                        &rgba,
+                    );
+                    previews.lock().unwrap().insert(req.key.clone(), image);
+                }
+            }
+
+            // Кадр на экране — можно готовить следующий: темп кадра
+            // задаёт vsync, очередь в канале не растёт.
+            window.request_redraw();
+
+            fps.1 += 1;
+            let elapsed = fps.0.elapsed();
+            if elapsed >= Duration::from_secs(1) {
+                log::info!(
+                    "fps: {:.0} (рендер-поток), encode {:.2} ms/кадр",
+                    fps.1 as f32 / elapsed.as_secs_f32(),
+                    encode_ms / encode_n.max(1) as f32,
+                );
+                fps = (Instant::now(), 0);
+                (encode_ms, encode_n) = (0.0, 0);
         }
     }
 }
@@ -346,4 +515,92 @@ fn capture_png(
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header().expect("png header").write_image_data(&rgba).expect("png данные");
     log::info!("фото: {}", path.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fr(snapshot: i32, photo: Option<&str>, ui: bool, previews: &[(u32, &str)]) -> Pending<i32> {
+        Pending::Frame {
+            snapshot,
+            photo: photo.map(std::path::PathBuf::from),
+            ui: ui.then_some(UiFrame {
+                pixels_per_point: 1.0,
+                textures_delta: Default::default(),
+                primitives: Vec::new(),
+            }),
+            previews: previews.iter().map(|(id, n)| (*id, n.to_string())).collect(),
+            sg_previews: Vec::new(),
+        }
+    }
+
+    /// Вешает free-дельту текстуры на кадр (для тестов слияния).
+    fn with_free_delta(mut job: Pending<i32>, id: u64) -> Pending<i32> {
+        if let Pending::Frame { ui: Some(ui), .. } = &mut job {
+            ui.textures_delta.free.insert(egui::TextureId::User(id));
+        }
+        job
+    }
+
+    #[test]
+    fn coalesce_keeps_only_last_resize_and_frame() {
+        let batch = coalesce(
+            Pending::Resize(5, 5),
+            [
+                Pending::Resize(10, 10),
+                fr(1, None, false, &[]),
+                Pending::Resize(30, 40),
+                fr(2, None, false, &[]),
+            ],
+        );
+        assert_eq!(batch.resize, Some((30, 40)));
+        assert_eq!(batch.frame.expect("кадр").snapshot, 2);
+        assert!(!batch.exit);
+    }
+
+    #[test]
+    fn frame_merge_latest_wins_rare_requests_accumulate() {
+        let batch = coalesce(
+            with_free_delta(fr(1, Some("a.png"), true, &[(1, "cube")]), 7),
+            [fr(2, None, false, &[(1, "cube"), (2, "fox")])],
+        );
+        let f = batch.frame.expect("кадр");
+        assert_eq!(f.snapshot, 2);
+        // Фото редкое — не теряется при слиянии.
+        assert_eq!(f.photo.as_deref(), Some(std::path::Path::new("a.png")));
+        // Панель скрыли: примитивы погашены, но дельты выживают — их
+        // применяет paint_ui даже при пустых примитивах.
+        let mut ui = f.ui.expect("дельты не потеряны");
+        assert!(ui.primitives.is_empty());
+        assert!(ui.textures_delta.free.contains(&egui::TextureId::User(7)));
+        // В paint_ui дельты гасятся после применения — повторяем здесь,
+        // иначе epaint паникует на Drop с необработанными дельтами.
+        ui.textures_delta.clear();
+        assert_eq!(f.previews, vec![(1, "cube".to_string()), (2, "fox".to_string())]);
+    }
+
+    #[test]
+    fn frame_merge_appends_textures_deltas_takes_fresh_ui() {
+        let mut second = fr(2, None, true, &[]);
+        if let Pending::Frame { ui: Some(ui), .. } = &mut second {
+            ui.pixels_per_point = 2.0;
+            ui.textures_delta.free.insert(egui::TextureId::User(2));
+        }
+        let batch = coalesce(with_free_delta(fr(1, None, true, &[]), 1), [second]);
+        let mut ui = batch.frame.expect("кадр").ui.expect("ui");
+        // Обе дельты доезжают до paint_ui, масштаб — от свежего кадра.
+        assert!(ui.textures_delta.free.contains(&egui::TextureId::User(1)));
+        assert!(ui.textures_delta.free.contains(&egui::TextureId::User(2)));
+        assert_eq!(ui.pixels_per_point, 2.0);
+        ui.textures_delta.clear();
+    }
+
+    #[test]
+    fn exit_stops_parsing_rest() {
+        let batch = coalesce(fr(1, None, false, &[]), [Pending::Exit, Pending::Resize(9, 9)]);
+        assert!(batch.exit);
+        assert!(batch.frame.is_some());
+        assert_eq!(batch.resize, None);
+    }
 }

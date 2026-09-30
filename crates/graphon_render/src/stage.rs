@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use glam::{Mat4, Vec3, vec3, vec4};
-use wgpu::{CommandBuffer, CommandEncoder, Device, Queue, TextureView};
+use wgpu::{CommandBuffer, CommandEncoder, Device, Extent3d, Queue, TextureView};
 
 use crate::bvh::{self, Aabb};
 use crate::csm::fit_cascades;
@@ -521,6 +521,9 @@ pub struct Renderer {
     render_scale: f32,
     /// Оффскрин-превью мешей для Content Browser (этап 9c), лениво.
     preview: Option<crate::preview::Preview>,
+    /// Мини-Renderer превью материал-шаров (SG7d): полный конвейер на 128²,
+    /// лениво; таргет — offscreen Rgba8UnormSrgb (readback без BGRA-свапа).
+    sg_preview: Option<(Box<Renderer>, wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl Renderer {
@@ -551,6 +554,7 @@ impl Renderer {
             pt_prev_key: None,
             render_scale: scale,
             preview: None,
+            sg_preview: None,
         }
     }
 
@@ -578,6 +582,168 @@ impl Renderer {
             }
         };
         Some(preview.render(device, queue, gpu, asset.bounds_center, asset.bounds_radius))
+    }
+
+    /// Превью материал-шара (SG7d): полный конвейер (GBuffer → свет →
+    /// композит) на мини-Renderer'е 128² — сфера с материалом, чей
+    /// `material.shader = uid` графа. Тяжёлые стадии выключены флагами
+    /// снапшота; TAA выключен (иначе 10 % истории ПРЕДЫДУЩЕГО превью
+    /// подмешались бы — мини-Renderer переиспользуется). Меши — процедурная
+    /// библиотека (одна сфера, без заливки файловых ассетов), текстуры —
+    /// библиотека снапшота (запечённые слои SG7a валидны).
+    pub fn render_material_preview(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        uid: u64,
+        graph: &crate::shader_graph::ShaderGraph,
+        textures: &std::sync::Arc<crate::textures::TextureLibrary>,
+    ) -> Option<Vec<u8>> {
+        use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot};
+
+        const SIZE: u32 = crate::preview::PREVIEW_SIZE;
+        let (renderer, target, target_view) = match self.sg_preview.as_mut() {
+            Some((r, tex, view)) => (r.as_mut(), tex, view),
+            None => {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("sg preview target"),
+                    size: Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    // sRGB-таргет: readback — готовые sRGB-байты egui.
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&Default::default());
+                let r = Box::new(Renderer::new(device, wgpu::TextureFormat::Rgba8UnormSrgb, (SIZE, SIZE), 1.0));
+                self.sg_preview = Some((r, tex, view));
+                let (r, tex, view) = self.sg_preview.as_mut().expect("только что вставлен");
+                (r.as_mut(), tex, view)
+            }
+        };
+
+        // Орбита как у меш-превью: возвышение 28°, азимут 40°, 2.6 радиуса.
+        let lib = crate::mesh::MeshLibrary::procedural();
+        let asset = lib.asset(crate::mesh::MeshId::SPHERE);
+        let center = Vec3::from(asset.bounds_center);
+        let radius = asset.bounds_radius.max(1e-3);
+        let dist = radius * 2.6;
+        let (yaw, pitch) = (40f32.to_radians(), 28f32.to_radians());
+        let dir = Vec3::new(pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos());
+        let eye = center + dir * dist;
+        let view = glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Y);
+        let proj = glam::camera::rh::proj::directx::perspective(
+            45f32.to_radians(),
+            1.0,
+            radius * 0.05,
+            dist * 4.0,
+        );
+        let view_proj = proj * view;
+
+        let mut material = MaterialSnapshot::default();
+        material.roughness = 0.5;
+        material.shader = uid;
+        let snapshot = RenderSnapshot {
+            time_s: 0.0,
+            meshes: std::sync::Arc::new(lib),
+            textures: textures.clone(),
+            camera: CameraSnapshot {
+                position: eye,
+                view,
+                inv_view: view.inverse(),
+                proj,
+                view_proj,
+                inv_view_proj: view_proj.inverse(),
+                near: radius * 0.05,
+                far: dist * 4.0,
+            },
+            // «Головной» направленный свет: сфера освещена, материалы
+            // (альбедо/rough/metal/emissive графа) читаются на шаре.
+            instances: vec![InstanceSnapshot {
+                mesh: crate::mesh::MeshId::SPHERE,
+                model: Mat4::IDENTITY,
+                prev_model: Mat4::IDENTITY,
+                material,
+                transparent: false,
+                skin_base: 0,
+            }],
+            skin_palette: vec![],
+            particles: Default::default(),
+            particles_enabled: false,
+            decals: vec![],
+            sun: Some(crate::snapshot::DirectionalSnapshot {
+                dir_to_light: Vec3::new(0.45, 0.8, 0.5).normalize(),
+                color: Vec3::ONE,
+                intensity: 1.4,
+            }),
+            ambient_sky: Vec3::splat(0.16),
+            ambient_ground: Vec3::splat(0.06),
+            lights: vec![],
+            debug_view: crate::debug_view::DebugView::Final,
+            shadow_debug: false,
+            shadow_debug_level: 0.0,
+            shadows_enabled: false,
+            taa_enabled: false,
+            fog_enabled: false,
+            ssr_enabled: false,
+            cas_enabled: false,
+            gi_enabled: false,
+            indirect_enabled: false,
+            glass_enabled: false,
+            pt_temporal_enabled: false,
+            pt_denoise_enabled: false,
+            scene_version: 0,
+            selected: None,
+            editor_grid: None,
+            exposure: 1.0,
+            fog_density: FOG_DENSITY,
+            surface_graphs: vec![(uid, graph.clone())],
+            post_graphs: Vec::new(),
+        };
+
+        let commands = renderer.render(device, queue, &snapshot, target_view, (SIZE, SIZE));
+        queue.submit(Some(commands));
+
+        // Readback 128² RGBA8: строка 512 Б — кратна требуемым 256 Б.
+        let row = (SIZE * 4) as usize;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sg preview readback"),
+            size: (row * SIZE as usize) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().expect("map callback").ok()?;
+        let data = readback.slice(..).get_mapped_range().ok()?;
+        Some(data.to_vec())
     }
 
     /// Прогоняет все стадии и возвращает командный буфер кадра.

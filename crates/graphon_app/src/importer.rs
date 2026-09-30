@@ -52,6 +52,7 @@ fn template_settings() -> GesSettings {
         physics: Default::default(),
         fog: Default::default(),
         exposure: 1.0,
+        post_graphs: Vec::new(),
     }
 }
 

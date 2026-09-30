@@ -389,9 +389,15 @@ pub struct World {
     /// Шейдер-графы (SG2): загруженные .gsg по uid (загрузчик сцены/редактор;
     /// смоук — GRAPHON_SHADER_GRAPH назначает граф всем меш-инстансам).
     pub shader_graphs: HashMap<u64, graphon_render::ShaderGraph>,
-    /// Пост-графы кадра (SG4): упорядоченный список uid (смоук —
-    /// GRAPHON_POST_GRAPH=путь, повторяется = несколько в цепочке).
+    /// Пути .gsg по uid (SG7c): rel-ключ («shader_graphs/x.gsg») для
+    /// сохранения пост-цепочки в сцену и обратного поиска uid по пути.
+    pub shader_graph_paths: HashMap<u64, String>,
+    /// Пост-графы кадра (SG4): упорядоченный список uid (сцена SG7c,
+    /// смоук — GRAPHON_POST_GRAPH=путь, повторяется = несколько в цепочке).
     pub post_graph_uids: Vec<u64>,
+    /// Раз предупреждённые пути ConstantTexture (SG7a): extract каждый кадр,
+    /// warn без дедупа заливал бы лог.
+    warned_sg_textures: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Готовый кадр частиц последнего шага update() (extract читает его;
     /// пауза замораживает кадр вместе с остальной симуляцией).
     particle_frame: crate::particles::ParticleFrame,
@@ -742,20 +748,18 @@ impl World {
         let Ok(list) = std::env::var("GRAPHON_POST_GRAPH") else {
             return;
         };
-        for path in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            match self.load_shader_graph(path) {
-                Ok(uid) => {
-                    let kind = self.shader_graphs.get(&uid).map(|g| g.kind);
-                    if kind == Some(graphon_render::SgKind::Post) {
-                        self.post_graph_uids.push(uid);
-                        log::info!("GRAPHON_POST_GRAPH: «{path}» в цепочке (uid {uid})");
-                    } else {
-                        log::warn!("GRAPHON_POST_GRAPH: «{path}» — не пост-граф ({kind:?})");
-                    }
-                }
-                Err(e) => log::warn!("GRAPHON_POST_GRAPH: {e}"),
-            }
-        }
+        let keys: Vec<String> = list
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| p.to_string())
+            .collect();
+        let before = self.post_graph_uids.len();
+        self.apply_post_chain(&keys);
+        log::info!(
+            "GRAPHON_POST_GRAPH: +{} пост-графов в цепочке",
+            self.post_graph_uids.len() - before
+        );
     }
 
     /// Смоук-хук шейдер-графов (SG2): GRAPHON_SHADER_GRAPH=путь.gsg —
@@ -783,7 +787,8 @@ impl World {
 
     /// Загрузка .gsg в мир (SG2): uid — из sidecar .meta (ensure_uid, единый
     /// с будущей ассетной интеграцией SG5). Повторная загрузка того же пути
-    /// обновляет граф по тому же uid.
+    /// обновляет граф по тому же uid. Путь нормализуется в rel-ключ
+    /// («shader_graphs/x.gsg») — карта `shader_graph_paths` (SG7c).
     pub fn load_shader_graph(&mut self, path: &str) -> Result<u64, String> {
         use crate::asset_ids::{MetaKind, ensure_uid};
         let resolved = crate::gltf::resolve_asset_path(path);
@@ -794,6 +799,7 @@ impl World {
         let graph = graphon_render::ShaderGraph::from_gsg_str(&text)
             .map_err(|e| format!("{path}: {e}"))?;
         self.shader_graphs.insert(uid, graph);
+        self.shader_graph_paths.insert(uid, graph_rel_key(path));
         Ok(uid)
     }
 
@@ -807,8 +813,44 @@ impl World {
         let graph = graphon_render::ShaderGraph::from_gsg_str(text)
             .map_err(|e| format!("{path}: {e}"))?;
         self.shader_graphs.insert(uid, graph);
+        self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.touch();
         Ok(uid)
+    }
+
+    /// uid загруженного графа по rel-пути ассета (браузер/панель, SG7d).
+    pub fn shader_uid_of(&self, rel: &str) -> Option<u64> {
+        let key = graph_rel_key(rel);
+        self.shader_graph_paths
+            .iter()
+            .find(|(_, p)| **p == key)
+            .map(|(uid, _)| *uid)
+    }
+
+    /// Пост-цепочка из списка ключей (SG7c): загрузка + фильтр по классу.
+    /// Ключи — «assets/shader_graphs/x.gsg» (как у текстур сцены).
+    fn apply_post_chain(&mut self, keys: &[String]) {
+        for key in keys {
+            match self.load_shader_graph(key) {
+                Ok(uid) => {
+                    let kind = self.shader_graphs.get(&uid).map(|g| g.kind);
+                    if kind == Some(graphon_render::SgKind::Post) {
+                        if !self.post_graph_uids.contains(&uid) {
+                            self.post_graph_uids.push(uid);
+                        }
+                    } else {
+                        log::warn!("пост-граф «{key}» — не пост ({kind:?}), пропущен");
+                    }
+                }
+                Err(e) => log::warn!("пост-граф «{key}»: {e}"),
+            }
+        }
+    }
+
+    /// Ключ .gsg в канонической rel-форме: «assets/…», «file:», «.\»,
+    /// обратные слэши — срезаются. Для карты путей и сохранения сцены.
+    pub(crate) fn normalize_graph_key(path: &str) -> String {
+        graph_rel_key(path)
     }
 
     /// Назначить шейдер-граф меш-инстансу по индексу (панель/Details, SG5).
@@ -1058,7 +1100,9 @@ impl World {
             particles: scene.to_particles(),
             particle_sim: crate::particles::ParticleSimulator::default(),
             shader_graphs: HashMap::new(),
+            shader_graph_paths: HashMap::new(),
             post_graph_uids: Vec::new(),
+            warned_sg_textures: std::cell::RefCell::new(std::collections::HashSet::new()),
             particle_frame: crate::particles::ParticleFrame::default(),
             audio: scene.audio_settings(),
             time_s: 0.0,
@@ -1130,6 +1174,8 @@ impl World {
                 Some(Animator { instance: i, mesh: o.instance.mesh, controller })
             })
             .collect();
+        // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.
+        world.apply_post_chain(&scene.post_graphs);
         world.recompute_hierarchy();
         world
     }
@@ -3706,7 +3752,8 @@ impl World {
             fog_density: self.fog_density,
             // Шейдер-графы кадра (SG2): уникальные uid инстансов; у
             // ненагруженных графов uid обнуляется — дефолтная поверхность,
-            // а не исчезновение из кадра.
+            // а не исчезновение из кадра. Клоны запекаются (SG7a):
+            // ConstantTexture → BakedTexture{слой}, слой — константа WGSL.
             surface_graphs: {
                 let mut out: Vec<(u64, graphon_render::ShaderGraph)> = Vec::new();
                 for o in &self.instances {
@@ -3718,22 +3765,46 @@ impl World {
                         continue;
                     }
                     if let Some(g) = self.shader_graphs.get(&uid) {
-                        out.push((uid, g.clone()));
+                        out.push((uid, self.bake_graph(g)));
                     } else {
                         log::warn!("шейдер-граф uid {uid} не загружен — дефолтная поверхность");
                     }
                 }
                 out
             },
-            // Пост-цепочка (SG4): только существующие пост-графы.
+            // Пост-цепочка (SG4): только существующие пост-графы (тоже с
+            // запеканием — пост-графам текстуры тоже доступны).
             post_graphs: self
                 .post_graph_uids
                 .iter()
                 .filter_map(|uid| {
-                    self.shader_graphs.get(uid).map(|g| (*uid, g.clone()))
+                    self.shader_graphs.get(uid).map(|g| (*uid, self.bake_graph(g)))
                 })
                 .collect(),
         }
+    }
+
+    /// Запечённый клон графа (SG7a): ConstantTexture → BakedTexture{слой}
+    /// по библиотеке текстур мира. Нет пути — слой 0 (белый) + warn один
+    /// раз на путь (extract каждый кадр). Слои стабильны в сессии
+    /// (реимпорт заменяет содержимое слоя), между сессиями порядок другой —
+    /// запечённый слой входит в хэш варианта, перекомпиляция автоматом.
+    fn bake_graph(&self, g: &graphon_render::ShaderGraph) -> graphon_render::ShaderGraph {
+        let mut baked = g.clone();
+        let textures = self.textures.clone();
+        let missing = graphon_render::shader_graph::bake_textures(
+            &mut baked,
+            &mut |p| textures.id_of(p),
+        );
+        if !missing.is_empty() {
+            let mut warned = self.warned_sg_textures.borrow_mut();
+            for p in missing {
+                if warned.insert(p.clone()) {
+                    log::warn!("шейдер-граф: текстура «{p}» не найдена — белый слой");
+                }
+            }
+        }
+        baked
     }
 
     /// Применим ли граф к инстансу: класс графа обязан совпадать с веткой
@@ -3747,6 +3818,17 @@ impl World {
             None => false,
         }
     }
+}
+
+/// rel-ключ .gsg: срезает «assets/», повторные «file:», «./»; слэши —
+/// прямые. Единая нормализация для карты путей мира и сохранения сцены.
+fn graph_rel_key(path: &str) -> String {
+    let mut p = path.trim().replace('\\', "/");
+    while let Some(r) = p.strip_prefix("file:") {
+        p = r.to_string();
+    }
+    let p = p.strip_prefix("assets/").unwrap_or(&p);
+    p.trim_start_matches("./").to_string()
 }
 
 impl Default for World {
@@ -4925,5 +5007,64 @@ mod tests {
             .expect("ребёнок в мире");
         let x = child.instance.transform.w_axis.x;
         assert!((x - 11.0).abs() < 1e-4, "мир ребёнка после round-trip {x}");
+    }
+
+    /// SG7a/SG7c: пост-цепочка сцены (класс фильтруется), uid по rel-ключу,
+    /// extract запекает ConstantTexture в BakedTexture (мировая копия — сырая).
+    #[test]
+    fn post_chain_from_scene_and_baked_textures() {
+        use graphon_render::shader_graph::SgNodeKind;
+        let dir = std::env::temp_dir().join(format!("graphon_sg7_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let post_path = dir.join("pulse.gsg");
+        std::fs::write(
+            &post_path,
+            "version: 1\nkind: post\nname: пульс\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: post-output\n",
+        )
+        .unwrap();
+        let surface_path = dir.join("tex.gsg");
+        std::fs::write(
+            &surface_path,
+            "version: 1\nkind: surface\nname: текстура\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: constant-texture\n    path: assets/textures/нет.png\n  - id: 2\n    pos: [10.0, 0.0]\n    kind: surface-output\nedges:\n  - { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }\n",
+        )
+        .unwrap();
+        let post_key = post_path.to_string_lossy().replace('\\', "/");
+        let surface_key = surface_path.to_string_lossy().replace('\\', "/");
+
+        let mut scene = SceneData::demo();
+        scene.post_graphs = vec![post_key.clone()];
+        let mut world = World::from_scene_in(&scene, &crate::asset_ids::AssetRegistry::empty());
+        assert_eq!(world.post_graph_uids.len(), 1, "пост-граф сцены в цепочке");
+        assert_eq!(world.shader_uid_of(&post_key), Some(world.post_graph_uids[0]));
+
+        // Surface-граф в пост-цепочке отфильтрован классом.
+        scene.post_graphs.push(surface_key.clone());
+        let world2 = World::from_scene_in(&scene, &crate::asset_ids::AssetRegistry::empty());
+        assert_eq!(world2.post_graph_uids.len(), 1, "не-пост не попадает в цепочку");
+
+        // SG7a: назначаем граф с текстурой — снапшот запечён, мир — сыр.
+        let suid = world.load_shader_graph(&surface_key).unwrap();
+        world.assign_shader_graph(0, suid);
+        let snap = world.extract(1.0, 50.0, 0.1, 100.0);
+        assert_eq!(snap.surface_graphs.len(), 1);
+        let baked = &snap.surface_graphs[0].1;
+        assert!(
+            baked
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::BakedTexture { layer: 0 })),
+            "текстуры нет в библиотеке — запечён белый слой 0"
+        );
+        assert!(snap.post_graphs.len() == 1, "пост-граф в кадре");
+        assert!(
+            world.shader_graphs[&suid]
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::ConstantTexture { .. })),
+            "мировая копия графа осталась сырой"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

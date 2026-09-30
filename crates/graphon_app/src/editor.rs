@@ -177,6 +177,12 @@ impl EditorUi {
                     // сохранённые поиски) — этап 15e, вне assets/.
                     let mut browser = Browser::default();
                     browser.settings = crate::editor_settings::EditorSettings::load();
+                    // GRAPHON_PANEL=browser — смоук-хук (SG7d): браузер открыт
+                    // в папке графов — тайлы .gsg запрашивают превью
+                    // материал-шаров у рендер-потока.
+                    if std::env::var("GRAPHON_PANEL").as_deref() == Ok("browser") {
+                        browser.open_in("shader_graphs");
+                    }
                     browser
                 },
                 outliner: Outliner::new(),
@@ -456,6 +462,54 @@ impl EditorUi {
                     {
                         world.exposure = expo;
                         world.touch();
+                    }
+                    // Пост-цепочка (SG7c): состав и порядок до тонмапа.
+                    // Пополнение — контекст-меню тайла .gsg в браузере.
+                    let names: Vec<String> = world
+                        .post_graph_uids
+                        .iter()
+                        .map(|uid| {
+                            world
+                                .shader_graphs
+                                .get(uid)
+                                .map(|g| g.name.clone())
+                                .unwrap_or_else(|| format!("uid {uid}"))
+                        })
+                        .collect();
+                    let mut new_chain: Option<Vec<u64>> = None;
+                    for i in 0..world.post_graph_uids.len() {
+                        ui.horizontal(|ui| {
+                            let up = ui.add_enabled(i > 0, egui::Button::new("▲")).clicked();
+                            let down = ui
+                                .add_enabled(
+                                    i + 1 < world.post_graph_uids.len(),
+                                    egui::Button::new("▼"),
+                                )
+                                .clicked();
+                            if ui.button("✕").clicked() {
+                                let mut c = world.post_graph_uids.clone();
+                                c.remove(i);
+                                new_chain = Some(c);
+                            }
+                            ui.label(format!("{}. {}", i + 1, names[i]));
+                            // Порядок правится после цикла (world занят).
+                            if up || down {
+                                let mut c = world.post_graph_uids.clone();
+                                let j = if up { i - 1 } else { i + 1 };
+                                c.swap(i, j);
+                                new_chain = Some(c);
+                            }
+                        });
+                    }
+                    if world.post_graph_uids.is_empty() {
+                        ui.label("пусто — ПКМ по .gsg в браузере → «В цепочку пост-эффектов»");
+                    }
+                    if let Some(after) = new_chain {
+                        session.push_post(world, after);
+                    }
+                    if ui.button("Очистить пост-цепочку").clicked() && !world.post_graph_uids.is_empty()
+                    {
+                        session.push_post(world, Vec::new());
                     }
                     if ui
                         .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))
@@ -853,7 +907,7 @@ impl EditorUi {
 
             // Шейдер-графы (SG6): редактор узлов на egui-snarl.
             if session.shader_editor_open {
-                crate::shader_graph_panel::show(ctx, world, session);
+                crate::shader_graph_panel::show(ctx, world, session, &previews);
             }
 
             // (Плавающий инспектор (этап 3) заменён док-панелью
@@ -923,6 +977,9 @@ enum Command {
     CameraDelete { idx: usize, node: CameraNode },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
     AudioSettings { before: AudioSettings, after: AudioSettings },
+    /// Правка пост-цепочки (SG7c): упорядоченные uid до/после (состав и
+    /// порядок fullscreen-эффектов до тонмапа).
+    PostStack { before: Vec<u64>, after: Vec<u64> },
     /// Добавление (undo — удалить по индексу, redo — вставить обратно).
     Add { idx: usize, obj: WorldObject },
     /// Удаление (undo — вставить по индексу, redo — удалить).
@@ -1004,6 +1061,10 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
         } => {
             world.ambient_sky = if undo { sky_before } else { sky_after };
             world.ambient_ground = if undo { ground_before } else { ground_after };
+        }
+        Command::PostStack { ref before, ref after } => {
+            world.post_graph_uids = if undo { before.clone() } else { after.clone() };
+            world.touch();
         }
         Command::Emitter { idx, ref before, ref after } => {
             let slot = world.emitters.get_mut(idx).ok_or("эмиттер вне сцены")?;
@@ -1372,6 +1433,46 @@ impl EditorSession {
             return;
         }
         self.push(Command::AudioSettings { before, after });
+    }
+
+    /// Правка пост-цепочки (SG7c): состав и порядок fullscreen-графов.
+    /// Один клик — одна команда (слитно с соседней, если это тоже стек —
+    /// последовательные правки списка схлопываются в одну).
+    pub fn push_post(&mut self, world: &mut World, after: Vec<u64>) {
+        let before = world.post_graph_uids.clone();
+        if before == after {
+            return;
+        }
+        world.post_graph_uids = after.clone();
+        world.touch();
+        if let Some(Command::PostStack { after: last_after, .. }) = self.undo.last_mut() {
+            *last_after = after;
+            return;
+        }
+        self.push(Command::PostStack { before, after });
+    }
+
+    /// Добавить .gsg в конец пост-цепочки (SG7c; контекст-меню тайла).
+    /// Не пост-граф — отказ с сообщением.
+    pub fn add_post_graph(&mut self, world: &mut World, rel: &str) {
+        match world.load_shader_graph(rel) {
+            Ok(uid) => {
+                let kind = world.shader_graphs.get(&uid).map(|g| g.kind);
+                if kind == Some(graphon_render::SgKind::Post) {
+                    if world.post_graph_uids.contains(&uid) {
+                        log::info!("«{rel}» уже в пост-цепочке");
+                        return;
+                    }
+                    let mut after = world.post_graph_uids.clone();
+                    after.push(uid);
+                    self.push_post(world, after);
+                    log::info!("«{rel}» добавлен в пост-цепочку");
+                } else {
+                    log::info!("«{rel}» — не пост-граф ({kind:?}): нужен класс Post");
+                }
+            }
+            Err(e) => log::warn!("{e}"),
+        }
     }
 
     /// Единая точка правки сущности (этап 14b): обычные уходят в прежние

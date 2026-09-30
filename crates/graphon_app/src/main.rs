@@ -408,6 +408,12 @@ impl App {
                 .as_mut()
                 .map(|e| e.session.browser.take_preview_requests())
                 .unwrap_or_default();
+            // Превью материал-шаров (SG7d) — туда же (≤2/кадр в рендер-потоке).
+            let sg_preview_requests = self
+                .editor
+                .as_mut()
+                .map(|e| e.session.browser.take_sg_preview_requests())
+                .unwrap_or_default();
             // Play/stop превью звука (этап 11d) — прямиком аудиосистеме.
             let sound_requests = self
                 .editor
@@ -417,7 +423,17 @@ impl App {
             for key in sound_requests {
                 self.audio.toggle_preview(&key);
             }
-            render.send(Job::Frame { snapshot: Box::new(snapshot), photo, ui, previews: preview_requests });
+            render.send(Job::Frame {
+                snapshot: Box::new(snapshot),
+                photo,
+                ui,
+                previews: preview_requests,
+                sg_previews: sg_preview_requests,
+            });
+        } else if let Some(mut ui) = ui {
+            // Рендера нет (закрытие окна): кадр умрёт здесь — гасим дельты,
+            // иначе epaint паникует на Drop.
+            ui.textures_delta.clear();
         }
         // Без request_redraw(): следующий кадр закажет рендер-поток после
         // present (render-driven пейсинг) — главный цикл спит до тех пор.
@@ -646,6 +662,14 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(render) = &self.render {
                     render.send(Job::Resize(size.width, size.height));
+                }
+                // Кадр под новый размер не ждёт круга «present →
+                // request_redraw»: при драге границы WM_SIZE прилетает на
+                // каждый тик мыши, и картинка успевает отстать от рамки на
+                // полный конвейер. Рендер-поток дренирует канал и кодирует
+                // только самый свежий кадр (coalesce) — очередь не растёт.
+                if let Some(window) = &self.window {
+                    window.request_redraw();
                 }
             }
             WindowEvent::KeyboardInput {

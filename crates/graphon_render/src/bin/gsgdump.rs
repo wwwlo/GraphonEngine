@@ -115,6 +115,17 @@ fn demo_post() -> ShaderGraph {
 }
 
 fn main() {
+    // GRAPHON_SG_WGSL=путь.gsg — напечатать сгенерированный WGSL графа
+    // (отладка кодогенерации без запуска рендера) и выйти.
+    if let Ok(rel) = std::env::var("GRAPHON_SG_WGSL") {
+        let text = std::fs::read_to_string(&rel).expect("чтение .gsg");
+        let g = ShaderGraph::from_gsg_str(&text).expect("разбор .gsg");
+        let (template, _) = graphon_render::shader_graph::template_for(g.kind);
+        let src = graphon_render::shader_graph::fragment_source(template, Some(&g))
+            .expect("кодогенерация");
+        println!("{src}");
+        return;
+    }
     let default_dir = std::path::Path::new("assets/shader_graphs");
     std::fs::create_dir_all(default_dir).expect("создание каталога ассетов");
     for (name, graph) in [

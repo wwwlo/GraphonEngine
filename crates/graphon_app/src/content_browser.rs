@@ -35,6 +35,16 @@ pub const PREVIEW_SIZE: usize = 128;
 /// оффскрин-рендера).
 pub type PreviewStore = Arc<std::sync::Mutex<HashMap<String, egui::ColorImage>>>;
 
+/// Запрос превью материал-шара (SG7d): uid графа, ключ хранилища
+/// («sgpreview:{uid}») и запечённый клон графа (ConstantTexture уже
+/// переписан в BakedTexture по библиотеке главного потока).
+#[derive(Clone, Debug)]
+pub struct SgPreviewRequest {
+    pub uid: u64,
+    pub key: String,
+    pub graph: graphon_render::ShaderGraph,
+}
+
 /// Размер тайла сетки (иконка) и его ширина вместе с подписью.
 const TILE: Vec2 = vec2(92.0, 92.0);
 const TILE_W: f32 = 96.0;
@@ -364,7 +374,8 @@ pub struct Browser {
     /// Декодированные миниатюры PNG (rel → None = файл не читается).
     thumb_images: HashMap<String, Option<egui::ColorImage>>,
     /// GPU-текстуры миниатюр (создаются лениво, живут до закрытия панели).
-    thumbs: HashMap<String, egui::TextureHandle>,
+    /// Паблик для инвалидации превью графов из панели (SG7d).
+    pub thumbs: HashMap<String, egui::TextureHandle>,
     /// Размер вьюпорта в физ. пикселях (кадр от build()) — точка спавна.
     pub win_px: (f32, f32),
     /// Верхняя граница панели в поинтах (кадр от browser_ui): дроп ниже —
@@ -373,8 +384,13 @@ pub struct Browser {
     /// Очередь запросов 3D-превью (id, имя меша) — рендер-потоку через
     /// Job::Frame (drain каждый кадр из main.rs).
     preview_requests: Vec<(u32, String)>,
+    /// Очередь запросов превью материал-шара (SG7d): uid + ключ хранилища +
+    /// запечённый клон графа (текстуры запекаются на главном потоке, где
+    /// живёт библиотека).
+    sg_preview_requests: Vec<SgPreviewRequest>,
     /// Ключи, уже отправленные на рендер превью (без повторных запросов).
-    pending_previews: HashSet<String>,
+    /// Паблик для инвалидации превью графов из панели (SG7d).
+    pub pending_previews: HashSet<String>,
     /// Очередь play/stop превью звука (ключи буферов) — аудиосистеме через
     /// main.rs (этап 11d): двойной клик по WAV-тайлу.
     sound_requests: Vec<String>,
@@ -397,6 +413,11 @@ impl Browser {
         std::mem::take(&mut self.preview_requests)
     }
 
+    /// Drain очереди превью материал-шара (SG7d, кадр main.rs → Job::Frame).
+    pub fn take_sg_preview_requests(&mut self) -> Vec<SgPreviewRequest> {
+        std::mem::take(&mut self.sg_preview_requests)
+    }
+
     /// Drain очереди play/stop превью звука (кадр main.rs → аудиосистема).
     pub fn take_sound_requests(&mut self) -> Vec<String> {
         std::mem::take(&mut self.sound_requests)
@@ -407,6 +428,12 @@ impl Browser {
         self.cwd = rel.to_string();
         self.search.clear();
         self.listing = None;
+    }
+
+    /// Открыть панель сразу в папке (смоук-хук GRAPHON_PANEL=browser).
+    pub fn open_in(&mut self, rel: &str) {
+        self.open = true;
+        self.navigate(rel);
     }
 
     /// Полная инвалидация кэшей (кнопка «Обновить», импорт, вотчер).
@@ -922,8 +949,61 @@ fn entry_tiles(
         }
         AssetKind::ShaderGraph => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
-                paint_graph_big(p, r);
+            // Превью материал-шара (SG7d): uid из мировой карты (граф не
+            // загружен — ленивая загрузка), ключ «sgpreview:{uid}». Готовый
+            // кадр → GPU-текстура; нет — разовый запрос рендер-потоку с
+            // запечённым клоном графа.
+            let uid = match world.shader_uid_of(&rel) {
+                Some(u) => Some(u),
+                None => world.load_shader_graph(&rel).ok(),
+            };
+            let key = uid.map(|u| format!("sgpreview:{u}"));
+            let preview_id = match (uid, key.as_deref()) {
+                (Some(u), Some(k)) => {
+                    if let Some(handle) = session.browser.thumbs.get(k) {
+                        Some((handle.id(), handle.size()[0] as f32, handle.size()[1] as f32))
+                    } else {
+                        let mut store = previews.lock().unwrap();
+                        match store.remove(k) {
+                            Some(image) => {
+                                let (w, h) = (image.width() as f32, image.height() as f32);
+                                let handle = ui.ctx().load_texture(
+                                    format!("preview:{k}"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                let id = (handle.id(), w, h);
+                                session.browser.thumbs.insert(k.to_string(), handle);
+                                Some(id)
+                            }
+                            None => {
+                                if session.browser.pending_previews.insert(k.to_string()) {
+                                    if let Some(g) = world.shader_graphs.get(&u).cloned() {
+                                        let textures = world.textures.clone();
+                                        let mut baked = g;
+                                        graphon_render::shader_graph::bake_textures(
+                                            &mut baked,
+                                            &mut |p| textures.id_of(p),
+                                        );
+                                        session.browser.sg_preview_requests.push(SgPreviewRequest {
+                                            uid: u,
+                                            key: k.to_string(),
+                                            graph: baked,
+                                        });
+                                    }
+                                }
+                                None
+                            }
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| {
+                match preview_id {
+                    Some((id, w, h)) => paint_image(p, r, id, w, h),
+                    None => paint_graph_big(p, r),
+                }
             });
             // Двойной клик — открыть редактор графа (SG6).
             if resp.double_clicked() {
@@ -1731,6 +1811,16 @@ fn asset_context_menu(
         }
         if ui.button("🔗 Используется в…").clicked() {
             session.browser.params_open = true;
+            ui.close();
+        }
+        // Пост-цепочка (SG7c): .gsg класса Post — в fullscreen-стек сцены.
+        if kind == AssetKind::ShaderGraph
+            && ui
+                .button("В цепочку пост-эффектов")
+                .on_hover_text("Добавить .gsg в пост-стек сцены (до тонмапа; undo — Ctrl+Z)")
+                .clicked()
+        {
+            session.add_post_graph(world, rel);
             ui.close();
         }
         if ui.button("Показать в проводнике").clicked() {

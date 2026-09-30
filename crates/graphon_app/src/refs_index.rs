@@ -54,6 +54,12 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
+            // Шейдер-графы материалов (SG7e): .gsg виден в «Используется в».
+            for key in scene.shader_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
             for key in scene.audio_buffer_refs() {
                 if let Some(asset) = asset_rel_from_key(key) {
                     uses.push(asset);
@@ -265,6 +271,36 @@ nodes:
             index.uses_of("fire.ges"),
             &["textures/ember.png".to_string()][..],
             "uses_of сцены включает текстуру частиц"
+        );
+    }
+
+    /// Шейдер-граф материала виден в обоих направлениях индекса (SG7e).
+    #[test]
+    fn shader_graph_in_index() {
+        let t = TempDir::new("shader_refs");
+        std::fs::write(
+            t.0.join("main.ges"),
+            concat!(
+                "scene:\n  version: 1\n  name: t\nsettings:\n",
+                "  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }\n",
+                "  sun: { dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }\n",
+                "  ambient: { sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }\n",
+                "nodes:\n",
+                "  - id: 1\n    name: a\n    kind: mesh\n    mesh:\n",
+                "      source: { path: \"procedural:cube\" }\n",
+                "      material: { albedo: [1,1,1], shader: { path: \"shader_graphs/holo.gsg\" } }\n",
+            ),
+        )
+        .unwrap();
+        let index = RefsIndex::build(&t.0);
+        assert_eq!(
+            index.users_of("shader_graphs/holo.gsg"),
+            &["main.ges".to_string()][..],
+            "users_of видит .gsg материала"
+        );
+        assert_eq!(
+            index.uses_of("main.ges"),
+            &["shader_graphs/holo.gsg".to_string()][..]
         );
     }
 }

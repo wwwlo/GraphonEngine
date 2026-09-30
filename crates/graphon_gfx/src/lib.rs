@@ -94,6 +94,11 @@ impl Gfx {
         if width == 0 || height == 0 {
             return;
         }
+        // configure идемпотентен, но не бесплатен (DXGI ResizeBuffers): при
+        // драге окна ресайз прилетает на каждый тик мыши.
+        if self.config.width == width && self.config.height == height {
+            return;
+        }
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);

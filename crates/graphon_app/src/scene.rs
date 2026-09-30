@@ -84,6 +84,9 @@ pub struct SceneData {
     /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
     /// не пишется.
     pub exposure: f32,
+    /// Пост-цепочка (SG7c): ключи .gsg («assets/shader_graphs/x.gsg») в
+    /// порядке применения. Пустая — пост-эффектов нет.
+    pub post_graphs: Vec<String>,
 }
 
 /// Новый стабильный id сущности (реэкспорт реестра — единая точка).
@@ -368,6 +371,10 @@ pub struct GesSettings {
     /// Экспозиция композита (этап 24d): 1.0 не пишется.
     #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
     pub exposure: f32,
+    /// Пост-цепочка (SG7c): упорядоченные ссылки на .gsg (класс Post) —
+    /// fullscreen-пассы до тонмапа. Пустая не пишется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post_graphs: Vec<GesRef>,
 }
 
 /// Туман сцены: плотность у земли (высотный спад — константа рендера).
@@ -1095,6 +1102,7 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
             exposure: 1.0,
+            post_graphs: Vec::new(),
         }
     }
 
@@ -1351,6 +1359,7 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
             exposure: 1.0,
+            post_graphs: Vec::new(),
         };
         // Сквозные стабильные id: объекты 1..=9, свет 10..=19.
         for (i, o) in scene.objects.iter_mut().enumerate() {
@@ -1717,6 +1726,11 @@ impl SceneData {
                 physics: self.physics,
                 fog: SceneFogSettings { density: self.fog_density },
                 exposure: self.exposure,
+                post_graphs: self
+                    .post_graphs
+                    .iter()
+                    .map(|k| asset_ref(k, assets))
+                    .collect(),
             },
             nodes,
         }
@@ -1751,6 +1765,12 @@ impl SceneData {
             physics: doc.settings.physics,
             fog_density: doc.settings.fog.density,
             exposure: doc.settings.exposure,
+            post_graphs: doc
+                .settings
+                .post_graphs
+                .iter()
+                .map(|r| asset_key(assets, r))
+                .collect(),
         };
         let mut used: HashSet<u64> = HashSet::new();
         walk_nodes(
@@ -2374,6 +2394,7 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
             exposure: 1.0,
+            post_graphs: Vec::new(),
         };
         let mut used = HashSet::new();
         walk_nodes(
@@ -2774,6 +2795,20 @@ impl SceneData {
         out
     }
 
+    /// Уникальные ссылки на шейдер-графы материалов (SG7e) — refs_index
+    /// видит «Используется в» для .gsg.
+    pub fn shader_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if let Some(s) = &o.material.shader {
+                if !out.contains(&s.as_str()) {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+
     /// Уникальные файловые ссылки на меши ("file:...") в порядке появления —
     /// по ним сборщик мира грузит glTF в библиотеку.
     pub fn file_mesh_refs(&self) -> Vec<&str> {
@@ -3022,6 +3057,14 @@ impl SceneData {
             // Туман и экспозиция (этап 24d): настройки сцены.
             fog_density: world.fog_density,
             exposure: world.exposure,
+            // Пост-цепочка (SG7c): uid → rel-ключ → «assets/…» (форма asset_key).
+            post_graphs: world
+                .post_graph_uids
+                .iter()
+                .filter_map(|uid| {
+                    world.shader_graph_paths.get(uid).map(|rel| format!("assets/{rel}"))
+                })
+                .collect(),
             audio_settings: SceneAudioSettings {
                 master_gain: z(world.audio.master_gain),
                 doppler_factor: z(world.audio.doppler_factor),
@@ -3091,6 +3134,7 @@ pub(crate) fn content_scene(
         physics: ScenePhysicsSettings::default(),
         fog_density: SceneFogSettings::default().density,
         exposure: 1.0,
+        post_graphs: Vec::new(),
     }
 }
 
@@ -3533,6 +3577,31 @@ mod tests {
         let snap = world.extract(1.0, 50.0, 0.1, 100.0);
         assert!((snap.exposure - 1.6).abs() < 1e-6);
         assert!((snap.fog_density - 0.012).abs() < 1e-6);
+    }
+
+    /// Пост-цепочка (SG7c): round-trip settings.post_graphs, дефолт не
+    /// пишется; загрузка сцены миром восстанавливает uid-цепочку.
+    #[test]
+    fn post_chain_round_trip() {
+        let mut s = SceneData::demo();
+        s.post_graphs = vec![
+            "assets/shader_graphs/vignette.gsg".to_string(),
+            "assets/shader_graphs/pulse.gsg".to_string(),
+        ];
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("post_graphs:"), "цепочка в settings");
+        assert!(text.contains("vignette.gsg") && text.contains("pulse.gsg"));
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(
+            back.post_graphs,
+            vec![
+                "assets/shader_graphs/vignette.gsg".to_string(),
+                "assets/shader_graphs/pulse.gsg".to_string(),
+            ]
+        );
+        // Дефолт — ключа нет.
+        let text2 = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!text2.contains("post_graphs:"));
     }
 
     /// Патч physics — атомарный блок: set меняет целиком, Null снимает.
