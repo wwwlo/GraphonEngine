@@ -9,7 +9,9 @@
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 /// Дискретные действия (уровень «кнопка зажата»; нажатие-события — этап 23).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Serialize — поле ноды `on-key` визуальных скриптов (этап 23b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GameAction {
     Jump,
     Sprint,
