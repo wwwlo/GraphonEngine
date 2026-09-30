@@ -1,15 +1,20 @@
-//! Настройки редактора вне контента проекта (этап 15e) — избранное и
-//! сохранённые поиски Content Browser. Аналог Saved Searches Unity (папка
+//! Настройки редактора вне контента проекта (этапы 15e и 27) — избранное и
+//! сохранённые поиски Content Browser, состояние панелей/окон, вьюпорт,
+//! геометрия окна ОС и последняя сцена. Аналог Saved Searches Unity (папка
 //! Preferences) и favorites Unigine: это пользовательские данные, а не
 //! ассеты, поэтому живут вне assets/ — `%APPDATA%\graphon\editor_settings.yaml`
 //! (Windows; фолбэк — файл в домашнем каталоге).
 //!
-//! Загрузка — при старте редактора, сохранение — при каждом изменении
-//! (файл крошечный; конкурентной записи нет — UI-поток один).
+//! Загрузка — при старте редактора, сохранение — диффом не чаще раза в ~2 с
+//! из кадра (файл крошечный; конкурентной записи нет — UI-поток один).
+//! `GRAPHON_SETTINGS=off` выключает чтение и запись (детерминизм смоуков),
+//! `GRAPHON_SETTINGS=<путь>` подменяет файл (тесты).
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use crate::content_browser::KindFilters;
 
 /// Сохранённый поисковый запрос: имя, строка поиска и включённые типы
 /// (пустой вектор = все типы).
@@ -21,8 +26,147 @@ pub struct SavedSearch {
     pub kinds: Vec<String>,
 }
 
-/// Пользовательские настройки Content Browser.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+/// Геометрия окна ОС (этап 27): физический размер и позиция. При
+/// развёрнутом окне размер/позиция не обновляются — хранится нормальное
+/// (восстановленное) состояние, чтобы «Свернуть в окно» вернуло разумное.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct WindowPrefs {
+    /// Физический размер окна, px.
+    #[serde(default = "default_window_size")]
+    pub size: [u32; 2],
+    /// Физическая позиция левого верхнего угла (None — пускать ОС само).
+    #[serde(default)]
+    pub pos: Option<[i32; 2]>,
+    /// Окно развёрнуто на весь экран.
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+fn default_window_size() -> [u32; 2] {
+    // Дублирует INITIAL_SIZE из main.rs (crate::main недоступен из либы).
+    [1280, 720]
+}
+
+impl Default for WindowPrefs {
+    fn default() -> Self {
+        Self { size: default_window_size(), pos: None, maximized: false }
+    }
+}
+
+/// Состояние панелей и окон UI (этап 27): флаги открытости, поиски,
+/// раскрытые деревья, фильтры типов. Позиции/размеры плавающих окон egui
+/// не сохраняются (egui persistence выключен) — только флаги.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct UiPrefs {
+    /// Весь UI редактора показан (F1).
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    /// Плавающие окна: «GraphonEngine», «История», «Освещение», «Звук»,
+    /// «Анимация».
+    #[serde(default = "default_true")]
+    pub main_open: bool,
+    #[serde(default = "default_true")]
+    pub history_open: bool,
+    #[serde(default = "default_true")]
+    pub lights_open: bool,
+    #[serde(default = "default_true")]
+    pub sound_open: bool,
+    #[serde(default = "default_true")]
+    pub anim_open: bool,
+    /// Док-панели: Content Browser (Ctrl+B), «Сведения» (Ctrl+I),
+    /// «Иерархия» (Ctrl+H).
+    #[serde(default)]
+    pub browser_open: bool,
+    #[serde(default = "default_true")]
+    pub details_open: bool,
+    #[serde(default = "default_true")]
+    pub outliner_open: bool,
+    /// Плавающее окно «Частицы».
+    #[serde(default)]
+    pub particles_open: bool,
+    /// Редакторы графов открыты (без загруженного ассета — окно с выбором).
+    #[serde(default)]
+    pub shader_editor_open: bool,
+    #[serde(default)]
+    pub behavior_editor_open: bool,
+    /// Поиск и раскрытые узлы дерева «Иерархии» (сортированный список).
+    #[serde(default)]
+    pub outliner_search: String,
+    #[serde(default)]
+    pub outliner_expanded: Vec<String>,
+    /// Content Browser: папка (rel), поиск, раскрытые узлы, фильтры типов.
+    #[serde(default)]
+    pub browser_cwd: String,
+    #[serde(default)]
+    pub browser_search: String,
+    #[serde(default)]
+    pub browser_expanded: Vec<String>,
+    #[serde(default)]
+    pub browser_filters: KindFilters,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for UiPrefs {
+    /// Дефолты совпадают с первым запуском редактора: все окна и доки
+    /// открыты, кроме браузера/частиц/графов (те закрыты).
+    fn default() -> Self {
+        Self {
+            visible: true,
+            main_open: true,
+            history_open: true,
+            lights_open: true,
+            sound_open: true,
+            anim_open: true,
+            browser_open: false,
+            details_open: true,
+            outliner_open: true,
+            particles_open: false,
+            shader_editor_open: false,
+            behavior_editor_open: false,
+            outliner_search: String::new(),
+            outliner_expanded: Vec::new(),
+            browser_cwd: String::new(),
+            browser_search: String::new(),
+            browser_expanded: Vec::new(),
+            browser_filters: KindFilters::default(),
+        }
+    }
+}
+
+/// Вьюпорт (этап 27): сетка (шаг = он же шаг Ctrl-привязки) и значки
+/// сущностей.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct ViewportPrefs {
+    #[serde(default = "default_true")]
+    pub show_grid: bool,
+    #[serde(default = "default_grid_step")]
+    pub grid_step: f32,
+    #[serde(default = "default_true")]
+    pub show_icons: bool,
+    #[serde(default)]
+    pub show_icon_labels: bool,
+}
+
+fn default_grid_step() -> f32 {
+    1.0
+}
+
+impl Default for ViewportPrefs {
+    fn default() -> Self {
+        Self {
+            show_grid: true,
+            grid_step: default_grid_step(),
+            show_icons: true,
+            show_icon_labels: false,
+        }
+    }
+}
+
+/// Пользовательские настройки редактора.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct EditorSettings {
     /// Избранные папки (rel от корня ассетов).
     #[serde(default)]
@@ -33,6 +177,19 @@ pub struct EditorSettings {
     /// Сохранённые поиски (в порядке добавления).
     #[serde(default)]
     pub saved_searches: Vec<SavedSearch>,
+    /// Геометрия окна ОС (этап 27).
+    #[serde(default)]
+    pub window: WindowPrefs,
+    /// Панели и окна UI (этап 27).
+    #[serde(default)]
+    pub ui: UiPrefs,
+    /// Вьюпорт: сетка и значки (этап 27).
+    #[serde(default)]
+    pub viewport: ViewportPrefs,
+    /// Последняя сцена (этап 27): открывается при старте, если не задан
+    /// GRAPHON_SCENE и файл существует.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_scene: Option<String>,
 }
 
 impl EditorSettings {
@@ -46,6 +203,7 @@ impl EditorSettings {
     }
 
     /// Сохранение на диск (тихо: недоступный диск не должен ронять UI).
+    /// GRAPHON_SETTINGS=off — no-op.
     pub fn save(&self) {
         if let Some(path) = Self::config_path() {
             if let Err(e) = self.save_to(&path) {
@@ -68,14 +226,17 @@ impl EditorSettings {
     }
 
     /// Путь настроек: `%APPDATA%\graphon\editor_settings.yaml`, фолбэк —
-    /// `~/.graphon/editor_settings.yaml`. None — нет ни одного каталога.
+    /// `~/.graphon/editor_settings.yaml`. `GRAPHON_SETTINGS=off` — None
+    /// (чтение и запись выключены), `GRAPHON_SETTINGS=<путь>` — этот путь.
+    /// None — нет ни одного каталога.
     fn config_path() -> Option<PathBuf> {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            return Some(PathBuf::from(appdata).join("graphon").join("editor_settings.yaml"));
-        }
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(|home| PathBuf::from(home).join(".graphon_editor_settings.yaml"))
+        resolve_config_path(
+            std::env::var_os("GRAPHON_SETTINGS").as_deref(),
+            std::env::var_os("APPDATA").as_deref(),
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .as_deref(),
+        )
     }
 
     /// Переключить папку в избранном. true — теперь в избранном.
@@ -96,7 +257,19 @@ impl EditorSettings {
         self.favorite_assets.iter().any(|s| s == rel)
     }
 
-    /// Путь избранного ассета после переноса/переименования файла (DB1).
+    /// Сохранённый поиск с таким именем — заменяется, иначе добавляется.
+    pub fn upsert_search(&mut self, search: SavedSearch) {
+        match self.saved_searches.iter_mut().find(|s| s.name == search.name) {
+            Some(slot) => *slot = search,
+            None => self.saved_searches.push(search),
+        }
+    }
+
+    pub fn remove_search(&mut self, name: &str) {
+        self.saved_searches.retain(|s| s.name != name);
+    }
+
+    /// Точное обновление избранных ассетов после переименования (DB1).
     pub fn replace_asset_rel(&mut self, old: &str, new: &str) {
         for s in &mut self.favorite_assets {
             if s == old {
@@ -120,18 +293,25 @@ impl EditorSettings {
             }
         }
     }
+}
 
-    /// Сохранённый поиск с таким именем — заменяется, иначе добавляется.
-    pub fn upsert_search(&mut self, search: SavedSearch) {
-        match self.saved_searches.iter_mut().find(|s| s.name == search.name) {
-            Some(slot) => *slot = search,
-            None => self.saved_searches.push(search),
+/// Чистая резолюция пути настроек (тестируемо без env): приоритет —
+/// GRAPHON_SETTINGS (off | путь), затем APPDATA, затем домашний каталог.
+fn resolve_config_path(
+    graphon_settings: Option<&std::ffi::OsStr>,
+    appdata: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if let Some(v) = graphon_settings {
+        if v == "off" {
+            return None;
         }
+        return Some(PathBuf::from(v));
     }
-
-    pub fn remove_search(&mut self, name: &str) {
-        self.saved_searches.retain(|s| s.name != name);
+    if let Some(appdata) = appdata {
+        return Some(PathBuf::from(appdata).join("graphon").join("editor_settings.yaml"));
     }
+    home.map(|home| PathBuf::from(home).join(".graphon_editor_settings.yaml"))
 }
 
 /// Переключение строки в списке с сохранением порядка. true — добавлена.
@@ -182,8 +362,8 @@ mod tests {
         assert!(s.favorite_folders.is_empty());
     }
 
-    /// Замена путей избранного после переноса/переименования (DB1):
-    /// точная — для файла, префиксная — для папки (с её содержимым).
+    /// Переименование ассета/папки (DB1): точная замена у ассета и
+    /// префиксная у папки (вместе с ассетами внутри неё).
     #[test]
     fn replace_rel_updates_favorites() {
         let mut s = EditorSettings::default();
@@ -235,5 +415,84 @@ mod tests {
         // Битый файл — настройки по умолчанию, не паника.
         std::fs::write(&path, "{").unwrap();
         assert_eq!(EditorSettings::load_from(&path), None);
+    }
+
+    /// Все секции этапа 27 переживают раунд: окно, UI, вьюпорт, сцена.
+    #[test]
+    fn sections_round_trip() {
+        let t = TempDir::new("sections");
+        let path = t.0.join("editor_settings.yaml");
+        let mut s = EditorSettings::default();
+        s.window = WindowPrefs { size: [1920, 1080], pos: Some([100, 50]), maximized: true };
+        s.ui.browser_open = true;
+        s.ui.lights_open = false;
+        s.ui.outliner_search = "куб".into();
+        s.ui.outliner_expanded = vec!["Комната".into(), "Комната/Стол".into()];
+        s.ui.browser_cwd = "meshes".into();
+        s.ui.browser_expanded = vec!["meshes".into()];
+        s.ui.browser_filters.texture = false;
+        s.ui.browser_filters.sound = false;
+        s.viewport.show_grid = false;
+        s.viewport.grid_step = 0.5;
+        s.viewport.show_icons = false;
+        s.viewport.show_icon_labels = true;
+        s.last_scene = Some("assets/scenes/my.ges".into());
+        s.save_to(&path).expect("сохранение");
+        let loaded = EditorSettings::load_from(&path).expect("загрузка");
+        assert_eq!(loaded, s);
+    }
+
+    /// Пустой файл настроек = дефолты всех секций (forward-compat: новые
+    /// секции появляются у старых файлов сами).
+    #[test]
+    fn empty_file_gives_defaults() {
+        let t = TempDir::new("empty");
+        let path = t.0.join("editor_settings.yaml");
+        std::fs::write(&path, "{}\n").unwrap();
+        let loaded = EditorSettings::load_from(&path).expect("загрузка");
+        assert_eq!(loaded, EditorSettings::default());
+        assert_eq!(loaded.window.size, [1280, 720]);
+        assert!(loaded.ui.visible && loaded.ui.main_open && loaded.ui.details_open);
+        assert!(!loaded.ui.browser_open, "браузер закрыт по умолчанию");
+        assert!(loaded.viewport.show_grid);
+    }
+
+    /// Старый файл (только избранное, 15e) читается: новые секции — дефолт.
+    #[test]
+    fn legacy_favorites_file_still_loads() {
+        let t = TempDir::new("legacy");
+        let path = t.0.join("editor_settings.yaml");
+        // Такой YAML писал этап 15e: только секция избранного.
+        std::fs::write(
+            &path,
+            "favorite_folders:\n- meshes\nfavorite_assets: []\nsaved_searches: []\n",
+        )
+        .unwrap();
+        let loaded = EditorSettings::load_from(&path).expect("загрузка");
+        assert_eq!(loaded.favorite_folders, ["meshes"]);
+        assert_eq!(loaded.window, WindowPrefs::default());
+        assert_eq!(loaded.ui, UiPrefs::default());
+        assert_eq!(loaded.viewport, ViewportPrefs::default());
+        assert_eq!(loaded.last_scene, None);
+    }
+
+    /// Резолюция пути: GRAPHON_SETTINGS важнее APPDATA, off выключает всё,
+    /// без env — APPDATA, затем домашний каталог.
+    #[test]
+    fn config_path_resolution() {
+        use std::ffi::OsStr;
+        let off = resolve_config_path(Some(OsStr::new("off")), Some(OsStr::new("A")), None);
+        assert_eq!(off, None, "off — чтение и запись выключены");
+        let custom =
+            resolve_config_path(Some(OsStr::new("D:/tmp/s.yaml")), Some(OsStr::new("A")), None);
+        assert_eq!(custom, Some(PathBuf::from("D:/tmp/s.yaml")));
+        let appdata = resolve_config_path(None, Some(OsStr::new("A")), Some(OsStr::new("H")));
+        assert_eq!(
+            appdata,
+            Some(PathBuf::from("A").join("graphon").join("editor_settings.yaml"))
+        );
+        let home = resolve_config_path(None, None, Some(OsStr::new("H")));
+        assert_eq!(home, Some(PathBuf::from("H").join(".graphon_editor_settings.yaml")));
+        assert_eq!(resolve_config_path(None, None, None), None);
     }
 }

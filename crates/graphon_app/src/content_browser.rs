@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{Color32, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
+use serde::{Deserialize, Serialize};
 
 use crate::editor::EditorSession;
 use crate::gltf::load_png_rgba;
@@ -62,7 +63,8 @@ const GHOST: Color32 = Color32::from_rgb(0x8a, 0x8e, 0x96);
 // ─── Модель ассетов ──────────────────────────────────────────────────────
 
 /// Включённые типы в фильтре сетки (этап 15e, Unigine-стиль: чипы типов).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Serde — секция ui.browser_filters настроек редактора (этап 27).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct KindFilters {
     pub mesh: bool,
     pub texture: bool,
@@ -670,10 +672,40 @@ impl Browser {
     }
 
     /// Смена показанной папки: сброс поиска и листинга.
-    fn navigate(&mut self, rel: &str) {
+    /// pub — восстановление папки из настроек редактора (этап 27).
+    pub fn navigate(&mut self, rel: &str) {
         self.cwd = rel.to_string();
         self.search.clear();
         self.listing = None;
+    }
+
+    /// Текущая папка (rel) — снапшот настроек редактора (этап 27).
+    pub fn cwd_rel(&self) -> &str {
+        &self.cwd
+    }
+
+    /// Строка поиска — снапшот настроек (этап 27).
+    pub fn search_str(&self) -> &str {
+        &self.search
+    }
+
+    /// Задать поиск (восстановление настроек): сброс кэша листинга.
+    pub fn set_search_str(&mut self, s: String) {
+        self.search = s;
+        self.listing = None;
+    }
+
+    /// Раскрытые узлы дерева — сортированный список (HashSet сам по себе
+    /// даёт случайный порядок; сортировка держит YAML настроек стабильным).
+    pub fn expanded_vec(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.expanded.iter().cloned().collect();
+        v.sort();
+        v
+    }
+
+    /// Восстановить раскрытые узлы дерева (этап 27).
+    pub fn set_expanded_vec(&mut self, v: Vec<String>) {
+        self.expanded = v.into_iter().collect();
     }
 
     /// Открыть панель сразу в папке (смоук-хук GRAPHON_PANEL=browser).

@@ -45,6 +45,29 @@ impl Outliner {
     pub fn new() -> Self {
         Self { open: true, ..Default::default() }
     }
+
+    /// Строка поиска — снапшот настроек редактора (этап 27).
+    pub fn search_str(&self) -> &str {
+        &self.search
+    }
+
+    /// Задать поиск (восстановление настроек, этап 27).
+    pub fn set_search_str(&mut self, s: String) {
+        self.search = s;
+    }
+
+    /// Раскрытые узлы дерева — сортированный список (HashSet сам по себе
+    /// даёт случайный порядок; сортировка держит YAML настроек стабильным).
+    pub fn expanded_vec(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.expanded.iter().cloned().collect();
+        v.sort();
+        v
+    }
+
+    /// Восстановить раскрытые узлы дерева (этап 27).
+    pub fn set_expanded_vec(&mut self, v: Vec<String>) {
+        self.expanded = v.into_iter().collect();
+    }
 }
 
 /// Классификация меша для иконки строки.

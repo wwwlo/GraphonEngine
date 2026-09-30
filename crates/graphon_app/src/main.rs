@@ -38,7 +38,8 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-const INITIAL_SIZE: (u32, u32) = (1280, 720);
+// Стартовый размер окна — WindowPrefs::default в editor_settings.rs
+// (этап 27): окно восстанавливается из настроек.
 // FOV_DEG / NEAR / FAR — в world.rs (общая точка правды с probe/гизмо).
 /// Чувствительность мыши (радиан на пиксель).
 const MOUSE_SENS: f64 = 0.0022;
@@ -133,11 +134,40 @@ struct App {
     mods: ModifiersState,
     /// Файловый вотчер assets/ (этап 15d): авто-реимпорт внешних правок.
     watcher: Option<graphon_app::watcher::Watcher>,
+    /// Настройки редактора (этап 27): копия последней записи — база
+    /// дифф-сохранения из кадра (сравнили — разошлось — записали).
+    settings: graphon_app::editor_settings::EditorSettings,
+    /// Таймер дифф-сохранения настроек (не чаще раза в ~2 с).
+    settings_check: Instant,
 }
 
 impl App {
     fn new() -> Self {
         let mut world = World::new();
+        // Последняя сцена (этап 27): GRAPHON_SCENE сильнее настроек; файла
+        // на диске нет — штатный фолбэк на demo.ges внутри World::new уже
+        // сработал. Реестр — тот же, что у Ctrl+O (uid-ссылки резолвятся
+        // при спавне).
+        let settings = graphon_app::editor_settings::EditorSettings::load();
+        if std::env::var("GRAPHON_SCENE").is_err() {
+            if let Some(last) = settings.last_scene.as_deref() {
+                // world.scene_path совпадает — World::new уже загрузил её
+                // (дефолт demo.ges), повторная загрузка не нужна.
+                if last != world.scene_path && std::path::Path::new(last).is_file() {
+                    let assets = world.assets.clone();
+                    match graphon_app::scene::SceneData::load(last, &assets) {
+                        Ok(scene) => {
+                            world = World::from_scene_in(&scene, &assets);
+                            world.scene_path = last.to_string();
+                            log::info!("восстановлена последняя сцена: {last}");
+                        }
+                        Err(e) => log::warn!("последняя сцена: {e}"),
+                    }
+                } else {
+                    log::warn!("последняя сцена не найдена: {last}");
+                }
+            }
+        }
         // Стресс-тест фазы 5: GRAPHON_ROCKS=N — поле из N «камней»
         // (GPU-driven indirect-батчи + BVH GI-прокси).
         if let Ok(n) = std::env::var("GRAPHON_ROCKS") {
@@ -171,6 +201,8 @@ impl App {
             watcher: graphon_app::watcher::Watcher::spawn(std::path::Path::new(
                 graphon_app::asset_ids::ASSETS_ROOT,
             )),
+            settings,
+            settings_check: Instant::now(),
         }
     }
 
@@ -263,6 +295,46 @@ impl App {
     }
 
     /// Кадр главного потока: симуляция → extract → задание рендер-потоку.
+    /// Дифф-сохранение настроек редактора (этап 27): собираем текущее
+    /// состояние UI/вьюпорта/окна плюс избранное браузера в EditorSettings
+    /// и пишем файл, только если оно разошлось с последней записью. Вызов —
+    /// не чаще раза в ~2 с из кадра и один раз при закрытии окна.
+    fn sync_settings(&mut self) {
+        let (window, editor) = match (&self.window, &self.editor) {
+            (Some(w), Some(e)) => (w, e),
+            _ => return,
+        };
+        let mut current = self.settings.clone();
+        // Избранное живёт в browser.settings (этап 15e) — притягиваем сюда,
+        // чтобы у файла был единственный писатель с полной картиной.
+        current.favorite_folders = editor.session.browser.settings.favorite_folders.clone();
+        current.favorite_assets = editor.session.browser.settings.favorite_assets.clone();
+        current.saved_searches = editor.session.browser.settings.saved_searches.clone();
+        current.ui = editor.session.ui_snapshot();
+        current.viewport = editor.session.viewport_snapshot();
+        current.last_scene = if editor.session.scene_path.is_empty() {
+            None
+        } else {
+            Some(editor.session.scene_path.clone())
+        };
+        // Окно: в максимизации размер/позиция не обновляются — храним
+        // нормальное (восстановленное) состояние; минимизация — не трогаем.
+        if window.is_minimized() != Some(true) {
+            if window.is_maximized() {
+                current.window.maximized = true;
+            } else {
+                current.window.maximized = false;
+                let size = window.inner_size();
+                current.window.size = [size.width, size.height];
+                current.window.pos = window.inner_position().ok().map(|p| [p.x, p.y]);
+            }
+        }
+        if current != self.settings {
+            self.settings = current;
+            self.settings.save();
+        }
+    }
+
     fn frame(&mut self) {
         // Arc-клон вместо заёма: тик серии ниже берёт &mut self целиком.
         let Some(window) = self.window.clone() else { return };
@@ -376,6 +448,13 @@ impl App {
             }
             _ => None,
         };
+
+        // Настройки редактора (этап 27): дифф-сохранение после сборки UI,
+        // чтобы тумблеры этого кадра попали в снапшот.
+        if self.settings_check.elapsed() >= std::time::Duration::from_secs(2) {
+            self.settings_check = now;
+            self.sync_settings();
+        }
 
         // Звук: слушатель = камера этого же кадра (extract ниже), эмиттеры —
         // этап 11b. Отсутствие устройства уже учтено внутри (холостой режим).
@@ -617,20 +696,21 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    Window::default_attributes()
-                        .with_title(
-                            "GraphonEngine — редактор · ПКМ (удерживать): камера, ЛКМ: выбор, колесо: зум, СКМ: панорама, F: фокус, WASD: полёт, Esc: выход",
-                        )
-                        .with_inner_size(winit::dpi::PhysicalSize::new(
-                            INITIAL_SIZE.0,
-                            INITIAL_SIZE.1,
-                        )),
-                )
-                .expect("не удалось создать окно"),
-        );
+        // Геометрия окна (этап 27): физический размер/позиция из настроек,
+        // при первом запуске — дефолт 1280×720 и позиция на усмотрение ОС.
+        let win_size = self.settings.window.size;
+        let mut attrs = Window::default_attributes()
+            .with_title(
+                "GraphonEngine — редактор · ПКМ (удерживать): камера, ЛКМ: выбор, колесо: зум, СКМ: панорама, F: фокус, WASD: полёт, Esc: выход",
+            )
+            .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]));
+        if let Some([x, y]) = self.settings.window.pos {
+            attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
+        }
+        if self.settings.window.maximized {
+            attrs = attrs.with_maximized(true);
+        }
+        let window = Arc::new(event_loop.create_window(attrs).expect("не удалось создать окно"));
 
         let render_scale = std::env::var("GRAPHON_SCALE")
             .ok()
@@ -645,7 +725,7 @@ impl ApplicationHandler for App {
             surface,
             instance,
             window.clone(),
-            INITIAL_SIZE,
+            (win_size[0], win_size[1]),
             render_scale,
             Arc::clone(&previews),
         );
@@ -658,6 +738,18 @@ impl ApplicationHandler for App {
             } else {
                 self.world.scene_path.clone()
             };
+        }
+        // Состояние UI из настроек (этап 27): env-хуки (GRAPHON_PANEL,
+        // GRAPHON_ICONS) сильнее пользовательских настроек — смоки детерминированы.
+        if let Some(editor) = &mut self.editor {
+            let panel_env = std::env::var("GRAPHON_PANEL").is_ok();
+            let icons_env = std::env::var("GRAPHON_ICONS").is_ok();
+            editor.session.apply_ui_settings(
+                &self.settings.ui,
+                &self.settings.viewport,
+                panel_env,
+                icons_env,
+            );
         }
         // Смоук-хук этапа 21: GRAPHON_PLAY=1 — сразу войти в Play
         // (headless-скриншоты игровой камеры без синтетики клавиш).
@@ -682,6 +774,9 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => {
+                // Финальное сохранение настроек (этап 27): окно ещё живо —
+                // размер/позиция снимаются отсюда, а не из троттлинга.
+                self.sync_settings();
                 self.render = None; // Drop отправит Exit и дождётся потока
                 event_loop.exit();
             }

@@ -3022,6 +3022,84 @@ impl EditorSession {
         self.load_scene(world);
     }
 
+    // ─── Настройки редактора (этап 27) ──────────────────────────────────
+
+    /// Снапшот состояния панелей/окон в UiPrefs — дифф-сохранение из кадра
+    /// (сравнили с прошлым разом — отличаются, записали файл).
+    pub fn ui_snapshot(&self) -> crate::editor_settings::UiPrefs {
+        crate::editor_settings::UiPrefs {
+            visible: self.visible,
+            main_open: self.main_open,
+            history_open: self.history_open,
+            lights_open: self.lights_open,
+            sound_open: self.sound_open,
+            anim_open: self.anim_open,
+            browser_open: self.browser.open,
+            details_open: self.details.open,
+            outliner_open: self.outliner.open,
+            particles_open: self.particles_open,
+            shader_editor_open: self.shader_editor_open,
+            behavior_editor_open: self.behavior_editor_open,
+            outliner_search: self.outliner.search_str().to_string(),
+            outliner_expanded: self.outliner.expanded_vec(),
+            browser_cwd: self.browser.cwd_rel().to_string(),
+            browser_search: self.browser.search_str().to_string(),
+            browser_expanded: self.browser.expanded_vec(),
+            browser_filters: self.browser.filters,
+        }
+    }
+
+    /// Снапшот вьюпорта (сетка + значки сущностей).
+    pub fn viewport_snapshot(&self) -> crate::editor_settings::ViewportPrefs {
+        crate::editor_settings::ViewportPrefs {
+            show_grid: self.show_grid,
+            grid_step: self.grid_step,
+            show_icons: self.show_icons,
+            show_icon_labels: self.show_icon_labels,
+        }
+    }
+
+    /// Восстановление состояния из настроек (один раз при старте, после
+    /// инициализации сессии в EditorUi::new). `panel_env`/`icons_env` —
+    /// заданы ли GRAPHON_PANEL/GRAPHON_ICONS: смоук-хуки сильнее
+    /// пользовательских настроек, соответствие поля не перезаписываются.
+    pub fn apply_ui_settings(
+        &mut self,
+        ui: &crate::editor_settings::UiPrefs,
+        vp: &crate::editor_settings::ViewportPrefs,
+        panel_env: bool,
+        icons_env: bool,
+    ) {
+        self.visible = ui.visible;
+        self.main_open = ui.main_open;
+        self.history_open = ui.history_open;
+        self.lights_open = ui.lights_open;
+        self.sound_open = ui.sound_open;
+        self.anim_open = ui.anim_open;
+        self.details.open = ui.details_open;
+        self.outliner.open = ui.outliner_open;
+        self.outliner.set_search_str(ui.outliner_search.clone());
+        self.outliner.set_expanded_vec(ui.outliner_expanded.clone());
+        if !panel_env {
+            self.browser.open = ui.browser_open;
+            if self.browser.cwd_rel() != ui.browser_cwd {
+                self.browser.navigate(&ui.browser_cwd);
+            }
+            self.browser.set_search_str(ui.browser_search.clone());
+            self.browser.set_expanded_vec(ui.browser_expanded.clone());
+            self.browser.filters = ui.browser_filters;
+            self.particles_open = ui.particles_open;
+            self.shader_editor_open = ui.shader_editor_open;
+            self.behavior_editor_open = ui.behavior_editor_open;
+        }
+        self.show_grid = vp.show_grid;
+        self.grid_step = vp.grid_step;
+        if !icons_env {
+            self.show_icons = vp.show_icons;
+        }
+        self.show_icon_labels = vp.show_icon_labels;
+    }
+
     /// Сохранить как (этап 24d): rfd-диалог имени, затем обычное
     /// сохранение по выбранному пути.
     pub fn save_scene_as(&mut self, world: &mut World) {
@@ -5277,6 +5355,47 @@ mod tests {
             refs: crate::refs_index::RefsIndex::default(),
             refs_dirty: true,
         }
+    }
+
+    /// Настройки редактора (этап 27): снапшот панелей/вьюпорта переносится
+    /// apply-ом в чистую сессию один в один; деревья сортируются (HashSet
+    /// сам по себе перечисляется в случайном порядке).
+    #[test]
+    fn ui_settings_snapshot_and_apply() {
+        let mut s = test_session();
+        s.visible = false;
+        s.lights_open = false;
+        s.browser.open = true;
+        s.browser.navigate("meshes");
+        s.browser.set_search_str("крич".into());
+        s.browser.set_expanded_vec(vec!["meshes".into(), "scenes".into()]);
+        s.browser.filters.texture = false;
+        s.outliner.set_search_str("куб".into());
+        s.outliner.set_expanded_vec(vec!["Комната".into()]);
+        s.particles_open = true;
+        s.show_grid = false;
+        s.grid_step = 2.0;
+        s.show_icon_labels = true;
+        let (ui, vp) = (s.ui_snapshot(), s.viewport_snapshot());
+        assert_eq!(ui.outliner_expanded, ["Комната"]);
+        assert_eq!(ui.browser_expanded, ["meshes", "scenes"], "сортировка стабильна");
+        assert_eq!(ui.browser_cwd, "meshes");
+
+        let mut b = test_session();
+        b.apply_ui_settings(&ui, &vp, false, false);
+        assert_eq!(b.ui_snapshot(), ui, "полный перенос");
+        assert_eq!(b.viewport_snapshot(), vp);
+
+        // env-гейты: смоук-хуки GRAPHON_PANEL/GRAPHON_ICONS сильнее —
+        // панельные флаги и значки не перезаписываются, остальное применяется.
+        let mut c = test_session();
+        c.apply_ui_settings(&ui, &vp, true, true);
+        assert!(!c.browser.open, "GRAPHON_PANEL сильнее настроек");
+        assert!(!c.particles_open, "GRAPHON_PANEL сильнее настроек");
+        assert!(!c.lights_open, "не-панельные поля применяются");
+        assert!(c.show_icons, "GRAPHON_ICONS сильнее настроек");
+        assert!(c.show_icon_labels, "подписи от env не зависят");
+        assert_eq!(c.grid_step, 2.0, "сетка применяется");
     }
 
     /// Свет и декаль из UI (этап 24c): спавн добавляет сущности, undo
