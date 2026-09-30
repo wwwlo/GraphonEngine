@@ -15,6 +15,7 @@ pub mod mesh;
 pub mod preview;
 pub mod passes {
     pub mod blit;
+    pub mod bloom;
     pub mod cull;
     pub mod decals;
     pub mod forward;
@@ -79,6 +80,8 @@ mod tests {
                 "taa",
                 "path_trace",
                 "shader_post",
+                "bloom_down",
+                "bloom_up",
                 "post_composite",
                 "cas_sharpen",
                 "blit_to_swapchain",

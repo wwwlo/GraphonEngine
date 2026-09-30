@@ -46,7 +46,29 @@ struct PointLight {
     color: vec4f,       // rgb = цвет × интенсивность
 }
 
+// Параметры пост-стека (Beautify-каталог): единый буфер всех пост-пассов
+// (bloom/DoF/композит/fog scatter). Побайтно зеркалит build_post_params в
+// stage.rs (14 × vec4 = 224 Б); импортёры НЕ переобъявляют (как frame).
+// Не путать с frame.post — там силы CAS/SSR/GI/RCAS.
+struct PostParams {
+    bloom: vec4f,        // threshold, knee, intensity, spread
+    anamorphic: vec4f,   // intensity, threshold
+    flare: vec4f,        // intensity, ghosts, halo, occlusion
+    dirt: vec4f,         // strength
+    dof: vec4f,          // focus_dist, range, max_coc, radius
+    exposure: vec4f,     // auto(0/1), key, metering_center
+    adapt: vec4f,        // min, max, speed_up, speed_down
+    grade: vec4f,        // saturation, contrast, temperature
+    optics: vec4f,       // ca, grain_intensity, grain_size, pixelate
+    vignette: vec4f,     // strength, roundness, softness
+    vignette_col: vec4f, // r, g, b
+    creative: vec4f,     // purkinje, purkinje_threshold, daltonize
+    fx: vec4f,           // bands, nightvision, thermal
+    godrays: vec4f,      // strength, fog_volume_count
+}
+
 @group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(5) var<uniform> post: PostParams;
 
 // === Фуллскрин-треугольник ==================================================
 

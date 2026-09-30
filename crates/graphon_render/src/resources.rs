@@ -286,6 +286,17 @@ pub struct RenderTargets {
     /// пишет light_buffer, эти двое — промежуточные шаги.
     pub post_a: TextureView,
     pub post_b: TextureView,
+    /// Bloom (пост-стек Beautify): пирамида даунсемплов ½…1/32 (d0..d4) и
+    /// прогрессивный апсемпл 1/16…½ (u3..u0); композит читает up0.
+    pub bloom_d0: TextureView,
+    pub bloom_d1: TextureView,
+    pub bloom_d2: TextureView,
+    pub bloom_d3: TextureView,
+    pub bloom_d4: TextureView,
+    pub bloom_u0: TextureView,
+    pub bloom_u1: TextureView,
+    pub bloom_u2: TextureView,
+    pub bloom_u3: TextureView,
     #[allow(dead_code)]
     keep_alive: Vec<Texture>,
 }
@@ -305,6 +316,18 @@ impl RenderTargets {
                 keep_alive.push(texture);
                 view
             };
+        // Bloom-пирамида: уровни ½, ¼, ⅛, 1/16, 1/32 внутреннего размера
+        // (минимум 1×1 — мелкие окна не должны ломать создание).
+        let half = (internal.0.max(2) / 2, internal.1.max(2) / 2);
+        let bloom_d0 = make_at("bloom d0", gbuffer_spec::LIGHT_BUFFER_FORMAT, half);
+        let bloom_d1 = make_at("bloom d1", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 2, half.1 / 2));
+        let bloom_d2 = make_at("bloom d2", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 4, half.1 / 4));
+        let bloom_d3 = make_at("bloom d3", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 8, half.1 / 8));
+        let bloom_d4 = make_at("bloom d4", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 16, half.1 / 16));
+        let bloom_u3 = make_at("bloom u3", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 8, half.1 / 8));
+        let bloom_u2 = make_at("bloom u2", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 4, half.1 / 4));
+        let bloom_u1 = make_at("bloom u1", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 2, half.1 / 2));
+        let bloom_u0 = make_at("bloom u0", gbuffer_spec::LIGHT_BUFFER_FORMAT, half);
         let mut make = |label: &str, format: TextureFormat| make_at(label, format, internal);
         let light_buffer = make("light buffer", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let gbuffer0 = make("gbuffer0", gbuffer_spec::GBUFFER_FORMATS[0]);
@@ -445,6 +468,15 @@ impl RenderTargets {
             intermediate,
             post_a,
             post_b,
+            bloom_d0,
+            bloom_d1,
+            bloom_d2,
+            bloom_d3,
+            bloom_d4,
+            bloom_u0,
+            bloom_u1,
+            bloom_u2,
+            bloom_u3,
             sharpened,
             upscaled,
             ssr_miss,
@@ -513,6 +545,10 @@ struct RtGroups {
     scene_color_copy: BindGroup,
     /// Частицы (этап 17): буфер записей + uniform системы + глубина.
     particles: BindGroup,
+    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..5] мипы
+    /// d0..d3; up — (узкий слой, слой своего размера) для up3..up0.
+    bloom_down: [BindGroup; 6],
+    bloom_up: [BindGroup; 4],
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -540,6 +576,7 @@ struct RtLayouts<'a> {
     indirect_apply: &'a BindGroupLayout,
     glass: &'a BindGroupLayout,
     particles: &'a BindGroupLayout,
+    bloom: &'a BindGroupLayout,
 }
 
 /// Скомпилированный surface-вариант шейдер-графа (SG2). Ошибка валидации
@@ -602,6 +639,7 @@ pub struct FrameResources {
     bgl_light: BindGroupLayout,
     bgl_sky: BindGroupLayout,
     bgl_composite: BindGroupLayout,
+    bgl_bloom: BindGroupLayout,
     bgl_blit: BindGroupLayout,
     #[allow(dead_code)]
     bgl_sg_post: BindGroupLayout,
@@ -653,6 +691,9 @@ pub struct FrameResources {
     pub blit_pipeline: RenderPipeline,
     pub ssao_pipeline: RenderPipeline,
     pub taa_pipeline: RenderPipeline,
+    pub bloom_down0_pipeline: RenderPipeline,
+    pub bloom_down_pipeline: RenderPipeline,
+    pub bloom_up_pipeline: RenderPipeline,
     pub decal_pipeline: RenderPipeline,
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
     pub fog_apply_pipeline: RenderPipeline,
@@ -852,6 +893,17 @@ impl FrameResources {
                     ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Параметры пост-стека (Beautify): единый буфер всех пассов.
+                BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(POST_PARAMS_SIZE),
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -876,6 +928,16 @@ impl FrameResources {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: BufferSize::new(LIGHTS_UNIFORM_SIZE),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(POST_PARAMS_SIZE),
                     },
                     count: None,
                 },
@@ -1064,16 +1126,7 @@ impl FrameResources {
                 color_tex(11, true), // pt_display (HDR-среднее path tracer'а)
                 color_tex(12, true), // gi_applied (сцена + indirect, полное разрешение)
                 color_tex(14, true), // pt_display_pol_b (пост-полировка, флаг shadows.w)
-                BindGroupLayoutEntry {
-                    binding: 15,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: BufferSize::new(POST_PARAMS_SIZE),
-                    },
-                    count: None,
-                },
+                color_tex(16, true), // bloom up0 (½-res, пост-стек Beautify)
                 BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1154,6 +1207,22 @@ impl FrameResources {
                 },
                 depth_tex(3),
                 color_tex(4, true), // velocity
+            ],
+        });
+
+        // Bloom (Beautify): источник + слой ре-адда + сэмплер (общая для
+        // down/up-пассов; down-пассы биндят src в оба слота).
+        let bgl_bloom = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl bloom"),
+            entries: &[
+                color_tex(0, true),
+                color_tex(1, true),
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
 
@@ -2102,6 +2171,53 @@ impl FrameResources {
             cache: None,
         });
 
+        // Bloom (Beautify): bright-pass + даунсемпл и прогрессивный апсемпл.
+        let bloom_shader =
+            shader(device, "bloom.wgsl", include_str!("../../../shaders/bloom.wgsl"));
+        let bloom_fragment = |entry: &'static str| FragmentState {
+            module: &bloom_shader,
+            entry_point: Some(entry),
+            targets: &[Some(ColorTargetState {
+                format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        };
+        let bloom_down0_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("bloom down0"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_bloom)])),
+            vertex: fullscreen_vertex_state(&bloom_shader),
+            fragment: Some(bloom_fragment("fs_bloom_down0")),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let bloom_down_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("bloom down"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_bloom)])),
+            vertex: fullscreen_vertex_state(&bloom_shader),
+            fragment: Some(bloom_fragment("fs_bloom_down")),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let bloom_up_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("bloom up"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_bloom)])),
+            vertex: fullscreen_vertex_state(&bloom_shader),
+            fragment: Some(bloom_fragment("fs_bloom_up")),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Декаль: blend по альфе в GBuffer0, остальные MRT не трогает.
         let decal_alpha = BlendState {
             color: BlendComponent {
@@ -2825,6 +2941,7 @@ impl FrameResources {
             &cluster_buffer,
             &material_tex_view,
             &material_sampler,
+            &post_params_buffer,
         );
         let frame_group_compute = device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group compute"),
@@ -2832,6 +2949,7 @@ impl FrameResources {
             entries: &[
                 BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
                 BindGroupEntry { binding: 1, resource: lights_buffer.as_entire_binding() },
+                BindGroupEntry { binding: 5, resource: post_params_buffer.as_entire_binding() },
             ],
         });
         // Геометрия кадра: одна группа на все меши — динамический offset
@@ -2941,7 +3059,6 @@ impl FrameResources {
             &cull_buffer,
             &particle_buffer,
             &particle_params_buffer,
-            &post_params_buffer,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -2966,6 +3083,7 @@ impl FrameResources {
                 indirect_apply: &bgl_indirect_apply,
                 glass: &bgl_glass,
                 particles: &bgl_particles,
+                bloom: &bgl_bloom,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -2992,6 +3110,7 @@ impl FrameResources {
             bgl_light,
             bgl_sky,
             bgl_composite,
+            bgl_bloom,
             bgl_blit,
             bgl_sg_post,
             bgl_ssao,
@@ -3026,6 +3145,9 @@ impl FrameResources {
             light_pipeline,
             sky_pipeline,
             composite_pipeline,
+            bloom_down0_pipeline,
+            bloom_down_pipeline,
+            bloom_up_pipeline,
             blit_pipeline,
             ssao_pipeline,
             taa_pipeline,
@@ -3136,7 +3258,6 @@ impl FrameResources {
         cull_buffer: &Buffer,
         particle_buffer: &Buffer,
         particle_params: &Buffer,
-        post_params: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -3164,6 +3285,7 @@ impl FrameResources {
             indirect_apply,
             glass,
             particles: particles_bgl,
+            bloom,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
@@ -3342,8 +3464,8 @@ impl FrameResources {
             shadow_hist: &'a TextureView,
             pt_display: &'a TextureView,
             pt_display_pol: &'a TextureView,
+            bloom: &'a TextureView,
             linear: &'a Sampler,
-            post_params: &'a Buffer,
         ) -> Vec<BindGroupEntry<'a>> {
             vec![
                 BindGroupEntry { binding: 0, resource: tex(view) },
@@ -3360,7 +3482,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 10, resource: tex(shadow_hist) },
                 BindGroupEntry { binding: 11, resource: tex(pt_display) },
                 BindGroupEntry { binding: 14, resource: tex(pt_display_pol) },
-                BindGroupEntry { binding: 15, resource: post_params.as_entire_binding() },
+                BindGroupEntry { binding: 16, resource: tex(bloom) },
             ]
         }
         // Теневая история — та же, что читает light-пасс этого паритета:
@@ -3382,8 +3504,8 @@ impl FrameResources {
                 &rt.shadow_hist_a,
                 &rt.pt_display,
                 &rt.pt_display_pol_b,
+                &rt.bloom_u0,
                 linear,
-                post_params,
             ),
         });
         let composite_b = device.create_bind_group(&BindGroupDescriptor {
@@ -3403,9 +3525,44 @@ impl FrameResources {
                 &rt.shadow_hist_b,
                 &rt.pt_display,
                 &rt.pt_display_pol_b,
+                &rt.bloom_u0,
                 linear,
-                post_params,
             ),
+        });
+        // Bloom (Beautify): down — [0,1] выход TAA по паритету (как читает
+        // композит), [2..5] предыдущие мипы; up — (более широкий слой, слой
+        // своего размера) для up3..up0.
+        let bloom_down_groups: [BindGroup; 6] = std::array::from_fn(|i| {
+            let src = match i {
+                0 => &rt.taa_b, // пари 0: композит читает B
+                1 => &rt.taa_a,
+                2 => &rt.bloom_d0,
+                3 => &rt.bloom_d1,
+                4 => &rt.bloom_d2,
+                _ => &rt.bloom_d3,
+            };
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("bloom down"),
+                layout: bloom,
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: tex(src) },
+                    BindGroupEntry { binding: 1, resource: tex(src) },
+                    BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
+                ],
+            })
+        });
+        let bloom_up_src = [&rt.bloom_d4, &rt.bloom_u3, &rt.bloom_u2, &rt.bloom_u1];
+        let bloom_up_add = [&rt.bloom_d3, &rt.bloom_d2, &rt.bloom_d1, &rt.bloom_d0];
+        let bloom_up_groups: [BindGroup; 4] = std::array::from_fn(|j| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("bloom up"),
+                layout: bloom,
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: tex(&bloom_up_src[j]) },
+                    BindGroupEntry { binding: 1, resource: tex(&bloom_up_add[j]) },
+                    BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
+                ],
+            })
         });
         let blit = device.create_bind_group(&BindGroupDescriptor {
             label: Some("blit group"),
@@ -3545,6 +3702,8 @@ impl FrameResources {
             glass,
             scene_color_copy,
             particles,
+            bloom_down: bloom_down_groups,
+            bloom_up: bloom_up_groups,
         }
     }
 
@@ -3771,6 +3930,7 @@ impl FrameResources {
         cluster: &Buffer,
         material_tex_view: &TextureView,
         material_sampler: &Sampler,
+        post_params: &Buffer,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group"),
@@ -3781,6 +3941,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 2, resource: cluster.as_entire_binding() },
                 BindGroupEntry { binding: 3, resource: BindingResource::TextureView(material_tex_view) },
                 BindGroupEntry { binding: 4, resource: BindingResource::Sampler(material_sampler) },
+                BindGroupEntry { binding: 5, resource: post_params.as_entire_binding() },
             ],
         })
     }
@@ -4092,7 +4253,6 @@ impl FrameResources {
                 &self.cull_buffer,
                 &self.particle_buffer,
                 &self.particle_params_buffer,
-                &self.post_params_buffer,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
@@ -4117,6 +4277,7 @@ impl FrameResources {
                     indirect_apply: &self.bgl_indirect_apply,
                     glass: &self.bgl_glass,
                     particles: &self.bgl_particles,
+                    bloom: &self.bgl_bloom,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -4502,6 +4663,7 @@ impl FrameResources {
                 &self.cluster_buffer,
                 &view,
                 &self.material_sampler,
+                &self.post_params_buffer,
             );
             // Пост-графы биндят тот же массив (SG4) — группы пересобираются.
             self.rebuild_post_groups(device);
@@ -4794,6 +4956,16 @@ impl FrameResources {
     }
 
     /// Композит-группа по паритету (читает выход TAA этого кадра).
+    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..5] мипы.
+    pub fn bloom_down_group(&self, idx: usize) -> &BindGroup {
+        &self.groups.bloom_down[idx]
+    }
+
+    /// Bloom up: (узкий слой, слой своего размера) для up3..up0.
+    pub fn bloom_up_group(&self, idx: usize) -> &BindGroup {
+        &self.groups.bloom_up[idx]
+    }
+
     pub fn composite_group(&self, parity: u32) -> &BindGroup {
         if parity.is_multiple_of(2) {
             &self.groups.composite_a

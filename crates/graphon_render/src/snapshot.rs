@@ -174,9 +174,11 @@ pub struct PostSettingsSnapshot {
 impl Default for PostSettingsSnapshot {
     fn default() -> Self {
         Self {
-            bloom_threshold: 1.0,
+            // Порог 1.5: солнечный пол с intensity 8.0 имеет HDR ≈ 1.05 и не
+            // светится; источники (солнце ~24, emissive 6, блики) — да.
+            bloom_threshold: 1.5,
             bloom_knee: 0.5,
-            bloom_intensity: 0.0,
+            bloom_intensity: 0.25,
             bloom_spread: 1.0,
             anamorphic_intensity: 0.0,
             anamorphic_threshold: 1.0,

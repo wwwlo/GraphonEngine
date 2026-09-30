@@ -19,26 +19,8 @@
 // Пост-полировка накопителя (фаза 5h): при frame.shadows.w > 0.5 читается
 // pol_b вместо pt_display.
 @group(1) @binding(14) var pt_display_pol: texture_2d<f32>;
-
-// Параметры пост-стека (Beautify-каталог): единый uniform, побайтно зеркалит
-// build_post_params в stage.rs (14 × vec4 = 224 Б). Дефолты нейтральны.
-struct PostParams {
-    bloom: vec4f,        // threshold, knee, intensity, spread
-    anamorphic: vec4f,   // intensity, threshold
-    flare: vec4f,        // intensity, ghosts, halo, occlusion
-    dirt: vec4f,         // strength
-    dof: vec4f,          // focus_dist, range, max_coc, radius
-    exposure: vec4f,     // auto(0/1), key, metering_center
-    adapt: vec4f,        // min, max, speed_up, speed_down
-    grade: vec4f,        // saturation, contrast, temperature
-    optics: vec4f,       // ca, grain_intensity, grain_size, pixelate
-    vignette: vec4f,     // strength, roundness, softness
-    vignette_col: vec4f, // r, g, b
-    creative: vec4f,     // purkinje, purkinje_threshold, daltonize
-    fx: vec4f,           // bands, nightvision, thermal
-    godrays: vec4f,      // strength, fog_volume_count
-}
-@group(1) @binding(15) var<uniform> post: PostParams;
+// Bloom up0 (½-res, пост-стек Beautify): адд в HDR до тонмапа, только mode 0.
+@group(1) @binding(16) var bloom_tex: texture_2d<f32>;
 
 // ACES fitted (Stephen Hill, fit for RRT+ODT). Аргументы mat3x3f — столбцы
 // GLSL-листинга Hill: сумма столбцов = (1,1,1), серое остаётся серым на всех
@@ -93,7 +75,10 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     var color = vec3f(0.0);
     if (mode == 0) {
         // final (Кадр): exposure → ACES → грейд → виньетка → пульс по маске.
-        color = apply_vignette(apply_grade(tonemap_aces(hdr * exposure)), in.uv);
+        // Bloom (Beautify) аддится в HDR до тонмапа.
+        let bloom = textureSampleLevel(bloom_tex, linear_sampler, in.uv, 0.0).rgb;
+        let hdr_full = hdr + bloom * post.bloom.z;
+        color = apply_vignette(apply_grade(tonemap_aces(hdr_full * exposure)), in.uv);
 
         let mask = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
         if ((mask & 1u) != 0u) {

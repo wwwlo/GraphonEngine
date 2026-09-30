@@ -161,6 +161,10 @@ fn main() {
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
         }
+        // GRAPHON_BLOOM=0 — выключить; =N — интенсивность (A/B пост-стека).
+        if let Ok(v) = std::env::var("GRAPHON_BLOOM") {
+            world.post.bloom_intensity = v.parse::<f32>().unwrap_or(0.0);
+        }
         // GRAPHON_GI_MODE=webray|ssrtgi|off — прямой выбор непрямого
         // осветителя (parные флаги ниже — совместимость).
         if let Ok(mode) = std::env::var("GRAPHON_GI_MODE") {
