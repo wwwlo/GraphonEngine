@@ -81,13 +81,15 @@ pub struct EditorSession {
     /// Выделенная камера (индекс в World::cameras, этап 21). Камеры не
     /// рендерятся — выбор строкой «Иерархии»; гизмо двигает позу.
     pub selected_camera: Option<usize>,
-    /// Мультиселект (этап 24e): id объектов СВЕРХ якоря `selected`.
-    /// На id, не на индексах — переживает перестановки и undo; исчезнувшие
-    /// подрезает sync_selection. Гизмо и «Сведения» остаются на якоре.
+    /// Мультиселект (этап 24e): id сущностей СВЕРХ якоря — объекты,
+    /// пустышки и камеры (этап 25a: любые типы). На id, не на индексах —
+    /// переживает перестановки и undo; исчезнувшие подрезает
+    /// sync_selection. Гизмо и «Сведения» остаются на якоре.
     pub extra_selected: Vec<u64>,
-    /// Буфер копипаста (этап 24e): авторские записи объектов; id при
-    /// вставке новые, parent сбрасывается в корень.
-    copied: Vec<crate::scene::SceneObject>,
+    /// Буфер копипаста (этап 24e): авторские записи выделенных сущностей
+    /// (объекты/пустышки/камеры — этап 25a); id при вставке новые, parent
+    /// сбрасывается в корень.
+    copied: Vec<CopiedEntity>,
     /// Редактор шейдер-графов (SG6): открыт ли и какой ассет (.gsg rel).
     pub shader_editor_open: bool,
     pub shader_editing: Option<String>,
@@ -133,6 +135,15 @@ pub struct EditorSession {
     pub refs: crate::refs_index::RefsIndex,
     /// Индекс ссылок устарел (импорт, вотчер, старт) — пересобрать лениво.
     pub refs_dirty: bool,
+}
+
+/// Запись буфера копипаста (этап 25a): выделение бывает смешанным —
+/// буфер хранит авторские формы всех пулов. id при вставке новые,
+/// parent — в корень.
+enum CopiedEntity {
+    Object(crate::scene::SceneObject),
+    Group(crate::scene::SceneGroup),
+    Camera(crate::scene::SceneCameraNode),
 }
 
 impl EditorUi {
@@ -1595,43 +1606,91 @@ impl EditorSession {
             }
         }
         // Мультиселект (24e): исчезнувшие id (undo чужой операции,
-        // загрузка сцены) вылетают из выделения.
+        // загрузка сцены) вылетают из выделения. Поиск по всем пулам
+        // (25a): объекты, пустышки, камеры.
         self.extra_selected
-            .retain(|id| world.instances.iter().any(|o| o.id == *id));
+            .retain(|id| Self::entity_slot_of_id(world, *id).is_some());
     }
 
-    /// Индексы всех выделенных объектов: якорь + мультиселект, валидные,
-    /// без дублей, по возрастанию.
-    fn selected_object_indices(&self, world: &World) -> Vec<usize> {
-        let mut out: Vec<usize> = Vec::new();
-        if let Some(i) = self.selected.filter(|i| *i < world.instances.len()) {
-            out.push(i);
+    /// Слот сущности по стабильному id: поиск по всем пулам. id глобально
+    /// уникальны (этап 14a) — тегирование не нужно.
+    fn entity_slot_of_id(world: &World, id: u64) -> Option<EntitySlot> {
+        if let Some(i) = world.instances.iter().position(|o| o.id == id) {
+            return Some(EntitySlot::Object(i));
         }
-        for id in &self.extra_selected {
-            if let Some(i) = world.instances.iter().position(|o| o.id == *id) {
-                if !out.contains(&i) {
-                    out.push(i);
-                }
+        if let Some(i) = world.groups.iter().position(|g| g.id == id) {
+            return Some(EntitySlot::Group(i));
+        }
+        world.cameras.iter().position(|c| c.id == id).map(EntitySlot::Camera)
+    }
+
+    /// id якоря (объект/пустышка/камера) — для toggle и box-select.
+    fn anchor_id(&self, world: &World) -> Option<u64> {
+        if let Some(i) = self.selected {
+            return world.instances.get(i).map(|o| o.id);
+        }
+        if let Some(i) = self.selected_group {
+            return world.groups.get(i).map(|g| g.id);
+        }
+        self.selected_camera.and_then(|i| world.cameras.get(i).map(|c| c.id))
+    }
+
+    /// Слоты всех выделенных сущностей (этап 25a): якорь любого типа +
+    /// мультиселект, валидные, без дублей; прыгун исключён (его матрицы
+    /// пишет симуляция). Порядок: якорь, затем мультиселект.
+    fn selected_entity_slots(&self, world: &World) -> Vec<EntitySlot> {
+        let mut out: Vec<EntitySlot> = Vec::new();
+        let mut seen: Vec<u64> = Vec::new();
+        fn add(out: &mut Vec<EntitySlot>, seen: &mut Vec<u64>, slot: EntitySlot, id: u64) {
+            if !seen.contains(&id) {
+                seen.push(id);
+                out.push(slot);
             }
         }
-        out.sort_unstable();
+        if let Some(i) = self
+            .selected
+            .filter(|i| *i < world.instances.len())
+            .filter(|i| world.hopper_index != Some(*i))
+        {
+            let id = world.instances[i].id;
+            add(&mut out, &mut seen, EntitySlot::Object(i), id);
+        }
+        if let Some(i) = self.selected_group.filter(|i| *i < world.groups.len()) {
+            let id = world.groups[i].id;
+            add(&mut out, &mut seen, EntitySlot::Group(i), id);
+        }
+        if let Some(i) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
+            let id = world.cameras[i].id;
+            add(&mut out, &mut seen, EntitySlot::Camera(i), id);
+        }
+        for id in &self.extra_selected {
+            if let Some(slot) = Self::entity_slot_of_id(world, *id) {
+                if matches!(slot, EntitySlot::Object(i) if world.hopper_index == Some(i)) {
+                    continue;
+                }
+                add(&mut out, &mut seen, slot, *id);
+            }
+        }
         out
     }
 
     /// Shift-клик по объекту: добавить/убрать из мультиселекта. Якорь
-    /// (гизмо, «Сведения») не трогается; якорь-пустышка/камера сбрасывается
-    /// — мультиселект собирается только вокруг объектов.
+    /// (гизмо, «Сведения») не трогается; мультиселект собирается вокруг
+    /// якоря любого типа (этап 25a).
     pub fn toggle_extra(&mut self, world: &World, idx: usize) {
         let Some(id) = world.instances.get(idx).map(|o| o.id) else { return };
-        if self.selected_group.is_some() || self.selected_camera.is_some() {
-            self.selected_group = None;
-            self.selected_camera = None;
-            self.selected = Some(idx);
+        self.toggle_extra_id(world, id);
+    }
+
+    /// Shift-клик по сущности любого типа (этап 25a): добавить/убрать id
+    /// в мультиселекте. Якорь и его id не трогаются.
+    pub fn toggle_extra_id(&mut self, world: &World, id: u64) {
+        if Self::entity_slot_of_id(world, id).is_none() || self.anchor_id(world) == Some(id) {
             return;
         }
         if let Some(p) = self.extra_selected.iter().position(|x| *x == id) {
             self.extra_selected.remove(p);
-        } else if self.selected != Some(idx) {
+        } else {
             self.extra_selected.push(id);
         }
     }
@@ -2014,30 +2073,45 @@ impl EditorSession {
         log::info!("дублирован [{}] → [{}] «{}»", idx, new_idx, world.instances[new_idx].name);
     }
 
-    /// Копировать выделенные объекты (этап 24e, Ctrl+C): авторские записи
-    /// ([`crate::scene::author_object`]) в буфер сессии. Префаб-сущности
+    /// Копировать выделенные сущности (этап 24e, Ctrl+C; 25a — любые
+    /// типы): авторские записи в буфер сессии. Префаб-сущности-объекты
     /// пропускаются — копия инстанса это спавн префаба.
     pub fn copy_selected(&mut self, world: &mut World) {
         let mut buf = Vec::new();
-        for i in self.selected_object_indices(world) {
-            if world.link_of(world.instances[i].id).is_some() {
-                continue;
-            }
-            if let Some(obj) = crate::scene::author_object(world, i) {
-                buf.push(obj);
+        for slot in self.selected_entity_slots(world) {
+            match slot {
+                EntitySlot::Object(i) => {
+                    if world.link_of(world.instances[i].id).is_some() {
+                        continue;
+                    }
+                    if let Some(obj) = crate::scene::author_object(world, i) {
+                        buf.push(CopiedEntity::Object(obj));
+                    }
+                }
+                EntitySlot::Group(i) => {
+                    if let Some(g) = crate::scene::author_group(world, i) {
+                        buf.push(CopiedEntity::Group(g));
+                    }
+                }
+                EntitySlot::Camera(i) => {
+                    if let Some(c) = world.cameras.get(i) {
+                        buf.push(CopiedEntity::Camera(crate::scene::author_camera(c)));
+                    }
+                }
+                _ => {}
             }
         }
         if buf.is_empty() {
-            log::info!("копировать нечего — нет выделенных объектов");
+            log::info!("копировать нечего — нет выделенных сущностей");
             return;
         }
         self.copied = buf;
-        log::info!("скопировано {} объектов", self.copied.len());
+        log::info!("скопировано сущностей: {}", self.copied.len());
     }
 
-    /// Вставить из буфера (этап 24e, Ctrl+V): новые id, имя «(копия)»,
-    /// в корень со сдвигом; одна undo-команда Batch. Выделение — на
-    /// последней вставленной.
+    /// Вставить из буфера (этап 24e, Ctrl+V; 25a — любые типы): новые id,
+    /// имя «(копия)», в корень со сдвигом; одна undo-команда Batch.
+    /// Выделение — на последней вставленной.
     pub fn paste_clipboard(&mut self, world: &mut World) {
         if self.copied.is_empty() {
             log::info!("буфер копипаста пуст");
@@ -2045,45 +2119,104 @@ impl EditorSession {
         }
         self.gizmo_drag = None;
         let mut cmds = Vec::new();
-        let mut last_idx = None;
+        let mut last_slot: Option<EntitySlot> = None;
         for src in &self.copied {
-            let mut obj = src.clone();
-            obj.id = crate::scene::new_scene_id();
-            obj.name = format!("{} (копия)", obj.name);
-            obj.parent = None;
-            let transform = trs(
-                vec3(src.pos[0] + 0.6, src.pos[1], src.pos[2] + 0.6),
-                vec3(src.rot_x, src.rot_y, src.rot_z),
-                vec3(src.scale[0], src.scale[1], src.scale[2]),
-            );
-            let idx = world.instances.len();
-            world.instances.push(WorldObject {
-                id: obj.id,
-                name: obj.name.clone(),
-                parent: None,
-                local: transform,
-                physics: obj.physics.map(crate::scene::physics_to_body),
-                behaviors: obj.behaviors.clone(),
-                enabled: obj.enabled,
-                instance: MeshInstance {
-                    mesh: crate::scene::resolve_mesh(&world.meshes, &obj.mesh),
-                    transform,
-                    prev_transform: transform,
-                    material: obj.material.to_material(&world.textures),
-                    transparent: obj.transparent,
-                },
-            });
-            cmds.push(Command::Add { idx, obj: world.instances[idx].clone() });
-            last_idx = Some(idx);
+            match src {
+                CopiedEntity::Object(obj) => {
+                    let mut obj = obj.clone();
+                    obj.id = crate::scene::new_scene_id();
+                    obj.name = format!("{} (копия)", obj.name);
+                    obj.parent = None;
+                    let transform = trs(
+                        vec3(obj.pos[0] + 0.6, obj.pos[1], obj.pos[2] + 0.6),
+                        vec3(obj.rot_x, obj.rot_y, obj.rot_z),
+                        vec3(obj.scale[0], obj.scale[1], obj.scale[2]),
+                    );
+                    let idx = world.instances.len();
+                    world.instances.push(WorldObject {
+                        id: obj.id,
+                        name: obj.name.clone(),
+                        parent: None,
+                        local: transform,
+                        physics: obj.physics.map(crate::scene::physics_to_body),
+                        behaviors: obj.behaviors.clone(),
+                        enabled: obj.enabled,
+                        instance: MeshInstance {
+                            mesh: crate::scene::resolve_mesh(&world.meshes, &obj.mesh),
+                            transform,
+                            prev_transform: transform,
+                            material: obj.material.to_material(&world.textures),
+                            transparent: obj.transparent,
+                        },
+                    });
+                    cmds.push(Command::Add { idx, obj: world.instances[idx].clone() });
+                    last_slot = Some(EntitySlot::Object(idx));
+                }
+                CopiedEntity::Group(g) => {
+                    let local = trs(
+                        vec3(g.pos[0] + 0.6, g.pos[1], g.pos[2] + 0.6),
+                        vec3(g.rot_x, g.rot_y, g.rot_z),
+                        vec3(g.scale[0], g.scale[1], g.scale[2]),
+                    );
+                    let node = GroupNode {
+                        id: crate::scene::new_scene_id(),
+                        name: format!("{} (копия)", g.name),
+                        parent: None,
+                        local,
+                        transform: local,
+                        prev_transform: local,
+                    };
+                    let idx = world.groups.len();
+                    world.groups.push(node.clone());
+                    cmds.push(Command::GroupAdd { idx, node });
+                    last_slot = Some(EntitySlot::Group(idx));
+                }
+                CopiedEntity::Camera(c) => {
+                    let node = CameraNode {
+                        id: crate::scene::new_scene_id(),
+                        name: format!("{} (копия)", c.name),
+                        transform: trs(
+                            vec3(c.pos[0] + 0.6, c.pos[1], c.pos[2] + 0.6),
+                            vec3(c.rot_x, c.rot_y, c.rot_z),
+                            Vec3::ONE,
+                        ),
+                        fov: c.fov,
+                        near: c.near,
+                        far: c.far,
+                        fly: c.fly,
+                        speed: c.speed,
+                        sensitivity: c.sensitivity,
+                    };
+                    let idx = world.cameras.len();
+                    world.cameras.push(node.clone());
+                    cmds.push(Command::CameraAdd { idx, node });
+                    last_slot = Some(EntitySlot::Camera(idx));
+                }
+            }
         }
-        if let Some(i) = last_idx {
-            self.selected = Some(i);
+        match last_slot {
+            Some(EntitySlot::Object(i)) => {
+                self.selected = Some(i);
+                self.selected_group = None;
+                self.selected_camera = None;
+            }
+            Some(EntitySlot::Group(i)) => {
+                self.selected_group = Some(i);
+                self.selected = None;
+                self.selected_camera = None;
+            }
+            Some(EntitySlot::Camera(i)) => {
+                self.selected_camera = Some(i);
+                self.selected = None;
+                self.selected_group = None;
+            }
+            _ => {}
         }
         self.extra_selected.clear();
         world.recompute_hierarchy();
         world.touch();
         self.push(Command::Batch { cmds });
-        log::info!("вставлено {} объектов", self.copied.len());
+        log::info!("вставлено сущностей: {}", self.copied.len());
     }
 
     /// Удаление выделенного. Жест драга гизмо ссылается на индекс — сброс.
@@ -2092,6 +2225,102 @@ impl EditorSession {
     /// в историю не пишется (чередование Edit+Delete ломало бы LIFO-индексы)
     /// — undo вернёт родителя, дети останутся корнями.
     pub fn delete_selected(&mut self, world: &mut World) {
+        // Мультиселект (этап 24e/25a): есть доп. выделение — удалить ВСЕ
+        // выделенные сущности (объекты, пустышки, камеры) одной командой
+        // Batch. Внутри каждого пула — по убыванию индексов (удаление
+        // старших не двигает младшие, LIFO-undo вставляет по возрастанию);
+        // пулы независимы, порядок между ними на undo не влияет.
+        if !self.extra_selected.is_empty() {
+            self.gizmo_drag = None;
+            let slots = self.selected_entity_slots(world);
+            let mut cmds = Vec::new();
+            let pool = |slots: &[EntitySlot], kind: fn(&EntitySlot) -> Option<usize>| -> Vec<usize> {
+                let mut v: Vec<usize> = slots.iter().filter_map(kind).collect();
+                v.sort_unstable();
+                v
+            };
+            fn obj_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::Object(i) => Some(i),
+                    _ => None,
+                }
+            }
+            fn grp_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::Group(i) => Some(i),
+                    _ => None,
+                }
+            }
+            fn cam_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::Camera(i) => Some(i),
+                    _ => None,
+                }
+            }
+            // Объекты: дети (объекты и пустышки) отвязываются с запеканием
+            // мирового трансформа — не прыгают.
+            for i in pool(&slots, obj_of).into_iter().rev() {
+                if world.link_of(world.instances[i].id).is_some() {
+                    log::warn!(
+                        "«{}» — сущность префаба: удалите инстанс целиком (контекстное меню)",
+                        world.instances[i].name
+                    );
+                    continue;
+                }
+                let id = world.instances[i].id;
+                for c in &mut world.instances {
+                    if c.parent == Some(id) {
+                        c.local = c.instance.transform;
+                        c.parent = None;
+                    }
+                }
+                for g in &mut world.groups {
+                    if g.parent == Some(id) {
+                        g.local = g.transform;
+                        g.parent = None;
+                    }
+                }
+                let obj = world.instances.remove(i);
+                cmds.push(Command::Delete { idx: i, obj });
+            }
+            // Пустышки: те же правила отвязки детей.
+            for gi in pool(&slots, grp_of).into_iter().rev() {
+                let gid = world.groups[gi].id;
+                for c in &mut world.instances {
+                    if c.parent == Some(gid) {
+                        c.local = c.instance.transform;
+                        c.parent = None;
+                    }
+                }
+                for g in &mut world.groups {
+                    if g.parent == Some(gid) {
+                        g.local = g.transform;
+                        g.parent = None;
+                    }
+                }
+                let node = world.groups.remove(gi);
+                cmds.push(Command::GroupDelete { idx: gi, node });
+            }
+            // Камеры: детей не имеют — удаляются как есть.
+            for ci in pool(&slots, cam_of).into_iter().rev() {
+                let node = world.cameras.remove(ci);
+                cmds.push(Command::CameraDelete { idx: ci, node });
+            }
+            if cmds.is_empty() {
+                return;
+            }
+            self.selected = None;
+            self.selected_group = None;
+            self.selected_camera = None;
+            self.extra_selected.clear();
+            let count = cmds.len();
+            self.push(Command::Batch { cmds });
+            world.recompute_hierarchy();
+            world.touch();
+            log::info!("удалено сущностей: {count} (мультиселект)");
+            return;
+        }
+
         // Камера (этап 21): детей не имеет — удаляется как есть.
         if let Some(ci) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
             let Some(node) = world.cameras.get(ci).cloned() else { return };
@@ -2137,46 +2366,6 @@ impl EditorSession {
             self.push(Command::GroupDelete { idx: gi, node });
             self.selected_group = None;
             log::info!("пустышка «{name}» удалена (дети отвязаны в корень)");
-            return;
-        }
-        // Мультиселект (этап 24e): есть доп. выделение — удалить ВСЕ
-        // выделенные свободные объекты одной командой Batch (по убыванию
-        // индексов: удаление старших не двигает младшие, LIFO-undo
-        // вставляет по возрастанию и восстанавливает позиции).
-        if !self.extra_selected.is_empty()
-            && self.selected_group.is_none()
-            && self.selected_camera.is_none()
-        {
-            self.gizmo_drag = None;
-            let indices = self.selected_object_indices(world);
-            let mut cmds = Vec::new();
-            for i in indices.into_iter().rev() {
-                if world.link_of(world.instances[i].id).is_some() {
-                    log::warn!(
-                        "«{}» — сущность префаба: удалите инстанс целиком (контекстное меню)",
-                        world.instances[i].name
-                    );
-                    continue;
-                }
-                let id = world.instances[i].id;
-                for c in &mut world.instances {
-                    if c.parent == Some(id) {
-                        c.local = c.instance.transform;
-                        c.parent = None;
-                    }
-                }
-                let obj = world.instances.remove(i);
-                cmds.push(Command::Delete { idx: i, obj });
-            }
-            if cmds.is_empty() {
-                return;
-            }
-            self.selected = None;
-            self.extra_selected.clear();
-            let count = cmds.len();
-            self.push(Command::Batch { cmds });
-            world.touch();
-            log::info!("удалено объектов: {count} (мультиселект)");
             return;
         }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
@@ -4117,6 +4306,79 @@ mod tests {
         assert_eq!(world.instances[1].id, id_b);
         session.redo(&mut world);
         assert_eq!(world.instances.len(), total - 3, "redo повторил");
+    }
+
+    /// Мультиселект смешанных типов (этап 25a): shift-клик по пустышке и
+    /// камере собирает их в extra_selected; пачечное удаление и копипаст
+    /// работают по всем пулам, undo/redo восстанавливают id.
+    #[test]
+    fn mixed_multiselect_delete_copy_paste() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let total = world.instances.len();
+        let groups0 = world.groups.len();
+        let cameras0 = world.cameras.len();
+
+        session.add_group(&mut world, (100.0, 100.0));
+        session.add_camera(&mut world, (100.0, 100.0));
+        let gid = world.groups.last().unwrap().id;
+        let cid = world.cameras.last().unwrap().id;
+        // Якорь — пустышка (add_camera переякорил на камеру — возвращаем).
+        session.selected_camera = None;
+        session.selected_group = Some(world.groups.len() - 1);
+
+        // Якорь — пустышка; в мультиселект собираются объект и камера.
+        session.toggle_extra_id(&world, world.instances[0].id);
+        session.toggle_extra_id(&world, cid);
+        assert_eq!(session.extra_selected.len(), 2);
+        assert!(session.extra_selected.contains(&cid));
+        // id якоря и несуществующие id не добавляются; повторный клик снимает.
+        session.toggle_extra_id(&world, gid);
+        session.toggle_extra_id(&world, 999_999);
+        assert_eq!(session.extra_selected.len(), 2);
+        session.toggle_extra_id(&world, cid);
+        assert_eq!(session.extra_selected.len(), 1);
+        session.toggle_extra_id(&world, cid);
+
+        // Удаление: пустышка (якорь) + объект + камера одним Batch.
+        session.delete_selected(&mut world);
+        assert_eq!(world.groups.len(), groups0, "пустышка удалена");
+        assert_eq!(world.cameras.len(), cameras0, "камера удалена");
+        assert_eq!(world.instances.len(), total - 1, "объект удалён");
+        assert!(session.extra_selected.is_empty());
+
+        session.undo(&mut world);
+        assert_eq!(world.groups.len(), groups0 + 1);
+        assert_eq!(world.cameras.len(), cameras0 + 1);
+        assert_eq!(world.instances.len(), total);
+        assert_eq!(world.groups.last().unwrap().id, gid, "id восстановлены");
+        assert_eq!(world.cameras.last().unwrap().id, cid);
+        session.redo(&mut world);
+        assert_eq!(world.groups.len(), groups0);
+        assert_eq!(world.cameras.len(), cameras0);
+        assert_eq!(world.instances.len(), total - 1);
+
+        // Копипаст смешанного набора: якорь-объект + пустышка.
+        session.undo(&mut world);
+        session.selected = Some(0);
+        session.selected_group = None;
+        session.selected_camera = None;
+        session.extra_selected.clear();
+        session.toggle_extra_id(&world, world.groups.last().unwrap().id);
+        session.copy_selected(&mut world);
+        assert_eq!(session.copied.len(), 2, "объект + пустышка в буфере");
+        session.paste_clipboard(&mut world);
+        assert_eq!(world.instances.len(), total + 1, "копия объекта вставлена");
+        assert_eq!(world.groups.len(), groups0 + 2, "копия пустышки вставлена");
+        assert!(world.groups.last().unwrap().name.ends_with("(копия)"));
+        assert_ne!(world.groups.last().unwrap().id, gid, "у копии новый id");
+        assert_eq!(session.selected_group, Some(world.groups.len() - 1), "якорь на последней");
+        session.undo(&mut world);
+        assert_eq!(world.groups.len(), groups0 + 1);
+        assert_eq!(world.instances.len(), total);
+        session.redo(&mut world);
+        assert_eq!(world.groups.len(), groups0 + 2);
+        assert_eq!(world.instances.len(), total + 1);
     }
 
     /// Копипаст (этап 24e): вставка даёт новые id и «(копия)», одна

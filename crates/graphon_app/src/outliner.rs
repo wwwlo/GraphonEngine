@@ -280,6 +280,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                         session.selected = None;
                         session.selected_group = None;
                         session.selected_camera = None;
+                        session.extra_selected.clear();
                     }
                 });
             });
@@ -307,13 +308,18 @@ fn draw_node(
             (
                 o.name.clone(),
                 Some(mesh_kind(world.meshes.name_of(o.instance.mesh))),
-                session.selected == Some(idx),
+                session.selected == Some(idx) || session.extra_selected.contains(&o.id),
                 o.id,
             )
         }
         OutNode::Group(gi) => {
             let g = &world.groups[gi];
-            (g.name.clone(), None, session.selected_group == Some(gi), g.id)
+            (
+                g.name.clone(),
+                None,
+                session.selected_group == Some(gi) || session.extra_selected.contains(&g.id),
+                g.id,
+            )
         }
     };
     let has_children = !children[fi].is_empty();
@@ -347,8 +353,8 @@ fn draw_node(
                 );
             }
         }
-        // Строка выбора (объект и пустышка — взаимоисключимые выделения).
-        // Shift-клик (этап 24e) — мультиселект объектов.
+        // Строка выбора. Shift-клик (этап 24e/25a) — мультиселект любых
+        // сущностей: объекты и пустышки (дерево), камеры (список ниже).
         let label = ui.selectable_label(selected, &name);
         if label.clicked() {
             let shift = ui.input(|i| i.modifiers.shift);
@@ -359,13 +365,19 @@ fn draw_node(
                     } else {
                         session.selected = Some(idx);
                         session.selected_group = None;
+                        session.selected_camera = None;
                         session.extra_selected.clear();
                     }
                 }
                 OutNode::Group(gi) => {
-                    session.selected_group = Some(gi);
-                    session.selected = None;
-                    session.extra_selected.clear();
+                    if shift {
+                        session.toggle_extra_id(world, id);
+                    } else {
+                        session.selected_group = Some(gi);
+                        session.selected = None;
+                        session.selected_camera = None;
+                        session.extra_selected.clear();
+                    }
                 }
             }
         }
@@ -414,7 +426,11 @@ fn draw_camera_row(
     ci: usize,
 ) {
     let (name, id, selected) = match world.cameras.get(ci) {
-        Some(c) => (c.name.clone(), c.id, session.selected_camera == Some(ci)),
+        Some(c) => (
+            c.name.clone(),
+            c.id,
+            session.selected_camera == Some(ci) || session.extra_selected.contains(&c.id),
+        ),
         None => return,
     };
     ui.horizontal(|ui| {
@@ -431,11 +447,17 @@ fn draw_camera_row(
             2.5,
             egui::Color32::from_rgb(0x9f, 0xd0, 0x7f),
         );
+        // Shift-клик (этап 25a) — камеры в общий мультиселект.
         let label = ui.selectable_label(selected, &name);
         if label.clicked() {
-            session.selected_camera = Some(ci);
-            session.selected = None;
-            session.selected_group = None;
+            if ui.input(|i| i.modifiers.shift) {
+                session.toggle_extra_id(world, id);
+            } else {
+                session.selected_camera = Some(ci);
+                session.selected = None;
+                session.selected_group = None;
+                session.extra_selected.clear();
+            }
         }
         if ui
             .selectable_label(false, "▶")
