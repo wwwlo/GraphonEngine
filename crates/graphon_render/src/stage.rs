@@ -88,6 +88,8 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "bloom_up", run: crate::passes::bloom::run_up },
         // Автоэкспозиция (Beautify): замер и адаптация до композита.
         Stage { name: "exposure", run: crate::passes::exposure::run },
+        // Lens flares (Beautify): anamorphic + sun ghosts, ¼-res аддитив.
+        Stage { name: "lens_flares", run: crate::passes::flares::run },
         Stage { name: "post_composite", run: crate::passes::post::run_composite },
         Stage { name: "cas_sharpen", run: crate::passes::post::run_cas },
         Stage { name: "blit_to_swapchain", run: crate::passes::blit::run },

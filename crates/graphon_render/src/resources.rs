@@ -305,6 +305,8 @@ pub struct RenderTargets {
     pub bloom_u1: TextureView,
     pub bloom_u2: TextureView,
     pub bloom_u3: TextureView,
+    /// Lens flares (Beautify): ¼-res аддитивный пасс (anamorphic + sun).
+    pub flares: TextureView,
     #[allow(dead_code)]
     keep_alive: Vec<Texture>,
 }
@@ -336,6 +338,7 @@ impl RenderTargets {
         let bloom_u2 = make_at("bloom u2", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 4, half.1 / 4));
         let bloom_u1 = make_at("bloom u1", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 2, half.1 / 2));
         let bloom_u0 = make_at("bloom u0", gbuffer_spec::LIGHT_BUFFER_FORMAT, half);
+        let flares = make_at("lens flares", gbuffer_spec::LIGHT_BUFFER_FORMAT, (half.0 / 2, half.1 / 2));
         let mut make = |label: &str, format: TextureFormat| make_at(label, format, internal);
         let light_buffer = make("light buffer", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let gbuffer0 = make("gbuffer0", gbuffer_spec::GBUFFER_FORMATS[0]);
@@ -485,6 +488,7 @@ impl RenderTargets {
             bloom_u1,
             bloom_u2,
             bloom_u3,
+            flares,
             sharpened,
             upscaled,
             ssr_miss,
@@ -561,6 +565,8 @@ struct RtGroups {
     exposure: [BindGroup; 2],
     /// DoF: [0] пари 0, [1] пари 1.
     dof: [BindGroup; 2],
+    /// Lens flares: [0] пари 0, [1] пари 1.
+    flares: [BindGroup; 2],
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -591,6 +597,7 @@ struct RtLayouts<'a> {
     bloom: &'a BindGroupLayout,
     exposure: &'a BindGroupLayout,
     dof: &'a BindGroupLayout,
+    flares: &'a BindGroupLayout,
 }
 
 /// Скомпилированный surface-вариант шейдер-графа (SG2). Ошибка валидации
@@ -656,6 +663,7 @@ pub struct FrameResources {
     bgl_bloom: BindGroupLayout,
     bgl_exposure: BindGroupLayout,
     bgl_dof: BindGroupLayout,
+    bgl_flares: BindGroupLayout,
     bgl_blit: BindGroupLayout,
     #[allow(dead_code)]
     bgl_sg_post: BindGroupLayout,
@@ -712,6 +720,7 @@ pub struct FrameResources {
     pub bloom_up_pipeline: RenderPipeline,
     pub exposure_pipeline: ComputePipeline,
     pub dof_pipeline: RenderPipeline,
+    pub flares_pipeline: RenderPipeline,
     pub decal_pipeline: RenderPipeline,
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
     pub fog_apply_pipeline: RenderPipeline,
@@ -1146,6 +1155,7 @@ impl FrameResources {
                 color_tex(12, true), // gi_applied (сцена + indirect, полное разрешение)
                 color_tex(14, true), // pt_display_pol_b (пост-полировка, флаг shadows.w)
                 color_tex(16, true), // bloom up0 (½-res, пост-стек Beautify)
+                color_tex(18, true), // lens flares (¼-res, адд до тонмапа)
                 BindGroupLayoutEntry {
                     binding: 17,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1291,6 +1301,21 @@ impl FrameResources {
         // DoF v1: выход TAA + главная глубина + сэмплер.
         let bgl_dof = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl dof"),
+            entries: &[
+                color_tex(0, true),
+                depth_tex(1),
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        // Lens flares: выход TAA + глубина + сэмплер.
+        let bgl_flares = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl flares"),
             entries: &[
                 color_tex(0, true),
                 depth_tex(1),
@@ -2331,6 +2356,30 @@ impl FrameResources {
             cache: None,
         });
 
+        // Lens flares (Beautify): anamorphic + sun ghosts/galo, ¼-res.
+        let flares_shader =
+            shader(device, "flares.wgsl", include_str!("../../../shaders/flares.wgsl"));
+        let flares_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("lens flares"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_flares)])),
+            vertex: fullscreen_vertex_state(&flares_shader),
+            fragment: Some(FragmentState {
+                module: &flares_shader,
+                entry_point: Some("fs_flares"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Декаль: blend по альфе в GBuffer0, остальные MRT не трогает.
         let decal_alpha = BlendState {
             color: BlendComponent {
@@ -3209,6 +3258,7 @@ impl FrameResources {
                 bloom: &bgl_bloom,
                 exposure: &bgl_exposure,
                 dof: &bgl_dof,
+                flares: &bgl_flares,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -3238,6 +3288,7 @@ impl FrameResources {
             bgl_bloom,
             bgl_exposure,
             bgl_dof,
+            bgl_flares,
             bgl_blit,
             bgl_sg_post,
             bgl_ssao,
@@ -3277,6 +3328,7 @@ impl FrameResources {
             bloom_up_pipeline,
             exposure_pipeline,
             dof_pipeline,
+            flares_pipeline,
             blit_pipeline,
             ssao_pipeline,
             taa_pipeline,
@@ -3419,6 +3471,7 @@ impl FrameResources {
             bloom,
             exposure,
             dof,
+            flares,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
@@ -3598,6 +3651,7 @@ impl FrameResources {
             pt_display: &'a TextureView,
             pt_display_pol: &'a TextureView,
             bloom: &'a TextureView,
+            flares: &'a TextureView,
             linear: &'a Sampler,
             exposure_state: &'a Buffer,
         ) -> Vec<BindGroupEntry<'a>> {
@@ -3617,6 +3671,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 11, resource: tex(pt_display) },
                 BindGroupEntry { binding: 14, resource: tex(pt_display_pol) },
                 BindGroupEntry { binding: 16, resource: tex(bloom) },
+                BindGroupEntry { binding: 18, resource: tex(flares) },
                 BindGroupEntry { binding: 17, resource: exposure_state.as_entire_binding() },
             ]
         }
@@ -3640,6 +3695,7 @@ impl FrameResources {
                 &rt.pt_display,
                 &rt.pt_display_pol_b,
                 &rt.bloom_u0,
+                &rt.flares,
                 linear,
                 exposure_buffer,
             ),
@@ -3662,6 +3718,7 @@ impl FrameResources {
                 &rt.pt_display,
                 &rt.pt_display_pol_b,
                 &rt.bloom_u0,
+                &rt.flares,
                 linear,
                 exposure_buffer,
             ),
@@ -3726,6 +3783,19 @@ impl FrameResources {
                 layout: dof,
                 entries: &[
                     BindGroupEntry { binding: 0, resource: tex(&dof_src[p]) },
+                    BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
+                    BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
+                ],
+            })
+        });
+        // Lens flares: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
+        let flares_src = [&rt.taa_b, &rt.taa_a];
+        let flares_groups: [BindGroup; 2] = std::array::from_fn(|p| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("flares"),
+                layout: flares,
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: tex(&flares_src[p]) },
                     BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
                     BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
                 ],
@@ -3873,6 +3943,7 @@ impl FrameResources {
             bloom_up: bloom_up_groups,
             exposure: exposure_groups,
             dof: dof_groups,
+            flares: flares_groups,
         }
     }
 
@@ -4450,6 +4521,7 @@ impl FrameResources {
                     bloom: &self.bgl_bloom,
                     exposure: &self.bgl_exposure,
                     dof: &self.bgl_dof,
+                    flares: &self.bgl_flares,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -5136,6 +5208,11 @@ impl FrameResources {
     /// DoF: группа по паритету (источник — выход TAA + глубина).
     pub fn dof_group(&self, parity: u32) -> &BindGroup {
         &self.groups.dof[parity as usize]
+    }
+
+    /// Lens flares: группа по паритету.
+    pub fn flares_group(&self, parity: u32) -> &BindGroup {
+        &self.groups.flares[parity as usize]
     }
 
     /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..5] мипы.

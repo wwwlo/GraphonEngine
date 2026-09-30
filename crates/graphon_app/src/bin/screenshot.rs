@@ -169,6 +169,14 @@ fn main() {
         if let Ok(v) = std::env::var("GRAPHON_DOF_FOCUS") {
             world.post.dof_focus_dist = v.parse::<f32>().unwrap_or(8.0);
         }
+        // GRAPHON_FLARES=N — сила sun lens flares; GRAPHON_ANAMORPHIC=N —
+        // сила горизонтального стрейча.
+        if let Ok(v) = std::env::var("GRAPHON_FLARES") {
+            world.post.flare_intensity = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_ANAMORPHIC") {
+            world.post.anamorphic_intensity = v.parse::<f32>().unwrap_or(0.0);
+        }
         // GRAPHON_AUTOEXPOSURE=1 — автоэкспозиция (0 = ручная, дефолт).
         if let Ok(v) = std::env::var("GRAPHON_AUTOEXPOSURE") {
             world.post.auto_exposure = v.parse::<f32>().unwrap_or(0.0);

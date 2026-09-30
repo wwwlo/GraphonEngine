@@ -18,6 +18,7 @@ pub mod passes {
     pub mod bloom;
     pub mod dof;
     pub mod exposure;
+    pub mod flares;
     pub mod cull;
     pub mod decals;
     pub mod forward;
@@ -86,6 +87,7 @@ mod tests {
                 "bloom_down",
                 "bloom_up",
                 "exposure",
+                "lens_flares",
                 "post_composite",
                 "cas_sharpen",
                 "blit_to_swapchain",

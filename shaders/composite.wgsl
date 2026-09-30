@@ -29,6 +29,8 @@ struct ExposureState {
     pad2: f32,
 }
 @group(1) @binding(17) var<storage, read> exposure_state: ExposureState;
+// Lens flares (¼-res): anamorphic + sun ghosts, адд в HDR до тонмапа.
+@group(1) @binding(18) var flare_tex: texture_2d<f32>;
 
 // ACES fitted (Stephen Hill, fit for RRT+ODT). Аргументы mat3x3f — столбцы
 // GLSL-листинга Hill: сумма столбцов = (1,1,1), серое остаётся серым на всех
@@ -159,6 +161,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         }
         var hdr_px = sample_hdr_ca(uv);
         hdr_px += textureSampleLevel(bloom_tex, linear_sampler, uv, 0.0).rgb * post.bloom.z;
+        hdr_px += textureSampleLevel(flare_tex, linear_sampler, uv, 0.0).rgb;
 
         var look = apply_daltonize(apply_purkinje(apply_grade(tonemap_aces(hdr_px * exposure))));
         if (post.fx.y > 0.0) {
