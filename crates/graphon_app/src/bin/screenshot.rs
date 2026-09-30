@@ -161,6 +161,14 @@ fn main() {
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
         }
+        // GRAPHON_DOF=N — макс. CoC в пикселях (0 = выкл), GRAPHON_DOF_FOCUS
+        // — дистанция фокуса в мировых единицах.
+        if let Ok(v) = std::env::var("GRAPHON_DOF") {
+            world.post.dof_max_coc = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_DOF_FOCUS") {
+            world.post.dof_focus_dist = v.parse::<f32>().unwrap_or(8.0);
+        }
         // GRAPHON_AUTOEXPOSURE=1 — автоэкспозиция (0 = ручная, дефолт).
         if let Ok(v) = std::env::var("GRAPHON_AUTOEXPOSURE") {
             world.post.auto_exposure = v.parse::<f32>().unwrap_or(0.0);

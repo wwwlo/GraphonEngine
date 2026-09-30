@@ -80,6 +80,8 @@ pub fn default_stages() -> Vec<Stage> {
         // Шейдер-графы пост-обработки (SG4): цепочка fullscreen-пассов над
         // HDR до тонмапа; последний пишет light_buffer — composite как раньше.
         Stage { name: "shader_post", run: crate::passes::post::run_shader_post },
+        // DoF v1 (Beautify): CoC-размытие выхода TAA (readback через post_a).
+        Stage { name: "dof", run: crate::passes::dof::run },
         // Bloom (Beautify): пирамида из выхода TAA/шейдер-графов, адд —
         // в композите до тонмапа.
         Stage { name: "bloom_down", run: crate::passes::bloom::run_down },

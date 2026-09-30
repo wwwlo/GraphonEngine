@@ -559,6 +559,8 @@ struct RtGroups {
     bloom_up: [BindGroup; 4],
     /// Автоэкспозиция: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
     exposure: [BindGroup; 2],
+    /// DoF: [0] пари 0, [1] пари 1.
+    dof: [BindGroup; 2],
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -588,6 +590,7 @@ struct RtLayouts<'a> {
     particles: &'a BindGroupLayout,
     bloom: &'a BindGroupLayout,
     exposure: &'a BindGroupLayout,
+    dof: &'a BindGroupLayout,
 }
 
 /// Скомпилированный surface-вариант шейдер-графа (SG2). Ошибка валидации
@@ -652,6 +655,7 @@ pub struct FrameResources {
     bgl_composite: BindGroupLayout,
     bgl_bloom: BindGroupLayout,
     bgl_exposure: BindGroupLayout,
+    bgl_dof: BindGroupLayout,
     bgl_blit: BindGroupLayout,
     #[allow(dead_code)]
     bgl_sg_post: BindGroupLayout,
@@ -707,6 +711,7 @@ pub struct FrameResources {
     pub bloom_down_pipeline: RenderPipeline,
     pub bloom_up_pipeline: RenderPipeline,
     pub exposure_pipeline: ComputePipeline,
+    pub dof_pipeline: RenderPipeline,
     pub decal_pipeline: RenderPipeline,
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
     pub fog_apply_pipeline: RenderPipeline,
@@ -1278,6 +1283,21 @@ impl FrameResources {
                         has_dynamic_offset: false,
                         min_binding_size: BufferSize::new(16),
                     },
+                    count: None,
+                },
+            ],
+        });
+
+        // DoF v1: выход TAA + главная глубина + сэмплер.
+        let bgl_dof = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl dof"),
+            entries: &[
+                color_tex(0, true),
+                depth_tex(1),
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -2287,6 +2307,30 @@ impl FrameResources {
             cache: None,
         });
 
+        // DoF v1 (Beautify «Blur»): CoC-размытие выхода TAA.
+        let dof_shader =
+            shader(device, "dof.wgsl", include_str!("../../../shaders/dof.wgsl"));
+        let dof_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("dof"),
+            layout: Some(&pl(&[Some(&bgl_frame), Some(&bgl_dof)])),
+            vertex: fullscreen_vertex_state(&dof_shader),
+            fragment: Some(FragmentState {
+                module: &dof_shader,
+                entry_point: Some("fs_dof"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Декаль: blend по альфе в GBuffer0, остальные MRT не трогает.
         let decal_alpha = BlendState {
             color: BlendComponent {
@@ -3164,6 +3208,7 @@ impl FrameResources {
                 particles: &bgl_particles,
                 bloom: &bgl_bloom,
                 exposure: &bgl_exposure,
+                dof: &bgl_dof,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -3192,6 +3237,7 @@ impl FrameResources {
             bgl_composite,
             bgl_bloom,
             bgl_exposure,
+            bgl_dof,
             bgl_blit,
             bgl_sg_post,
             bgl_ssao,
@@ -3230,6 +3276,7 @@ impl FrameResources {
             bloom_down_pipeline,
             bloom_up_pipeline,
             exposure_pipeline,
+            dof_pipeline,
             blit_pipeline,
             ssao_pipeline,
             taa_pipeline,
@@ -3371,6 +3418,7 @@ impl FrameResources {
             particles: particles_bgl,
             bloom,
             exposure,
+            dof,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
@@ -3670,6 +3718,19 @@ impl FrameResources {
                 ],
             })
         });
+        // DoF: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
+        let dof_src = [&rt.taa_b, &rt.taa_a];
+        let dof_groups: [BindGroup; 2] = std::array::from_fn(|p| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("dof"),
+                layout: dof,
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: tex(&dof_src[p]) },
+                    BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
+                    BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
+                ],
+            })
+        });
         let blit = device.create_bind_group(&BindGroupDescriptor {
             label: Some("blit group"),
             layout: blit_layout,
@@ -3811,6 +3872,7 @@ impl FrameResources {
             bloom_down: bloom_down_groups,
             bloom_up: bloom_up_groups,
             exposure: exposure_groups,
+            dof: dof_groups,
         }
     }
 
@@ -4387,6 +4449,7 @@ impl FrameResources {
                     particles: &self.bgl_particles,
                     bloom: &self.bgl_bloom,
                     exposure: &self.bgl_exposure,
+                    dof: &self.bgl_dof,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -5068,6 +5131,11 @@ impl FrameResources {
     /// Автоэкспозиция: группа по паритету (источник — выход TAA).
     pub fn exposure_group(&self, parity: u32) -> &BindGroup {
         &self.groups.exposure[parity as usize]
+    }
+
+    /// DoF: группа по паритету (источник — выход TAA + глубина).
+    pub fn dof_group(&self, parity: u32) -> &BindGroup {
+        &self.groups.dof[parity as usize]
     }
 
     /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..5] мипы.

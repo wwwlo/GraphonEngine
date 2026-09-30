@@ -16,6 +16,7 @@ pub mod preview;
 pub mod passes {
     pub mod blit;
     pub mod bloom;
+    pub mod dof;
     pub mod exposure;
     pub mod cull;
     pub mod decals;
@@ -81,6 +82,7 @@ mod tests {
                 "taa",
                 "path_trace",
                 "shader_post",
+                "dof",
                 "bloom_down",
                 "bloom_up",
                 "exposure",
