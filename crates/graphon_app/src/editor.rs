@@ -128,6 +128,12 @@ pub struct EditorSession {
     pub main_open: bool,
     /// Плавающее окно «История» показано (иконка справа).
     pub history_open: bool,
+    /// Плавающее окно «Освещение» показано (иконка справа).
+    pub lights_open: bool,
+    /// Плавающее окно «Звук» показано (иконка справа).
+    pub sound_open: bool,
+    /// Плавающее окно «Анимация» показано (иконка справа).
+    pub anim_open: bool,
     /// Сетка земли (этап 24a): показ в редакторе и шаг — он же шаг снапа
     /// переноса (Ctrl). В Play сетка не рисуется.
     pub show_grid: bool,
@@ -217,6 +223,9 @@ impl EditorUi {
                 details: crate::details::Details::new(),
                 main_open: true,
                 history_open: true,
+                lights_open: true,
+                sound_open: true,
+                anim_open: true,
                 show_grid: true,
                 grid_step: 1.0,
                 anim_object: None,
@@ -331,7 +340,7 @@ impl EditorUi {
             // поверх панели забирает клики в своём углу.
             crate::outliner::toggle_ui(ctx, session);
             crate::details::toggle_ui(ctx, session);
-            // Иконки плавающих окон (правый край, под «Иерархией»).
+            // Иконки плавающих окон и панелей (правый край, под «Иерархией»).
             window_toggles_ui(ctx, session);
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
@@ -490,6 +499,9 @@ impl EditorUi {
                     ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
                     ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
                     ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
+                    ui.checkbox(&mut session.lights_open, "Освещение");
+                    ui.checkbox(&mut session.sound_open, "Звук");
+                    ui.checkbox(&mut session.anim_open, "Анимация");
                     ui.checkbox(&mut session.behavior_editor_open, "Визуальный скрипт");
                     // Физика (этап 22): гравитация Play — правки напрямую
                     // + touch (как огни, этап 6); тела считаются в Play.
@@ -641,7 +653,10 @@ impl EditorUi {
             // «время суток»), заполняющий свет и точечные огни сцены
             // (кап 32). Любая правка двигает scene_version — PT/GI-накопитель
             // честно сбрасывается, гостинга нет.
+            // Видимость — иконка справа (крестик окна пишет флаг обратно).
+            let mut lights_open = session.lights_open;
             egui::Window::new("Освещение")
+                .open(&mut lights_open)
                 .collapsible(false)
                 .default_width(250.0)
                 .default_pos([560.0, 24.0])
@@ -752,11 +767,15 @@ impl EditorUi {
                         world.touch();
                     }
                 });
+            session.lights_open = lights_open;
 
             // Звук (этап 11c): глобальные настройки (громкость/доплер,
             // реверб-пресет, эхо) + эмиттеры сцены. Правки — через undo
             // (Command::AudioSettings / Command::Emitter), как у огней.
+            // Видимость — иконка справа (крестик окна пишет флаг обратно).
+            let mut sound_open = session.sound_open;
             egui::Window::new("Звук")
+                .open(&mut sound_open)
                 .collapsible(false)
                 .default_width(250.0)
                 .default_pos([560.0, 540.0])
@@ -868,11 +887,15 @@ impl EditorUi {
                         world.touch();
                     }
                 });
+            session.sound_open = sound_open;
 
             // Анимация (этап 13d): плейбек скин-объектов — выбор объекта,
             // клипы (play/stop с фейдом), скорость играющих. Плейбек —
             // состояние времени (как pulse огней): в undo не входит.
+            // Видимость — иконка справа (крестик окна пишет флаг обратно).
+            let mut anim_open = session.anim_open;
             egui::Window::new("Анимация")
+                .open(&mut anim_open)
                 .collapsible(false)
                 .default_width(280.0)
                 .default_pos([860.0, 60.0])
@@ -957,6 +980,7 @@ impl EditorUi {
                         }
                     }
                 });
+            session.anim_open = anim_open;
 
             // Частицы (этап 17e): плавающее окно со списком систем,
             // параметрами и редактором кривых.
@@ -4279,7 +4303,7 @@ const WINDOW_TOGGLE_GHOST: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x8e, 0
 const WINDOW_TOGGLE_HOVER: egui::Color32 = egui::Color32::from_rgb(0x37, 0x39, 0x3d);
 
 /// Столбик иконок справа (под иконкой «Иерархии»): показ/скрытие плавающих
-/// окон «GraphonEngine» и «История». Area — после всех панелей, поверх.
+/// окон и док-панелей. Area — после всех панелей, поверх.
 fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
     egui::Area::new(egui::Id::new("window_toggles"))
         .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 36.0))
@@ -4314,6 +4338,47 @@ fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
             }
             if toggle(ui, session.particles_open, "Частицы", &paint_particles_icon) {
                 session.particles_open = !session.particles_open;
+            }
+            if toggle(
+                ui,
+                session.shader_editor_open,
+                "Шейдер-граф (Ctrl+G)",
+                &paint_shader_graph_icon,
+            ) {
+                session.shader_editor_open = !session.shader_editor_open;
+                if session.shader_editor_open && session.shader_editing.is_none() {
+                    // Без ассета — новый граф (как Ctrl+G).
+                    session.shader_editing = Some(String::new());
+                }
+            }
+            if toggle(
+                ui,
+                session.behavior_editor_open,
+                "Визуальный скрипт",
+                &paint_behavior_icon,
+            ) {
+                session.behavior_editor_open = !session.behavior_editor_open;
+                if session.behavior_editor_open && session.behavior_editing.is_none() {
+                    // Без ассета — новый граф поведения.
+                    session.behavior_editing = Some(String::new());
+                }
+            }
+            if toggle(ui, session.lights_open, "Освещение", &paint_lights_icon) {
+                session.lights_open = !session.lights_open;
+            }
+            if toggle(ui, session.sound_open, "Звук", &paint_sound_icon) {
+                session.sound_open = !session.sound_open;
+            }
+            if toggle(ui, session.anim_open, "Анимация", &paint_anim_icon) {
+                session.anim_open = !session.anim_open;
+            }
+            if toggle(
+                ui,
+                session.browser.open,
+                "Ассеты (Ctrl+B)",
+                &paint_browser_icon,
+            ) {
+                session.browser.open = !session.browser.open;
             }
         });
 }
@@ -4361,6 +4426,130 @@ fn paint_history_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
         [c, egui::pos2(c.x + 3.5, c.y + 1.5)],
         egui::Stroke::new(1.5, color),
     ));
+}
+
+/// «Шейдер-граф»: три узла, связанные рёбрами (выходной — контуром).
+fn paint_shader_graph_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let c = rect.center();
+    let a = egui::pos2(c.x - 5.5, c.y - 4.5);
+    let b = egui::pos2(c.x - 5.5, c.y + 4.5);
+    let d = egui::pos2(c.x + 5.5, c.y);
+    p.add(egui::Shape::line_segment(
+        [a, d],
+        egui::Stroke::new(1.5, color),
+    ));
+    p.add(egui::Shape::line_segment(
+        [b, d],
+        egui::Stroke::new(1.5, color),
+    ));
+    p.circle_filled(a, 2.5, color);
+    p.circle_filled(b, 2.5, color);
+    p.circle_stroke(d, 3.5, egui::Stroke::new(1.5, color));
+}
+
+/// «Визуальный скрипт»: блок-схема — рамка исполнения со стрелкой в узел.
+fn paint_behavior_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let c = rect.center();
+    let body =
+        egui::Rect::from_center_size(egui::pos2(c.x - 3.5, c.y), egui::vec2(8.0, 12.0));
+    p.rect_stroke(body, 2.0, egui::Stroke::new(1.5, color), egui::StrokeKind::Inside);
+    p.add(egui::Shape::line_segment(
+        [egui::pos2(body.right(), c.y), egui::pos2(c.x + 6.5, c.y)],
+        egui::Stroke::new(1.5, color),
+    ));
+    p.circle_filled(egui::pos2(c.x + 6.5, c.y), 2.0, color);
+}
+
+/// «Освещение»: солнце — диск и восемь лучей.
+fn paint_lights_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let c = rect.center();
+    p.circle_filled(c, 3.5, color);
+    for i in 0..8 {
+        let (s, co) = (i as f32 * std::f32::consts::TAU / 8.0).sin_cos();
+        p.add(egui::Shape::line_segment(
+            [
+                c + egui::vec2(co * 5.5, s * 5.5),
+                c + egui::vec2(co * 8.0, s * 8.0),
+            ],
+            egui::Stroke::new(1.5, color),
+        ));
+    }
+}
+
+/// «Звук»: динамик — корпус, рупор и две волны (уголки).
+fn paint_sound_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let c = rect.center();
+    // Корпус и рупор двумя выпуклыми фигурами: общий контур вогнут.
+    p.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(c.x - 7.0, c.y - 3.0),
+            egui::pos2(c.x - 3.0, c.y + 3.0),
+        ),
+        1.0,
+        color,
+    );
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x - 3.0, c.y - 3.0),
+            egui::pos2(c.x + 1.0, c.y - 7.0),
+            egui::pos2(c.x + 1.0, c.y + 7.0),
+            egui::pos2(c.x - 3.0, c.y + 3.0),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    let wave = |p: &egui::Painter, dx: f32, dy: f32| {
+        p.add(egui::Shape::line(
+            vec![
+                egui::pos2(c.x + dx, c.y - dy),
+                egui::pos2(c.x + dx + 2.0, c.y),
+                egui::pos2(c.x + dx, c.y + dy),
+            ],
+            egui::Stroke::new(1.5, color),
+        ));
+    };
+    wave(p, 3.0, 2.5);
+    wave(p, 6.0, 4.5);
+}
+
+/// «Анимация»: кадр плёнки с треугольником плейбека.
+fn paint_anim_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let c = rect.center();
+    let body = rect.shrink(4.0);
+    p.rect_stroke(body, 2.0, egui::Stroke::new(1.5, color), egui::StrokeKind::Inside);
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x - 2.0, c.y - 4.0),
+            egui::pos2(c.x - 2.0, c.y + 4.0),
+            egui::pos2(c.x + 5.0, c.y),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
+/// «Ассеты»: папка — язычок и корпус (двумя прямоугольниками).
+fn paint_browser_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let c = rect.center();
+    p.rect_filled(
+        egui::Rect::from_min_size(egui::pos2(c.x - 7.0, c.y - 6.0), egui::vec2(6.0, 3.5)),
+        1.0,
+        color,
+    );
+    p.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(c.x - 7.0, c.y - 4.0),
+            egui::pos2(c.x + 7.0, c.y + 6.0),
+        ),
+        1.0,
+        color,
+    );
 }
 
 #[cfg(test)]
@@ -4620,6 +4809,9 @@ mod tests {
             details: crate::details::Details::new(),
             main_open: true,
             history_open: true,
+            lights_open: true,
+            sound_open: true,
+            anim_open: true,
             show_grid: true,
             grid_step: 1.0,
             anim_object: None,
