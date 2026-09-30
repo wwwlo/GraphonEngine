@@ -25,16 +25,19 @@ pub enum DebugCategory {
     Gi,
     /// Трассировка webray: непрямое освещение и полный path tracer.
     Tracing,
+    /// Пост-стек (Beautify): bloom и будущие буферы эффектов.
+    Post,
 }
 
 impl DebugCategory {
     /// Порядок обхода клавишей `B`.
-    pub const ALL: [DebugCategory; 5] = [
+    pub const ALL: [DebugCategory; 6] = [
         DebugCategory::Frame,
         DebugCategory::Geometry,
         DebugCategory::Shadows,
         DebugCategory::Gi,
         DebugCategory::Tracing,
+        DebugCategory::Post,
     ];
 
     /// Короткое русское имя для заголовка окна.
@@ -45,6 +48,7 @@ impl DebugCategory {
             DebugCategory::Shadows => "Тени",
             DebugCategory::Gi => "GI",
             DebugCategory::Tracing => "Трассировка",
+            DebugCategory::Post => "Пост",
         }
     }
 
@@ -56,6 +60,7 @@ impl DebugCategory {
             DebugCategory::Shadows => "shadows",
             DebugCategory::Gi => "gi",
             DebugCategory::Tracing => "tracing",
+            DebugCategory::Post => "post",
         }
     }
 
@@ -83,6 +88,7 @@ impl DebugCategory {
                 DebugView::GiRaw,
             ],
             DebugCategory::Tracing => &[DebugView::Indirect, DebugView::PathTrace],
+            DebugCategory::Post => &[DebugView::Bloom],
         }
     }
 
@@ -132,11 +138,14 @@ pub enum DebugView {
     /// Path-трассировщик (webray-style): прогрессивное накопление, тени и
     /// затенение из light transport. Сходимость при неподвижной камере.
     PathTrace,
+    // --- Пост-стек (mode 19) ---
+    /// Bloom-пирамида (выход up0) — GPU-дебаг порога/цепочки пост-стека.
+    Bloom,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 19] = [
+    pub const ALL: [DebugView; 20] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -161,6 +170,8 @@ impl DebugView {
         // Трассировка
         DebugView::Indirect,
         DebugView::PathTrace,
+        // Пост-стек
+        DebugView::Bloom,
     ];
 
     /// Группа режима.
@@ -181,6 +192,7 @@ impl DebugView {
             | DebugView::GiIndirect
             | DebugView::GiRaw => DebugCategory::Gi,
             DebugView::Indirect | DebugView::PathTrace => DebugCategory::Tracing,
+            DebugView::Bloom => DebugCategory::Post,
         }
     }
 
@@ -207,6 +219,7 @@ impl DebugView {
             DebugView::GiRaw => 16,
             DebugView::Indirect => 17,
             DebugView::PathTrace => 18,
+            DebugView::Bloom => 19,
         }
     }
 
@@ -232,6 +245,7 @@ impl DebugView {
             DebugView::GiRaw => "GI: вклад без 3×3-фильтра",
             DebugView::Indirect => "webray-непрямое (MC-накопление)",
             DebugView::PathTrace => "path tracer (эталон)",
+            DebugView::Bloom => "bloom-пирамида (up0)",
         }
     }
 
@@ -296,6 +310,7 @@ impl DebugView {
             DebugView::Ssao => "ssao",
             DebugView::Velocity => "velocity",
             DebugView::MaterialMask => "material_mask",
+            DebugView::Bloom => "bloom",
             DebugView::Depth => "depth",
             DebugView::Normals => "normals",
             DebugView::MetalF0 => "metal_f0",
@@ -330,7 +345,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 19);
+        assert_eq!(DebugView::ALL.len(), 20);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

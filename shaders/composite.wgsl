@@ -265,6 +265,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         let raw = textureSampleLevel(pt_display, linear_sampler, in.uv, 0).rgb;
         let pol = textureSampleLevel(pt_display_pol, linear_sampler, in.uv, 0).rgb;
         color = tonemap_aces(select(raw, pol, frame.shadows.w > 0.5) * exposure);
+    } else if (mode == 19) {
+        // bloom (Кадр): пирамида up0 через ACES — дебаг порога/цепочки.
+        color = tonemap_aces(textureSampleLevel(bloom_tex, linear_sampler, in.uv, 0.0).rgb * exposure * 2.0);
     } else if (mode == 18) {
         // path_trace (Трассировка): сойдшийся кадр path-трассировщика — тот же
         // тонмаппинг с грейд/Purkinje/Daltonize/виньеткой, что и final (без
