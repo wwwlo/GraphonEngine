@@ -169,6 +169,11 @@ fn main() {
         if let Ok(v) = std::env::var("GRAPHON_DOF_FOCUS") {
             world.post.dof_focus_dist = v.parse::<f32>().unwrap_or(8.0);
         }
+        // GRAPHON_GODRAYS=N — множитель солнечного инскаттера тумана
+        // (0 = выкл, 1 = физичный дефолт; >1 — усиленные шахты).
+        if let Ok(v) = std::env::var("GRAPHON_GODRAYS") {
+            world.post.godrays_strength = v.parse::<f32>().unwrap_or(1.0);
+        }
         // GRAPHON_FLARES=N — сила sun lens flares; GRAPHON_ANAMORPHIC=N —
         // сила горизонтального стрейча.
         if let Ok(v) = std::env::var("GRAPHON_FLARES") {

@@ -48,10 +48,25 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
             let uv_tile = vec2f(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5) * 0.5
                 + cascade_tile(idx);
             let z_ref = pos.z + 0.0015;
-            let shadow = textureSampleCompareLevel(shadow_atlas, shadow_sampler, uv_tile, z_ref);
+
+            // God rays (Beautify): 8 сэмплов CSM с хэш-смещениями ±1.5 текселя,
+            // интерливинг по фрокселю и кадру (TAA после тумана глушит шум) —
+            // мягкие шахты вместо точечного сэмпла. Сила множит только
+            // солнечный инскаттер (post.godrays.x: 0 = выкл, 1 = физичный).
+            let tile_px = f32(textureDimensions(shadow_atlas).x) * 0.5;
+            let spread = 3.0 / tile_px;
+            var shadow = 0.0;
+            let seed = f32(gid.x) * 13.73 + f32(gid.y) * 7.31 + f32(gid.z) * 3.17;
+            for (var s = 0; s < 8; s++) {
+                let h1 = hash12(vec2f(seed + f32(s) * 5.77, f32(frame.shadows.y) + f32(s)));
+                let h2 = hash12(vec2f(seed * 1.71 - f32(s) * 2.93, f32(frame.shadows.y) * 1.31 + f32(s) * 4.1));
+                let jitter = (vec2f(h1, h2) - vec2f(0.5)) * spread;
+                shadow += textureSampleCompareLevel(shadow_atlas, shadow_sampler, uv_tile + jitter, z_ref);
+            }
+            shadow /= 8.0;
 
             // Изотропная фаза (HG с g=0 усредняет солнце на 0.25).
-            scatter += frame.sun_color.rgb * frame.sun_dir.w * 0.25 * shadow;
+            scatter += frame.sun_color.rgb * frame.sun_dir.w * 0.25 * shadow * post.godrays.x;
         }
 
         // Полусферный ambient.
