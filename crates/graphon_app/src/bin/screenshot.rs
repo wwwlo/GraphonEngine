@@ -172,6 +172,29 @@ fn main() {
         if let Ok(v) = std::env::var("GRAPHON_DALTONIZE") {
             world.post.daltonize = v.parse::<f32>().unwrap_or(0.0);
         }
+        // Оптика финала (Beautify): CA, зерно, пикселизация, полосы,
+        // пресеты зрения, рамка.
+        if let Ok(v) = std::env::var("GRAPHON_CA") {
+            world.post.ca_strength = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_GRAIN") {
+            world.post.grain_intensity = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_PIXELATE") {
+            world.post.pixelate = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_BANDS") {
+            world.post.bands = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_NV") {
+            world.post.night_vision = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_THERMAL") {
+            world.post.thermal = v.parse::<f32>().unwrap_or(0.0);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_FRAME") {
+            world.post.frame_width = v.parse::<f32>().unwrap_or(0.0);
+        }
         // GRAPHON_GI_MODE=webray|ssrtgi|off — прямой выбор непрямого
         // осветителя (parные флаги ниже — совместимость).
         if let Ok(mode) = std::env::var("GRAPHON_GI_MODE") {

@@ -235,7 +235,7 @@ fn build_post_params(p: &crate::snapshot::PostSettingsSnapshot) -> Vec<f32> {
     v4(&mut u, p.vignette_strength, p.vignette_roundness, p.vignette_softness, 0.0);
     v4(&mut u, p.vignette_color[0], p.vignette_color[1], p.vignette_color[2], 0.0);
     v4(&mut u, p.purkinje, p.purkinje_threshold, p.daltonize, 0.0);
-    v4(&mut u, p.bands, p.night_vision, p.thermal, 0.0);
+    v4(&mut u, p.bands, p.night_vision, p.thermal, p.frame_width);
     v4(&mut u, p.godrays_strength, 0.0, 0.0, 0.0);
     debug_assert_eq!(u.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
     u

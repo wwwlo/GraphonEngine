@@ -163,10 +163,11 @@ pub struct PostSettingsSnapshot {
     pub purkinje: f32,
     pub purkinje_threshold: f32,
     pub daltonize: f32,
-    // Прочее (21d): кинополосы, пресеты ночного/теплового зрения.
+    // Прочее (21d): кинополосы, пресеты ночного/теплового зрения, рамка.
     pub bands: f32,
     pub night_vision: f32,
     pub thermal: f32,
+    pub frame_width: f32,
     // God rays (21h): множитель солнечного инскаттера тумана (нейтраль 1.0).
     pub godrays_strength: f32,
 }
@@ -215,6 +216,7 @@ impl Default for PostSettingsSnapshot {
             bands: 0.0,
             night_vision: 0.0,
             thermal: 0.0,
+            frame_width: 0.0,
             godrays_strength: 1.0,
         }
     }

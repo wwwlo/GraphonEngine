@@ -63,7 +63,7 @@ struct PostParams {
     vignette: vec4f,     // strength, roundness, softness
     vignette_col: vec4f, // r, g, b
     creative: vec4f,     // purkinje, purkinje_threshold, daltonize
-    fx: vec4f,           // bands, nightvision, thermal
+    fx: vec4f,           // bands, nightvision, thermal, frame_width
     godrays: vec4f,      // strength, fog_volume_count
 }
 

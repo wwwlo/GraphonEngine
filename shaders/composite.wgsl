@@ -89,6 +89,46 @@ fn apply_daltonize(color: vec3f) -> vec3f {
     return mix(color, fixed, post.creative.z);
 }
 
+// === Оптика финального прохода (Beautify) ===================================
+// (hash12 — из common.wgsl: зерно стабильно, без времени в сиде.)
+
+// Хроматическая аберрация: пер-канальный радиальный сдвиг по радиусу²
+// (волновая модель Beautify упрощена до RGB-сдвига); 0 — чистая выборка.
+fn sample_hdr_ca(uv: vec2f) -> vec3f {
+    let k = post.optics.x;
+    if (k <= 0.0) {
+        return textureSampleLevel(light_buffer, linear_sampler, uv, 0.0).rgb;
+    }
+    let off = (uv - 0.5) * (k * dot(uv - 0.5, uv - 0.5));
+    var c: vec3f;
+    c.r = textureSampleLevel(light_buffer, linear_sampler, uv - off, 0.0).r;
+    c.g = textureSampleLevel(light_buffer, linear_sampler, uv, 0.0).g;
+    c.b = textureSampleLevel(light_buffer, linear_sampler, uv + off, 0.0).b;
+    return c;
+}
+
+// Ночное зрение: усиление слабого света, зелёный фосфор, строчки развёртки.
+fn night_vision(hdr: vec3f, uv: vec2f) -> vec3f {
+    let l = dot(hdr, vec3f(0.2126, 0.7152, 0.0722));
+    var c = vec3f(0.15, 1.0, 0.3) * pow(max(l, 0.0), 0.5) * 3.0;
+    c *= 0.85 + 0.15 * sin(uv.y * 720.0);
+    c *= 0.9 + 0.2 * (hash12(uv * 512.0) - 0.5);
+    return tonemap_aces(c);
+}
+
+// Тепловизор: яркость → градиент синий→красный + строчки (экранная
+// дисторсия — вне v1).
+fn thermal_vision(hdr: vec3f, uv: vec2f) -> vec3f {
+    let t = saturate(dot(hdr, vec3f(0.2126, 0.7152, 0.0722)) * 0.6);
+    var c = vec3f(
+        smoothstep(0.25, 1.0, t),
+        smoothstep(0.1, 0.8, t) * 0.6,
+        smoothstep(0.4, 1.0, 1.0 - t) * 0.8,
+    );
+    c *= 0.85 + 0.15 * sin(uv.y * 720.0);
+    return c;
+}
+
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4f {
     // mode — frame.params.y; нумерация задана в debug_view.rs (DebugView::mode):
@@ -99,14 +139,45 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
 
     var color = vec3f(0.0);
     if (mode == 0) {
-        // final (Кадр): exposure → ACES → грейд → Purkinje/Daltonize →
-        // виньетка → пульс по маске. Bloom (Beautify) аддится в HDR до ACES.
-        let bloom = textureSampleLevel(bloom_tex, linear_sampler, in.uv, 0.0).rgb;
-        let hdr_full = hdr + bloom * post.bloom.z;
-        color = apply_vignette(
-            apply_daltonize(apply_purkinje(apply_grade(tonemap_aces(hdr_full * exposure)))),
-            in.uv,
-        );
+        // final (Кадр), порядок по Beautify: pixelate → (CA + bloom) → ACES
+        // → грейд → Purkinje/Daltonize → NV/thermal → зерно → виньетка →
+        // полосы → пульс маски → рамка.
+        var uv = in.uv;
+        if (post.optics.w >= 1.0) {
+            // Pixelate: квантование UV входа (число макро-пикселей по ширине).
+            let n = post.optics.w;
+            uv = (floor(uv * n) + 0.5) / n;
+        }
+        var hdr_px = sample_hdr_ca(uv);
+        hdr_px += textureSampleLevel(bloom_tex, linear_sampler, uv, 0.0).rgb * post.bloom.z;
+
+        var look = apply_daltonize(apply_purkinje(apply_grade(tonemap_aces(hdr_px * exposure))));
+        if (post.fx.y > 0.0) {
+            look = mix(look, night_vision(hdr_px, uv), min(post.fx.y, 1.0));
+        }
+        if (post.fx.z > 0.0) {
+            look = mix(look, thermal_vision(hdr_px, uv), min(post.fx.z, 1.0));
+        }
+        // Стабильное зерно (Beautify): хэш по пикселю экрана, без мерцания;
+        // размер = доля экрана на зерно зерна.
+        if (post.optics.y > 0.0) {
+            let dims = vec2f(textureDimensions(light_buffer));
+            let g = (hash12(floor(in.uv * dims / max(post.optics.z, 1e-4))) - 0.5) * post.optics.y;
+            look += vec3f(g);
+        }
+        look = apply_vignette(look, in.uv);
+        // Кинополосы (letterbox, доля высоты сверху+снизу).
+        if (post.fx.x > 0.001 && (in.uv.y < post.fx.x || in.uv.y > 1.0 - post.fx.x)) {
+            look = vec3f(0.0);
+        }
+        // Процедурная рамка (текстурные паки — вне v1).
+        if (post.fx.w > 0.001) {
+            let m = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
+            if (m < post.fx.w) {
+                look = vec3f(0.0);
+            }
+        }
+        color = look;
 
         let mask = textureLoad(mask_tex, vec2i(in.uv * vec2f(textureDimensions(mask_tex))), 0).r;
         if ((mask & 1u) != 0u) {
