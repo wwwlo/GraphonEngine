@@ -1048,6 +1048,17 @@ impl World {
             }
         }
         let audio_buffers = Arc::new(audio_buffers);
+        // Визуальные скрипты (23b): прогрузка до построения мира — uid
+        // и граф едут в инстансы и в реестры вместе.
+        let mut bg_loaded: Vec<(u64, u64, String, crate::behavior_graph::BehaviorGraph)> =
+            Vec::new();
+        for o in &scene.objects {
+            let Some(path) = &o.behavior_graph else { continue };
+            match crate::behavior_graph::load_asset(path) {
+                Ok((uid, g)) => bg_loaded.push((o.id, uid, graph_rel_key(path), g)),
+                Err(e) => log::warn!("скрипт «{path}»: {e}"),
+            }
+        }
         let instances: Vec<WorldObject> = scene
             .to_instances(&library, &textures)
             .into_iter()
@@ -1063,7 +1074,10 @@ impl World {
                     instance,
                     physics,
                     behaviors,
-                    behavior_graph: None,
+                    behavior_graph: bg_loaded
+                        .iter()
+                        .find(|(oid, _, _, _)| *oid == id)
+                        .map(|(_, uid, _, _)| *uid),
                     enabled,
                 },
             )
@@ -1107,8 +1121,14 @@ impl World {
             playing: false,
             play_bg: Vec::new(),
             play_time_s: 0.0,
-            behavior_graphs: HashMap::new(),
-            behavior_graph_paths: HashMap::new(),
+            behavior_graphs: bg_loaded
+                .iter()
+                .map(|(_, uid, _, g)| (*uid, g.clone()))
+                .collect(),
+            behavior_graph_paths: bg_loaded
+                .iter()
+                .map(|(_, uid, rel, _)| (*uid, rel.clone()))
+                .collect(),
             physics_gravity: Vec3::new(
                 scene.physics.gravity[0],
                 scene.physics.gravity[1],
@@ -1714,14 +1734,7 @@ impl World {
     /// Загрузка .geb по пути ассета (этап 23b): uid из .meta — стабильный.
     /// Повторный вызов перечитывает (правки из панели).
     pub fn load_behavior_graph(&mut self, path: &str) -> Result<u64, String> {
-        use crate::asset_ids::{MetaKind, ensure_uid};
-        let resolved = crate::gltf::resolve_asset_path(path);
-        let uid = ensure_uid(&resolved, MetaKind::BehaviorGraph)
-            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let text = std::fs::read_to_string(&resolved)
-            .map_err(|e| format!("{path}: чтение: {e}"))?;
-        let graph = crate::behavior_graph::BehaviorGraph::from_geb_str(&text)
-            .map_err(|e| format!("{path}: {e}"))?;
+        let (uid, graph) = crate::behavior_graph::load_asset(path)?;
         self.behavior_graphs.insert(uid, graph);
         self.behavior_graph_paths.insert(uid, graph_rel_key(path));
         Ok(uid)
@@ -2617,6 +2630,16 @@ impl World {
                     Err(e) => log::warn!("шейдер-граф «{path}»: {e}"),
                 }
             }
+            // Визуальный скрипт (23b): тот же паттерн — прогрузка до push.
+            let behavior_graph = o
+                .behavior_graph
+                .as_ref()
+                .map(|path| self.load_behavior_graph(path))
+                .transpose()
+                .unwrap_or_else(|e| {
+                    log::warn!("{e}");
+                    None
+                });
             self.instances.push(WorldObject {
                 id,
                 name: o.name.clone(),
@@ -2631,7 +2654,7 @@ impl World {
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
                 behaviors: o.behaviors.clone(),
-                behavior_graph: None,
+                behavior_graph,
                 enabled: o.enabled,
             });
         }
@@ -3155,7 +3178,7 @@ impl World {
                 },
                 physics: t.physics.map(crate::scene::physics_to_body),
                 behaviors: t.behaviors.clone(),
-                behavior_graph: None,
+                behavior_graph: t.behavior_graph.as_ref().and_then(|p| self.behavior_uid_of(p)),
                 enabled: t.enabled,
             }));
         }
@@ -4236,6 +4259,7 @@ mod tests {
             mesh: "cube".into(),
             pos: [0.0, 3.0, 0.0],
             behaviors: Vec::new(),
+            behavior_graph: None,
             enabled: true,
             rot_x: 0.0,
             rot_y: 0.0,
@@ -5245,6 +5269,7 @@ mod tests {
                 mesh: "cube".into(),
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 pos: [1.0, 0.5, 0.0],
                 rot_x: 0.0,

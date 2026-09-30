@@ -97,6 +97,9 @@ pub struct EditorSession {
     /// Редактор шейдер-графов (SG6): открыт ли и какой ассет (.gsg rel).
     pub shader_editor_open: bool,
     pub shader_editing: Option<String>,
+    /// Редактор визуальных скриптов (23b): открыт ли и какой ассет (.geb rel).
+    pub behavior_editor_open: bool,
+    pub behavior_editing: Option<String>,
     /// Стейт панели snarl (между кадрами).
     pub shader_panel: crate::shader_graph_panel::PanelState,
     /// Снимок мира на входе в Play (этап 21c): выход откатывает правки
@@ -181,6 +184,12 @@ impl EditorUi {
                     None
                 },
                 shader_panel: Default::default(),
+                behavior_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("behavior"),
+                behavior_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("behavior") {
+                    Some(String::new())
+                } else {
+                    None
+                },
                 play_snapshot: None,
                 scene_path: String::new(),
                 spawned: 0,
@@ -996,8 +1005,12 @@ enum Command {
     Emitter { idx: usize, before: AudioEmitter, after: AudioEmitter },
     /// Назначение шейдер-графа материалу (SG5): uid 0 = дефолтная поверхность.
     ShaderAssign { idx: usize, before: u64, after: u64 },
+    /// Назначение визуального скрипта сущности (23b): None — снят.
+    BehaviorAssign { idx: usize, before: Option<u64>, after: Option<u64> },
     /// Правка шейдер-графа (SG6): снапшоты YAML-текста .gsg по rel-пути.
     ShaderGraph { rel: String, before: String, after: String },
+    /// Правка визуального скрипта (23b): снапшоты YAML-текста .geb.
+    BehaviorGraph { rel: String, before: String, after: String },
     /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
     EmitterAdd { idx: usize, emitter: AudioEmitter },
     /// Правка партикл-системы (этап 17): было → стало.
@@ -1118,6 +1131,14 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
             slot.instance.material.shader = if undo { before } else { after };
             world.touch();
+        }
+        Command::BehaviorAssign { idx, before, after } => {
+            let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
+            slot.behavior_graph = if undo { before } else { after };
+            world.touch();
+        }
+        Command::BehaviorGraph { ref rel, ref before, ref after } => {
+            world.store_behavior_graph(rel, if undo { before } else { after })?;
         }
         Command::ShaderGraph { ref rel, ref before, ref after } => {
             world.store_shader_graph(rel, if undo { before } else { after })?;
@@ -1438,6 +1459,38 @@ impl EditorSession {
             }
         }
         self.push(Command::ShaderAssign { idx, before, after });
+    }
+
+    /// Назначение скрипта с merge подряд идущих правок одной сущности.
+    pub(crate) fn push_behavior_assign(
+        &mut self,
+        idx: usize,
+        before: Option<u64>,
+        after: Option<u64>,
+    ) {
+        if let Some(Command::BehaviorAssign { idx: last_idx, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_idx == idx {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::BehaviorAssign { idx, before, after });
+    }
+
+    /// Вешает визуальный скрипт на сущность (uid None — снять).
+    pub fn assign_behavior(&mut self, world: &mut World, instance: usize, uid: Option<u64>) {
+        let Some(slot) = world.instances.get(instance) else { return };
+        let before = slot.behavior_graph;
+        if before == uid {
+            return;
+        }
+        if let Some(slot) = world.instances.get_mut(instance) {
+            slot.behavior_graph = uid;
+        }
+        world.touch();
+        self.push_behavior_assign(instance, before, uid);
     }
 
     /// Правка шейдер-графа с поглощением цепочки (SG6): последовательные
@@ -3981,6 +4034,33 @@ pub(crate) fn inspect_object(
             }
         }
     });
+    // Визуальный скрипт (23b): назначение — DnD .geb из браузера на
+    // выделенный; здесь — статус и снятие. Редактор графа — 23b-d.
+    ui.horizontal(|ui| {
+        ui.label("Скрипт:");
+        match world.instances.get(idx).and_then(|o| o.behavior_graph) {
+            None => {
+                ui.label("нет (DnD .geb из браузера)");
+            }
+            Some(uid) => {
+                let path = world
+                    .assets
+                    .path_of(uid)
+                    .unwrap_or("<не в реестре>")
+                    .to_string();
+                ui.label(path);
+                if ui.small_button("Снять").clicked() {
+                    session.assign_behavior(world, idx, None);
+                }
+                if ui.small_button("Граф…").clicked() {
+                    if let Some(rel) = world.behavior_graph_paths.get(&uid).cloned() {
+                        session.behavior_editing = Some(rel);
+                        session.behavior_editor_open = true;
+                    }
+                }
+            }
+        }
+    });
     // Поведения (этап 23): список + добавление/удаление; undo как у прочих.
     ui.separator();
     ui.label("Поведения");
@@ -4503,6 +4583,8 @@ mod tests {
             shader_editor_open: false,
             shader_editing: None,
             shader_panel: Default::default(),
+            behavior_editor_open: false,
+            behavior_editing: None,
             play_snapshot: None,
             scene_path: String::new(),
             spawned: 0,
@@ -4862,6 +4944,26 @@ mod tests {
         let _ = id;
     }
 
+    /// Визуальный скрипт (23b): назначение/снятие через undo, merge
+    /// подряд идущих правок одной сущности в одну команду.
+    #[test]
+    fn behavior_assign_undo_and_coalesce() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        session.assign_behavior(&mut world, 0, Some(7));
+        assert_eq!(world.instances[0].behavior_graph, Some(7));
+        session.assign_behavior(&mut world, 0, Some(9));
+        assert_eq!(world.instances[0].behavior_graph, Some(9));
+        assert_eq!(session.undo.len(), 1, "правки одной сущности слились");
+        session.undo(&mut world);
+        assert_eq!(
+            world.instances[0].behavior_graph, None,
+            "undo вернул исходное «нет скрипта»"
+        );
+        session.redo(&mut world);
+        assert_eq!(world.instances[0].behavior_graph, Some(9), "redo вернул скрипт");
+    }
+
     /// Undo/redo (этап 5): Add → Edit → Delete полностью разворачиваются
     /// в исходную сцену и повторяются заново (LIFO-консистентность индексов).
     #[test]
@@ -5099,6 +5201,7 @@ mod tests {
             pos: [0.0, 0.5, 0.0],
             physics: None,
             behaviors: Vec::new(),
+            behavior_graph: None,
             enabled: true,
             rot_x: 0.0,
             rot_y: 0.0,
@@ -5124,6 +5227,7 @@ mod tests {
             mesh: "sphere".into(),
             physics: None,
             behaviors: Vec::new(),
+            behavior_graph: None,
             enabled: true,
             pos: [0.0, 1.3, 0.0],
             rot_x: 0.0,
@@ -5238,6 +5342,7 @@ mod tests {
             camera: None,
             physics: None,
             behaviors: Vec::new(),
+            behavior_graph: None,
             enabled: true,
             mesh: Some(crate::scene::GesMesh {
                 source: GesRef { uid: 0, path: "procedural:cube".into() },

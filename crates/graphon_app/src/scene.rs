@@ -134,6 +134,9 @@ pub struct SceneObject {
     pub physics: Option<GesPhysics>,
     /// Поведения геймплея (этап 23): тикаются в Play.
     pub behaviors: Vec<GesBehavior>,
+    /// Визуальный скрипт (этап 23b): путь .geb относительно корня ассетов;
+    /// None — скрипта нет. В файле — uid-ссылка (GesRef).
+    pub behavior_graph: Option<String>,
     /// Видимость (этап 24c): false — не рендерится и без физики в Play
     /// (глаз в «Иерархии»).
     pub enabled: bool,
@@ -430,6 +433,9 @@ pub struct GesNode {
     pub physics: Option<GesPhysics>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behaviors: Vec<GesBehavior>,
+    /// Визуальный скрипт (этап 23b): uid-ссылка на .geb (меш-ноды).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior_graph: Option<GesRef>,
     /// Видимость ноды (этап 24c): false пишется, true (дефолт) — нет —
     /// сцены без скрытых нод остаются без нового ключа.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -1195,6 +1201,7 @@ impl SceneData {
                 transparent,
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 parent: None,
             }
@@ -1550,6 +1557,7 @@ impl SceneData {
                 },
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 mesh: None,
                 light: None,
@@ -1584,6 +1592,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 children: Vec::new(),
             });
@@ -1608,6 +1617,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 children: Vec::new(),
             });
@@ -1626,6 +1636,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 audio: Some(GesAudio {
                         buffer: asset_ref(&e.buffer, assets),
@@ -1675,6 +1686,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 children: Vec::new(),
             };
@@ -1707,6 +1719,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 instance: Some(GesInstance {
                     source: inst.source.clone(),
@@ -1848,6 +1861,7 @@ fn tree_node(
                 instance: None,
                 physics: o.physics,
                 behaviors: o.behaviors.clone(),
+                behavior_graph: o.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: o.enabled,
                 mesh: Some(GesMesh {
                     source: mesh_ref(&o.mesh, assets),
@@ -1912,6 +1926,7 @@ fn tree_node(
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 children,
             }
@@ -2035,6 +2050,7 @@ fn walk_nodes(
                     transparent: mesh.transparent,
                     physics: n.physics,
                     behaviors: n.behaviors.clone(),
+                    behavior_graph: n.behavior_graph.as_ref().map(|t| asset_key(reg, t)),
                     enabled: n.enabled,
                     parent: parent_obj.filter(|p| *p != id),
                 });
@@ -2276,6 +2292,21 @@ impl SceneData {
                             Err(e) => log::warn!("патч behaviors: {e}"),
                         }
                     }
+                }
+                // Визуальный скрипт (23b): путь .geb; Null снимает. uid
+                // дорисует asset_ref при записи файла.
+                "behavior_graph" => {
+                    o.behavior_graph = if value.is_null() {
+                        None
+                    } else {
+                        match serde_yaml_ng::from_value::<String>(value.clone()) {
+                            Ok(p) => Some(p),
+                            Err(e) => {
+                                log::warn!("патч behavior_graph: {e}");
+                                o.behavior_graph.clone()
+                            }
+                        }
+                    };
                 }
                 _ => log::warn!("патч: неизвестное свойство объекта «{prop}» (id {id})"),
             }
@@ -3223,6 +3254,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         transparent: o.instance.transparent,
         physics: o.physics.map(body_to_physics),
         behaviors: o.behaviors.clone(),
+        behavior_graph: None,
         enabled: o.enabled,
         parent: o.parent,
     })
@@ -3519,6 +3551,47 @@ mod tests {
         assert!(s.objects[1].behaviors.is_empty());
     }
 
+    /// Визуальный скрипт (23b): ссылка переживает .ges round-trip, патч
+    /// ставит путь и снимает Null'ом.
+    #[test]
+    fn behavior_ref_round_trip_and_patch() {
+        let mut s = scene_with_camera();
+        s.objects[1].behavior_graph = Some("behaviors/demo.geb".into());
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("behaviors/demo.geb"), "ссылка не записана");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        // asset_key без реестра нормализует путь под корень — обе формы
+        // резолвятся resolve_asset_path при загрузке.
+        let path = back.objects[1].behavior_graph.as_deref().unwrap_or_default();
+        assert!(path.ends_with("behaviors/demo.geb"), "ссылка испорчена: {path}");
+        assert_eq!(text, back.to_ges_string(None).unwrap());
+        // Без скрипта поле не пишется вовсе (каноническая компактность).
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("behavior_graph:"), "пустой behavior_graph не пишется");
+
+        // Патч: путь ставится, Null снимает.
+        let value: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str("behaviors/другой.geb").expect("yaml path");
+        s.apply_patch(
+            &GesPatch::Set {
+                node: s.objects[1].id,
+                prop: "behavior_graph".into(),
+                value,
+            },
+            &AssetRegistry::empty(),
+        );
+        assert_eq!(s.objects[1].behavior_graph.as_deref(), Some("behaviors/другой.geb"));
+        s.apply_patch(
+            &GesPatch::Set {
+                node: s.objects[1].id,
+                prop: "behavior_graph".into(),
+                value: Value::Null,
+            },
+            &AssetRegistry::empty(),
+        );
+        assert!(s.objects[1].behavior_graph.is_none());
+    }
+
     /// Видимость (этап 24c): enabled: false переживает файл; патч
     /// включает; у включённых ключ не пишется; скрытый объект не попадает
     /// в кадр (extract фильтрует).
@@ -3701,6 +3774,7 @@ mod tests {
                 mesh: "cube".to_string(),
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 pos: [0.0; 3],
                 rot_x: 0.0,
@@ -4074,6 +4148,7 @@ mod tests {
                 mesh: "cube".into(),
                 physics: None,
                 behaviors: Vec::new(),
+                behavior_graph: None,
                 enabled: true,
                 pos: [0.0; 3],
                 rot_x: 0.0,
