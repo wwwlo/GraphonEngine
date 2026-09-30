@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
 
 use crate::editor::EditorSession;
-use crate::world::World;
+use crate::world::{EntitySlot, World};
 
 // ─── Палитра (согласована с content_browser) ─────────────────────────────
 
@@ -363,9 +363,8 @@ fn draw_node(
                     if shift {
                         session.toggle_extra(world, idx);
                     } else {
-                        session.selected = Some(idx);
-                        session.selected_group = None;
-                        session.selected_camera = None;
+                        // Якорь один (этап 26): снимает в т.ч. значковые поля.
+                        session.select_entity_slot(EntitySlot::Object(idx));
                         session.extra_selected.clear();
                     }
                 }
@@ -373,9 +372,7 @@ fn draw_node(
                     if shift {
                         session.toggle_extra_id(world, id);
                     } else {
-                        session.selected_group = Some(gi);
-                        session.selected = None;
-                        session.selected_camera = None;
+                        session.select_entity_slot(EntitySlot::Group(gi));
                         session.extra_selected.clear();
                     }
                 }
@@ -453,9 +450,7 @@ fn draw_camera_row(
             if ui.input(|i| i.modifiers.shift) {
                 session.toggle_extra_id(world, id);
             } else {
-                session.selected_camera = Some(ci);
-                session.selected = None;
-                session.selected_group = None;
+                session.select_entity_slot(EntitySlot::Camera(ci));
                 session.extra_selected.clear();
             }
         }
@@ -474,7 +469,7 @@ fn draw_camera_row(
             ui.label(egui::RichText::new(format!("«{name}» (id {id})")).weak());
             ui.separator();
             if ui.button("Удалить").clicked() {
-                session.selected_camera = Some(ci);
+                session.select_entity_slot(EntitySlot::Camera(ci));
                 session.delete_selected(world);
                 ui.close();
             }

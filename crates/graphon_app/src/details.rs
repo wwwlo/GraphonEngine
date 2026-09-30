@@ -8,8 +8,11 @@
 
 use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, vec2};
 
-use crate::editor::{EditorSession, inspect_camera, inspect_group, inspect_object};
-use crate::world::World;
+use crate::editor::{
+    EditorSession, inspect_camera, inspect_decal, inspect_emitter, inspect_group, inspect_light,
+    inspect_object, inspect_particles,
+};
+use crate::world::{EntitySlot, World};
 
 const ACCENT: Color32 = Color32::from_rgb(0x38, 0xa0, 0xff);
 const GHOST: Color32 = Color32::from_rgb(0x8a, 0x8e, 0x96);
@@ -43,17 +46,15 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Место под угловую иконку-переключатель (рисуется поверх).
                     ui.add_space(26.0);
-                    match (session.selected, session.selected_group, session.selected_camera) {
-                        (Some(idx), _, _) if idx < world.instances.len() => {
-                            ui.small(format!("[{}] id {}", idx, world.instances[idx].id));
+                    // «Висячие» индексы (узел удалён) снимаются до диспетчера.
+                    session.clear_stale_selection(world);
+                    match session.anchor_slot(world).and_then(|s| {
+                        world.get_entity(s).map(|v| (s, v.id()))
+                    }) {
+                        Some((slot, id)) => {
+                            ui.small(format!("[{}] id {}", slot_index(slot), id));
                         }
-                        (None, Some(gi), _) if gi < world.groups.len() => {
-                            ui.small(format!("[{}] id {}", gi, world.groups[gi].id));
-                        }
-                        (None, None, Some(ci)) if ci < world.cameras.len() => {
-                            ui.small(format!("[{}] id {}", ci, world.cameras[ci].id));
-                        }
-                        _ => {
+                        None => {
                             ui.small("нет выбора");
                         }
                     }
@@ -61,28 +62,16 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
             });
             ui.separator();
 
-            // Невалидный индекс (узел удалён) — снять выделение.
-            if let Some(idx) = session.selected {
-                if idx >= world.instances.len() {
-                    session.selected = None;
-                }
-            }
-            if let Some(gi) = session.selected_group {
-                if gi >= world.groups.len() {
-                    session.selected_group = None;
-                }
-            }
-            if let Some(ci) = session.selected_camera {
-                if ci >= world.cameras.len() {
-                    session.selected_camera = None;
-                }
-            }
-            // Объект имеет приоритет: клик по вьюпорту всегда выделяет объект.
-            match (session.selected, session.selected_group, session.selected_camera) {
-                (Some(idx), _, _) => inspect_object(ui, world, idx, session),
-                (None, Some(gi), _) => inspect_group(ui, world, gi, session),
-                (None, None, Some(ci)) => inspect_camera(ui, world, ci, session),
-                (None, None, None) => {
+            // Диспетчер (этап 26): якорь любого из семи типов.
+            match session.anchor_slot(world) {
+                Some(EntitySlot::Object(idx)) => inspect_object(ui, world, idx, session),
+                Some(EntitySlot::Group(gi)) => inspect_group(ui, world, gi, session),
+                Some(EntitySlot::Light(li)) => inspect_light(ui, world, li, session),
+                Some(EntitySlot::Emitter(ei)) => inspect_emitter(ui, world, ei, session),
+                Some(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
+                Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
+                Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
+                None => {
                     ui.add_space(8.0);
                     ui.small("Выберите объект —");
                     ui.small("ЛКМ по вьюпорту или");
@@ -90,6 +79,19 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 }
             }
         });
+}
+
+/// Индекс сущности внутри слота — для заголовка панели.
+fn slot_index(slot: EntitySlot) -> usize {
+    match slot {
+        EntitySlot::Object(i)
+        | EntitySlot::Light(i)
+        | EntitySlot::Decal(i)
+        | EntitySlot::Emitter(i)
+        | EntitySlot::Particles(i)
+        | EntitySlot::Group(i)
+        | EntitySlot::Camera(i) => i,
+    }
 }
 
 /// Иконка-переключатель панели (левый верхний угол, видна всегда).

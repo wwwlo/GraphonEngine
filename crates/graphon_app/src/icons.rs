@@ -1,0 +1,512 @@
+//! Значки сущностей во вьюпорте (этап 26) — как в Unity/Unigine: у каждой
+//! не-мешевой сущности (свет, звук, частицы, пустышка, камера, декаль) и у
+//! мешей с визуальным скриптом (.geb) рисуется значок постоянного экранного
+//! размера. Рисование — egui-слой рядом с гизмо (2D-иконки Unity: поверх
+//! геометрии, клик по значку выделяет сущность).
+//!
+//! Кадр: [`collect_icons`] (чистая, тестируется) → [`place_icons`]
+//! (проекция + сортировка дальние→ближние) → [`icons_ui`] (рисование и
+//! хит-прямоугольники в `session.icon_hits` для `finish_click`).
+
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+
+use crate::editor::EditorSession;
+use crate::world::{EntitySlot, World, FAR, FOV_DEG, NEAR};
+
+/// Сторона значка (points, egui-координаты).
+const ICON_SIZE_PT: f32 = 15.0;
+/// Сторона бейджа визуального скрипта (меньше значков сущностей).
+const BADGE_SIZE_PT: f32 = 10.0;
+/// Запас хит-зоны вокруг значка (физические пиксели).
+const HIT_SLOP_PX: f32 = 3.0;
+/// Затухание значков с дистанцией: ближе [`FADE_NEAR`] — полная
+/// непрозрачность, дальше [`FADE_FAR`] — четверть.
+const FADE_NEAR: f32 = 30.0;
+const FADE_FAR: f32 = 150.0;
+/// Размер подписи имени под значком (при `show_icon_labels`).
+const LABEL_FONT_SIZE: f32 = 10.0;
+
+/// Тип значка: глиф, цвет и подпись тултипа.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconKind {
+    Light,
+    Emitter,
+    Particles,
+    Group,
+    Camera,
+    Decal,
+    /// Бейдж визуального скрипта на меш-ноде; клик выделяет меш.
+    Script,
+}
+
+impl IconKind {
+    /// Человеческое имя для тултипа («Свет · Огонь 1»).
+    fn label(self) -> &'static str {
+        match self {
+            IconKind::Light => "Свет",
+            IconKind::Emitter => "Звук",
+            IconKind::Particles => "Частицы",
+            IconKind::Group => "Пустышка",
+            IconKind::Camera => "Камера",
+            IconKind::Decal => "Декаль",
+            IconKind::Script => "Визуальный скрипт",
+        }
+    }
+
+    /// Цвет глифа — палитра редактора (как у тогглов панелей, свой тон
+    /// на тип: свет жёлтый, звук голубой, частицы оранжевые…).
+    fn color(self) -> Color32 {
+        match self {
+            IconKind::Light => Color32::from_rgb(0xff, 0xd5, 0x4d),
+            IconKind::Emitter => Color32::from_rgb(0x4d, 0xc8, 0xff),
+            IconKind::Particles => Color32::from_rgb(0xff, 0x8c, 0x4d),
+            IconKind::Group => Color32::from_rgb(0xc8, 0xcc, 0xd4),
+            IconKind::Camera => Color32::from_rgb(0xb0, 0x7c, 0xff),
+            IconKind::Decal => Color32::from_rgb(0x7c, 0xe0, 0x8c),
+            IconKind::Script => Color32::from_rgb(0x8f, 0xb8, 0xff),
+        }
+    }
+}
+
+/// Значок кадра: сущность, точка привязки и авторское имя.
+pub struct IconDraw {
+    pub kind: IconKind,
+    pub slot: EntitySlot,
+    pub pos: glam::Vec3,
+    pub name: String,
+}
+
+/// Сбор значков кадра (чистая функция): все пулы не-мешевых сущностей +
+/// бейджи .geb у мешей. Порядок пулов не важен — place_icons сортирует.
+pub fn collect_icons(world: &World) -> Vec<IconDraw> {
+    let mut out = Vec::new();
+    for (i, l) in world.lights.iter().enumerate() {
+        out.push(IconDraw {
+            kind: IconKind::Light,
+            slot: EntitySlot::Light(i),
+            pos: l.position,
+            name: l.name.clone(),
+        });
+    }
+    for (i, e) in world.emitters.iter().enumerate() {
+        out.push(IconDraw {
+            kind: IconKind::Emitter,
+            slot: EntitySlot::Emitter(i),
+            pos: world.emitter_world_pos(e),
+            name: e.name.clone(),
+        });
+    }
+    for (i, p) in world.particles.iter().enumerate() {
+        out.push(IconDraw {
+            kind: IconKind::Particles,
+            slot: EntitySlot::Particles(i),
+            pos: world.particles_world_pos(p),
+            name: p.name.clone(),
+        });
+    }
+    for (i, g) in world.groups.iter().enumerate() {
+        out.push(IconDraw {
+            kind: IconKind::Group,
+            slot: EntitySlot::Group(i),
+            pos: g.transform.w_axis.truncate(),
+            name: g.name.clone(),
+        });
+    }
+    for (i, c) in world.cameras.iter().enumerate() {
+        out.push(IconDraw {
+            kind: IconKind::Camera,
+            slot: EntitySlot::Camera(i),
+            pos: c.transform.w_axis.truncate(),
+            name: c.name.clone(),
+        });
+    }
+    for (i, d) in world.decals.iter().enumerate() {
+        out.push(IconDraw {
+            kind: IconKind::Decal,
+            slot: EntitySlot::Decal(i),
+            pos: d.model.w_axis.truncate(),
+            name: world.entity_name(EntitySlot::Decal(i)),
+        });
+    }
+    // Бейджи скриптов: имя графа, если задано, иначе путь ассета.
+    for (i, o) in world.instances.iter().enumerate() {
+        let Some(uid) = o.behavior_graph else { continue };
+        let name = world
+            .behavior_graphs
+            .get(&uid)
+            .map(|g| g.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| world.behavior_graph_paths.get(&uid).cloned())
+            .unwrap_or_else(|| "визуальный скрипт".into());
+        out.push(IconDraw {
+            kind: IconKind::Script,
+            slot: EntitySlot::Object(i),
+            pos: o.instance.transform.w_axis.truncate(),
+            name,
+        });
+    }
+    out
+}
+
+/// Размещённый значок: экранные координаты (физические пиксели окна) и
+/// дистанция до глаза камеры (сортировка и затухание).
+struct PlacedIcon {
+    draw: IconDraw,
+    px: Pos2,
+    dist: f32,
+}
+
+/// Проекция и сортировка дальние→ближние (чистая функция, тестируется
+/// без egui-контекста). Значки за камерой отсекаются в `to_screen`.
+fn place_icons(world: &World, w: f32, h: f32) -> Vec<PlacedIcon> {
+    let (eye, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
+    let vp = proj * view;
+    let mut out: Vec<PlacedIcon> = collect_icons(world)
+        .into_iter()
+        .filter_map(|draw| {
+            crate::editor::to_screen(vp, w, h, draw.pos).map(|px| PlacedIcon {
+                dist: (draw.pos - eye).length(),
+                draw,
+                px,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.dist.total_cmp(&a.dist));
+    out
+}
+
+/// Кадр значков: Area-слой рядом с гизмо (создаётся до панелей — панели
+/// при перекрытии забирают клики). Заполняет `session.icon_hits` — их
+/// читает `finish_click` ДО пробы по мешам (значок приоритетнее).
+pub fn icons_ui(ctx: &egui::Context, world: &World, session: &mut EditorSession) {
+    let ppp = ctx.pixels_per_point();
+    // egui 0.36: экранная область — Option в raw input (вьюпорт-модель).
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
+    let w = screen.width() * ppp;
+    let h = screen.height() * ppp;
+    let placed = place_icons(world, w, h);
+
+    session.icon_hits.clear();
+    egui::Area::new(egui::Id::new("editor_icons"))
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let painter = ui.painter_at(screen);
+            for icon in &placed {
+                let script = icon.draw.kind == IconKind::Script;
+                let size_pt = if script { BADGE_SIZE_PT } else { ICON_SIZE_PT };
+                let center_pt = icon.px / ppp;
+                let rect = Rect::from_center_size(center_pt, Vec2::splat(size_pt));
+                let selected = session.is_selected_slot(icon.draw.slot);
+                let alpha = fade_alpha(icon.dist);
+
+                // Хит-прямоугольник в физ. px с запасом (курсор промахивается
+                // меньше, чем по глифу).
+                let hit = Rect::from_center_size(
+                    icon.px,
+                    Vec2::splat(size_pt * ppp + 2.0 * HIT_SLOP_PX),
+                );
+                let resp = ui.allocate_rect(rect, Sense::hover());
+
+                // Тёмная подложка — читаемость на светлом небе (как пластина
+                // иконок Unity).
+                let plate = Color32::from_rgba_unmultiplied(16, 18, 22, (150.0 * alpha) as u8);
+                painter.circle_filled(center_pt, size_pt * 0.5 + 1.0, plate);
+                paint_icon(&painter, rect, icon.draw.kind, alpha);
+                if selected {
+                    painter.rect_stroke(
+                        rect.expand(2.5),
+                        3.0,
+                        Stroke::new(1.5, Color32::WHITE),
+                        StrokeKind::Inside,
+                    );
+                }
+                if session.show_icon_labels && !script {
+                    let tone = (210.0 * alpha) as u8;
+                    painter.text(
+                        egui::pos2(center_pt.x, rect.bottom() + 1.0),
+                        Align2::CENTER_TOP,
+                        &icon.draw.name,
+                        FontId::proportional(LABEL_FONT_SIZE),
+                        Color32::from_rgba_unmultiplied(tone, tone, tone, (230.0 * alpha) as u8),
+                    );
+                }
+                resp.on_hover_text(format!("{} · {}", icon.draw.kind.label(), icon.draw.name));
+
+                session.icon_hits.push((hit, icon.draw.slot));
+            }
+        });
+}
+
+/// Затухание с дистанцией: 1.0 вблизи, 0.25 за [`FADE_FAR`].
+fn fade_alpha(dist: f32) -> f32 {
+    1.0 - ((dist - FADE_NEAR) / (FADE_FAR - FADE_NEAR)).clamp(0.0, 0.75)
+}
+
+/// Цвет глифа с альфой затухания.
+fn tint(kind: IconKind, alpha: f32) -> Color32 {
+    let c = kind.color();
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * alpha) as u8)
+}
+
+/// Глифы значков — компактные версии иконок панелей редактора (та же
+/// стилистика Painter-примитивов, свои размеры под [`ICON_SIZE_PT`]).
+fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
+    let color = tint(kind, alpha);
+    let line = Stroke::new(1.5, color);
+    let c = rect.center();
+    match kind {
+        IconKind::Light => {
+            // Солнце: диск и восемь лучей.
+            p.circle_filled(c, 2.5, color);
+            for i in 0..8 {
+                let (s, co) = (i as f32 * std::f32::consts::TAU / 8.0).sin_cos();
+                p.line_segment(
+                    [
+                        c + egui::vec2(co * 4.0, s * 4.0),
+                        c + egui::vec2(co * 6.5, s * 6.5),
+                    ],
+                    line,
+                );
+            }
+        }
+        IconKind::Emitter => {
+            // Динамик: корпус, рупор и две дуги-волны.
+            p.rect_filled(
+                Rect::from_min_max(egui::pos2(c.x - 5.5, c.y - 2.5), egui::pos2(c.x - 2.5, c.y + 2.5)),
+                1.0,
+                color,
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x - 2.5, c.y - 2.5),
+                    egui::pos2(c.x + 0.5, c.y - 5.5),
+                    egui::pos2(c.x + 0.5, c.y + 5.5),
+                    egui::pos2(c.x - 2.5, c.y + 2.5),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            for r in [2.5f32, 4.5] {
+                p.add(egui::Shape::line(vec![
+                    egui::pos2(c.x + 2.0, c.y - r * 0.6),
+                    egui::pos2(c.x + 2.0 + r * 0.55, c.y),
+                    egui::pos2(c.x + 2.0, c.y + r * 0.6),
+                ], line));
+            }
+        }
+        IconKind::Particles => {
+            // Язычок пламени с двумя искрами.
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x - 3.5, c.y + 5.0),
+                    egui::pos2(c.x + 3.5, c.y + 5.0),
+                    egui::pos2(c.x, c.y - 6.0),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            p.circle_filled(egui::pos2(c.x - 6.0, c.y - 1.0), 1.2, color);
+            p.circle_filled(egui::pos2(c.x + 6.0, c.y - 1.0), 1.2, color);
+        }
+        IconKind::Group => {
+            // Пустышка: ромб-каркас с точкой в центре.
+            let pts = [
+                egui::pos2(c.x, c.y - 5.5),
+                egui::pos2(c.x + 5.5, c.y),
+                egui::pos2(c.x, c.y + 5.5),
+                egui::pos2(c.x - 5.5, c.y),
+            ];
+            for i in 0..4 {
+                p.line_segment([pts[i], pts[(i + 1) % 4]], line);
+            }
+            p.circle_filled(c, 1.2, color);
+        }
+        IconKind::Camera => {
+            // Камера: корпус и конус объектива.
+            p.rect_stroke(
+                Rect::from_min_max(egui::pos2(c.x - 6.0, c.y - 3.5), egui::pos2(c.x + 1.0, c.y + 3.5)),
+                1.5,
+                line,
+                StrokeKind::Inside,
+            );
+            p.add(egui::Shape::line(
+                vec![
+                    egui::pos2(c.x + 1.0, c.y - 1.8),
+                    egui::pos2(c.x + 6.0, c.y - 4.5),
+                    egui::pos2(c.x + 6.0, c.y + 4.5),
+                    egui::pos2(c.x + 1.0, c.y + 1.8),
+                ],
+                line,
+            ));
+        }
+        IconKind::Decal => {
+            // Пятно-проекция: квадрат с диагональю.
+            p.rect_stroke(
+                Rect::from_center_size(c, egui::vec2(9.0, 9.0)),
+                1.5,
+                line,
+                StrokeKind::Inside,
+            );
+            p.line_segment(
+                [egui::pos2(c.x - 4.5, c.y + 4.5), egui::pos2(c.x + 4.5, c.y - 4.5)],
+                line,
+            );
+        }
+        IconKind::Script => {
+            // Блок-схема: рамка исполнения со стрелкой в узел.
+            let body = Rect::from_min_max(
+                egui::pos2(c.x - 4.5, c.y - 3.5),
+                egui::pos2(c.x - 0.5, c.y + 3.5),
+            );
+            p.rect_stroke(body, 1.5, line, StrokeKind::Inside);
+            p.line_segment([egui::pos2(body.right(), c.y), egui::pos2(c.x + 4.0, c.y)], line);
+            p.circle_filled(egui::pos2(c.x + 4.0, c.y), 1.5, color);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::SceneData;
+    use crate::world::World;
+    use glam::vec3;
+
+    fn icon_at(out: &[IconDraw], kind: IconKind, name: &str) -> bool {
+        out.iter().any(|d| d.kind == kind && d.name == name)
+    }
+
+    /// Все не-мешевые сущности демо-сцены собрались; позиции совпадают
+    /// с источниками (свободные эмиттер/частицы — собственная pos).
+    #[test]
+    fn collect_covers_all_entity_kinds() {
+        let world = World::from_scene(&SceneData::demo());
+        let out = collect_icons(&world);
+        assert_eq!(
+            out.iter().filter(|d| d.kind == IconKind::Light).count(),
+            world.lights.len(),
+            "по значку на каждый свет"
+        );
+        assert_eq!(
+            out.iter().filter(|d| d.kind == IconKind::Emitter).count(),
+            world.emitters.len()
+        );
+        assert_eq!(
+            out.iter().filter(|d| d.kind == IconKind::Particles).count(),
+            world.particles.len()
+        );
+        assert_eq!(
+            out.iter().filter(|d| d.kind == IconKind::Group).count(),
+            world.groups.len()
+        );
+        assert_eq!(
+            out.iter().filter(|d| d.kind == IconKind::Camera).count(),
+            world.cameras.len()
+        );
+        assert_eq!(
+            out.iter().filter(|d| d.kind == IconKind::Decal).count(),
+            world.decals.len()
+        );
+        // Позиции свободных сущностей — сами точки.
+        for e in &world.emitters {
+            if e.attach.is_none() {
+                assert!(out.iter().any(|d| d.kind == IconKind::Emitter
+                    && d.name == e.name
+                    && d.pos.abs_diff_eq(e.pos, 1e-5)));
+            }
+        }
+    }
+
+    /// attach-эмиттер и attach-частицы резолвятся через мировую матрицу
+    /// хозяина (offset частиц учитывается, у звука важна только точка).
+    #[test]
+    fn attached_entities_resolve_host_position() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let host_id = world.instances[0].id;
+        let host_pos = world.instances[0].instance.transform.w_axis.truncate();
+        world.emitters.clear();
+        world.particles.clear();
+        world.emitters.push(crate::world::AudioEmitter {
+            id: 900,
+            name: "привязанный".into(),
+            buffer: "procedural:ping".into(),
+            attach: Some(host_id),
+            pos: vec3(999.0, 0.0, 0.0),
+            gain: 1.0,
+            pitch: 1.0,
+            looping: false,
+            reference_distance: 1.0,
+            max_distance: 10.0,
+            send_reverb: 0.0,
+            send_echo: 0.0,
+            occlusion: 0.0,
+        });
+        world.particles.push(crate::world::ParticlesNode {
+            id: 901,
+            name: "огонёк".into(),
+            attach: Some(host_id),
+            pos: vec3(0.0, 2.0, 0.0),
+            params: Default::default(),
+        });
+        let out = collect_icons(&world);
+        let e = out
+            .iter()
+            .find(|d| d.kind == IconKind::Emitter && d.name == "привязанный")
+            .expect("значок attach-эмиттера");
+        assert!(e.pos.abs_diff_eq(host_pos, 1e-4), "у хозяина, не в своей pos");
+        let expected = (world.instances[0].instance.transform
+            * glam::Mat4::from_translation(vec3(0.0, 2.0, 0.0)))
+        .w_axis
+        .truncate();
+        let p = out
+            .iter()
+            .find(|d| d.kind == IconKind::Particles && d.name == "огонёк")
+            .expect("значок attach-частиц");
+        assert!(p.pos.abs_diff_eq(expected, 1e-4), "offset в системе хозяина");
+    }
+
+    /// Бейдж скрипта: имя графа, фолбэк — путь ассета; клик выделяет
+    /// меш-хозяин (слот Object).
+    #[test]
+    fn script_badge_names_graph_or_path() {
+        let mut world = World::from_scene(&SceneData::demo());
+        world.instances[0].behavior_graph = Some(77);
+        world.behavior_graph_paths.insert(77, "behaviors/spin.geb".into());
+        let out = collect_icons(&world);
+        assert!(icon_at(&out, IconKind::Script, "behaviors/spin.geb"), "фолбэк на путь");
+        assert_eq!(
+            out.iter().find(|d| d.kind == IconKind::Script).unwrap().slot,
+            EntitySlot::Object(0),
+            "бейдж выбирает меш-хозяин"
+        );
+    }
+
+    /// Дальние значки рисуются раньше ближних (не перекрывают их).
+    #[test]
+    fn place_sorts_far_first() {
+        let mut world = World::from_scene(&SceneData::demo());
+        // Оба огня — вдоль взгляда камеры: гарантированно в кадре.
+        let eye = world.camera_position();
+        let fwd = (world.camera_target - eye).normalize_or_zero();
+        world.lights.clear();
+        for (name, d) in [("близкий", 5.0f32), ("далёкий", 40.0)] {
+            world.lights.push(crate::world::PointLight {
+                id: d as u64,
+                name: name.into(),
+                position: eye + fwd * d,
+                color: vec3(1.0, 1.0, 1.0),
+                intensity: 1.0,
+                radius: 4.0,
+                pulse: 1.0,
+            });
+        }
+        let placed = place_icons(&world, 1280.0, 720.0);
+        // Значки прочих сущностей демо-сцены не мешают: смотрим только огни.
+        let lights: Vec<&PlacedIcon> =
+            placed.iter().filter(|p| p.draw.kind == IconKind::Light).collect();
+        assert_eq!(lights.len(), 2, "оба огня в кадре");
+        let near = lights.iter().position(|p| p.draw.name == "близкий").unwrap();
+        let far = lights.iter().position(|p| p.draw.name == "далёкий").unwrap();
+        assert!(far < near, "дальний рисуется раньше (индекс меньше)");
+    }
+}

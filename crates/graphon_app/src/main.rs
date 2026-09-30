@@ -568,10 +568,21 @@ impl App {
     /// выбор объекта под точкой начала жеста (или снятие выделения, если
     /// мимо геометрии). Длинный жест был вращением камеры — не трогаем.
     /// Shift-клик (этап 24e) — добавить/убрать в мультиселект.
+    /// Значки сущностей (этап 26) приоритетнее мешей: хит-тест
+    /// icon_hits прошлого кадра до пробы.
     fn finish_click(&mut self, window: Arc<Window>, origin: (f64, f64)) {
         let size = window.inner_size();
+        let click = (origin.0 as f32, origin.1 as f32);
+        if let Some(editor) = &mut self.editor {
+            if let Some(slot) = editor.session.icon_hit_at(click) {
+                let name = self.world.entity_name(slot);
+                editor.session.select_entity_slot(slot);
+                log::info!("выбран значок: {name}");
+                return;
+            }
+        }
         let probe = self.world.probe(
-            (origin.0 as f32, origin.1 as f32),
+            click,
             (size.width, size.height),
             FOV_DEG,
             NEAR,
@@ -584,6 +595,9 @@ impl App {
                     editor.session.toggle_extra(&self.world, i);
                 }
             } else {
+                // Якорь один (этап 26): клик по мешу снимает значковые
+                // выделения; мультиселект не трогается.
+                editor.session.clear_entity_selection();
                 editor.session.selected = selected;
                 if selected.is_none() {
                     editor.session.extra_selected.clear();

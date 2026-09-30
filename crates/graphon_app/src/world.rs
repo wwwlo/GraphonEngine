@@ -2267,7 +2267,35 @@ impl World {
                         c.transform = *m;
                     }
                 }
-                _ => {}
+                // Не-мешевые сущности (этап 26): гизмо несёт чистый перенос —
+                // пишется только колонка позиции.
+                EntitySlot::Light(i) => {
+                    if let Some(l) = self.lights.get_mut(i) {
+                        l.position = m.w_axis.truncate();
+                    }
+                }
+                EntitySlot::Emitter(i) => {
+                    // attach-эмиттер позицию наследует от хозяина — гизмо его
+                    // не рисует; защитная проверка на случай гонки кадров.
+                    if let Some(e) = self.emitters.get_mut(i) {
+                        if e.attach.is_none() {
+                            e.pos = m.w_axis.truncate();
+                        }
+                    }
+                }
+                EntitySlot::Particles(i) => {
+                    if let Some(p) = self.particles.get_mut(i) {
+                        if p.attach.is_none() {
+                            p.pos = m.w_axis.truncate();
+                        }
+                    }
+                }
+                EntitySlot::Decal(i) => {
+                    if let Some(d) = self.decals.get_mut(i) {
+                        d.model = *m;
+                        d.inv_model = m.inverse();
+                    }
+                }
             }
         }
         self.recompute_hierarchy();
@@ -2400,6 +2428,41 @@ impl World {
             }
             EntityId::Group(v) => self.groups.iter().position(|g| g.id == v).map(EntitySlot::Group),
             EntityId::Camera(v) => self.cameras.iter().position(|c| c.id == v).map(EntitySlot::Camera),
+        }
+    }
+
+    /// Имя сущности по слоту (лог выбора, значки редактора — этап 26):
+    /// авторское из сцены; у декалей имён нет — «Декаль {id}».
+    pub fn entity_name(&self, slot: EntitySlot) -> String {
+        match slot {
+            EntitySlot::Object(i) => self
+                .instances
+                .get(i)
+                .map_or_else(|| "объект".into(), |o| o.name.clone()),
+            EntitySlot::Light(i) => self
+                .lights
+                .get(i)
+                .map_or_else(|| "огонь".into(), |l| l.name.clone()),
+            EntitySlot::Emitter(i) => self
+                .emitters
+                .get(i)
+                .map_or_else(|| "эмиттер".into(), |e| e.name.clone()),
+            EntitySlot::Particles(i) => self
+                .particles
+                .get(i)
+                .map_or_else(|| "частицы".into(), |p| p.name.clone()),
+            EntitySlot::Group(i) => self
+                .groups
+                .get(i)
+                .map_or_else(|| "пустышка".into(), |g| g.name.clone()),
+            EntitySlot::Camera(i) => self
+                .cameras
+                .get(i)
+                .map_or_else(|| "камера".into(), |c| c.name.clone()),
+            EntitySlot::Decal(i) => self
+                .decal_ids
+                .get(i)
+                .map_or_else(|| "декаль".to_string(), |id| format!("Декаль {id}")),
         }
     }
 
@@ -3840,6 +3903,25 @@ impl World {
         self.cameras.iter().find(|c| c.fly).or_else(|| self.cameras.first())
     }
 
+    /// Мировая позиция эмиттера звука: attach — колонка переноса хозяина,
+    /// свободный — собственная (аудио-кадр и значки редактора, этап 26).
+    pub fn emitter_world_pos(&self, e: &AudioEmitter) -> Vec3 {
+        match e.attach.and_then(|id| self.world_transform_of(id)) {
+            Some(host) => host.w_axis.truncate(),
+            None => e.pos,
+        }
+    }
+
+    /// Мировая ТОЧКА партикл-системы (значки редактора, этап 26): attach —
+    /// хозяин × локальный offset. Для матрицы факела с поворотом хозяина
+    /// см. [`Self::particle_matrices`] — там полная композиция.
+    pub fn particles_world_pos(&self, p: &ParticlesNode) -> Vec3 {
+        match p.attach.and_then(|id| self.world_transform_of(id)) {
+            Some(host) => (host * Mat4::from_translation(p.pos)).w_axis.truncate(),
+            None => p.pos,
+        }
+    }
+
     /// Матрицы эмиттеров частиц кадра: attach-хозяин — его ПОЛНАЯ мировая
     /// матрица × локальный offset (конус факела едет и с поворотом
     /// хозяина, в отличие от звука — там важна только точка), свободная
@@ -3913,10 +3995,7 @@ impl World {
             .emitters
             .iter()
             .map(|e| {
-                let pos = match e.attach.and_then(|id| self.world_transform_of(id)) {
-                    Some(host) => host.w_axis.truncate(),
-                    None => e.pos,
-                };
+                let pos = self.emitter_world_pos(e);
                 graphon_audio::EmitterFrame {
                     name: e.name.clone(),
                     buffer: e.buffer.clone(),

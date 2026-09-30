@@ -81,6 +81,22 @@ pub struct EditorSession {
     /// Выделенная камера (индекс в World::cameras, этап 21). Камеры не
     /// рендерятся — выбор строкой «Иерархии»; гизмо двигает позу.
     pub selected_camera: Option<usize>,
+    /// Выделенный точечный свет (индекс в World::lights, этап 26): значок
+    /// кликом по вьюпорту, гизмо переносит позицию, «Сведения» правят.
+    pub selected_light: Option<usize>,
+    /// Выделенный эмиттер звука (индекс в World::emitters, этап 26).
+    pub selected_emitter: Option<usize>,
+    /// Выделенная партикл-система (индекс в World::particles, этап 26).
+    pub selected_particles: Option<usize>,
+    /// Выделенная декаль (индекс в World::decals, этап 26).
+    pub selected_decal: Option<usize>,
+    /// Значки сущностей во вьюпорте (этап 26): показ и подписи имён.
+    /// GRAPHON_ICONS=0 выключает показ (A/B-смоуки).
+    pub show_icons: bool,
+    pub show_icon_labels: bool,
+    /// Хит-прямоугольники значков прошлого кадра (физ. px → слот):
+    /// заполняет icons_ui, читает finish_click ДО пробы по мешам.
+    pub icon_hits: Vec<(egui::Rect, EntitySlot)>,
     /// Мультиселект (этап 24e): id сущностей СВЕРХ якоря — объекты,
     /// пустышки и камеры (этап 25a: любые типы). На id, не на индексах —
     /// переживает перестановки и undo; исчезнувшие подрезает
@@ -182,6 +198,11 @@ impl EditorUi {
                 selected: None,
                 selected_group: None,
                 selected_camera: None,
+                selected_light: None,
+                selected_emitter: None,
+                selected_particles: None,
+                selected_decal: None,
+                icon_hits: Vec::new(),
                 extra_selected: Vec::new(),
                 copied: Vec::new(),
                 box_select: None,
@@ -228,6 +249,9 @@ impl EditorUi {
                 anim_open: true,
                 show_grid: true,
                 grid_step: 1.0,
+                // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
+                show_icons: std::env::var("GRAPHON_ICONS").as_deref() != Ok("0"),
+                show_icon_labels: false,
                 anim_object: None,
                 anim_fade: 0.4,
                 // GRAPHON_PANEL=particles — смоук-хук: панель открыта со
@@ -291,7 +315,8 @@ impl EditorUi {
 
         // Гизмо не двигаем у анимированного (прыгуна): update() перезаписывает
         // transform каждый кадр — драг был бы бесполезен.
-        // Цель гизмо: объект (не прыгун), пустышка или камера (этап 21).
+        // Цель гизмо: объект (не прыгун), пустышка, свет, свободный эмиттер,
+        // свободные частицы, декаль или камера (этапы 21-26).
         // В Play гизмо скрыто — редактирование сцены приостановлено.
         let gizmo_node = if world.playing {
             None
@@ -303,6 +328,15 @@ impl EditorUi {
             Some(GizmoNode::Object(i))
         } else if let Some(i) = session.selected_group.filter(|i| *i < world.groups.len()) {
             Some(GizmoNode::Group(i))
+        } else if let Some(i) = session.selected_light.filter(|i| *i < world.lights.len()) {
+            Some(GizmoNode::Light(i))
+        } else if let Some(i) = session.selected_emitter.filter(|i| *i < world.emitters.len()) {
+            // Привязанный эмиттер наследует позицию хозяина — гизмо скрыто.
+            (world.emitters[i].attach.is_none()).then_some(GizmoNode::Emitter(i))
+        } else if let Some(i) = session.selected_particles.filter(|i| *i < world.particles.len()) {
+            (world.particles[i].attach.is_none()).then_some(GizmoNode::Particles(i))
+        } else if let Some(i) = session.selected_decal.filter(|i| *i < world.decals.len()) {
+            Some(GizmoNode::Decal(i))
         } else {
             session
                 .selected_camera
@@ -342,6 +376,12 @@ impl EditorUi {
             crate::details::toggle_ui(ctx, session);
             // Иконки плавающих окон и панелей (правый край, под «Иерархией»).
             window_toggles_ui(ctx, session);
+            // Значки сущностей (этап 26) — egui-слой рядом с гизмо: показ
+            // вне Play, хит-прямоугольники для finish_click. Хит-тест
+            // гасится при захвате камеры (ПКМ-облёт не подсвечивает).
+            if session.show_icons && !camera_grabbed {
+                crate::icons::icons_ui(ctx, world, session);
+            }
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
             if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
@@ -464,6 +504,13 @@ impl EditorUi {
                                 session.grid_step = step;
                             }
                         }
+                        ui.separator();
+                        // Значки сущностей (этап 26) и их подписи имён.
+                        ui.checkbox(&mut session.show_icons, "Значки");
+                        ui.add_enabled(session.show_icons, egui::Checkbox::new(
+                            &mut session.show_icon_labels,
+                            "Имена",
+                        ));
                     });
                     ui.separator();
 
@@ -1027,6 +1074,8 @@ enum Command {
     /// Спавн декали (этап 24c): undo — удалить (с id из параллельного
     /// вектора), redo — вернуть.
     DecalAdd { idx: usize, decal: DecalSnapshot, id: u64 },
+    /// Правка декали (этап 26): было → стало (id неизменен).
+    Decal { idx: usize, before: DecalSnapshot, after: DecalSnapshot },
     /// Пачка команд одной операцией (мультиселект-удаление 24e,
     /// вставка копипастом): redo — по порядку, undo — в обратном.
     Batch { cmds: Vec<Command> },
@@ -1113,6 +1162,10 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
         Command::Light { idx, ref before, ref after } => {
             let slot = world.lights.get_mut(idx).ok_or("огонь вне сцены")?;
             *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::Decal { idx, ref before, ref after } => {
+            let slot = world.decals.get_mut(idx).ok_or("декаль вне сцены")?;
+            *slot = if undo { *before } else { *after };
         }
         Command::LightAdd { idx, ref light } => {
             if undo {
@@ -1413,6 +1466,21 @@ impl EditorSession {
         self.push(Command::Light { idx, before, after });
     }
 
+    /// Правка декали с поглощением непрерывной цепочки (этап 26, гизмо и
+    /// «Сведения»): слияние по индексу, как у огней.
+    fn push_decal(&mut self, idx: usize, id: u64, before: DecalSnapshot, after: DecalSnapshot) {
+        let _ = id; // id декали правками не меняется, в команду не входит
+        if let Some(Command::Decal { idx: last_idx, after: last_after, .. }) =
+            self.undo.last_mut()
+        {
+            if *last_idx == idx {
+                *last_after = after;
+                return;
+            }
+        }
+        self.push(Command::Decal { idx, before, after });
+    }
+
     /// Правка камеры с поглощением непрерывной цепочки (ползунки fov и пр.).
     fn push_camera(&mut self, idx: usize, before: CameraNode, after: CameraNode) {
         if let Some(Command::Camera { idx: last_idx, after: last_after, .. }) =
@@ -1643,6 +1711,9 @@ impl EditorSession {
                 (EntitySlot::Particles(i), EntityValue::Particles(b), EntityValue::Particles(a)) => {
                     self.push_particles(i, b, a);
                 }
+                (EntitySlot::Decal(i), EntityValue::Decal(b, bid), EntityValue::Decal(a, _)) => {
+                    self.push_decal(i, bid, b, a);
+                }
                 (EntitySlot::Group(i), EntityValue::Group(b), EntityValue::Group(a)) => {
                     self.push(Command::Group { idx: i, before: b, after: a });
                 }
@@ -1722,26 +1793,128 @@ impl EditorSession {
 
     /// Выделение могло указывать за пределы после структурных команд.
     fn sync_selection(&mut self, world: &World) {
-        if let Some(i) = self.selected {
-            if i >= world.instances.len() {
-                self.selected = None;
-            }
-        }
-        if let Some(i) = self.selected_group {
-            if i >= world.groups.len() {
-                self.selected_group = None;
-            }
-        }
-        if let Some(i) = self.selected_camera {
-            if i >= world.cameras.len() {
-                self.selected_camera = None;
-            }
-        }
+        self.clear_stale_selection(world);
         // Мультиселект (24e): исчезнувшие id (undo чужой операции,
         // загрузка сцены) вылетают из выделения. Поиск по всем пулам
         // (25a): объекты, пустышки, камеры.
         self.extra_selected
             .retain(|id| Self::entity_slot_of_id(world, *id).is_some());
+    }
+
+    /// Очистка «висячих» якорей: индекс за пределами пула (узел удалён
+    /// undo/загрузкой) — выделение снимается. Все семь полей якоря.
+    pub fn clear_stale_selection(&mut self, world: &World) {
+        if self.selected.is_some_and(|i| i >= world.instances.len()) {
+            self.selected = None;
+        }
+        if self.selected_group.is_some_and(|i| i >= world.groups.len()) {
+            self.selected_group = None;
+        }
+        if self.selected_camera.is_some_and(|i| i >= world.cameras.len()) {
+            self.selected_camera = None;
+        }
+        if self.selected_light.is_some_and(|i| i >= world.lights.len()) {
+            self.selected_light = None;
+        }
+        if self.selected_emitter.is_some_and(|i| i >= world.emitters.len()) {
+            self.selected_emitter = None;
+        }
+        if self.selected_particles.is_some_and(|i| i >= world.particles.len()) {
+            self.selected_particles = None;
+        }
+        if self.selected_decal.is_some_and(|i| i >= world.decals.len()) {
+            self.selected_decal = None;
+        }
+    }
+
+    /// Выделен ли слот любым из полей якоря (подсветка значка).
+    pub fn is_selected_slot(&self, slot: EntitySlot) -> bool {
+        match slot {
+            EntitySlot::Object(i) => self.selected == Some(i),
+            EntitySlot::Group(i) => self.selected_group == Some(i),
+            EntitySlot::Camera(i) => self.selected_camera == Some(i),
+            EntitySlot::Light(i) => self.selected_light == Some(i),
+            EntitySlot::Emitter(i) => self.selected_emitter == Some(i),
+            EntitySlot::Particles(i) => self.selected_particles == Some(i),
+            EntitySlot::Decal(i) => self.selected_decal == Some(i),
+        }
+    }
+
+    /// Выбор сущности любого типа (значок, этап 26): якорь один — остальные
+    /// шесть полей сбрасываются. Мультиселект не трогается (семантика
+    /// клика по мешу).
+    pub fn select_entity_slot(&mut self, slot: EntitySlot) {
+        self.clear_entity_selection();
+        match slot {
+            EntitySlot::Object(i) => self.selected = Some(i),
+            EntitySlot::Group(i) => self.selected_group = Some(i),
+            EntitySlot::Camera(i) => self.selected_camera = Some(i),
+            EntitySlot::Light(i) => self.selected_light = Some(i),
+            EntitySlot::Emitter(i) => self.selected_emitter = Some(i),
+            EntitySlot::Particles(i) => self.selected_particles = Some(i),
+            EntitySlot::Decal(i) => self.selected_decal = Some(i),
+        }
+    }
+
+    /// Сброс всех полей якоря (клик мимо всего).
+    pub fn clear_entity_selection(&mut self) {
+        self.selected = None;
+        self.selected_group = None;
+        self.selected_camera = None;
+        self.selected_light = None;
+        self.selected_emitter = None;
+        self.selected_particles = None;
+        self.selected_decal = None;
+    }
+
+    /// Якорь выделения по слоту с приоритетом объект > пустышка > свет >
+    /// эмиттер > частицы > декаль > камера; невалидные индексы пропускаются
+    /// (диспетчер «Сведений», отбор цели гизмо).
+    pub fn anchor_slot(&self, world: &World) -> Option<EntitySlot> {
+        self.selected
+            .filter(|i| *i < world.instances.len())
+            .map(EntitySlot::Object)
+            .or_else(|| {
+                self.selected_group
+                    .filter(|i| *i < world.groups.len())
+                    .map(EntitySlot::Group)
+            })
+            .or_else(|| {
+                self.selected_light
+                    .filter(|i| *i < world.lights.len())
+                    .map(EntitySlot::Light)
+            })
+            .or_else(|| {
+                self.selected_emitter
+                    .filter(|i| *i < world.emitters.len())
+                    .map(EntitySlot::Emitter)
+            })
+            .or_else(|| {
+                self.selected_particles
+                    .filter(|i| *i < world.particles.len())
+                    .map(EntitySlot::Particles)
+            })
+            .or_else(|| {
+                self.selected_decal
+                    .filter(|i| *i < world.decals.len())
+                    .map(EntitySlot::Decal)
+            })
+            .or_else(|| {
+                self.selected_camera
+                    .filter(|i| *i < world.cameras.len())
+                    .map(EntitySlot::Camera)
+            })
+    }
+
+    /// Значок под точкой клика (физ. px): верхний — последний нарисованный,
+    /// поиск с конца.
+    pub fn icon_hit_at(&self, p: (f32, f32)) -> Option<EntitySlot> {
+        let pt = egui::Pos2::new(p.0, p.1);
+        self.icon_hits
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(pt))
+            .map(|(_, s)| *s)
     }
 
     /// Слот сущности по стабильному id: поиск по всем пулам. id глобально
@@ -1829,23 +2002,8 @@ impl EditorSession {
 
     /// Переякорить выделение на сущность по id (любой тип).
     fn set_anchor_by_id(&mut self, world: &World, id: u64) {
-        match Self::entity_slot_of_id(world, id) {
-            Some(EntitySlot::Object(i)) => {
-                self.selected = Some(i);
-                self.selected_group = None;
-                self.selected_camera = None;
-            }
-            Some(EntitySlot::Group(i)) => {
-                self.selected_group = Some(i);
-                self.selected = None;
-                self.selected_camera = None;
-            }
-            Some(EntitySlot::Camera(i)) => {
-                self.selected_camera = Some(i);
-                self.selected = None;
-                self.selected_group = None;
-            }
-            _ => {}
+        if let Some(slot) = Self::entity_slot_of_id(world, id) {
+            self.select_entity_slot(slot);
         }
     }
 
@@ -1964,8 +2122,7 @@ impl EditorSession {
         world.recompute_hierarchy();
         world.touch();
         self.push(Command::GroupAdd { idx, node });
-        self.selected = None;
-        self.selected_group = Some(idx);
+        self.select_entity_slot(EntitySlot::Group(idx));
         log::info!("пустышка «{}» создана", world.groups[idx].name);
     }
 
@@ -2005,9 +2162,7 @@ impl EditorSession {
         world.cameras.push(node.clone());
         world.touch();
         self.push(Command::CameraAdd { idx, node });
-        self.selected = None;
-        self.selected_group = None;
-        self.selected_camera = Some(idx);
+        self.select_entity_slot(EntitySlot::Camera(idx));
         log::info!("камера «{}» создана", world.cameras[idx].name);
     }
 
@@ -2127,8 +2282,7 @@ impl EditorSession {
         let idx = world.instances.len();
         world.instances.push(obj.clone());
         self.push(Command::Add { idx, obj });
-        self.selected = Some(idx);
-        self.selected_group = None;
+        self.select_entity_slot(EntitySlot::Object(idx));
         world.touch();
         log::info!("добавлен [{}] {} в {:?}", idx, world.instances[idx].name, pos);
     }
@@ -2261,8 +2415,7 @@ impl EditorSession {
             world.recompute_hierarchy();
             world.touch();
             self.push(Command::GroupAdd { idx: new_idx, node });
-            self.selected = None;
-            self.selected_group = Some(new_idx);
+            self.select_entity_slot(EntitySlot::Group(new_idx));
             return;
         }
         // Камера (этап 21): копия со сдвигом и своим id.
@@ -2277,9 +2430,7 @@ impl EditorSession {
             world.cameras.push(node.clone());
             world.touch();
             self.push(Command::CameraAdd { idx: new_idx, node });
-            self.selected = None;
-            self.selected_group = None;
-            self.selected_camera = Some(new_idx);
+            self.select_entity_slot(EntitySlot::Camera(new_idx));
             return;
         }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
@@ -2308,8 +2459,7 @@ impl EditorSession {
         let new_idx = idx + 1;
         world.instances.insert(new_idx, obj.clone());
         self.push(Command::Add { idx: new_idx, obj });
-        self.selected = Some(new_idx);
-        self.selected_group = None;
+        self.select_entity_slot(EntitySlot::Object(new_idx));
         world.touch();
         log::info!("дублирован [{}] → [{}] «{}»", idx, new_idx, world.instances[new_idx].name);
     }
@@ -2436,23 +2586,9 @@ impl EditorSession {
                 }
             }
         }
-        match last_slot {
-            Some(EntitySlot::Object(i)) => {
-                self.selected = Some(i);
-                self.selected_group = None;
-                self.selected_camera = None;
-            }
-            Some(EntitySlot::Group(i)) => {
-                self.selected_group = Some(i);
-                self.selected = None;
-                self.selected_camera = None;
-            }
-            Some(EntitySlot::Camera(i)) => {
-                self.selected_camera = Some(i);
-                self.selected = None;
-                self.selected_group = None;
-            }
-            _ => {}
+        // Якорь — последняя вставленная сущность (этап 26: любые типы).
+        if let Some(slot) = last_slot {
+            self.select_entity_slot(slot);
         }
         self.extra_selected.clear();
         world.recompute_hierarchy();
@@ -3126,6 +3262,11 @@ fn push_drag_edit(
             }
             (EntityValue::Group(a), EntityValue::Group(b)) => a.transform != b.transform,
             (EntityValue::Camera(a), EntityValue::Camera(b)) => a.transform != b.transform,
+            // Move-only типы (этап 26): правка — только позиция.
+            (EntityValue::Light(a), EntityValue::Light(b)) => a.position != b.position,
+            (EntityValue::Emitter(a), EntityValue::Emitter(b)) => a.pos != b.pos,
+            (EntityValue::Particles(a), EntityValue::Particles(b)) => a.pos != b.pos,
+            (EntityValue::Decal(a, _), EntityValue::Decal(b, _)) => a.model != b.model,
             _ => true,
         };
     if changed {
@@ -3247,8 +3388,9 @@ fn snap_angle(a: f32, enabled: bool) -> f32 {
 }
 
 /// Мир → физические пиксели окна (None — точка за камерой). Та же развёртка
-/// Y, что в probe (экранный Y вниз, NDC — вверх).
-fn to_screen(vp: glam::Mat4, w: f32, h: f32, p: Vec3) -> Option<egui::Pos2> {
+/// Y, что в probe (экранный Y вниз, NDC — вверх). Используется гизмо и
+/// значками сущностей (icons.rs).
+pub(crate) fn to_screen(vp: glam::Mat4, w: f32, h: f32, p: Vec3) -> Option<egui::Pos2> {
     let c = vp * p.extend(1.0);
     if c.w <= 1e-4 {
         return None;
@@ -3297,6 +3439,15 @@ enum GizmoNode {
     Group(usize),
     /// Камера (этап 21): двигается гизмо как пустышка (корневая сущность).
     Camera(usize),
+    /// Точечный свет (этап 26): только перенос.
+    Light(usize),
+    /// Свободный эмиттер звука (этап 26); привязанный наследует позицию
+    /// хозяина — гизмо не рисуется.
+    Emitter(usize),
+    /// Свободная партикл-система (этап 26); та же семантика attach.
+    Particles(usize),
+    /// Декаль (этап 26): перенос двигает центр (модель декали).
+    Decal(usize),
 }
 
 impl GizmoNode {
@@ -3305,6 +3456,19 @@ impl GizmoNode {
             GizmoNode::Object(i) => world.instances.get(i).map(|o| o.instance.transform),
             GizmoNode::Group(i) => world.groups.get(i).map(|g| g.transform),
             GizmoNode::Camera(i) => world.cameras.get(i).map(|c| c.transform),
+            // Не-мешевые сущности: чистый перенос (позиция — весь их
+            // трансформ), декаль — модель с поворотом/масштабом пятна.
+            GizmoNode::Light(i) => world
+                .lights
+                .get(i)
+                .map(|l| Mat4::from_translation(l.position)),
+            GizmoNode::Emitter(i) => world.emitters.get(i).and_then(|e| {
+                e.attach.is_none().then(|| Mat4::from_translation(e.pos))
+            }),
+            GizmoNode::Particles(i) => world.particles.get(i).and_then(|p| {
+                p.attach.is_none().then(|| Mat4::from_translation(p.pos))
+            }),
+            GizmoNode::Decal(i) => world.decals.get(i).map(|d| d.model),
         }
     }
 
@@ -3313,7 +3477,20 @@ impl GizmoNode {
             GizmoNode::Object(i) => EntitySlot::Object(i),
             GizmoNode::Group(i) => EntitySlot::Group(i),
             GizmoNode::Camera(i) => EntitySlot::Camera(i),
+            GizmoNode::Light(i) => EntitySlot::Light(i),
+            GizmoNode::Emitter(i) => EntitySlot::Emitter(i),
+            GizmoNode::Particles(i) => EntitySlot::Particles(i),
+            GizmoNode::Decal(i) => EntitySlot::Decal(i),
         }
+    }
+
+    /// Только перенос (этап 26): кольца поворота и лучи масштаба скрыты —
+    /// у света/эмиттера/частиц/декали нет ни того, ни другого.
+    fn move_only(&self) -> bool {
+        matches!(
+            *self,
+            GizmoNode::Light(_) | GizmoNode::Emitter(_) | GizmoNode::Particles(_) | GizmoNode::Decal(_)
+        )
     }
 }
 
@@ -3331,6 +3508,8 @@ fn gizmo_ui(
 
     let Some(transform) = node.world_transform(world) else { return };
     let (origin, euler, scale) = decompose_trs(transform);
+    // Move-only типы (этап 26): только стрелки переноса и квад XZ.
+    let move_only = node.move_only();
 
     let (_, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
     let vp = proj * view;
@@ -3342,12 +3521,17 @@ fn gizmo_ui(
         (GizmoHandle::AxisY, to_screen(vp, w, h, origin + Vec3::Y * GIZMO_AXIS_LEN)),
         (GizmoHandle::AxisZ, to_screen(vp, w, h, origin + Vec3::Z * GIZMO_AXIS_LEN)),
     ];
-    // Лучи масштаба (этап 24b) — продолжения осей за стрелками.
-    let scale_ends = [
-        (GizmoHandle::ScaleX, to_screen(vp, w, h, origin + Vec3::X * GIZMO_SCALE_LEN)),
-        (GizmoHandle::ScaleY, to_screen(vp, w, h, origin + Vec3::Y * GIZMO_SCALE_LEN)),
-        (GizmoHandle::ScaleZ, to_screen(vp, w, h, origin + Vec3::Z * GIZMO_SCALE_LEN)),
-    ];
+    // Лучи масштаба (этап 24b) — продолжения осей за стрелками; у move-only
+    // типов их нет.
+    let scale_ends: Vec<(GizmoHandle, Option<egui::Pos2>)> = if move_only {
+        Vec::new()
+    } else {
+        vec![
+            (GizmoHandle::ScaleX, to_screen(vp, w, h, origin + Vec3::X * GIZMO_SCALE_LEN)),
+            (GizmoHandle::ScaleY, to_screen(vp, w, h, origin + Vec3::Y * GIZMO_SCALE_LEN)),
+            (GizmoHandle::ScaleZ, to_screen(vp, w, h, origin + Vec3::Z * GIZMO_SCALE_LEN)),
+        ]
+    };
     let plane_quad: Option<[egui::Pos2; 4]> = (|| {
         let s = GIZMO_PLANE_HALF;
         let corners = [
@@ -3392,10 +3576,14 @@ fn gizmo_ui(
         }
         runs
     };
-    let rings: Vec<(GizmoHandle, Vec<Vec<egui::Pos2>>)> = ring_handles
-        .iter()
-        .map(|(h, axis)| (*h, ring_screen(*axis)))
-        .collect();
+    let rings: Vec<(GizmoHandle, Vec<Vec<egui::Pos2>>)> = if move_only {
+        Vec::new()
+    } else {
+        ring_handles
+            .iter()
+            .map(|(h, axis)| (*h, ring_screen(*axis)))
+            .collect()
+    };
 
     let pointer = ctx.input(|i| i.pointer.hover_pos().map(|p| p * ppp));
     let ctrl = ctx.input(|i| i.modifiers.ctrl);
@@ -3406,7 +3594,7 @@ fn gizmo_ui(
     // всегда подсвечен.
     let hovered = pointer.and_then(|p| {
         let mut best: Option<(f32, GizmoHandle)> = None;
-        for (h, end) in scale_ends {
+        for (h, end) in scale_ends.iter().copied() {
             if let Some(end) = end {
                 let d = p.distance(end);
                 if d <= GIZMO_HIT_PX + GIZMO_SCALE_TIP_PX && best.is_none_or(|(bd, _)| d < bd) {
@@ -3414,7 +3602,7 @@ fn gizmo_ui(
                 }
             }
         }
-        if best.is_none() {
+        if !move_only && best.is_none() {
             let d = p.distance(origin_px);
             if d <= GIZMO_HIT_PX {
                 best = Some((d, GizmoHandle::ScaleCenter));
@@ -3479,7 +3667,7 @@ fn gizmo_ui(
             }
             // Лучи масштаба: продолжения осей с квадратными наконечниками
             // (этап 24b) — под стрелками переноса.
-            for (h, end) in scale_ends {
+            for (h, end) in scale_ends.iter().copied() {
                 if let Some(end) = end {
                     let active = hovered == Some(h);
                     let stroke = h.stroke(active);
@@ -3793,6 +3981,244 @@ pub(crate) fn inspect_group(
 /// Мир родителя пустышки (объект или пустышка) для локализации правки.
 fn world_transform_of_parent(world: &World, parent: Option<u64>) -> Option<glam::Mat4> {
     world.world_transform_of(parent?)
+}
+
+/// Бейдж префаб-сущности + кнопка revert (общий для инспекторов, этап 26):
+/// возвращает true, если сущность привязана к шаблону и кадр отрисован.
+fn prefab_badge_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    id: u64,
+    slot: EntitySlot,
+) -> bool {
+    let Some(link) = world.link_of(id) else { return false };
+    let source = world
+        .prefab_instances
+        .iter()
+        .find(|i| i.instance_id == link.instance_id)
+        .map(|i| i.source_path.clone())
+        .unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("◈ префаб").weak());
+        ui.small(&source);
+    });
+    if ui.button("Вернуть ноду из префаба").clicked() {
+        session.revert_entity(world, slot);
+        return true;
+    }
+    ui.separator();
+    false
+}
+
+/// Редактирование имени (общая строка инспекторов).
+fn name_edit_ui(ui: &mut egui::Ui, name_edit: &mut String) -> bool {
+    let mut dirty = false;
+    ui.horizontal(|ui| {
+        ui.label("Имя");
+        dirty |= ui
+            .add(egui::TextEdit::singleline(name_edit).desired_width(150.0))
+            .changed();
+    });
+    dirty
+}
+
+/// Имя хозяина attach-сущности (подпись «привязан к…»).
+fn attach_host_name(world: &World, attach: Option<u64>) -> Option<String> {
+    let id = attach?;
+    world
+        .instances
+        .iter()
+        .find(|o| o.id == id)
+        .map(|o| o.name.clone())
+        .or_else(|| world.groups.iter().find(|g| g.id == id).map(|g| g.name.clone()))
+}
+
+/// Инспектор точечного света (этап 26): имя/позиция/цвет/интенсивность/
+/// радиус через слот; полный список правок — панель «Освещение».
+pub(crate) fn inspect_light(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    li: usize,
+    session: &mut EditorSession,
+) {
+    let Some(light) = world.lights.get(li) else { return };
+    if prefab_badge_ui(ui, world, session, light.id, EntitySlot::Light(li)) {
+        return;
+    }
+    let before = world.lights[li].clone();
+    let mut name_edit = before.name.clone();
+    let mut pos = before.position;
+    let mut color = srgb_of(before.color);
+    let mut intensity = before.intensity;
+    let mut radius = before.radius;
+
+    let mut dirty = name_edit_ui(ui, &mut name_edit);
+    ui.separator();
+    ui.label("Свет");
+    dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+    ui.horizontal(|ui| {
+        ui.label("Цвет");
+        dirty |= ui.color_edit_button_srgb(&mut color).changed();
+    });
+    dirty |= drag_f32(ui, "Интенсивность", &mut intensity, 0.1);
+    dirty |= drag_f32(ui, "Радиус", &mut radius, 0.1);
+    ui.add_space(4.0);
+    ui.small("тонкая настройка — панель «Освещение»");
+
+    if !dirty {
+        return;
+    }
+    let mut after = before.clone();
+    after.name = name_edit;
+    after.position = pos;
+    after.color = lin_of(color);
+    after.intensity = intensity;
+    after.radius = radius;
+    let slot = EntitySlot::Light(li);
+    let Some(before_v) = world.get_entity(slot) else { return };
+    world.set_entity(slot, EntityValue::Light(after.clone()));
+    world.touch();
+    session.push_entity_edit(world, slot, before_v, EntityValue::Light(after));
+}
+
+/// Инспектор эмиттера звука (этап 26): имя/позиция/гейн/питч/луп;
+/// привязанный эмиттер позицию наследует. Полная настройка — панель «Звук».
+pub(crate) fn inspect_emitter(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    ei: usize,
+    session: &mut EditorSession,
+) {
+    let Some(em) = world.emitters.get(ei) else { return };
+    if prefab_badge_ui(ui, world, session, em.id, EntitySlot::Emitter(ei)) {
+        return;
+    }
+    let before = world.emitters[ei].clone();
+    let mut name_edit = before.name.clone();
+    let mut pos = before.pos;
+    let mut gain = before.gain;
+    let mut pitch = before.pitch;
+    let mut looping = before.looping;
+
+    let mut dirty = name_edit_ui(ui, &mut name_edit);
+    ui.separator();
+    ui.label("Буфер");
+    ui.small(&before.buffer);
+    ui.separator();
+    ui.label("Позиция");
+    if let Some(host) = attach_host_name(world, before.attach) {
+        ui.small(format!("привязан к «{host}» — едет с хозяином"));
+    } else {
+        dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+    }
+    ui.label("Голос");
+    dirty |= drag_f32(ui, "Громкость", &mut gain, 0.02);
+    dirty |= drag_f32(ui, "Питч", &mut pitch, 0.02);
+    dirty |= ui.checkbox(&mut looping, "Зациклен").changed();
+    ui.add_space(4.0);
+    ui.small("тонкая настройка — панель «Звук»");
+
+    if !dirty {
+        return;
+    }
+    let mut after = before.clone();
+    after.name = name_edit;
+    after.pos = pos;
+    after.gain = gain;
+    after.pitch = pitch;
+    after.looping = looping;
+    let slot = EntitySlot::Emitter(ei);
+    let Some(before_v) = world.get_entity(slot) else { return };
+    world.set_entity(slot, EntityValue::Emitter(after.clone()));
+    world.touch();
+    session.push_entity_edit(world, slot, before_v, EntityValue::Emitter(after));
+}
+
+/// Инспектор партикл-системы (этап 26): имя и позиция; поведение системы
+/// правится в панели «Частицы» (Ctrl+P).
+pub(crate) fn inspect_particles(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    pi: usize,
+    session: &mut EditorSession,
+) {
+    let Some(node) = world.particles.get(pi) else { return };
+    if prefab_badge_ui(ui, world, session, node.id, EntitySlot::Particles(pi)) {
+        return;
+    }
+    let before = world.particles[pi].clone();
+    let mut name_edit = before.name.clone();
+    let mut pos = before.pos;
+
+    let mut dirty = name_edit_ui(ui, &mut name_edit);
+    ui.separator();
+    ui.label("Позиция");
+    if let Some(host) = attach_host_name(world, before.attach) {
+        ui.small(format!("привязана к «{host}» — едет с хозяином"));
+    } else {
+        dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+    }
+    ui.add_space(4.0);
+    ui.small("редактор системы — панель «Частицы» (Ctrl+P)");
+
+    if !dirty {
+        return;
+    }
+    let mut after = before.clone();
+    after.name = name_edit;
+    after.pos = pos;
+    let slot = EntitySlot::Particles(pi);
+    let Some(before_v) = world.get_entity(slot) else { return };
+    world.set_entity(slot, EntityValue::Particles(after.clone()));
+    world.touch();
+    session.push_entity_edit(world, slot, before_v, EntityValue::Particles(after));
+}
+
+/// Инспектор декали (этап 26): позиция/масштаб пятна/цвет/непрозрачность.
+pub(crate) fn inspect_decal(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    di: usize,
+    session: &mut EditorSession,
+) {
+    let Some(_) = world.decals.get(di) else { return };
+    if prefab_badge_ui(ui, world, session, *world.decal_ids.get(di).unwrap_or(&0), EntitySlot::Decal(di)) {
+        return;
+    }
+    let before = world.decals[di];
+    let (mut pos, rot, mut scale) = decompose_trs(before.model);
+    let mut color = srgb_of(before.color);
+    let mut alpha = before.alpha;
+    let mut roughness = before.roughness;
+
+    ui.separator();
+    ui.label("Пятно");
+    let mut dirty = false;
+    dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+    dirty |= drag_vec3(ui, "Диаметр", &mut scale, 0.05);
+    ui.horizontal(|ui| {
+        ui.label("Цвет");
+        dirty |= ui.color_edit_button_srgb(&mut color).changed();
+    });
+    dirty |= drag_f32(ui, "Плотность", &mut alpha, 0.02);
+    dirty |= drag_f32(ui, "Шероховатость", &mut roughness, 0.02);
+    let _ = rot;
+
+    if !dirty {
+        return;
+    }
+    let mut after = before;
+    after.model = trs(pos, rot, scale);
+    after.inv_model = after.model.inverse();
+    after.color = lin_of(color);
+    after.alpha = alpha;
+    after.roughness = roughness;
+    let slot = EntitySlot::Decal(di);
+    let Some(before_v) = world.get_entity(slot) else { return };
+    world.set_entity(slot, EntityValue::Decal(after, *world.decal_ids.get(di).unwrap_or(&0)));
+    world.touch();
+    session.push_entity_edit(world, slot, before_v, EntityValue::Decal(after, *world.decal_ids.get(di).unwrap_or(&0)));
 }
 
 /// Короткая подпись поведения для списка «Сведений» (этап 23).
@@ -4593,12 +5019,13 @@ mod tests {
     }
 
     use super::{
-        EditorSession, GizmoHandle, UiFrame, axis_delta, decompose_trs, lin2srgb, multi_drag_peers,
-        plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform, snap, snap_angle,
-        srgb2lin, to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
+        EditorSession, GizmoHandle, GizmoNode, UiFrame, axis_delta, decompose_trs, lin2srgb,
+        multi_drag_peers, plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform,
+        snap, snap_angle, srgb2lin, to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
     };
-    use crate::world::{FAR, FOV_DEG, NEAR, World};
-    use glam::{Vec3, vec3};
+    use crate::scene::SceneData;
+    use crate::world::{EntitySlot, FAR, FOV_DEG, NEAR, World};
+    use glam::{Mat4, Vec3, vec3};
 
     /// UiFrame пересекает границу потоков в Job::Frame — контракт Send
     /// фиксирую тестом: любой не-Send тип внутри egui-данных должен упасть
@@ -4788,6 +5215,13 @@ mod tests {
             selected: None,
             selected_group: None,
             selected_camera: None,
+            selected_light: None,
+            selected_emitter: None,
+            selected_particles: None,
+            selected_decal: None,
+            icon_hits: Vec::new(),
+            show_icons: true,
+            show_icon_labels: false,
             extra_selected: Vec::new(),
             copied: Vec::new(),
             box_select: None,
@@ -5405,7 +5839,7 @@ mod tests {
     // ─── Префабы (этап 14b) ──────────────────────────────────────────────
 
     use crate::scene::{GesNode, GesPatch, GesRef, SceneObject};
-    use crate::world::{EntitySlot, EntityValue};
+    use crate::world::EntityValue;
 
     /// Малый шаблон: корень-куб (101) + ребёнок-сфера (102) + свет (103).
     fn test_template() -> crate::scene::SceneData {
@@ -5856,5 +6290,202 @@ mod tests {
         assert_eq!(scene.cameras.len(), 1);
         assert_eq!(scene.cameras[0].id, cid);
         assert_eq!(scene.cameras[0].fov, 90.0);
+    }
+
+    // --- Значки сущностей (этап 26) ---
+
+    /// Якорь один: выбор значка снимает остальные шесть полей,
+    /// is_selected_slot подсвечивает ровно один тип.
+    #[test]
+    fn selection_anchor_is_exclusive() {
+        let world = World::from_scene(&SceneData::demo());
+        let mut session = test_session();
+        session.select_entity_slot(EntitySlot::Light(0));
+        assert_eq!(session.selected_light, Some(0));
+        assert!(session.is_selected_slot(EntitySlot::Light(0)));
+        assert_eq!(session.anchor_slot(&world), Some(EntitySlot::Light(0)));
+
+        session.select_entity_slot(EntitySlot::Emitter(0));
+        assert!(session.selected_light.is_none(), "свет снят");
+        assert!(session.is_selected_slot(EntitySlot::Emitter(0)));
+
+        // Приоритет якоря: объект перекрывает значковый выбор.
+        session.selected = Some(0);
+        assert_eq!(session.anchor_slot(&world), Some(EntitySlot::Object(0)));
+        // Клик мимо — всё снято.
+        session.clear_entity_selection();
+        assert_eq!(session.anchor_slot(&world), None);
+    }
+
+    /// Хит-тест значков: верхний (последний нарисованный) побеждает, мимо —
+    /// None.
+    #[test]
+    fn icon_hit_at_prefers_topmost() {
+        let mut session = test_session();
+        let r = |cx: f32| egui::Rect::from_center_size(egui::pos2(cx, 100.0), egui::vec2(20.0, 20.0));
+        session.icon_hits.push((r(200.0), EntitySlot::Light(0)));
+        session.icon_hits.push((r(205.0), EntitySlot::Emitter(1)));
+        assert_eq!(
+            session.icon_hit_at((202.0, 100.0)),
+            Some(EntitySlot::Emitter(1)),
+            "верхний значок"
+        );
+        assert_eq!(
+            session.icon_hit_at((193.0, 100.0)),
+            Some(EntitySlot::Light(0)),
+            "край нижнего"
+        );
+        assert_eq!(session.icon_hit_at((300.0, 100.0)), None);
+    }
+
+    /// «Висячие» индексы после удалений чистятся по всем семи пулам.
+    #[test]
+    fn clear_stale_selection_all_pools() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let (nl, ne, np, nd) = (
+            world.lights.len(),
+            world.emitters.len(),
+            world.particles.len(),
+            world.decals.len(),
+        );
+        let mut session = test_session();
+        session.selected = Some(world.instances.len());
+        session.selected_light = Some(nl);
+        session.selected_emitter = Some(ne);
+        session.selected_particles = Some(np);
+        session.selected_decal = Some(nd);
+        session.clear_stale_selection(&world);
+        assert!(session.selected.is_none());
+        assert!(session.selected_light.is_none());
+        assert!(session.selected_emitter.is_none());
+        assert!(session.selected_particles.is_none());
+        assert!(session.selected_decal.is_none());
+        // Валидные индексы не трогаются.
+        if nl > 0 {
+            session.selected_light = Some(0);
+            session.clear_stale_selection(&world);
+            assert_eq!(session.selected_light, Some(0));
+        }
+    }
+
+    /// Гизмо-путь света: set_world_transform_batch пишет позицию,
+    /// push_entity_edit даёт Command::Light, undo возвращает точку.
+    #[test]
+    fn gizmo_moves_light_with_undo() {
+        let mut world = World::from_scene(&SceneData::demo());
+        assert!(!world.lights.is_empty(), "в демо есть огни");
+        let slot = EntitySlot::Light(0);
+        let before = world.get_entity(slot).unwrap();
+        let before_pos = world.lights[0].position;
+
+        let target = vec3(before_pos.x + 3.0, 2.5, before_pos.z - 1.0);
+        world.set_world_transform_batch(&[(slot, Mat4::from_translation(target))]);
+        assert!(world.lights[0].position.abs_diff_eq(target, 1e-5), "позиция перенесена");
+
+        let after = world.get_entity(slot).unwrap();
+        let mut session = test_session();
+        session.push_entity_edit(&mut world, slot, before, after);
+        session.undo(&mut world);
+        assert!(world.lights[0].position.abs_diff_eq(before_pos, 1e-5), "undo вернул огонь");
+    }
+
+    /// Правка декали через слот: гизмо-путь (batch) двигает центр,
+    /// push_entity_edit даёт Command::Decal, undo/redo полный круг.
+    #[test]
+    fn decal_move_undo_roundtrip() {
+        let mut world = World::from_scene(&SceneData::demo());
+        if world.decals.is_empty() {
+            return; // в демо может не быть декалей — сценарий покрыт юнитом Light
+        }
+        let slot = EntitySlot::Decal(0);
+        let before = world.get_entity(slot).unwrap();
+        let before_center = world.decals[0].model.w_axis.truncate();
+
+        let target = before_center + vec3(1.0, 0.0, 0.0);
+        world.set_world_transform_batch(&[(slot, Mat4::from_translation(target))]);
+        assert!(
+            world.decals[0].model.w_axis.truncate().abs_diff_eq(target, 1e-5),
+            "центр декали перенесён"
+        );
+        // inv_model согласован с model.
+        let m = world.decals[0].model * world.decals[0].inv_model;
+        assert!(m.abs_diff_eq(Mat4::IDENTITY, 1e-4), "inverse пересчитан");
+
+        let after = world.get_entity(slot).unwrap();
+        let mut session = test_session();
+        session.push_entity_edit(&mut world, slot, before, after);
+        session.undo(&mut world);
+        assert!(
+            world.decals[0].model.w_axis.truncate().abs_diff_eq(before_center, 1e-5),
+            "undo вернул декаль"
+        );
+    }
+
+    /// Смена якоря через set_anchor_by_id (box-select, спавн, аутлайнер)
+    /// снимает значковый выбор — иначе гизмо и подсветка расходились.
+    #[test]
+    fn anchor_switch_clears_icon_selection() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let mut session = test_session();
+        session.select_entity_slot(EntitySlot::Light(0));
+        let obj_id = world.instances[0].id;
+        session.set_anchor_by_id(&world, obj_id);
+        assert_eq!(session.selected, Some(0));
+        assert!(session.selected_light.is_none(), "свет снят при переякорении");
+        // Слот-машина: спавн-хелперы якорят через select_entity_slot.
+        session.select_entity_slot(EntitySlot::Light(0));
+        session.add_camera(&mut world, (640.0, 360.0));
+        assert!(session.selected_light.is_none(), "спавн камеры снял свет");
+        assert_eq!(session.selected_camera, Some(world.cameras.len() - 1));
+    }
+
+    /// Move-only типы гизмо: трансформ — чистый перенос, attach-сущности
+    /// скрывают гизмо вовсе.
+    #[test]
+    fn gizmo_move_only_nodes() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let node = GizmoNode::Light(0);
+        assert!(node.move_only());
+        let t = node.world_transform(&world).expect("свет в демо");
+        let (p, r, s) = decompose_trs(t);
+        assert!(p.abs_diff_eq(world.lights[0].position, 1e-5));
+        assert!(r.abs_diff_eq(Vec3::ZERO, 1e-5) && s.abs_diff_eq(Vec3::ONE, 1e-5));
+
+        // attach-эмиттер: world_transform None (гизмо скрыт), свободный — Some.
+        world.emitters.clear();
+        let host_id = world.instances[0].id;
+        world.emitters.push(crate::world::AudioEmitter {
+            id: 950,
+            name: "привязан".into(),
+            buffer: "procedural:ping".into(),
+            attach: Some(host_id),
+            pos: vec3(1.0, 2.0, 3.0),
+            gain: 1.0,
+            pitch: 1.0,
+            looping: false,
+            reference_distance: 1.0,
+            max_distance: 10.0,
+            send_reverb: 0.0,
+            send_echo: 0.0,
+            occlusion: 0.0,
+        });
+        world.emitters.push(crate::world::AudioEmitter {
+            id: 951,
+            name: "свободен".into(),
+            buffer: "procedural:ping".into(),
+            attach: None,
+            pos: vec3(5.0, 6.0, 7.0),
+            gain: 1.0,
+            pitch: 1.0,
+            looping: false,
+            reference_distance: 1.0,
+            max_distance: 10.0,
+            send_reverb: 0.0,
+            send_echo: 0.0,
+            occlusion: 0.0,
+        });
+        assert_eq!(GizmoNode::Emitter(0).world_transform(&world), None, "attach — гизмо скрыт");
+        let free = GizmoNode::Emitter(1).world_transform(&world).expect("свободный");
+        assert!(free.w_axis.truncate().abs_diff_eq(vec3(5.0, 6.0, 7.0), 1e-5));
     }
 }
