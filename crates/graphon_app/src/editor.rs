@@ -48,7 +48,7 @@ mod session;
 mod spawn;
 mod undo;
 mod widgets;
-mod windows;
+pub(crate) mod windows;
 
 pub use frame::{EditorUi, UiFrame};
 pub use session::EditorSession;

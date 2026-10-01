@@ -13,6 +13,19 @@ use crate::behavior_graph::{
     BgEdge, BgNode, BgNodeKind, BgPort, BgType, BgVar, CompareOp, BehaviorGraph, BG_VERSION,
 };
 use crate::editor::EditorSession;
+use crate::editor::windows::{DockSide, DockSpec};
+
+const BEHAVIOR_SPEC: DockSpec = DockSpec {
+    panel_id: "behavior_graph_dock",
+    side: DockSide::Bottom,
+    panel_default: 380.0,
+    panel_min: 220.0,
+    win_width: 920.0,
+    win_size: Some([920.0, 640.0]),
+    win_pos: None,
+    collapsible: true,
+    pin: Some(("pin_behavior_graph", "Прикрепить «Визуальный скрипт» (нижний док)")),
+};
 use crate::input::{GameAction, ALL_ACTIONS};
 use crate::world::World;
 
@@ -513,32 +526,23 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
     let mut save_requested = false;
 
     let dock_rect = if docked {
-        let resp = egui::Panel::bottom("behavior_graph_dock")
-            .resizable(true)
-            .default_size(380.0)
-            .min_size(220.0)
-            .show(ui, |ui| body_ui(ui, panel, &mut changed, &mut save_requested));
-        Some(resp.response.rect)
+        crate::editor::docked_window_ui(&BEHAVIOR_SPEC, ui, true, true, |ui| {
+            body_ui(ui, panel, &mut changed, &mut save_requested)
+        })
     } else {
-        let resp = egui::Window::new(format!("{} — {}", crate::editor::WIN_BEHAVIOR, panel.name))
-            .open(&mut open)
-            .default_size([920.0, 640.0])
-            .resizable(true)
-            .show(ui, |ui| body_ui(ui, panel, &mut changed, &mut save_requested));
-        // Пин в заголовке: прикрепить нижним доком.
-        if let Some(rect) = resp.map(|r| r.response.rect) {
-            if crate::editor::pin_overlay_ui(
-                ui,
-                "pin_behavior_graph",
-                rect,
-                false,
-                "Прикрепить «Визуальный скрипт» (нижний док)",
-                crate::theme::PIN_OVERLAY_OFFSET,
-            ) {
-                session.behavior_editor_docked = true;
-            }
+        let out = crate::editor::floating_window_ui(
+            &BEHAVIOR_SPEC,
+            ui,
+            open,
+            false,
+            format!("{} — {}", crate::editor::WIN_BEHAVIOR, panel.name),
+            |ui| body_ui(ui, panel, &mut changed, &mut save_requested),
+        );
+        open = out.open;
+        if out.pin_dock_clicked {
+            session.behavior_editor_docked = true;
         }
-        None
+        out.shown
     };
 
     session.behavior_editor_open = open;

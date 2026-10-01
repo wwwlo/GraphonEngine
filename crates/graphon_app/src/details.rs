@@ -8,12 +8,26 @@
 
 use egui::{Align2, Id, Rect, Sense, Stroke, StrokeKind, vec2};
 
+use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::{
-    EditorSession, WIN_DETAILS, inspect_camera, inspect_decal, inspect_emitter, inspect_group,
-    inspect_light, inspect_object, inspect_particles,
+    EditorSession, WIN_DETAILS, docked_window_ui, floating_window_ui, inspect_camera,
+    inspect_decal, inspect_emitter, inspect_group, inspect_light, inspect_object,
+    inspect_particles,
 };
-use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE, PIN_OVERLAY_OFFSET};
+use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE};
 use crate::world::{EntitySlot, World};
+
+const DETAILS_SPEC: DockSpec = DockSpec {
+    panel_id: "details_panel",
+    side: DockSide::Left,
+    panel_default: 260.0,
+    panel_min: 180.0,
+    win_width: 280.0,
+    win_size: None,
+    win_pos: Some([300.0, 80.0]),
+    collapsible: false,
+    pin: Some(("pin_details_float", "Прикрепить «Сведения»")),
+};
 
 /// Состояние панели «Сведения» (живёт в EditorSession).
 #[derive(Default)]
@@ -35,35 +49,19 @@ impl Details {
 /// Кадр «Сведений» из док-блока (этап 29): левый док, вызывается ДО любых
 /// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
 pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    if !(session.details.open && session.details.docked) {
-        return None;
-    }
-    let resp = egui::Panel::left("details_panel")
-        .resizable(true)
-        .default_size(260.0)
-        .min_size(180.0)
-        .show(ui, |ui| body_ui(ui, world, session));
-    Some(resp.response.rect)
+    docked_window_ui(&DETAILS_SPEC, ui, session.details.open, session.details.docked, |ui| {
+        body_ui(ui, world, session)
+    })
 }
 
 /// Плавающее окно «Сведения» (этап 29) — из плавающей секции, после Areas.
 pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    if !(session.details.open && !session.details.docked) {
-        return;
-    }
-    let mut open = session.details.open;
-    let resp = egui::Window::new(WIN_DETAILS)
-        .open(&mut open)
-        .collapsible(false)
-        .default_width(280.0)
-        .default_pos([300.0, 80.0])
-        .show(ui, |ui| body_ui(ui, world, session));
-    session.details.open = open;
-    // Пин в заголовке: прикрепить левым доком.
-    if let Some(rect) = resp.map(|r| r.response.rect) {
-        if crate::editor::pin_overlay_ui(ui, "pin_details_float", rect, false, "Прикрепить «Сведения»", PIN_OVERLAY_OFFSET) {
-            session.details.docked = true;
-        }
+    let out = floating_window_ui(&DETAILS_SPEC, ui, session.details.open, session.details.docked, WIN_DETAILS, |ui| {
+        body_ui(ui, world, session)
+    });
+    session.details.open = out.open;
+    if out.pin_dock_clicked {
+        session.details.docked = true;
     }
 }
 

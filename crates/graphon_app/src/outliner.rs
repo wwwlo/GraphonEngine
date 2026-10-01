@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
 
 use crate::editor::{EditorSession, WIN_OUTLINER};
-use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE, NODE_COLOR, PIN_OVERLAY_OFFSET};
+use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE, NODE_COLOR};
 use crate::world::{EntitySlot, World};
 
 // ─── Палитра (согласована с content_browser) ─────────────────────────────
@@ -159,38 +159,34 @@ fn matches_filter(name: &str, query: &str) -> bool {
 
 // ─── Отрисовка ───────────────────────────────────────────────────────────
 
+const OUTLINER_SPEC: crate::editor::windows::DockSpec = crate::editor::windows::DockSpec {
+    panel_id: "outliner_panel",
+    side: crate::editor::windows::DockSide::Right,
+    panel_default: 250.0,
+    panel_min: 160.0,
+    win_width: 300.0,
+    win_size: Some([300.0, 420.0]),
+    win_pos: Some([950.0, 200.0]),
+    collapsible: false,
+    pin: Some(("pin_outliner_float", "Прикрепить «Иерархию»")),
+};
+
 /// Кадр «Иерархии» из док-блока (этап 29): правый док, вызывается ДО любых
 /// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
 pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    if !(session.outliner.open && session.outliner.docked) {
-        return None;
-    }
-    let resp = egui::Panel::right("outliner_panel")
-        .resizable(true)
-        .default_size(250.0)
-        .min_size(160.0)
-        .show(ui, |ui| body_ui(ui, world, session));
-    Some(resp.response.rect)
+    crate::editor::docked_window_ui(&OUTLINER_SPEC, ui, session.outliner.open, session.outliner.docked, |ui| {
+        body_ui(ui, world, session)
+    })
 }
 
 /// Плавающее окно «Иерархия» (этап 29) — из плавающей секции, после Areas.
 pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    if !(session.outliner.open && !session.outliner.docked) {
-        return;
-    }
-    let mut open = session.outliner.open;
-    let resp = egui::Window::new(WIN_OUTLINER)
-        .open(&mut open)
-        .collapsible(false)
-        .default_size([300.0, 420.0])
-        .default_pos([950.0, 200.0])
-        .show(ui, |ui| body_ui(ui, world, session));
-    session.outliner.open = open;
-    // Пин в заголовке: прикрепить правым доком.
-    if let Some(rect) = resp.map(|r| r.response.rect) {
-        if crate::editor::pin_overlay_ui(ui, "pin_outliner_float", rect, false, "Прикрепить «Иерархию»", PIN_OVERLAY_OFFSET) {
-            session.outliner.docked = true;
-        }
+    let out = crate::editor::floating_window_ui(&OUTLINER_SPEC, ui, session.outliner.open, session.outliner.docked, WIN_OUTLINER, |ui| {
+        body_ui(ui, world, session)
+    });
+    session.outliner.open = out.open;
+    if out.pin_dock_clicked {
+        session.outliner.docked = true;
     }
 }
 

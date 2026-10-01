@@ -14,7 +14,20 @@ use graphon_render::shader_graph::{
 };
 
 use crate::editor::EditorSession;
+use crate::editor::windows::{DockSide, DockSpec};
 use crate::world::World;
+
+const SHADER_SPEC: DockSpec = DockSpec {
+    panel_id: "shader_graph_dock",
+    side: DockSide::Bottom,
+    panel_default: 380.0,
+    panel_min: 220.0,
+    win_width: 920.0,
+    win_size: Some([920.0, 640.0]),
+    win_pos: None,
+    collapsible: true,
+    pin: Some(("pin_shader_graph", "Прикрепить «Шейдер-граф» (нижний док)")),
+};
 
 /// Состояние панели (живёт в EditorSession — переживает кадры).
 #[derive(Default)]
@@ -624,32 +637,23 @@ fn show_core(
     let mut save_requested = false;
 
     let dock_rect = if docked {
-        let resp = egui::Panel::bottom("shader_graph_dock")
-            .resizable(true)
-            .default_size(380.0)
-            .min_size(220.0)
-            .show(ui, |ui| body_ui(ui, world, panel, &mut changed, &mut save_requested));
-        Some(resp.response.rect)
+        crate::editor::docked_window_ui(&SHADER_SPEC, ui, true, true, |ui| {
+            body_ui(ui, world, panel, &mut changed, &mut save_requested)
+        })
     } else {
-        let resp = egui::Window::new(format!("{} — {}", crate::editor::WIN_SHADER_GRAPH, panel.name))
-            .open(&mut open)
-            .default_size([920.0, 640.0])
-            .resizable(true)
-            .show(ui, |ui| body_ui(ui, world, panel, &mut changed, &mut save_requested));
-        // Пин в заголовке: прикрепить нижним доком.
-        if let Some(rect) = resp.map(|r| r.response.rect) {
-            if crate::editor::pin_overlay_ui(
-                ui,
-                "pin_shader_graph",
-                rect,
-                false,
-                "Прикрепить «Шейдер-граф» (нижний док)",
-                crate::theme::PIN_OVERLAY_OFFSET,
-            ) {
-                session.shader_editor_docked = true;
-            }
+        let out = crate::editor::floating_window_ui(
+            &SHADER_SPEC,
+            ui,
+            open,
+            false,
+            format!("{} — {}", crate::editor::WIN_SHADER_GRAPH, panel.name),
+            |ui| body_ui(ui, world, panel, &mut changed, &mut save_requested),
+        );
+        open = out.open;
+        if out.pin_dock_clicked {
+            session.shader_editor_docked = true;
         }
-        None
+        out.shown
     };
 
     session.shader_editor_open = open;

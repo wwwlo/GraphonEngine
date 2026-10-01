@@ -29,35 +29,136 @@ pub(crate) fn undock_pin_ui(
     }
 }
 
+// ─── Генератор пар «док / плавающее окно» (R2b) ──────────────────────────
 
-/// «GraphonEngine» (главное окно): левый док или плавающее окно.
-pub(crate) fn main_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    if !(session.main_open && session.main_docked) {
+/// Сторона док-панели.
+pub(crate) enum DockSide {
+    Left,
+    Right,
+    Bottom,
+}
+
+/// Параметры пары: док-панель (id, сторона, размеры) + плавающее окно
+/// (заголовок, размеры, позиция) + пин прикрепления. Заменяет 9 копий
+/// скелета `*_docked_ui`/`*_float_ui` (этапы 11–12, 29).
+pub(crate) struct DockSpec {
+    pub panel_id: &'static str,
+    pub side: DockSide,
+    /// Размер панели вдоль дока по умолчанию.
+    pub panel_default: f32,
+    pub panel_min: f32,
+    /// Ширина окна по умолчанию (если [`Self::win_size`] не задан).
+    pub win_width: f32,
+    /// Полный размер окна по умолчанию (браузер, графы) — вместо ширины.
+    pub win_size: Option<[f32; 2]>,
+    /// Стартовая позиция окна (None — egui каскадирует сам).
+    pub win_pos: Option<[f32; 2]>,
+    /// Показывать ли стрелку сворачивания заголовка (все окна — false,
+    /// кроме граф-панелей: их вид исторический).
+    pub collapsible: bool,
+    /// Пин прикрепления в заголовке (None — пин встроен в тело, браузер).
+    pub pin: Option<(&'static str, &'static str)>,
+}
+
+/// Док-часть пары: панель, если окно открыт и прикреплён. Вызывается ИЗ
+/// ДОК-БЛОКА (до любых Areas — Area между Panel «молча ломает» следующую
+/// панель, egui 0.36).
+pub(crate) fn docked_window_ui(
+    cfg: &DockSpec,
+    ui: &mut egui::Ui,
+    open: bool,
+    docked: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) -> Option<egui::Rect> {
+    if !(open && docked) {
         return None;
     }
-    let resp = egui::Panel::left("main_dock")
+    let panel = match cfg.side {
+        DockSide::Left => egui::Panel::left(cfg.panel_id),
+        DockSide::Right => egui::Panel::right(cfg.panel_id),
+        DockSide::Bottom => egui::Panel::bottom(cfg.panel_id),
+    };
+    let resp = panel
         .resizable(true)
-        .default_size(280.0)
-        .min_size(200.0)
-        .show(ui, |ui| main_body_ui(ui, world, session));
+        .default_size(cfg.panel_default)
+        .min_size(cfg.panel_min)
+        .show(ui, body);
     Some(resp.response.rect)
 }
 
-pub(crate) fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    if !(session.main_open && !session.main_docked) {
-        return;
+/// Итог плавающей части пары: показано ли окно и новые значения флагов.
+pub(crate) struct FloatOutcome {
+    pub shown: Option<egui::Rect>,
+    /// Значение флага «открыто» после кадра (крестик гасит).
+    pub open: bool,
+    /// Клик по пину — прикрепить.
+    pub pin_dock_clicked: bool,
+}
+
+/// Плавающая часть пары: окно с крестиком + пин прикрепления. Вызывается
+/// ТОЛЬКО из плавающей секции (после всех Areas). Флаги пишутся вызывающим:
+/// копия `open` вместо `&mut session.x` — заём session занят body.
+pub(crate) fn floating_window_ui(
+    cfg: &DockSpec,
+    ui: &mut egui::Ui,
+    open: bool,
+    docked: bool,
+    title: impl Into<egui::WidgetText>,
+    body: impl FnOnce(&mut egui::Ui),
+) -> FloatOutcome {
+    if !(open && !docked) {
+        return FloatOutcome { shown: None, open, pin_dock_clicked: false };
     }
-    let mut open = session.main_open;
-    let resp = egui::Window::new(WIN_MAIN)
-        .open(&mut open)
-        .collapsible(false)
-        .default_width(280.0)
-        .show(ui, |ui| main_body_ui(ui, world, session));
-    session.main_open = open;
-    if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_main", rect, false, "Прикрепить «GraphonEngine» (левый док)", crate::theme::PIN_OVERLAY_OFFSET) {
-            session.main_docked = true;
+    let mut shown_open = open;
+    let mut window = egui::Window::new(title)
+        .open(&mut shown_open)
+        .collapsible(cfg.collapsible);
+    window = match cfg.win_size {
+        Some(size) => window.default_size(size),
+        None => window.default_width(cfg.win_width),
+    };
+    if let Some(pos) = cfg.win_pos {
+        window = window.default_pos(pos);
+    }
+    let resp = window.show(ui, body);
+    let shown = resp.map(|r| r.response.rect);
+    let mut pin_dock_clicked = false;
+    if let Some(rect) = shown {
+        if let Some((pin_id, pin_tooltip)) = cfg.pin {
+            if pin_overlay_ui(ui, pin_id, rect, false, pin_tooltip, crate::theme::PIN_OVERLAY_OFFSET) {
+                pin_dock_clicked = true;
+            }
         }
+    }
+    FloatOutcome { shown, open: shown_open, pin_dock_clicked }
+}
+
+const MAIN_SPEC: DockSpec = DockSpec {
+    panel_id: "main_dock",
+    side: DockSide::Left,
+    panel_default: 280.0,
+    panel_min: 200.0,
+    win_width: 280.0,
+    win_size: None,
+    win_pos: None,
+    collapsible: false,
+    pin: Some(("pin_main", "Прикрепить «GraphonEngine» (левый док)")),
+};
+
+/// «GraphonEngine» (главное окно): левый док или плавающее окно.
+pub(crate) fn main_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    docked_window_ui(&MAIN_SPEC, ui, session.main_open, session.main_docked, |ui| {
+        main_body_ui(ui, world, session)
+    })
+}
+
+pub(crate) fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let out = floating_window_ui(&MAIN_SPEC, ui, session.main_open, session.main_docked, WIN_MAIN, |ui| {
+        main_body_ui(ui, world, session)
+    });
+    session.main_open = out.open;
+    if out.pin_dock_clicked {
+        session.main_docked = true;
     }
 }
 
@@ -359,34 +460,31 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
 
 
 /// «История» (undo/redo): левый док или плавающее окно.
+const HISTORY_SPEC: DockSpec = DockSpec {
+    panel_id: "history_dock",
+    side: DockSide::Left,
+    panel_default: 220.0,
+    panel_min: 140.0,
+    win_width: 200.0,
+    win_size: None,
+    win_pos: Some([24.0, 470.0]),
+    collapsible: false,
+    pin: Some(("pin_history", "Прикрепить «Историю» (левый док)")),
+};
+
 pub(crate) fn history_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    if !(session.history_open && session.history_docked) {
-        return None;
-    }
-    let resp = egui::Panel::left("history_dock")
-        .resizable(true)
-        .default_size(220.0)
-        .min_size(140.0)
-        .show(ui, |ui| history_body_ui(ui, world, session));
-    Some(resp.response.rect)
+    docked_window_ui(&HISTORY_SPEC, ui, session.history_open, session.history_docked, |ui| {
+        history_body_ui(ui, world, session)
+    })
 }
 
 pub(crate) fn history_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    if !(session.history_open && !session.history_docked) {
-        return;
-    }
-    let mut open = session.history_open;
-    let resp = egui::Window::new(WIN_HISTORY)
-        .open(&mut open)
-        .collapsible(false)
-        .default_width(200.0)
-        .default_pos([24.0, 470.0])
-        .show(ui, |ui| history_body_ui(ui, world, session));
-    session.history_open = open;
-    if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_history", rect, false, "Прикрепить «Историю» (левый док)", crate::theme::PIN_OVERLAY_OFFSET) {
-            session.history_docked = true;
-        }
+    let out = floating_window_ui(&HISTORY_SPEC, ui, session.history_open, session.history_docked, WIN_HISTORY, |ui| {
+        history_body_ui(ui, world, session)
+    });
+    session.history_open = out.open;
+    if out.pin_dock_clicked {
+        session.history_docked = true;
     }
 }
 
@@ -420,34 +518,31 @@ pub(crate) fn history_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mu
 
 /// «Освещение»: правый док или плавающее окно. Правки света — undo
 /// (этап 8), любая правка двигает scene_version (сброс PT/GI-накопителя).
+const LIGHTS_SPEC: DockSpec = DockSpec {
+    panel_id: "lights_dock",
+    side: DockSide::Right,
+    panel_default: 250.0,
+    panel_min: 180.0,
+    win_width: 250.0,
+    win_size: None,
+    win_pos: Some([560.0, 24.0]),
+    collapsible: false,
+    pin: Some(("pin_lights", "Прикрепить «Освещение» (правый док)")),
+};
+
 pub(crate) fn lights_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    if !(session.lights_open && session.lights_docked) {
-        return None;
-    }
-    let resp = egui::Panel::right("lights_dock")
-        .resizable(true)
-        .default_size(250.0)
-        .min_size(180.0)
-        .show(ui, |ui| lights_body_ui(ui, world, session));
-    Some(resp.response.rect)
+    docked_window_ui(&LIGHTS_SPEC, ui, session.lights_open, session.lights_docked, |ui| {
+        lights_body_ui(ui, world, session)
+    })
 }
 
 pub(crate) fn lights_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    if !(session.lights_open && !session.lights_docked) {
-        return;
-    }
-    let mut open = session.lights_open;
-    let resp = egui::Window::new(WIN_LIGHTS)
-        .open(&mut open)
-        .collapsible(false)
-        .default_width(250.0)
-        .default_pos([560.0, 24.0])
-        .show(ui, |ui| lights_body_ui(ui, world, session));
-    session.lights_open = open;
-    if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_lights", rect, false, "Прикрепить «Освещение» (правый док)", crate::theme::PIN_OVERLAY_OFFSET) {
-            session.lights_docked = true;
-        }
+    let out = floating_window_ui(&LIGHTS_SPEC, ui, session.lights_open, session.lights_docked, WIN_LIGHTS, |ui| {
+        lights_body_ui(ui, world, session)
+    });
+    session.lights_open = out.open;
+    if out.pin_dock_clicked {
+        session.lights_docked = true;
     }
 }
 
@@ -561,34 +656,31 @@ pub(crate) fn lights_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut
 
 /// «Звук» (этап 11c): правый док или плавающее окно. Глобальные настройки,
 /// реверб, эхо и эмиттеры сцены — правки через undo.
+const SOUND_SPEC: DockSpec = DockSpec {
+    panel_id: "sound_dock",
+    side: DockSide::Right,
+    panel_default: 250.0,
+    panel_min: 180.0,
+    win_width: 250.0,
+    win_size: None,
+    win_pos: Some([560.0, 540.0]),
+    collapsible: false,
+    pin: Some(("pin_sound", "Прикрепить «Звук» (правый док)")),
+};
+
 pub(crate) fn sound_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    if !(session.sound_open && session.sound_docked) {
-        return None;
-    }
-    let resp = egui::Panel::right("sound_dock")
-        .resizable(true)
-        .default_size(250.0)
-        .min_size(180.0)
-        .show(ui, |ui| sound_body_ui(ui, world, session));
-    Some(resp.response.rect)
+    docked_window_ui(&SOUND_SPEC, ui, session.sound_open, session.sound_docked, |ui| {
+        sound_body_ui(ui, world, session)
+    })
 }
 
 pub(crate) fn sound_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    if !(session.sound_open && !session.sound_docked) {
-        return;
-    }
-    let mut open = session.sound_open;
-    let resp = egui::Window::new(WIN_SOUND)
-        .open(&mut open)
-        .collapsible(false)
-        .default_width(250.0)
-        .default_pos([560.0, 540.0])
-        .show(ui, |ui| sound_body_ui(ui, world, session));
-    session.sound_open = open;
-    if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_sound", rect, false, "Прикрепить «Звук» (правый док)", crate::theme::PIN_OVERLAY_OFFSET) {
-            session.sound_docked = true;
-        }
+    let out = floating_window_ui(&SOUND_SPEC, ui, session.sound_open, session.sound_docked, WIN_SOUND, |ui| {
+        sound_body_ui(ui, world, session)
+    });
+    session.sound_open = out.open;
+    if out.pin_dock_clicked {
+        session.sound_docked = true;
     }
 }
 
@@ -703,34 +795,31 @@ pub(crate) fn sound_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut 
 
 /// «Анимация» (этап 13d): правый док или плавающее окно. Плейбек
 /// скин-объектов: выбор объекта, клипы (play/stop с фейдом), скорость.
+const ANIM_SPEC: DockSpec = DockSpec {
+    panel_id: "anim_dock",
+    side: DockSide::Right,
+    panel_default: 280.0,
+    panel_min: 180.0,
+    win_width: 280.0,
+    win_size: None,
+    win_pos: Some([860.0, 60.0]),
+    collapsible: false,
+    pin: Some(("pin_anim", "Прикрепить «Анимацию» (правый док)")),
+};
+
 pub(crate) fn anim_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    if !(session.anim_open && session.anim_docked) {
-        return None;
-    }
-    let resp = egui::Panel::right("anim_dock")
-        .resizable(true)
-        .default_size(280.0)
-        .min_size(180.0)
-        .show(ui, |ui| anim_body_ui(ui, world, session));
-    Some(resp.response.rect)
+    docked_window_ui(&ANIM_SPEC, ui, session.anim_open, session.anim_docked, |ui| {
+        anim_body_ui(ui, world, session)
+    })
 }
 
 pub(crate) fn anim_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    if !(session.anim_open && !session.anim_docked) {
-        return;
-    }
-    let mut open = session.anim_open;
-    let resp = egui::Window::new(WIN_ANIM)
-        .open(&mut open)
-        .collapsible(false)
-        .default_width(280.0)
-        .default_pos([860.0, 60.0])
-        .show(ui, |ui| anim_body_ui(ui, world, session));
-    session.anim_open = open;
-    if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_anim", rect, false, "Прикрепить «Анимацию» (правый док)", crate::theme::PIN_OVERLAY_OFFSET) {
-            session.anim_docked = true;
-        }
+    let out = floating_window_ui(&ANIM_SPEC, ui, session.anim_open, session.anim_docked, WIN_ANIM, |ui| {
+        anim_body_ui(ui, world, session)
+    });
+    session.anim_open = out.open;
+    if out.pin_dock_clicked {
+        session.anim_docked = true;
     }
 }
 

@@ -18,38 +18,34 @@ use crate::world::World;
 /// Максимальное число ключей одной кривой (редактор ограничивает).
 const MAX_KEYS: usize = 8;
 
+const PARTICLES_SPEC: crate::editor::windows::DockSpec = crate::editor::windows::DockSpec {
+    panel_id: "particles_dock",
+    side: crate::editor::windows::DockSide::Right,
+    panel_default: 300.0,
+    panel_min: 200.0,
+    win_width: 300.0,
+    win_size: None,
+    win_pos: Some([860.0, 380.0]),
+    collapsible: false,
+    pin: Some(("pin_particles", "Прикрепить «Частицы» (правый док)")),
+};
+
 /// Кадр панели из док-блока (этап 29): правый док, вызывается ДО любых
 /// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
 pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    if !(session.particles_open && session.particles_docked) {
-        return None;
-    }
-    let resp = egui::Panel::right("particles_dock")
-        .resizable(true)
-        .default_size(300.0)
-        .min_size(200.0)
-        .show(ui, |ui| body_ui(ui, world, session));
-    Some(resp.response.rect)
+    crate::editor::docked_window_ui(&PARTICLES_SPEC, ui, session.particles_open, session.particles_docked, |ui| {
+        body_ui(ui, world, session)
+    })
 }
 
 /// Плавающее окно (этап 29) — из плавающей секции, после Areas.
 pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    if !(session.particles_open && !session.particles_docked) {
-        return;
-    }
-    let mut open = session.particles_open;
-    let resp = egui::Window::new(crate::editor::WIN_PARTICLES)
-        .open(&mut open)
-        .collapsible(false)
-        .default_width(300.0)
-        .default_pos([860.0, 380.0])
-        .show(ui, |ui| body_ui(ui, world, session));
-    session.particles_open = open;
-    // Пин в заголовке: прикрепить правым доком.
-    if let Some(rect) = resp.map(|r| r.response.rect) {
-        if crate::editor::pin_overlay_ui(ui, "pin_particles", rect, false, "Прикрепить «Частицы» (правый док)", crate::theme::PIN_OVERLAY_OFFSET) {
-            session.particles_docked = true;
-        }
+    let out = crate::editor::floating_window_ui(&PARTICLES_SPEC, ui, session.particles_open, session.particles_docked, crate::editor::WIN_PARTICLES, |ui| {
+        body_ui(ui, world, session)
+    });
+    session.particles_open = out.open;
+    if out.pin_dock_clicked {
+        session.particles_docked = true;
     }
 }
 

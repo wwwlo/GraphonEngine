@@ -821,6 +821,19 @@ pub fn is_gem(path: &Path) -> bool {
 /// окно из плавающей секции — по `session.browser.docked`.
 /// Панель резервирует нижнюю полосу до гизмо и окон, плавающие окна
 /// ложатся поверх.
+const BROWSER_SPEC: crate::editor::windows::DockSpec = crate::editor::windows::DockSpec {
+    panel_id: "content_browser",
+    side: crate::editor::windows::DockSide::Bottom,
+    panel_default: 260.0,
+    panel_min: 150.0,
+    win_width: 720.0,
+    win_size: Some([720.0, 420.0]),
+    win_pos: Some([420.0, 240.0]),
+    collapsible: false,
+    // Пин встроен в строку тулбара тела (pin_button_ui), оверлей не нужен.
+    pin: None,
+};
+
 /// Кадр браузера из док-блока (этап 29): нижний док, вызывается ДО любых
 /// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
 pub fn browser_docked_ui(
@@ -829,18 +842,15 @@ pub fn browser_docked_ui(
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) -> Option<egui::Rect> {
-    if !(session.browser.open && session.browser.docked) {
-        return None;
+    let rect = crate::editor::docked_window_ui(&BROWSER_SPEC, ui, session.browser.open, session.browser.docked, |ui| {
+        browser_body_ui(ui, world, session, previews)
+    });
+    if let Some(rect) = rect {
+        session.browser.ensure_listing();
+        browser_drop_zone_ui(ui, rect.top(), session);
+        rename_popup(ui, world, session);
     }
-    session.browser.ensure_listing();
-    let resp = egui::Panel::bottom("content_browser")
-        .resizable(true)
-        .default_size(260.0)
-        .min_size(150.0)
-        .show(ui, |ui| browser_body_ui(ui, world, session, previews));
-    browser_drop_zone_ui(ui, resp.response.rect.top(), session);
-    rename_popup(ui, world, session);
-    Some(resp.response.rect)
+    rect
 }
 
 /// Плавающее окно «Ассеты» (этап 29) — из плавающей секции, после Areas.
@@ -854,15 +864,11 @@ pub fn browser_float_ui(
         return;
     }
     session.browser.ensure_listing();
-    let mut open = session.browser.open;
-    let resp = egui::Window::new("Ассеты")
-        .open(&mut open)
-        .collapsible(false)
-        .default_size([720.0, 420.0])
-        .default_pos([420.0, 240.0])
-        .show(ui, |ui| browser_body_ui(ui, world, session, previews));
-    session.browser.open = open;
-    if let Some(rect) = resp.map(|r| r.response.rect) {
+    let out = crate::editor::floating_window_ui(&BROWSER_SPEC, ui, session.browser.open, session.browser.docked, "Ассеты", |ui| {
+        browser_body_ui(ui, world, session, previews)
+    });
+    session.browser.open = out.open;
+    if let Some(rect) = out.shown {
         browser_drop_zone_ui(ui, rect.top(), session);
     }
     rename_popup(ui, world, session);
