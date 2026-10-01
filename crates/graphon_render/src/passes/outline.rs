@@ -52,7 +52,7 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
             by_mesh.entry(instance.mesh.0).or_default().push(sel);
         }
     }
-    for (mesh, sels) in by_mesh {
+    for (_mesh, sels) in by_mesh {
         // Индексы одного меша подряд — компактный мульти-дро.
         let mut runs: Vec<(u32, u32)> = Vec::new();
         for &sel in &sels {

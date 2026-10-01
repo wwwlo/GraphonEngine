@@ -1,0 +1,1340 @@
+//! Статичные дескрипторы бинд-групп кадра (R6b): чистые списки входов,
+//! не требующие Device. Единственный источник истины для
+//! `FrameResources::create_layouts` и снапшот-тестов ниже: правка
+//! биндингов проходит через этот файл и ловится тестами (лимиты текстур
+//! на стадию wgpu считает по ЛЕЙАУТУ — ловушка SG12).
+
+use super::{
+    DECAL_UNIFORM_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE,
+    INSTANCE_RECORD_SIZE, LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_VP_SIZE,
+};
+use super::gbuffer_spec;
+use wgpu::{
+    BindGroupLayoutEntry, BindingType, BufferBindingType, BufferSize, SamplerBindingType,
+    TextureFormat, TextureSampleType, TextureViewDimension,
+};
+
+fn color_tex_entry(binding: u32, filterable: bool) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable },
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+fn depth_tex_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Depth,
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+fn depth_tex_compute_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Depth,
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+fn compute_tex_entry(binding: u32, filterable: bool) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable },
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+/// `bgl frame` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(FRAME_UNIFORM_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(LIGHTS_UNIFORM_SIZE),
+            },
+            count: None,
+        },
+        // Кластерные битмаски света; лишний для остальных шейдеров
+        // биндинг в лейауте допустим (naga требует покрытия, не 1:1).
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        // Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        // Параметры пост-стека (Beautify): единый буфер всех пассов.
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(POST_PARAMS_SIZE),
+            },
+            count: None,
+        },
+        // NB: теневой атлас (SG12) не здесь — лимит
+        // max_sampled_textures_per_shader_stage (16) считается по
+        // ЛЕЙАУТУ; +1 к bgl_frame ломает чужие пассы. Атлас живёт в
+        // bgl_geometry_sg (только у SG-вариантов).
+    ]
+}
+/// `bgl frame compute` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_frame_compute_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(FRAME_UNIFORM_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(LIGHTS_UNIFORM_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(POST_PARAMS_SIZE),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl geometry` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_geometry_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                // Смещение на регион списка видимого меша.
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        // Палитра скиннинга (этап 13c): base блока инстанса — в
+        // Object.info.y; статичные шейдеры биндинг не объявляют.
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(64),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl geometry sg` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                // Смещение на регион списка видимого меша.
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(64),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(
+                    crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4,
+                ),
+            },
+            count: None,
+        },
+        // Теневой атлас (SG12): декларируют только SG-варианты с
+        // нодой shadow-atten (инжект shader_graph::SG_SHADOW_DECLS).
+        // Лейаутовый лимит сэмпл-текстур — см. NB в bgl_frame.
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Depth,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl cull compute` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_cull_compute_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl shadow vp` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(SHADOW_VP_SIZE),
+            },
+            count: None,
+        },
+        // id рисуемого меша (динамический оффсет, слоты по 256 Б):
+        // без фильтра в vs_shadow каждый меш рисовался с матрицей
+        // КАЖДОГО инстанса — гигантские «линзы»-блокеры в атласе.
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl light pass` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        color_tex_entry(1, true),
+        color_tex_entry(2, true),
+        depth_tex_entry(3),
+        depth_tex_entry(4),
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        // Накопленная видимость теней (фаза 5b), экранное разрешение.
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        color_tex_entry(7, true), // ssao
+    ]
+}
+/// `bgl sky` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_sky_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        depth_tex_entry(0),
+    ]
+}
+/// `bgl composite` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_composite_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        depth_tex_entry(1),
+        color_tex_entry(2, true),
+        color_tex_entry(3, true),
+        color_tex_entry(4, true),
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        color_tex_entry(6, true),  // ssao
+        color_tex_entry(7, true),  // velocity
+        color_tex_entry(9, true),  // gi (¼ res)
+        color_tex_entry(10, true), // shadow_vis (накопленное поле теней)
+        color_tex_entry(11, true), // pt_display (HDR-среднее path tracer'а)
+        color_tex_entry(12, true), // gi_applied (сцена + indirect, полное разрешение)
+        color_tex_entry(14, true), // pt_display_pol_b (пост-полировка, флаг shadows.w)
+        color_tex_entry(16, true), // bloom up0 (½-res, пост-стек Beautify)
+        color_tex_entry(18, true), // lens flares (¼-res, адд до тонмапа)
+        BindGroupLayoutEntry {
+            binding: 17,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Uint,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl blit` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_blit_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+    // группа 1: только текстура+сэмплер (uniform идёт группой 0)
+        color_tex_entry(0, true),
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl sg post` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_sg_post_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true), // scene_color
+        depth_tex_entry(1),       // g_depth
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        // Страница параметров пост-графа (SG8): layout биндит буфер
+        // один на все страницы, offset выбирает draw (пост-цепочка).
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(
+                    crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4,
+                ),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl ssao` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_ssao_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        depth_tex_entry(0),
+        color_tex_entry(1, true),
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl taa` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_taa_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        color_tex_entry(1, true),
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        depth_tex_entry(3),
+        color_tex_entry(4, true), // velocity
+    ]
+}
+/// `bgl bloom` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_bloom_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        color_tex_entry(1, true),
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl exposure` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_exposure_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl dof` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_dof_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        depth_tex_entry(1),
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl flares` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_flares_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        depth_tex_entry(1),
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl decal` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: BufferSize::new(DECAL_UNIFORM_SIZE),
+        },
+        count: None,
+    },
+    ]
+}
+/// `bgl fog scatter` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                view_dimension: TextureViewDimension::D3,
+            },
+            count: None,
+        },
+        depth_tex_compute_entry(1),
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Sampler(SamplerBindingType::Comparison),
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(FOG_VOLUMES_UNIFORM_SIZE),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl fog apply` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_fog_apply_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        depth_tex_entry(2),
+        color_tex_entry(3, true),
+    ]
+}
+/// `bgl ssr` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_ssr_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true), // scene (light_buffer)
+        depth_tex_entry(1),
+        color_tex_entry(2, true), // normal+rough
+        color_tex_entry(3, true), // metal/f0
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl cas` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_cas_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl easu` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_easu_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl rcas` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_rcas_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+    ]
+}
+/// `bgl shadow march` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_shadow_march_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        depth_tex_entry(0),       // главная глубина (приёмник)
+        depth_tex_entry(1),       // теневой атлас (поле блокеров)
+        color_tex_entry(2, true), // нормали (normal-offset приёмника)
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl shadow taa` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_shadow_taa_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true), // сырая видимость марча
+        color_tex_entry(1, true), // история (prev)
+        depth_tex_entry(2),
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl gi trace` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_gi_trace_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true), // scene (reflect)
+        depth_tex_entry(1),
+        color_tex_entry(2, true), // normal+rough
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            // Прокси-сцена: слот общий с ssr_fallback — объявление
+            // буфера живёт в shaders/proxies.wgsl (binding 9).
+            binding: 9,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl ssr fallback` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        compute_tex_entry(0, false), // маска промахов
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        compute_tex_entry(2, true), // scene (LightBuffer)
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Depth,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        compute_tex_entry(4, true), // нормали+roughness
+        compute_tex_entry(5, true), // metal/f0
+        BindGroupLayoutEntry {
+            // Прокси-сцена: слот общий с gi_trace — объявление
+            // буфера живёт в shaders/proxies.wgsl (binding 9).
+            binding: 9,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                view_dimension: TextureViewDimension::D2,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl gi apply` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_gi_apply_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true), // scene (reflect)
+        color_tex_entry(1, true), // gi ¼
+        color_tex_entry(2, true), // albedo
+        depth_tex_entry(3),
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        color_tex_entry(5, true), // нормали+roughness (BRDF-lobe радиус)
+        color_tex_entry(6, true), // SSAO (гид денойзера)
+        color_tex_entry(7, true), // gbuffer2 (shading model, SG12)
+    ]
+}
+/// `bgl pathtrace` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_pt_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: TextureFormat::Rgba16Float,
+                view_dimension: TextureViewDimension::D2,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            // Прокси-сцена: слот общий с gi_trace/ssr_fallback —
+            // объявление буфера живёт в shaders/proxies.wgsl.
+            binding: 9,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        depth_tex_compute_entry(3),  // главная глубина (приёмник/валидация)
+        compute_tex_entry(4, false), // gbuffer0: albedo
+        compute_tex_entry(5, false), // gbuffer1: нормаль+roughness
+        // Сырой сэмпл кадра — storage-буфер: буфер, в отличие от
+        // текстуры, допустимо читать и писать в одном кадре.
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        compute_tex_entry(7, true), // velocity (RG16F)
+        depth_tex_compute_entry(11), // история глубины прошлого кадра (валидация cs_resolve)
+        // Выход resolve'а (ping-pong: читаем accum, пишем accum_out).
+        BindGroupLayoutEntry {
+            binding: 10,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        // Вторые моменты сэмплов (ping-pong синхронно с 0/10):
+        // σ распределения пикселя для статистического теста истории.
+        BindGroupLayoutEntry {
+            binding: 12,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 13,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        // Денойзнутый сэмпл кадра (выход цепочки cs_filter) — вход
+        // cs_resolve. Всегда pt_filter_b: фильтр-цепочка заканчивается
+        // в b и при 4 итерациях, и в identity-режиме.
+        BindGroupLayoutEntry {
+            binding: 14,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl pathtrace filter` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_pt_filter_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        // Номера 15..20 — не пересекаются с bgl_pt в том же @group(1).
+        BindGroupLayoutEntry {
+            binding: 15,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 16,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        depth_tex_compute_entry(17), // главная глубина (edge stop по глубине)
+        compute_tex_entry(18, false), // gbuffer0: albedo (демодуляция цвета)
+        compute_tex_entry(19, false), // gbuffer1: нормаль (edge stop)
+        BindGroupLayoutEntry {
+            binding: 20,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        // Дисперсия/среднее истории того же паритета (SVGF-вес).
+        BindGroupLayoutEntry {
+            binding: 21,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 22,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl pathtrace post` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_pt_post_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 23,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: false },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 24,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: TextureFormat::Rgba16Float,
+                view_dimension: TextureViewDimension::D2,
+            },
+            count: None,
+        },
+        depth_tex_compute_entry(25),  // главная глубина
+        compute_tex_entry(26, false), // gbuffer0: albedo
+        compute_tex_entry(27, false), // gbuffer1: нормаль
+        BindGroupLayoutEntry {
+            binding: 28,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl indirect apply` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_indirect_apply_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true), // pt_display (накопленное непрямое)
+        depth_tex_entry(1),
+        color_tex_entry(3, true), // pt_display_pol_b (пост-полировка, shadows.w)
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        color_tex_entry(4, true), // gbuffer2 (shading model, SG12)
+    ]
+}
+/// `bgl glass` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_glass_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        color_tex_entry(2, true), // scene_color
+        depth_tex_entry(3),
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+/// `bgl glass sg` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_glass_sg_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        color_tex_entry(2, true), // scene_color
+        depth_tex_entry(3),
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(
+                    crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4,
+                ),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl particles` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_particles_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(
+                    (crate::snapshot::PARTICLE_RECORD_FLOATS * 4) as u64,
+                ),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        depth_tex_entry(2),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::ShaderStages;
+
+    fn entries(name: &str) -> Vec<BindGroupLayoutEntry> {
+        match name {
+            "bgl_frame" => bgl_frame_entries(),
+            "bgl_frame_compute" => bgl_frame_compute_entries(),
+            "bgl_geometry" => bgl_geometry_entries(),
+            "bgl_geometry_sg" => bgl_geometry_sg_entries(),
+            "bgl_cull_compute" => bgl_cull_compute_entries(),
+            "bgl_shadow_vp" => bgl_shadow_vp_entries(),
+            "bgl_light" => bgl_light_entries(),
+            "bgl_sky" => bgl_sky_entries(),
+            "bgl_composite" => bgl_composite_entries(),
+            "bgl_blit" => bgl_blit_entries(),
+            "bgl_sg_post" => bgl_sg_post_entries(),
+            "bgl_ssao" => bgl_ssao_entries(),
+            "bgl_taa" => bgl_taa_entries(),
+            "bgl_bloom" => bgl_bloom_entries(),
+            "bgl_exposure" => bgl_exposure_entries(),
+            "bgl_dof" => bgl_dof_entries(),
+            "bgl_flares" => bgl_flares_entries(),
+            "bgl_decal" => bgl_decal_entries(),
+            "bgl_fog_scatter" => bgl_fog_scatter_entries(),
+            "bgl_fog_apply" => bgl_fog_apply_entries(),
+            "bgl_ssr" => bgl_ssr_entries(),
+            "bgl_cas" => bgl_cas_entries(),
+            "bgl_easu" => bgl_easu_entries(),
+            "bgl_rcas" => bgl_rcas_entries(),
+            "bgl_shadow_march" => bgl_shadow_march_entries(),
+            "bgl_shadow_taa" => bgl_shadow_taa_entries(),
+            "bgl_gi_trace" => bgl_gi_trace_entries(),
+            "bgl_ssr_fallback" => bgl_ssr_fallback_entries(),
+            "bgl_gi_apply" => bgl_gi_apply_entries(),
+            "bgl_pt" => bgl_pt_entries(),
+            "bgl_pt_filter" => bgl_pt_filter_entries(),
+            "bgl_pt_post" => bgl_pt_post_entries(),
+            "bgl_indirect_apply" => bgl_indirect_apply_entries(),
+            "bgl_glass" => bgl_glass_entries(),
+            "bgl_glass_sg" => bgl_glass_sg_entries(),
+            "bgl_particles" => bgl_particles_entries(),
+            _ => panic!("неизвестный лейаут {name}"),
+        }
+    }
+
+    /// Снапшот состава: (лейаут, число входов). Любое расхождение —
+    /// сознательная правка биндингов, а не случайность.
+    const EXPECTED_COUNTS: &[(&str, usize)] = &[
+        ("bgl_frame", 6),
+        ("bgl_frame_compute", 3),
+        ("bgl_geometry", 3),
+        ("bgl_geometry_sg", 6),
+        ("bgl_cull_compute", 2),
+        ("bgl_shadow_vp", 2),
+        ("bgl_light", 8),
+        ("bgl_sky", 1),
+        ("bgl_composite", 17),
+        ("bgl_blit", 2),
+        ("bgl_sg_post", 5),
+        ("bgl_ssao", 3),
+        ("bgl_taa", 5),
+        ("bgl_bloom", 3),
+        ("bgl_exposure", 3),
+        ("bgl_dof", 3),
+        ("bgl_flares", 3),
+        ("bgl_decal", 1),
+        ("bgl_fog_scatter", 4),
+        ("bgl_fog_apply", 4),
+        ("bgl_ssr", 5),
+        ("bgl_cas", 2),
+        ("bgl_easu", 2),
+        ("bgl_rcas", 1),
+        ("bgl_shadow_march", 4),
+        ("bgl_shadow_taa", 4),
+        ("bgl_gi_trace", 5),
+        ("bgl_ssr_fallback", 9),
+        ("bgl_gi_apply", 8),
+        ("bgl_pt", 13),
+        ("bgl_pt_filter", 8),
+        ("bgl_pt_post", 6),
+        ("bgl_indirect_apply", 5),
+        ("bgl_glass", 5),
+        ("bgl_glass_sg", 6),
+        ("bgl_particles", 3),
+    ];
+
+    #[test]
+    fn bgl_counts_match_snapshot() {
+        for (name, expected) in EXPECTED_COUNTS {
+            let got = entries(name);
+            assert_eq!(got.len(), *expected, "{name}: число входов изменилось");
+            let mut bindings: Vec<_> = got.iter().map(|e| e.binding).collect();
+            bindings.sort_unstable();
+            bindings.dedup();
+            assert_eq!(bindings.len(), got.len(), "{name}: дубликат binding");
+        }
+    }
+
+    /// SG12: лимит max_sampled_textures_per_shader_stage считается по
+    /// ЛЕЙАУТУ пайплайна — текстуры фрагментной стадии в bgl_frame
+    /// фиксированы (материальный массив; атлас живёт в bgl_geometry_sg).
+    #[test]
+    fn frame_fragment_textures_pinned() {
+        let entries = bgl_frame_entries();
+        let textures: Vec<_> = entries
+            .iter()
+            .filter(|e| {
+                e.visibility.contains(ShaderStages::FRAGMENT)
+                    && matches!(e.ty, BindingType::Texture { .. })
+            })
+            .collect();
+        assert_eq!(textures.len(), 1, "bgl_frame: лишняя текстура во фрагменте");
+        let e = &entries[3];
+        assert!(
+            matches!(
+                e.ty,
+                BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                }
+            ),
+            "bgl_frame@3: материальный массив слоёв изменился"
+        );
+        assert_eq!(
+            entries[4].ty,
+            BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            "bgl_frame@4: сэмплер материалов"
+        );
+    }
+
+    /// Размеры uniform-входов frame-группы (расхождение = несоответствие
+    /// раскладке структур на CPU/в WGSL).
+    #[test]
+    fn frame_uniform_sizes_pinned() {
+        for (binding, size) in [
+            (0, super::FRAME_UNIFORM_SIZE),
+            (1, super::LIGHTS_UNIFORM_SIZE),
+            (5, super::POST_PARAMS_SIZE),
+        ] {
+            let e = &bgl_frame_entries()[binding];
+            match e.ty {
+                BindingType::Buffer { ty: BufferBindingType::Uniform, min_binding_size, .. } => {
+                    assert_eq!(
+                        min_binding_size.unwrap().get(),
+                        size,
+                        "bgl_frame@{binding}: неверный размер uniform"
+                    );
+                }
+                _ => panic!("bgl_frame@{binding}: ожидается uniform"),
+            }
+        }
+    }
+
+    /// Теневой атлас SG12 живёт в bgl_geometry_sg (depth D2 на биндинге 6 +
+    /// сэмплер 7), а не в bgl_frame — лимит сэмпл-текстур на стадию
+    /// считается по лейауту.
+    #[test]
+    fn shadow_atlas_lives_in_geometry_sg() {
+        let entries = bgl_geometry_sg_entries();
+        let find = |binding: u32| {
+            entries
+                .iter()
+                .find(|e| e.binding == binding)
+                .unwrap_or_else(|| panic!("bgl_geometry_sg@{binding}: вход отсутствует"))
+        };
+        let atlas = find(6);
+        assert!(
+            atlas.visibility.contains(ShaderStages::FRAGMENT),
+            "атлас: фрагментная стадия"
+        );
+        assert!(
+            matches!(
+                atlas.ty,
+                BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                }
+            ),
+            "атлас: depth-текстура D2"
+        );
+        assert!(
+            matches!(find(7).ty, BindingType::Sampler(_)),
+            "атлас: сэмплер на биндинге 7"
+        );
+        // В bgl_frame depth-атласа нет — иначе чужие пассы теряют лимит.
+        assert!(
+            bgl_frame_entries().iter().all(|e| !matches!(
+                e.ty,
+                BindingType::Texture { sample_type: TextureSampleType::Depth, .. }
+            )),
+            "bgl_frame не должен декларировать depth-атлас"
+        );
+    }
+
+    /// wgpu допускает в vertex-стадии только read-only storage —
+    /// инвариант по всем лейаутам сразу.
+    #[test]
+    fn vertex_storage_is_read_only() {
+        for (name, _) in EXPECTED_COUNTS {
+            for e in entries(name) {
+                if let BindingType::Buffer { ty: BufferBindingType::Storage { read_only }, .. } = e.ty {
+                    if e.visibility.contains(ShaderStages::VERTEX) {
+                        assert!(read_only, "{name}@{}: vertex-storage на запись", e.binding);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Compute-вариант frame-группы не содержит графических стадий.
+    #[test]
+    fn frame_compute_is_compute_only() {
+        for e in bgl_frame_compute_entries() {
+            assert_eq!(e.visibility, ShaderStages::COMPUTE,
+                "bgl_frame_compute@{}: лишняя стадия", e.binding);
+        }
+    }
+}

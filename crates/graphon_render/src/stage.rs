@@ -839,7 +839,6 @@ impl Renderer {
         let internal_size = (internal_size.0.max(1), internal_size.1.max(1));
         self.resources.ensure_size(device, internal_size, target_size);
 
-        let instance_count = snapshot.instances.len().min(MAX_INSTANCES);
         if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
             log::warn!(
                 "инстансов {} > пула {MAX_INSTANCES}, лишние обрезаны",
@@ -850,13 +849,47 @@ impl Renderer {
 
         // --- CPU-подготовка uniform'ов -----------------------------------
         let t_frame = Instant::now();
+        let csm = Self::compute_csm(snapshot);
+        let view_proj =
+            self.prepare_frame_uniforms(device, queue, snapshot, internal_size, target_size, &csm);
+        let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
+
+        // --- Стадии --------------------------------------------------------
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("graphon frame"),
+        });
+        self.encode_stages(snapshot, target, internal_size, &mut encoder);
+        // Периодический расклад кадра: CPU-подготовка (там write_buffer,
+        // который может блокироваться на занятой очереди) против стадий.
+        if self.frame_index % 120 == 0 {
+            let total_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
+            log::info!(
+                "frame {}: cpu-подготовка (write_buffer) {prep_ms:.2} ms, весь render() {total_ms:.2} ms",
+                self.frame_index
+            );
+        }
+
+        self.frame_index += 1;
+        self.prev_view_proj = Some(view_proj);
+        if csm.len() == crate::draw_list::SHADOW_CASCADES {
+            let mats = [csm[0].view_proj, csm[1].view_proj, csm[2].view_proj, csm[3].view_proj];
+            self.prev_csm = Some(mats);
+        }
+        encoder.finish()
+    }
+
+
+    /// Каскады CSM кадра: при активном солнце — fit_cascades; диагностика
+    /// (level ≥ 3.5) подменяет матрицы камерой, изолируя теневой пасс от
+    /// CSM-математики.
+    fn compute_csm(snapshot: &RenderSnapshot) -> Vec<crate::csm::Cascade> {
         let cam = &snapshot.camera;
         let sun_dir = snapshot
             .sun
             .filter(|s| s.intensity > 0.0)
             .map(|s| s.dir_to_light)
             .unwrap_or_else(|| vec3(0.0, 1.0, 0.0));
-        let csm = if snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false) {
+        if snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false) {
             let mut cascades = fit_cascades(cam.inv_view_proj, sun_dir, cam.near, cam.far);
             // Диагностика (level ≥ 3.5): каскад 0 = матрица камеры (изоляция бага
             // теневого пасса от CSM-математики).
@@ -870,11 +903,71 @@ impl Renderer {
             cascades
         } else {
             Vec::new()
-        };
+        }
+    }
 
+    /// Записывает все CPU-входы кадра в uniform/storage-буферы (write_buffer
+    /// может блокироваться на занятой очереди — поэтому отдельно от стадий).
+    /// Возвращает view_proj кадра для книги состояний (prev_*).
+    fn prepare_frame_uniforms(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        internal_size: (u32, u32),
+        target_size: (u32, u32),
+        csm: &[crate::csm::Cascade],
+    ) -> Mat4 {
         let num_lights = snapshot.lights.len().min(MAX_POINT_LIGHTS) as u32;
         let aspect = internal_size.0 as f32 / internal_size.1.max(1) as f32;
+        let view_proj = self.write_frame_uniforms(
+            queue,
+            snapshot,
+            internal_size,
+            target_size,
+            aspect,
+            num_lights,
+            csm,
+        );
+        self.upload_scene_assets(device, queue, snapshot, aspect);
+        self.write_cull_and_graph_data(device, queue, snapshot);
 
+        // Декали и матрицы каскадов — финальные uniform'ы кадра.
+        for (i, decal) in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS).enumerate() {
+            let mut data = Vec::with_capacity(40);
+            data.extend_from_slice(&decal.model.to_cols_array());
+            data.extend_from_slice(&decal.inv_model.to_cols_array());
+            data.extend_from_slice(&[decal.color.x, decal.color.y, decal.color.z, decal.alpha]);
+            data.extend_from_slice(&[decal.roughness, 0.0, 0.0, 0.0]);
+            queue.write_buffer(self.resources.decal_buffer(i), 0, frame_uniform_as_bytes(&data));
+        }
+
+        for cascade in 0..crate::draw_list::SHADOW_CASCADES {
+            if let Some(c) = csm.get(cascade) {
+                queue.write_buffer(
+                    self.resources.shadow_vp(cascade).1,
+                    0,
+                    frame_uniform_as_bytes(&c.view_proj.to_cols_array()),
+                );
+            }
+        }
+
+        view_proj
+    }
+
+    /// Джиттер TAA, frame/lights uniform'ы, параметры пост-стека (Beautify)
+    /// и локальные туманные объёмы. Возвращает view_proj кадра.
+    fn write_frame_uniforms(
+        &mut self,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        internal_size: (u32, u32),
+        target_size: (u32, u32),
+        aspect: f32,
+        num_lights: u32,
+        csm: &[crate::csm::Cascade],
+    ) -> Mat4 {
+        let cam = &snapshot.camera;
         // --- Джиттер TAA (Гальтон 2/3, 8 фаз) -----------------------------
         let jitter_index = (self.frame_index % TAA_JITTER_PHASES) as u32 + 1;
         let jx = (halton(jitter_index, 2) - 0.5) * 2.0 / internal_size.0.max(1) as f32;
@@ -973,6 +1066,21 @@ impl Renderer {
             frame_uniform_as_bytes(&volumes_uniform),
         );
 
+        view_proj
+    }
+
+    /// Заливка ассетов и динамических данных кадра: GPU-меши и текстуры
+    /// (лениво, из библиотеки снапшота), инстансы, палитра скиннинга,
+    /// частицы, линии сетки редактора, кластеры света, прокси GI.
+    fn upload_scene_assets(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        aspect: f32,
+    ) {
+        let cam = &snapshot.camera;
+        let instance_count = snapshot.instances.len().min(MAX_INSTANCES);
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
         // Текстурные слои — так же (этап 7b).
@@ -1061,7 +1169,17 @@ impl Renderer {
             self.resources.grid_vertex_count = (lines.len() / 6) as u32;
             queue.write_buffer(&self.resources.grid_vertex_buffer, 0, f32_bytes(&lines));
         }
+    }
 
+    /// Cull-буфер кадра: заголовок + indirect-аргументы, шейдер-графы
+    /// (варианты SG2, бакеты SG8, страницы параметров) и слоты фильтра
+    /// vs_shadow.
+    fn write_cull_and_graph_data(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+    ) {
         // Cull-буфер: заголовок (mesh_count) + indirect-аргументы каждый
         // кадр — indexCount статичен, instanceCount = 0 (обнуление счётчиков
         // компакции; cs_zero упразднён). Раскладка динамическая — при росте
@@ -1224,74 +1342,38 @@ impl Renderer {
             queue.write_buffer(self.resources.shadow_mesh_ids(), 0, cluster_bytes(&ids));
             self.shadow_ids_written = mesh_count;
         }
+    }
 
-        for (i, decal) in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS).enumerate() {
-            let mut data = Vec::with_capacity(40);
-            data.extend_from_slice(&decal.model.to_cols_array());
-            data.extend_from_slice(&decal.inv_model.to_cols_array());
-            data.extend_from_slice(&[decal.color.x, decal.color.y, decal.color.z, decal.alpha]);
-            data.extend_from_slice(&[decal.roughness, 0.0, 0.0, 0.0]);
-            queue.write_buffer(self.resources.decal_buffer(i), 0, frame_uniform_as_bytes(&data));
-        }
+    /// Кодирование стадий кадра (self.stages) в командный буфер.
+    fn encode_stages(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        internal_size: (u32, u32),
+        encoder: &mut CommandEncoder,
+    ) {
+        let mut ctx = FrameContext {
+            encoder,
+            resources: &mut self.resources,
+            snapshot,
+            target,
+            target_size: internal_size,
+            render_scale: self.render_scale,
+            frame_index: self.frame_index,
+        };
 
-        for cascade in 0..crate::draw_list::SHADOW_CASCADES {
-            if let Some(c) = csm.get(cascade) {
-                queue.write_buffer(
-                    self.resources.shadow_vp(cascade).1,
-                    0,
-                    frame_uniform_as_bytes(&c.view_proj.to_cols_array()),
+        for stage in &self.stages {
+            let started = Instant::now();
+            (stage.run)(&mut ctx);
+            if self.frame_index < LOG_FIRST_FRAMES {
+                log::info!(
+                    "frame {}: stage {} — {:.3} ms",
+                    self.frame_index,
+                    stage.name,
+                    started.elapsed().as_secs_f32() * 1000.0
                 );
             }
         }
-
-        // --- Стадии --------------------------------------------------------
-        let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("graphon frame"),
-        });
-
-        {
-            let mut ctx = FrameContext {
-                encoder: &mut encoder,
-                resources: &mut self.resources,
-                snapshot,
-                target,
-                target_size: internal_size,
-                render_scale: self.render_scale,
-                frame_index: self.frame_index,
-            };
-
-            for stage in &self.stages {
-                let started = Instant::now();
-                (stage.run)(&mut ctx);
-                if self.frame_index < LOG_FIRST_FRAMES {
-                    log::info!(
-                        "frame {}: stage {} — {:.3} ms",
-                        self.frame_index,
-                        stage.name,
-                        started.elapsed().as_secs_f32() * 1000.0
-                    );
-                }
-            }
-        }
-
-        // Периодический расклад кадра: CPU-подготовка (там write_buffer,
-        // который может блокироваться на занятой очереди) против стадий.
-        if self.frame_index % 120 == 0 {
-            let total_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
-            log::info!(
-                "frame {}: cpu-подготовка (write_buffer) {prep_ms:.2} ms, весь render() {total_ms:.2} ms",
-                self.frame_index
-            );
-        }
-
-        self.frame_index += 1;
-        self.prev_view_proj = Some(view_proj);
-        if csm.len() == crate::draw_list::SHADOW_CASCADES {
-            let mats = [csm[0].view_proj, csm[1].view_proj, csm[2].view_proj, csm[3].view_proj];
-            self.prev_csm = Some(mats);
-        }
-        encoder.finish()
     }
 
     /// Текущий номер кадра (для логов снаружи).
