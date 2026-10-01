@@ -1,0 +1,497 @@
+//! Состояние редактора (EditorSession): выделение, undo-стеки,
+//! настройки окон, кэши; акссессоры выделения и снапшоты UI.
+//!
+//! (этап R2a: механический вынос из editor.rs без изменения логики)
+
+use super::*;
+
+/// Состояние сессии редактирования (этап 5): выделение, история, файл.
+pub struct EditorSession {
+    /// Панель показана (F1 или крестик окна скрывают; Context жив всегда).
+    pub visible: bool,
+    /// Выделенный объект (индекс в World::instances) — выбор кликом по
+    /// вьюпорту или строкой аутлайнера; пишет его и в snapshot.selected.
+    pub selected: Option<usize>,
+    /// Выделенная пустышка (индекс в World::groups, этап 20). Пустышки не
+    /// рендерятся — выбираются только строкой «Иерархии»; гизмо и
+    /// «Сведения» работают с ней как с объектом.
+    pub selected_group: Option<usize>,
+    /// Выделенная камера (индекс в World::cameras, этап 21). Камеры не
+    /// рендерятся — выбор строкой «Иерархии»; гизмо двигает позу.
+    pub selected_camera: Option<usize>,
+    /// Выделенный точечный свет (индекс в World::lights, этап 26): значок
+    /// кликом по вьюпорту, гизмо переносит позицию, «Сведения» правят.
+    pub selected_light: Option<usize>,
+    /// Выделенный эмиттер звука (индекс в World::emitters, этап 26).
+    pub selected_emitter: Option<usize>,
+    /// Выделенная партикл-система (индекс в World::particles, этап 26).
+    pub selected_particles: Option<usize>,
+    /// Выделенная декаль (индекс в World::decals, этап 26).
+    pub selected_decal: Option<usize>,
+    /// Значки сущностей во вьюпорте (этап 26): показ и подписи имён.
+    /// GRAPHON_ICONS=0 выключает показ (A/B-смоуки).
+    pub show_icons: bool,
+    pub show_icon_labels: bool,
+    /// Хит-прямоугольники значков прошлого кадра (физ. px → слот):
+    /// заполняет icons_ui, читает finish_click ДО пробы по мешам.
+    pub icon_hits: Vec<(egui::Rect, EntitySlot)>,
+    /// Мультиселект (этап 24e): id сущностей СВЕРХ якоря — объекты,
+    /// пустышки и камеры (этап 25a: любые типы). На id, не на индексах —
+    /// переживает перестановки и undo; исчезнувшие подрезает
+    /// sync_selection. Гизмо и «Сведения» остаются на якоре.
+    pub extra_selected: Vec<u64>,
+    /// Буфер копипаста (этап 24e): авторские записи выделенных сущностей
+    /// (объекты/пустышки/камеры — этап 25a); id при вставке новые, parent
+    /// сбрасывается в корень.
+    pub(crate) copied: Vec<CopiedEntity>,
+    /// Рамка box-select (этап 25b): углы прямоугольника в физических
+    /// пикселях окна. Заполняет App в жесте ЛКМ, рисует editor,
+    /// завершает finish_box_select на отпускании кнопки.
+    pub box_select: Option<((f32, f32), (f32, f32))>,
+    /// Запрос контекст-меню вьюпорта (этап 30): точка клика в физических
+    /// пикселях и сущность под ней (None — пустота, меню создания).
+    /// Ставит App на release ПКМ без движения, рисует и снимает editor.
+    pub pending_context_menu: Option<((f32, f32), Option<EntitySlot>)>,
+    /// Прямоугольники Panel-поверхностей прошлого кадра (тулбар, доки) —
+    /// egui 0.36 панели не Area, гейт мыши над ними делает App
+    /// (этап 30b). Пойнты egui; наполняется в build, читает on_window_event.
+    pub ui_rects: Vec<egui::Rect>,
+    /// Редактор шейдер-графов (SG6): открыт ли и какой ассет (.gsg rel).
+    pub shader_editor_open: bool,
+    pub shader_editing: Option<String>,
+    /// Редактор визуальных скриптов (23b): открыт ли и какой ассет (.geb rel).
+    pub behavior_editor_open: bool,
+    pub behavior_editing: Option<String>,
+    /// Стейт панели snarl (между кадрами).
+    pub shader_panel: crate::shader_graph_panel::PanelState,
+    /// Стейт панели визуальных скриптов (23b, между кадрами).
+    pub behavior_panel: crate::behavior_panel::PanelState,
+    /// Снимок мира на входе в Play (этап 21c): выход откатывает правки
+    /// симуляции. None — вне Play.
+    pub(crate) play_snapshot: Option<crate::world::WorldSnapshot>,
+    /// Путь файла сцены для Ctrl+S/Ctrl+O (инициализируется путём загрузки).
+    pub scene_path: String,
+    /// Ошибка последней загрузки сцены (старт/Ctrl+O/браузер) — окно
+    /// «Загрузка сцены не удалась». ОК/крестик гасят.
+    pub load_error: Option<String>,
+    /// Предупреждения парсера последней загрузки (uid-подмены, дубли
+    /// id, патчи по чужому id) — окно-сводка. ОК/крестик гасят.
+    pub load_warnings: Vec<String>,
+    /// Счётчик заспавненных объектов — для имён «Куб N».
+    pub(crate) spawned: u32,
+    /// Активный драг гизмо переноса (None — жеста нет).
+    pub(crate) gizmo_drag: Option<GizmoDrag>,
+    /// История правок (undo) и отменённое (redo).
+    pub(crate) undo: Vec<Command>,
+    pub(crate) redo: Vec<Command>,
+    /// FPS главного цикла (экспоненциальное среднее — для панели).
+    pub(crate) fps_ema: f32,
+    /// Content Browser (этап 9): нижняя док-панель ассетов.
+    pub browser: Browser,
+    /// Панель «Иерархия» (этап 10): правый док с деревом объектов.
+    pub outliner: Outliner,
+    /// Панель «Сведения» (этап 11): левый док со свойствами выделенного.
+    pub details: crate::details::Details,
+    /// Плавающее окно «GraphonEngine» показано (иконка справа).
+    pub main_open: bool,
+    /// Плавающее окно «История» показано (иконка справа).
+    pub history_open: bool,
+    /// Плавающее окно «Освещение» показано (иконка справа).
+    pub lights_open: bool,
+    /// Плавающее окно «Звук» показано (иконка справа).
+    pub sound_open: bool,
+    /// Плавающее окно «Анимация» показано (иконка справа).
+    pub anim_open: bool,
+    /// Прикрепление окон к сторонам экрана (этап 29): true — док-панель
+    /// своей стороны, false — плавающее окно. Пары к `*_open` выше.
+    pub main_docked: bool,
+    pub history_docked: bool,
+    pub lights_docked: bool,
+    pub sound_docked: bool,
+    pub anim_docked: bool,
+    /// Прикрепление плавающих окон, у которых флаг открытости живёт здесь
+    /// (панели/редакторы графов держат его в своих структурах).
+    pub particles_docked: bool,
+    pub shader_editor_docked: bool,
+    pub behavior_editor_docked: bool,
+    /// Сетка земли (этап 24a): показ в редакторе и шаг — он же шаг снапа
+    /// переноса (Ctrl). В Play сетка не рисуется.
+    pub show_grid: bool,
+    pub grid_step: f32,
+    /// Панель «Анимация» (этап 13d): выбранный скин-объект (индекс) и
+    /// длительность фейдов кнопок.
+    pub anim_object: Option<usize>,
+    pub anim_fade: f32,
+    /// Плавающее окно «Частицы» (этап 17) и выбранная система (индекс).
+    pub particles_open: bool,
+    pub particles_sel: Option<usize>,
+    /// Индекс ссылок ассетов (этап 15f) — «Используется в…» браузера.
+    /// Rebuildable: пересобирается лениво при refs_dirty.
+    pub refs: crate::refs_index::RefsIndex,
+    /// Индекс ссылок устарел (импорт, вотчер, старт) — пересобрать лениво.
+    pub refs_dirty: bool,
+}
+
+
+/// Запись буфера копипаста (этап 25a): выделение бывает смешанным —
+/// буфер хранит авторские формы всех пулов. id при вставке новые,
+/// parent — в корень.
+pub(crate) enum CopiedEntity {
+    Object(crate::scene::SceneObject),
+    Group(crate::scene::SceneGroup),
+    Camera(crate::scene::SceneCameraNode),
+}
+
+
+impl EditorSession {
+    /// Выделение могло указывать за пределы после структурных команд.
+    pub(crate) fn sync_selection(&mut self, world: &World) {
+        self.clear_stale_selection(world);
+        // Мультиселект (24e): исчезнувшие id (undo чужой операции,
+        // загрузка сцены) вылетают из выделения. Поиск по всем пулам
+        // (25a): объекты, пустышки, камеры.
+        self.extra_selected
+            .retain(|id| Self::entity_slot_of_id(world, *id).is_some());
+    }
+
+    /// Очистка «висячих» якорей: индекс за пределами пула (узел удалён
+    /// undo/загрузкой) — выделение снимается. Все семь полей якоря.
+    pub fn clear_stale_selection(&mut self, world: &World) {
+        if self.selected.is_some_and(|i| i >= world.instances.len()) {
+            self.selected = None;
+        }
+        if self.selected_group.is_some_and(|i| i >= world.groups.len()) {
+            self.selected_group = None;
+        }
+        if self.selected_camera.is_some_and(|i| i >= world.cameras.len()) {
+            self.selected_camera = None;
+        }
+        if self.selected_light.is_some_and(|i| i >= world.lights.len()) {
+            self.selected_light = None;
+        }
+        if self.selected_emitter.is_some_and(|i| i >= world.emitters.len()) {
+            self.selected_emitter = None;
+        }
+        if self.selected_particles.is_some_and(|i| i >= world.particles.len()) {
+            self.selected_particles = None;
+        }
+        if self.selected_decal.is_some_and(|i| i >= world.decals.len()) {
+            self.selected_decal = None;
+        }
+    }
+
+    /// Выделен ли слот любым из полей якоря (подсветка значка).
+    pub fn is_selected_slot(&self, slot: EntitySlot) -> bool {
+        match slot {
+            EntitySlot::Object(i) => self.selected == Some(i),
+            EntitySlot::Group(i) => self.selected_group == Some(i),
+            EntitySlot::Camera(i) => self.selected_camera == Some(i),
+            EntitySlot::Light(i) => self.selected_light == Some(i),
+            EntitySlot::Emitter(i) => self.selected_emitter == Some(i),
+            EntitySlot::Particles(i) => self.selected_particles == Some(i),
+            EntitySlot::Decal(i) => self.selected_decal == Some(i),
+        }
+    }
+
+    /// Выделена ли сущность с учётом мультиселекта (якорь ИЛИ
+    /// extra_selected) — подсветка значков рамкой (этап 30e: рамкой
+    /// подсвечивались только якорные).
+    pub fn is_slot_highlighted(&self, world: &World, slot: EntitySlot) -> bool {
+        if self.is_selected_slot(slot) {
+            return true;
+        }
+        // Мультиселект (25a) хранит только объекты, пустышки и камеры.
+        let id = match slot {
+            EntitySlot::Object(i) => world.instances.get(i).map(|o| o.id),
+            EntitySlot::Group(i) => world.groups.get(i).map(|g| g.id),
+            EntitySlot::Camera(i) => world.cameras.get(i).map(|c| c.id),
+            _ => None,
+        };
+        id.is_some_and(|id| self.extra_selected.contains(&id))
+    }
+
+    /// Выбор сущности любого типа (значок, этап 26): якорь один — остальные
+    /// шесть полей сбрасываются. Мультиселект не трогается (семантика
+    /// клика по мешу).
+    pub fn select_entity_slot(&mut self, slot: EntitySlot) {
+        self.clear_entity_selection();
+        match slot {
+            EntitySlot::Object(i) => self.selected = Some(i),
+            EntitySlot::Group(i) => self.selected_group = Some(i),
+            EntitySlot::Camera(i) => self.selected_camera = Some(i),
+            EntitySlot::Light(i) => self.selected_light = Some(i),
+            EntitySlot::Emitter(i) => self.selected_emitter = Some(i),
+            EntitySlot::Particles(i) => self.selected_particles = Some(i),
+            EntitySlot::Decal(i) => self.selected_decal = Some(i),
+        }
+    }
+
+    /// Сброс всех полей якоря (клик мимо всего).
+    pub fn clear_entity_selection(&mut self) {
+        self.selected = None;
+        self.selected_group = None;
+        self.selected_camera = None;
+        self.selected_light = None;
+        self.selected_emitter = None;
+        self.selected_particles = None;
+        self.selected_decal = None;
+    }
+
+    /// Якорь выделения по слоту с приоритетом объект > пустышка > свет >
+    /// эмиттер > частицы > декаль > камера; невалидные индексы пропускаются
+    /// (диспетчер «Сведений», отбор цели гизмо).
+    pub fn anchor_slot(&self, world: &World) -> Option<EntitySlot> {
+        self.selected
+            .filter(|i| *i < world.instances.len())
+            .map(EntitySlot::Object)
+            .or_else(|| {
+                self.selected_group
+                    .filter(|i| *i < world.groups.len())
+                    .map(EntitySlot::Group)
+            })
+            .or_else(|| {
+                self.selected_light
+                    .filter(|i| *i < world.lights.len())
+                    .map(EntitySlot::Light)
+            })
+            .or_else(|| {
+                self.selected_emitter
+                    .filter(|i| *i < world.emitters.len())
+                    .map(EntitySlot::Emitter)
+            })
+            .or_else(|| {
+                self.selected_particles
+                    .filter(|i| *i < world.particles.len())
+                    .map(EntitySlot::Particles)
+            })
+            .or_else(|| {
+                self.selected_decal
+                    .filter(|i| *i < world.decals.len())
+                    .map(EntitySlot::Decal)
+            })
+            .or_else(|| {
+                self.selected_camera
+                    .filter(|i| *i < world.cameras.len())
+                    .map(EntitySlot::Camera)
+            })
+    }
+
+    /// Значок под точкой клика (физ. px): верхний — последний нарисованный,
+    /// поиск с конца.
+    pub fn icon_hit_at(&self, p: (f32, f32)) -> Option<EntitySlot> {
+        let pt = egui::Pos2::new(p.0, p.1);
+        self.icon_hits
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(pt))
+            .map(|(_, s)| *s)
+    }
+
+    /// Открыть контекст-меню вьюпорта (этап 30c): точка клика в физ. px,
+    /// цель — значок под курсором, иначе меш (CPU-проба), иначе None
+    /// (пустота — меню создания).
+    pub fn open_context_menu(
+        &mut self,
+        world: &World,
+        pos: (f32, f32),
+        win_px: (u32, u32),
+    ) {
+        let target = self.icon_hit_at(pos).or_else(|| {
+            let probe = world.probe(pos, win_px, FOV_DEG, NEAR, FAR);
+            probe.hit.then_some(EntitySlot::Object(probe.object_index))
+        });
+        self.pending_context_menu = Some((pos, target));
+    }
+
+    /// Слот сущности по стабильному id: поиск по всем пулам. id глобально
+    /// уникальны (этап 14a) — тегирование не нужно.
+    pub(crate) fn entity_slot_of_id(world: &World, id: u64) -> Option<EntitySlot> {
+        if let Some(i) = world.instances.iter().position(|o| o.id == id) {
+            return Some(EntitySlot::Object(i));
+        }
+        if let Some(i) = world.groups.iter().position(|g| g.id == id) {
+            return Some(EntitySlot::Group(i));
+        }
+        world.cameras.iter().position(|c| c.id == id).map(EntitySlot::Camera)
+    }
+
+    /// id якоря (объект/пустышка/камера) — для toggle и box-select.
+    pub(crate) fn anchor_id(&self, world: &World) -> Option<u64> {
+        if let Some(i) = self.selected {
+            return world.instances.get(i).map(|o| o.id);
+        }
+        if let Some(i) = self.selected_group {
+            return world.groups.get(i).map(|g| g.id);
+        }
+        self.selected_camera.and_then(|i| world.cameras.get(i).map(|c| c.id))
+    }
+
+    /// Слоты всех выделенных сущностей (этап 25a): якорь любого типа +
+    /// мультиселект, валидные, без дублей; прыгун исключён (его матрицы
+    /// пишет симуляция). Порядок: якорь, затем мультиселект.
+    pub(crate) fn selected_entity_slots(&self, world: &World) -> Vec<EntitySlot> {
+        let mut out: Vec<EntitySlot> = Vec::new();
+        let mut seen: Vec<u64> = Vec::new();
+        fn add(out: &mut Vec<EntitySlot>, seen: &mut Vec<u64>, slot: EntitySlot, id: u64) {
+            if !seen.contains(&id) {
+                seen.push(id);
+                out.push(slot);
+            }
+        }
+        if let Some(i) = self
+            .selected
+            .filter(|i| *i < world.instances.len())
+            .filter(|i| world.hopper_index != Some(*i))
+        {
+            let id = world.instances[i].id;
+            add(&mut out, &mut seen, EntitySlot::Object(i), id);
+        }
+        if let Some(i) = self.selected_group.filter(|i| *i < world.groups.len()) {
+            let id = world.groups[i].id;
+            add(&mut out, &mut seen, EntitySlot::Group(i), id);
+        }
+        if let Some(i) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
+            let id = world.cameras[i].id;
+            add(&mut out, &mut seen, EntitySlot::Camera(i), id);
+        }
+        for id in &self.extra_selected {
+            if let Some(slot) = Self::entity_slot_of_id(world, *id) {
+                if matches!(slot, EntitySlot::Object(i) if world.hopper_index == Some(i)) {
+                    continue;
+                }
+                add(&mut out, &mut seen, slot, *id);
+            }
+        }
+        out
+    }
+
+    /// Shift-клик по объекту: добавить/убрать из мультиселекта. Якорь
+    /// (гизмо, «Сведения») не трогается; мультиселект собирается вокруг
+    /// якоря любого типа (этап 25a).
+    pub fn toggle_extra(&mut self, world: &World, idx: usize) {
+        let Some(id) = world.instances.get(idx).map(|o| o.id) else { return };
+        self.toggle_extra_id(world, id);
+    }
+
+    /// Shift-клик по сущности любого типа (этап 25a): добавить/убрать id
+    /// в мультиселекте. Якорь и его id не трогаются.
+    pub fn toggle_extra_id(&mut self, world: &World, id: u64) {
+        if Self::entity_slot_of_id(world, id).is_none() || self.anchor_id(world) == Some(id) {
+            return;
+        }
+        if let Some(p) = self.extra_selected.iter().position(|x| *x == id) {
+            self.extra_selected.remove(p);
+        } else {
+            self.extra_selected.push(id);
+        }
+    }
+
+    /// Переякорить выделение на сущность по id (любой тип).
+    pub(crate) fn set_anchor_by_id(&mut self, world: &World, id: u64) {
+        if let Some(slot) = Self::entity_slot_of_id(world, id) {
+            self.select_entity_slot(slot);
+        }
+    }
+}
+
+impl EditorSession {
+    /// Снапшот состояния панелей/окон в UiPrefs — дифф-сохранение из кадра
+    /// (сравнили с прошлым разом — отличаются, записали файл).
+    pub fn ui_snapshot(&self) -> crate::editor_settings::UiPrefs {
+        crate::editor_settings::UiPrefs {
+            visible: self.visible,
+            main_open: self.main_open,
+            history_open: self.history_open,
+            lights_open: self.lights_open,
+            sound_open: self.sound_open,
+            anim_open: self.anim_open,
+            browser_open: self.browser.open,
+            details_open: self.details.open,
+            outliner_open: self.outliner.open,
+            particles_open: self.particles_open,
+            shader_editor_open: self.shader_editor_open,
+            behavior_editor_open: self.behavior_editor_open,
+            details_docked: self.details.docked,
+            outliner_docked: self.outliner.docked,
+            browser_docked: self.browser.docked,
+            main_docked: self.main_docked,
+            history_docked: self.history_docked,
+            lights_docked: self.lights_docked,
+            sound_docked: self.sound_docked,
+            anim_docked: self.anim_docked,
+            particles_docked: self.particles_docked,
+            shader_editor_docked: self.shader_editor_docked,
+            behavior_editor_docked: self.behavior_editor_docked,
+            outliner_search: self.outliner.search_str().to_string(),
+            outliner_expanded: self.outliner.expanded_vec(),
+            browser_cwd: self.browser.cwd_rel().to_string(),
+            browser_search: self.browser.search_str().to_string(),
+            browser_expanded: self.browser.expanded_vec(),
+            browser_filters: self.browser.filters,
+        }
+    }
+
+    /// Снапшот вьюпорта (сетка + значки сущностей).
+    pub fn viewport_snapshot(&self) -> crate::editor_settings::ViewportPrefs {
+        crate::editor_settings::ViewportPrefs {
+            show_grid: self.show_grid,
+            grid_step: self.grid_step,
+            show_icons: self.show_icons,
+            show_icon_labels: self.show_icon_labels,
+        }
+    }
+
+    /// Восстановление состояния из настроек (один раз при старте, после
+    /// инициализации сессии в EditorUi::new). `panel_env`/`icons_env` —
+    /// заданы ли GRAPHON_PANEL/GRAPHON_ICONS: смоук-хуки сильнее
+    /// пользовательских настроек, соответствие поля не перезаписываются.
+    pub fn apply_ui_settings(
+        &mut self,
+        ui: &crate::editor_settings::UiPrefs,
+        vp: &crate::editor_settings::ViewportPrefs,
+        panel_env: bool,
+        icons_env: bool,
+    ) {
+        self.visible = ui.visible;
+        self.main_open = ui.main_open;
+        self.history_open = ui.history_open;
+        self.lights_open = ui.lights_open;
+        self.sound_open = ui.sound_open;
+        self.anim_open = ui.anim_open;
+        self.details.open = ui.details_open;
+        self.outliner.open = ui.outliner_open;
+        self.outliner.set_search_str(ui.outliner_search.clone());
+        self.outliner.set_expanded_vec(ui.outliner_expanded.clone());
+        // Прикрепление окон (этап 29) — без env-гейта: GRAPHON_PANEL
+        // управляет только открытостью панелей.
+        self.details.docked = ui.details_docked;
+        self.outliner.docked = ui.outliner_docked;
+        self.main_docked = ui.main_docked;
+        self.history_docked = ui.history_docked;
+        self.lights_docked = ui.lights_docked;
+        self.sound_docked = ui.sound_docked;
+        self.anim_docked = ui.anim_docked;
+        if !panel_env {
+            self.browser.open = ui.browser_open;
+            self.browser.docked = ui.browser_docked;
+            if self.browser.cwd_rel() != ui.browser_cwd {
+                self.browser.navigate(&ui.browser_cwd);
+            }
+            self.browser.set_search_str(ui.browser_search.clone());
+            self.browser.set_expanded_vec(ui.browser_expanded.clone());
+            self.browser.filters = ui.browser_filters;
+            self.particles_open = ui.particles_open;
+            self.shader_editor_open = ui.shader_editor_open;
+            self.behavior_editor_open = ui.behavior_editor_open;
+            self.particles_docked = ui.particles_docked;
+            self.shader_editor_docked = ui.shader_editor_docked;
+            self.behavior_editor_docked = ui.behavior_editor_docked;
+        }
+        self.show_grid = vp.show_grid;
+        self.grid_step = vp.grid_step;
+        if !icons_env {
+            self.show_icons = vp.show_icons;
+        }
+        self.show_icon_labels = vp.show_icon_labels;
+    }
+}

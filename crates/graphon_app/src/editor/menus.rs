@@ -1,0 +1,269 @@
+//! Контекст-меню вьюпорта (этап 30d) и подписи: имя хоста
+//! attach, бейдж префаба, правка имени, метка поведения.
+//!
+//! (этап R2a: механический вынос из editor.rs без изменения логики)
+
+use super::*;
+
+/// Меню по ПКМ-клику во вьюпорте (как в Unity 6+): над сущностью —
+/// операции выделенного (фокус, копипаст, дублирование, удаление,
+/// прикрепление, префаб), над пустотой — вставка и создание примитивов
+/// в точке клика. Запрос ставит App (release ПКМ без движения,
+/// open_context_menu), меню рисуется в кадре build поверх всего.
+pub(crate) fn context_menu_ui(ctx: &egui::Context, world: &mut World, session: &mut EditorSession) {
+    let Some(((px, py), target)) = session.pending_context_menu else {
+        return;
+    };
+    let ppp = ctx.pixels_per_point();
+    let mut chosen = false;
+    let resp = egui::Area::new(egui::Id::new("editor_context_menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(px / ppp, py / ppp))
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(210.0);
+                match target {
+                    Some(slot) => entity_menu(ui, world, session, slot, &mut chosen),
+                    None => empty_menu(ui, world, session, (px, py), &mut chosen),
+                }
+            });
+        });
+    // Клик ЛКМ мимо меню закрывает. ПКМ мимо не закрывает: App переоткроет
+    // меню в новой точке (перенос, как в Unity).
+    let miss = ctx.input(|i| {
+        let in_rect = i
+            .pointer
+            .interact_pos()
+            .is_some_and(|p| resp.response.rect.contains(p));
+        i.pointer.button_clicked(egui::PointerButton::Primary) && !in_rect
+    });
+    if chosen || miss {
+        session.pending_context_menu = None;
+    }
+}
+
+/// Раздел сущности. Пункты сначала якорят цель (select_entity_slot) —
+/// команды копипаста/дублирования/удаления работают с якорем; каждая
+/// операция пишет свою undo-запись как из аутлайнера.
+pub(crate) fn entity_menu(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    slot: EntitySlot,
+    chosen: &mut bool,
+) {
+    ui.label(egui::RichText::new(world.entity_name(slot)).weak());
+    ui.separator();
+    // Фокус — только у мешей (bounds есть только у инстансов).
+    if let EntitySlot::Object(i) = slot {
+        if ui.button("Фокус (F)").clicked() {
+            if let Some((center, radius)) = world.instance_bounds(i) {
+                world.focus_camera_on(center, radius);
+            }
+            *chosen = true;
+        }
+    }
+    if ui.button("Копировать (Ctrl+C)").clicked() {
+        session.select_entity_slot(slot);
+        session.copy_selected(world);
+        *chosen = true;
+    }
+    if ui.button("Вставить (Ctrl+V)").clicked() {
+        session.paste_clipboard(world);
+        *chosen = true;
+    }
+    if ui.button("Дублировать (Ctrl+D)").clicked() {
+        session.select_entity_slot(slot);
+        session.duplicate_selected(world);
+        *chosen = true;
+    }
+    if ui.button("Удалить (Del)").clicked() {
+        session.select_entity_slot(slot);
+        session.delete_selected(world);
+        *chosen = true;
+    }
+    ui.separator();
+    // Прикрепление — как в аутлайнере: объекты и пустышки, цель под
+    // текущий якорь (или в корень).
+    let node = match slot {
+        EntitySlot::Object(i) => world.instances.get(i).map(|o| (o.id, o.parent)),
+        EntitySlot::Group(i) => world.groups.get(i).map(|g| (g.id, g.parent)),
+        _ => None,
+    };
+    if let Some((id, parent)) = node {
+        let anchor = session.anchor_id(world).filter(|a| *a != id);
+        if ui
+            .add_enabled(anchor.is_some(), egui::Button::new("Прикрепить к выделенному"))
+            .clicked()
+        {
+            let res = match slot {
+                EntitySlot::Object(i) => world.set_parent(i, anchor),
+                EntitySlot::Group(i) => world.set_parent_group(i, anchor),
+                _ => Ok(()),
+            };
+            if let Err(e) = &res {
+                log::warn!("{e}");
+            }
+            *chosen |= res.is_ok();
+        }
+        if ui
+            .add_enabled(parent.is_some(), egui::Button::new("Открепить в корень"))
+            .clicked()
+        {
+            let res = match slot {
+                EntitySlot::Object(i) => world.set_parent(i, None),
+                EntitySlot::Group(i) => world.set_parent_group(i, None),
+                _ => Ok(()),
+            };
+            if let Err(e) = &res {
+                log::warn!("{e}");
+            }
+            *chosen |= res.is_ok();
+        }
+    }
+    // Инстанс префаба (14b): вернуть ноду к шаблону.
+    let prefab = match slot {
+        EntitySlot::Object(i) => world.instances.get(i).map(|o| o.id),
+        EntitySlot::Group(i) => world.groups.get(i).map(|g| g.id),
+        _ => None,
+    }
+    .is_some_and(|id| world.link_of(id).is_some());
+    if prefab {
+        ui.separator();
+        if ui.button("Вернуть из префаба").clicked() {
+            session.revert_entity(world, slot);
+            *chosen = true;
+        }
+    }
+}
+
+/// Раздел пустоты: вставка и создание в точке клика (луч через пиксель —
+/// те же функции, что у футера «Иерархии», только прицел — курсор).
+pub(crate) fn empty_menu(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    at_px: (f32, f32),
+    chosen: &mut bool,
+) {
+    ui.label(egui::RichText::new("Сцена").weak());
+    ui.separator();
+    if ui.button("Вставить (Ctrl+V)").clicked() {
+        session.paste_clipboard(world);
+        *chosen = true;
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("Создать").weak());
+    if ui.button("Куб").clicked() {
+        session.add_object(world, at_px, "cube");
+        *chosen = true;
+    }
+    if ui.button("Сфера").clicked() {
+        session.add_object(world, at_px, "sphere");
+        *chosen = true;
+    }
+    if ui.button("Пол").clicked() {
+        session.add_object(world, at_px, "plane");
+        *chosen = true;
+    }
+    if ui.button("Пустышка").clicked() {
+        session.add_group(world, at_px);
+        *chosen = true;
+    }
+    if ui.button("Камера").clicked() {
+        session.add_camera(world, at_px);
+        *chosen = true;
+    }
+    if ui.button("Свет").clicked() {
+        session.add_light(world, at_px);
+        *chosen = true;
+    }
+    if ui.button("Декаль").clicked() {
+        session.add_decal(world, at_px);
+        *chosen = true;
+    }
+    if ui.button("Частицы").clicked() {
+        let win = session.browser.win_px;
+        session.spawn_particles_at(world, at_px, (win.0.max(1.0) as u32, win.1.max(1.0) as u32));
+        *chosen = true;
+    }
+}
+
+
+/// Мир родителя пустышки (объект или пустышка) для локализации правки.
+pub(crate) fn world_transform_of_parent(world: &World, parent: Option<u64>) -> Option<glam::Mat4> {
+    world.world_transform_of(parent?)
+}
+
+/// Бейдж префаб-сущности + кнопка revert (общий для инспекторов, этап 26):
+/// возвращает true, если сущность привязана к шаблону и кадр отрисован.
+pub(crate) fn prefab_badge_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    id: u64,
+    slot: EntitySlot,
+) -> bool {
+    let Some(link) = world.link_of(id) else { return false };
+    let source = world
+        .prefab_instances
+        .iter()
+        .find(|i| i.instance_id == link.instance_id)
+        .map(|i| i.source_path.clone())
+        .unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("◈ префаб").weak());
+        ui.small(&source);
+    });
+    if ui.button("Вернуть ноду из префаба").clicked() {
+        session.revert_entity(world, slot);
+        return true;
+    }
+    ui.separator();
+    false
+}
+
+/// Редактирование имени (общая строка инспекторов).
+pub(crate) fn name_edit_ui(ui: &mut egui::Ui, name_edit: &mut String) -> bool {
+    let mut dirty = false;
+    ui.horizontal(|ui| {
+        ui.label("Имя");
+        dirty |= ui
+            .add(egui::TextEdit::singleline(name_edit).desired_width(150.0))
+            .changed();
+    });
+    dirty
+}
+
+/// Имя хозяина attach-сущности (подпись «привязан к…»).
+pub(crate) fn attach_host_name(world: &World, attach: Option<u64>) -> Option<String> {
+    let id = attach?;
+    world
+        .instances
+        .iter()
+        .find(|o| o.id == id)
+        .map(|o| o.name.clone())
+        .or_else(|| world.groups.iter().find(|g| g.id == id).map(|g| g.name.clone()))
+}
+
+
+/// Короткая подпись поведения для списка «Сведений» (этап 23).
+pub(crate) fn behavior_label(b: &crate::scene::GesBehavior) -> String {
+    use crate::scene::GesBehavior as G;
+    match *b {
+        G::Rotate { speed } => format!(
+            "rotate [{:.0} {:.0} {:.0}]°/с",
+            speed[0], speed[1], speed[2]
+        ),
+        G::PingPong { distance, speed, .. } => {
+            format!("pingpong d={distance:.1} w={speed:.1}")
+        }
+        G::FpsController { speed, jump_speed } => {
+            format!("fps_controller v={speed:.1} jump={jump_speed:.1}")
+        }
+        G::FollowCamera { target, .. } => format!("follow_camera → {target}"),
+        G::Health { hp } => format!("health {hp:.0}"),
+    }
+}
+

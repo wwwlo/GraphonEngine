@@ -1,0 +1,444 @@
+//! Кадр UI редактора: UiFrame (результат пайнтинга) и EditorUi
+//! (egui-контекст, build кадра: панели, Areas, плавающие окна).
+//!
+//! (этап R2a: механический вынос из editor.rs без изменения логики)
+
+use super::*;
+
+/// Готовые к отрисовке примитивы UI одного кадра: owned-данные (Send),
+/// ничего не ссылается на Context/State главного потока.
+pub struct UiFrame {
+    /// Высокий DPI: физические пиксели на логический point.
+    pub pixels_per_point: f32,
+    /// Дельты текстур атласа шрифтов/иконок (обычно пуст после первого кадра).
+    pub textures_delta: egui::TexturesDelta,
+    /// Затесселированные примитивы с клип-прямоугольниками.
+    pub primitives: Vec<egui::ClippedPrimitive>,
+}
+
+impl UiFrame {
+    /// Суммарный размер данных UI (диагностика; примитивы обычно < 1 МБ).
+    pub fn is_empty(&self) -> bool {
+        self.primitives.is_empty()
+    }
+}
+
+
+/// Панель редактора: egui-контекст + мост ввода winit.
+pub struct EditorUi {
+    /// egui-контекст (трасса ввода читает его гейты на событии).
+    pub ctx: Context,
+    pub(crate) state: State,
+    /// Мутируемое состояние сессии — отдельный структур: замыкание run_ui
+    /// заимствует его ЦЕЛИКОМ (&mut session), не конфликтуя с self.ctx.
+    pub session: EditorSession,
+    /// Фокус ввода egui на ПРОШЛОМ кадре: пропуск Key-событий в egui
+    /// (текстовое поле поиска браузера) с лагом в один кадр.
+    pub(crate) wants_keyboard_prev: bool,
+    /// Готовые 3D-превью мешей (этап 9c): общее хранилище с рендер-потоком.
+    pub previews: crate::content_browser::PreviewStore,
+}
+
+
+impl EditorUi {
+    pub fn new(window: &Window, previews: crate::content_browser::PreviewStore) -> Self {
+        let ctx = Context::default();
+        let state = State::new(
+            ctx.clone(),
+            ViewportId::ROOT,
+            window,
+            Some(window.scale_factor() as f32),
+            None,
+            None,
+        );
+        Self {
+            ctx,
+            state,
+            wants_keyboard_prev: false,
+            previews,
+            session: EditorSession {
+                visible: true,
+                selected: None,
+                selected_group: None,
+                selected_camera: None,
+                selected_light: None,
+                selected_emitter: None,
+                selected_particles: None,
+                selected_decal: None,
+                icon_hits: Vec::new(),
+                extra_selected: Vec::new(),
+                copied: Vec::new(),
+                box_select: None,
+                pending_context_menu: None,
+                ui_rects: Vec::new(),
+                shader_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph"),
+                shader_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph") {
+                    Some(String::new())
+                } else {
+                    None
+                },
+                shader_panel: Default::default(),
+                behavior_panel: Default::default(),
+                behavior_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("behavior"),
+                behavior_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("behavior") {
+                    Some(String::new())
+                } else {
+                    None
+                },
+                play_snapshot: None,
+                scene_path: String::new(),
+                load_error: None,
+                load_warnings: Vec::new(),
+                spawned: 0,
+                gizmo_drag: None,
+                undo: Vec::new(),
+                redo: Vec::new(),
+                fps_ema: 0.0,
+                browser: {
+                    // Пользовательские настройки браузера (избранное,
+                    // сохранённые поиски) — этап 15e, вне assets/.
+                    let mut browser = Browser::default();
+                    browser.docked = true;
+                    browser.settings = crate::editor_settings::EditorSettings::load();
+                    // GRAPHON_PANEL=browser — смоук-хук (SG7d): браузер открыт
+                    // в папке графов — тайлы .gsg запрашивают превью
+                    // материал-шаров у рендер-потока.
+                    if std::env::var("GRAPHON_PANEL").as_deref() == Ok("browser") {
+                        browser.open_in("shader_graphs");
+                    }
+                    browser
+                },
+                outliner: Outliner::new(),
+                details: crate::details::Details::new(),
+                main_open: true,
+                history_open: true,
+                lights_open: true,
+                sound_open: true,
+                anim_open: true,
+                // Этап 29: бывшие плавающие окна по умолчанию плавают.
+                main_docked: false,
+                history_docked: false,
+                lights_docked: false,
+                sound_docked: false,
+                anim_docked: false,
+                particles_docked: false,
+                shader_editor_docked: false,
+                behavior_editor_docked: false,
+                show_grid: true,
+                grid_step: 1.0,
+                // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
+                show_icons: std::env::var("GRAPHON_ICONS").as_deref() != Ok("0"),
+                show_icon_labels: false,
+                anim_object: None,
+                anim_fade: 0.4,
+                // GRAPHON_PANEL=particles — смоук-хук: панель открыта со
+                // старта (форграунд-синтетика недоступна на залоченном
+                // рабочем столе).
+                particles_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("particles"),
+                particles_sel: None,
+                refs: crate::refs_index::RefsIndex::default(),
+                refs_dirty: true,
+            },
+        }
+    }
+
+    /// Пропуск события через egui. Возвращает true, если событие съедено
+    /// панелью (клик по окну UI, ввод в текстовое поле) — игре его отдавать
+    /// нельзя. Клавиатура гейтится ТОЛЬКО при реальном фокусе ввода:
+    /// egui-winit всегда съедает Tab («фокус первого элемента»), а Tab у
+    /// игры — цикл debug-режимов.
+    pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
+        let resp = self.state.on_window_event(window, event);
+        match event {
+            WindowEvent::KeyboardInput { .. } | WindowEvent::Ime { .. } => {
+                self.ctx.egui_wants_keyboard_input()
+            }
+            // Файлы из проводника ОС (DB2): копим в очередь браузера,
+            // импортирует drain_os_drops в очередном кадре build.
+            WindowEvent::DroppedFile(path) => {
+                self.session.browser.os_drops.push(path.clone());
+                true
+            }
+            WindowEvent::HoveredFile(_) => {
+                self.session.browser.os_hover = true;
+                true
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.session.browser.os_hover = false;
+                true
+            }
+            // Мышь (этап 30b): правильная маршрутизация между egui и камерой.
+            // egui получает все события всегда (см. вызов State выше),
+            // consumed — только совет приложению. Правила:
+            //  · над тулбаром/док-панелью (ui_rects) — всё egui: панели не
+            //    Area, сам egui их не гейтит;
+            //  · ПКМ и колесо над вьюпортом — всегда камера: перехваты
+            //    egui-оверлеев (ловушка драга гизмо) не глотают орбиту/зум;
+            //  · ЛКМ над вьюпортом — как решил egui (драг ручек гизмо).
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => {
+                if self.pointer_over_panel() {
+                    true
+                } else if matches!(
+                    event,
+                    WindowEvent::MouseInput { button: winit::event::MouseButton::Right, .. }
+                ) || matches!(event, WindowEvent::MouseWheel { .. })
+                {
+                    false
+                } else {
+                    resp.consumed
+                }
+            }
+            _ => resp.consumed,
+        }
+    }
+
+    /// Курсор над Panel-поверхностью прошлого кадра (тулбар, доки).
+    pub(crate) fn pointer_over_panel(&self) -> bool {
+        self.ctx
+            .input(|i| i.pointer.latest_pos())
+            .is_some_and(|p| self.session.ui_rects.iter().any(|r| r.contains(p)))
+    }
+
+    /// Кадр UI: панель → FullOutput → треугольники. Вызывается каждый кадр
+    /// главного цикла ДО extract — кнопки мутируют мир, изменения уходят в
+    /// рендер уже этим кадром. `camera_grabbed` — курсор захвачен камерой:
+    /// гизмо тогда скрывается (egui-указатель заморожен, драг невозможен, а
+    /// ловушка драга съедала бы центр-клики выбора).
+    pub fn build(
+        &mut self,
+        window: &Window,
+        world: &mut World,
+        dt: f32,
+        camera_grabbed: bool,
+    ) -> UiFrame {
+        // FPS: экспоненциальное среднее, при первом кадре — сразу значение.
+        let fps = if dt > 1e-5 { 1.0 / dt } else { 0.0 };
+        let session = &mut self.session;
+        session.fps_ema = if session.fps_ema <= 0.0 {
+            fps
+        } else {
+            session.fps_ema + (fps - session.fps_ema) * 0.05
+        };
+
+        let mut raw = self.state.take_egui_input(window);
+        // Хранилище превью для замыкания (self.ctx занят run_ui).
+        let previews = std::sync::Arc::clone(&self.previews);
+        // Панель без текстового ввода, ПОКА нет фокуса: клавиатура egui
+        // нужна только живому TextEdit (поиск браузера, путь сцены) — иначе
+        // Tab двигал бы фокус по кнопкам, а Space/Enter нажимали бы их.
+        // Флаг прошлого кадра: клик в поле ставит фокус этим же кадром,
+        // клавиши начинают проходить со следующего (лаг незаметен).
+        if !self.wants_keyboard_prev {
+            raw.events.retain(|e| !matches!(e, egui::Event::Key { .. }));
+        }
+
+        // Гизмо не двигаем у анимированного (прыгуна): update() перезаписывает
+        // transform каждый кадр — драг был бы бесполезен.
+        // Цель гизмо: объект (не прыгун), пустышка, свет, свободный эмиттер,
+        // свободные частицы, декаль или камера (этапы 21-26).
+        // В Play гизмо скрыто — редактирование сцены приостановлено.
+        let gizmo_node = if world.playing {
+            None
+        } else if let Some(i) = session
+            .selected
+            .filter(|i| *i < world.instances.len())
+            .filter(|i| world.hopper_index != Some(*i))
+        {
+            Some(GizmoNode::Object(i))
+        } else if let Some(i) = session.selected_group.filter(|i| *i < world.groups.len()) {
+            Some(GizmoNode::Group(i))
+        } else if let Some(i) = session.selected_light.filter(|i| *i < world.lights.len()) {
+            Some(GizmoNode::Light(i))
+        } else if let Some(i) = session.selected_emitter.filter(|i| *i < world.emitters.len()) {
+            // Привязанный эмиттер наследует позицию хозяина — гизмо скрыто.
+            (world.emitters[i].attach.is_none()).then_some(GizmoNode::Emitter(i))
+        } else if let Some(i) = session.selected_particles.filter(|i| *i < world.particles.len()) {
+            (world.particles[i].attach.is_none()).then_some(GizmoNode::Particles(i))
+        } else if let Some(i) = session.selected_decal.filter(|i| *i < world.decals.len()) {
+            Some(GizmoNode::Decal(i))
+        } else {
+            session
+                .selected_camera
+                .filter(|i| *i < world.cameras.len())
+                .map(GizmoNode::Camera)
+        };
+        // Физический размер вьюпорта — точка спавна новых объектов (луч из
+        // центра экрана в землю). egui работает в points, мир — в пикселях.
+        let win_px = {
+            let s = window.inner_size();
+            (s.width as f32, s.height as f32)
+        };
+
+        // Файлы из проводника ОС (DB2): импорт каждый кадр, панель браузера
+        // может быть закрыта — очередь копится с window_event.
+        crate::content_browser::drain_os_drops(world, session);
+
+        let full = self.ctx.run_ui(raw, |ctx| {
+            // Гейт мыши (30b): список поверхностей текущего кадра. Читатель
+            // on_window_event видит rect'ы прошлого кадра — стандартный
+            // для egui лаг в один кадр.
+            session.ui_rects.clear();
+            // Файлы висят над окном — рамка-подсказка (DB2).
+            if session.browser.os_hover {
+                crate::content_browser::os_drop_overlay(ctx, &session.browser);
+            }
+            if !session.visible {
+                return;
+            }
+            // Верхний тулбар (этап 28): кнопка Играть/Стоп по центру. Первым
+            // среди панелей — резервирует верхнюю полосу до доков.
+            if let Some(rect) = crate::toolbar::toolbar_ui(ctx, world, session) {
+                session.ui_rects.push(rect);
+            }
+            // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
+            session.browser.win_px = win_px;
+            // ── Док-блок (этап 29): ТОЛЬКО прикреплённые панели, строго
+            // подряд, БЕЗ Areas между ними — Area (в том числе плавающее
+            // окно, это Area внутри) между панелями молча ломает следующую
+            // панель (egui 0.36). Плавающие ветки — после всех Areas ниже.
+            let _browser_rect =
+                crate::content_browser::browser_docked_ui(ctx, world, session, &previews);
+            let details_rect = crate::details::docked_ui(ctx, world, session);
+            let outliner_rect = crate::outliner::docked_ui(ctx, world, session);
+            let main_rect = main_docked_ui(ctx, world, session);
+            let history_rect = history_docked_ui(ctx, world, session);
+            let lights_rect = lights_docked_ui(ctx, world, session);
+            let sound_rect = sound_docked_ui(ctx, world, session);
+            let anim_rect = anim_docked_ui(ctx, world, session);
+            let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
+            let shader_rect =
+                crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
+            let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
+            // Все док-площади — в гейт мыши (30b): клики по ним не должны
+            // доставаться камере.
+            for rect in [
+                _browser_rect,
+                details_rect,
+                outliner_rect,
+                main_rect,
+                history_rect,
+                lights_rect,
+                sound_rect,
+                anim_rect,
+                particles_rect,
+                shader_rect,
+                behavior_rect,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                session.ui_rects.push(rect);
+            }
+            // Угловые иконки-переключатели — ПОСЛЕ всех панелей: Area
+            // поверх панели забирает клики в своём углу.
+            crate::outliner::toggle_ui(ctx, session);
+            crate::details::toggle_ui(ctx, session);
+            // Пины открепления поверх углов прикреплённых панелей (этап 29).
+            // Браузер без углового пина — его пин встроен в строку тулбара.
+            undock_pin_ui(ctx, "pin_details", details_rect, 28.0, WIN_DETAILS, &mut session.details.docked);
+            undock_pin_ui(ctx, "pin_outliner", outliner_rect, 40.0, WIN_OUTLINER, &mut session.outliner.docked);
+            undock_pin_ui(ctx, "pin_main_dock", main_rect, 24.0, WIN_MAIN, &mut session.main_docked);
+            undock_pin_ui(ctx, "pin_history_dock", history_rect, 24.0, WIN_HISTORY, &mut session.history_docked);
+            undock_pin_ui(ctx, "pin_lights_dock", lights_rect, 24.0, WIN_LIGHTS, &mut session.lights_docked);
+            undock_pin_ui(ctx, "pin_sound_dock", sound_rect, 24.0, WIN_SOUND, &mut session.sound_docked);
+            undock_pin_ui(ctx, "pin_anim_dock", anim_rect, 24.0, WIN_ANIM, &mut session.anim_docked);
+            undock_pin_ui(ctx, "pin_particles_dock", particles_rect, 24.0, WIN_PARTICLES, &mut session.particles_docked);
+            undock_pin_ui(ctx, "pin_shader_dock", shader_rect, 24.0, WIN_SHADER_GRAPH, &mut session.shader_editor_docked);
+            undock_pin_ui(ctx, "pin_behavior_dock", behavior_rect, 24.0, WIN_BEHAVIOR, &mut session.behavior_editor_docked);
+            // Иконки плавающих окон и панелей (правый край, под «Иерархией»).
+            window_toggles_ui(ctx, session);
+            // Окно ошибки/сводки предупреждений последней загрузки сцены —
+            // поверх всего, закрывается ОК/крестиком.
+            load_report_ui(ctx, session);
+            // Значки сущностей (этап 26) — egui-слой рядом с гизмо. Видимы
+            // всегда вне Play, в том числе при движении камеры: при захвате
+            // (interactive=false) гасится только хит-тест/тултип, а значки
+            // следуют за камерой. В Play скрыты — хиты прошлого кадра
+            // чистятся, чтобы клик не попал по устаревшим прямоугольникам.
+            if session.show_icons && !world.playing {
+                crate::icons::icons_ui(ctx, world, session, !camera_grabbed);
+            } else {
+                session.icon_hits.clear();
+            }
+            // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
+            // панели при перекрытии всегда забирают клики себе).
+            if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
+                gizmo_ui(ctx, world, node, session);
+            }
+            // Рамка box-select (этап 25b): полупрозрачная заливка с
+            // контуром; углы приходят в физических пикселях — egui
+            // рисует в points, делим на pixels_per_point.
+            if let Some(((x0, y0), (x1, y1))) = session.box_select {
+                if let Some(screen) = ctx.input(|i| i.raw.screen_rect) {
+                    let ppp = ctx.pixels_per_point();
+                    // Сквозная painter-область: рамка не должна глотать
+                    // release жеста, дорисовавшегося над egui (этап 30а).
+                    egui::Area::new(egui::Id::new("editor_box_select"))
+                        .fixed_pos(screen.min)
+                        .interactable(false)
+                        .show(ctx, |ui| {
+                            let p = ui.painter_at(screen);
+                            let rect = egui::Rect::from_min_max(
+                                egui::pos2(x0.min(x1) / ppp, y0.min(y1) / ppp),
+                                egui::pos2(x1.max(x0) / ppp, y1.max(y0) / ppp),
+                            );
+                            p.rect_filled(
+                                rect,
+                                0.0,
+                                crate::theme::ACCENT_FILL,
+                            );
+                            p.rect_stroke(
+                                rect,
+                                0.0,
+                                egui::Stroke::new(1.5, crate::theme::ACCENT),
+                                egui::StrokeKind::Inside,
+                            );
+                        });
+                }
+            }
+            // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
+            // Рисуются после всех Areas: окно egui — это Area, в док-блоке
+            // ему места нет. Крестик и пин пишут флаги через локальные
+            // копии (&mut в .open() конфликтовал бы с заимствованием session).
+            crate::details::float_ui(ctx, world, session);
+            crate::outliner::float_ui(ctx, world, session);
+            crate::content_browser::browser_float_ui(ctx, world, session, &previews);
+            main_float_ui(ctx, world, session);
+            history_float_ui(ctx, world, session);
+            lights_float_ui(ctx, world, session);
+            sound_float_ui(ctx, world, session);
+            anim_float_ui(ctx, world, session);
+            crate::particles_panel::float_ui(ctx, world, session);
+            // Шейдер-графы (SG6) и визуальные скрипты (23b): ветка дока
+            // нарисована в док-блоке, здесь — только плавающий режим;
+            // пре/пост-логика сохранения общая.
+            crate::shader_graph_panel::show(ctx, world, session, &previews);
+            crate::behavior_panel::show(ctx, world, session);
+            // Контекст-меню вьюпорта (этап 30d): поверх всего, запрос от
+            // App (ПКМ-клик без движения).
+            context_menu_ui(ctx, world, session);
+            // (Плавающий инспектор (этап 3) заменён док-панелью
+            // «Сведения» слева — см. details.rs.)
+        });
+
+        // Трасса ввода (этап 30): список видимых Area прошлого кадра —
+        // видно перехватчиков, которых нет на картинке.
+        crate::input_trace::dump_areas(&self.ctx);
+        self.state.handle_platform_output(window, full.platform_output);
+        self.wants_keyboard_prev = self.ctx.egui_wants_keyboard_input();
+        let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
+        UiFrame {
+            pixels_per_point: full.pixels_per_point,
+            textures_delta: full.textures_delta,
+            primitives,
+        }
+    }
+}
+
+// ─── Окна редактора: док и плавающий режим (этап 29) ────────────────────
+//
+// Каждое окно — пара диспетчеров над общим телом: `*_docked_ui` вызывается
+// из док-блока build() (строго до любых Areas), `*_float_ui` — из плавающей
+// секции (окно egui — Area). Пин в заголовке плавающего окна прикрепляет
+// его к стороне экрана, пин в углу прикреплённой панели возвращает плавание.
+

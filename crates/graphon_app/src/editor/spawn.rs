@@ -1,0 +1,446 @@
+//! Создание сущностей: спавн объектов/огней/камер/декалей/
+//! эмиттеров/частиц, префабы (spawn/apply/revert).
+//!
+//! (этап R2a: механический вынос из editor.rs без изменения логики)
+
+use super::*;
+
+impl EditorSession {
+    /// Спавн объекта в центр экрана (панель, старая точка входа).
+    /// Создать пустышку (этап 20) в точке под прицелом (центр вьюпорта,
+    /// луч в землю). Кнопка «+Пустышка» в футере «Иерархии».
+    /// Создать пустышку в точке прицела `at_px` (физ. px экрана; луч в
+    /// землю через `browser.win_px`). Кнопка «＋Пустышка» и контекст-меню.
+    /// Одна undo-команда ([`Command::GroupAdd`]), сущность выделяется.
+    pub fn add_group(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let win = self.browser.win_px;
+        let (ro, rd) = world.screen_ray(
+            at_px,
+            (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
+            FOV_DEG,
+            NEAR,
+            FAR,
+        );
+        let pos = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| world.camera_target);
+        self.spawned += 1;
+        let node = GroupNode {
+            id: crate::scene::new_scene_id(),
+            name: format!("Пустышка {}", self.spawned),
+            parent: None,
+            local: trs(pos, Vec3::ZERO, Vec3::ONE),
+            transform: trs(pos, Vec3::ZERO, Vec3::ONE),
+            prev_transform: trs(pos, Vec3::ZERO, Vec3::ONE),
+        };
+        let idx = world.groups.len();
+        world.groups.push(node.clone());
+        world.recompute_hierarchy();
+        world.touch();
+        self.push(Command::GroupAdd { idx, node });
+        self.select_entity_slot(EntitySlot::Group(idx));
+        log::info!("пустышка «{}» создана", world.groups[idx].name);
+    }
+
+    /// Создать камеру (этап 21a) в точке прицела `at_px`: на уровне глаз
+    /// 1.7 над землёй, взглядом на центр сцены (target редакторской
+    /// камеры). Кнопка «＋Камера» и контекст-меню. Одна undo-команда.
+    pub fn add_camera(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let win = self.browser.win_px;
+        let (ro, rd) = world.screen_ray(
+            at_px,
+            (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
+            FOV_DEG,
+            NEAR,
+            FAR,
+        );
+        let ground = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| world.camera_target);
+        let pos = vec3(ground.x, 1.7, ground.z);
+        // Взгляд на цель редакторской камеры — новая камера сразу смотрит
+        // «на сцену», а не в горизонт.
+        let dir = (world.camera_target - pos).normalize_or_zero();
+        let yaw = dir.z.atan2(dir.x);
+        let pitch = dir.y.clamp(-1.0, 1.0).asin();
+        let node = CameraNode {
+            id: crate::scene::new_scene_id(),
+            name: "Камера".to_string(),
+            transform: trs(pos, vec3(pitch, yaw, 0.0), Vec3::ONE),
+            fov: crate::scene::DEFAULT_CAM_FOV,
+            near: crate::scene::DEFAULT_CAM_NEAR,
+            far: crate::scene::DEFAULT_CAM_FAR,
+            fly: true,
+            speed: crate::scene::DEFAULT_CAM_SPEED,
+            sensitivity: crate::scene::DEFAULT_CAM_SENSITIVITY,
+        };
+        let idx = world.cameras.len();
+        world.cameras.push(node.clone());
+        world.touch();
+        self.push(Command::CameraAdd { idx, node });
+        self.select_entity_slot(EntitySlot::Camera(idx));
+        log::info!("камера «{}» создана", world.cameras[idx].name);
+    }
+
+    /// Точка на земле под прицелом `at_px` (общий помощник спавна):
+    /// пересечение луча через пиксель с плоскостью y=0, иначе цель камеры.
+    pub(crate) fn ground_target(world: &World, at_px: (f32, f32), win_px: (f32, f32)) -> Vec3 {
+        let (ro, rd) = world.screen_ray(
+            at_px,
+            (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
+            FOV_DEG,
+            NEAR,
+            FAR,
+        );
+        plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| world.camera_target)
+    }
+
+    /// Создать точечный огонь (этап 24c) в точке прицела, 1.8 м над землёй.
+    /// Одна undo-команда ([`Command::LightAdd`]).
+    pub fn add_light(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let pos = Self::ground_target(world, at_px, self.browser.win_px) + Vec3::Y * 1.8;
+        self.spawned += 1;
+        let light = PointLight {
+            id: crate::scene::new_scene_id(),
+            name: format!("Свет {}", self.spawned),
+            position: pos,
+            color: vec3(1.0, 0.95, 0.85),
+            intensity: 3.0,
+            radius: 7.0,
+            pulse: 1.0,
+        };
+        let idx = world.lights.len();
+        world.lights.push(light.clone());
+        world.touch();
+        self.push(Command::LightAdd { idx, light });
+        log::info!("огонь «{}» создан в {:?}", world.lights[idx].name, [
+            pos.x, pos.y, pos.z
+        ]);
+    }
+
+    /// Создать декаль (этап 24c) в точке прицела (пятно 2 м).
+    /// Одна undo-команда ([`Command::DecalAdd`], id — в параллельный
+    /// вектор decal_ids).
+    pub fn add_decal(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let pos = Self::ground_target(world, at_px, self.browser.win_px);
+        // Пятно на земле: плоский объём декали чуть над плоскостью.
+        let decal = crate::world::stain(pos + Vec3::Y * 0.02, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
+        let id = crate::scene::new_scene_id();
+        let idx = world.decals.len();
+        world.decals.push(decal);
+        world.decal_ids.push(id);
+        world.touch();
+        self.push(Command::DecalAdd { idx, decal, id });
+        log::info!("декаль создана в {:?}", [pos.x, pos.y, pos.z]);
+    }
+
+    /// Спавн примитива в точке прицела `at_px` (физ. px экрана): куб,
+    /// сфера, пол. Кнопки футера «Иерархии» и контекст-меню (30d).
+    pub fn add_object(&mut self, world: &mut World, at_px: (f32, f32), mesh: &str) {
+        let win = self.browser.win_px;
+        self.spawn_mesh_at(
+            world,
+            at_px,
+            (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
+            mesh,
+        );
+    }
+
+    /// Спавн меша через луч из точки экрана (этап 9: Content Browser —
+    /// двойной клик = центр, DnD = точка дропа; координаты физ. пиксели).
+    /// Мимо земли (луч в небо) — перед камерой. Высота — так, чтобы объект
+    /// стоял на земле (меш: квад ±0.5, куб 1, сфера r=1).
+    pub fn spawn_mesh_at(
+        &mut self,
+        world: &mut World,
+        screen_px: (f32, f32),
+        viewport_px: (u32, u32),
+        mesh: &str,
+    ) {
+        let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
+        let on_ground = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| {
+                // Луч в небо — точка перед камерой на уровне цели взгляда.
+                let eye = world.camera_position();
+                let dir = (world.camera_target - eye).normalize_or_zero();
+                eye + dir * 3.0
+            });
+        let y = match mesh {
+            "plane" => 0.0,
+            "sphere" => 1.0,
+            _ => 0.5,
+        };
+        let pos = vec3(on_ground.x, y, on_ground.z);
+
+        self.spawned += 1;
+        let name = format!("{} {}", mesh_name_ru(mesh), self.spawned);
+        let transform = trs(pos, Vec3::ZERO, Vec3::ONE);
+        let obj = WorldObject {
+            id: crate::scene::new_scene_id(),
+            name,
+            // Спавн всегда в корень иерархии (прикрепление — в аутлайнере).
+            parent: None,
+            local: transform,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                mesh: crate::scene::resolve_mesh(&world.meshes, mesh),
+                transform,
+                prev_transform: transform,
+                material: MaterialSnapshot::default(),
+                transparent: false,
+            },
+            // Спавн без физики: включается в «Сведениях».
+            physics: None,
+            behaviors: Vec::new(),
+            behavior_graph: None,
+            enabled: true,
+        };
+        let idx = world.instances.len();
+        world.instances.push(obj.clone());
+        self.push(Command::Add { idx, obj });
+        self.select_entity_slot(EntitySlot::Object(idx));
+        world.touch();
+        log::info!("добавлен [{}] {} в {:?}", idx, world.instances[idx].name, pos);
+    }
+
+    /// Назначение слоя текстуры материалу выделенного объекта (этап 9:
+    /// двойной клик по PNG в Content Browser). Одиночная команда undo.
+    pub fn assign_texture(&mut self, world: &mut World, layer: u32) {
+        let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
+            log::info!("текстура: нет выделения — выберите объект (ЛКМ по вьюпорту)");
+            return;
+        };
+        let before = world.instances[idx].clone();
+        let mut after = before.clone();
+        after.instance.material.texture = layer;
+        world.instances[idx] = after.clone();
+        self.push_entity_edit(
+            world,
+            EntitySlot::Object(idx),
+            EntityValue::Object(before),
+            EntityValue::Object(after),
+        );
+        world.touch();
+        log::info!("[{}] текстура → {}", idx, world.textures.name_of(layer));
+    }
+
+    /// Спавн эмиттера звука в точке дропа (этап 11d): луч в землю, как у
+    /// мешей; нейтральные параметры звука, цикл. Одиночная undo-команда.
+    pub fn spawn_emitter_at(
+        &mut self,
+        world: &mut World,
+        screen_px: (f32, f32),
+        viewport_px: (u32, u32),
+        buffer: &str,
+        label: &str,
+    ) {
+        let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
+        let on_ground = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.6, dz))
+            .unwrap_or_else(|| {
+                let eye = world.camera_position();
+                let dir = (world.camera_target - eye).normalize_or_zero();
+                eye + dir * 3.0
+            });
+        self.spawned += 1;
+        let emitter = AudioEmitter {
+            id: crate::scene::new_scene_id(),
+            name: format!("Звук {}", self.spawned),
+            buffer: buffer.to_string(),
+            attach: None,
+            pos: on_ground,
+            gain: 1.0,
+            pitch: 1.0,
+            looping: true,
+            reference_distance: 1.0,
+            max_distance: 100.0,
+            send_reverb: 0.7,
+            send_echo: 0.0,
+            occlusion: 0.0,
+        };
+        let idx = world.emitters.len();
+        world.emitters.push(emitter.clone());
+        self.push(Command::EmitterAdd { idx, emitter: emitter.clone() });
+        world.touch();
+        log::info!("эмиттер «{label}» → [{idx}] {} в {:?}", emitter.name, on_ground);
+    }
+
+    /// Спавн партикл-системы в точку дропа (этап 17): луч в землю, дефолт —
+    /// «умный костёр» (живой эффект сразу). Одиночная undo-команда.
+    pub fn spawn_particles_at(
+        &mut self,
+        world: &mut World,
+        screen_px: (f32, f32),
+        viewport_px: (u32, u32),
+    ) {
+        let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
+        let pos = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.05, dz))
+            .unwrap_or_else(|| {
+                let eye = world.camera_position();
+                let dir = (world.camera_target - eye).normalize_or_zero();
+                eye + dir * 3.0
+            });
+        self.spawned += 1;
+        let node = ParticlesNode {
+            id: crate::scene::new_scene_id(),
+            name: format!("Частицы {}", self.spawned),
+            attach: None,
+            pos,
+            params: crate::particles::ParticleParams::default(),
+        };
+        let idx = world.particles.len();
+        world.particles.push(node.clone());
+        self.push(Command::ParticlesAdd { idx, node });
+        self.particles_sel = Some(idx);
+        self.particles_open = true;
+        world.touch();
+        log::info!("партикл-система → [{idx}] в {:?}", pos);
+    }
+
+    /// Удаление партикл-системы по индексу (панель «Частицы»).
+    pub fn delete_particles(&mut self, world: &mut World, idx: usize) {
+        if idx >= world.particles.len() {
+            return;
+        }
+        let node = world.particles.remove(idx);
+        self.push(Command::ParticlesDelete { idx, node });
+        self.particles_sel = None;
+        world.touch();
+        log::info!("партикл-система [{idx}] удалена");
+    }
+}
+
+impl EditorSession {
+    /// Спавн инстанса префаба в точку дропа (луч в землю, как у мешей).
+    /// Undo — PrefabStructural: снимок вставленных сущностей + списка
+    /// инстансов.
+    pub fn spawn_prefab_at(
+        &mut self,
+        world: &mut World,
+        screen_px: (f32, f32),
+        viewport_px: (u32, u32),
+        rel: &str,
+    ) {
+        let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
+        let pos = plane_xz_delta(ro, rd, Vec3::ZERO)
+            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+            .unwrap_or_else(|| world.camera_target);
+        let name = std::path::Path::new(rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("инстанс")
+            .to_string();
+        let uid = world.assets.uid_of(rel).unwrap_or(0);
+        let source = GesRef { uid, path: rel.to_string() };
+        let instances_before = world.prefab_instances.clone();
+        let instance_id =
+            match world.spawn_prefab_ref(0, &source, &name, trs(pos, Vec3::ZERO, Vec3::ONE), &[]) {
+                Ok(id) => id,
+                Err(e) => {
+                    log::warn!("спавн префаба «{rel}»: {e}");
+                    return;
+                }
+            };
+        let Some(instance) = world.instance_index(instance_id) else { return };
+        let ids = world.prefab_instances[instance].entity_ids.clone();
+        let inserts = world.entity_slots_of(&ids);
+        let instances_after = world.prefab_instances.clone();
+        self.push(Command::PrefabStructural {
+            inserts,
+            removes: Vec::new(),
+            instances_before,
+            instances_after,
+        });
+        world.touch();
+        log::info!("инстанс «{name}» ← {rel} ({instance_id})");
+    }
+
+    /// Создать префаб из выделенного объекта (с потомками): файл
+    /// assets/prefabs/<имя>.gesp + meta-uid. Мутации мира нет — команда
+    /// undo не нужна (как импорт ассета).
+    pub fn create_prefab_from_selected(&mut self, world: &mut World, name: &str) {
+        let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
+            log::info!("создать префаб нечего — нет выделения");
+            return;
+        };
+        match world.create_prefab_from(idx, name) {
+            Ok(rel) => log::info!("готово: {rel} (спавн — из Content Browser)"),
+            Err(e) => log::warn!("создание префаба: {e}"),
+        }
+    }
+
+    /// Удалить инстанс целиком: сущности снимаются со слотов (undo вернёт),
+    /// запись инстанса и связи убираются.
+    pub fn delete_instance(&mut self, world: &mut World, instance: usize) {
+        let Some(inst) = world.prefab_instances.get(instance) else { return };
+        let instance_id = inst.instance_id;
+        let name = inst.name.clone();
+        let instances_before = world.prefab_instances.clone();
+        let removes = world.drop_prefab_entities(instance_id);
+        let instances_after = world.prefab_instances.clone();
+        self.push(Command::PrefabStructural {
+            inserts: Vec::new(),
+            removes,
+            instances_before,
+            instances_after,
+        });
+        self.selected = None;
+        self.gizmo_drag = None;
+        world.touch();
+        log::info!("инстанс «{name}» удалён");
+    }
+
+    /// Применить инстанс к префабу: локальные правки впечатываются в файл
+    /// .gesp (все будущие спавны), патчи инстанса снимаются. Правка списка
+    /// инстансов — одна undo-команда; запись файла в историю не входит.
+    pub fn apply_instance(&mut self, world: &mut World, instance: usize) {
+        match world.apply_instance_to_prefab(instance) {
+            Ok((before, after)) => {
+                self.push(Command::PrefabStructural {
+                    inserts: Vec::new(),
+                    removes: Vec::new(),
+                    instances_before: before,
+                    instances_after: after,
+                });
+            }
+            Err(e) => log::warn!("apply к префабу: {e}"),
+        }
+    }
+
+    /// Вернуть сущность к шаблону (revert): значение из чистого шаблона +
+    /// снятые патчи — одна undo-команда PatchEdit.
+    pub fn revert_entity(&mut self, world: &mut World, slot: EntitySlot) {
+        let Some(before) = world.get_entity(slot) else { return };
+        let Some(link) = world.link_of(before.id()) else {
+            log::info!("revert: сущность не связана с префабом");
+            return;
+        };
+        let Some(instance) = world.instance_index(link.instance_id) else { return };
+        let Some(after) = world.template_entity_value(link) else {
+            log::warn!("revert: нода {} не найдена в шаблоне", link.template_id);
+            return;
+        };
+        let patches_before = world.prefab_instances[instance].patches.clone();
+        let mut patches_after = patches_before.clone();
+        crate::scene::drop_patches_for(&mut patches_after, link.template_id);
+        world.set_entity(slot, after.clone());
+        if let Some(inst) = world.prefab_instances.get_mut(instance) {
+            inst.patches = patches_after.clone();
+        }
+        world.recompute_hierarchy();
+        world.touch();
+        self.push(Command::PatchEdit {
+            slot,
+            before,
+            after,
+            instance,
+            patches_before,
+            patches_after,
+        });
+        log::info!("сущность возвращена к шаблону (id {})", link.template_id);
+    }
+}

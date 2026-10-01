@@ -1,0 +1,157 @@
+//! Сцены как файлы: save/load/save_as/new, вход и выход из
+//! игрового режима, выбор сцены через браузер.
+//!
+//! (этап R2a: механический вынос из editor.rs без изменения логики)
+
+use super::*;
+
+impl EditorSession {
+    /// Ctrl+S: сборка сцены из живого мира и запись в файл сессии (.ges).
+    /// uid ассетов подставляется из реестра мира. В Play правки мира —
+    /// временные (Stop откатит), сохранять их нельзя — операция блокируется.
+    pub fn save_scene(&mut self, world: &World) {
+        if world.playing {
+            log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
+            return;
+        }
+        let scene = SceneData::from_world(world);
+        match scene.save_ges(&self.scene_path, Some(&world.assets)) {
+            Ok(()) => log::info!(
+                "сцена сохранена: {} ({} объектов, {} огней)",
+                self.scene_path,
+                scene.objects.len(),
+                scene.lights.len()
+            ),
+            Err(e) => log::warn!("сохранение не удалось: {e}"),
+        }
+    }
+
+    /// Ctrl+O: загрузка файла сцены. Мир заменяется целиком; индексы и
+    /// история относятся к прежнему миру — выделение и undo/redo сбрасываются.
+    /// В Play загрузка блокируется (мир подменили бы под ногами игрока).
+    pub fn load_scene(&mut self, world: &mut World) {
+        if world.playing {
+            log::warn!("загрузка в Play заблокирована — выйдите из Play (Esc/F5)");
+            return;
+        }
+        // Реестр в мир должен попасть ДО спавна инстансов (этап 18):
+        // uid-ссылки резолвятся при спавне, прежний from_scene терял
+        // реестр — ссылки жили на путь-фолбэке, Ctrl+S писал uid: 0.
+        let assets = world.assets.clone();
+        match SceneData::load(&self.scene_path, &assets) {
+            Ok(scene) => {
+                *world = World::from_scene_in(&scene, &assets);
+                world.scene_path = self.scene_path.clone();
+                // Успешная загрузка гасит прежнее окно ошибки; предупреждения
+                // парсера (uid-подмены, дубли id…) — окном-сводкой.
+                self.load_error = None;
+                self.load_warnings = scene.warnings;
+                self.selected = None;
+                self.gizmo_drag = None;
+                self.particles_sel = None;
+                self.selected_camera = None;
+                self.extra_selected.clear();
+                self.undo.clear();
+                self.redo.clear();
+                log::info!(
+                    "сцена загружена: {} ({} объектов)",
+                    self.scene_path,
+                    world.instances.len()
+                );
+            }
+            Err(e) => {
+                self.load_error = Some(e.clone());
+                log::warn!("загрузка не удалась: {e}");
+            }
+        }
+    }
+
+    // ─── Play mode (этап 21c) ────────────────────────────────────────────
+
+    /// Играть/стоп (кнопка тулбара, F5). Вход: снимок мира → world.start_play.
+    /// Выход: world.stop_play + восстановление из снимка (правки симуляции
+    /// откатываются, undo-история не трогается — Play в историю не пишется).
+    pub fn toggle_play(&mut self, world: &mut World) {
+        if world.playing {
+            self.exit_play(world);
+        } else {
+            self.play_snapshot = Some(world.snapshot());
+            world.start_play();
+        }
+    }
+
+    /// Принудительный выход из Play (Esc): восстановление мира из снимка.
+    /// Снимок без нужды (уже вне Play) — молча игнор.
+    pub fn exit_play(&mut self, world: &mut World) {
+        world.stop_play();
+        if let Some(snap) = self.play_snapshot.take() {
+            world.restore(snap);
+            self.gizmo_drag = None;
+            log::info!("play: мир восстановлен из снимка");
+        }
+    }
+
+    /// Файловый диалог (этап 8): выбор .ges-сцены, затем обычная загрузка.
+    /// Синхронный диалог блокирует GUI-поток — рендер-поток приостанавливает
+    /// заказ кадров (render-driven), после закрытия цикл продолжается.
+    pub fn browse_and_load_scene(&mut self, world: &mut World) {
+        let Some(file) = rfd::FileDialog::new()
+            .add_filter("Сцены GraphonEngine", &["ges"])
+            .set_title("Открыть сцену")
+            .pick_file()
+        else {
+            return;
+        };
+        self.scene_path = file.to_string_lossy().into_owned();
+        self.load_scene(world);
+    }
+
+    // ─── Настройки редактора (этап 27) ──────────────────────────────────
+}
+
+impl EditorSession {
+    /// Сохранить как (этап 24d): rfd-диалог имени, затем обычное
+    /// сохранение по выбранному пути.
+    pub fn save_scene_as(&mut self, world: &mut World) {
+        if world.playing {
+            log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
+            return;
+        }
+        let Some(file) = rfd::FileDialog::new()
+            .add_filter("Сцены GraphonEngine", &["ges"])
+            .set_title("Сохранить сцену как")
+            .set_file_name("scene.ges")
+            .save_file()
+        else {
+            return;
+        };
+        let mut path = file.to_string_lossy().into_owned();
+        if !path.ends_with(".ges") {
+            path.push_str(".ges");
+        }
+        self.scene_path = path;
+        self.save_scene(world);
+    }
+
+    /// Новая сцена (этап 24d): пустой мир, история и выделение сброшены,
+    /// путь файла очищен. Реестр ассетов переживает (миру нужен для
+    /// последующих импортов).
+    pub fn new_scene(&mut self, world: &mut World) {
+        self.exit_play(world);
+        let assets = world.assets.clone();
+        *world = World::from_scene_in(&SceneData::empty(), &assets);
+        world.scene_path = String::new();
+        self.scene_path = String::new();
+        self.selected = None;
+        self.selected_group = None;
+        self.selected_camera = None;
+        self.particles_sel = None;
+        self.gizmo_drag = None;
+        self.extra_selected.clear();
+        self.copied.clear();
+        self.undo.clear();
+        self.redo.clear();
+        world.touch();
+        log::info!("новая сцена");
+    }
+}
