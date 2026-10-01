@@ -2330,6 +2330,52 @@ mod tests {
         assert_eq!(back.to_gsg_string().unwrap(), s);
     }
 
+    /// Golden (R6a): полный WGSL-текст кодогена для минимальных surface-
+    /// и glass-графов — идентичен эталонам построчно. Поверх
+    /// сгенерированного текста живут structure_key/хеши вариантов и
+    /// naga-валидация: любой рефакторинг кодогена обязан сохранить вывод.
+    /// Сравнение с нормализацией CRLF/LF — шаблоны *.wgsl в репо под
+    /// eol=lf, рабочая копия может быть CRLF (content не меняется).
+    #[test]
+    fn codegen_wgsl_golden() {
+        fn norm(s: &str) -> String {
+            s.replace("
+", "
+").replace('\u{0d}', "\n")
+        }
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "golden".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+                n(2, 0.0, 0.0, SgNodeKind::Time),
+                n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1)],
+        };
+        assert_eq!(
+            norm(&fragment_source(MESH_WGSL, Some(&g)).unwrap()),
+            norm(include_str!("../tests/golden/surface_min.wgsl"))
+        );
+        let gg = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Glass,
+            name: "golden-glass".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+                n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0)],
+        };
+        assert_eq!(
+            norm(&fragment_source(GLASS_WGSL, Some(&gg)).unwrap()),
+            norm(include_str!("../tests/golden/glass_min.wgsl"))
+        );
+    }
+
     /// YAML-ловушки (строки «on», «1.10», кавычки) не ломают round-trip.
     #[test]
     fn gsg_trap_strings_survive() {
