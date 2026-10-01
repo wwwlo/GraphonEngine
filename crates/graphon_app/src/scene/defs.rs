@@ -1,0 +1,1004 @@
+//! Данные сцены (этап 14a): SceneData/Scene* и Ges* — YAML-модель
+//! формата .ges, serde-хелперы дефолтов/пропусков, нормализация -0.0.
+//!
+//! (этап R5: механический вынос из scene.rs без изменения логики)
+
+use super::*;
+
+/// Сцена по умолчанию (путь относительно CWD; переопределяется
+/// переменной `GRAPHON_SCENE`).
+pub const DEFAULT_SCENE_PATH: &str = "assets/scenes/demo.ges";
+
+/// Имя прыгающего куба: мир находит его анимацию по имени, а не по индексу
+/// (индекс 8 стал хрупким ровно в тот момент, когда сцена стала данными).
+pub const HOPPER_NAME: &str = "Прыгающий куб";
+
+/// Текущая версия формата .ges.
+pub const GES_VERSION: u32 = 1;
+
+// ─── Авторская модель (плоская, живёт в мире) ────────────────────────────
+
+/// Сцена: объекты, свет, солнце, окружение и стартовая камера.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneData {
+    pub name: String,
+    /// Стартовая орбитальная камера демо-режима.
+    pub camera: SceneCamera,
+    pub objects: Vec<SceneObject>,
+    pub lights: Vec<SceneLight>,
+    pub sun: SceneSun,
+    pub ambient: SceneAmbient,
+    pub decals: Vec<SceneDecal>,
+    /// Звук (этап 11b): эмиттеры и глобальные настройки.
+    pub audio: Vec<SceneAudioEmitter>,
+    pub audio_settings: SceneAudioSettings,
+    /// Частицы (этап 17): партикл-системы сцены.
+    pub particles: Vec<SceneParticles>,
+    /// Пустышки (этап 20): transform-only ноды — носители детей в иерархии.
+    pub groups: Vec<SceneGroup>,
+    /// Камеры (этап 21a): игровые камеры сцены — Play рендерит из первой
+    /// «летающей» (или первой вообще). В иерархии не участвуют (корневые).
+    pub cameras: Vec<SceneCameraNode>,
+    /// Инстансы префабов (этап 14b).
+    pub instances: Vec<SceneInstance>,
+    /// Настройки физики (этап 22): гравитация Play-симуляции.
+    pub physics: ScenePhysicsSettings,
+    /// Плотность тумана у земли (этап 24d): дефолт 0.004 (константа
+    /// рендера) — settings.fog не пишется.
+    pub fog_density: f32,
+    /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
+    /// не пишется.
+    pub exposure: f32,
+    /// Пост-цепочка (SG7c): ключи .gsg («assets/shader_graphs/x.gsg») в
+    /// порядке применения. Пустая — пост-эффектов нет.
+    pub post_graphs: Vec<String>,
+    /// Оверрайды параметров пост-графов (SG9): ключ .gsg → карта значений.
+    pub post_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
+    /// Предупреждения последнего from_ges (uid-подмены, дубли id, ноды
+    /// без разделов…) — редактор показывает сводкой после загрузки.
+    /// Заполняется только из файла: from_world/demo начинают с пустой.
+    pub warnings: Vec<String>,
+}
+
+/// Новый стабильный id сущности (реэкспорт реестра — единая точка).
+pub fn new_scene_id() -> u64 {
+    crate::asset_ids::new_uid()
+}
+
+/// Стабильный id сущности инстанса из (id инстанса, id ноды шаблона):
+/// детерминирован при каждом спавне/загрузке — в файле не хранится
+/// (инстанс свёрнут в одну ноду + патчи). Коллизия с обычными id ~2⁻⁶⁴.
+pub fn derived_id(instance_id: u64, template_id: u64) -> u64 {
+    splitmix64(instance_id ^ splitmix64(template_id))
+}
+
+pub(crate) fn splitmix64(z0: u64) -> u64 {
+    let mut z = z0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Объект сцены: стабильный id + TRS-трансформация + материал.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneObject {
+    /// Стабильный id (этап 14a): переживает save/load, адресует объект
+    /// для детей (parent) и хозяев эмиттеров (attach).
+    pub id: u64,
+    pub name: String,
+    /// Ссылка на меш: "plane" | "cube" | "sphere" — процедурные, либо
+    /// "file:путь#имя" — glTF-меш из файла. Полная строка — ключ
+    /// в библиотеке мешей.
+    pub mesh: String,
+    pub pos: [f32; 3],
+    /// Поворот по Эйлеру (порядок YXZ: R = Ry·Rx·Rz) в радианах. В файле —
+    /// rot_x/rot_y/rot_z ноды; rot_y alone — прежняя модель (этап 19 добавил
+    /// полный поворот, старые сцены без rot_x/rot_z читаются как раньше).
+    pub rot_x: f32,
+    pub rot_y: f32,
+    pub rot_z: f32,
+    pub scale: [f32; 3],
+    pub material: SceneMaterial,
+    /// Прозрачный (стекло): рисуется в forward-пассе.
+    pub transparent: bool,
+    /// Физика ноды (этап 22): None — сущность вне симуляции.
+    pub physics: Option<GesPhysics>,
+    /// Поведения геймплея (этап 23): тикаются в Play.
+    pub behaviors: Vec<GesBehavior>,
+    /// Визуальный скрипт (этап 23b): путь .geb относительно корня ассетов;
+    /// None — скрипта нет. В файле — uid-ссылка (GesRef).
+    pub behavior_graph: Option<String>,
+    /// Видимость (этап 24c): false — не рендерится и без физики в Play
+    /// (глаз в «Иерархии»).
+    pub enabled: bool,
+    /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
+    /// имя/индекс: переименования и перестановки его не ломают.
+    pub parent: Option<u64>,
+}
+
+/// Пустышка (этап 20): transform-only нода — группирует детей и несёт
+/// трансформ, ничего не рисует. Аналог dummy-ноды Unigine; в файле —
+/// kind: group без payload-раздела. Родитель — id объекта или пустышки.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroup {
+    pub id: u64,
+    pub name: String,
+    pub pos: [f32; 3],
+    pub rot_x: f32,
+    pub rot_y: f32,
+    pub rot_z: f32,
+    pub scale: [f32; 3],
+    pub parent: Option<u64>,
+}
+
+/// Камера сцены (этап 21a): позиция + Эйлеров поворот (YXZ) — куда смотрит
+/// Play. Параметры проекции и флаг «летящей» камеры (поведение Play —
+/// WASD+мышь). Без parent: корневая сущность, иерархия камерам не нужна.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneCameraNode {
+    pub id: u64,
+    pub name: String,
+    pub pos: [f32; 3],
+    pub rot_x: f32,
+    pub rot_y: f32,
+    pub rot_z: f32,
+    /// Вертикальный FOV, градусы.
+    pub fov: f32,
+    pub near: f32,
+    pub far: f32,
+    /// Поведение Play: WASD+мышь (летящая камера).
+    pub fly: bool,
+    /// Скорость полёта, мировых единиц в секунду.
+    pub speed: f32,
+    /// Чувствительность мыши (радиан на пиксель × 100).
+    pub sensitivity: f32,
+}
+
+/// Дефолты полей камеры в файле (skip_serializing_if по значению).
+pub(crate) const DEFAULT_CAM_FOV: f32 = 50.0;
+pub(crate) const DEFAULT_CAM_NEAR: f32 = 0.1;
+pub(crate) const DEFAULT_CAM_FAR: f32 = 80.0;
+pub(crate) const DEFAULT_CAM_SPEED: f32 = 6.0;
+/// rad/px × 1000 — как MOUSE_SENS редактора (0.0022 rad/px).
+pub(crate) const DEFAULT_CAM_SENSITIVITY: f32 = 2.2;
+
+/// Материал объекта (зеркало [`MaterialSnapshot`] в авторском виде).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneMaterial {
+    pub albedo: [f32; 3],
+    pub roughness: f32,
+    pub metalness: f32,
+    /// Emissive = albedo × emissive.
+    pub emissive: f32,
+    /// Процедурная шахматка по world XZ.
+    pub checker: bool,
+    /// Доля пропуска (webray-диэлектрик): > 0.5 — стекло.
+    pub transmission: f32,
+    pub ior: f32,
+    /// Ключ альбедо-текстуры в библиотеке ("assets/textures/x.png");
+    /// None — без текстуры.
+    pub texture: Option<String>,
+    /// Шейдер-граф (SG5): путь .gsg относительно корня ассетов; None —
+    /// дефолтная поверхность.
+    pub shader: Option<String>,
+    /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
+    /// ассета — материал-«инстанс» в духе Unigine .mat / UE MaterialInstance.
+    pub sg_params: BTreeMap<String, SgParamValue>,
+}
+
+impl Default for SceneMaterial {
+    fn default() -> Self {
+        SceneMaterial {
+            albedo: [1.0, 1.0, 1.0],
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive: 0.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+            texture: None,
+            shader: None,
+            sg_params: BTreeMap::new(),
+        }
+    }
+}
+
+/// Точечный свет: цвет хранится до умножения на intensity — слайдеры
+/// редактора двигают их независимо.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneLight {
+    pub id: u64,
+    pub name: String,
+    pub pos: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub radius: f32,
+}
+
+/// Солнце. `dir` — от сцены К солнцу, нормализуется при сборке мира.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneSun {
+    pub dir: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
+}
+
+/// Заполняющий свет: цвет × gain (приглушение — часть баланса сцены).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneAmbient {
+    pub sky: [f32; 3],
+    pub sky_gain: f32,
+    pub ground: [f32; 3],
+    pub ground_gain: f32,
+}
+
+/// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneDecal {
+    pub id: u64,
+    pub center: [f32; 3],
+    pub diameter: f32,
+    pub color: [f32; 3],
+    pub alpha: f32,
+    pub roughness: f32,
+}
+
+/// Частицы (этап 17, зеркало [`ParticlesNode`]): поведение —
+/// [`ParticleParams`] целиком; текстура — ключ библиотеки.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneParticles {
+    pub id: u64,
+    pub name: String,
+    /// id меша-хозяина (attach); None — свободная система.
+    pub attach: Option<u64>,
+    /// Позиция без хозяина (мир); с хозяином — ЛОКАЛЬНЫЙ offset.
+    pub pos: [f32; 3],
+    pub params: ParticleParams,
+}
+
+/// Инстанс префаба — плоское зеркало для [`SceneData`] (этап 14b):
+/// содержимое живёт в .gesp, в сцене — источник, трансформ корня и патчи.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneInstance {
+    pub id: u64,
+    pub name: String,
+    /// Мировая трансформа корня инстанса (авторский TRS).
+    pub transform: GesTransform,
+    pub source: GesRef,
+    pub patches: Vec<GesPatch>,
+}
+
+/// Эмиттер звука (зеркало [`AudioEmitter`]): буфер — ключ библиотеки звука
+/// («procedural:имя» или путь WAV); attach — id объекта-хозяина.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneAudioEmitter {
+    pub id: u64,
+    pub name: String,
+    pub buffer: String,
+    pub attach: Option<u64>,
+    /// Позиция без хозяина (мир).
+    pub pos: [f32; 3],
+    pub gain: f32,
+    pub pitch: f32,
+    pub looping: bool,
+    pub reference_distance: f32,
+    pub max_distance: f32,
+    /// Громкость сенда в реверб-слот (0..1).
+    pub send_reverb: f32,
+    /// Громкость сенда в эхо-слот (0..1).
+    pub send_echo: f32,
+    /// Окклюзия прямого канала (0..1).
+    pub occlusion: f32,
+}
+
+/// Глобальные настройки звука (зеркало graphon_audio::AudioSettings —
+/// graphon_audio остаётся без serde, как graphon_render). Без Copy:
+/// ключ пресета — String.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneAudioSettings {
+    #[serde(default = "default_audio_gain")]
+    pub master_gain: f32,
+    #[serde(default = "default_doppler")]
+    pub doppler_factor: f32,
+    /// Пресет реверба: ключ строки ("off"/"room"/"hall"/"cave"/"stadium").
+    #[serde(default = "default_reverb_preset")]
+    pub reverb_preset: String,
+    #[serde(default = "default_reverb_wet")]
+    pub reverb_wet: f32,
+    /// «Мокрость» эхо-слота (0 — эхо выключено).
+    #[serde(default)]
+    pub echo_wet: f32,
+    #[serde(default)]
+    pub echo: SceneEchoParams,
+}
+
+/// Параметры эхо-слота (зеркало EchoParams).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneEchoParams {
+    /// Задержка отклика, с (0..0.207).
+    #[serde(default = "default_echo_delay")]
+    pub delay: f32,
+    #[serde(default = "default_echo_feedback")]
+    pub feedback: f32,
+    #[serde(default = "default_echo_damping")]
+    pub damping: f32,
+}
+
+/// Стартовая орбитальная камера.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneCamera {
+    pub orbit_radius: f32,
+    pub height: f32,
+    pub target: [f32; 3],
+}
+
+// ─── Формат .ges: зеркала с uid-ссылками ─────────────────────────────────
+
+/// Корень файла .ges: заголовок сцены, глобальные настройки, дерево нод.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesDocument {
+    pub scene: GesHeader,
+    pub settings: GesSettings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<GesNode>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesHeader {
+    pub version: u32,
+    pub name: String,
+}
+
+/// Глобальные настройки (всё, что не нода): камера, солнце, окружение, звук.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesSettings {
+    pub camera: SceneCamera,
+    pub sun: SceneSun,
+    pub ambient: SceneAmbient,
+    #[serde(default)]
+    pub audio: SceneAudioSettings,
+    #[serde(default, skip_serializing_if = "is_default_physics")]
+    pub physics: ScenePhysicsSettings,
+    /// Плотность тумана (этап 24d): дефолт движка не пишется.
+    #[serde(default, skip_serializing_if = "is_default_fog")]
+    pub fog: SceneFogSettings,
+    /// Экспозиция композита (этап 24d): 1.0 не пишется.
+    #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
+    pub exposure: f32,
+    /// Пост-цепочка (SG7c): упорядоченные ссылки на .gsg (класс Post) —
+    /// fullscreen-пассы до тонмапа. Пустая не пишется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post_graphs: Vec<GesRef>,
+    /// Оверрайды параметров пост-графов (SG9): rel-путь → карта значений.
+    /// Пустая не пишется.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub post_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
+}
+
+/// Туман сцены: плотность у земли (высотный спад — константа рендера).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneFogSettings {
+    pub density: f32,
+}
+
+impl Default for SceneFogSettings {
+    fn default() -> Self {
+        Self { density: 0.004 }
+    }
+}
+
+pub(crate) fn is_default_fog(f: &SceneFogSettings) -> bool {
+    *f == SceneFogSettings::default()
+}
+
+pub(crate) fn is_one_exposure(e: &f32) -> bool {
+    *e == 1.0
+}
+
+/// serde-дефолт экспозиции (f32::default = 0.0 не годится).
+pub(crate) fn default_exposure() -> f32 {
+    1.0
+}
+
+/// Нода дерева .ges: тип задаёт обязательный payload-раздел, вложенность —
+/// иерархию. transform есть у всех типов (свет/декаль/эмиттер используют
+/// позицию; поворот/масштаб им безразличны).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesNode {
+    #[serde(default)]
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub kind: GesKind,
+    #[serde(default)]
+    pub transform: GesTransform,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<GesMesh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<GesLight>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decal: Option<GesDecal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<GesAudio>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particles: Option<GesParticles>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<GesCamera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<GesPhysics>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behaviors: Vec<GesBehavior>,
+    /// Визуальный скрипт (этап 23b): uid-ссылка на .geb (меш-ноды).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior_graph: Option<GesRef>,
+    /// Видимость ноды (этап 24c): false пишется, true (дефолт) — нет —
+    /// сцены без скрытых нод остаются без нового ключа.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<GesInstance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<GesNode>,
+}
+
+impl GesNode {
+    /// Нода-болванка: трансформа заполнена, компоненты пусты, нода
+    /// включена. Писатели (`to_ges`) дозаполняют своё поле — вместо
+    /// россыпи 18-полевых литералов.
+    pub(crate) fn bare(id: u64, name: &str, kind: GesKind, transform: GesTransform) -> Self {
+        Self {
+            id,
+            name: name.to_string(),
+            kind,
+            transform,
+            mesh: None,
+            light: None,
+            decal: None,
+            audio: None,
+            particles: None,
+            camera: None,
+            physics: None,
+            behaviors: Vec::new(),
+            behavior_graph: None,
+            enabled: true,
+            instance: None,
+            children: Vec::new(),
+        }
+    }
+}
+
+/// Дефолт поля `enabled` — включена (serde default-функция).
+pub(crate) fn default_true() -> bool {
+    true
+}
+
+/// Сериализовать false (true — дефолт, не пишется).
+pub(crate) fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// Инстанс префаба в файле: источник + список патчей (этап 14b, модель
+/// O3DE — инстанс свёрнут, содержимое шаблона не дублируется).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesInstance {
+    pub source: GesRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<GesPatch>,
+}
+
+/// Патч инстанса: адресует ноду ШАБЛОНА по её стабильному id.
+/// Порядок применения = порядок в файле; set по удалённой ноде — warn.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum GesPatch {
+    /// Переопределить свойство: prop — путь («transform.pos»,
+    /// «material.albedo», «light.intensity», …), value — скаляр/массив.
+    Set { node: u64, prop: String, value: serde_yaml_ng::Value },
+    /// Вставить ноду (с потомками) как ребёнка ноды node. id ноды в
+    /// child — настоящий: он живёт в патче, а не деривируется.
+    Add { node: u64, child: GesNode },
+    /// Удалить ноду шаблона с потомками (аналог RemovedObjects у Flax).
+    Remove { node: u64 },
+}
+
+/// Тип ноды.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GesKind {
+    #[default]
+    Mesh,
+    Light,
+    Decal,
+    Audio,
+    /// Инстанс префаба (этап 14b): свёрнут в одну ноду — источник + патчи.
+    /// Старые читатели 14a такой файл не поймут (аддитивное расширение).
+    Instance,
+    /// Партикл-система (этап 17).
+    Particles,
+    /// Пустышка (этап 20): transform-only носитель детей. Старые читатели
+    /// отвергнут файл (аддитивное расширение, как Instance).
+    Group,
+    /// Камера (этап 21): игровая камера — Pose + проекция + поведение Play.
+    /// Старые читатели отвергнут файл (аддитивное расширение).
+    Camera,
+}
+
+/// TRS ноды; дефолты не пишутся (позиция 0, поворот 0, масштаб 1).
+/// Поворот — Эйлер YXZ в радианах (этап 19; rot_x/rot_z аддитивно к
+/// прежнему rot_y — старые файлы читаются, нули не сериализуются).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct GesTransform {
+    #[serde(default, skip_serializing_if = "is_zero3")]
+    pub pos: [f32; 3],
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub rot_x: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub rot_y: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub rot_z: f32,
+    // ВАЖНО: default = "default_scale", а не #[serde(default)] — дефолт
+    // типа [f32; 3] это [0, 0, 0], а масштаб по умолчанию единичный.
+    #[serde(default = "default_scale", skip_serializing_if = "is_one3")]
+    pub scale: [f32; 3],
+}
+
+pub(crate) fn default_scale() -> [f32; 3] {
+    [1.0; 3]
+}
+
+impl Default for GesTransform {
+    fn default() -> Self {
+        Self { pos: [0.0; 3], rot_x: 0.0, rot_y: 0.0, rot_z: 0.0, scale: [1.0; 3] }
+    }
+}
+
+/// Меш-нода: ссылка на ассет + материал.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesMesh {
+    pub source: GesRef,
+    #[serde(default)]
+    pub transparent: bool,
+    #[serde(default)]
+    pub material: GesMaterial,
+}
+
+/// Материал в файле: как [`SceneMaterial`], но текстура — uid-ссылка.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesMaterial {
+    #[serde(default = "default_white3")]
+    pub albedo: [f32; 3],
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    #[serde(default)]
+    pub metalness: f32,
+    #[serde(default)]
+    pub emissive: f32,
+    #[serde(default)]
+    pub checker: bool,
+    #[serde(default)]
+    pub transmission: f32,
+    #[serde(default = "default_ior")]
+    pub ior: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<GesRef>,
+    /// Шейдер-граф (SG5): uid-ссылка на .gsg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<GesRef>,
+    /// Оверрайды параметров графа (SG9); пустая — не пишется.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
+    pub sg_params: BTreeMap<String, SgParamValue>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesLight {
+    #[serde(default = "default_white3")]
+    pub color: [f32; 3],
+    #[serde(default = "default_one")]
+    pub intensity: f32,
+    #[serde(default = "default_one")]
+    pub radius: f32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesDecal {
+    #[serde(default = "default_one")]
+    pub diameter: f32,
+    #[serde(default = "default_white3")]
+    pub color: [f32; 3],
+    #[serde(default = "default_one")]
+    pub alpha: f32,
+    #[serde(default = "default_half")]
+    pub roughness: f32,
+}
+
+/// Эмиттер в файле: буфер — uid-ссылка; хозяин выражен вложенностью в
+/// меш-ноду (attach).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesAudio {
+    pub buffer: GesRef,
+    #[serde(default = "default_audio_gain")]
+    pub gain: f32,
+    #[serde(default = "default_audio_pitch")]
+    pub pitch: f32,
+    #[serde(default = "default_audio_looping")]
+    pub looping: bool,
+    #[serde(default = "default_ref_distance")]
+    pub reference_distance: f32,
+    #[serde(default = "default_max_distance")]
+    pub max_distance: f32,
+    #[serde(default = "default_send_reverb")]
+    pub send_reverb: f32,
+    #[serde(default = "default_send_echo")]
+    pub send_echo: f32,
+    #[serde(default)]
+    pub occlusion: f32,
+}
+
+/// Частицы в файле (этап 17): [`ParticleParams`] инлайнен (flatten —
+/// компактный YAML без промежуточного уровня), текстура — uid-ссылка
+/// (в params ключ не сериализуется: поле помечено skip в particles.rs).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesParticles {
+    #[serde(flatten)]
+    pub params: ParticleParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<GesRef>,
+}
+
+impl Default for GesParticles {
+    fn default() -> Self {
+        Self { params: ParticleParams::default(), texture: None }
+    }
+}
+
+/// Камера в файле (этап 21): проекция + поведение Play. Позиция/поворот —
+/// в transform ноды. fov — вертикальный, градусы.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesCamera {
+    #[serde(default = "default_cam_fov")]
+    pub fov: f32,
+    #[serde(default = "default_cam_near")]
+    pub near: f32,
+    #[serde(default = "default_cam_far")]
+    pub far: f32,
+    /// Поведение Play: WASD+мышь. false не пишется (обычная камера —
+    /// статичная точка зрения, например кат-сцена).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fly: bool,
+    #[serde(default = "default_cam_speed")]
+    pub speed: f32,
+    #[serde(default = "default_cam_sensitivity")]
+    pub sensitivity: f32,
+}
+
+impl Default for GesCamera {
+    fn default() -> Self {
+        Self {
+            fov: default_cam_fov(),
+            near: default_cam_near(),
+            far: default_cam_far(),
+            fly: false,
+            speed: default_cam_speed(),
+            sensitivity: default_cam_sensitivity(),
+        }
+    }
+}
+
+pub(crate) fn default_cam_fov() -> f32 {
+    DEFAULT_CAM_FOV
+}
+
+pub(crate) fn default_cam_near() -> f32 {
+    DEFAULT_CAM_NEAR
+}
+
+pub(crate) fn default_cam_far() -> f32 {
+    DEFAULT_CAM_FAR
+}
+
+pub(crate) fn default_cam_speed() -> f32 {
+    DEFAULT_CAM_SPEED
+}
+
+pub(crate) fn default_cam_sensitivity() -> f32 {
+    DEFAULT_CAM_SENSITIVITY
+}
+
+/// Вид тела физики (payload `physics.body`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GesBodyKind {
+    /// Не двигается, коллизии держит (пол, стены).
+    #[default]
+    Static,
+    /// Движется под силами (гравитация).
+    Dynamic,
+    /// Движется скриптом (платформы, персонаж — этап 23).
+    Kinematic,
+}
+
+/// Форма коллайдера (payload `physics.collider`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GesColliderKind {
+    /// Полуразмеры = масштаб ноды × 0.5.
+    #[default]
+    Box,
+    /// Радиус = 0.5 × максимальный масштаб ноды.
+    Sphere,
+    /// Капсула (персонажи).
+    Capsule,
+}
+
+/// Физика ноды в файле (этап 22): вид тела + коллайдер + масса. Дефолты
+/// не пишутся: `physics: {body: dynamic}` = динамический бокс 1 кг.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct GesPhysics {
+    #[serde(default)]
+    pub body: GesBodyKind,
+    #[serde(default)]
+    pub collider: GesColliderKind,
+    #[serde(default = "default_mass", skip_serializing_if = "is_one_f")]
+    pub mass: f32,
+}
+
+impl Default for GesPhysics {
+    fn default() -> Self {
+        Self { body: GesBodyKind::default(), collider: GesColliderKind::default(), mass: 1.0 }
+    }
+}
+
+pub(crate) fn default_mass() -> f32 {
+    1.0
+}
+
+pub(crate) fn is_one_f(v: &f32) -> bool {
+    *v == 1.0
+}
+
+/// Поведение ноды (этап 23): библиотека встроенных компонентов геймплея.
+/// Параметры — авторские данные (.ges), состояние (фаза, hp, скорость) —
+/// runtime Play и не сериализуется. Список `behaviors:` — композируемый.
+// Внутренний тег `type:` — чистый YAML без тегов (!rotate): читается
+// любым парсером, автор пишет его без сюрпризов.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GesBehavior {
+    /// Вращение вокруг локального origin, градусов/сек по осям.
+    Rotate { speed: [f32; 3] },
+    /// Маятник вдоль оси: pos = base + axis * sin(phase) * distance.
+    #[serde(rename = "pingpong")]
+    PingPong { axis: [f32; 3], distance: f32, speed: f32 },
+    /// Персонаж (капсула + физика): WASD от InputState, прыжок.
+    FpsController { speed: f32, jump_speed: f32 },
+    /// Камера следует за нодой: eye = target.pos + offset, взгляд на цель.
+    FollowCamera { target: u64, offset: [f32; 3] },
+    /// Здоровье (события урона — этап позже).
+    Health { hp: f32 },
+}
+
+impl Default for GesBehavior {
+    fn default() -> Self {
+        GesBehavior::Rotate { speed: [0.0, 45.0, 0.0] }
+    }
+}
+
+/// Настройки физики сцены: гравитация (м/с²). Дефолт не пишется —
+/// demo.ges остаётся байт-в-байт.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ScenePhysicsSettings {
+    #[serde(default = "default_gravity", skip_serializing_if = "is_zero_gravity")]
+    pub gravity: [f32; 3],
+}
+
+impl Default for ScenePhysicsSettings {
+    fn default() -> Self {
+        Self { gravity: default_gravity() }
+    }
+}
+
+pub(crate) fn default_gravity() -> [f32; 3] {
+    [0.0, -9.81, 0.0]
+}
+
+pub(crate) fn is_zero_gravity(v: &[f32; 3]) -> bool {
+    *v == default_gravity()
+}
+
+pub(crate) fn is_default_physics(v: &ScenePhysicsSettings) -> bool {
+    *v == ScenePhysicsSettings::default()
+}
+
+/// Ссылка на ассет: uid + путь относительно корня assets/ (этап 14a,
+/// реестр Godot-style). uid 0 — «встроенное» (procedural:*); при разборе
+/// uid выигрывает у пути, путь — фолбэк с предупреждением. У меш-ссылок
+/// грайд «#имя» живёт в пути и переносится на актуальный путь при
+/// резолве по uid.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesRef {
+    #[serde(default, skip_serializing_if = "is_zero_u")]
+    pub uid: u64,
+    pub path: String,
+}
+
+pub(crate) fn is_zero_u(v: &u64) -> bool {
+    *v == 0
+}
+
+pub(crate) fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+pub(crate) fn is_zero_f(v: &f32) -> bool {
+    *v == 0.0
+}
+
+pub(crate) fn is_zero3(v: &[f32; 3]) -> bool {
+    *v == [0.0; 3]
+}
+
+pub(crate) fn is_one3(v: &[f32; 3]) -> bool {
+    *v == [1.0; 3]
+}
+
+pub(crate) fn default_roughness() -> f32 {
+    1.0
+}
+
+pub(crate) fn default_ior() -> f32 {
+    1.5
+}
+
+/// serde-дефолты обязательных-было полей: material.albedo, light, decal —
+/// значения те же, что у Default типов (fallback «раздела нет»). Частично
+/// записанный раздел больше не отвергает весь файл.
+pub(crate) fn default_white3() -> [f32; 3] {
+    [1.0; 3]
+}
+
+pub(crate) fn default_one() -> f32 {
+    1.0
+}
+
+pub(crate) fn default_half() -> f32 {
+    0.5
+}
+
+pub(crate) fn default_audio_gain() -> f32 {
+    1.0
+}
+
+pub(crate) fn default_audio_pitch() -> f32 {
+    1.0
+}
+
+pub(crate) fn default_audio_looping() -> bool {
+    true
+}
+
+pub(crate) fn default_ref_distance() -> f32 {
+    1.0
+}
+
+pub(crate) fn default_max_distance() -> f32 {
+    100.0
+}
+
+pub(crate) fn default_doppler() -> f32 {
+    1.0
+}
+
+pub(crate) fn default_send_reverb() -> f32 {
+    0.7
+}
+
+pub(crate) fn default_send_echo() -> f32 {
+    0.0
+}
+
+pub(crate) fn default_reverb_preset() -> String {
+    "off".to_string()
+}
+
+pub(crate) fn default_reverb_wet() -> f32 {
+    0.4
+}
+
+pub(crate) fn default_echo_delay() -> f32 {
+    0.09
+}
+
+pub(crate) fn default_echo_feedback() -> f32 {
+    0.35
+}
+
+pub(crate) fn default_echo_damping() -> f32 {
+    0.3
+}
+
+impl Default for SceneEchoParams {
+    fn default() -> Self {
+        Self { delay: 0.09, feedback: 0.35, damping: 0.3 }
+    }
+}
+
+impl Default for SceneAudioSettings {
+    fn default() -> Self {
+        Self {
+            master_gain: 1.0,
+            doppler_factor: 1.0,
+            reverb_preset: "off".to_string(),
+            reverb_wet: 0.4,
+            echo_wet: 0.0,
+            echo: SceneEchoParams::default(),
+        }
+    }
+}
+
+impl Default for GesMesh {
+    fn default() -> Self {
+        Self {
+            source: GesRef { uid: 0, path: "procedural:cube".to_string() },
+            transparent: false,
+            material: GesMaterial::default(),
+        }
+    }
+}
+
+impl Default for GesLight {
+    fn default() -> Self {
+        Self { color: [1.0; 3], intensity: 1.0, radius: 1.0 }
+    }
+}
+
+impl Default for GesDecal {
+    fn default() -> Self {
+        Self { diameter: 1.0, color: [1.0; 3], alpha: 1.0, roughness: 0.5 }
+    }
+}
+
+impl Default for GesAudio {
+    fn default() -> Self {
+        Self {
+            buffer: GesRef { uid: 0, path: "procedural:silence".to_string() },
+            gain: 1.0,
+            pitch: 1.0,
+            looping: true,
+            reference_distance: 1.0,
+            max_distance: 100.0,
+            send_reverb: 0.7,
+            send_echo: 0.0,
+            occlusion: 0.0,
+        }
+    }
+}
+
+impl Default for GesMaterial {
+    fn default() -> Self {
+        Self {
+            albedo: [1.0; 3],
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive: 0.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+            texture: None,
+            shader: None,
+            sg_params: BTreeMap::new(),
+        }
+    }
+}
+
+// ─── Ссылки: ключи библиотек ↔ GesRef ────────────────────────────────────
+
+/// Нормализация -0.0 → 0.0: разбор матриц даёт −0 в компонентах, а
+/// сериализатор честно пишет «−0.0» — шум в git-диффах.
+pub(crate) fn trim_zero(v: f32) -> f32 {
+    if v == 0.0 { 0.0 } else { v }
+}
+
+pub(crate) fn trim_zero3(v: [f32; 3]) -> [f32; 3] {
+    [trim_zero(v[0]), trim_zero(v[1]), trim_zero(v[2])]
+}
+

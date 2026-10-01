@@ -1,0 +1,690 @@
+//! Авторский слой: content_scene (префаб-контент), author_* (мир →
+//! Scene*), конверсии физики, impl SceneData зеркал, impl SceneMaterial.
+//!
+//! (этап R5: механический вынос из scene.rs без изменения логики)
+
+use super::*;
+
+impl SceneData {
+    /// Именованные инстансы мира: (id, имя, parent-id, инстанс). TRS-сборка
+    /// тем же `trs()`, что и раньше, поэтому матрицы совпадают с прежним
+    /// захардкоженным кодом бит-в-бит. Ссылки на меш резолвятся в
+    /// библиотеке (файловые уже зарегистрированы сборщиком мира).
+    /// Трансформ — ЛОКАЛЬНЫЙ (у корней = мировой); композицию иерархии
+    /// делает `World::recompute_hierarchy`.
+    pub fn to_instances(
+        &self,
+        library: &MeshLibrary,
+        textures: &TextureLibrary,
+    ) -> Vec<(
+        u64,
+        String,
+        Option<u64>,
+        MeshInstance,
+        Option<graphon_physics::BodyParams>,
+        Vec<GesBehavior>,
+        bool,
+    )> {
+        self.objects
+            .iter()
+            .map(|o| {
+                let transform = trs(
+                    vec3(o.pos[0], o.pos[1], o.pos[2]),
+                    vec3(o.rot_x, o.rot_y, o.rot_z),
+                    vec3(o.scale[0], o.scale[1], o.scale[2]),
+                );
+                (
+                    o.id,
+                    o.name.clone(),
+                    o.parent,
+                    MeshInstance {
+                        sg_params: o.material.sg_params.clone(),
+                        mesh: resolve_mesh(library, &o.mesh),
+                        transform,
+                        prev_transform: transform,
+                        material: o.material.to_material(textures),
+                        transparent: o.transparent,
+                    },
+                    o.physics.map(physics_to_body),
+                    o.behaviors.clone(),
+                    o.enabled,
+                )
+            })
+            .collect()
+    }
+
+    /// Уникальные ссылки на текстуры материалов И частиц (None не
+    /// считается) — по ним сборщик мира грузит PNG в библиотеку, а
+    /// refs_index видит «Используется в» (этап 17f).
+    pub fn texture_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if let Some(t) = &o.material.texture {
+                if !out.contains(&t.as_str()) {
+                    out.push(t);
+                }
+            }
+        }
+        for p in &self.particles {
+            if let Some(t) = &p.params.texture {
+                if !out.contains(&t.as_str()) {
+                    out.push(t);
+                }
+            }
+        }
+        out
+    }
+
+    /// Уникальные ссылки на шейдер-графы материалов (SG7e) — refs_index
+    /// видит «Используется в» для .gsg.
+    pub fn shader_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if let Some(s) = &o.material.shader {
+                if !out.contains(&s.as_str()) {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    /// Уникальные файловые ссылки на меши ("file:...") в порядке появления —
+    /// по ним сборщик мира грузит glTF в библиотеку.
+    pub fn file_mesh_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if o.mesh.starts_with("file:") && !out.contains(&o.mesh.as_str()) {
+                out.push(&o.mesh);
+            }
+        }
+        out
+    }
+
+    /// Уникальные WAV-ссылки эмиттеров (не «procedural:*») — по ним сборщик
+    /// мира грузит звук в библиотеку.
+    pub fn audio_buffer_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for e in &self.audio {
+            if e.buffer.starts_with("procedural:") || out.contains(&e.buffer.as_str()) {
+                continue;
+            }
+            out.push(&e.buffer);
+        }
+        out
+    }
+
+    /// Эмиттеры мира из авторских записей (позиция хозяина не запекается).
+    pub fn to_audio_emitters(&self) -> Vec<AudioEmitter> {
+        self.audio
+            .iter()
+            .map(|e| AudioEmitter {
+                id: e.id,
+                name: e.name.clone(),
+                buffer: e.buffer.clone(),
+                attach: e.attach,
+                pos: vec3(e.pos[0], e.pos[1], e.pos[2]),
+                gain: e.gain,
+                pitch: e.pitch,
+                looping: e.looping,
+                reference_distance: e.reference_distance,
+                max_distance: e.max_distance,
+                send_reverb: e.send_reverb,
+                send_echo: e.send_echo,
+                occlusion: e.occlusion,
+            })
+            .collect()
+    }
+
+    /// Партикл-системы мира из авторских записей (позиция хозяина не
+    /// запекается; params — как есть, кламп на вызывавшем).
+    pub fn to_particles(&self) -> Vec<ParticlesNode> {
+        self.particles
+            .iter()
+            .map(|p| ParticlesNode {
+                id: p.id,
+                name: p.name.clone(),
+                attach: p.attach,
+                pos: vec3(p.pos[0], p.pos[1], p.pos[2]),
+                params: p.params.clone(),
+            })
+            .collect()
+    }
+
+    /// Настройки звука из сцены (неизвестный ключ пресета — Off с warn).
+    pub fn audio_settings(&self) -> graphon_audio::AudioSettings {
+        let preset = graphon_audio::ReverbPreset::parse(&self.audio_settings.reverb_preset)
+            .unwrap_or_else(|| {
+                log::warn!(
+                    "сцена: реверб-пресет «{}» не известен — выкл (ключи: off/room/hall/cave/stadium)",
+                    self.audio_settings.reverb_preset
+                );
+                graphon_audio::ReverbPreset::Off
+            });
+        graphon_audio::AudioSettings {
+            master_gain: self.audio_settings.master_gain,
+            doppler_factor: self.audio_settings.doppler_factor,
+            reverb_preset: preset,
+            reverb_wet: self.audio_settings.reverb_wet,
+            echo_wet: self.audio_settings.echo_wet,
+            echo: graphon_audio::EchoParams {
+                delay: self.audio_settings.echo.delay,
+                lr_delay: 0.01,
+                damping: self.audio_settings.echo.damping,
+                feedback: self.audio_settings.echo.feedback,
+                spread: 1.0,
+            },
+        }
+    }
+
+    /// Огни мира: цвет × intensity (как в прежнем коде, бит-в-бит). Имя и
+    /// id — авторские: сцена переживает save/load без «Огонь N».
+    pub fn to_point_lights(&self) -> Vec<PointLight> {
+        self.lights
+            .iter()
+            .map(|l| PointLight {
+                id: l.id,
+                name: l.name.clone(),
+                position: vec3(l.pos[0], l.pos[1], l.pos[2]),
+                color: vec3(l.color[0], l.color[1], l.color[2]),
+                intensity: l.intensity,
+                radius: l.radius,
+                pulse: 1.0,
+            })
+            .collect()
+    }
+
+    /// Камеры мира из авторских записей (этап 21): TRS-сборка мирового
+    /// трансформа тем же `trs()`.
+    pub fn to_cameras(&self) -> Vec<crate::world::CameraNode> {
+        self.cameras
+            .iter()
+            .map(|c| crate::world::CameraNode {
+                id: c.id,
+                name: c.name.clone(),
+                transform: trs(
+                    vec3(c.pos[0], c.pos[1], c.pos[2]),
+                    vec3(c.rot_x, c.rot_y, c.rot_z),
+                    Vec3::ONE,
+                ),
+                fov: c.fov,
+                near: c.near,
+                far: c.far,
+                fly: c.fly,
+                speed: c.speed,
+                sensitivity: c.sensitivity,
+            })
+            .collect()
+    }
+
+    /// Солнце: нормализация направления — на сборке мира, как и раньше.
+    pub fn to_sun(&self) -> DirectionalSnapshot {
+        DirectionalSnapshot {
+            dir_to_light: vec3(self.sun.dir[0], self.sun.dir[1], self.sun.dir[2]).normalize(),
+            color: vec3(self.sun.color[0], self.sun.color[1], self.sun.color[2]),
+            intensity: self.sun.intensity,
+        }
+    }
+
+    /// Заполняющий свет неба (цвет × gain).
+    pub fn ambient_sky(&self) -> glam::Vec3 {
+        vec3(self.ambient.sky[0], self.ambient.sky[1], self.ambient.sky[2]) * self.ambient.sky_gain
+    }
+
+    /// Заполняющий свет земли (цвет × gain).
+    pub fn ambient_ground(&self) -> glam::Vec3 {
+        vec3(
+            self.ambient.ground[0],
+            self.ambient.ground[1],
+            self.ambient.ground[2],
+        ) * self.ambient.ground_gain
+    }
+
+    /// Декали мира с их id (модель + inverse собирает `stain()`).
+    pub fn to_decals_with_ids(&self) -> Vec<(u64, DecalSnapshot)> {
+        self.decals
+            .iter()
+            .map(|d| {
+                let snap = stain(
+                    vec3(d.center[0], d.center[1], d.center[2]),
+                    d.diameter,
+                    vec3(d.color[0], d.color[1], d.color[2]),
+                    d.alpha,
+                    d.roughness,
+                );
+                (d.id, snap)
+            })
+            .collect()
+    }
+
+    /// Сборка сцены из живого мира (Ctrl+S редактора, этап 5).
+    ///
+    /// Контент снимается как есть: трансформы разбираются в TRS (объекты
+    /// собраны `trs()` — разбор точен), огни — в авторском виде (цвет без
+    /// интенсивности, пульс не захватывается: он в отдельном множителе).
+    /// Нюансы: ambient сохраняется с gain 1.0 (мир держит уже умноженный
+    /// заполняющий свет); направление солнца — уже нормализованное
+    /// (допустимо: загрузка нормализует повторно); -0.0 нормализуется.
+    /// Сущности префаб-инстансов (14b) в обычные секции НЕ попадают —
+    /// инстансы сериализуются свёрнутыми нодами с патчами.
+    pub fn from_world(world: &World) -> Self {
+        let (orbit_radius, height, target) = world.orbit_camera();
+        Self {
+            name: world.scene_name.clone(),
+            camera: SceneCamera {
+                orbit_radius: trim_zero(orbit_radius),
+                height: trim_zero(height),
+                target: trim_zero3([target.x, target.y, target.z]),
+            },
+            objects: (0..world.instances.len())
+                .filter(|&i| !world.is_prefab_linked(EntityId::Object(world.instances[i].id)))
+                .map(|i| author_object(world, i).expect("индекс из диапазона"))
+                .collect(),
+            lights: world
+                .lights
+                .iter()
+                .filter(|l| !world.is_prefab_linked(EntityId::Light(l.id)))
+                .map(author_light)
+                .collect(),
+            sun: SceneSun {
+                dir: trim_zero3([world.sun.dir_to_light.x, world.sun.dir_to_light.y, world.sun.dir_to_light.z]),
+                color: trim_zero3([world.sun.color.x, world.sun.color.y, world.sun.color.z]),
+                intensity: trim_zero(world.sun.intensity),
+            },
+            ambient: SceneAmbient {
+                sky: trim_zero3([world.ambient_sky.x, world.ambient_sky.y, world.ambient_sky.z]),
+                sky_gain: 1.0,
+                ground: trim_zero3([world.ambient_ground.x, world.ambient_ground.y, world.ambient_ground.z]),
+                ground_gain: 1.0,
+            },
+            decals: (0..world.decals.len())
+                .filter(|&i| !world.is_prefab_linked(EntityId::Decal(world.decal_ids[i])))
+                .map(|i| author_decal(world, i).expect("индекс из диапазона"))
+                .collect(),
+            // Звук (этап 11b): авторские данные эмиттеров (позиция хозяина
+            // не запекается) и глобальные настройки.
+            audio: world
+                .emitters
+                .iter()
+                .filter(|e| !world.is_prefab_linked(EntityId::Emitter(e.id)))
+                .map(author_emitter)
+                .collect(),
+            // Частицы (этап 17): та же партиция по префаб-связям.
+            particles: world
+                .particles
+                .iter()
+                .filter(|p| !world.is_prefab_linked(EntityId::Particles(p.id)))
+                .map(author_particles)
+                .collect(),
+            // Пустышки (этап 20): та же партиция.
+            groups: (0..world.groups.len())
+                .filter(|&i| !world.is_prefab_linked(EntityId::Group(world.groups[i].id)))
+                .map(|i| author_group(world, i).expect("индекс из диапазона"))
+                .collect(),
+            // Камеры (этап 21): transform уже мировой (корневая сущность).
+            cameras: world
+                .cameras
+                .iter()
+                .filter(|c| !world.is_prefab_linked(EntityId::Camera(c.id)))
+                .map(author_camera)
+                .collect(),
+            // Физика (этап 22): гравитация сцены.
+            physics: ScenePhysicsSettings { gravity: [
+                trim_zero(world.physics_gravity.x),
+                trim_zero(world.physics_gravity.y),
+                trim_zero(world.physics_gravity.z),
+            ] },
+            // Туман и экспозиция (этап 24d): настройки сцены.
+            fog_density: world.fog_density,
+            exposure: world.exposure,
+            // Пост-цепочка (SG7c): uid → rel-ключ → «assets/…» (форма
+            // asset_key); пост-параметры (SG9) — по rel-ключу.
+            post_params: world
+                .post_graph_uids
+                .iter()
+                .filter_map(|uid| {
+                    let rel = world.shader_graph_paths.get(uid)?;
+                    let v = world.post_sg_params.get(uid)?;
+                    Some((format!("assets/{rel}"), v.clone()))
+                })
+                .collect(),
+            post_graphs: world
+                .post_graph_uids
+                .iter()
+                .filter_map(|uid| {
+                    world.shader_graph_paths.get(uid).map(|rel| format!("assets/{rel}"))
+                })
+                .collect(),
+            audio_settings: SceneAudioSettings {
+                master_gain: trim_zero(world.audio.master_gain),
+                doppler_factor: trim_zero(world.audio.doppler_factor),
+                reverb_preset: world.audio.reverb_preset.as_key().to_string(),
+                reverb_wet: trim_zero(world.audio.reverb_wet),
+                echo_wet: trim_zero(world.audio.echo_wet),
+                echo: SceneEchoParams {
+                    delay: trim_zero(world.audio.echo.delay),
+                    feedback: trim_zero(world.audio.echo.feedback),
+                    damping: trim_zero(world.audio.echo.damping),
+                },
+            },
+            // Инстансы (14b): свёрнутые записи — трансформ корня и патчи.
+            instances: world
+                .prefab_instances
+                .iter()
+                .map(|inst| SceneInstance {
+                    id: inst.instance_id,
+                    name: inst.name.clone(),
+                    transform: root_transform(world, inst.instance_id),
+                    source: GesRef { uid: inst.source_uid, path: inst.source_path.clone() },
+                    patches: inst.patches.clone(),
+                })
+                .collect(),
+            // from_world — выгрузка живого мира (Ctrl+S): файл не читался,
+            // предупреждений парсера нет.
+            warnings: Vec::new(),
+        }
+    }
+}
+
+
+/// Нейтральный документ с контентом (шаблоны префабов, 14b): глобальные
+/// настройки спавном не читаются — заполняются дефолтом смок-сцен.
+pub(crate) fn content_scene(
+    name: String,
+    objects: Vec<SceneObject>,
+    lights: Vec<SceneLight>,
+    decals: Vec<SceneDecal>,
+    audio: Vec<SceneAudioEmitter>,
+    particles: Vec<SceneParticles>,
+    groups: Vec<SceneGroup>,
+    cameras: Vec<SceneCameraNode>,
+) -> SceneData {
+    SceneData {
+        name,
+        camera: SceneCamera { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.4, 0.0] },
+        objects,
+        lights,
+        decals,
+        audio,
+        particles,
+        sun: SceneSun { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 },
+        ambient: SceneAmbient {
+            sky: [0.34, 0.46, 0.66],
+            sky_gain: 0.12,
+            ground: [0.32, 0.26, 0.2],
+            ground_gain: 0.08,
+        },
+        audio_settings: SceneAudioSettings {
+            master_gain: 1.0,
+            doppler_factor: 1.0,
+            reverb_preset: "off".into(),
+            reverb_wet: 0.0,
+            echo_wet: 0.0,
+            echo: SceneEchoParams { delay: 0.0, feedback: 0.0, damping: 0.0 },
+        },
+        groups,
+        cameras,
+        instances: Vec::new(),
+        physics: ScenePhysicsSettings::default(),
+        fog_density: SceneFogSettings::default().density,
+        exposure: 1.0,
+        post_graphs: Vec::new(),
+        post_params: BTreeMap::new(),
+        warnings: Vec::new(),
+    }
+}
+
+/// Декомпозиция мировой трансформы корня инстанса в авторский TRS.
+pub(crate) fn root_transform(world: &World, instance_id: u64) -> GesTransform {
+    // Вклад ИНСТАНСА в трансформ корня: instance_trs = root.world ∘
+    // root_local⁻¹ — шаблонная локаль корня вычитается (иначе она
+    // применялась бы дважды при каждом save/load).
+    let inst = world
+        .prefab_instances
+        .iter()
+        .find(|i| i.instance_id == instance_id);
+    let Some(inst) = inst else {
+        return GesTransform::default();
+    };
+    let Some(idx) = world.instances.iter().position(|o| o.id == inst.root_entity) else {
+        return GesTransform::default();
+    };
+    let root_world = world.instances[idx].instance.transform;
+    let root_local = inst
+        .template
+        .objects
+        .iter()
+        .find(|o| {
+            o.parent.is_none()
+                && crate::scene::derived_id(inst.instance_id, o.id) == inst.root_entity
+        })
+        .map(|t| {
+            trs(
+                vec3(t.pos[0], t.pos[1], t.pos[2]),
+                vec3(t.rot_x, t.rot_y, t.rot_z),
+                vec3(t.scale[0], t.scale[1], t.scale[2]),
+            )
+        })
+        .unwrap_or(Mat4::IDENTITY);
+    let (pos, rot, scale) = decompose_trs(root_world * root_local.inverse());
+    GesTransform {
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        scale: [scale.x, scale.y, scale.z],
+    }
+}
+
+/// Авторская запись объекта мира (idx в instances): TRS-декомпозиция
+/// локального трансформа, материал, ссылка на меш. None — индекс вне сцены.
+pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
+    let o = world.instances.get(idx)?;
+    // Родитель — объект ИЛИ пустышка (этап 20): единый резолв по id.
+    let parent_world = o.parent.and_then(|p| world.world_transform_of(p));
+    let local = match parent_world {
+        Some(pw) => pw.inverse() * o.instance.transform,
+        None => o.instance.transform,
+    };
+    let (pos, rot, scale) = decompose_trs(local);
+    let m = o.instance.material;
+    Some(SceneObject {
+        id: o.id,
+        name: o.name.clone(),
+        mesh: world.meshes.name_of(o.instance.mesh).to_string(),
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        scale: [scale.x, scale.y, scale.z],
+        material: SceneMaterial {
+            albedo: trim_zero3([m.albedo.x, m.albedo.y, m.albedo.z]),
+            roughness: trim_zero(m.roughness),
+            metalness: trim_zero(m.metalness),
+            emissive: trim_zero(m.emissive_intensity),
+            checker: m.checker,
+            transmission: trim_zero(m.transmission),
+            ior: trim_zero(m.ior),
+            texture: if m.texture == 0 {
+                None
+            } else {
+                Some(world.textures.name_of(m.texture).to_string())
+            },
+            shader: if m.shader == 0 {
+                None
+            } else {
+                world.assets.path_of(m.shader).map(str::to_string)
+            },
+            sg_params: o.instance.sg_params.clone(),
+        },
+        transparent: o.instance.transparent,
+        physics: o.physics.map(body_to_physics),
+        behaviors: o.behaviors.clone(),
+        behavior_graph: None,
+        enabled: o.enabled,
+        parent: o.parent,
+    })
+}
+
+/// Авторская запись пустышки мира (idx в groups): TRS-декомпозиция
+/// локального трансформа относительно родителя (объект или пустышка).
+pub(crate) fn author_group(world: &World, idx: usize) -> Option<SceneGroup> {
+    let g = world.groups.get(idx)?;
+    let parent_world = g.parent.and_then(|p| world.world_transform_of(p));
+    let local = match parent_world {
+        Some(pw) => pw.inverse() * g.transform,
+        None => g.transform,
+    };
+    let (pos, rot, scale) = decompose_trs(local);
+    Some(SceneGroup {
+        id: g.id,
+        name: g.name.clone(),
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        scale: [scale.x, scale.y, scale.z],
+        parent: g.parent,
+    })
+}
+
+/// Авторская запись света мира.
+pub(crate) fn author_light(l: &PointLight) -> SceneLight {
+    SceneLight {
+        id: l.id,
+        name: l.name.clone(),
+        pos: trim_zero3([l.position.x, l.position.y, l.position.z]),
+        color: trim_zero3([l.color.x, l.color.y, l.color.z]),
+        intensity: trim_zero(l.intensity),
+        radius: trim_zero(l.radius),
+    }
+}
+
+/// Авторская запись декали мира (i в decals; id — из decal_ids).
+pub(crate) fn author_decal(world: &World, i: usize) -> Option<SceneDecal> {
+    let d = world.decals.get(i)?;
+    // stain(): model = T(center)·S(d, 0.08, d) — центр из колонки
+    // переноса, диаметр из длины X-колонны масштаба.
+    let c = d.model.w_axis.truncate();
+    Some(SceneDecal {
+        id: *world.decal_ids.get(i)?,
+        center: trim_zero3([c.x, c.y, c.z]),
+        diameter: trim_zero(d.model.x_axis.truncate().length()),
+        color: trim_zero3([d.color.x, d.color.y, d.color.z]),
+        alpha: trim_zero(d.alpha),
+        roughness: trim_zero(d.roughness),
+    })
+}
+
+/// Авторская запись эмиттера мира.
+pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
+    SceneAudioEmitter {
+        id: e.id,
+        name: e.name.clone(),
+        buffer: e.buffer.clone(),
+        attach: e.attach,
+        pos: trim_zero3([e.pos.x, e.pos.y, e.pos.z]),
+        gain: trim_zero(e.gain),
+        pitch: trim_zero(e.pitch),
+        looping: e.looping,
+        reference_distance: trim_zero(e.reference_distance),
+        max_distance: trim_zero(e.max_distance),
+        send_reverb: trim_zero(e.send_reverb),
+        send_echo: trim_zero(e.send_echo),
+        occlusion: trim_zero(e.occlusion),
+    }
+}
+
+/// Авторская запись партикл-системы мира (этап 17).
+pub(crate) fn author_particles(pn: &ParticlesNode) -> SceneParticles {
+    SceneParticles {
+        id: pn.id,
+        name: pn.name.clone(),
+        attach: pn.attach,
+        pos: trim_zero3([pn.pos.x, pn.pos.y, pn.pos.z]),
+        params: pn.params.clone(),
+    }
+}
+
+/// Обратная конверсия: параметры симуляции → файловое зеркало (этап 22).
+pub(crate) fn body_to_physics(b: graphon_physics::BodyParams) -> GesPhysics {
+    use graphon_physics::{BodyKind, ColliderKind};
+    GesPhysics {
+        body: match b.kind {
+            BodyKind::Static => GesBodyKind::Static,
+            BodyKind::Dynamic => GesBodyKind::Dynamic,
+            BodyKind::Kinematic => GesBodyKind::Kinematic,
+        },
+        collider: match b.collider {
+            ColliderKind::Box => GesColliderKind::Box,
+            ColliderKind::Sphere => GesColliderKind::Sphere,
+            ColliderKind::Capsule => GesColliderKind::Capsule,
+        },
+        mass: b.mass,
+    }
+}
+
+/// Конверсия файлового зеркала физики в параметры симуляции (этап 22).
+pub(crate) fn physics_to_body(g: GesPhysics) -> graphon_physics::BodyParams {
+    use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+    BodyParams {
+        kind: match g.body {
+            GesBodyKind::Static => BodyKind::Static,
+            GesBodyKind::Dynamic => BodyKind::Dynamic,
+            GesBodyKind::Kinematic => BodyKind::Kinematic,
+        },
+        collider: match g.collider {
+            GesColliderKind::Box => ColliderKind::Box,
+            GesColliderKind::Sphere => ColliderKind::Sphere,
+            GesColliderKind::Capsule => ColliderKind::Capsule,
+        },
+        mass: g.mass,
+    }
+}
+
+/// Авторская запись камеры мира (этап 21): TRS-декомпозиция мирового
+/// трансформа (камера — корневая сущность, родителя нет).
+pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
+    let (pos, rot, _) = decompose_trs(c.transform);
+    SceneCameraNode {
+        id: c.id,
+        name: c.name.clone(),
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        fov: c.fov,
+        near: c.near,
+        far: c.far,
+        fly: c.fly,
+        speed: c.speed,
+        sensitivity: c.sensitivity,
+    }
+}
+
+
+impl SceneMaterial {
+    /// Материал рендера из авторской записи.
+    pub(crate) fn to_material(&self, textures: &TextureLibrary) -> MaterialSnapshot {
+        MaterialSnapshot {
+            albedo: vec3(self.albedo[0], self.albedo[1], self.albedo[2]),
+            roughness: self.roughness,
+            metalness: self.metalness,
+            emissive_intensity: self.emissive,
+            checker: self.checker,
+            transmission: self.transmission,
+            ior: self.ior,
+            texture: self
+                .texture
+                .as_deref()
+                .and_then(|name| textures.id_of(name))
+                .unwrap_or(0),
+            // Шейдер-граф (SG5): назначение через .ges придёт с ассетной
+            // интеграцией; сцена пока всегда дефолтная поверхность.
+            shader: 0,
+            sg_params_key: 0,
+            sg_statics_key: 0,
+        }
+    }
+}
+

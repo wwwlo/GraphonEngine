@@ -1,0 +1,1338 @@
+//! Конверсия ges↔scene: резолв ссылок по реестру, to_ges/from_ges,
+//! walk_nodes (дерево нод → плоские коллекции), YAML-хелперы значений.
+//!
+//! (этап R5: механический вынос из scene.rs без изменения логики)
+
+use super::*;
+
+/// Путь ассета из GesRef: uid выигрывает у пути (реестр), суффикс
+/// «#имя» меш-ссылки переносится на актуальный путь.
+pub(crate) fn resolve_ref(reg: &AssetRegistry, r: &GesRef) -> String {
+    let mut discarded = Vec::new();
+    resolve_ref_into(reg, r, &mut discarded)
+}
+
+/// То же с накоплением предупреждений: загрузка сцены собирает их для
+/// сводки редактора (resolve_ref вне загрузки просто логирует).
+pub(crate) fn resolve_ref_into(reg: &AssetRegistry, r: &GesRef, warnings: &mut Vec<String>) -> String {
+    if r.uid != 0 {
+        match reg.path_of(r.uid) {
+            Some(rel) => {
+                return match r.path.split_once('#') {
+                    Some((_, name)) => format!("{rel}#{name}"),
+                    None => rel.to_string(),
+                };
+            }
+            None => {
+                let message =
+                    format!("ассет uid {} не найден в реестре — путь-фолбэк «{}»", r.uid, r.path);
+                log::warn!("{message}");
+                warnings.push(message);
+            }
+        }
+    }
+    r.path.clone()
+}
+
+/// Ключ меша в библиотеке из GesRef: "procedural:X" → "X" (голые
+/// "plane"/"cube"/"sphere" из рук — тоже процедурные), иначе
+/// "file:путь[#имя]".
+pub(crate) fn mesh_key(reg: &AssetRegistry, r: &GesRef) -> String {
+    let mut discarded = Vec::new();
+    mesh_key_into(reg, r, &mut discarded)
+}
+
+/// То же с накоплением предупреждений (uid-фолбэки — в сводку загрузки).
+pub(crate) fn mesh_key_into(reg: &AssetRegistry, r: &GesRef, warnings: &mut Vec<String>) -> String {
+    let path = resolve_ref_into(reg, r, warnings);
+    let procedural = path.strip_prefix("procedural:").unwrap_or(&path);
+    match procedural {
+        "plane" | "cube" | "sphere" => procedural.to_string(),
+        _ => format!("file:{path}"),
+    }
+}
+
+/// GesRef из ключа меша в библиотеке: "plane" → "procedural:plane",
+/// "file:meshes/x.glb#Body" → путь "meshes/x.glb#Body" + uid из реестра.
+pub(crate) fn mesh_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
+    match key {
+        "plane" | "cube" | "sphere" => GesRef { uid: 0, path: format!("procedural:{key}") },
+        _ => {
+            let body = key.strip_prefix("file:").unwrap_or(key);
+            let rel = body.split('#').next().unwrap_or(body);
+            let uid = reg.and_then(|r| r.uid_of(rel)).unwrap_or(0);
+            GesRef { uid, path: body.to_string() }
+        }
+    }
+}
+
+/// Ключ ассета в библиотеке из GesRef: текстуры/звук живут под префиксом
+/// "assets/" (procedural:* и уже полные пути — как есть).
+pub(crate) fn asset_key(reg: &AssetRegistry, r: &GesRef) -> String {
+    let mut discarded = Vec::new();
+    asset_key_into(reg, r, &mut discarded)
+}
+
+/// То же с накоплением предупреждений (uid-фолбэки — в сводку загрузки).
+pub(crate) fn asset_key_into(reg: &AssetRegistry, r: &GesRef, warnings: &mut Vec<String>) -> String {
+    let path = resolve_ref_into(reg, r, warnings);
+    if path.starts_with("procedural:") || path.starts_with("assets/") {
+        path
+    } else {
+        format!("assets/{path}")
+    }
+}
+
+/// GesRef из ключа текстуры/звука: путь в файле — относительно assets/.
+pub(crate) fn asset_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
+    let rel = key.strip_prefix("assets/").unwrap_or(key);
+    let uid = reg.and_then(|r| r.uid_of(rel)).unwrap_or(0);
+    GesRef { uid, path: rel.to_string() }
+}
+
+pub(crate) fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> GesMaterial {
+    GesMaterial {
+        albedo: m.albedo,
+        roughness: m.roughness,
+        metalness: m.metalness,
+        emissive: m.emissive,
+        checker: m.checker,
+        transmission: m.transmission,
+        ior: m.ior,
+        texture: m.texture.as_ref().map(|t| asset_ref(t, reg)),
+        shader: m.shader.as_ref().map(|t| asset_ref(t, reg)),
+        sg_params: m.sg_params.clone(),
+    }
+}
+
+pub(crate) fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMaterial {
+    SceneMaterial {
+        albedo: g.albedo,
+        roughness: g.roughness,
+        metalness: g.metalness,
+        emissive: g.emissive,
+        checker: g.checker,
+        transmission: g.transmission,
+        ior: g.ior,
+        texture: g.texture.as_ref().map(|t| asset_key(reg, t)),
+        shader: g.shader.as_ref().map(|t| asset_key(reg, t)),
+        sg_params: g.sg_params.clone(),
+    }
+}
+
+/// Ссылка на меш: "plane" | "cube" | "sphere" — процедурные, либо
+/// "file:путь#имя" — меш из файла: glTF/GLB или .blend (этап 7c, Blender
+/// конвертирует при загрузке; "#имя" опционально — берётся первый меш
+/// файла). Полная строка служит ключом в библиотеке.
+/// Разбор ссылки в хэндл — [`resolve_mesh`].
+pub(crate) fn resolve_mesh(library: &MeshLibrary, mesh: &str) -> MeshId {
+    match mesh {
+        "plane" => MeshId::PLANE,
+        "cube" => MeshId::CUBE,
+        "sphere" => MeshId::SPHERE,
+        _ => library.id_of(mesh).unwrap_or_else(|| {
+            log::warn!("меш «{mesh}» не найден в библиотеке — куб-заглушка");
+            MeshId::CUBE
+        }),
+    }
+}
+
+/// TRS-разбор матрицы мира: (позиция, эйлеров поворот YXZ в радианах,
+/// масштаб). Порядок YXZ — канонический для движка: композиция в [`trs`]
+/// (world.rs) строит ровно Ry·Rx·Rz, поэтому разбор точен для любых
+/// трансформ, собранных из файла. -0.0 нормализуется.
+pub fn decompose_trs(m: Mat4) -> (glam::Vec3, glam::Vec3, glam::Vec3) {
+    use glam::EulerRot;
+    let (scale, rot, pos) = m.to_scale_rotation_translation();
+    // glam возвращает углы В ПОРЯДКЕ ИМЕНИ варианта: YXZ → (y, x, z).
+    let (ey, ex, ez) = rot.to_euler(EulerRot::YXZ);
+    (
+        vec3(trim_zero(pos.x), trim_zero(pos.y), trim_zero(pos.z)),
+        vec3(trim_zero(ex), trim_zero(ey), trim_zero(ez)),
+        vec3(trim_zero(scale.x), trim_zero(scale.y), trim_zero(scale.z)),
+    )
+}
+
+// ─── SceneData: демо, валидация, файл ────────────────────────────────────
+
+impl SceneData {
+
+    /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали.
+    /// Меши и текстуры капа не имеют — раскладка рендера растёт с
+    /// библиотеками (ensure_cull_capacity / ensure_textures).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.objects.len() > MAX_INSTANCES {
+            return Err(format!(
+                "объектов {} — кап рендера {MAX_INSTANCES}",
+                self.objects.len()
+            ));
+        }
+        if self.lights.len() > MAX_POINT_LIGHTS {
+            return Err(format!(
+                "огней {} — кап рендера {MAX_POINT_LIGHTS}",
+                self.lights.len()
+            ));
+        }
+        if self.decals.len() > MAX_DECALS {
+            return Err(format!(
+                "декалей {} — кап рендера {MAX_DECALS}",
+                self.decals.len()
+            ));
+        }
+        if self.particles.len() > MAX_PARTICLE_SYSTEMS {
+            return Err(format!(
+                "партикл-систем {} — кап рендера {MAX_PARTICLE_SYSTEMS}",
+                self.particles.len()
+            ));
+        }
+        self.warn_references();
+        Ok(())
+    }
+
+    /// Битые ссылки (id родителя/хозяина не существует) — НЕ ошибки:
+    /// мир деградирует мягко (объект станет корнем, эмиттер — бездомным).
+    /// Здесь — ранний сигнал автору сцены. Циклов в parent не бывает:
+    /// в файле иерархия — вложенность, из дерева цикл не читается.
+    pub(crate) fn warn_references(&self) {
+        let mut ids: HashSet<u64> = self.objects.iter().map(|o| o.id).collect();
+        ids.extend(self.groups.iter().map(|g| g.id));
+        for o in &self.objects {
+            if let Some(p) = o.parent {
+                if !ids.contains(&p) {
+                    log::warn!("сцена: «{}» — родитель id {p} не найден, объект станет корнем", o.name);
+                }
+            }
+        }
+        for g in &self.groups {
+            if let Some(p) = g.parent {
+                if !ids.contains(&p) {
+                    log::warn!("сцена: пустышка «{}» — родитель id {p} не найден, станет корнем", g.name);
+                }
+            }
+        }
+        for e in &self.audio {
+            if let Some(a) = e.attach {
+                if !ids.contains(&a) {
+                    log::warn!("сцена: эмиттер «{}» — хозяин id {a} не найден, играет в своей позиции", e.name);
+                }
+            }
+        }
+        for p in &self.particles {
+            if let Some(a) = p.attach {
+                if !ids.contains(&a) {
+                    log::warn!("сцена: частицы «{}» — хозяин id {a} не найден, работают в своей позиции", p.name);
+                }
+            }
+        }
+    }
+
+    /// Красивый YAML (авторский формат, diff-friendly).
+    pub fn to_ges_string(&self, assets: Option<&AssetRegistry>) -> Result<String, String> {
+        serde_yaml_ng::to_string(&self.to_ges(assets))
+            .map_err(|e| format!("сериализация GES: {e}"))
+    }
+
+    /// Разбор YAML + валидация капов.
+    pub fn from_ges_str(src: &str, assets: &AssetRegistry) -> Result<Self, String> {
+        let doc: GesDocument =
+            serde_yaml_ng::from_str(src).map_err(|e| format!("разбор GES: {e}"))?;
+        Self::from_ges(doc, assets)
+    }
+
+    /// Загрузка из файла (ошибка уже содержит путь).
+    pub fn load(path: &str, assets: &AssetRegistry) -> Result<Self, String> {
+        let src = fs::read_to_string(path).map_err(|e| format!("чтение {path}: {e}"))?;
+        Self::from_ges_str(&src, assets).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// Запись в файл (родительский каталог создаётся).
+    pub fn save_ges(&self, path: &str, assets: Option<&AssetRegistry>) -> Result<(), String> {
+        let body = self.to_ges_string(assets)?;
+        if let Some(parent) = Path::new(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| format!("создание {parent:?}: {e}"))?;
+            }
+        }
+        fs::write(path, body).map_err(|e| format!("запись {path}: {e}"))
+    }
+
+    /// Дерево .ges из плоской сцены: объекты — вложенностью по parent-id,
+    /// свет/декали — корневые ноды, эмиттеры — корневые либо дети своих
+    /// хозяев (attach). Порядок корней: объекты, свет, декали, звук.
+    pub fn to_ges(&self, assets: Option<&AssetRegistry>) -> GesDocument {
+        let mut nodes: Vec<GesNode> = Vec::new();
+        // Корни: объекты и пустышки — без родителя, родитель не найден или
+        // сам на себе (руками собранная сцена могла что угодно; циклы
+        // разрежутся выпадением непосещённых в корни ниже).
+        let mut by_id: HashSet<u64> = self.objects.iter().map(|o| o.id).collect();
+        by_id.extend(self.groups.iter().map(|g| g.id));
+        let is_root = |parent: Option<u64>, id: u64| match parent {
+            None => true,
+            Some(p) => !by_id.contains(&p) || p == id,
+        };
+        let mut emitted = vec![false; self.objects.len()];
+        let mut emitted_g = vec![false; self.groups.len()];
+        let mut stack: HashSet<u64> = HashSet::new();
+        for (i, o) in self.objects.iter().enumerate() {
+            if is_root(o.parent, o.id) {
+                nodes.push(tree_node(
+                    self,
+                    assets,
+                    SceneNodeRef::Object(i),
+                    &mut emitted,
+                    &mut emitted_g,
+                    &mut stack,
+                ));
+            }
+        }
+        for (j, g) in self.groups.iter().enumerate() {
+            if is_root(g.parent, g.id) {
+                nodes.push(tree_node(
+                    self,
+                    assets,
+                    SceneNodeRef::Group(j),
+                    &mut emitted,
+                    &mut emitted_g,
+                    &mut stack,
+                ));
+            }
+        }
+        for i in 0..self.objects.len() {
+            if !emitted[i] {
+                nodes.push(tree_node(
+                    self,
+                    assets,
+                    SceneNodeRef::Object(i),
+                    &mut emitted,
+                    &mut emitted_g,
+                    &mut stack,
+                ));
+            }
+        }
+        for j in 0..self.groups.len() {
+            if !emitted_g[j] {
+                nodes.push(tree_node(
+                    self,
+                    assets,
+                    SceneNodeRef::Group(j),
+                    &mut emitted,
+                    &mut emitted_g,
+                    &mut stack,
+                ));
+            }
+        }
+        // Камеры (этап 21): корневые ноды kind: camera.
+        for c in &self.cameras {
+            nodes.push(GesNode {
+                id: c.id,
+                name: c.name.clone(),
+                kind: GesKind::Camera,
+                transform: GesTransform {
+                    pos: trim_zero3(c.pos),
+                    rot_x: trim_zero(c.rot_x),
+                    rot_y: trim_zero(c.rot_y),
+                    rot_z: trim_zero(c.rot_z),
+                    scale: [1.0; 3],
+                },
+                physics: None,
+                behaviors: Vec::new(),
+                behavior_graph: None,
+                enabled: true,
+                mesh: None,
+                light: None,
+                decal: None,
+                audio: None,
+                particles: None,
+                camera: Some(GesCamera {
+                    fov: c.fov,
+                    near: c.near,
+                    far: c.far,
+                    fly: c.fly,
+                    speed: c.speed,
+                    sensitivity: c.sensitivity,
+                }),
+                instance: None,
+                children: Vec::new(),
+            });
+        }
+        // Свет и декали — корневые ноды.
+        for l in &self.lights {
+            let mut node = GesNode::bare(
+                    l.id,
+                    &l.name,
+                    GesKind::Light,
+                    GesTransform { pos: trim_zero3(l.pos), ..Default::default() },
+                );
+                node.light = Some(GesLight { color: l.color, intensity: l.intensity, radius: l.radius });
+                nodes.push(node);
+        }
+        for d in &self.decals {
+            let mut node = GesNode::bare(
+                    d.id,
+                    &format!("Декаль {}", d.id),
+                    GesKind::Decal,
+                    GesTransform { pos: trim_zero3(d.center), ..Default::default() },
+                );
+                node.decal = Some(GesDecal {
+                    diameter: d.diameter,
+                    color: d.color,
+                    alpha: d.alpha,
+                    roughness: d.roughness,
+                });
+                nodes.push(node);
+        }
+            // Эмиттеры: с хозяином — ребёнок меш-ноды, без — корень.
+            for e in &self.audio {
+                let mut node = GesNode::bare(
+                    e.id,
+                    &e.name,
+                    GesKind::Audio,
+                    GesTransform { pos: trim_zero3(e.pos), ..Default::default() },
+                );
+                node.audio = Some(GesAudio {
+                    buffer: asset_ref(&e.buffer, assets),
+                    gain: e.gain,
+                    pitch: e.pitch,
+                    looping: e.looping,
+                    reference_distance: e.reference_distance,
+                    max_distance: e.max_distance,
+                    send_reverb: e.send_reverb,
+                    send_echo: e.send_echo,
+                    occlusion: e.occlusion,
+                });
+                let mut node = Some(node);
+                if let Some(aid) = e.attach {
+                    match find_attach_host_mut(&mut nodes, aid) {
+                        Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                        None => log::warn!(
+                            "сцена: эмиттер «{}» — хозяин id {aid} не найден, нода уйдёт в корень",
+                            e.name
+                        ),
+                    }
+                }
+                if let Some(node) = node {
+                    nodes.push(node);
+                }
+            }
+        // Частицы (этап 17): та же семантика attach — с хозяином нода
+        // вкладывается в меш, без — корень.
+        for pn in &self.particles {
+            let node = GesNode {
+                id: pn.id,
+                name: pn.name.clone(),
+                kind: GesKind::Particles,
+                transform: GesTransform { pos: trim_zero3(pn.pos), ..Default::default() },
+                mesh: None,
+                light: None,
+                decal: None,
+                audio: None,
+                particles: Some(GesParticles {
+                    params: pn.params.clone(),
+                    texture: pn.params.texture.as_ref().map(|t| asset_ref(t, assets)),
+                }),
+                instance: None,
+                camera: None,
+                physics: None,
+                behaviors: Vec::new(),
+                behavior_graph: None,
+                enabled: true,
+                children: Vec::new(),
+            };
+            let mut node = Some(node);
+            if let Some(aid) = pn.attach {
+                match find_attach_host_mut(&mut nodes, aid) {
+                    Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                    None => log::warn!(
+                        "сцена: частицы «{}» — хозяин id {aid} не найден, нода уйдёт в корень",
+                        pn.name
+                    ),
+                }
+            }
+            if let Some(node) = node {
+                nodes.push(node);
+            }
+        }
+        // Инстансы префабов (14b): свёрнутые ноды с источником и патчами.
+        for inst in &self.instances {
+            let mut node = GesNode::bare(
+                    inst.id,
+                    &inst.name,
+                    GesKind::Instance,
+                    inst.transform,
+                );
+                node.instance = Some(GesInstance {
+                    source: inst.source.clone(),
+                    patches: inst.patches.clone(),
+                });
+                nodes.push(node);
+        }
+
+        GesDocument {
+            scene: GesHeader { version: GES_VERSION, name: self.name.clone() },
+            settings: GesSettings {
+                camera: self.camera,
+                sun: self.sun,
+                ambient: self.ambient,
+                audio: self.audio_settings.clone(),
+                physics: self.physics,
+                fog: SceneFogSettings { density: self.fog_density },
+                exposure: self.exposure,
+                post_graphs: self
+                    .post_graphs
+                    .iter()
+                    .map(|k| asset_ref(k, assets))
+                    .collect(),
+                post_params: self
+                    .post_params
+                    .iter()
+                    .map(|(k, v)| {
+                        (k.strip_prefix("assets/").unwrap_or(k).to_string(), v.clone())
+                    })
+                    .collect(),
+            },
+            nodes,
+        }
+    }
+
+    /// Плоская сцена из дерева .ges: вложенность читается в parent-id
+    /// объектов; трансформы света/декалей/эмиттеров композилются с
+    /// предками (позиция = мировая); эмиттер-ребёнок меш-ноды получает
+    /// attach = id родителя. Дубли и нули id перегенерируются.
+    pub fn from_ges(doc: GesDocument, assets: &AssetRegistry) -> Result<Self, String> {
+        let version_warn = if doc.scene.version != GES_VERSION {
+            let message = format!(
+                "сцена «{}»: версия {} (ожидалась {GES_VERSION}) — читаю как текущую",
+                doc.scene.name, doc.scene.version
+            );
+            log::warn!("{message}");
+            Some(message)
+        } else {
+            None
+        };
+        let mut out = Self {
+            name: doc.scene.name.clone(),
+            camera: doc.settings.camera,
+            objects: Vec::new(),
+            lights: Vec::new(),
+            sun: doc.settings.sun,
+            ambient: doc.settings.ambient,
+            decals: Vec::new(),
+            audio: Vec::new(),
+            audio_settings: doc.settings.audio,
+            particles: Vec::new(),
+            groups: Vec::new(),
+            cameras: Vec::new(),
+            instances: Vec::new(),
+            physics: doc.settings.physics,
+            fog_density: doc.settings.fog.density,
+            exposure: doc.settings.exposure,
+            // uid-фолбэки пост-графов — тоже в сводку загрузки (заполнение
+            // после литерала: out.warnings ещё не существует).
+            post_graphs: Vec::new(),
+            post_params: doc
+                .settings
+                .post_params
+                .iter()
+                .map(|(k, v)| (asset_key(assets, &GesRef { uid: 0, path: k.clone() }), v.clone()))
+                .collect(),
+            warnings: version_warn.into_iter().collect(),
+        };
+        out.post_graphs = doc
+            .settings
+            .post_graphs
+            .iter()
+            .map(|r| asset_key_into(assets, r, &mut out.warnings))
+            .collect();
+        let mut used: HashSet<u64> = HashSet::new();
+        walk_nodes(
+            &doc.nodes,
+            Mat4::IDENTITY,
+            None,
+            None,
+            &mut used,
+            &mut out,
+            assets,
+        );
+        out.validate()?;
+        Ok(out)
+    }
+}
+
+
+/// Ссылка на ноду дерева сцены (объект или пустышка) для сборки .ges.
+pub(crate) enum SceneNodeRef {
+    Object(usize),
+    Group(usize),
+}
+
+/// Рекурсивная нода дерева (to_ges): дети — объекты И пустышки с
+/// parent = id (вложенность = иерархия).
+pub(crate) fn tree_node(
+    scene: &SceneData,
+    assets: Option<&AssetRegistry>,
+    r: SceneNodeRef,
+    emitted: &mut [bool],
+    emitted_g: &mut [bool],
+    stack: &mut HashSet<u64>,
+) -> GesNode {
+    match r {
+        SceneNodeRef::Object(i) => {
+            let o = &scene.objects[i];
+            emitted[i] = true;
+            stack.insert(o.id);
+            let mut children = Vec::new();
+            for (j, c) in scene.objects.iter().enumerate() {
+                if c.parent == Some(o.id) && !stack.contains(&c.id) {
+                    children.push(tree_node(
+                        scene,
+                        assets,
+                        SceneNodeRef::Object(j),
+                        emitted,
+                        emitted_g,
+                        stack,
+                    ));
+                }
+            }
+            for (j, g) in scene.groups.iter().enumerate() {
+                if g.parent == Some(o.id) && !stack.contains(&g.id) {
+                    children.push(tree_node(
+                        scene,
+                        assets,
+                        SceneNodeRef::Group(j),
+                        emitted,
+                        emitted_g,
+                        stack,
+                    ));
+                }
+            }
+            stack.remove(&o.id);
+            GesNode {
+                id: o.id,
+                name: o.name.clone(),
+                kind: GesKind::Mesh,
+                transform: GesTransform {
+                    pos: trim_zero3(o.pos),
+                    rot_x: trim_zero(o.rot_x),
+                    rot_y: trim_zero(o.rot_y),
+                    rot_z: trim_zero(o.rot_z),
+                    scale: trim_zero3(o.scale),
+                },
+                instance: None,
+                physics: o.physics,
+                behaviors: o.behaviors.clone(),
+                behavior_graph: o.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
+                enabled: o.enabled,
+                mesh: Some(GesMesh {
+                    source: mesh_ref(&o.mesh, assets),
+                    transparent: o.transparent,
+                    material: ges_material(&o.material, assets),
+                }),
+                light: None,
+                decal: None,
+                audio: None,
+                particles: None,
+                camera: None,
+                children,
+            }
+        }
+        SceneNodeRef::Group(j) => {
+            let g = &scene.groups[j];
+            emitted_g[j] = true;
+            stack.insert(g.id);
+            let mut children = Vec::new();
+            for (k, c) in scene.objects.iter().enumerate() {
+                if c.parent == Some(g.id) && !stack.contains(&c.id) {
+                    children.push(tree_node(
+                        scene,
+                        assets,
+                        SceneNodeRef::Object(k),
+                        emitted,
+                        emitted_g,
+                        stack,
+                    ));
+                }
+            }
+            for (k, gg) in scene.groups.iter().enumerate() {
+                if gg.parent == Some(g.id) && !stack.contains(&gg.id) {
+                    children.push(tree_node(
+                        scene,
+                        assets,
+                        SceneNodeRef::Group(k),
+                        emitted,
+                        emitted_g,
+                        stack,
+                    ));
+                }
+            }
+            stack.remove(&g.id);
+            GesNode {
+                id: g.id,
+                name: g.name.clone(),
+                kind: GesKind::Group,
+                transform: GesTransform {
+                    pos: trim_zero3(g.pos),
+                    rot_x: trim_zero(g.rot_x),
+                    rot_y: trim_zero(g.rot_y),
+                    rot_z: trim_zero(g.rot_z),
+                    scale: trim_zero3(g.scale),
+                },
+                instance: None,
+                mesh: None,
+                light: None,
+                decal: None,
+                audio: None,
+                particles: None,
+                camera: None,
+                physics: None,
+                behaviors: Vec::new(),
+                behavior_graph: None,
+                enabled: true,
+                children,
+            }
+        }
+    }
+}
+
+/// Поиск меш-ноды по id (для attach эмиттера при записи).
+/// Хост attach (эмиттер звука/частицы) по id: меш ИЛИ пустышка (этап 20).
+pub(crate) fn find_attach_host_mut(nodes: &mut [GesNode], id: u64) -> Option<&mut GesNode> {
+    for n in nodes {
+        if matches!(n.kind, GesKind::Mesh | GesKind::Group) && n.id == id {
+            return Some(n);
+        }
+        if let Some(found) = find_attach_host_mut(&mut n.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Идентификатор ноды: 0 («не задан») и дубли перегенерируются.
+pub(crate) fn take_node_id(raw: u64, used: &mut HashSet<u64>, warnings: &mut Vec<String>) -> u64 {
+    if raw == 0 {
+        return crate::asset_ids::new_uid();
+    }
+    if !used.insert(raw) {
+        let fresh = crate::asset_ids::new_uid();
+        let message = format!("сцена: дублирующийся id {raw} — нода получает {fresh}");
+        log::warn!("{message}");
+        warnings.push(message);
+        return fresh;
+    }
+    raw
+}
+
+/// Обход дерева .ges: композиция трансформ предков, раскладка по типам.
+/// `parent_obj` — id родительской ноды (для SceneObject.parent),
+/// `attach_to` — id меш-предка (для attach эмиттеров: только меш).
+pub(crate) fn walk_nodes(
+    nodes: &[GesNode],
+    parent_world: Mat4,
+    parent_obj: Option<u64>,
+    attach_to: Option<u64>,
+    used: &mut HashSet<u64>,
+    out: &mut SceneData,
+    reg: &AssetRegistry,
+) {
+    for n in nodes {
+        let id = take_node_id(n.id, used, &mut out.warnings);
+        let t = &n.transform;
+        let local = trs(
+            vec3(t.pos[0], t.pos[1], t.pos[2]),
+            vec3(t.rot_x, t.rot_y, t.rot_z),
+            vec3(t.scale[0], t.scale[1], t.scale[2]),
+        );
+        let world = parent_world * local;
+        let name = if n.name.is_empty() { "Нода".to_string() } else { n.name.clone() };
+        // Видимость (24c) хранят только меш-ноды (объекты мира); у прочих
+        // видов false из файла не выживает — предупредить автора.
+        if !n.enabled && n.kind != GesKind::Mesh {
+            let message =
+                format!("сцена: enabled: false у не-меш ноды «{name}» не поддержан — нода видима");
+            log::warn!("{message}");
+            out.warnings.push(message);
+        }
+        match n.kind {
+            GesKind::Instance => {
+                // Инстанс свёрнут: содержимое живёт в .gesp, здесь —
+                // источник, трансформ корня и патчи. Дети в файле не
+                // ожидаются (структура — в шаблоне и патчах).
+                let inst = match &n.instance {
+                    Some(i) => i.clone(),
+                    None => {
+                        let message =
+                            format!("сцена: инстанс «{name}» без раздела instance — пропущен");
+                        log::warn!("{message}");
+                        out.warnings.push(message);
+                        return;
+                    }
+                };
+                if !n.children.is_empty() {
+                    let message = format!(
+                        "сцена: инстанс «{name}» — {} детей в файле игнорируются (структура живёт в шаблоне и патчах)",
+                        n.children.len()
+                    );
+                    log::warn!("{message}");
+                    out.warnings.push(message);
+                }
+                out.instances.push(SceneInstance {
+                    id,
+                    name,
+                    transform: *t,
+                    source: inst.source,
+                    patches: inst.patches,
+                });
+            }
+            GesKind::Group => {
+                // Пустышка (этап 20): transform-only носитель детей. Дети
+                // наследуют parent И получают право attach к пустышке.
+                out.groups.push(SceneGroup {
+                    id,
+                    name,
+                    pos: t.pos,
+                    rot_x: t.rot_x,
+                    rot_y: t.rot_y,
+                    rot_z: t.rot_z,
+                    scale: t.scale,
+                    parent: parent_obj.filter(|p| *p != id),
+                });
+                walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
+            }
+            GesKind::Mesh => {
+                let mesh = match &n.mesh {
+                    Some(m) => m.clone(),
+                    None => {
+                        let message =
+                            format!("сцена: меш-нода «{name}» без раздела mesh — процедурный куб");
+                        log::warn!("{message}");
+                        out.warnings.push(message);
+                        GesMesh::default()
+                    }
+                };
+                out.objects.push(SceneObject {
+                    id,
+                    name,
+                    mesh: mesh_key_into(reg, &mesh.source, &mut out.warnings),
+                    pos: t.pos,
+                    rot_x: t.rot_x,
+                    rot_y: t.rot_y,
+                    rot_z: t.rot_z,
+                    scale: t.scale,
+                    material: scene_material(&mesh.material, reg),
+                    transparent: mesh.transparent,
+                    physics: n.physics,
+                    behaviors: n.behaviors.clone(),
+                    behavior_graph: n
+                        .behavior_graph
+                        .as_ref()
+                        .map(|t| asset_key_into(reg, t, &mut out.warnings)),
+                    enabled: n.enabled,
+                    parent: parent_obj.filter(|p| *p != id),
+                });
+                walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
+            }
+            GesKind::Light => {
+                let l = n.light.clone().unwrap_or_else(|| {
+                    let message = format!("сцена: свет-нода «{name}» без раздела light — дефолты");
+                    log::warn!("{message}");
+                    out.warnings.push(message);
+                    GesLight::default()
+                });
+                let p = world.w_axis.truncate();
+                out.lights.push(SceneLight {
+                    id,
+                    name,
+                    pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
+                    color: l.color,
+                    intensity: l.intensity,
+                    radius: l.radius,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
+            GesKind::Decal => {
+                let d = n.decal.clone().unwrap_or_else(|| {
+                    let message = format!("сцена: декаль «{name}» без раздела decal — дефолты");
+                    log::warn!("{message}");
+                    out.warnings.push(message);
+                    GesDecal::default()
+                });
+                let p = world.w_axis.truncate();
+                out.decals.push(SceneDecal {
+                    id,
+                    center: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
+                    diameter: d.diameter,
+                    color: d.color,
+                    alpha: d.alpha,
+                    roughness: d.roughness,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
+            GesKind::Audio => {
+                let a = n.audio.clone().unwrap_or_else(|| {
+                    let message = format!("сцена: эмиттер «{name}» без раздела audio — дефолты");
+                    log::warn!("{message}");
+                    out.warnings.push(message);
+                    GesAudio::default()
+                });
+                let p = if attach_to.is_some() {
+                    // Эмиттер прицеплен к мешу: храним ЛОКАЛЬНЫЙ offset —
+                    // мир берёт позицию хозяина каждый кадр, запекать её
+                    // нельзя (round-trip прыгуна бы «плавал»).
+                    vec3(t.pos[0], t.pos[1], t.pos[2])
+                } else {
+                    world.w_axis.truncate()
+                };
+                out.audio.push(SceneAudioEmitter {
+                    id,
+                    name,
+                    buffer: asset_key_into(reg, &a.buffer, &mut out.warnings),
+                    // Хозяин — только меш-предок; у света/декали/эмиттера
+                    // позиция уже запечена мировая.
+                    attach: attach_to,
+                    pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
+                    gain: a.gain,
+                    pitch: a.pitch,
+                    looping: a.looping,
+                    reference_distance: a.reference_distance,
+                    max_distance: a.max_distance,
+                    send_reverb: a.send_reverb,
+                    send_echo: a.send_echo,
+                    occlusion: a.occlusion,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
+            GesKind::Particles => {
+                let g = n.particles.clone().unwrap_or_else(|| {
+                    let message =
+                        format!("сцена: частицы «{name}» без раздела particles — дефолты");
+                    log::warn!("{message}");
+                    out.warnings.push(message);
+                    GesParticles::default()
+                });
+                let mut params = g.params;
+                params.clamp();
+                params.texture =
+                    g.texture.as_ref().map(|t| asset_key_into(reg, t, &mut out.warnings));
+                let p = if attach_to.is_some() {
+                    // Локальный offset хозяина (см. Audio) — мир берёт
+                    // его матрицу каждый кадр.
+                    vec3(t.pos[0], t.pos[1], t.pos[2])
+                } else {
+                    world.w_axis.truncate()
+                };
+                out.particles.push(SceneParticles {
+                    id,
+                    name,
+                    attach: attach_to,
+                    pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
+                    params,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
+            GesKind::Camera => {
+                // Камера (этап 21): поза — сырой локальный TRS ноды (как у
+                // объектов — без прохода через decompose, чтобы round-trip
+                // был бит-в-бит). Камеры корневые; при вложенности в файле
+                // берётся локальная поза (иерархии у камер нет). Поведение
+                // Play — в payload.
+                let g = n.camera.clone().unwrap_or_else(|| {
+                    let message = format!("сцена: камера «{name}» без раздела camera — дефолты");
+                    log::warn!("{message}");
+                    out.warnings.push(message);
+                    GesCamera::default()
+                });
+                out.cameras.push(SceneCameraNode {
+                    id,
+                    name,
+                    pos: t.pos,
+                    rot_x: t.rot_x,
+                    rot_y: t.rot_y,
+                    rot_z: t.rot_z,
+                    fov: g.fov,
+                    near: g.near,
+                    far: g.far,
+                    fly: g.fly,
+                    speed: g.speed,
+                    sensitivity: g.sensitivity,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
+        }
+    }
+}
+
+// ─── Патчи инстансов (14b): применение и дифф, авторское пространство ────
+
+use serde_yaml_ng::Value;
+
+pub(crate) fn v_f32(x: f32) -> Value {
+    Value::Number(x.into())
+}
+
+pub(crate) fn v_bool(b: bool) -> Value {
+    Value::Bool(b)
+}
+
+pub(crate) fn v_string(s: &str) -> Value {
+    Value::String(s.to_string())
+}
+
+pub(crate) fn v_f3(a: [f32; 3]) -> Value {
+    Value::Sequence(a.iter().map(|&x| v_f32(x)).collect())
+}
+
+pub(crate) fn as_f32(v: &Value) -> Option<f32> {
+    v.as_f64().map(|x| x as f32)
+}
+
+pub(crate) fn as_f3(v: &Value) -> Option<[f32; 3]> {
+    let s = v.as_sequence()?;
+    if s.len() != 3 {
+        return None;
+    }
+    Some([as_f32(&s[0])?, as_f32(&s[1])?, as_f32(&s[2])?])
+}
+
+pub(crate) fn as_string(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_string)
+}
+
+impl SceneData {
+    /// Применить патчи по порядку файла (set по чужой/удалённой ноде — warn).
+    pub fn apply_patches(&mut self, patches: &[GesPatch], reg: &AssetRegistry) {
+        for p in patches {
+            self.apply_patch(p, reg);
+        }
+    }
+
+    pub fn apply_patch(&mut self, patch: &GesPatch, reg: &AssetRegistry) {
+        match patch {
+            GesPatch::Set { node, prop, value } => {
+                self.set_entity_value(*node, prop, value, reg);
+            }
+            GesPatch::Add { node, child } => self.add_child_node(*node, child, reg),
+            GesPatch::Remove { node } => self.remove_node(*node),
+        }
+    }
+
+    /// Set: адресат ищется по id во всех типах; prop — точечный путь.
+    pub(crate) fn set_entity_value(&mut self, id: u64, prop: &str, value: &Value, reg: &AssetRegistry) {
+        if let Some(g) = self.groups.iter_mut().find(|g| g.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { g.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { g.pos = v },
+                "transform.rot_x" => if let Some(v) = as_f32(value) { g.rot_x = v },
+                "transform.rot_y" => if let Some(v) = as_f32(value) { g.rot_y = v },
+                "transform.rot_z" => if let Some(v) = as_f32(value) { g.rot_z = v },
+                "transform.scale" => if let Some(v) = as_f3(value) { g.scale = v },
+                _ => log::warn!("патч: неизвестное свойство пустышки «{prop}» (id {id})"),
+            }
+            return;
+        }
+        if let Some(o) = self.objects.iter_mut().find(|o| o.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { o.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { o.pos = v },
+                "transform.rot_x" => if let Some(v) = as_f32(value) { o.rot_x = v },
+                "transform.rot_y" => if let Some(v) = as_f32(value) { o.rot_y = v },
+                "transform.rot_z" => if let Some(v) = as_f32(value) { o.rot_z = v },
+                "transform.scale" => if let Some(v) = as_f3(value) { o.scale = v },
+                "mesh.source" => if let Some(s) = as_string(value) {
+                    o.mesh = mesh_key(reg, &GesRef { uid: 0, path: s });
+                },
+                "transparent" => if let Some(v) = value.as_bool() { o.transparent = v },
+                "enabled" => if let Some(v) = value.as_bool() { o.enabled = v },
+                "material.albedo" => if let Some(v) = as_f3(value) { o.material.albedo = v },
+                "material.roughness" => if let Some(v) = as_f32(value) { o.material.roughness = v },
+                "material.metalness" => if let Some(v) = as_f32(value) { o.material.metalness = v },
+                "material.emissive" => if let Some(v) = as_f32(value) { o.material.emissive = v },
+                "material.checker" => if let Some(v) = value.as_bool() { o.material.checker = v },
+                "material.transmission" => if let Some(v) = as_f32(value) { o.material.transmission = v },
+                "material.ior" => if let Some(v) = as_f32(value) { o.material.ior = v },
+                "material.texture" => {
+                    o.material.texture = match value {
+                        Value::Null => None,
+                        v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
+                    };
+                }
+                // Оверрайд параметра графа (SG9): число/4-массив/строка;
+                // Null снимает оверрайд (возвращает дефолт ассета).
+                p if p.starts_with("material.params.") => {
+                    let name = p.strip_prefix("material.params.").unwrap_or(p).to_string();
+                    if value.is_null() {
+                        o.material.sg_params.remove(&name);
+                    } else {
+                        match serde_yaml_ng::from_value::<SgParamValue>(value.clone()) {
+                            Ok(v) => {
+                                o.material.sg_params.insert(name, v);
+                            }
+                            Err(e) => log::warn!("патч material.params.{name}: {e}"),
+                        }
+                    }
+                }
+                // Физика — атомарный блоб (как particles.params); Null снимает.
+                "physics" => {
+                    if value.is_null() {
+                        o.physics = None;
+                    } else {
+                        match serde_yaml_ng::from_value::<GesPhysics>(value.clone()) {
+                            Ok(p) => o.physics = Some(p),
+                            Err(e) => log::warn!("патч physics: {e}"),
+                        }
+                    }
+                }
+                // Поведения — атомарный список (этап 23); Null снимает.
+                "behaviors" => {
+                    if value.is_null() {
+                        o.behaviors = Vec::new();
+                    } else {
+                        match serde_yaml_ng::from_value::<Vec<GesBehavior>>(value.clone()) {
+                            Ok(b) => o.behaviors = b,
+                            Err(e) => log::warn!("патч behaviors: {e}"),
+                        }
+                    }
+                }
+                // Визуальный скрипт (23b): путь .geb; Null снимает. uid
+                // дорисует asset_ref при записи файла.
+                "behavior_graph" => {
+                    o.behavior_graph = if value.is_null() {
+                        None
+                    } else {
+                        match serde_yaml_ng::from_value::<String>(value.clone()) {
+                            Ok(p) => Some(p),
+                            Err(e) => {
+                                log::warn!("патч behavior_graph: {e}");
+                                o.behavior_graph.clone()
+                            }
+                        }
+                    };
+                }
+                _ => log::warn!("патч: неизвестное свойство объекта «{prop}» (id {id})"),
+            }
+            return;
+        }
+        if let Some(l) = self.lights.iter_mut().find(|l| l.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { l.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { l.pos = v },
+                "light.color" => if let Some(v) = as_f3(value) { l.color = v },
+                "light.intensity" => if let Some(v) = as_f32(value) { l.intensity = v },
+                "light.radius" => if let Some(v) = as_f32(value) { l.radius = v },
+                _ => log::warn!("патч: неизвестное свойство света «{prop}» (id {id})"),
+            }
+            return;
+        }
+        if let Some(d) = self.decals.iter_mut().find(|d| d.id == id) {
+            match prop {
+                "transform.pos" => if let Some(v) = as_f3(value) { d.center = v },
+                "decal.diameter" => if let Some(v) = as_f32(value) { d.diameter = v },
+                "decal.color" => if let Some(v) = as_f3(value) { d.color = v },
+                "decal.alpha" => if let Some(v) = as_f32(value) { d.alpha = v },
+                "decal.roughness" => if let Some(v) = as_f32(value) { d.roughness = v },
+                _ => log::warn!("патч: неизвестное свойство декали «{prop}» (id {id})"),
+            }
+            return;
+        }
+        if let Some(a) = self.audio.iter_mut().find(|a| a.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { a.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { a.pos = v },
+                "audio.buffer" => if let Some(s) = as_string(value) {
+                    a.buffer = asset_key(reg, &GesRef { uid: 0, path: s });
+                },
+                "audio.gain" => if let Some(v) = as_f32(value) { a.gain = v },
+                "audio.pitch" => if let Some(v) = as_f32(value) { a.pitch = v },
+                "audio.looping" => if let Some(v) = value.as_bool() { a.looping = v },
+                "audio.reference_distance" => if let Some(v) = as_f32(value) { a.reference_distance = v },
+                "audio.max_distance" => if let Some(v) = as_f32(value) { a.max_distance = v },
+                "audio.send_reverb" => if let Some(v) = as_f32(value) { a.send_reverb = v },
+                "audio.send_echo" => if let Some(v) = as_f32(value) { a.send_echo = v },
+                "audio.occlusion" => if let Some(v) = as_f32(value) { a.occlusion = v },
+                _ => log::warn!("патч: неизвестное свойство эмиттера «{prop}» (id {id})"),
+            }
+            return;
+        }
+        if let Some(pn) = self.particles.iter_mut().find(|p| p.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { pn.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { pn.pos = v },
+                // Параметры — атомарный блоб: YAML-мапа разбирается целиком
+                // в ParticleParams (кривые/градиенты — вложенные структуры,
+                // по-полевой дифф не окупается).
+                "particles.params" => match serde_yaml_ng::from_value::<ParticleParams>(value.clone()) {
+                    Ok(mut np) => {
+                        np.clamp();
+                        pn.params = np;
+                    }
+                    Err(e) => log::warn!("патч particles.params: {e}"),
+                },
+                "particles.texture" => {
+                    pn.params.texture = match value {
+                        Value::Null => None,
+                        v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
+                    };
+                }
+                _ => log::warn!("патч: неизвестное свойство частиц «{prop}» (id {id})"),
+            }
+            return;
+        }
+        if let Some(c) = self.cameras.iter_mut().find(|c| c.id == id) {
+            match prop {
+                "name" => if let Some(s) = as_string(value) { c.name = s },
+                "transform.pos" => if let Some(v) = as_f3(value) { c.pos = v },
+                "transform.rot_x" => if let Some(v) = as_f32(value) { c.rot_x = v },
+                "transform.rot_y" => if let Some(v) = as_f32(value) { c.rot_y = v },
+                "transform.rot_z" => if let Some(v) = as_f32(value) { c.rot_z = v },
+                "camera.fov" => if let Some(v) = as_f32(value) { c.fov = v.max(1.0) },
+                "camera.near" => if let Some(v) = as_f32(value) { c.near = v.max(0.01) },
+                "camera.far" => if let Some(v) = as_f32(value) { c.far = v.max(c.near + 0.1) },
+                "camera.fly" => if let Some(v) = value.as_bool() { c.fly = v },
+                "camera.speed" => if let Some(v) = as_f32(value) { c.speed = v.max(0.0) },
+                "camera.sensitivity" => if let Some(v) = as_f32(value) { c.sensitivity = v.max(0.0) },
+                _ => log::warn!("патч: неизвестное свойство камеры «{prop}» (id {id})"),
+            }
+            return;
+        }
+        log::warn!("патч set: нода id {id} не найдена (удалена другим патчем?)");
+    }
+
+    /// Add: нода (с потомками) конвертируется тем же walk_nodes и
+    /// дописывается в плоскую структуру; parent/attach ссылаются на id
+    /// родителя в пространстве шаблона.
+    pub(crate) fn add_child_node(&mut self, parent_id: u64, child: &GesNode, reg: &AssetRegistry) {
+        let parent_kind = self.node_kind(parent_id);
+        if parent_kind.is_none() {
+            log::warn!("патч add: нода id {parent_id} не найдена — нода «{}» пропущена", child.name);
+            return;
+        }
+        let attach_to =
+            matches!(parent_kind, Some(GesKind::Mesh) | Some(GesKind::Group)).then_some(parent_id);
+        let mut added = Self {
+            name: String::new(),
+            camera: SceneCamera { orbit_radius: 0.0, height: 0.0, target: [0.0; 3] },
+            objects: Vec::new(),
+            lights: Vec::new(),
+            sun: SceneSun { dir: [0.0; 3], color: [0.0; 3], intensity: 0.0 },
+            ambient: SceneAmbient { sky: [0.0; 3], sky_gain: 0.0, ground: [0.0; 3], ground_gain: 0.0 },
+            decals: Vec::new(),
+            audio: Vec::new(),
+            audio_settings: SceneAudioSettings::default(),
+            particles: Vec::new(),
+            groups: Vec::new(),
+            cameras: Vec::new(),
+            instances: Vec::new(),
+            physics: ScenePhysicsSettings::default(),
+            fog_density: SceneFogSettings::default().density,
+            exposure: 1.0,
+            post_graphs: Vec::new(),
+            post_params: BTreeMap::new(),
+            warnings: Vec::new(),
+        };
+        let mut used = HashSet::new();
+        walk_nodes(
+            std::slice::from_ref(child),
+            Mat4::IDENTITY,
+            Some(parent_id),
+            attach_to,
+            &mut used,
+            &mut added,
+            reg,
+        );
+        self.objects.extend(added.objects);
+        self.groups.extend(added.groups);
+        self.cameras.extend(added.cameras);
+        self.lights.extend(added.lights);
+        self.decals.extend(added.decals);
+        self.audio.extend(added.audio);
+        self.particles.extend(added.particles);
+    }
+
+    /// Remove: нода + потомки (для объектов — каскад по parent;
+    /// эмиттеры и частицы, прицепленные к удаляемым мешам, тоже уходят).
+    pub(crate) fn remove_node(&mut self, id: u64) {
+        let was_structural = self.objects.iter().any(|o| o.id == id)
+            || self.groups.iter().any(|g| g.id == id);
+        if !was_structural
+            && !self.lights.iter().any(|l| l.id == id)
+            && !self.decals.iter().any(|d| d.id == id)
+            && !self.audio.iter().any(|a| a.id == id)
+            && !self.particles.iter().any(|p| p.id == id)
+            && !self.cameras.iter().any(|c| c.id == id)
+        {
+            log::warn!("патч remove: нода id {id} не найдена");
+            return;
+        }
+        // Каскад: собрать id всех потомков (объекты и пустышки).
+        let mut doomed: HashSet<u64> = HashSet::from([id]);
+        loop {
+            let mut grew = false;
+            for o in &self.objects {
+                if let Some(p) = o.parent {
+                    if doomed.contains(&p) && doomed.insert(o.id) {
+                        grew = true;
+                    }
+                }
+            }
+            for g in &self.groups {
+                if let Some(p) = g.parent {
+                    if doomed.contains(&p) && doomed.insert(g.id) {
+                        grew = true;
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let attached: Vec<u64> = self
+            .audio
+            .iter()
+            .filter(|a| a.attach.is_some_and(|h| doomed.contains(&h)))
+            .map(|a| a.id)
+            .collect();
+        doomed.extend(attached);
+        let attached_particles: Vec<u64> = self
+            .particles
+            .iter()
+            .filter(|p| p.attach.is_some_and(|h| doomed.contains(&h)))
+            .map(|p| p.id)
+            .collect();
+        doomed.extend(attached_particles);
+        self.objects.retain(|o| !doomed.contains(&o.id));
+        self.groups.retain(|g| !doomed.contains(&g.id));
+        self.lights.retain(|l| !doomed.contains(&l.id));
+        self.decals.retain(|d| !doomed.contains(&d.id));
+        self.audio.retain(|a| !doomed.contains(&a.id));
+        self.particles.retain(|p| !doomed.contains(&p.id));
+        // Камеры (этап 21): детей не имеют — каскад их не трогает, но
+        // удаляемая камера уходит как обычная нода.
+        self.cameras.retain(|c| !doomed.contains(&c.id));
+    }
+
+    /// Тип ноды по id (объекты/свет/декали/эмиттеры/частицы/камеры).
+    pub(crate) fn node_kind(&self, id: u64) -> Option<GesKind> {
+        if self.objects.iter().any(|o| o.id == id) {
+            return Some(GesKind::Mesh);
+        }
+        if self.groups.iter().any(|g| g.id == id) {
+            return Some(GesKind::Group);
+        }
+        if self.cameras.iter().any(|c| c.id == id) {
+            return Some(GesKind::Camera);
+        }
+        if self.lights.iter().any(|l| l.id == id) {
+            return Some(GesKind::Light);
+        }
+        if self.decals.iter().any(|d| d.id == id) {
+            return Some(GesKind::Decal);
+        }
+        if self.audio.iter().any(|a| a.id == id) {
+            return Some(GesKind::Audio);
+        }
+        if self.particles.iter().any(|p| p.id == id) {
+            return Some(GesKind::Particles);
+        }
+        None
+    }
+}
+

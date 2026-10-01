@@ -1,0 +1,246 @@
+//! Патчи префабов: diff_* (шаблон → «отличия»), upsert_set_patches,
+//! drop_patches_for.
+//!
+//! (этап R5: механический вынос из scene.rs без изменения логики)
+
+use super::*;
+use serde_yaml_ng::Value;
+
+/// Diff объекта с шаблонным: список отличий (prop, текущее значение).
+pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Value)> {
+    let mut d = Vec::new();
+    if t.name != c.name {
+        d.push(("name".to_string(), v_string(&c.name)));
+    }
+    if t.pos != c.pos {
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
+    }
+    if t.rot_x != c.rot_x {
+        d.push(("transform.rot_x".to_string(), v_f32(c.rot_x)));
+    }
+    if t.rot_y != c.rot_y {
+        d.push(("transform.rot_y".to_string(), v_f32(c.rot_y)));
+    }
+    if t.rot_z != c.rot_z {
+        d.push(("transform.rot_z".to_string(), v_f32(c.rot_z)));
+    }
+    if t.scale != c.scale {
+        d.push(("transform.scale".to_string(), v_f3(c.scale)));
+    }
+    if t.mesh != c.mesh {
+        d.push(("mesh.source".to_string(), v_string(&mesh_ref(&c.mesh, None).path)));
+    }
+    if t.transparent != c.transparent {
+        d.push(("transparent".to_string(), v_bool(c.transparent)));
+    }
+    let (tm, cm) = (&t.material, &c.material);
+    if tm.albedo != cm.albedo {
+        d.push(("material.albedo".to_string(), v_f3(cm.albedo)));
+    }
+    if tm.roughness != cm.roughness {
+        d.push(("material.roughness".to_string(), v_f32(cm.roughness)));
+    }
+    if tm.metalness != cm.metalness {
+        d.push(("material.metalness".to_string(), v_f32(cm.metalness)));
+    }
+    if tm.emissive != cm.emissive {
+        d.push(("material.emissive".to_string(), v_f32(cm.emissive)));
+    }
+    if tm.checker != cm.checker {
+        d.push(("material.checker".to_string(), v_bool(cm.checker)));
+    }
+    if tm.transmission != cm.transmission {
+        d.push(("material.transmission".to_string(), v_f32(cm.transmission)));
+    }
+    if tm.ior != cm.ior {
+        d.push(("material.ior".to_string(), v_f32(cm.ior)));
+    }
+    if tm.texture != cm.texture {
+        let v = match &cm.texture {
+            None => Value::Null,
+            Some(k) => v_string(&asset_ref(k, None).path),
+        };
+        d.push(("material.texture".to_string(), v));
+    }
+    // Оверрайды параметров графа (SG9): объединение ключей, отличие — патч
+    // material.params.<имя> (Null — оверрайд снят).
+    let mut keys: std::collections::BTreeSet<&String> = tm.sg_params.keys().collect();
+    keys.extend(cm.sg_params.keys());
+    for k in keys {
+        let tv = tm.sg_params.get(k);
+        let cv = cm.sg_params.get(k);
+        if tv != cv {
+            let v = match cv {
+                None => Value::Null,
+                Some(v) => serde_yaml_ng::to_value(v)
+                    .unwrap_or(Value::Null),
+            };
+            d.push((format!("material.params.{k}"), v));
+        }
+    }
+    d
+}
+
+/// Diff пустышки с шаблонной (этап 20).
+pub(crate) fn diff_group(t: &SceneGroup, c: &SceneGroup) -> Vec<(String, Value)> {
+    let mut d = Vec::new();
+    if t.name != c.name {
+        d.push(("name".to_string(), v_string(&c.name)));
+    }
+    if t.pos != c.pos {
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
+    }
+    if t.rot_x != c.rot_x {
+        d.push(("transform.rot_x".to_string(), v_f32(c.rot_x)));
+    }
+    if t.rot_y != c.rot_y {
+        d.push(("transform.rot_y".to_string(), v_f32(c.rot_y)));
+    }
+    if t.rot_z != c.rot_z {
+        d.push(("transform.rot_z".to_string(), v_f32(c.rot_z)));
+    }
+    if t.scale != c.scale {
+        d.push(("transform.scale".to_string(), v_f3(c.scale)));
+    }
+    d
+}
+
+/// Diff света с шаблонным.
+pub(crate) fn diff_light(t: &SceneLight, c: &SceneLight) -> Vec<(String, Value)> {
+    let mut d = Vec::new();
+    if t.name != c.name {
+        d.push(("name".to_string(), v_string(&c.name)));
+    }
+    if t.pos != c.pos {
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
+    }
+    if t.color != c.color {
+        d.push(("light.color".to_string(), v_f3(c.color)));
+    }
+    if t.intensity != c.intensity {
+        d.push(("light.intensity".to_string(), v_f32(c.intensity)));
+    }
+    if t.radius != c.radius {
+        d.push(("light.radius".to_string(), v_f32(c.radius)));
+    }
+    d
+}
+
+/// Diff декали с шаблонной.
+pub(crate) fn diff_decal(t: &SceneDecal, c: &SceneDecal) -> Vec<(String, Value)> {
+    let mut d = Vec::new();
+    if t.center != c.center {
+        d.push(("transform.pos".to_string(), v_f3(c.center)));
+    }
+    if t.diameter != c.diameter {
+        d.push(("decal.diameter".to_string(), v_f32(c.diameter)));
+    }
+    if t.color != c.color {
+        d.push(("decal.color".to_string(), v_f3(c.color)));
+    }
+    if t.alpha != c.alpha {
+        d.push(("decal.alpha".to_string(), v_f32(c.alpha)));
+    }
+    if t.roughness != c.roughness {
+        d.push(("decal.roughness".to_string(), v_f32(c.roughness)));
+    }
+    d
+}
+
+/// Diff эмиттера с шаблонным.
+pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(String, Value)> {
+    let mut d = Vec::new();
+    if t.name != c.name {
+        d.push(("name".to_string(), v_string(&c.name)));
+    }
+    if t.pos != c.pos {
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
+    }
+    if t.buffer != c.buffer {
+        d.push(("audio.buffer".to_string(), v_string(&asset_ref(&c.buffer, None).path)));
+    }
+    if t.gain != c.gain {
+        d.push(("audio.gain".to_string(), v_f32(c.gain)));
+    }
+    if t.pitch != c.pitch {
+        d.push(("audio.pitch".to_string(), v_f32(c.pitch)));
+    }
+    if t.looping != c.looping {
+        d.push(("audio.looping".to_string(), v_bool(c.looping)));
+    }
+    if t.reference_distance != c.reference_distance {
+        d.push(("audio.reference_distance".to_string(), v_f32(c.reference_distance)));
+    }
+    if t.max_distance != c.max_distance {
+        d.push(("audio.max_distance".to_string(), v_f32(c.max_distance)));
+    }
+    if t.send_reverb != c.send_reverb {
+        d.push(("audio.send_reverb".to_string(), v_f32(c.send_reverb)));
+    }
+    if t.send_echo != c.send_echo {
+        d.push(("audio.send_echo".to_string(), v_f32(c.send_echo)));
+    }
+    if t.occlusion != c.occlusion {
+        d.push(("audio.occlusion".to_string(), v_f32(c.occlusion)));
+    }
+    d
+}
+
+/// Diff частиц с шаблонными. Параметры — атомарно: одно отличие параметров
+/// = один set-патч с YAML-мапой params (по-полевой дифф 20+ полей не
+/// окупается; сетевой формат читается тем же serde).
+pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(String, Value)> {
+    let mut d = Vec::new();
+    if t.name != c.name {
+        d.push(("name".to_string(), v_string(&c.name)));
+    }
+    if t.pos != c.pos {
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
+    }
+    if t.params != c.params {
+        match serde_yaml_ng::to_value(&c.params) {
+            Ok(v) => d.push(("particles.params".to_string(), v)),
+            Err(e) => log::warn!("дифф частиц: сериализация params: {e}"),
+        }
+    }
+    if t.params.texture != c.params.texture {
+        let v = match &c.params.texture {
+            None => Value::Null,
+            Some(k) => v_string(&asset_ref(k, None).path),
+        };
+        d.push(("particles.texture".to_string(), v));
+    }
+    d
+}
+
+/// UpSert set-патчей одной ноды: старые set этой ноды снимаются, свежий
+/// diff дописывается; add/remove прочих нод и порядок прочих set не трогаются.
+/// Пустой diff = нода совпала с шаблоном — патчи сняты (авто-revert).
+pub(crate) fn upsert_set_patches(
+    patches: &mut Vec<GesPatch>,
+    template_id: u64,
+    diffs: Vec<(String, Value)>,
+) {
+    patches.retain(|p| match p {
+        GesPatch::Set { node, .. } => *node != template_id,
+        _ => true,
+    });
+    for (prop, value) in diffs {
+        patches.push(GesPatch::Set {
+            node: template_id,
+            prop,
+            value,
+        });
+    }
+}
+
+/// Снять все патчи, адресующие ноду (revert одной сущности).
+pub(crate) fn drop_patches_for(patches: &mut Vec<GesPatch>, template_id: u64) {
+    patches.retain(|p| match p {
+        GesPatch::Set { node, .. } | GesPatch::Remove { node } => *node != template_id,
+        GesPatch::Add { node, .. } => *node != template_id,
+    });
+}
+
+// ─── Конверсии в мир и обратно ───────────────────────────────────────────
+
