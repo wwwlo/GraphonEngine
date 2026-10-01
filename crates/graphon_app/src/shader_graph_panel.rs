@@ -448,16 +448,48 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     }
 }
 
-/// Показ окна (вызывается из run_ui после прочих окон).
+/// Показ окна из плавающей секции (этап 29): ветка дока рисуется в
+/// док-блоке ([`docked_ui`]), здесь — только плавающий режим. Окно с
+/// выбором ассета — без загруженного .gsg редактор закрывается.
 pub fn show(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
     previews: &crate::content_browser::PreviewStore,
 ) {
+    if !(session.shader_editor_open && !session.shader_editor_docked) {
+        return;
+    }
+    show_core(ui, world, session, previews, false);
+}
+
+/// Ветка дока из док-блока (этап 29): нижний док с холстом snarl.
+/// None — не прикреплён (или закрыт) и здесь не рисуется.
+pub fn docked_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &crate::content_browser::PreviewStore,
+) -> Option<egui::Rect> {
+    if !(session.shader_editor_open && session.shader_editor_docked) {
+        return None;
+    }
+    show_core(ui, world, session, previews, true)
+}
+
+/// Общее ядро: пре-логика загрузки, контейнер (док/окно), пост-логика
+/// сохранения и undo. Возвращает прямоугольник панели в доке (для пина
+/// открепления).
+fn show_core(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &crate::content_browser::PreviewStore,
+    docked: bool,
+) -> Option<egui::Rect> {
     let Some(rel) = session.shader_editing.clone() else {
         session.shader_editor_open = false;
-        return;
+        return None;
     };
     if rel.is_empty() {
         session.shader_panel.ensure_blank();
@@ -472,43 +504,34 @@ pub fn show(
     let mut changed = false;
     let mut save_requested = false;
 
-    egui::Window::new(format!("Шейдер-граф — {}", panel.name))
-        .open(&mut open)
-        .default_size([920.0, 640.0])
-        .resizable(true)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Имя:");
-                if ui.text_edit_singleline(&mut panel.name).changed() {
-                    changed = true;
-                }
-                ui.separator();
-                if ui.button("Сохранить (Ctrl+S)").clicked() {
-                    save_requested = true;
-                }
-                ui.toggle_value(&mut panel.wgsl_open, "WGSL");
-            });
-            if panel.wgsl_open {
-                let (src, err) = panel.generated();
-                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                    ui.monospace(egui::RichText::new(src).small());
-                });
-                if let Some(e) = err {
-                    ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
-                }
-                ui.separator();
+    let dock_rect = if docked {
+        let resp = egui::Panel::bottom("shader_graph_dock")
+            .resizable(true)
+            .default_size(380.0)
+            .min_size(220.0)
+            .show(ui, |ui| body_ui(ui, world, panel, &mut changed, &mut save_requested));
+        Some(resp.response.rect)
+    } else {
+        let resp = egui::Window::new(format!("Шейдер-граф — {}", panel.name))
+            .open(&mut open)
+            .default_size([920.0, 640.0])
+            .resizable(true)
+            .show(ui, |ui| body_ui(ui, world, panel, &mut changed, &mut save_requested));
+        // Пин в заголовке: прикрепить нижним доком.
+        if let Some(rect) = resp.map(|r| r.response.rect) {
+            if crate::editor::pin_overlay_ui(
+                ui,
+                "pin_shader_graph",
+                rect,
+                false,
+                "Прикрепить «Шейдер-граф» (нижний док)",
+                52.0,
+            ) {
+                session.shader_editor_docked = true;
             }
-            let style = SnarlStyle::default();
-            let mut events = Events::default();
-            let tex_names: Vec<String> = (0..world.textures.len() as u32)
-                .map(|l| world.textures.name_of(l).to_string())
-                .collect();
-            let mut viewer = GraphViewer { events: &mut events, kind: panel.kind, textures: &tex_names };
-            panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
-            if events.changed {
-                changed = true;
-            }
-        });
+        }
+        None
+    };
 
     session.shader_editor_open = open;
     if save_requested {
@@ -531,5 +554,47 @@ pub fn show(
     if changed && open {
         let after = panel.model().to_gsg_string().unwrap_or_default();
         session.push_shader_graph(rel.clone(), before, after);
+    }
+    dock_rect
+}
+
+/// Тело редактора — общее для дока и плавающего окна (этап 29).
+fn body_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    panel: &mut PanelState,
+    changed: &mut bool,
+    save_requested: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        ui.label("Имя:");
+        if ui.text_edit_singleline(&mut panel.name).changed() {
+            *changed = true;
+        }
+        ui.separator();
+        if ui.button("Сохранить (Ctrl+S)").clicked() {
+            *save_requested = true;
+        }
+        ui.toggle_value(&mut panel.wgsl_open, "WGSL");
+    });
+    if panel.wgsl_open {
+        let (src, err) = panel.generated();
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            ui.monospace(egui::RichText::new(src).small());
+        });
+        if let Some(e) = err {
+            ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
+        }
+        ui.separator();
+    }
+    let style = SnarlStyle::default();
+    let mut events = Events::default();
+    let tex_names: Vec<String> = (0..world.textures.len() as u32)
+        .map(|l| world.textures.name_of(l).to_string())
+        .collect();
+    let mut viewer = GraphViewer { events: &mut events, kind: panel.kind, textures: &tex_names };
+    panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
+    if events.changed {
+        *changed = true;
     }
 }

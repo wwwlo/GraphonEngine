@@ -23,62 +23,94 @@ const HOVER_BG: Color32 = Color32::from_rgb(0x37, 0x39, 0x3d);
 pub struct Details {
     /// Панель показана (Ctrl+I / иконка в левом верхнем углу).
     pub open: bool,
+    /// Прикреплена левым доком (этап 29); false — плавающее окно.
+    pub docked: bool,
 }
 
 impl Details {
-    /// Панель открыта по умолчанию — преемник плавающего инспектора.
+    /// Панель открыта и прикреплена по умолчанию — преемник плавающего
+    /// инспектора.
     pub fn new() -> Self {
-        Self { open: true }
+        Self { open: true, docked: true }
     }
 }
 
-/// Кадр панели «Сведения»: левый док (резервируется до гизмо и окон).
-pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    egui::Panel::left("details_panel")
+/// Кадр «Сведений» из док-блока (этап 29): левый док, вызывается ДО любых
+/// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
+pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    if !(session.details.open && session.details.docked) {
+        return None;
+    }
+    let resp = egui::Panel::left("details_panel")
         .resizable(true)
         .default_size(260.0)
         .min_size(180.0)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // Слева в углу — иконка-тоггл (Area поверх панели): отступ.
-                ui.add_space(26.0);
-                ui.label(egui::RichText::new("Сведения").strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Место под угловую иконку-переключатель (рисуется поверх).
-                    ui.add_space(26.0);
-                    // «Висячие» индексы (узел удалён) снимаются до диспетчера.
-                    session.clear_stale_selection(world);
-                    match session.anchor_slot(world).and_then(|s| {
-                        world.get_entity(s).map(|v| (s, v.id()))
-                    }) {
-                        Some((slot, id)) => {
-                            ui.small(format!("[{}] id {}", slot_index(slot), id));
-                        }
-                        None => {
-                            ui.small("нет выбора");
-                        }
-                    }
-                });
-            });
-            ui.separator();
+        .show(ui, |ui| body_ui(ui, world, session));
+    Some(resp.response.rect)
+}
 
-            // Диспетчер (этап 26): якорь любого из семи типов.
-            match session.anchor_slot(world) {
-                Some(EntitySlot::Object(idx)) => inspect_object(ui, world, idx, session),
-                Some(EntitySlot::Group(gi)) => inspect_group(ui, world, gi, session),
-                Some(EntitySlot::Light(li)) => inspect_light(ui, world, li, session),
-                Some(EntitySlot::Emitter(ei)) => inspect_emitter(ui, world, ei, session),
-                Some(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
-                Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
-                Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
+/// Плавающее окно «Сведения» (этап 29) — из плавающей секции, после Areas.
+pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    if !(session.details.open && !session.details.docked) {
+        return;
+    }
+    let mut open = session.details.open;
+    let resp = egui::Window::new("Сведения")
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(280.0)
+        .default_pos([300.0, 80.0])
+        .show(ui, |ui| body_ui(ui, world, session));
+    session.details.open = open;
+    // Пин в заголовке: прикрепить левым доком.
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        if crate::editor::pin_overlay_ui(ui, "pin_details_float", rect, false, "Прикрепить «Сведения»", 52.0) {
+            session.details.docked = true;
+        }
+    }
+}
+
+fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    ui.horizontal(|ui| {
+        // Слева в углу — иконка-тоггл (Area поверх панели): отступ.
+        ui.add_space(26.0);
+        ui.label(egui::RichText::new("Сведения").strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Место под угловую иконку-переключатель и пин открепления
+            // (рисуются поверх; в доке — шире).
+            ui.add_space(if session.details.docked { 40.0 } else { 26.0 });
+            // «Висячие» индексы (узел удалён) снимаются до диспетчера.
+            session.clear_stale_selection(world);
+            match session.anchor_slot(world).and_then(|s| {
+                world.get_entity(s).map(|v| (s, v.id()))
+            }) {
+                Some((slot, id)) => {
+                    ui.small(format!("[{}] id {}", slot_index(slot), id));
+                }
                 None => {
-                    ui.add_space(8.0);
-                    ui.small("Выберите объект —");
-                    ui.small("ЛКМ по вьюпорту или");
-                    ui.small("строка в «Иерархии».");
+                    ui.small("нет выбора");
                 }
             }
         });
+    });
+    ui.separator();
+
+    // Диспетчер (этап 26): якорь любого из семи типов.
+    match session.anchor_slot(world) {
+        Some(EntitySlot::Object(idx)) => inspect_object(ui, world, idx, session),
+        Some(EntitySlot::Group(gi)) => inspect_group(ui, world, gi, session),
+        Some(EntitySlot::Light(li)) => inspect_light(ui, world, li, session),
+        Some(EntitySlot::Emitter(ei)) => inspect_emitter(ui, world, ei, session),
+        Some(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
+        Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
+        Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
+        None => {
+            ui.add_space(8.0);
+            ui.small("Выберите объект —");
+            ui.small("ЛКМ по вьюпорту или");
+            ui.small("строка в «Иерархии».");
+        }
+    }
 }
 
 /// Индекс сущности внутри слота — для заголовка панели.

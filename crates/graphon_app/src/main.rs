@@ -139,6 +139,9 @@ struct App {
     settings: graphon_app::editor_settings::EditorSettings,
     /// Таймер дифф-сохранения настроек (не чаще раза в ~2 с).
     settings_check: Instant,
+    /// Режим Play в заголовке с прошлого кадра: клик по тулбару меняет
+    /// `world.playing` мимо F5/Esc-обработчиков — титул обновляем из кадра.
+    last_title_playing: Option<bool>,
 }
 
 impl App {
@@ -203,6 +206,7 @@ impl App {
             )),
             settings,
             settings_check: Instant::now(),
+            last_title_playing: None,
         }
     }
 
@@ -361,6 +365,13 @@ impl App {
             self.game_input.end_frame();
         }
         self.world.update(dt);
+
+        // Титул отражает вход/выход из Play и при клике по кнопке тулбара
+        // (не только по F5/Esc): сверяем с прошлым кадром.
+        if self.last_title_playing != Some(self.world.playing) {
+            self.last_title_playing = Some(self.world.playing);
+            self.update_title();
+        }
 
         // Авто-серия фототеста: тик по кадрам главного цикла.
         let (seq_photo, seq_done) = self.photo_seq_tick();

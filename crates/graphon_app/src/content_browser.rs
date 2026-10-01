@@ -584,6 +584,10 @@ struct DragAsset {
 pub struct Browser {
     /// Панель показана (Ctrl+B; F1 прячет весь UI — см. session.visible).
     pub open: bool,
+    /// Прикреплена нижним доком (этап 29); false — плавающее окно.
+    /// По умолчанию true — выставляется при создании сессии
+    /// (EditorUi::new; derive(Default) даёт false, как у прочих окон).
+    pub docked: bool,
     /// Показанная папка (rel от корня; "" — корень, [`BUILTIN_REL`] —
     /// процедурные меши).
     cwd: String,
@@ -813,159 +817,59 @@ pub fn is_gem(path: &Path) -> bool {
 
 // ─── Отрисовка панели ────────────────────────────────────────────────────
 
-/// Кадр Content Browser. Вызывается из `EditorUi::build` с корневым `Ui`
-/// до гизмо и окон — панель резервирует нижнюю полосу, плавающие окна
+/// Кадр Content Browser (этап 29): нижний док из док-блока или плавающее
+/// окно из плавающей секции — по `session.browser.docked`.
+/// Панель резервирует нижнюю полосу до гизмо и окон, плавающие окна
 /// ложатся поверх.
-pub fn browser_ui(
+/// Кадр браузера из док-блока (этап 29): нижний док, вызывается ДО любых
+/// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
+pub fn browser_docked_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+) -> Option<egui::Rect> {
+    if !(session.browser.open && session.browser.docked) {
+        return None;
+    }
+    session.browser.ensure_listing();
+    let resp = egui::Panel::bottom("content_browser")
+        .resizable(true)
+        .default_size(260.0)
+        .min_size(150.0)
+        .show(ui, |ui| browser_body_ui(ui, world, session, previews));
+    browser_drop_zone_ui(ui, resp.response.rect.top(), session);
+    rename_popup(ui, world, session);
+    Some(resp.response.rect)
+}
+
+/// Плавающее окно «Ассеты» (этап 29) — из плавающей секции, после Areas.
+pub fn browser_float_ui(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) {
+    if !(session.browser.open && !session.browser.docked) {
+        return;
+    }
     session.browser.ensure_listing();
+    let mut open = session.browser.open;
+    let resp = egui::Window::new("Ассеты")
+        .open(&mut open)
+        .collapsible(false)
+        .default_size([720.0, 420.0])
+        .default_pos([420.0, 240.0])
+        .show(ui, |ui| browser_body_ui(ui, world, session, previews));
+    session.browser.open = open;
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        browser_drop_zone_ui(ui, rect.top(), session);
+    }
+    rename_popup(ui, world, session);
+}
 
-    let panel = egui::Panel::bottom("content_browser")
-        .resizable(true)
-        .default_size(260.0)
-        .min_size(150.0)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // Импорт — синхронный диалог, как у загрузки сцены: кадры
-                // рендер-потока приостанавливаются, после закрытия цикл идёт.
-                // (Та же кнопка дублируется в футере «Иерархии».)
-                if ui.button("Импорт").clicked() {
-                    import_dialog(world, session);
-                }
-                if ui.button("Обновить").clicked() {
-                    session.browser.invalidate();
-                }
-                ui.separator();
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut session.browser.search)
-                        .desired_width(130.0)
-                        .hint_text("Поиск…"),
-                );
-                if search.changed() {
-                    session.browser.listing = None;
-                }
-                // Сохранить поиск (этап 15e) — активен при непустой строке.
-                if !session.browser.search.trim().is_empty()
-                    && ui
-                        .button("Сохранить поиск")
-                        .on_hover_text("Сохранить запрос в «Избранное»")
-                        .clicked()
-                    {
-                        let query = session.browser.search.trim().to_string();
-                        let kinds = session.browser.filters.enabled_names();
-                        session.browser.settings.upsert_search(
-                            crate::editor_settings::SavedSearch {
-                                name: query.clone(),
-                                query,
-                                kinds,
-                            },
-                        );
-                        session.browser.settings.save();
-                    }
-                ui.separator();
-                // Чипы фильтра по типам (Unigine-стиль, мультивыбор).
-                for (label, field) in [
-                    ("Меши", 0u8),
-                    ("Текстуры", 1),
-                    ("Сцены", 2),
-                    ("Префабы", 3),
-                    ("Звук", 4),
-                    ("Скелеты", 5),
-                ] {
-                    let mut on = match field {
-                        0 => session.browser.filters.mesh,
-                        1 => session.browser.filters.texture,
-                        2 => session.browser.filters.scene,
-                        3 => session.browser.filters.prefab,
-                        4 => session.browser.filters.sound,
-                        _ => session.browser.filters.skeleton,
-                    };
-                    if ui.toggle_value(&mut on, label).changed() {
-                        match field {
-                            0 => session.browser.filters.mesh = on,
-                            1 => session.browser.filters.texture = on,
-                            2 => session.browser.filters.scene = on,
-                            3 => session.browser.filters.prefab = on,
-                            4 => session.browser.filters.sound = on,
-                            _ => session.browser.filters.skeleton = on,
-                        }
-                        session.browser.listing = None;
-                    }
-                }
-                ui.separator();
-                let cwd = session.browser.cwd.clone();
-                let crumbs = if cwd == BUILTIN_REL {
-                    format!("{ROOT} › Встроенные")
-                } else if cwd == FAVORITES_REL {
-                    "★ Избранное".to_string()
-                } else if cwd.is_empty() {
-                    ROOT.to_string()
-                } else {
-                    format!("{ROOT} › {}", cwd.replace('/', " › "))
-                };
-                ui.label(crumbs);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Панель «Параметры ассета» (этап 15e).
-                    ui.toggle_value(&mut session.browser.params_open, "⚙")
-                        .on_hover_text("Параметры выделенного ассета");
-                    ui.small(format!(
-                        "Меши {} · Текстуры {}",
-                        world.meshes.len(),
-                        world.textures.len()
-                    ));
-                });
-            });
-            ui.separator();
-
-            // Панель параметров справа (этап 15e) — перед центральной
-            // частью, как дерево слева.
-            if session.browser.params_open {
-                egui::Panel::right("content_browser_params")
-                    .resizable(true)
-                    .default_size(250.0)
-                    .min_size(180.0)
-                    .show(ui, |ui| {
-                        params_ui(ui, world, session, previews);
-                    });
-            }
-
-            // Дерево слева, сетка — всё остальное.
-            egui::Panel::left("content_browser_tree")
-                .resizable(true)
-                .default_size(190.0)
-                .min_size(110.0)
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                        tree_ui(ui, world, session);
-                    });
-                });
-
-            egui::CentralPanel::no_frame()
-                .show(ui, |ui| {
-                    let entries = session.browser.listing.clone().unwrap_or_default();
-                    let search_active = !session.browser.search.trim().is_empty();
-                    let cwd = session.browser.cwd.clone();
-                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if !search_active && cwd == BUILTIN_REL {
-                                builtin_tiles(ui, world, session, previews);
-                            } else {
-                                for e in &entries {
-                                    entry_tiles(ui, world, session, previews, e);
-                                }
-                            }
-                        });
-                    });
-                });
-        });
-
-    // Граница «панель / вьюпорт» для дропа DnD + подсветка зоны приема.
-    let panel_top = panel.response.rect.top();
+/// Граница «панель / вьюпорт» для дропа DnD + подсветка зоны приема.
+fn browser_drop_zone_ui(ui: &mut egui::Ui, panel_top: f32, session: &mut EditorSession) {
     session.browser.panel_top = Some(panel_top);
     if egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
         let ctx = ui.ctx().clone();
@@ -974,8 +878,150 @@ pub fn browser_ui(
         let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("cb_dnd_zone")));
         painter.rect_stroke(viewport, 0.0, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
     }
-    // Попап переименования файла (DB1).
-    rename_popup(ui, world, session);
+}
+
+/// Тело браузера — общее для дока и плавающего окна (этап 29).
+fn browser_body_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+) {
+    ui.horizontal(|ui| {
+        // Импорт — синхронный диалог, как у загрузки сцены: кадры
+        // рендер-потока приостанавливаются, после закрытия цикл идёт.
+        // (Та же кнопка дублируется в футере «Иерархии».)
+        if ui.button("Импорт").clicked() {
+            import_dialog(world, session);
+        }
+        if ui.button("Обновить").clicked() {
+            session.browser.invalidate();
+        }
+        ui.separator();
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut session.browser.search)
+                .desired_width(130.0)
+                .hint_text("Поиск…"),
+        );
+        if search.changed() {
+            session.browser.listing = None;
+        }
+        // Сохранить поиск (этап 15e) — активен при непустой строке.
+        if !session.browser.search.trim().is_empty()
+            && ui
+                .button("Сохранить поиск")
+                .on_hover_text("Сохранить запрос в «Избранное»")
+                .clicked()
+            {
+                let query = session.browser.search.trim().to_string();
+                let kinds = session.browser.filters.enabled_names();
+                session.browser.settings.upsert_search(
+                    crate::editor_settings::SavedSearch {
+                        name: query.clone(),
+                        query,
+                        kinds,
+                    },
+                );
+                session.browser.settings.save();
+            }
+        ui.separator();
+        // Чипы фильтра по типам (Unigine-стиль, мультивыбор).
+        for (label, field) in [
+            ("Меши", 0u8),
+            ("Текстуры", 1),
+            ("Сцены", 2),
+            ("Префабы", 3),
+            ("Звук", 4),
+            ("Скелеты", 5),
+        ] {
+            let mut on = match field {
+                0 => session.browser.filters.mesh,
+                1 => session.browser.filters.texture,
+                2 => session.browser.filters.scene,
+                3 => session.browser.filters.prefab,
+                4 => session.browser.filters.sound,
+                _ => session.browser.filters.skeleton,
+            };
+            if ui.toggle_value(&mut on, label).changed() {
+                match field {
+                    0 => session.browser.filters.mesh = on,
+                    1 => session.browser.filters.texture = on,
+                    2 => session.browser.filters.scene = on,
+                    3 => session.browser.filters.prefab = on,
+                    4 => session.browser.filters.sound = on,
+                    _ => session.browser.filters.skeleton = on,
+                }
+                session.browser.listing = None;
+            }
+        }
+        ui.separator();
+        let cwd = session.browser.cwd.clone();
+        let crumbs = if cwd == BUILTIN_REL {
+            format!("{ROOT} › Встроенные")
+        } else if cwd == FAVORITES_REL {
+            "★ Избранное".to_string()
+        } else if cwd.is_empty() {
+            ROOT.to_string()
+        } else {
+            format!("{ROOT} › {}", cwd.replace('/', " › "))
+        };
+        ui.label(crumbs);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Пин прикрепления/открепления (этап 29) — правый край.
+            crate::editor::pin_button_ui(ui, &mut session.browser.docked, "Ассеты");
+            // Панель «Параметры ассета» (этап 15e).
+            ui.toggle_value(&mut session.browser.params_open, "⚙")
+                .on_hover_text("Параметры выделенного ассета");
+            ui.small(format!(
+                "Меши {} · Текстуры {}",
+                world.meshes.len(),
+                world.textures.len()
+            ));
+        });
+    });
+    ui.separator();
+
+    // Панель параметров справа (этап 15e) — перед центральной
+    // частью, как дерево слева.
+    if session.browser.params_open {
+        egui::Panel::right("content_browser_params")
+            .resizable(true)
+            .default_size(250.0)
+            .min_size(180.0)
+            .show(ui, |ui| {
+                params_ui(ui, world, session, previews);
+            });
+    }
+
+    // Дерево слева, сетка — всё остальное.
+    egui::Panel::left("content_browser_tree")
+        .resizable(true)
+        .default_size(190.0)
+        .min_size(110.0)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                tree_ui(ui, world, session);
+            });
+        });
+
+    egui::CentralPanel::no_frame()
+        .show(ui, |ui| {
+            let entries = session.browser.listing.clone().unwrap_or_default();
+            let search_active = !session.browser.search.trim().is_empty();
+            let cwd = session.browser.cwd.clone();
+            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if !search_active && cwd == BUILTIN_REL {
+                        builtin_tiles(ui, world, session, previews);
+                    } else {
+                        for e in &entries {
+                            entry_tiles(ui, world, session, previews, e);
+                        }
+                    }
+                });
+            });
+        });
 }
 
 /// Строка дерева как цель переноса (DB1): пока над ней висит груз из

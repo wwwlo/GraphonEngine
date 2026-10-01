@@ -53,9 +53,10 @@ impl Default for WindowPrefs {
     }
 }
 
-/// Состояние панелей и окон UI (этап 27): флаги открытости, поиски,
-/// раскрытые деревья, фильтры типов. Позиции/размеры плавающих окон egui
-/// не сохраняются (egui persistence выключен) — только флаги.
+/// Состояние панелей и окон UI (этапы 27 и 29): флаги открытости,
+/// прикрепление окон к сторонам экрана, поиски, раскрытые деревья, фильтры
+/// типов. Позиции/размеры плавающих окон egui не сохраняются (egui
+/// persistence выключен) — только флаги.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct UiPrefs {
     /// Весь UI редактора показан (F1).
@@ -89,6 +90,31 @@ pub struct UiPrefs {
     pub shader_editor_open: bool,
     #[serde(default)]
     pub behavior_editor_open: bool,
+    /// Прикрепление к стороне экрана (этап 29): true — док-панель, false —
+    /// плавающее окно. Три классических дока прикреплены по умолчанию,
+    /// бывшие плавающие окна — нет.
+    #[serde(default = "default_true")]
+    pub details_docked: bool,
+    #[serde(default = "default_true")]
+    pub outliner_docked: bool,
+    #[serde(default = "default_true")]
+    pub browser_docked: bool,
+    #[serde(default)]
+    pub main_docked: bool,
+    #[serde(default)]
+    pub history_docked: bool,
+    #[serde(default)]
+    pub lights_docked: bool,
+    #[serde(default)]
+    pub sound_docked: bool,
+    #[serde(default)]
+    pub anim_docked: bool,
+    #[serde(default)]
+    pub particles_docked: bool,
+    #[serde(default)]
+    pub shader_editor_docked: bool,
+    #[serde(default)]
+    pub behavior_editor_docked: bool,
     /// Поиск и раскрытые узлы дерева «Иерархии» (сортированный список).
     #[serde(default)]
     pub outliner_search: String,
@@ -126,6 +152,17 @@ impl Default for UiPrefs {
             particles_open: false,
             shader_editor_open: false,
             behavior_editor_open: false,
+            details_docked: true,
+            outliner_docked: true,
+            browser_docked: true,
+            main_docked: false,
+            history_docked: false,
+            lights_docked: false,
+            sound_docked: false,
+            anim_docked: false,
+            particles_docked: false,
+            shader_editor_docked: false,
+            behavior_editor_docked: false,
             outliner_search: String::new(),
             outliner_expanded: Vec::new(),
             browser_cwd: String::new(),
@@ -432,6 +469,12 @@ mod tests {
         s.ui.browser_expanded = vec!["meshes".into()];
         s.ui.browser_filters.texture = false;
         s.ui.browser_filters.sound = false;
+        // Прикрепление окон (этап 29): плавающее → док и обратно.
+        s.ui.details_docked = false;
+        s.ui.main_docked = true;
+        s.ui.sound_docked = true;
+        s.ui.particles_docked = true;
+        s.ui.behavior_editor_docked = true;
         s.viewport.show_grid = false;
         s.viewport.grid_step = 0.5;
         s.viewport.show_icons = false;
@@ -454,6 +497,19 @@ mod tests {
         assert_eq!(loaded.window.size, [1280, 720]);
         assert!(loaded.ui.visible && loaded.ui.main_open && loaded.ui.details_open);
         assert!(!loaded.ui.browser_open, "браузер закрыт по умолчанию");
+        // Этап 29: классические доки прикреплены, окна — плавают.
+        assert!(loaded.ui.details_docked && loaded.ui.outliner_docked && loaded.ui.browser_docked);
+        assert!(
+            !loaded.ui.main_docked
+                && !loaded.ui.history_docked
+                && !loaded.ui.lights_docked
+                && !loaded.ui.sound_docked
+                && !loaded.ui.anim_docked
+                && !loaded.ui.particles_docked
+                && !loaded.ui.shader_editor_docked
+                && !loaded.ui.behavior_editor_docked,
+            "плавающие окна по умолчанию не прикреплены"
+        );
         assert!(loaded.viewport.show_grid);
     }
 

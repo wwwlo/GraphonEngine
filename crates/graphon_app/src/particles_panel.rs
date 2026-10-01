@@ -6,7 +6,6 @@
 //! + выбор — по образцу окна «Анимация» (anim_object). Данные, которые
 //! нужны виджетам из мира (имена текстур), собираются ДО mut-заёма.
 
-use egui::Context;
 use glam::vec3;
 
 use crate::editor::EditorSession;
@@ -19,16 +18,44 @@ use crate::world::World;
 /// Максимальное число ключей одной кривой (редактор ограничивает).
 const MAX_KEYS: usize = 8;
 
-/// Кадр панели: окно + правки. Плавающее окно — не док-панель, в
-/// рантайме рисуется ПОСЛЕ всех доков (см. run_ui).
-pub fn window_ui(ctx: &Context, world: &mut World, session: &mut EditorSession) {
+/// Кадр панели из док-блока (этап 29): правый док, вызывается ДО любых
+/// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
+pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    if !(session.particles_open && session.particles_docked) {
+        return None;
+    }
+    let resp = egui::Panel::right("particles_dock")
+        .resizable(true)
+        .default_size(300.0)
+        .min_size(200.0)
+        .show(ui, |ui| body_ui(ui, world, session));
+    Some(resp.response.rect)
+}
+
+/// Плавающее окно (этап 29) — из плавающей секции, после Areas.
+pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    if !(session.particles_open && !session.particles_docked) {
+        return;
+    }
     let mut open = session.particles_open;
-    egui::Window::new("Частицы")
+    let resp = egui::Window::new("Частицы")
         .open(&mut open)
         .collapsible(false)
         .default_width(300.0)
         .default_pos([860.0, 380.0])
-        .show(ctx, |ui| {
+        .show(ui, |ui| body_ui(ui, world, session));
+    session.particles_open = open;
+    // Пин в заголовке: прикрепить правым доком.
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        if crate::editor::pin_overlay_ui(ui, "pin_particles", rect, false, "Прикрепить «Частицы» (правый док)", 52.0) {
+            session.particles_docked = true;
+        }
+    }
+}
+
+/// Тело панели — общее для дока и плавающего окна (этап 29).
+fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    {
             let (_, alive) = world.particle_stats();
             ui.label(format!(
                 "Систем {} (кап 16) · живых частиц {alive}",
@@ -292,8 +319,7 @@ pub fn window_ui(ctx: &Context, world: &mut World, session: &mut EditorSession) 
                 world.touch();
                 session.push_particles(idx, before, world.particles[idx].clone());
             }
-        });
-    session.particles_open = open;
+    }
 }
 
 // ─── Поля кривых и градиентов ────────────────────────────────────────────

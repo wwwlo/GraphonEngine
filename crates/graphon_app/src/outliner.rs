@@ -31,6 +31,8 @@ const HOVER_BG: Color32 = Color32::from_rgb(0x37, 0x39, 0x3d);
 pub struct Outliner {
     /// Панель показана (Ctrl+H / иконка в правом верхнем углу).
     pub open: bool,
+    /// Прикреплена правым доком (этап 29); false — плавающее окно.
+    pub docked: bool,
     /// Фильтр по подстроке имени.
     search: String,
     /// Раскрытые узлы (по имени; при активном фильтре дерево раскрыто).
@@ -40,10 +42,10 @@ pub struct Outliner {
 }
 
 impl Outliner {
-    /// Панель открыта по умолчанию — преемник всегда видимого окна
-    /// «Объекты».
+    /// Панель открыта и прикреплена по умолчанию — преемник всегда
+    /// видимого окна «Объекты».
     pub fn new() -> Self {
-        Self { open: true, ..Default::default() }
+        Self { open: true, docked: true, ..Default::default() }
     }
 
     /// Строка поиска — снапшот настроек редактора (этап 27).
@@ -160,154 +162,183 @@ fn matches_filter(name: &str, query: &str) -> bool {
 
 // ─── Отрисовка ───────────────────────────────────────────────────────────
 
-/// Кадр панели «Иерархия»: правый док (резервируется до гизмо и окон).
-pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    egui::Panel::right("outliner_panel")
+/// Кадр «Иерархии» из док-блока (этап 29): правый док, вызывается ДО любых
+/// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
+pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    if !(session.outliner.open && session.outliner.docked) {
+        return None;
+    }
+    let resp = egui::Panel::right("outliner_panel")
         .resizable(true)
         .default_size(250.0)
         .min_size(160.0)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Иерархия").strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Место под угловую иконку-переключатель (рисуется поверх).
-                    ui.add_space(26.0);
-                    ui.small(format!("{} об.", world.instances.len()));
-                });
-            });
-            ui.add(
-                egui::TextEdit::singleline(&mut session.outliner.search)
-                    .desired_width(ui.available_width())
-                    .hint_text("Фильтр…"),
-            );
-            ui.separator();
+        .show(ui, |ui| body_ui(ui, world, session));
+    Some(resp.response.rect)
+}
 
-            // Футер кнопок — нижняя полоса панели (резервируется ДО дерева,
-            // иначе ScrollArea выталкивает его за нижний край).
-            egui::Panel::bottom("outliner_footer").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    // Точка спавна — центр вьюпорта (физ. пиксели, кадр build()).
-                    let (w, h) = session.browser.win_px;
-                    let viewport_px = (w.max(1.0), h.max(1.0));
-                    if ui.button("＋Куб").clicked() {
-                        session.add_object(world, viewport_px, "cube");
-                    }
-                    if ui.button("＋Сфера").clicked() {
-                        session.add_object(world, viewport_px, "sphere");
-                    }
-                    if ui.button("＋Пол").clicked() {
-                        session.add_object(world, viewport_px, "plane");
-                    }
-                    // Пустышка (этап 20): transform-only носитель детей.
-                    if ui
-                        .button("＋Пустышка")
-                        .on_hover_text("Узел-группа: несёт детей, ничего не рисует")
-                        .clicked()
-                    {
-                        session.add_group(world, viewport_px);
-                    }
-                    // Камера (этап 21): игровая камера — Play рендерит из неё.
-                    if ui
-                        .button("＋Камера")
-                        .on_hover_text("Игровая камера: поза, проекция, поведение Play")
-                        .clicked()
-                    {
-                        session.add_camera(world, viewport_px);
-                    }
-                    // Свет и декаль (этап 24c): под прицелом, одна undo.
-                    if ui
-                        .button("＋Свет")
-                        .on_hover_text("Точечный огонь под прицелом, 1.8 м над землёй")
-                        .clicked()
-                    {
-                        session.add_light(world, viewport_px);
-                    }
-                    if ui
-                        .button("＋Декаль")
-                        .on_hover_text("Пятно на земле под прицелом")
-                        .clicked()
-                    {
-                        session.add_decal(world, viewport_px);
-                    }
-                    // Тот же импорт, что в Content Browser: glTF/GLB/.blend
-                    // копируются в assets/ и попадают в библиотеки мира.
-                    if ui
-                        .button("📂 Импорт")
-                        .on_hover_text("Импорт мешей (glTF, blend) в ассеты")
-                        .clicked()
-                    {
-                        crate::content_browser::import_dialog(world, session);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let has_sel = session.selected.is_some()
-                        || session.selected_group.is_some()
-                        || session.selected_camera.is_some();
-                    if ui
-                        .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
-                        .on_disabled_hover_text("нет выделения")
-                        .clicked()
-                    {
-                        session.duplicate_selected(world);
-                    }
-                    if ui
-                        .add_enabled(has_sel, egui::Button::new("🗑 Удалить"))
-                        .on_disabled_hover_text("нет выделения")
-                        .clicked()
-                    {
-                        session.delete_selected(world);
-                    }
-                });
-            });
+/// Плавающее окно «Иерархия» (этап 29) — из плавающей секции, после Areas.
+pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    if !(session.outliner.open && !session.outliner.docked) {
+        return;
+    }
+    let mut open = session.outliner.open;
+    let resp = egui::Window::new("Иерархия")
+        .open(&mut open)
+        .collapsible(false)
+        .default_size([300.0, 420.0])
+        .default_pos([950.0, 200.0])
+        .show(ui, |ui| body_ui(ui, world, session));
+    session.outliner.open = open;
+    // Пин в заголовке: прикрепить правым доком.
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        if crate::editor::pin_overlay_ui(ui, "pin_outliner_float", rect, false, "Прикрепить «Иерархию»", 52.0) {
+            session.outliner.docked = true;
+        }
+    }
+}
 
-            // Единый плоский список: объекты, затем пустышки (этап 20).
-            let mut flat: Vec<FlatNode> = world
-                .instances
-                .iter()
-                .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
-                .collect();
-            for i in 0..world.instances.len() {
-                flat[i].node = OutNode::Object(i);
-            }
-            for (i, g) in world.groups.iter().enumerate() {
-                flat.push(FlatNode { node: OutNode::Group(i), id: g.id, parent: g.parent });
-            }
-            let (roots, children) = build_tree(&flat);
-            let query = session.outliner.search.trim().to_lowercase();
-            let searching = !query.is_empty();
-
-            egui::CentralPanel::no_frame().show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    for &r in &roots {
-                        draw_node(ui, world, session, &flat, &children, r, 0, &query, searching);
-                    }
-                    // Камеры (этап 21): корневые сущности вне иерархии —
-                    // отдельным списком под деревом. Имена снимаются до
-                    // мутабельного заёма world в draw_camera_row.
-                    let camera_names: Vec<(usize, String)> = world
-                        .cameras
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, c)| matches_filter(&c.name, &query))
-                        .map(|(i, c)| (i, c.name.clone()))
-                        .collect();
-                    for (ci, _) in camera_names {
-                        draw_camera_row(ui, world, session, ci);
-                    }
-                    // Пустое место под деревом: клик — снять выделение.
-                    // (Дроп сюда = открепление: строка-источник получает
-                    // drag_stopped с drop_target = None и зовёт set_parent(None).)
-                    let resp = ui
-                        .allocate_response(vec2(ui.available_width(), 48.0), Sense::click());
-                    if resp.clicked() {
-                        session.selected = None;
-                        session.selected_group = None;
-                        session.selected_camera = None;
-                        session.extra_selected.clear();
-                    }
-                });
-            });
+fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Иерархия").strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Место под угловую иконку-переключатель и пин открепления
+            // (рисуются поверх; в доке — шире).
+            ui.add_space(if session.outliner.docked { 52.0 } else { 26.0 });
+            ui.small(format!("{} об.", world.instances.len()));
         });
+    });
+    ui.add(
+        egui::TextEdit::singleline(&mut session.outliner.search)
+            .desired_width(ui.available_width())
+            .hint_text("Фильтр…"),
+    );
+    ui.separator();
+
+    // Футер кнопок — нижняя полоса панели (резервируется ДО дерева,
+    // иначе ScrollArea выталкивает его за нижний край).
+    egui::Panel::bottom("outliner_footer").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            // Точка спавна — центр вьюпорта (физ. пиксели, кадр build()).
+            let (w, h) = session.browser.win_px;
+            let viewport_px = (w.max(1.0), h.max(1.0));
+            if ui.button("＋Куб").clicked() {
+                session.add_object(world, viewport_px, "cube");
+            }
+            if ui.button("＋Сфера").clicked() {
+                session.add_object(world, viewport_px, "sphere");
+            }
+            if ui.button("＋Пол").clicked() {
+                session.add_object(world, viewport_px, "plane");
+            }
+            // Пустышка (этап 20): transform-only носитель детей.
+            if ui
+                .button("＋Пустышка")
+                .on_hover_text("Узел-группа: несёт детей, ничего не рисует")
+                .clicked()
+            {
+                session.add_group(world, viewport_px);
+            }
+            // Камера (этап 21): игровая камера — Play рендерит из неё.
+            if ui
+                .button("＋Камера")
+                .on_hover_text("Игровая камера: поза, проекция, поведение Play")
+                .clicked()
+            {
+                session.add_camera(world, viewport_px);
+            }
+            // Свет и декаль (этап 24c): под прицелом, одна undo.
+            if ui
+                .button("＋Свет")
+                .on_hover_text("Точечный огонь под прицелом, 1.8 м над землёй")
+                .clicked()
+            {
+                session.add_light(world, viewport_px);
+            }
+            if ui
+                .button("＋Декаль")
+                .on_hover_text("Пятно на земле под прицелом")
+                .clicked()
+            {
+                session.add_decal(world, viewport_px);
+            }
+            // Тот же импорт, что в Content Browser: glTF/GLB/.blend
+            // копируются в assets/ и попадают в библиотеки мира.
+            if ui
+                .button("📂 Импорт")
+                .on_hover_text("Импорт мешей (glTF, blend) в ассеты")
+                .clicked()
+            {
+                crate::content_browser::import_dialog(world, session);
+            }
+        });
+        ui.horizontal(|ui| {
+            let has_sel = session.selected.is_some()
+                || session.selected_group.is_some()
+                || session.selected_camera.is_some();
+            if ui
+                .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
+                .on_disabled_hover_text("нет выделения")
+                .clicked()
+            {
+                session.duplicate_selected(world);
+            }
+            if ui
+                .add_enabled(has_sel, egui::Button::new("🗑 Удалить"))
+                .on_disabled_hover_text("нет выделения")
+                .clicked()
+            {
+                session.delete_selected(world);
+            }
+        });
+    });
+
+    // Единый плоский список: объекты, затем пустышки (этап 20).
+    let mut flat: Vec<FlatNode> = world
+        .instances
+        .iter()
+        .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
+        .collect();
+    for i in 0..world.instances.len() {
+        flat[i].node = OutNode::Object(i);
+    }
+    for (i, g) in world.groups.iter().enumerate() {
+        flat.push(FlatNode { node: OutNode::Group(i), id: g.id, parent: g.parent });
+    }
+    let (roots, children) = build_tree(&flat);
+    let query = session.outliner.search.trim().to_lowercase();
+    let searching = !query.is_empty();
+
+    egui::CentralPanel::no_frame().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for &r in &roots {
+                draw_node(ui, world, session, &flat, &children, r, 0, &query, searching);
+            }
+            // Камеры (этап 21): корневые сущности вне иерархии —
+            // отдельным списком под деревом. Имена снимаются до
+            // мутабельного заёма world в draw_camera_row.
+            let camera_names: Vec<(usize, String)> = world
+                .cameras
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| matches_filter(&c.name, &query))
+                .map(|(i, c)| (i, c.name.clone()))
+                .collect();
+            for (ci, _) in camera_names {
+                draw_camera_row(ui, world, session, ci);
+            }
+            // Пустое место под деревом: клик — снять выделение.
+            // (Дроп сюда = открепление: строка-источник получает
+            // drag_stopped с drop_target = None и зовёт set_parent(None).)
+            let resp = ui
+                .allocate_response(vec2(ui.available_width(), 48.0), Sense::click());
+            if resp.clicked() {
+                session.selected = None;
+                session.selected_group = None;
+                session.selected_camera = None;
+                session.extra_selected.clear();
+            }
+        });
+    });
 }
 
 /// Рекурсивная строка узла: треугольник раскрытия, иконка типа, имя,

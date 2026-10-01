@@ -473,11 +473,31 @@ fn action_label(a: GameAction) -> &'static str {
     }
 }
 
-/// Показ окна (вызывается из run_ui после прочих окон).
+/// Показ окна из плавающей секции (этап 29): ветка дока рисуется в
+/// док-блоке ([`docked_ui`]), здесь — только плавающий режим.
 pub fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    if !(session.behavior_editor_open && !session.behavior_editor_docked) {
+        return;
+    }
+    show_core(ui, world, session, false);
+}
+
+/// Ветка дока из док-блока (этап 29): нижний док с холстом snarl.
+/// None — не прикреплён (или закрыт) и здесь не рисуется.
+pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    if !(session.behavior_editor_open && session.behavior_editor_docked) {
+        return None;
+    }
+    show_core(ui, world, session, true)
+}
+
+/// Общее ядро: пре-логика загрузки, контейнер (док/окно), пост-логика
+/// сохранения и undo. Возвращает прямоугольник панели в доке (для пина
+/// открепления).
+fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, docked: bool) -> Option<egui::Rect> {
     let Some(rel) = session.behavior_editing.clone() else {
         session.behavior_editor_open = false;
-        return;
+        return None;
     };
     if rel.is_empty() {
         session.behavior_panel.ensure_blank();
@@ -492,68 +512,34 @@ pub fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let mut changed = false;
     let mut save_requested = false;
 
-    egui::Window::new(format!("Визуальный скрипт — {}", panel.name))
-        .open(&mut open)
-        .default_size([920.0, 640.0])
-        .resizable(true)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Имя:");
-                if ui.text_edit_singleline(&mut panel.name).changed() {
-                    changed = true;
-                }
-                ui.separator();
-                if ui.button("Сохранить (Ctrl+S)").clicked() {
-                    save_requested = true;
-                }
-                ui.toggle_value(&mut panel.errors_open, "Ошибки");
-            });
-            // Переменные графа (шапка): имя + значение + ✕, добавление ниже.
-            let mut var_changed = false;
-            let mut remove: Option<usize> = None;
-            for (i, v) in panel.vars.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut v.name));
-                    if ui.add(egui::DragValue::new(&mut v.value).speed(0.05)).changed() {
-                        var_changed = true;
-                    }
-                    if ui.button("✕").clicked() {
-                        remove = Some(i);
-                    }
-                });
+    let dock_rect = if docked {
+        let resp = egui::Panel::bottom("behavior_graph_dock")
+            .resizable(true)
+            .default_size(380.0)
+            .min_size(220.0)
+            .show(ui, |ui| body_ui(ui, panel, &mut changed, &mut save_requested));
+        Some(resp.response.rect)
+    } else {
+        let resp = egui::Window::new(format!("Визуальный скрипт — {}", panel.name))
+            .open(&mut open)
+            .default_size([920.0, 640.0])
+            .resizable(true)
+            .show(ui, |ui| body_ui(ui, panel, &mut changed, &mut save_requested));
+        // Пин в заголовке: прикрепить нижним доком.
+        if let Some(rect) = resp.map(|r| r.response.rect) {
+            if crate::editor::pin_overlay_ui(
+                ui,
+                "pin_behavior_graph",
+                rect,
+                false,
+                "Прикрепить «Визуальный скрипт» (нижний док)",
+                52.0,
+            ) {
+                session.behavior_editor_docked = true;
             }
-            if let Some(i) = remove {
-                panel.vars.remove(i);
-                var_changed = true;
-            }
-            if ui.button("+ Переменная").clicked() {
-                panel
-                    .vars
-                    .push(BgVar { name: format!("var{}", panel.vars.len()), value: 0.0 });
-                var_changed = true;
-            }
-            if var_changed {
-                changed = true;
-            }
-            if panel.errors_open {
-                match panel.diagnostics() {
-                    Ok(msg) => {
-                        ui.colored_label(egui::Color32::from_rgb(0x90, 0xc0, 0x90), msg);
-                    }
-                    Err(e) => {
-                        ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
-                    }
-                }
-                ui.separator();
-            }
-            let style = SnarlStyle::default();
-            let mut events = Events::default();
-            let mut viewer = GraphViewer { events: &mut events };
-            panel.snarl.show(&mut viewer, &style, "behavior_graph", ui);
-            if events.changed {
-                changed = true;
-            }
-        });
+        }
+        None
+    };
 
     session.behavior_editor_open = open;
     if save_requested {
@@ -570,6 +556,72 @@ pub fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         if before != after {
             session.push_behavior_graph(rel.clone(), before, after);
         }
+    }
+    dock_rect
+}
+
+/// Тело редактора — общее для дока и плавающего окна (этап 29).
+fn body_ui(
+    ui: &mut egui::Ui,
+    panel: &mut PanelState,
+    changed: &mut bool,
+    save_requested: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        ui.label("Имя:");
+        if ui.text_edit_singleline(&mut panel.name).changed() {
+            *changed = true;
+        }
+        ui.separator();
+        if ui.button("Сохранить (Ctrl+S)").clicked() {
+            *save_requested = true;
+        }
+        ui.toggle_value(&mut panel.errors_open, "Ошибки");
+    });
+    // Переменные графа (шапка): имя + значение + ✕, добавление ниже.
+    let mut var_changed = false;
+    let mut remove: Option<usize> = None;
+    for (i, v) in panel.vars.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut v.name));
+            if ui.add(egui::DragValue::new(&mut v.value).speed(0.05)).changed() {
+                var_changed = true;
+            }
+            if ui.button("✕").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        panel.vars.remove(i);
+        var_changed = true;
+    }
+    if ui.button("+ Переменная").clicked() {
+        panel
+            .vars
+            .push(BgVar { name: format!("var{}", panel.vars.len()), value: 0.0 });
+        var_changed = true;
+    }
+    if var_changed {
+        *changed = true;
+    }
+    if panel.errors_open {
+        match panel.diagnostics() {
+            Ok(msg) => {
+                ui.colored_label(egui::Color32::from_rgb(0x90, 0xc0, 0x90), msg);
+            }
+            Err(e) => {
+                ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
+            }
+        }
+        ui.separator();
+    }
+    let style = SnarlStyle::default();
+    let mut events = Events::default();
+    let mut viewer = GraphViewer { events: &mut events };
+    panel.snarl.show(&mut viewer, &style, "behavior_graph", ui);
+    if events.changed {
+        *changed = true;
     }
 }
 

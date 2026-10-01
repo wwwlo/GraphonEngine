@@ -150,6 +150,18 @@ pub struct EditorSession {
     pub sound_open: bool,
     /// Плавающее окно «Анимация» показано (иконка справа).
     pub anim_open: bool,
+    /// Прикрепление окон к сторонам экрана (этап 29): true — док-панель
+    /// своей стороны, false — плавающее окно. Пары к `*_open` выше.
+    pub main_docked: bool,
+    pub history_docked: bool,
+    pub lights_docked: bool,
+    pub sound_docked: bool,
+    pub anim_docked: bool,
+    /// Прикрепление плавающих окон, у которых флаг открытости живёт здесь
+    /// (панели/редакторы графов держат его в своих структурах).
+    pub particles_docked: bool,
+    pub shader_editor_docked: bool,
+    pub behavior_editor_docked: bool,
     /// Сетка земли (этап 24a): показ в редакторе и шаг — он же шаг снапа
     /// переноса (Ctrl). В Play сетка не рисуется.
     pub show_grid: bool,
@@ -231,6 +243,7 @@ impl EditorUi {
                     // Пользовательские настройки браузера (избранное,
                     // сохранённые поиски) — этап 15e, вне assets/.
                     let mut browser = Browser::default();
+                    browser.docked = true;
                     browser.settings = crate::editor_settings::EditorSettings::load();
                     // GRAPHON_PANEL=browser — смоук-хук (SG7d): браузер открыт
                     // в папке графов — тайлы .gsg запрашивают превью
@@ -247,6 +260,15 @@ impl EditorUi {
                 lights_open: true,
                 sound_open: true,
                 anim_open: true,
+                // Этап 29: бывшие плавающие окна по умолчанию плавают.
+                main_docked: false,
+                history_docked: false,
+                lights_docked: false,
+                sound_docked: false,
+                anim_docked: false,
+                particles_docked: false,
+                shader_editor_docked: false,
+                behavior_editor_docked: false,
                 show_grid: true,
                 grid_step: 1.0,
                 // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
@@ -376,26 +398,44 @@ impl EditorUi {
             if !session.visible {
                 return;
             }
-            // Content Browser — нижняя док-панель (этап 9): резервирует низ
-            // ДО гизмо и окон, плавающие окна при перекрытии забирают клики.
+            // Верхний тулбар (этап 28): кнопка Играть/Стоп по центру. Первым
+            // среди панелей — резервирует верхнюю полосу до доков.
+            crate::toolbar::toolbar_ui(ctx, world, session);
             // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
             session.browser.win_px = win_px;
-            if session.browser.open {
-                crate::content_browser::browser_ui(ctx, world, session, &previews);
-            }
-            // Док-панели — ПОДРЯД, друг за другом, БЕЗ Areas между ними:
-            // в этом порядке (Сведения → Иерархия) обе рисуются; вставка
-            // Area между панелями ломала отрисовку левой панели (egui 0.36).
-            if session.details.open {
-                crate::details::panel_ui(ctx, world, session);
-            }
-            if session.outliner.open {
-                crate::outliner::panel_ui(ctx, world, session);
-            }
+            // ── Док-блок (этап 29): ТОЛЬКО прикреплённые панели, строго
+            // подряд, БЕЗ Areas между ними — Area (в том числе плавающее
+            // окно, это Area внутри) между панелями молча ломает следующую
+            // панель (egui 0.36). Плавающие ветки — после всех Areas ниже.
+            let _browser_rect =
+                crate::content_browser::browser_docked_ui(ctx, world, session, &previews);
+            let details_rect = crate::details::docked_ui(ctx, world, session);
+            let outliner_rect = crate::outliner::docked_ui(ctx, world, session);
+            let main_rect = main_docked_ui(ctx, world, session);
+            let history_rect = history_docked_ui(ctx, world, session);
+            let lights_rect = lights_docked_ui(ctx, world, session);
+            let sound_rect = sound_docked_ui(ctx, world, session);
+            let anim_rect = anim_docked_ui(ctx, world, session);
+            let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
+            let shader_rect =
+                crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
+            let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
             // Угловые иконки-переключатели — ПОСЛЕ всех панелей: Area
             // поверх панели забирает клики в своём углу.
             crate::outliner::toggle_ui(ctx, session);
             crate::details::toggle_ui(ctx, session);
+            // Пины открепления поверх углов прикреплённых панелей (этап 29).
+            // Браузер без углового пина — его пин встроен в строку тулбара.
+            undock_pin_ui(ctx, "pin_details", details_rect, 28.0, "Сведения", &mut session.details.docked);
+            undock_pin_ui(ctx, "pin_outliner", outliner_rect, 40.0, "Иерархия", &mut session.outliner.docked);
+            undock_pin_ui(ctx, "pin_main_dock", main_rect, 24.0, "GraphonEngine", &mut session.main_docked);
+            undock_pin_ui(ctx, "pin_history_dock", history_rect, 24.0, "История", &mut session.history_docked);
+            undock_pin_ui(ctx, "pin_lights_dock", lights_rect, 24.0, "Освещение", &mut session.lights_docked);
+            undock_pin_ui(ctx, "pin_sound_dock", sound_rect, 24.0, "Звук", &mut session.sound_docked);
+            undock_pin_ui(ctx, "pin_anim_dock", anim_rect, 24.0, "Анимация", &mut session.anim_docked);
+            undock_pin_ui(ctx, "pin_particles_dock", particles_rect, 24.0, "Частицы", &mut session.particles_docked);
+            undock_pin_ui(ctx, "pin_shader_dock", shader_rect, 24.0, "Шейдер-граф", &mut session.shader_editor_docked);
+            undock_pin_ui(ctx, "pin_behavior_dock", behavior_rect, 24.0, "Визуальный скрипт", &mut session.behavior_editor_docked);
             // Иконки плавающих окон и панелей (правый край, под «Иерархией»).
             window_toggles_ui(ctx, session);
             // Значки сущностей (этап 26) — egui-слой рядом с гизмо: показ
@@ -437,634 +477,24 @@ impl EditorUi {
                         });
                 }
             }
-            // Крестик окна пишется в локальную копию: &mut в .open()
-            // конфликтовал бы с заимствованием session в замыкании.
-            // main_open — видимость ТОЛЬКО этого окна (иконка справа);
-            // session.visible (F1) прячет весь UI целиком.
-            let mut main_open = session.main_open;
-            egui::Window::new("GraphonEngine")
-                .open(&mut main_open)
-                .collapsible(false)
-                .default_width(280.0)
-                .show(ctx, |ui| {
-                    ui.label(format!("Сцена: «{}»", world.scene_name));
-                    ui.label(format!(
-                        "{:.0} fps · t {:.1} с · правка сцены {}",
-                        session.fps_ema, world.time_s, world.scene_version
-                    ));
-                    ui.separator();
-
-                    // Файл сцены: путь правится текстом (файловый диалог —
-                    // после M1), сохранение/загрузка теми же кнопками.
-                    ui.horizontal(|ui| {
-                        ui.label("Файл");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut session.scene_path)
-                                .desired_width(150.0),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button("💾 Сохранить (Ctrl+S)").clicked() {
-                            session.save_scene(world);
-                        }
-                        if ui.button("📂 Открыть (Ctrl+O)").clicked() {
-                            session.load_scene(world);
-                        }
-                        if ui.button("…").on_hover_text("Файловый диалог выбора сцены").clicked() {
-                            session.browse_and_load_scene(world);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        // Новая сцена и «сохранить как» (этап 24d).
-                        if ui
-                            .button("🆕 Новая (Ctrl+N)")
-                            .on_hover_text("Пустая сцена: история и путь файла сброшены")
-                            .clicked()
-                        {
-                            session.new_scene(world);
-                        }
-                        if ui.button("Сохранить как…").clicked() {
-                            session.save_scene_as(world);
-                        }
-                    });
-                    // Play mode (этап 21): сцена тикает как игра, рендер из
-                    // игровой камеры; повторное нажатие (или Esc/F5) — выход
-                    // с откатом правок симуляции.
-                    ui.horizontal(|ui| {
-                        let label = if world.playing { "⏹ Стоп (F5)" } else { "▶ Играть (F5)" };
-                        if ui
-                            .add(egui::Button::new(
-                                egui::RichText::new(label).strong(),
-                            ))
-                            .clicked()
-                        {
-                            session.toggle_play(world);
-                        }
-                        if world.playing {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(0x38, 0xa0, 0xff),
-                                "идёт игра: WASD+мышь (ПКМ), Esc — выход",
-                            );
-                        }
-                    });
-                    ui.separator();
-
-                    // Сетка (этап 24a): показ + шаг (он же шаг снапа
-                    // переноса по Ctrl). В Play не рисуется.
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut session.show_grid, "Сетка");
-                        ui.separator();
-                        ui.label("Шаг");
-                        for step in [0.25, 0.5, 1.0, 2.0, 5.0] {
-                            if ui
-                                .selectable_label(
-                                    (session.grid_step - step).abs() < 1e-4,
-                                    format!("{step}"),
-                                )
-                                .clicked()
-                            {
-                                session.grid_step = step;
-                            }
-                        }
-                        ui.separator();
-                        // Значки сущностей (этап 26) и их подписи имён.
-                        ui.checkbox(&mut session.show_icons, "Значки");
-                        ui.add_enabled(session.show_icons, egui::Checkbox::new(
-                            &mut session.show_icon_labels,
-                            "Имена",
-                        ));
-                    });
-                    ui.separator();
-
-                    // Навигация debug-режимами — те же переходы, что Tab/B.
-                    let (_, i, n) = world.debug_view.position();
-                    ui.horizontal(|ui| {
-                        if ui.button("◀").clicked() {
-                            world.debug_view = world.debug_view.prev_in_category();
-                        }
-                        if ui.button("▶").clicked() {
-                            world.debug_view = world.debug_view.next_in_category();
-                        }
-                        if ui.button("Группа ▶").clicked() {
-                            world.debug_view = world.debug_view.next_category_first();
-                        }
-                        ui.label(format!(
-                            "[{}/{}] {} · mode {}",
-                            i + 1,
-                            n,
-                            world.debug_view.as_str(),
-                            world.debug_view.mode()
-                        ));
-                    });
-                    ui.separator();
-
-                    ui.checkbox(&mut world.shadows_enabled, "Тени (N)");
-                    ui.checkbox(&mut world.paused, "Пауза анимаций (Space)");
-                    ui.checkbox(&mut world.pt_temporal_enabled, "Temporal PT (Y)");
-                    ui.checkbox(&mut world.glass_enabled, "Стекло");
-                    ui.checkbox(&mut world.ssr_enabled, "SSR");
-                    ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
-                    ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
-                    ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
-                    ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
-                    ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
-                    ui.checkbox(&mut session.lights_open, "Освещение");
-                    ui.checkbox(&mut session.sound_open, "Звук");
-                    ui.checkbox(&mut session.anim_open, "Анимация");
-                    ui.checkbox(&mut session.behavior_editor_open, "Визуальный скрипт");
-                    // Физика (этап 22): гравитация Play — правки напрямую
-                    // + touch (как огни, этап 6); тела считаются в Play.
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Физика: {} тел (Play)", world.physics_body_count()));
-                    });
-                    dirty_gravity_ui(ui, world);
-                    // Туман и экспозиция (этап 24d): настройки сцены,
-                    // правки напрямую + touch (сброс накопителей PT/GI).
-                    let mut fog = world.fog_density;
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut fog, 0.0..=0.02)
-                                .text("Туман")
-                                .logarithmic(false),
-                        )
-                        .changed()
-                    {
-                        world.fog_density = fog;
-                        world.touch();
-                    }
-                    let mut expo = world.exposure;
-                    if ui
-                        .add(egui::Slider::new(&mut expo, 0.2..=3.0).text("Экспозиция"))
-                        .changed()
-                    {
-                        world.exposure = expo;
-                        world.touch();
-                    }
-                    // Пост-цепочка (SG7c): состав и порядок до тонмапа.
-                    // Пополнение — контекст-меню тайла .gsg в браузере.
-                    let names: Vec<String> = world
-                        .post_graph_uids
-                        .iter()
-                        .map(|uid| {
-                            world
-                                .shader_graphs
-                                .get(uid)
-                                .map(|g| g.name.clone())
-                                .unwrap_or_else(|| format!("uid {uid}"))
-                        })
-                        .collect();
-                    let mut new_chain: Option<Vec<u64>> = None;
-                    for i in 0..world.post_graph_uids.len() {
-                        ui.horizontal(|ui| {
-                            let up = ui.add_enabled(i > 0, egui::Button::new("▲")).clicked();
-                            let down = ui
-                                .add_enabled(
-                                    i + 1 < world.post_graph_uids.len(),
-                                    egui::Button::new("▼"),
-                                )
-                                .clicked();
-                            if ui.button("✕").clicked() {
-                                let mut c = world.post_graph_uids.clone();
-                                c.remove(i);
-                                new_chain = Some(c);
-                            }
-                            ui.label(format!("{}. {}", i + 1, names[i]));
-                            // Порядок правится после цикла (world занят).
-                            if up || down {
-                                let mut c = world.post_graph_uids.clone();
-                                let j = if up { i - 1 } else { i + 1 };
-                                c.swap(i, j);
-                                new_chain = Some(c);
-                            }
-                        });
-                    }
-                    if world.post_graph_uids.is_empty() {
-                        ui.label("пусто — ПКМ по .gsg в браузере → «В цепочку пост-эффектов»");
-                    }
-                    if let Some(after) = new_chain {
-                        session.push_post(world, after);
-                    }
-                    if ui.button("Очистить пост-цепочку").clicked() && !world.post_graph_uids.is_empty()
-                    {
-                        session.push_post(world, Vec::new());
-                    }
-                    if ui
-                        .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))
-                        .clicked()
-                    {
-                        world.gi_mode = world.gi_mode.next();
-                    }
-                    ui.separator();
-
-                    ui.label(format!(
-                        "Объектов {} · огней {} · декалей {}",
-                        world.instances.len(),
-                        world.lights.len(),
-                        world.decals.len()
-                    ));
-                    let p = world.camera_position();
-                    ui.label(format!(
-                        "Камера ({:.2}, {:.2}, {:.2}){}",
-                        p.x,
-                        p.y,
-                        p.z,
-                        if world.free_cam { " · свободная" } else { " · орбита" }
-                    ));
-
-                    ui.separator();
-                    ui.small("ЛКМ — камера/выбор, WASD — полёт, F1 — панель");
-                    ui.small("Tab/Shift+Tab — режим, B — группа, H — таблица");
-                    ui.small("P — фото, T — серия, Esc — выход");
-                });
-            session.main_open = main_open;
-
-            // (Аутлайнер «Объекты» (этапы 3/5) заменён док-панелью
-            // «Иерархия» — см. outliner.rs; кнопки спавна переехали в неё.)
-
-            // История правок (этап 5): undo/redo. Видимость — иконка справа.
-            let mut history_open = session.history_open;
-            egui::Window::new("История")
-                .open(&mut history_open)
-                .collapsible(false)
-                .default_width(200.0)
-                .default_pos([24.0, 470.0])
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                !session.undo.is_empty(),
-                                egui::Button::new("↶ Отменить (Ctrl+Z)"),
-                            )
-                            .clicked()
-                        {
-                            session.undo(world);
-                        }
-                        if ui
-                            .add_enabled(
-                                !session.redo.is_empty(),
-                                egui::Button::new("↷ Вернуть (Ctrl+Y)"),
-                            )
-                            .clicked()
-                        {
-                            session.redo(world);
-                        }
-                    });
-                    ui.label(format!(
-                        "шагов: {} назад, {} вперёд",
-                        session.undo.len(),
-                        session.redo.len()
-                    ));
-                });
-            session.history_open = history_open;
-
-            // Освещение (этап 6): солнце (азимут/высота — позиция светила,
-            // «время суток»), заполняющий свет и точечные огни сцены
-            // (кап 32). Любая правка двигает scene_version — PT/GI-накопитель
-            // честно сбрасывается, гостинга нет.
-            // Видимость — иконка справа (крестик окна пишет флаг обратно).
-            let mut lights_open = session.lights_open;
-            egui::Window::new("Освещение")
-                .open(&mut lights_open)
-                .collapsible(false)
-                .default_width(250.0)
-                .default_pos([560.0, 24.0])
-                .show(ctx, |ui| {
-                    ui.label("Солнце");
-                    // Undo света (этап 8): снимок до правок кадра, push со
-                    // слиянием цепочки ползунков.
-                    let sun_before = world.sun;
-                    let (mut az, mut el) = sun_angles(world.sun.dir_to_light);
-                    let mut sun_color = srgb_of(world.sun.color);
-                    let mut sun_dirty = drag_f32(ui, "Азимут°", &mut az, 0.5);
-                    sun_dirty |= drag_f32(ui, "Высота°", &mut el, 0.5);
-                    sun_dirty |=
-                        drag_f32(ui, "Интенсивность", &mut world.sun.intensity, 0.1);
-                    ui.horizontal(|ui| {
-                        ui.label("Цвет");
-                        if ui.color_edit_button_srgb(&mut sun_color).changed() {
-                            sun_dirty = true;
-                        }
-                    });
-                    if sun_dirty {
-                        world.sun.dir_to_light = sun_dir_from_angles(az, el);
-                        world.sun.color = lin_of(sun_color);
-                        world.touch();
-                        session.push_sun(sun_before, world.sun);
-                    }
-
-                    ui.separator();
-                    ui.label("Заполняющий свет");
-                    let (sky_before, ground_before) =
-                        (world.ambient_sky, world.ambient_ground);
-                    let mut sky = srgb_of(world.ambient_sky);
-                    let mut ground = srgb_of(world.ambient_ground);
-                    let mut amb_dirty = false;
-                    ui.horizontal(|ui| {
-                        ui.label("Небо");
-                        if ui.color_edit_button_srgb(&mut sky).changed() {
-                            amb_dirty = true;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Земля");
-                        if ui.color_edit_button_srgb(&mut ground).changed() {
-                            amb_dirty = true;
-                        }
-                    });
-                    if amb_dirty {
-                        world.ambient_sky = lin_of(sky);
-                        world.ambient_ground = lin_of(ground);
-                        world.touch();
-                        session.push_ambient(
-                            sky_before,
-                            world.ambient_sky,
-                            ground_before,
-                            world.ambient_ground,
-                        );
-                    }
-
-                    ui.separator();
-                    ui.label(format!(
-                        "Точечные огни {}/{}",
-                        world.lights.len(),
-                        MAX_POINT_LIGHTS
-                    ));
-                    // Правки собираются в цикле (mut-заём мира), пуш в
-                    // историю — после него: push_entity_edit читает мир.
-                    let mut light_edits: Vec<(usize, PointLight, PointLight)> = Vec::new();
-                    for (i, light) in world.lights.iter_mut().enumerate() {
-                        let light_before = light.clone();
-                        let header = format!(
-                            "Огонь {i} · ({:.1}, {:.1}, {:.1}) ×{:.0}",
-                            light.position.x,
-                            light.position.y,
-                            light.position.z,
-                            light.intensity
-                        );
-                        // Авторские поля сравниваются вручную: pulse —
-                        // анимация, не правка (в историю не попадает).
-                        let mut light_dirty = false;
-                        egui::CollapsingHeader::new(header).show(ui, |ui| {
-                            light_dirty |=
-                                drag_vec3(ui, "Позиция", &mut light.position, 0.05);
-                            let mut c = srgb_of(light.color);
-                            ui.horizontal(|ui| {
-                                ui.label("Цвет");
-                                if ui.color_edit_button_srgb(&mut c).changed() {
-                                    light.color = lin_of(c);
-                                    light_dirty = true;
-                                }
-                            });
-                            light_dirty |=
-                                drag_f32(ui, "Интенсивность", &mut light.intensity, 0.1);
-                            light_dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
-                        });
-                        if light_dirty {
-                            light_edits.push((i, light_before, light.clone()));
-                        }
-                    }
-                    if !light_edits.is_empty() {
-                        for (i, before, after) in light_edits {
-                            session.push_entity_edit(
-                                world,
-                                EntitySlot::Light(i),
-                                EntityValue::Light(before),
-                                EntityValue::Light(after),
-                            );
-                        }
-                        world.touch();
-                    }
-                });
-            session.lights_open = lights_open;
-
-            // Звук (этап 11c): глобальные настройки (громкость/доплер,
-            // реверб-пресет, эхо) + эмиттеры сцены. Правки — через undo
-            // (Command::AudioSettings / Command::Emitter), как у огней.
-            // Видимость — иконка справа (крестик окна пишет флаг обратно).
-            let mut sound_open = session.sound_open;
-            egui::Window::new("Звук")
-                .open(&mut sound_open)
-                .collapsible(false)
-                .default_width(250.0)
-                .default_pos([560.0, 540.0])
-                .show(ctx, |ui| {
-                    let settings_before = world.audio.clone();
-                    let mut dirty = false;
-                    ui.label("Общие");
-                    dirty |= drag_f32(ui, "Громкость", &mut world.audio.master_gain, 0.05);
-                    dirty |= drag_f32(ui, "Доплер", &mut world.audio.doppler_factor, 0.05);
-
-                    ui.separator();
-                    ui.label("Реверб");
-                    let preset_before = world.audio.reverb_preset;
-                    egui::ComboBox::from_id_salt("реверб-пресет")
-                        .selected_text(world.audio.reverb_preset.name_ru())
-                        .show_ui(ui, |ui| {
-                            for preset in ReverbPreset::ALL {
-                                ui.selectable_value(
-                                    &mut world.audio.reverb_preset,
-                                    preset,
-                                    preset.name_ru(),
-                                );
-                            }
-                        });
-                    if world.audio.reverb_preset != preset_before {
-                        dirty = true;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Мокрость");
-                        if ui
-                            .add(egui::Slider::new(&mut world.audio.reverb_wet, 0.0..=1.0))
-                            .changed()
-                        {
-                            dirty = true;
-                        }
-                    });
-
-                    ui.separator();
-                    ui.label("Эхо (общий слот)");
-                    ui.horizontal(|ui| {
-                        ui.label("Мокрость");
-                        if ui
-                            .add(egui::Slider::new(&mut world.audio.echo_wet, 0.0..=1.0))
-                            .changed()
-                        {
-                            dirty = true;
-                        }
-                    });
-                    dirty |= drag_f32(ui, "Задержка, с", &mut world.audio.echo.delay, 0.005);
-                    dirty |= drag_f32(ui, "Обратная связь", &mut world.audio.echo.feedback, 0.01);
-                    dirty |= drag_f32(ui, "Демпфирование", &mut world.audio.echo.damping, 0.01);
-                    if dirty {
-                        world.touch();
-                        session.push_audio(settings_before, world.audio.clone());
-                    }
-
-                    ui.separator();
-                    ui.label(format!("Эмиттеры {}", world.emitters.len()));
-                    // Имена хозяев для заголовков (attach — id, этап 14a):
-                    // карта собирается до мутабельного заёма эмиттеров.
-                    let host_names: std::collections::HashMap<u64, String> = world
-                        .instances
-                        .iter()
-                        .map(|o| (o.id, o.name.clone()))
-                        .collect();
-                    let mut emitter_edits: Vec<(usize, AudioEmitter, AudioEmitter)> = Vec::new();
-                    for (i, emitter) in world.emitters.iter_mut().enumerate() {
-                        let emitter_before = emitter.clone();
-                        let header = match emitter.attach {
-                            Some(host) => format!(
-                                "{i} · {} ← {}",
-                                emitter.name,
-                                host_names.get(&host).map(String::as_str).unwrap_or("?")
-                            ),
-                            None => format!("{i} · {}", emitter.name),
-                        };
-                        let mut emitter_dirty = false;
-                        egui::CollapsingHeader::new(header).show(ui, |ui| {
-                            // Буфер/хозяин — данные сцены, правятся в .ges.
-                            ui.label(format!("буфер: {}", emitter.buffer));
-                            emitter_dirty |= drag_f32(ui, "Громкость", &mut emitter.gain, 0.05);
-                            emitter_dirty |= drag_f32(ui, "Питч", &mut emitter.pitch, 0.05);
-                            emitter_dirty |= ui.checkbox(&mut emitter.looping, "Цикл").changed();
-                            emitter_dirty |=
-                                drag_f32(ui, "Радиус затухания", &mut emitter.reference_distance, 0.25);
-                            emitter_dirty |=
-                                drag_f32(ui, "Дистанция тишины", &mut emitter.max_distance, 1.0);
-                            ui.separator();
-                            emitter_dirty |=
-                                drag_f32(ui, "Сенд реверба", &mut emitter.send_reverb, 0.05);
-                            emitter_dirty |=
-                                drag_f32(ui, "Сенд эха", &mut emitter.send_echo, 0.05);
-                            emitter_dirty |=
-                                drag_f32(ui, "Окклюзия", &mut emitter.occlusion, 0.05);
-                        });
-                        if emitter_dirty {
-                            emitter_edits.push((i, emitter_before, emitter.clone()));
-                        }
-                    }
-                    if !emitter_edits.is_empty() {
-                        for (i, before, after) in emitter_edits {
-                            session.push_entity_edit(
-                                world,
-                                EntitySlot::Emitter(i),
-                                EntityValue::Emitter(before),
-                                EntityValue::Emitter(after),
-                            );
-                        }
-                        world.touch();
-                    }
-                });
-            session.sound_open = sound_open;
-
-            // Анимация (этап 13d): плейбек скин-объектов — выбор объекта,
-            // клипы (play/stop с фейдом), скорость играющих. Плейбек —
-            // состояние времени (как pulse огней): в undo не входит.
-            // Видимость — иконка справа (крестик окна пишет флаг обратно).
-            let mut anim_open = session.anim_open;
-            egui::Window::new("Анимация")
-                .open(&mut anim_open)
-                .collapsible(false)
-                .default_width(280.0)
-                .default_pos([860.0, 60.0])
-                .show(ctx, |ui| {
-                    let skinned = world.skinned_instances();
-                    if skinned.is_empty() {
-                        ui.label("Скин-объектов нет: откройте сцену с glTF-скелетом");
-                        return;
-                    }
-                    // Выбор объекта: прежний выбор, отвалившийся после
-                    // удаления/загрузки сцены, заменяется первым живым.
-                    session.anim_object = session
-                        .anim_object
-                        .filter(|i| skinned.iter().any(|(idx, _)| idx == i))
-                        .or_else(|| skinned.first().map(|(i, _)| *i));
-                    for (idx, _) in &skinned {
-                        let name = &world.instances[*idx].name;
-                        if ui
-                            .selectable_label(session.anim_object == Some(*idx), name)
-                            .clicked()
-                        {
-                            session.anim_object = Some(*idx);
-                        }
-                    }
-                    let Some(obj) = session.anim_object else { return };
-                    let Some((_, mesh)) = skinned.iter().find(|(i, _)| *i == obj) else { return };
-                    // Копия данных скинового ассета до мутабельных вызовов:
-                    // skin держит immutable-заём мира, кнопки — mutable.
-                    let Some(skin) = world.meshes.skin_of(*mesh) else { return };
-                    let skeleton_info = format!(
-                        "Скелет «{}»: {} джойнтов",
-                        skin.skeleton.name,
-                        skin.skeleton.num_joints()
-                    );
-                    let clips_info: Vec<(String, f32)> = skin
-                        .clips
-                        .iter()
-                        .map(|c| (c.name.clone(), c.duration))
-                        .collect();
-                    ui.separator();
-                    ui.label(skeleton_info);
-                    ui.add(
-                        egui::Slider::new(&mut session.anim_fade, 0.0..=2.0).text("фейд, с"),
-                    );
-                    ui.separator();
-                    ui.label("Клипы");
-                    for (ci, (name, duration)) in clips_info.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.monospace(format!("{name} ({duration:.2} с)"));
-                            if ui.button("▶").on_hover_text("Играть с фейдом").clicked() {
-                                world.play_clip(obj, ci, session.anim_fade);
-                            }
-                            if ui.button("■").on_hover_text("Погасить с фейдом").clicked() {
-                                world.stop_clip(obj, ci, session.anim_fade);
-                            }
-                        });
-                    }
-                    ui.separator();
-                    ui.label("Играют");
-                    if let Some(animator) = world.animator_mut(obj) {
-                        // Копии полей до мутаций: active_clips() и set_speed
-                        // конфликтуют по заимствованию.
-                        let actives: Vec<(usize, f32, f32, f32)> = animator
-                            .active_clips()
-                            .iter()
-                            .map(|c| (c.clip, c.weight, c.time, c.speed))
-                            .collect();
-                        if actives.is_empty() {
-                            ui.label("— (бинд-поза)");
-                        }
-                        for (clip, weight, time, speed) in actives {
-                            let name =
-                                clips_info.get(clip).map(|(n, _)| n.as_str()).unwrap_or("?");
-                            ui.label(format!("{name}: вес {weight:.2}, t {time:.2} с"));
-                            let mut s = speed;
-                            if ui
-                                .add(egui::Slider::new(&mut s, 0.0..=3.0).text("скорость"))
-                                .changed()
-                            {
-                                animator.set_speed(clip, s);
-                            }
-                        }
-                    }
-                });
-            session.anim_open = anim_open;
-
-            // Частицы (этап 17e): плавающее окно со списком систем,
-            // параметрами и редактором кривых.
-            crate::particles_panel::window_ui(ctx, world, session);
-
-            // Шейдер-графы (SG6): редактор узлов на egui-snarl.
-            if session.shader_editor_open {
-                crate::shader_graph_panel::show(ctx, world, session, &previews);
-            }
-
-            // Визуальные скрипты (23b): редактор узлов поведения.
-            if session.behavior_editor_open {
-                crate::behavior_panel::show(ctx, world, session);
-            }
-
+            // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
+            // Рисуются после всех Areas: окно egui — это Area, в док-блоке
+            // ему места нет. Крестик и пин пишут флаги через локальные
+            // копии (&mut в .open() конфликтовал бы с заимствованием session).
+            crate::details::float_ui(ctx, world, session);
+            crate::outliner::float_ui(ctx, world, session);
+            crate::content_browser::browser_float_ui(ctx, world, session, &previews);
+            main_float_ui(ctx, world, session);
+            history_float_ui(ctx, world, session);
+            lights_float_ui(ctx, world, session);
+            sound_float_ui(ctx, world, session);
+            anim_float_ui(ctx, world, session);
+            crate::particles_panel::float_ui(ctx, world, session);
+            // Шейдер-графы (SG6) и визуальные скрипты (23b): ветка дока
+            // нарисована в док-блоке, здесь — только плавающий режим;
+            // пре/пост-логика сохранения общая.
+            crate::shader_graph_panel::show(ctx, world, session, &previews);
+            crate::behavior_panel::show(ctx, world, session);
             // (Плавающий инспектор (этап 3) заменён док-панелью
             // «Сведения» слева — см. details.rs.)
         });
@@ -1079,6 +509,738 @@ impl EditorUi {
         }
     }
 }
+
+// ─── Окна редактора: док и плавающий режим (этап 29) ────────────────────
+//
+// Каждое окно — пара диспетчеров над общим телом: `*_docked_ui` вызывается
+// из док-блока build() (строго до любых Areas), `*_float_ui` — из плавающей
+// секции (окно egui — Area). Пин в заголовке плавающего окна прикрепляет
+// его к стороне экрана, пин в углу прикреплённой панели возвращает плавание.
+
+/// Пин открепления поверх угла прикреплённой панели. rect None — панель не
+/// в доке, рисовать нечего.
+fn undock_pin_ui(
+    ctx: &egui::Context,
+    id: &str,
+    rect: Option<egui::Rect>,
+    off_x: f32,
+    name: &str,
+    docked: &mut bool,
+) {
+    if let Some(rect) = rect {
+        if pin_overlay_ui(
+            ctx,
+            id,
+            rect,
+            true,
+            &format!("Открепить «{name}»"),
+            off_x,
+        ) {
+            *docked = false;
+        }
+    }
+}
+
+/// «GraphonEngine» (главное окно): левый док или плавающее окно.
+fn main_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    if !(session.main_open && session.main_docked) {
+        return None;
+    }
+    let resp = egui::Panel::left("main_dock")
+        .resizable(true)
+        .default_size(280.0)
+        .min_size(200.0)
+        .show(ui, |ui| main_body_ui(ui, world, session));
+    Some(resp.response.rect)
+}
+
+fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    if !(session.main_open && !session.main_docked) {
+        return;
+    }
+    let mut open = session.main_open;
+    let resp = egui::Window::new("GraphonEngine")
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(280.0)
+        .show(ui, |ui| main_body_ui(ui, world, session));
+    session.main_open = open;
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        if pin_overlay_ui(ui, "pin_main", rect, false, "Прикрепить «GraphonEngine» (левый док)", 52.0) {
+            session.main_docked = true;
+        }
+    }
+}
+
+fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    ui.label(format!("Сцена: «{}»", world.scene_name));
+    ui.label(format!(
+        "{:.0} fps · t {:.1} с · правка сцены {}",
+        session.fps_ema, world.time_s, world.scene_version
+    ));
+    ui.separator();
+
+    // Файл сцены: путь правится текстом (файловый диалог —
+    // после M1), сохранение/загрузка теми же кнопками.
+    ui.horizontal(|ui| {
+        ui.label("Файл");
+        ui.add(
+            egui::TextEdit::singleline(&mut session.scene_path)
+                .desired_width(150.0),
+        );
+    });
+    ui.horizontal(|ui| {
+        if ui.button("💾 Сохранить (Ctrl+S)").clicked() {
+            session.save_scene(world);
+        }
+        if ui.button("📂 Открыть (Ctrl+O)").clicked() {
+            session.load_scene(world);
+        }
+        if ui.button("…").on_hover_text("Файловый диалог выбора сцены").clicked() {
+            session.browse_and_load_scene(world);
+        }
+    });
+    ui.horizontal(|ui| {
+        // Новая сцена и «сохранить как» (этап 24d).
+        if ui
+            .button("🆕 Новая (Ctrl+N)")
+            .on_hover_text("Пустая сцена: история и путь файла сброшены")
+            .clicked()
+        {
+            session.new_scene(world);
+        }
+        if ui.button("Сохранить как…").clicked() {
+            session.save_scene_as(world);
+        }
+    });
+    ui.separator();
+
+    // Сетка (этап 24a): показ + шаг (он же шаг снапа
+    // переноса по Ctrl). В Play не рисуется.
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut session.show_grid, "Сетка");
+        ui.separator();
+        ui.label("Шаг");
+        for step in [0.25, 0.5, 1.0, 2.0, 5.0] {
+            if ui
+                .selectable_label(
+                    (session.grid_step - step).abs() < 1e-4,
+                    format!("{step}"),
+                )
+                .clicked()
+            {
+                session.grid_step = step;
+            }
+        }
+        ui.separator();
+        // Значки сущностей (этап 26) и их подписи имён.
+        ui.checkbox(&mut session.show_icons, "Значки");
+        ui.add_enabled(session.show_icons, egui::Checkbox::new(
+            &mut session.show_icon_labels,
+            "Имена",
+        ));
+    });
+    ui.separator();
+
+    // Навигация debug-режимами — те же переходы, что Tab/B.
+    let (_, i, n) = world.debug_view.position();
+    ui.horizontal(|ui| {
+        if ui.button("◀").clicked() {
+            world.debug_view = world.debug_view.prev_in_category();
+        }
+        if ui.button("▶").clicked() {
+            world.debug_view = world.debug_view.next_in_category();
+        }
+        if ui.button("Группа ▶").clicked() {
+            world.debug_view = world.debug_view.next_category_first();
+        }
+        ui.label(format!(
+            "[{}/{}] {} · mode {}",
+            i + 1,
+            n,
+            world.debug_view.as_str(),
+            world.debug_view.mode()
+        ));
+    });
+    ui.separator();
+
+    ui.checkbox(&mut world.shadows_enabled, "Тени (N)");
+    ui.checkbox(&mut world.paused, "Пауза анимаций (Space)");
+    ui.checkbox(&mut world.pt_temporal_enabled, "Temporal PT (Y)");
+    ui.checkbox(&mut world.glass_enabled, "Стекло");
+    ui.checkbox(&mut world.ssr_enabled, "SSR");
+    ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
+    ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
+    ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
+    ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
+    ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
+    ui.checkbox(&mut session.lights_open, "Освещение");
+    ui.checkbox(&mut session.sound_open, "Звук");
+    ui.checkbox(&mut session.anim_open, "Анимация");
+    ui.checkbox(&mut session.behavior_editor_open, "Визуальный скрипт");
+    // Физика (этап 22): гравитация Play — правки напрямую
+    // + touch (как огни, этап 6); тела считаются в Play.
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label(format!("Физика: {} тел (Play)", world.physics_body_count()));
+    });
+    dirty_gravity_ui(ui, world);
+    // Туман и экспозиция (этап 24d): настройки сцены,
+    // правки напрямую + touch (сброс накопителей PT/GI).
+    let mut fog = world.fog_density;
+    if ui
+        .add(
+            egui::Slider::new(&mut fog, 0.0..=0.02)
+                .text("Туман")
+                .logarithmic(false),
+        )
+        .changed()
+    {
+        world.fog_density = fog;
+        world.touch();
+    }
+    let mut expo = world.exposure;
+    if ui
+        .add(egui::Slider::new(&mut expo, 0.2..=3.0).text("Экспозиция"))
+        .changed()
+    {
+        world.exposure = expo;
+        world.touch();
+    }
+    // Пост-цепочка (SG7c): состав и порядок до тонмапа.
+    // Пополнение — контекст-меню тайла .gsg в браузере.
+    let names: Vec<String> = world
+        .post_graph_uids
+        .iter()
+        .map(|uid| {
+            world
+                .shader_graphs
+                .get(uid)
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| format!("uid {uid}"))
+        })
+        .collect();
+    let mut new_chain: Option<Vec<u64>> = None;
+    for i in 0..world.post_graph_uids.len() {
+        ui.horizontal(|ui| {
+            let up = ui.add_enabled(i > 0, egui::Button::new("▲")).clicked();
+            let down = ui
+                .add_enabled(
+                    i + 1 < world.post_graph_uids.len(),
+                    egui::Button::new("▼"),
+                )
+                .clicked();
+            if ui.button("✕").clicked() {
+                let mut c = world.post_graph_uids.clone();
+                c.remove(i);
+                new_chain = Some(c);
+            }
+            ui.label(format!("{}. {}", i + 1, names[i]));
+            // Порядок правится после цикла (world занят).
+            if up || down {
+                let mut c = world.post_graph_uids.clone();
+                let j = if up { i - 1 } else { i + 1 };
+                c.swap(i, j);
+                new_chain = Some(c);
+            }
+        });
+    }
+    if world.post_graph_uids.is_empty() {
+        ui.label("пусто — ПКМ по .gsg в браузере → «В цепочку пост-эффектов»");
+    }
+    if let Some(after) = new_chain {
+        session.push_post(world, after);
+    }
+    if ui.button("Очистить пост-цепочку").clicked() && !world.post_graph_uids.is_empty()
+    {
+        session.push_post(world, Vec::new());
+    }
+    if ui
+        .button(format!("Непрямое: {} (G)", world.gi_mode.name_ru()))
+        .clicked()
+    {
+        world.gi_mode = world.gi_mode.next();
+    }
+    ui.separator();
+
+    ui.label(format!(
+        "Объектов {} · огней {} · декалей {}",
+        world.instances.len(),
+        world.lights.len(),
+        world.decals.len()
+    ));
+    let p = world.camera_position();
+    ui.label(format!(
+        "Камера ({:.2}, {:.2}, {:.2}){}",
+        p.x,
+        p.y,
+        p.z,
+        if world.free_cam { " · свободная" } else { " · орбита" }
+    ));
+
+    ui.separator();
+    ui.small("ЛКМ — камера/выбор, WASD — полёт, F1 — панель");
+    ui.small("Tab/Shift+Tab — режим, B — группа, H — таблица");
+}
+
+/// «История» (undo/redo): левый док или плавающее окно.
+fn history_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    if !(session.history_open && session.history_docked) {
+        return None;
+    }
+    let resp = egui::Panel::left("history_dock")
+        .resizable(true)
+        .default_size(220.0)
+        .min_size(140.0)
+        .show(ui, |ui| history_body_ui(ui, world, session));
+    Some(resp.response.rect)
+}
+
+fn history_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    if !(session.history_open && !session.history_docked) {
+        return;
+    }
+    let mut open = session.history_open;
+    let resp = egui::Window::new("История")
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(200.0)
+        .default_pos([24.0, 470.0])
+        .show(ui, |ui| history_body_ui(ui, world, session));
+    session.history_open = open;
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        if pin_overlay_ui(ui, "pin_history", rect, false, "Прикрепить «Историю» (левый док)", 52.0) {
+            session.history_docked = true;
+        }
+    }
+}
+
+fn history_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                !session.undo.is_empty(),
+                egui::Button::new("↶ Отменить (Ctrl+Z)"),
+            )
+            .clicked()
+        {
+            session.undo(world);
+        }
+        if ui
+            .add_enabled(
+                !session.redo.is_empty(),
+                egui::Button::new("↷ Вернуть (Ctrl+Y)"),
+            )
+            .clicked()
+        {
+            session.redo(world);
+        }
+    });
+    ui.label(format!(
+        "шагов: {} назад, {} вперёд",
+        session.undo.len(),
+        session.redo.len()
+    ));
+}
+
+/// «Освещение»: правый док или плавающее окно. Правки света — undo
+/// (этап 8), любая правка двигает scene_version (сброс PT/GI-накопителя).
+fn lights_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    if !(session.lights_open && session.lights_docked) {
+        return None;
+    }
+    let resp = egui::Panel::right("lights_dock")
+        .resizable(true)
+        .default_size(250.0)
+        .min_size(180.0)
+        .show(ui, |ui| lights_body_ui(ui, world, session));
+    Some(resp.response.rect)
+}
+
+fn lights_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    if !(session.lights_open && !session.lights_docked) {
+        return;
+    }
+    let mut open = session.lights_open;
+    let resp = egui::Window::new("Освещение")
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(250.0)
+        .default_pos([560.0, 24.0])
+        .show(ui, |ui| lights_body_ui(ui, world, session));
+    session.lights_open = open;
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        if pin_overlay_ui(ui, "pin_lights", rect, false, "Прикрепить «Освещение» (правый док)", 52.0) {
+            session.lights_docked = true;
+        }
+    }
+}
+
+fn lights_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    ui.label("Солнце");
+    // Undo света (этап 8): снимок до правок кадра, push со
+    // слиянием цепочки ползунков.
+    let sun_before = world.sun;
+    let (mut az, mut el) = sun_angles(world.sun.dir_to_light);
+    let mut sun_color = srgb_of(world.sun.color);
+    let mut sun_dirty = drag_f32(ui, "Азимут°", &mut az, 0.5);
+    sun_dirty |= drag_f32(ui, "Высота°", &mut el, 0.5);
+    sun_dirty |=
+        drag_f32(ui, "Интенсивность", &mut world.sun.intensity, 0.1);
+    ui.horizontal(|ui| {
+        ui.label("Цвет");
+        if ui.color_edit_button_srgb(&mut sun_color).changed() {
+            sun_dirty = true;
+        }
+    });
+    if sun_dirty {
+        world.sun.dir_to_light = sun_dir_from_angles(az, el);
+        world.sun.color = lin_of(sun_color);
+        world.touch();
+        session.push_sun(sun_before, world.sun);
+    }
+
+    ui.separator();
+    ui.label("Заполняющий свет");
+    let (sky_before, ground_before) =
+        (world.ambient_sky, world.ambient_ground);
+    let mut sky = srgb_of(world.ambient_sky);
+    let mut ground = srgb_of(world.ambient_ground);
+    let mut amb_dirty = false;
+    ui.horizontal(|ui| {
+        ui.label("Небо");
+        if ui.color_edit_button_srgb(&mut sky).changed() {
+            amb_dirty = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Земля");
+        if ui.color_edit_button_srgb(&mut ground).changed() {
+            amb_dirty = true;
+        }
+    });
+    if amb_dirty {
+        world.ambient_sky = lin_of(sky);
+        world.ambient_ground = lin_of(ground);
+        world.touch();
+        session.push_ambient(
+            sky_before,
+            world.ambient_sky,
+            ground_before,
+            world.ambient_ground,
+        );
+    }
+
+    ui.separator();
+    ui.label(format!(
+        "Точечные огни {}/{}",
+        world.lights.len(),
+        MAX_POINT_LIGHTS
+    ));
+    // Правки собираются в цикле (mut-заём мира), пуш в
+    // историю — после него: push_entity_edit читает мир.
+    let mut light_edits: Vec<(usize, PointLight, PointLight)> = Vec::new();
+    for (i, light) in world.lights.iter_mut().enumerate() {
+        let light_before = light.clone();
+        let header = format!(
+            "Огонь {i} · ({:.1}, {:.1}, {:.1}) ×{:.0}",
+            light.position.x,
+            light.position.y,
+            light.position.z,
+            light.intensity
+        );
+        // Авторские поля сравниваются вручную: pulse —
+        // анимация, не правка (в историю не попадает).
+        let mut light_dirty = false;
+        egui::CollapsingHeader::new(header).show(ui, |ui| {
+            light_dirty |=
+                drag_vec3(ui, "Позиция", &mut light.position, 0.05);
+            let mut c = srgb_of(light.color);
+            ui.horizontal(|ui| {
+                ui.label("Цвет");
+                if ui.color_edit_button_srgb(&mut c).changed() {
+                    light.color = lin_of(c);
+                    light_dirty = true;
+                }
+            });
+            light_dirty |=
+                drag_f32(ui, "Интенсивность", &mut light.intensity, 0.1);
+            light_dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
+        });
+        if light_dirty {
+            light_edits.push((i, light_before, light.clone()));
+        }
+    }
+    if !light_edits.is_empty() {
+        for (i, before, after) in light_edits {
+            session.push_entity_edit(
+                world,
+                EntitySlot::Light(i),
+                EntityValue::Light(before),
+                EntityValue::Light(after),
+            );
+        }
+        world.touch();
+    }
+}
+
+/// «Звук» (этап 11c): правый док или плавающее окно. Глобальные настройки,
+/// реверб, эхо и эмиттеры сцены — правки через undo.
+fn sound_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    if !(session.sound_open && session.sound_docked) {
+        return None;
+    }
+    let resp = egui::Panel::right("sound_dock")
+        .resizable(true)
+        .default_size(250.0)
+        .min_size(180.0)
+        .show(ui, |ui| sound_body_ui(ui, world, session));
+    Some(resp.response.rect)
+}
+
+fn sound_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    if !(session.sound_open && !session.sound_docked) {
+        return;
+    }
+    let mut open = session.sound_open;
+    let resp = egui::Window::new("Звук")
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(250.0)
+        .default_pos([560.0, 540.0])
+        .show(ui, |ui| sound_body_ui(ui, world, session));
+    session.sound_open = open;
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        if pin_overlay_ui(ui, "pin_sound", rect, false, "Прикрепить «Звук» (правый док)", 52.0) {
+            session.sound_docked = true;
+        }
+    }
+}
+
+fn sound_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let settings_before = world.audio.clone();
+    let mut dirty = false;
+    ui.label("Общие");
+    dirty |= drag_f32(ui, "Громкость", &mut world.audio.master_gain, 0.05);
+    dirty |= drag_f32(ui, "Доплер", &mut world.audio.doppler_factor, 0.05);
+
+    ui.separator();
+    ui.label("Реверб");
+    let preset_before = world.audio.reverb_preset;
+    egui::ComboBox::from_id_salt("реверб-пресет")
+        .selected_text(world.audio.reverb_preset.name_ru())
+        .show_ui(ui, |ui| {
+            for preset in ReverbPreset::ALL {
+                ui.selectable_value(
+                    &mut world.audio.reverb_preset,
+                    preset,
+                    preset.name_ru(),
+                );
+            }
+        });
+    if world.audio.reverb_preset != preset_before {
+        dirty = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Мокрость");
+        if ui
+            .add(egui::Slider::new(&mut world.audio.reverb_wet, 0.0..=1.0))
+            .changed()
+        {
+            dirty = true;
+        }
+    });
+
+    ui.separator();
+    ui.label("Эхо (общий слот)");
+    ui.horizontal(|ui| {
+        ui.label("Мокрость");
+        if ui
+            .add(egui::Slider::new(&mut world.audio.echo_wet, 0.0..=1.0))
+            .changed()
+        {
+            dirty = true;
+        }
+    });
+    dirty |= drag_f32(ui, "Задержка, с", &mut world.audio.echo.delay, 0.005);
+    dirty |= drag_f32(ui, "Обратная связь", &mut world.audio.echo.feedback, 0.01);
+    dirty |= drag_f32(ui, "Демпфирование", &mut world.audio.echo.damping, 0.01);
+    if dirty {
+        world.touch();
+        session.push_audio(settings_before, world.audio.clone());
+    }
+
+    ui.separator();
+    ui.label(format!("Эмиттеры {}", world.emitters.len()));
+    // Имена хозяев для заголовков (attach — id, этап 14a):
+    // карта собирается до мутабельного заёма эмиттеров.
+    let host_names: std::collections::HashMap<u64, String> = world
+        .instances
+        .iter()
+        .map(|o| (o.id, o.name.clone()))
+        .collect();
+    let mut emitter_edits: Vec<(usize, AudioEmitter, AudioEmitter)> = Vec::new();
+    for (i, emitter) in world.emitters.iter_mut().enumerate() {
+        let emitter_before = emitter.clone();
+        let header = match emitter.attach {
+            Some(host) => format!(
+                "{i} · {} ← {}",
+                emitter.name,
+                host_names.get(&host).map(String::as_str).unwrap_or("?")
+            ),
+            None => format!("{i} · {}", emitter.name),
+        };
+        let mut emitter_dirty = false;
+        egui::CollapsingHeader::new(header).show(ui, |ui| {
+            // Буфер/хозяин — данные сцены, правятся в .ges.
+            ui.label(format!("буфер: {}", emitter.buffer));
+            emitter_dirty |= drag_f32(ui, "Громкость", &mut emitter.gain, 0.05);
+            emitter_dirty |= drag_f32(ui, "Питч", &mut emitter.pitch, 0.05);
+            emitter_dirty |= ui.checkbox(&mut emitter.looping, "Цикл").changed();
+            emitter_dirty |=
+                drag_f32(ui, "Радиус затухания", &mut emitter.reference_distance, 0.25);
+            emitter_dirty |=
+                drag_f32(ui, "Дистанция тишины", &mut emitter.max_distance, 1.0);
+            ui.separator();
+            emitter_dirty |=
+                drag_f32(ui, "Сенд реверба", &mut emitter.send_reverb, 0.05);
+            emitter_dirty |=
+                drag_f32(ui, "Сенд эха", &mut emitter.send_echo, 0.05);
+            emitter_dirty |=
+                drag_f32(ui, "Окклюзия", &mut emitter.occlusion, 0.05);
+        });
+        if emitter_dirty {
+            emitter_edits.push((i, emitter_before, emitter.clone()));
+        }
+    }
+    if !emitter_edits.is_empty() {
+        for (i, before, after) in emitter_edits {
+            session.push_entity_edit(
+                world,
+                EntitySlot::Emitter(i),
+                EntityValue::Emitter(before),
+                EntityValue::Emitter(after),
+            );
+        }
+        world.touch();
+    }
+}
+
+/// «Анимация» (этап 13d): правый док или плавающее окно. Плейбек
+/// скин-объектов: выбор объекта, клипы (play/stop с фейдом), скорость.
+fn anim_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+    if !(session.anim_open && session.anim_docked) {
+        return None;
+    }
+    let resp = egui::Panel::right("anim_dock")
+        .resizable(true)
+        .default_size(280.0)
+        .min_size(180.0)
+        .show(ui, |ui| anim_body_ui(ui, world, session));
+    Some(resp.response.rect)
+}
+
+fn anim_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    if !(session.anim_open && !session.anim_docked) {
+        return;
+    }
+    let mut open = session.anim_open;
+    let resp = egui::Window::new("Анимация")
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(280.0)
+        .default_pos([860.0, 60.0])
+        .show(ui, |ui| anim_body_ui(ui, world, session));
+    session.anim_open = open;
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        if pin_overlay_ui(ui, "pin_anim", rect, false, "Прикрепить «Анимацию» (правый док)", 52.0) {
+            session.anim_docked = true;
+        }
+    }
+}
+
+fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let skinned = world.skinned_instances();
+    if skinned.is_empty() {
+        ui.label("Скин-объектов нет: откройте сцену с glTF-скелетом");
+        return;
+    }
+    // Выбор объекта: прежний выбор, отвалившийся после
+    // удаления/загрузки сцены, заменяется первым живым.
+    session.anim_object = session
+        .anim_object
+        .filter(|i| skinned.iter().any(|(idx, _)| idx == i))
+        .or_else(|| skinned.first().map(|(i, _)| *i));
+    for (idx, _) in &skinned {
+        let name = &world.instances[*idx].name;
+        if ui
+            .selectable_label(session.anim_object == Some(*idx), name)
+            .clicked()
+        {
+            session.anim_object = Some(*idx);
+        }
+    }
+    let Some(obj) = session.anim_object else { return };
+    let Some((_, mesh)) = skinned.iter().find(|(i, _)| *i == obj) else { return };
+    // Копия данных скинового ассета до мутабельных вызовов:
+    // skin держит immutable-заём мира, кнопки — mutable.
+    let Some(skin) = world.meshes.skin_of(*mesh) else { return };
+    let skeleton_info = format!(
+        "Скелет «{}»: {} джойнтов",
+        skin.skeleton.name,
+        skin.skeleton.num_joints()
+    );
+    let clips_info: Vec<(String, f32)> = skin
+        .clips
+        .iter()
+        .map(|c| (c.name.clone(), c.duration))
+        .collect();
+    ui.separator();
+    ui.label(skeleton_info);
+    ui.add(
+        egui::Slider::new(&mut session.anim_fade, 0.0..=2.0).text("фейд, с"),
+    );
+    ui.separator();
+    ui.label("Клипы");
+    for (ci, (name, duration)) in clips_info.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.monospace(format!("{name} ({duration:.2} с)"));
+            if ui.button("▶").on_hover_text("Играть с фейдом").clicked() {
+                world.play_clip(obj, ci, session.anim_fade);
+            }
+            if ui.button("■").on_hover_text("Погасить с фейдом").clicked() {
+                world.stop_clip(obj, ci, session.anim_fade);
+            }
+        });
+    }
+    ui.separator();
+    ui.label("Играют");
+    if let Some(animator) = world.animator_mut(obj) {
+        // Копии полей до мутаций: active_clips() и set_speed
+        // конфликтуют по заимствованию.
+        let actives: Vec<(usize, f32, f32, f32)> = animator
+            .active_clips()
+            .iter()
+            .map(|c| (c.clip, c.weight, c.time, c.speed))
+            .collect();
+        if actives.is_empty() {
+            ui.label("— (бинд-поза)");
+        }
+        for (clip, weight, time, speed) in actives {
+            let name =
+                clips_info.get(clip).map(|(n, _)| n.as_str()).unwrap_or("?");
+            ui.label(format!("{name}: вес {weight:.2}, t {time:.2} с"));
+            let mut s = speed;
+            if ui
+                .add(egui::Slider::new(&mut s, 0.0..=3.0).text("скорость"))
+                .changed()
+            {
+                animator.set_speed(clip, s);
+            }
+        }
+    }
+}
+
 
 // ─── История правок и структурные действия (этап 5) ─────────────────────
 
@@ -3040,6 +3202,17 @@ impl EditorSession {
             particles_open: self.particles_open,
             shader_editor_open: self.shader_editor_open,
             behavior_editor_open: self.behavior_editor_open,
+            details_docked: self.details.docked,
+            outliner_docked: self.outliner.docked,
+            browser_docked: self.browser.docked,
+            main_docked: self.main_docked,
+            history_docked: self.history_docked,
+            lights_docked: self.lights_docked,
+            sound_docked: self.sound_docked,
+            anim_docked: self.anim_docked,
+            particles_docked: self.particles_docked,
+            shader_editor_docked: self.shader_editor_docked,
+            behavior_editor_docked: self.behavior_editor_docked,
             outliner_search: self.outliner.search_str().to_string(),
             outliner_expanded: self.outliner.expanded_vec(),
             browser_cwd: self.browser.cwd_rel().to_string(),
@@ -3080,8 +3253,18 @@ impl EditorSession {
         self.outliner.open = ui.outliner_open;
         self.outliner.set_search_str(ui.outliner_search.clone());
         self.outliner.set_expanded_vec(ui.outliner_expanded.clone());
+        // Прикрепление окон (этап 29) — без env-гейта: GRAPHON_PANEL
+        // управляет только открытостью панелей.
+        self.details.docked = ui.details_docked;
+        self.outliner.docked = ui.outliner_docked;
+        self.main_docked = ui.main_docked;
+        self.history_docked = ui.history_docked;
+        self.lights_docked = ui.lights_docked;
+        self.sound_docked = ui.sound_docked;
+        self.anim_docked = ui.anim_docked;
         if !panel_env {
             self.browser.open = ui.browser_open;
+            self.browser.docked = ui.browser_docked;
             if self.browser.cwd_rel() != ui.browser_cwd {
                 self.browser.navigate(&ui.browser_cwd);
             }
@@ -3091,6 +3274,9 @@ impl EditorSession {
             self.particles_open = ui.particles_open;
             self.shader_editor_open = ui.shader_editor_open;
             self.behavior_editor_open = ui.behavior_editor_open;
+            self.particles_docked = ui.particles_docked;
+            self.shader_editor_docked = ui.shader_editor_docked;
+            self.behavior_editor_docked = ui.behavior_editor_docked;
         }
         self.show_grid = vp.show_grid;
         self.grid_step = vp.grid_step;
@@ -4828,6 +5014,75 @@ const WINDOW_TOGGLE_ACCENT: egui::Color32 = egui::Color32::from_rgb(0x38, 0xa0, 
 const WINDOW_TOGGLE_GHOST: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x8e, 0x96);
 const WINDOW_TOGGLE_HOVER: egui::Color32 = egui::Color32::from_rgb(0x37, 0x39, 0x3d);
 
+/// Пин-оверлей поверх заголовка плавающего окна или угла прикреплённой
+/// панели (этап 29). Рисуется тем же кадром, что rect (после Window::show,
+/// который уже применил драг) — кнопка следует за окном без лага. Area
+/// создан после окна — забирает клики в своей зоне, драг заголовка там не
+/// начинается. `off_x` — отступ правого края кнопки от правого края rect.
+/// true — клик.
+pub(crate) fn pin_overlay_ui(
+    ctx: &egui::Context,
+    id: &str,
+    rect: egui::Rect,
+    docked: bool,
+    tooltip: &str,
+    off_x: f32,
+) -> bool {
+    let pos = rect.right_top() + egui::vec2(-(off_x + 18.0), 4.0);
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 4.0, WINDOW_TOGGLE_HOVER);
+            }
+            paint_pin_icon(ui.painter(), r, docked);
+            resp.on_hover_text(tooltip).clicked()
+        })
+        .inner
+}
+
+/// Инлайн-пин для строк-тулбаров тел окон (браузер и др.): обычный виджет
+/// в потоке UI. Клик переключает прикрепление.
+pub(crate) fn pin_button_ui(ui: &mut egui::Ui, docked: &mut bool, name: &str) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 4.0, WINDOW_TOGGLE_HOVER);
+    }
+    paint_pin_icon(ui.painter(), rect, *docked);
+    let tooltip = if *docked {
+        format!("Открепить «{name}»")
+    } else {
+        format!("Прикрепить «{name}»")
+    };
+    if resp.on_hover_text(tooltip).clicked() {
+        *docked = !*docked;
+    }
+}
+
+/// Пин-«канцелярская кнопка»: головка, фланец и игла. Прикреплено —
+/// акцентная заливка, плавает — контур-призрак.
+fn paint_pin_icon(p: &egui::Painter, rect: egui::Rect, docked: bool) {
+    let color = if docked { WINDOW_TOGGLE_ACCENT } else { WINDOW_TOGGLE_GHOST };
+    let c = rect.center();
+    if docked {
+        p.circle_filled(egui::pos2(c.x, c.y - 2.5), 3.5, color);
+    } else {
+        p.circle_stroke(egui::pos2(c.x, c.y - 2.5), 3.5, egui::Stroke::new(1.5, color));
+    }
+    // Фланец под головкой.
+    p.add(egui::Shape::line_segment(
+        [egui::pos2(c.x - 4.0, c.y + 1.0), egui::pos2(c.x + 4.0, c.y + 1.0)],
+        egui::Stroke::new(1.5, color),
+    ));
+    // Игла.
+    p.add(egui::Shape::line_segment(
+        [egui::pos2(c.x, c.y + 1.0), egui::pos2(c.x, c.y + 7.0)],
+        egui::Stroke::new(1.5, color),
+    ));
+}
+
 /// Столбик иконок справа (под иконкой «Иерархии»): показ/скрытие плавающих
 /// окон и док-панелей. Area — после всех панелей, поверх.
 fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
@@ -5338,7 +5593,11 @@ mod tests {
             undo: Vec::new(),
             redo: Vec::new(),
             fps_ema: 0.0,
-            browser: crate::content_browser::Browser::default(),
+            browser: {
+                let mut browser = crate::content_browser::Browser::default();
+                browser.docked = true;
+                browser
+            },
             outliner: crate::outliner::Outliner::new(),
             details: crate::details::Details::new(),
             main_open: true,
@@ -5346,6 +5605,14 @@ mod tests {
             lights_open: true,
             sound_open: true,
             anim_open: true,
+            main_docked: false,
+            history_docked: false,
+            lights_docked: false,
+            sound_docked: false,
+            anim_docked: false,
+            particles_docked: false,
+            shader_editor_docked: false,
+            behavior_editor_docked: false,
             show_grid: true,
             grid_step: 1.0,
             anim_object: None,
@@ -5373,6 +5640,12 @@ mod tests {
         s.outliner.set_search_str("куб".into());
         s.outliner.set_expanded_vec(vec!["Комната".into()]);
         s.particles_open = true;
+        // Прикрепление окон (этап 29): микс дока и плавания.
+        s.details.docked = false;
+        s.main_docked = true;
+        s.sound_docked = true;
+        s.particles_docked = true;
+        s.behavior_editor_docked = true;
         s.show_grid = false;
         s.grid_step = 2.0;
         s.show_icon_labels = true;
@@ -5393,6 +5666,10 @@ mod tests {
         assert!(!c.browser.open, "GRAPHON_PANEL сильнее настроек");
         assert!(!c.particles_open, "GRAPHON_PANEL сильнее настроек");
         assert!(!c.lights_open, "не-панельные поля применяются");
+        // Этап 29: прикрепление применяется и под env-гейтом, кроме
+        // панельно-гейченных флагов (браузер/частицы/графы).
+        assert!(!c.details.docked && c.main_docked && c.sound_docked);
+        assert!(!c.particles_docked && !c.behavior_editor_docked, "панельные dock-флаги под гейтом");
         assert!(c.show_icons, "GRAPHON_ICONS сильнее настроек");
         assert!(c.show_icon_labels, "подписи от env не зависят");
         assert_eq!(c.grid_step, 2.0, "сетка применяется");
