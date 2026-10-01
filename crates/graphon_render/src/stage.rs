@@ -640,6 +640,7 @@ impl Renderer {
         uid: u64,
         graph: &crate::shader_graph::ShaderGraph,
         textures: &std::sync::Arc<crate::textures::TextureLibrary>,
+        params: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
     ) -> Option<Vec<u8>> {
         use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot};
 
@@ -744,7 +745,20 @@ impl Renderer {
             post: Default::default(),
             fog_volumes: Vec::new(),
             fog_density: FOG_DENSITY,
-            surface_graphs: vec![(uid, graph.clone())],
+            surface_graphs: {
+                // Страница значений параметров превью (дефолты + overrides
+                // запроса), текстурные пути — слои библиотеки снапшота.
+                let statics = graph.resolve_statics(params);
+                let (params_page, _, params_key) =
+                    crate::shader_graph::params_page(graph, &mut |p| textures.id_of(p), params);
+                vec![crate::snapshot::SgFrameGraph {
+                    uid,
+                    graph: graph.clone(),
+                    params_key,
+                    params_page,
+                    statics,
+                }]
+            },
             post_graphs: Vec::new(),
         };
 
@@ -1055,53 +1069,72 @@ impl Renderer {
         // инстансов в хвосте cull-буфера (кулл их пропустил, gbuffer-пасс
         // рисует по слотам с динамическим offset). Прозрачные с графом
         // остаются в glass-списках с дефолтной поверхностью (этап SG3).
-        let graph_variants: Vec<(u64, &crate::shader_graph::ShaderGraph)> = {
-            let mut seen: std::collections::HashMap<u64, &crate::shader_graph::ShaderGraph> =
-                std::collections::HashMap::new();
-            for (uid, g) in &snapshot.surface_graphs {
-                seen.insert(*uid, g);
+        let graph_variants: Vec<(
+            u64,
+            &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+            &crate::shader_graph::ShaderGraph,
+        )> = {
+            // Уникальность по (uid, стат-хэш): один uid — несколько вариантов.
+            let mut seen: std::collections::HashSet<(u64, u64)> =
+                std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for g in snapshot.surface_graphs.iter().chain(snapshot.post_graphs.iter()) {
+                let sk = crate::shader_graph::ShaderGraph::static_hash_of(&g.statics);
+                if seen.insert((g.uid, sk)) {
+                    out.push((g.uid, &g.statics, &g.graph));
+                }
             }
-            for (uid, g) in &snapshot.post_graphs {
-                seen.insert(*uid, g);
-            }
-            seen.into_iter().collect()
+            out
         };
         self.resources.ensure_surface_variants(device, &graph_variants);
-        let variant_of: HashMap<u64, usize> = self
+        let variant_of: HashMap<(u64, u64), usize> = self
             .resources
             .surface_variants
             .iter()
             .enumerate()
-            .map(|(i, v)| (v.uid, i))
+            .map(|(i, v)| ((v.uid, v.static_key), i))
             .collect();
-        let mut buckets: Vec<(usize, u32, Vec<u32>)> = Vec::new();
-        let mut glass_buckets: Vec<(usize, u32, Vec<u32>)> = Vec::new();
-        let mut bucket_of: HashMap<(usize, u32), usize> = HashMap::new();
-        let mut glass_bucket_of: HashMap<(usize, u32), usize> = HashMap::new();
+        // SG8: третий ключ бакета — значения параметров (params_key):
+        // одинаковые значения → один draw с одной uniform-страницей.
+        let mut buckets: Vec<(usize, u32, u64, Vec<u32>)> = Vec::new();
+        let mut glass_buckets: Vec<(usize, u32, u64, Vec<u32>)> = Vec::new();
+        let mut bucket_of: HashMap<(usize, u32, u64), usize> = HashMap::new();
+        let mut glass_bucket_of: HashMap<(usize, u32, u64), usize> = HashMap::new();
         for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
             if inst.material.shader == 0 {
                 continue;
             }
-            let Some(&vi) = variant_of.get(&inst.material.shader) else {
+            // SG11b: вариант выбирает стат-ключ инстанса (посчитал extract).
+            let Some(&vi) =
+                variant_of.get(&(inst.material.shader, inst.material.sg_statics_key))
+            else {
                 continue;
             };
             // Класс графа делит бакеты: Surface — gbuffer-непрозрачные,
             // Glass — forward-прозрачные (extract не пускает граф не в свой
             // класс, здесь просто раскладываем по прозрачности).
             let (list, index_of, key) = if inst.transparent {
-                (&mut glass_buckets, &mut glass_bucket_of, (vi, inst.mesh.0))
+                (
+                    &mut glass_buckets,
+                    &mut glass_bucket_of,
+                    (vi, inst.mesh.0, inst.material.sg_params_key),
+                )
             } else {
-                (&mut buckets, &mut bucket_of, (vi, inst.mesh.0))
+                (
+                    &mut buckets,
+                    &mut bucket_of,
+                    (vi, inst.mesh.0, inst.material.sg_params_key),
+                )
             };
             let idx = match index_of.get(&key) {
                 Some(&idx) => idx,
                 None => {
-                    list.push((vi, inst.mesh.0, Vec::new()));
+                    list.push((vi, inst.mesh.0, key.2, Vec::new()));
                     index_of.insert(key, list.len() - 1);
                     list.len() - 1
                 }
             };
-            list[idx].2.push(i as u32);
+            list[idx].3.push(i as u32);
         }
         if buckets.len() + glass_buckets.len() > resources::MAX_GRAPH_DRAWS {
             log::warn!(
@@ -1109,6 +1142,16 @@ impl Renderer {
                 resources::MAX_GRAPH_DRAWS
             );
         }
+        // Страницы параметров (SG8): слот k рисует страницу k; страницы
+        // пост-цепочки — после слотов. Заполняются из снапшота по (uid, key).
+        let page_floats = crate::shader_graph::SG_PARAMS_PAGE_FLOATS;
+        let mut pages =
+            vec![0.0f32; resources::SG_PARAMS_PAGES * page_floats];
+        let page_of_entry: HashMap<(u64, u64), &[f32]> = snapshot
+            .surface_graphs
+            .iter()
+            .map(|g| ((g.uid, g.params_key), &g.params_page[..]))
+            .collect();
         let mut region =
             vec![0u32; resources::MAX_GRAPH_DRAWS * resources::GRAPH_SLOT_ENTRIES as usize];
         self.resources.graph_draws.clear();
@@ -1118,7 +1161,7 @@ impl Renderer {
             (&mut self.resources.graph_draws, &buckets),
             (&mut self.resources.glass_graph_draws, &glass_buckets),
         ] {
-            for (vi, mesh, indices) in list.iter().take(resources::MAX_GRAPH_DRAWS - slot) {
+            for (vi, mesh, key, indices) in list.iter().take(resources::MAX_GRAPH_DRAWS - slot) {
                 let n = indices.len().min(resources::GRAPH_SLOT_ENTRIES as usize);
                 region[slot * resources::GRAPH_SLOT_ENTRIES as usize
                     ..slot * resources::GRAPH_SLOT_ENTRIES as usize + n]
@@ -1127,11 +1170,29 @@ impl Renderer {
                     variant: *vi,
                     mesh: *mesh,
                     byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot),
+                    params_offset: resources::sg_params_page_offset(slot),
                     count: n as u32,
                 });
+                // Содержимое страницы: (uid варианта, ключ значений) бакета.
+                let uid = self.resources.surface_variants[*vi].uid;
+                if let Some(src) = page_of_entry.get(&(uid, *key)) {
+                    pages[slot * page_floats..slot * page_floats + page_floats]
+                        .copy_from_slice(src);
+                }
                 slot += 1;
             }
         }
+        for (i, g) in snapshot.post_graphs.iter().enumerate().take(resources::SG_POST_PARAM_PAGES)
+        {
+            let p = resources::MAX_GRAPH_DRAWS + i;
+            pages[p * page_floats..p * page_floats + page_floats]
+                .copy_from_slice(&g.params_page);
+        }
+        queue.write_buffer(
+            self.resources.graph_params_buffer(),
+            0,
+            f32_bytes(&pages),
+        );
         queue.write_buffer(
             self.resources.cull_buffer(),
             (resources::cull_graph_words_base(mesh_count as u64) * 4) as u64,

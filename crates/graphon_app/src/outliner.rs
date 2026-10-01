@@ -10,7 +10,7 @@
 //! неизвестный родитель и циклы — корень, как в recompute_hierarchy).
 //! Выбор общий с кликом по вьюпорту (`session.selected`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
 
@@ -829,6 +829,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
+                sg_params: BTreeMap::new(),
                 mesh: MeshId::CUBE,
                 transform: t,
                 prev_transform: t,

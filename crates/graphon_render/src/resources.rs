@@ -91,8 +91,21 @@ pub fn cull_trans_list_base(mesh_count: u64) -> u64 {
 pub fn cull_graph_words_base(mesh_count: u64) -> u64 {
     cull_trans_list_base(mesh_count) + mesh_count * MAX_INSTANCES as u64
 }
-/// Максимум дро-бакетов (вариант × меш) граф-инстансов за кадр.
-pub const MAX_GRAPH_DRAWS: usize = 64;
+/// Максимум дро-бакетов (вариант × меш × значения параметров) граф-
+/// инстансов за кадр. SG8: бакет ключуется и значениями параметров
+/// (params_key), бакетов стало больше — 128.
+pub const MAX_GRAPH_DRAWS: usize = 128;
+/// Страниц параметров под пост-цепочку (SG8): после слотов surface/glass.
+pub const SG_POST_PARAM_PAGES: usize = 16;
+/// Всего страниц буфера параметров графов (16 × vec4 = 256 Б каждая).
+pub const SG_PARAMS_PAGES: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES;
+/// Байт-смещение страницы параметров (выравнивание динамического offset'а
+/// uniform — 256 Б).
+pub fn sg_params_page_offset(page: usize) -> u32 {
+    (page * crate::shader_graph::SG_PARAMS_PAGE_FLOATS * 4) as u32
+}
+/// Размер окна биндинга страницы параметров (256 Б).
+const SG_PARAMS_PAGE_BYTES: u64 = crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4;
 /// Записей инстансов в одном слоте граф-списка (1 КБ).
 pub const GRAPH_SLOT_ENTRIES: u64 = 256;
 /// Смещение в байтах слота k региона граф-списков.
@@ -607,6 +620,8 @@ struct RtLayouts<'a> {
 /// в панель редактора.
 pub(crate) struct SurfaceVariant {
     pub uid: u64,
+    /// Хэш набора статических значений (SG11b): 0 — дефолты.
+    pub static_key: u64,
     pub kind: SgKind,
     pub error: Option<String>,
     pub gbuffer: Option<RenderPipeline>,
@@ -625,6 +640,9 @@ pub(crate) struct GraphDraw {
     pub mesh: u32,
     /// Байт-смещение слота списка — динамический offset биндинга cull.
     pub byte_offset: u32,
+    /// Байт-смещение страницы параметров (SG8) — динамический offset
+    /// биндинга sg_params.
+    pub params_offset: u32,
     pub count: u32,
 }
 
@@ -655,6 +673,8 @@ pub struct FrameResources {
     pub bgl_frame: BindGroupLayout,
     #[allow(dead_code)]
     bgl_geometry: BindGroupLayout,
+    #[allow(dead_code)]
+    bgl_geometry_sg: BindGroupLayout,
     #[allow(dead_code)]
     bgl_cull_compute: BindGroupLayout,
     bgl_shadow_vp: BindGroupLayout,
@@ -693,6 +713,8 @@ pub struct FrameResources {
     bgl_indirect_apply: BindGroupLayout,
     #[allow(dead_code)]
     bgl_glass: BindGroupLayout,
+    #[allow(dead_code)]
+    bgl_glass_sg: BindGroupLayout,
     #[allow(dead_code)]
     bgl_particles: BindGroupLayout,
 
@@ -780,6 +802,9 @@ pub struct FrameResources {
     pub particle_buffer: Buffer,
     particle_capacity: u64,
     pub particle_params_buffer: Buffer,
+    /// Страницы параметров графов (SG8): MAX_GRAPH_DRAWS под surface/glass
+    /// слоты + SG_POST_PARAM_PAGES под пост-цепочку. Статичен по размеру.
+    pub graph_params_buffer: Buffer,
     pub particle_vertex_buffer: Buffer,
     /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
     /// него (шейдер берёт то же значение из заголовка буфера).
@@ -787,7 +812,7 @@ pub struct FrameResources {
     /// Шейдер-графы (SG2): скомпилированные surface-варианты + хэши графов,
     /// из которых они собраны (правка графа — перекомпиляция).
     pub(crate) surface_variants: Vec<SurfaceVariant>,
-    variant_hashes: HashMap<u64, u64>,
+    variant_hashes: HashMap<(u64, u64), u64>,
     /// Дро-бакеты граф-инстансов текущего кадра (вариант × меш).
     pub(crate) graph_draws: Vec<GraphDraw>,
     /// То же для прозрачных (стекло, SG3).
@@ -836,6 +861,11 @@ pub struct FrameResources {
     /// ский offset выбирает меш — группы всех мешей идентичны, поэтому
     /// группа одна).
     geometry_group: BindGroup,
+    /// То же + страница параметров графов (SG8): только для draw'ов
+    /// surface-вариантов (второй динамический offset).
+    geometry_sg_group: BindGroup,
+    /// Стекло SG-вариантов (SG8): страница параметров вторым offset'ом.
+    glass_sg_group: BindGroup,
     cull_group: BindGroup,
     decal_buffers: Vec<Buffer>,
     decal_groups: Vec<BindGroup>,
@@ -935,6 +965,10 @@ impl FrameResources {
                     },
                     count: None,
                 },
+                // NB: теневой атлас (SG12) не здесь — лимит
+                // max_sampled_textures_per_shader_stage (16) считается по
+                // ЛЕЙАУТУ; +1 к bgl_frame ломает чужие пассы. Атлас живёт в
+                // bgl_geometry_sg (только у SG-вариантов).
             ],
         });
 
@@ -1010,6 +1044,77 @@ impl FrameResources {
                         has_dynamic_offset: false,
                         min_binding_size: BufferSize::new(64),
                     },
+                    count: None,
+                },
+            ],
+        });
+
+        // Тот же набор + страница параметров графов (SG8, b3): layout
+        // ТОЛЬКО surface-вариантов — дефолтный путь (и тени, чей layout
+        // делит bgl_geometry) не получает лишний биндинг.
+        let bgl_geometry_sg = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl geometry sg"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        // Смещение на регион списка видимого меша.
+                        has_dynamic_offset: true,
+                        min_binding_size: BufferSize::new(4),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(64),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: BufferSize::new(
+                            crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4,
+                        ),
+                    },
+                    count: None,
+                },
+                // Теневой атлас (SG12): декларируют только SG-варианты с
+                // нодой shadow-atten (инжект shader_graph::SG_SHADOW_DECLS).
+                // Лейаутовый лимит сэмпл-текстур — см. NB в bgl_frame.
+                BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Depth,
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -1216,6 +1321,20 @@ impl FrameResources {
                         sample_type: TextureSampleType::Float { filterable: true },
                         view_dimension: TextureViewDimension::D2Array,
                         multisampled: false,
+                    },
+                    count: None,
+                },
+                // Страница параметров пост-графа (SG8): layout биндит буфер
+                // один на все страницы, offset выбирает draw (пост-цепочка).
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: BufferSize::new(
+                            crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4,
+                        ),
                     },
                     count: None,
                 },
@@ -1590,6 +1709,7 @@ impl FrameResources {
                 },
                 color_tex(5, true), // нормали+roughness (BRDF-lobe радиус)
                 color_tex(6, true), // SSAO (гид денойзера)
+                color_tex(7, true), // gbuffer2 (shading model, SG12)
             ],
         });
 
@@ -1815,6 +1935,7 @@ impl FrameResources {
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
+                color_tex(4, true), // gbuffer2 (shading model, SG12)
             ],
         });
 
@@ -1849,6 +1970,55 @@ impl FrameResources {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        // Стекло SG-вариантов (SG8): то же + страница параметров (b5).
+        // Дефолтный glass-пайплайн остаётся на bgl_glass без лишнего
+        // биндинга.
+        let bgl_glass_sg = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl glass sg"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: true,
+                        min_binding_size: BufferSize::new(4),
+                    },
+                    count: None,
+                },
+                color_tex(2, true), // scene_color
+                depth_tex(3),
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: BufferSize::new(
+                            crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4,
+                        ),
+                    },
                     count: None,
                 },
             ],
@@ -2969,6 +3139,13 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        // Параметры графов (SG8): страницы uniform, размер статичен.
+        let graph_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("sg graph params"),
+            size: (SG_PARAMS_PAGES * crate::shader_graph::SG_PARAMS_PAGE_FLOATS * 4) as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // Cull-буфер: счётчики + indirect-аргументы + списки видимых.
         // INDIRECT — draw_indexed_indirect читает аргументы отсюда же.
         // Раскладка зависит от числа мешей — растёт через ensure_cull_capacity.
@@ -3148,6 +3325,9 @@ impl FrameResources {
             &cull_buffer,
             &skin_palette_buffer,
         );
+        // SG-вариант (SG8): тот же набор + страница параметров (b3) +
+        // теневой атлас (SG12, b6/b7). Создаётся ПОСЛЕ атласа — см. ниже,
+        // перед RenderTargets (build_geometry_sg_group биндит его).
         let cull_group = Self::build_cull_group(
             device,
             &bgl_cull_compute,
@@ -3224,6 +3404,19 @@ impl FrameResources {
             ..Default::default()
         });
 
+        // SG-вариант geometry-группы (SG8+SG12): создаётся здесь, а не рядом
+        // с geometry_group — биндит теневой атлас, созданный выше.
+        let geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &bgl_geometry_sg,
+            &instances_buffer,
+            &cull_buffer,
+            &skin_palette_buffer,
+            &graph_params_buffer,
+            &shadow_atlas_view,
+            &linear_sampler,
+        );
+
         let rt = RenderTargets::new(device, target_format, size, full);
         let groups = Self::build_rt_groups(
             device,
@@ -3283,6 +3476,7 @@ impl FrameResources {
             &bgl_sg_post,
             &material_tex_view,
             &linear_sampler,
+            &graph_params_buffer,
         );
         let post_blit_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("sg post blit"),
@@ -3292,10 +3486,21 @@ impl FrameResources {
                 BindGroupEntry { binding: 1, resource: BindingResource::Sampler(&linear_sampler) },
             ],
         });
+        // Стекло SG-вариантов (SG8): bgl_glass_sg + страница параметров.
+        let glass_sg_group = Self::build_glass_sg_group(
+            device,
+            &bgl_glass_sg,
+            &instances_buffer,
+            &cull_buffer,
+            &rt,
+            &linear_sampler,
+            &graph_params_buffer,
+        );
 
         Self {
             bgl_frame,
             bgl_geometry,
+            bgl_geometry_sg,
             bgl_cull_compute,
             bgl_light,
             bgl_sky,
@@ -3325,6 +3530,7 @@ impl FrameResources {
             bgl_pt_post,
             bgl_indirect_apply,
             bgl_glass,
+            bgl_glass_sg,
             bgl_particles,
             shadow_pipeline,
             shadow_skinned_pipeline,
@@ -3408,6 +3614,9 @@ impl FrameResources {
             texture_gens: Vec::new(),
             frame_group_compute,
             geometry_group,
+            geometry_sg_group,
+            glass_sg_group,
+            graph_params_buffer,
             cull_group,
             cull_capacity: INITIAL_MESH_CAPACITY,
             frame_mesh_count: 0,
@@ -3621,6 +3830,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 4, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry { binding: 5, resource: tex(&rt.gbuffer1) },
                 BindGroupEntry { binding: 6, resource: tex(&rt.ssao) },
+                BindGroupEntry { binding: 7, resource: tex(&rt.gbuffer2) },
             ],
         });
         let cas = device.create_bind_group(&BindGroupDescriptor {
@@ -3901,6 +4111,7 @@ impl FrameResources {
                 BindGroupEntry { binding: 1, resource: tex(&rt.depth) },
                 BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
                 BindGroupEntry { binding: 3, resource: tex(&rt.pt_display_pol_b) },
+                BindGroupEntry { binding: 4, resource: tex(&rt.gbuffer2) },
             ],
         });
         // Стекло: список прозрачных — транзитный динамический оффсет (base).
@@ -4017,6 +4228,16 @@ impl FrameResources {
             &self.cull_buffer,
             &self.skin_palette_buffer,
         );
+        self.geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+        );
     }
 
     /// Гарантирует вместимость буфера GI-прокси (BVH растёт со сценой).
@@ -4092,13 +4313,24 @@ impl FrameResources {
             &self.cull_buffer,
             &self.skin_palette_buffer,
         );
+        self.geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+        );
         self.cull_group = Self::build_cull_group(
             device,
             &self.bgl_cull_compute,
             &self.instances_buffer,
             &self.cull_buffer,
         );
-        // Стекло тоже биндит cull-буфер (список прозрачных) — пересборка.
+        // Стекло тоже биндит cull-буфер (список прозрачных) — пересборка
+        // (включая SG-вариант со страницей параметров, SG8).
         self.groups.glass = Self::build_glass_group(
             device,
             &self.bgl_glass,
@@ -4106,6 +4338,15 @@ impl FrameResources {
             &self.cull_buffer,
             &self.rt,
             &self.linear_sampler,
+        );
+        self.glass_sg_group = Self::build_glass_sg_group(
+            device,
+            &self.bgl_glass_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.rt,
+            &self.linear_sampler,
+            &self.graph_params_buffer,
         );
         self.shadow_mesh_ids =
             uniform_buffer(device, "shadow mesh ids", capacity * 256);
@@ -4159,6 +4400,97 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 2,
                     resource: skin_palette.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// SG-вариант geometry-группы (SG8): + страница параметров (b3).
+    fn build_geometry_sg_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        skin_palette: &Buffer,
+        params: &Buffer,
+        shadow_atlas_view: &TextureView,
+        linear: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("geometry sg group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: cull,
+                        offset: 0,
+                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: skin_palette.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: params,
+                        offset: 0,
+                        // Окно одной страницы; смещение задаёт set_bind_group.
+                        size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                    }),
+                },
+                // Теневой атлас (SG12): кастомное освещение шейдер-графов.
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(shadow_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        })
+    }
+
+    /// SG-вариант glass-группы (SG8): + страница параметров (b5).
+    fn build_glass_sg_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        rt: &RenderTargets,
+        linear: &Sampler,
+        params: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("glass sg group"),
+            layout,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: instances.as_entire_binding() },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: cull,
+                        offset: 0,
+                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    }),
+                },
+                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&rt.scene_color) },
+                BindGroupEntry { binding: 3, resource: BindingResource::TextureView(&rt.depth) },
+                BindGroupEntry { binding: 4, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: params,
+                        offset: 0,
+                        size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                    }),
                 },
             ],
         })
@@ -4566,6 +4898,21 @@ impl FrameResources {
         (&self.geometry_group, offset as u32)
     }
 
+    /// SG-вариант geometry-группы (SG8): draw'ы surface-вариантов.
+    pub fn geometry_sg(&self) -> &BindGroup {
+        &self.geometry_sg_group
+    }
+
+    /// SG-вариант glass-группы (SG8): draw'ы glass-вариантов.
+    pub fn glass_sg(&self) -> &BindGroup {
+        &self.glass_sg_group
+    }
+
+    /// Буфер страниц параметров графов (SG8) — stage заливает каждый кадр.
+    pub fn graph_params_buffer(&self) -> &Buffer {
+        &self.graph_params_buffer
+    }
+
     /// Группы пост-графов (SG4): 0/1/2 — вход light_buffer/post_a/post_b.
     /// Глубина и альбедо-массив общие.
     fn build_post_groups(
@@ -4574,9 +4921,11 @@ impl FrameResources {
         bgl: &BindGroupLayout,
         material_view: &TextureView,
         sampler: &Sampler,
+        params: &Buffer,
     ) -> [BindGroup; 4] {
         // 0 = taa_b (чётный кадр — выход TAA композита), 1 = taa_a (нечётный),
-        // 2 = post_a, 3 = post_b (ping-pong цепочки).
+        // 2 = post_a, 3 = post_b (ping-pong цепочки). b4 — страницы
+        // параметров (SG8), offset выбирает draw пост-цепочки.
         [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b].map(|src| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("sg post group"),
@@ -4586,6 +4935,14 @@ impl FrameResources {
                     BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&rt.depth) },
                     BindGroupEntry { binding: 2, resource: BindingResource::Sampler(sampler) },
                     BindGroupEntry { binding: 3, resource: BindingResource::TextureView(material_view) },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer: params,
+                            offset: 0,
+                            size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                        }),
+                    },
                 ],
             })
         })
@@ -4598,6 +4955,7 @@ impl FrameResources {
             &self.bgl_sg_post,
             &self.material_tex_view,
             &self.linear_sampler,
+            &self.graph_params_buffer,
         );
         self.post_blit_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("sg post blit"),
@@ -4624,18 +4982,31 @@ impl FrameResources {
     /// изменившиеся — пересобираются. Ошибка кодогенерации/валидации не
     /// роняет кадр: вариант помечается error, gbuffer-пасс рисует его
     /// инстансы дефолтным пайплайном.
-    pub fn ensure_surface_variants(&mut self, device: &Device, graphs: &[(u64, &ShaderGraph)]) {
-        for (uid, graph) in graphs {
-            let hash = fnv1a(&graph.to_gsg_string().unwrap_or_default());
-            if self.variant_hashes.get(uid) == Some(&hash) {
+    /// Графы кадра: (uid, статические значения, граф) — SG11b: у одного
+    /// uid может быть несколько вариантов (по наборам статов).
+    pub fn ensure_surface_variants(
+        &mut self,
+        device: &Device,
+        graphs: &[(u64, &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>, &ShaderGraph)],
+    ) {
+        for (uid, statics, graph) in graphs {
+            // Структура с текущими статами; ключ варианта — (uid, стат-хэш).
+            let skey = crate::shader_graph::ShaderGraph::static_hash_of(statics);
+            let hash = fnv1a(&graph.structure_key_with(statics));
+            let cache_key = (*uid, skey);
+            if self.variant_hashes.get(&cache_key) == Some(&hash) {
                 continue;
             }
-            let variant = self.compile_surface_variant(device, *uid, graph);
-            match self.surface_variants.iter().position(|v| v.uid == *uid) {
+            let variant = self.compile_surface_variant(device, *uid, graph, statics);
+            match self
+                .surface_variants
+                .iter()
+                .position(|v| v.uid == *uid && v.static_key == skey)
+            {
                 Some(i) => self.surface_variants[i] = variant,
                 None => self.surface_variants.push(variant),
             }
-            self.variant_hashes.insert(*uid, hash);
+            self.variant_hashes.insert(cache_key, hash);
         }
     }
 
@@ -4644,15 +5015,18 @@ impl FrameResources {
         device: &Device,
         uid: u64,
         graph: &ShaderGraph,
+        statics: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
     ) -> SurfaceVariant {
         use crate::shader_graph::{self, template_for};
-        let label = format!("sg {uid}");
+        let static_key = crate::shader_graph::ShaderGraph::static_hash_of(statics);
+        let label = format!("sg {uid}@{static_key:x}");
         let (template, _) = template_for(graph.kind);
-        let src = match shader_graph::fragment_source(template, Some(graph)) {
+        let src = match shader_graph::fragment_source_with(template, graph, statics) {
             Ok(s) => s,
             Err(e) => {
                 return SurfaceVariant {
                     uid,
+                    static_key,
                     kind: graph.kind,
                     error: Some(e.to_string()),
                     gbuffer: None,
@@ -4665,6 +5039,7 @@ impl FrameResources {
         if let Err(e) = shader_graph::validate_wgsl(&src) {
             return SurfaceVariant {
                 uid,
+                static_key,
                 kind: graph.kind,
                 error: Some(e),
                 gbuffer: None,
@@ -4686,7 +5061,7 @@ impl FrameResources {
             SgKind::Surface => {
                 let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                     label: Some(&label),
-                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry)],
+                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry_sg)],
                     immediate_size: 0,
                 });
                 let targets = gbuffer_target_states();
@@ -4727,6 +5102,7 @@ impl FrameResources {
                 };
                 SurfaceVariant {
                     uid,
+                    static_key,
                     kind: graph.kind,
                     error: None,
                     gbuffer: Some(make("vs_mesh", false)),
@@ -4738,7 +5114,7 @@ impl FrameResources {
             SgKind::Glass => {
                 let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                     label: Some(&label),
-                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_glass)],
+                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_glass_sg)],
                     immediate_size: 0,
                 });
                 let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -4774,6 +5150,7 @@ impl FrameResources {
                 });
                 SurfaceVariant {
                     uid,
+                    static_key,
                     kind: graph.kind,
                     error: None,
                     gbuffer: None,
@@ -4816,6 +5193,7 @@ impl FrameResources {
                 });
                 SurfaceVariant {
                     uid,
+                    static_key,
                     kind: graph.kind,
                     error: None,
                     gbuffer: None,

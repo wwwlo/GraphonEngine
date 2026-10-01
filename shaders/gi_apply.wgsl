@@ -21,6 +21,7 @@
 @group(1) @binding(4) var linear_sampler: sampler;
 @group(1) @binding(5) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(6) var ssao_tex: texture_2d<f32>;
+@group(1) @binding(7) var g_metal: texture_2d<f32>; // gbuffer2: shading model (SG12)
 
 // Интенсивность одного косинус-луча — физическая единица: оценка
 // albedo × ⟨радианс попадания⟩ с косинус-сэмплингом несмещённа
@@ -92,6 +93,13 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     let n_c = oct_decode(g1.xy);
     let rough = clamp(g1.z, 0.045, 1.0);
     let ao = textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r;
+
+    // Кастомное освещение (SG12): режим 2 (полный Unlit-ящик) гасит и GI.
+    // Код ×0.5 — декод с порогом (RGBA8 unorm).
+    let shading_model = textureSampleLevel(g_metal, linear_sampler, in.uv, 0).b * 2.0;
+    if (shading_model >= 1.5) {
+        return vec4f(select(vec3f(0.0), color, mode < 15), 1.0);
+    }
 
     if (mode == 16) {
         // gi_raw: без 3×3-фильтра — видно, что фильтр добавляет.

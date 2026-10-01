@@ -44,6 +44,13 @@ pub struct MaterialSnapshot {
     /// PBR-путь. CPU-поле: вариант пайплайна выбирает draw-группировка,
     /// GPU-запись Object не меняется (флаг в params2.z ставит stage).
     pub shader: u64,
+    /// Ключ значений параметров граф-материала (SG8): группирует дро-слоты —
+    /// одинаковые значения → один draw с одной uniform-страницей. Заполняет
+    /// extract; 0 — у графа нет параметров.
+    pub sg_params_key: u64,
+    /// Хэш РЕЗОЛВНУТЫХ статических значений (SG11b): выбирает вариант
+    /// пайплайна. 0 — статы по дефолтам.
+    pub sg_statics_key: u64,
 }
 
 impl Default for MaterialSnapshot {
@@ -58,6 +65,8 @@ impl Default for MaterialSnapshot {
             ior: 1.5,
             texture: 0,
             shader: 0,
+            sg_params_key: 0,
+            sg_statics_key: 0,
         }
     }
 }
@@ -297,13 +306,28 @@ pub struct RenderSnapshot {
     /// Плотность тумана у земли (этап 24d, настройка сцены; дефолт 0.004).
     /// Выключенный туман stage зануляет сам.
     pub fog_density: f32,
-    /// Шейдер-графы кадра (этап SG2): (uid, граф) для всех использованных
-    /// материалами инстансов. Рендер лениво компилирует варианты пайплайнов
-    /// (кэш по uid+hash графа — правки графа перекомпилируются).
-    pub surface_graphs: Vec<(u64, ShaderGraph)>,
+    /// Шейдер-графы кадра (этап SG2): по уникальным (uid, значения
+    /// параметров) — SG8 добавил страницу значений и её ключ. Рендер лениво
+    /// компилирует варианты пайплайнов (кэш по uid+структуре — правки кода
+    /// графа перекомпилируются, правки значений нет).
+    pub surface_graphs: Vec<SgFrameGraph>,
     /// Пост-графы кадра (SG4): цепочка по порядку, последний пишет
     /// light_buffer (composite ниже не меняется).
-    pub post_graphs: Vec<(u64, ShaderGraph)>,
+    pub post_graphs: Vec<SgFrameGraph>,
+}
+
+/// Граф кадра (SG8): запечённый клон + страница значений параметров (16×vec4,
+/// дефолты/оверрайды с резолвом текстур в слои) и ключ значений. Одинаковые
+/// (uid, ключ) → один дро-слот.
+#[derive(Clone, Debug)]
+pub struct SgFrameGraph {
+    pub uid: u64,
+    pub graph: ShaderGraph,
+    /// Ключ страницы ДИНАМИЧЕСКИХ значений (дро-слоты).
+    pub params_key: u64,
+    pub params_page: [f32; crate::shader_graph::SG_PARAMS_PAGE_FLOATS],
+    /// Значения статических параметров (SG11b): ключ варианта пайплайна.
+    pub statics: std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
 }
 
 /// Параметры сетки редактора (этап 24a): линии в плоскости y=0 вокруг

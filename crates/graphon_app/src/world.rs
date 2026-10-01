@@ -1,7 +1,7 @@
 //! Игровой мир graphon_app: тест-сцена фазы 1 и extract-снапшот.
 //! Симуляция ничего не знает о GPU — рендер получает только `extract()`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3, vec3};
@@ -14,6 +14,7 @@ use graphon_render::snapshot::{
     LightSnapshot, MaterialSnapshot, PostSettingsSnapshot, RenderSnapshot,
 };
 use graphon_render::DebugView;
+use graphon_render::shader_graph::SgParamValue;
 
 use crate::scene::{
     DEFAULT_SCENE_PATH, GesNode, GesPatch, GesRef, HOPPER_NAME, SceneData, new_scene_id,
@@ -79,6 +80,10 @@ pub struct MeshInstance {
     pub prev_transform: Mat4,
     pub material: MaterialSnapshot,
     pub transparent: bool,
+    /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
+    /// ассета .gsg (Unigine .mat / UE MaterialInstance). extract мержит их
+    /// с дефолтами в uniform-страницу кадра.
+    pub sg_params: BTreeMap<String, SgParamValue>,
 }
 
 /// Объект мира: именованная обёртка инстанса. Имя — для панелей и логов,
@@ -414,7 +419,15 @@ pub struct World {
     pub post_graph_uids: Vec<u64>,
     /// Раз предупреждённые пути ConstantTexture (SG7a): extract каждый кадр,
     /// warn без дедупа заливал бы лог.
+    /// Оверрайды параметров пост-графов (SG9): uid → карта значений.
+    pub post_sg_params: HashMap<u64, BTreeMap<String, SgParamValue>>,
     warned_sg_textures: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Кэш страниц параметров графов (SG9): (uid, хэш оверрайдов) →
+    /// (ключ страницы, страница, стат-хэш). Дефолты и оверрайды мержатся
+    /// один раз на набор; сбрасывается при перезагрузке графа (дефолты
+    /// могли измениться).
+    sg_param_cache:
+        std::cell::RefCell<HashMap<(u64, u64), (u64, [f32; 64], u64)>>,
     /// Готовый кадр частиц последнего шага update() (extract читает его;
     /// пауза замораживает кадр вместе с остальной симуляцией).
     particle_frame: crate::particles::ParticleFrame,
@@ -827,6 +840,8 @@ impl World {
             .map_err(|e| format!("{path}: {e}"))?;
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
+        self.sg_param_cache.borrow_mut().clear();
+        self.touch();
         Ok(uid)
     }
 
@@ -841,6 +856,7 @@ impl World {
             .map_err(|e| format!("{path}: {e}"))?;
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
+        self.sg_param_cache.borrow_mut().clear();
         self.touch();
         Ok(uid)
     }
@@ -857,6 +873,8 @@ impl World {
     /// Пост-цепочка из списка ключей (SG7c): загрузка + фильтр по классу.
     /// Ключи — «assets/shader_graphs/x.gsg» (как у текстур сцены).
     fn apply_post_chain(&mut self, keys: &[String]) {
+        self.post_graph_uids.clear();
+        self.post_sg_params.clear();
         for key in keys {
             match self.load_shader_graph(key) {
                 Ok(uid) => {
@@ -885,6 +903,28 @@ impl World {
     pub fn assign_shader_graph(&mut self, instance: usize, uid: u64) {
         if let Some(o) = self.instances.get_mut(instance) {
             o.instance.material.shader = uid;
+            self.touch();
+        }
+    }
+
+    /// Оверрайды параметров пост-графа (SG9): пустая карта = дефолты.
+    pub fn set_post_sg_params(
+        &mut self,
+        uid: u64,
+        params: BTreeMap<String, SgParamValue>,
+    ) {
+        self.post_sg_params.insert(uid, params);
+        self.touch();
+    }
+
+    /// Оверрайды параметров граф-материала объекта (SG9) по индексу.
+    pub fn set_instance_sg_params(
+        &mut self,
+        instance: usize,
+        params: BTreeMap<String, SgParamValue>,
+    ) {
+        if let Some(o) = self.instances.get_mut(instance) {
+            o.instance.sg_params = params;
             self.touch();
         }
     }
@@ -1177,7 +1217,9 @@ impl World {
             shader_graphs: HashMap::new(),
             shader_graph_paths: HashMap::new(),
             post_graph_uids: Vec::new(),
+            post_sg_params: HashMap::new(),
             warned_sg_textures: std::cell::RefCell::new(std::collections::HashSet::new()),
+            sg_param_cache: std::cell::RefCell::new(HashMap::new()),
             particle_frame: crate::particles::ParticleFrame::default(),
             audio: scene.audio_settings(),
             time_s: 0.0,
@@ -1251,6 +1293,14 @@ impl World {
             .collect();
         // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.
         world.apply_post_chain(&scene.post_graphs);
+        // Пост-параметры (SG9): rel-ключ («assets/…») → uid цепочки.
+        for (key, params) in &scene.post_params {
+            if let Some(uid) = world.shader_uid_of(key) {
+                world.post_sg_params.insert(uid, params.clone());
+            } else {
+                log::warn!("пост-параметры «{key}»: граф не в цепочке");
+            }
+        }
         world.recompute_hierarchy();
         world
     }
@@ -1483,6 +1533,7 @@ impl World {
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
+                sg_params: BTreeMap::new(),
                 mesh: crate::scene::resolve_mesh(&self.meshes, mesh),
                 transform,
                 prev_transform: transform,
@@ -1925,6 +1976,12 @@ impl World {
                 self.reimport_texture(root, rel, &path)
             }
             Some(crate::content_browser::AssetKind::Sound) => self.reimport_sound(root, rel, &path),
+            // Шейдер-граф (SG11a): перезагрузка в мир — uid тот же, вариант
+            // перекомпилируется на следующем кадре по structure_key.
+            Some(crate::content_browser::AssetKind::ShaderGraph) => self
+                .load_shader_graph(rel)
+                .map(|_| ())
+                .map_err(|e| format!("реимпорт {rel}: {e}")),
             // Сцены/префабы — только данные: контент читается при загрузке.
             Some(_) => self
                 .refresh_asset_record_in(root, rel)
@@ -2737,6 +2794,7 @@ impl World {
                 parent: o.parent.map(|p| id_map[&p]),
                 local: world_local,
                 instance: MeshInstance {
+                    sg_params: o.material.sg_params.clone(),
                     mesh: crate::scene::resolve_mesh(&self.meshes, &o.mesh),
                     transform: world_local,
                     prev_transform: world_local,
@@ -3115,7 +3173,7 @@ impl World {
         &self,
         link: PrefabLink,
         value: &EntityValue,
-    ) -> Vec<(&'static str, serde_yaml_ng::Value)> {
+    ) -> Vec<(String, serde_yaml_ng::Value)> {
         let Some(inst) = self
             .prefab_instances
             .iter()
@@ -3261,6 +3319,7 @@ impl World {
                 parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
                 local: world_local,
                 instance: MeshInstance {
+                    sg_params: t.material.sg_params.clone(),
                     mesh: crate::scene::resolve_mesh(&self.meshes, &t.mesh),
                     transform: world_local,
                     prev_transform: world_local,
@@ -3634,6 +3693,8 @@ impl World {
                 ior: 1.5,
                 texture: 0,
                 shader: 0,
+                sg_params_key: 0,
+                sg_statics_key: 0,
             },
             MaterialSnapshot {
                 albedo: vec3(0.30, 0.34, 0.44),
@@ -3645,6 +3706,8 @@ impl World {
                 ior: 1.5,
                 texture: 0,
                 shader: 0,
+                sg_params_key: 0,
+                sg_statics_key: 0,
             },
             MaterialSnapshot {
                 albedo: vec3(0.46, 0.38, 0.30),
@@ -3656,6 +3719,8 @@ impl World {
                 ior: 1.5,
                 texture: 0,
                 shader: 0,
+                sg_params_key: 0,
+                sg_statics_key: 0,
             },
         ];
         let mut placed = 0;
@@ -3685,6 +3750,7 @@ impl World {
                 behavior_graph: None,
                 enabled: true,
                 instance: MeshInstance {
+                    sg_params: BTreeMap::new(),
                     mesh,
                     transform,
                     prev_transform: transform, // статичный камень: velocity = 0
@@ -4046,6 +4112,23 @@ impl World {
             skin_palette.extend(block);
         }
 
+        // Графы кадра (SG2/SG8): уникальные uid — запечённый клон + страница
+        // значений параметров и её ключ. Ключ в материал инстанса — он
+        // группирует дро-слоты (одинаковые значения → один draw).
+        let surface_entries = self.sg_frame_entries(
+            self.instances
+                .iter()
+                .filter(|o| o.enabled)
+                .filter_map(|o| {
+                    let uid = o.instance.material.shader;
+                    (uid != 0 && self.graph_applies(uid, o.instance.transparent))
+                        .then(|| (uid, o.instance.sg_params.clone()))
+                }),
+        );
+        let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
+            (*uid, self.post_sg_params.get(uid).cloned().unwrap_or_default())
+        }));
+
         RenderSnapshot {
             time_s: self.time_s,
             meshes: self.meshes.clone(),
@@ -4075,6 +4158,17 @@ impl World {
                     // (forward). Чужой класс или незагруженный граф — дефолт.
                     if material.shader != 0 && !self.graph_applies(material.shader, o.instance.transparent) {
                         material.shader = 0;
+                    }
+                    // SG8/SG9: ключ страницы динамики + SG11b: стат-ключ
+                    // варианта — из тёплого кэша.
+                    if material.shader != 0 {
+                        let oh = sg_overrides_hash(&o.instance.sg_params);
+                        if let Some((k, _, sk)) =
+                            self.sg_param_cache.borrow().get(&(material.shader, oh))
+                        {
+                            material.sg_params_key = *k;
+                            material.sg_statics_key = *sk;
+                        }
                     }
                     InstanceSnapshot {
                         mesh: o.instance.mesh,
@@ -4133,45 +4227,98 @@ impl World {
             post: self.post,
             fog_volumes: self.fog_volumes.clone(),
             fog_density: self.fog_density,
-            // Шейдер-графы кадра (SG2): уникальные uid инстансов; у
-            // ненагруженных графов uid обнуляется — дефолтная поверхность,
-            // а не исчезновение из кадра. Клоны запекаются (SG7a):
-            // ConstantTexture → BakedTexture{слой}, слой — константа WGSL.
-            surface_graphs: {
-                let mut out: Vec<(u64, graphon_render::ShaderGraph)> = Vec::new();
-                for o in &self.instances {
-                    let uid = o.instance.material.shader;
-                    if uid == 0
-                        || out.iter().any(|(u, _)| *u == uid)
-                        || !self.graph_applies(uid, o.instance.transparent)
-                    {
-                        continue;
-                    }
-                    if let Some(g) = self.shader_graphs.get(&uid) {
-                        out.push((uid, self.bake_graph(g)));
-                    } else {
-                        log::warn!("шейдер-граф uid {uid} не загружен — дефолтная поверхность");
+            // Шейдер-графы кадра (SG2/SG8): записи со страницами параметров.
+            surface_graphs: surface_entries,
+            // Пост-цепочка (SG4): страницы тоже запечены — пост-графам
+            // текстуры и параметры тоже доступны.
+            post_graphs: post_entries,
+        }
+    }
+
+    /// Запечённые графы кадра со страницами параметров (SG8/SG9): вход —
+    /// (uid, оверрайды материала); одинаковые (uid, набор оверрайдов)
+    /// схлопываются в одну запись. ConstantTexture → BakedTexture (SG7a,
+    /// слой структурен); страница = дефолты графа ← оверрайды, текстурные
+    /// пути → слои библиотеки (нет — белый слой 0, warn один раз).
+    fn sg_frame_entries(
+        &self,
+        reqs: impl Iterator<Item = (u64, BTreeMap<String, SgParamValue>)>,
+    ) -> Vec<graphon_render::SgFrameGraph> {
+        let mut out: Vec<graphon_render::SgFrameGraph> = Vec::new();
+        // (uid, хэш оверрайдов) → индекс записи: одинаковые значения — одна
+        // страница и один дро-слот.
+        let mut seen: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+        for (uid, overrides) in reqs {
+            if uid == 0 {
+                continue;
+            }
+            let oh = sg_overrides_hash(&overrides);
+            if !seen.insert((uid, oh)) {
+                continue;
+            }
+            let Some(g) = self.shader_graphs.get(&uid) else {
+                log::warn!("шейдер-граф uid {uid} не загружен — дефолтная поверхность");
+                continue;
+            };
+            let baked = self.bake_graph(g);
+            // Страница мержится один раз на набор оверрайдов (кэш World);
+            // сбрасывается при перезагрузке графа (дефолты могли меняться).
+            // Стат-подмножество — ключ варианта (SG11b), в страницу не входит.
+            let statics = baked.resolve_statics(&overrides);
+            let statics_key = graphon_render::ShaderGraph::static_hash_of(&statics);
+            let dynamic: BTreeMap<String, SgParamValue> = overrides
+                .iter()
+                .filter(|(k, _)| {
+                    baked
+                        .params
+                        .iter()
+                        .any(|p| !p.is_static && &p.name == *k)
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let (params_page, missing, params_key) = {
+                let mut cache = self.sg_param_cache.borrow_mut();
+                if cache.len() > 512 {
+                    cache.clear();
+                }
+                match cache.get(&(uid, oh)) {
+                    Some((k, p, _)) => (*p, Vec::new(), *k),
+                    None => {
+                        let (page, missing, key) =
+                            graphon_render::shader_graph::params_page(
+                                &baked,
+                                &mut |p| self.textures.id_of(p),
+                                &dynamic,
+                            );
+                        cache.insert((uid, oh), (key, page, statics_key));
+                        (page, missing, key)
                     }
                 }
-                out
-            },
-            // Пост-цепочка (SG4): только существующие пост-графы (тоже с
-            // запеканием — пост-графам текстуры тоже доступны).
-            post_graphs: self
-                .post_graph_uids
-                .iter()
-                .filter_map(|uid| {
-                    self.shader_graphs.get(uid).map(|g| (*uid, self.bake_graph(g)))
-                })
-                .collect(),
+            };
+            if !missing.is_empty() {
+                let mut warned = self.warned_sg_textures.borrow_mut();
+                for p in missing {
+                    if warned.insert(p.clone()) {
+                        log::warn!("шейдер-граф: текстура «{p}» не найдена — белый слой");
+                    }
+                }
+            }
+            out.push(graphon_render::SgFrameGraph {
+                uid,
+                graph: baked,
+                params_key,
+                params_page,
+                statics,
+            });
         }
+        out
     }
 
     /// Запечённый клон графа (SG7a): ConstantTexture → BakedTexture{слой}
     /// по библиотеке текстур мира. Нет пути — слой 0 (белый) + warn один
-    /// раз на путь (extract каждый кадр). Слои стабильны в сессии
-    /// (реимпорт заменяет содержимое слоя), между сессиями порядок другой —
-    /// запечённый слой входит в хэш варианта, перекомпиляция автоматом.
+    /// раз на путь (extract каждый кадр). Слой инлайнится в WGSL — входит
+    /// в structure_key варианта (значения Param*-параметров — нет, они едут
+    /// в uniform-странице).
     fn bake_graph(&self, g: &graphon_render::ShaderGraph) -> graphon_render::ShaderGraph {
         let mut baked = g.clone();
         let textures = self.textures.clone();
@@ -4201,6 +4348,28 @@ impl World {
             None => false,
         }
     }
+}
+
+/// Хэш набора оверрайдов параметров (SG9): имя → значение (биты f32 /
+/// путь). Ключ группировки страниц uniform — одинаковые наборы дают одну
+/// страницу и один дро-слот.
+fn sg_overrides_hash(m: &BTreeMap<String, SgParamValue>) -> u64 {
+    use graphon_render::shader_graph::fnv1a_bytes;
+    let mut buf = Vec::with_capacity(m.len() * 24);
+    for (k, v) in m {
+        buf.extend_from_slice(k.as_bytes());
+        buf.push(0);
+        match v {
+            SgParamValue::Scalar(x) => buf.extend_from_slice(&x.to_bits().to_le_bytes()),
+            SgParamValue::Color(c) => {
+                for f in c {
+                    buf.extend_from_slice(&f.to_bits().to_le_bytes());
+                }
+            }
+            SgParamValue::Texture(p) => buf.extend_from_slice(p.as_bytes()),
+        }
+    }
+    fnv1a_bytes(&buf)
 }
 
 /// rel-ключ .gsg: срезает «assets/», повторные «file:», «./»; слэши —
@@ -4375,6 +4544,7 @@ mod tests {
             rot_z: 0.0,
             scale: [1.0; 3],
             material: crate::scene::SceneMaterial {
+                sg_params: std::collections::BTreeMap::new(),
                 albedo: [0.8, 0.4, 0.2],
                 roughness: 0.5,
                 metalness: 0.0,
@@ -5360,6 +5530,7 @@ mod tests {
     fn group_hierarchy_attach_and_round_trip() {
         use crate::scene::{SceneGroup, content_scene};
         let mat = crate::scene::SceneMaterial {
+            sg_params: std::collections::BTreeMap::new(),
             albedo: [0.5; 3],
             roughness: 1.0,
             metalness: 0.0,
@@ -5484,7 +5655,7 @@ mod tests {
         world.assign_shader_graph(0, suid);
         let snap = world.extract(1.0, 50.0, 0.1, 100.0);
         assert_eq!(snap.surface_graphs.len(), 1);
-        let baked = &snap.surface_graphs[0].1;
+        let baked = &snap.surface_graphs[0].graph;
         assert!(
             baked
                 .nodes
@@ -5501,6 +5672,73 @@ mod tests {
             "мировая копия графа осталась сырой"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SG9: оверрайды параметров материала доходят до кадра — ключ
+    /// инстанса отличает оверрайд от дефолтов, запись графов кадра несёт
+    /// смерженную страницу; одинаковые наборы схлопываются в одну запись.
+    #[test]
+    fn sg_param_overrides_flow_to_extract() {
+        use graphon_render::shader_graph::{SgNodeKind, SgParam, SgParamValue};
+        let dir = std::env::temp_dir().join(format!("graphon_sg9_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("params.gsg");
+        std::fs::write(
+            &path,
+            "version: 2
+kind: surface
+name: параметры
+params:
+- name: strength
+  default: 0.5
+nodes:
+  - id: 1
+    pos: [0.0, 0.0]
+    kind: param-scalar
+    name: strength
+  - id: 2
+    pos: [10.0, 0.0]
+    kind: surface-output
+edges:
+  - { from_node: 1, from_port: 0, to_node: 2, to_port: 1 }
+",
+        )
+        .unwrap();
+        let key = path.to_string_lossy().replace('\\', "/");
+
+        let mut scene = SceneData::demo();
+        scene.objects[0].material.shader = Some(key.clone());
+        // Одинаковое значение на двух объектах — одна запись; уникальное
+        // на третьем (demo имеет ≥3 объекта? — берём первые два).
+        let mut world = World::from_scene_in(&scene, &crate::asset_ids::AssetRegistry::empty());
+        let suid = world.load_shader_graph(&key).unwrap();
+        world.assign_shader_graph(0, suid);
+        if world.instances.len() > 1 {
+            world.assign_shader_graph(1, suid);
+        }
+        world.set_instance_sg_params(
+            0,
+            [("strength".to_string(), SgParamValue::Scalar(2.0))].into_iter().collect(),
+        );
+        let snap = world.extract(1.0, 50.0, 0.1, 100.0);
+        // Записи: дефолтная (объект 1) и оверрайдная (объект 0).
+        assert_eq!(snap.surface_graphs.len(), 2, "дефолт и оверрайд — разные записи");
+        let keyed = &snap.surface_graphs.iter().find(|g| g.params_key != 0);
+        assert!(keyed.is_some(), "страница оверрайда имеет ненулевой ключ");
+        // Ключ инстанса с оверрайдом — на запись оверрайда (ключ в снапшоте
+        // кадра, не в мире). У объекта без оверрайдов ключ другой.
+        assert_ne!(snap.instances[0].material.sg_params_key, 0, "ключ оверрайда");
+        if snap.instances.len() > 1 {
+            assert_ne!(
+                snap.instances[0].material.sg_params_key,
+                snap.instances[1].material.sg_params_key,
+                "дефолт и оверрайд — разные ключи"
+            );
+        }
+        let _ = SgNodeKind::SurfaceOutput;
+        let _ = SgParam { name: String::new(), default: SgParamValue::Scalar(0.0) , is_static: false };
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

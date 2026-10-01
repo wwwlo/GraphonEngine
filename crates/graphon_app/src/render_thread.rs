@@ -352,6 +352,7 @@ fn run(
                     req.uid,
                     &req.graph,
                     &snapshot.textures,
+                    &std::collections::BTreeMap::new(),
                 ) {
                     let image = egui::ColorImage::from_rgba_unmultiplied(
                         [PREVIEW_SIZE, PREVIEW_SIZE],

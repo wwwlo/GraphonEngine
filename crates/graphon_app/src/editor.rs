@@ -14,6 +14,8 @@
 //! пропускаются вовсе (`raw.events.retain`): иначе Tab двигал бы фокус по
 //! кнопкам панели, а Space/Enter нажимали бы сфокусированную кнопку.
 
+use std::collections::BTreeMap;
+use graphon_render::shader_graph::SgParamValue;
 use egui::{Context, ViewportId};
 use egui_winit::State;
 use glam::{Mat4, Vec3, vec3};
@@ -65,7 +67,7 @@ pub struct EditorUi {
     /// (текстовое поле поиска браузера) с лагом в один кадр.
     wants_keyboard_prev: bool,
     /// Готовые 3D-превью мешей (этап 9c): общее хранилище с рендер-потоком.
-    previews: crate::content_browser::PreviewStore,
+    pub previews: crate::content_browser::PreviewStore,
 }
 
 /// Состояние сессии редактирования (этап 5): выделение, история, файл.
@@ -503,11 +505,15 @@ impl EditorUi {
             undock_pin_ui(ctx, "pin_behavior_dock", behavior_rect, 24.0, "Визуальный скрипт", &mut session.behavior_editor_docked);
             // Иконки плавающих окон и панелей (правый край, под «Иерархией»).
             window_toggles_ui(ctx, session);
-            // Значки сущностей (этап 26) — egui-слой рядом с гизмо: показ
-            // вне Play, хит-прямоугольники для finish_click. Хит-тест
-            // гасится при захвате камеры (ПКМ-облёт не подсвечивает).
-            if session.show_icons && !camera_grabbed {
-                crate::icons::icons_ui(ctx, world, session);
+            // Значки сущностей (этап 26) — egui-слой рядом с гизмо. Видимы
+            // всегда вне Play, в том числе при движении камеры: при захвате
+            // (interactive=false) гасится только хит-тест/тултип, а значки
+            // следуют за камерой. В Play скрыты — хиты прошлого кадра
+            // чистятся, чтобы клик не попал по устаревшим прямоугольникам.
+            if session.show_icons && !world.playing {
+                crate::icons::icons_ui(ctx, world, session, !camera_grabbed);
+            } else {
+                session.icon_hits.clear();
             }
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
@@ -1005,6 +1011,100 @@ fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 new_chain = Some(c);
             }
         });
+        // Параметры пост-графа (SG9): свёрнутый список виджетов поверх
+        // дефолтов; правки — Command::PostParams (undo-слияние).
+        let uid = world.post_graph_uids[i];
+        let decl: Vec<graphon_render::shader_graph::SgParam> = world
+            .shader_graphs
+            .get(&uid)
+            .map(|g| g.params.clone())
+            .unwrap_or_default();
+        if !decl.is_empty() {
+            use graphon_render::shader_graph::SgParamValue;
+            let mut current = world.post_sg_params.get(&uid).cloned().unwrap_or_default();
+            let mut after: Option<BTreeMap<String, SgParamValue>> = None;
+            egui::CollapsingHeader::new(format!("   параметры ({})", decl.len()))
+                .id_salt(("post_params", uid))
+                .default_open(false)
+                .show(ui, |ui| {
+                    let tex_names: Vec<String> = (0..world.textures.len() as u32)
+                        .map(|l| world.textures.name_of(l).to_string())
+                        .collect();
+                    for p in &decl {
+                        let overridden = current.contains_key(&p.name);
+                        let mut value = current
+                            .get(&p.name)
+                            .cloned()
+                            .unwrap_or_else(|| p.default.clone());
+                        let mut edit: Option<SgParamValue> = None;
+                        let mut reset = false;
+                        ui.horizontal(|ui| {
+                            ui.monospace(
+                                egui::RichText::new(if overridden { "•" } else { " " }).small(),
+                            );
+                            ui.label(&p.name);
+                            match &mut value {
+                                SgParamValue::Scalar(v) => {
+                                    if ui.add(egui::DragValue::new(v).speed(0.05)).changed() {
+                                        edit = Some(SgParamValue::Scalar(*v));
+                                    }
+                                }
+                                SgParamValue::Color(c) => {
+                                    let mut col = egui::Color32::from_rgba_unmultiplied(
+                                        (c[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                        (c[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                        (c[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                        (c[3].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                    );
+                                    if ui.color_edit_button_srgba(&mut col).changed() {
+                                        let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
+                                        edit = Some(SgParamValue::Color([
+                                            lin(col.r()),
+                                            lin(col.g()),
+                                            lin(col.b()),
+                                            lin(col.a()),
+                                        ]));
+                                    }
+                                }
+                                SgParamValue::Texture(path) => {
+                                    let shown =
+                                        if path.is_empty() { "(белый)" } else { path.as_str() };
+                                    egui::ComboBox::from_id_salt(("post_param", uid, &p.name))
+                                        .selected_text(shown)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_label(!path.is_empty(), "(белый)")
+                                                .clicked()
+                                            {
+                                                edit =
+                                                    Some(SgParamValue::Texture(String::new()));
+                                            }
+                                            for t in &tex_names {
+                                                if ui.selectable_label(t == path, t).clicked() {
+                                                    edit = Some(SgParamValue::Texture(t.clone()));
+                                                }
+                                            }
+                                        });
+                                }
+                            }
+                            if overridden && ui.small_button("сброс").clicked() {
+                                reset = true;
+                            }
+                        });
+                        if let Some(v) = edit {
+                            current.insert(p.name.clone(), v);
+                            after = Some(current.clone());
+                        }
+                        if reset {
+                            current.remove(&p.name);
+                            after = Some(current.clone());
+                        }
+                    }
+                });
+            if let Some(a) = after {
+                session.push_post_params(world, uid, a);
+            }
+        }
     }
     if world.post_graph_uids.is_empty() {
         ui.label("пусто — ПКМ по .gsg в браузере → «В цепочку пост-эффектов»");
@@ -1564,6 +1664,12 @@ enum Command {
     /// Правка пост-цепочки (SG7c): упорядоченные uid до/после (состав и
     /// порядок fullscreen-эффектов до тонмапа).
     PostStack { before: Vec<u64>, after: Vec<u64> },
+    /// Оверрайды параметров пост-графа (SG9): карта до/после.
+    PostParams {
+        uid: u64,
+        before: BTreeMap<String, SgParamValue>,
+        after: BTreeMap<String, SgParamValue>,
+    },
     /// Добавление (undo — удалить по индексу, redo — вставить обратно).
     Add { idx: usize, obj: WorldObject },
     /// Удаление (undo — вставить по индексу, redo — удалить).
@@ -1649,6 +1755,11 @@ fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), Str
         } => {
             world.ambient_sky = if undo { sky_before } else { sky_after };
             world.ambient_ground = if undo { ground_before } else { ground_after };
+        }
+        Command::PostParams { uid, ref before, ref after } => {
+            let map = if undo { before.clone() } else { after.clone() };
+            world.post_sg_params.insert(uid, map);
+            world.touch();
         }
         Command::PostStack { ref before, ref after } => {
             world.post_graph_uids = if undo { before.clone() } else { after.clone() };
@@ -2094,6 +2205,26 @@ impl EditorSession {
     /// Правка пост-цепочки (SG7c): состав и порядок fullscreen-графов.
     /// Один клик — одна команда (слитно с соседней, если это тоже стек —
     /// последовательные правки списка схлопываются в одну).
+    /// Оверрайды параметров пост-графа (SG9): непрерывные правки
+    /// схлопываются в один шаг.
+    pub fn push_post_params(
+        &mut self,
+        world: &mut World,
+        uid: u64,
+        after: BTreeMap<String, SgParamValue>,
+    ) {
+        let before = world.post_sg_params.get(&uid).cloned().unwrap_or_default();
+        if before == after {
+            return;
+        }
+        world.set_post_sg_params(uid, after.clone());
+        if let Some(Command::PostParams { after: last_after, .. }) = self.undo.last_mut() {
+            *last_after = after;
+            return;
+        }
+        self.push(Command::PostParams { uid, before, after });
+    }
+
     pub fn push_post(&mut self, world: &mut World, after: Vec<u64>) {
         let before = world.post_graph_uids.clone();
         if before == after {
@@ -2750,6 +2881,7 @@ impl EditorSession {
             parent: None,
             local: transform,
             instance: MeshInstance {
+                sg_params: BTreeMap::new(),
                 mesh: crate::scene::resolve_mesh(&world.meshes, mesh),
                 transform,
                 prev_transform: transform,
@@ -3017,6 +3149,7 @@ impl EditorSession {
                         behavior_graph: None,
                         enabled: obj.enabled,
                         instance: MeshInstance {
+                            sg_params: BTreeMap::new(),
                             mesh: crate::scene::resolve_mesh(&world.meshes, &obj.mesh),
                             transform,
                             prev_transform: transform,
@@ -4997,6 +5130,11 @@ pub(crate) fn inspect_object(
     let mut dirty_name = false;
     let mut dirty_transform = false;
     let mut dirty_material = false;
+    // Оверрайды параметров графа (SG9): локальная копия + снимок «до».
+    use graphon_render::shader_graph::SgParamValue;
+    let mut sg_params = world.instances[idx].instance.sg_params.clone();
+    let before_sg_params = sg_params.clone();
+    let mut dirty_sg_params = false;
     // Поведения: Some(новый список) — применить (этап 23).
     let mut before_behaviors_override: Option<Vec<crate::scene::GesBehavior>> = None;
 
@@ -5104,6 +5242,91 @@ pub(crate) fn inspect_object(
             }
         }
     });
+    // Параметры назначенного графа (SG9): виджеты поверх дефолтов ассета.
+    // Переопределённое помечено «•», кнопка сброса убирает оверрайд.
+    if mat.shader != 0 {
+        let graph_params: Vec<graphon_render::shader_graph::SgParam> = world
+            .shader_graphs
+            .get(&mat.shader)
+            .map(|g| g.params.clone())
+            .unwrap_or_default();
+        if !graph_params.is_empty() {
+            ui.separator();
+            ui.small("Параметры графа");
+            let tex_names: Vec<String> = (0..world.textures.len() as u32)
+                .map(|l| world.textures.name_of(l).to_string())
+                .collect();
+            for p in &graph_params {
+                let overridden = sg_params.contains_key(&p.name);
+                let mut value = sg_params
+                    .get(&p.name)
+                    .cloned()
+                    .unwrap_or_else(|| p.default.clone());
+                let mut edit: Option<graphon_render::shader_graph::SgParamValue> = None;
+                let mut reset = false;
+                ui.horizontal(|ui| {
+                    ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
+                    ui.label(&p.name);
+                    match &mut value {
+                        SgParamValue::Scalar(v) => {
+                            if ui
+                                .add(egui::DragValue::new(v).speed(0.05))
+                                .changed()
+                            {
+                                edit = Some(graphon_render::shader_graph::SgParamValue::Scalar(*v));
+                            }
+                        }
+                        SgParamValue::Color(c) => {
+                            let mut col = egui::Color32::from_rgba_unmultiplied(
+                                (c[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (c[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (c[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (c[3].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                            );
+                            if ui.color_edit_button_srgba(&mut col).changed() {
+                                let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
+                                edit = Some(graphon_render::shader_graph::SgParamValue::Color([
+                                    lin(col.r()),
+                                    lin(col.g()),
+                                    lin(col.b()),
+                                    lin(col.a()),
+                                ]));
+                            }
+                        }
+                        SgParamValue::Texture(path) => {
+                            let shown = if path.is_empty() { "(белый)" } else { path.as_str() };
+                            egui::ComboBox::from_id_salt(("sg_param", &p.name))
+                                .selected_text(shown)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(!path.is_empty(), "(белый)")
+                                        .clicked()
+                                    {
+                                        edit = Some(graphon_render::shader_graph::SgParamValue::Texture(String::new()));
+                                    }
+                                    for t in &tex_names {
+                                        if ui.selectable_label(t == path, t).clicked() {
+                                            edit = Some(graphon_render::shader_graph::SgParamValue::Texture(t.clone()));
+                                        }
+                                    }
+                                });
+                        }
+                    }
+                    if overridden && ui.small_button("сброс").clicked() {
+                        reset = true;
+                    }
+                });
+                if let Some(v) = edit {
+                    sg_params.insert(p.name.clone(), v);
+                    dirty_sg_params = true;
+                }
+                if reset {
+                    sg_params.remove(&p.name);
+                    dirty_sg_params = true;
+                }
+            }
+        }
+    }
     // Визуальный скрипт (23b): назначение — DnD .geb из браузера на
     // выделенный; здесь — статус и снятие. Редактор графа — 23b-d.
     ui.horizontal(|ui| {
@@ -5249,6 +5472,7 @@ pub(crate) fn inspect_object(
     if dirty_name
         || dirty_transform
         || dirty_material
+        || dirty_sg_params
         || dirty_physics
         || behaviors_override.is_some()
     {
@@ -5256,6 +5480,9 @@ pub(crate) fn inspect_object(
         // родителя по стабильному id (этап 14a).
         if dirty_name && !name_edit.trim().is_empty() {
             world.instances[idx].name = name_edit.clone();
+        }
+        if dirty_sg_params && world.instances[idx].instance.sg_params != sg_params {
+            world.instances[idx].instance.sg_params = sg_params.clone();
         }
         {
             let obj = &mut world.instances[idx];
@@ -5645,6 +5872,75 @@ fn paint_browser_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
     );
 }
 
+/// Пустая сессия для командных тестов (конструктор требует окно —
+/// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
+/// и тестами icons.rs.
+#[cfg(test)]
+pub(crate) fn test_session() -> EditorSession {
+    EditorSession {
+        visible: true,
+        selected: None,
+        selected_group: None,
+        selected_camera: None,
+        selected_light: None,
+        selected_emitter: None,
+        selected_particles: None,
+        selected_decal: None,
+        icon_hits: Vec::new(),
+        show_icons: true,
+        show_icon_labels: false,
+        extra_selected: Vec::new(),
+        copied: Vec::new(),
+        box_select: None,
+        pending_context_menu: None,
+        ui_rects: Vec::new(),
+        shader_editor_open: false,
+        shader_editing: None,
+        shader_panel: Default::default(),
+        behavior_panel: Default::default(),
+        behavior_editor_open: false,
+        behavior_editing: None,
+        play_snapshot: None,
+        scene_path: String::new(),
+        spawned: 0,
+        gizmo_drag: None,
+        undo: Vec::new(),
+        redo: Vec::new(),
+        fps_ema: 0.0,
+        browser: {
+            let mut browser = crate::content_browser::Browser::default();
+            browser.docked = true;
+            // Прицел спавна в тестах — «центр окна 1280×720»: add_*
+            // лучат через точку at_px при этом размере.
+            browser.win_px = (1280.0, 720.0);
+            browser
+        },
+        outliner: crate::outliner::Outliner::new(),
+        details: crate::details::Details::new(),
+        main_open: true,
+        history_open: true,
+        lights_open: true,
+        sound_open: true,
+        anim_open: true,
+        main_docked: false,
+        history_docked: false,
+        lights_docked: false,
+        sound_docked: false,
+        anim_docked: false,
+        particles_docked: false,
+        shader_editor_docked: false,
+        behavior_editor_docked: false,
+        show_grid: true,
+        grid_step: 1.0,
+        anim_object: None,
+        anim_fade: 0.4,
+        particles_open: false,
+        particles_sel: None,
+        refs: crate::refs_index::RefsIndex::default(),
+        refs_dirty: true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -5688,7 +5984,7 @@ mod tests {
     use super::{
         EditorSession, GizmoHandle, GizmoNode, UiFrame, axis_delta, decompose_trs, lin2srgb,
         multi_drag_peers, plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform,
-        snap, snap_angle, srgb2lin, to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
+        snap, snap_angle, srgb2lin, test_session, to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
     };
     use crate::scene::SceneData;
     use crate::world::{EntitySlot, FAR, FOV_DEG, NEAR, World};
@@ -5872,73 +6168,6 @@ mod tests {
         session.undo(&mut world);
         assert_eq!(world.particles.len(), base, "удаление отменено");
         assert!((world.particles[idx].params.spawn_rate - 7.5).abs() < 1e-6);
-    }
-
-    /// Пустая сессия для командных тестов (конструктор требует окно —
-    /// egui_winit::State без winit не построить).
-    fn test_session() -> EditorSession {
-        EditorSession {
-            visible: true,
-            selected: None,
-            selected_group: None,
-            selected_camera: None,
-            selected_light: None,
-            selected_emitter: None,
-            selected_particles: None,
-            selected_decal: None,
-            icon_hits: Vec::new(),
-            show_icons: true,
-            show_icon_labels: false,
-            extra_selected: Vec::new(),
-            copied: Vec::new(),
-            box_select: None,
-            pending_context_menu: None,
-            ui_rects: Vec::new(),
-            shader_editor_open: false,
-            shader_editing: None,
-            shader_panel: Default::default(),
-            behavior_panel: Default::default(),
-            behavior_editor_open: false,
-            behavior_editing: None,
-            play_snapshot: None,
-            scene_path: String::new(),
-            spawned: 0,
-            gizmo_drag: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            fps_ema: 0.0,
-            browser: {
-                let mut browser = crate::content_browser::Browser::default();
-                browser.docked = true;
-                // Прицел спавна в тестах — «центр окна 1280×720»: add_*
-                // лучат через точку at_px при этом размере.
-                browser.win_px = (1280.0, 720.0);
-                browser
-            },
-            outliner: crate::outliner::Outliner::new(),
-            details: crate::details::Details::new(),
-            main_open: true,
-            history_open: true,
-            lights_open: true,
-            sound_open: true,
-            anim_open: true,
-            main_docked: false,
-            history_docked: false,
-            lights_docked: false,
-            sound_docked: false,
-            anim_docked: false,
-            particles_docked: false,
-            shader_editor_docked: false,
-            behavior_editor_docked: false,
-            show_grid: true,
-            grid_step: 1.0,
-            anim_object: None,
-            anim_fade: 0.4,
-            particles_open: false,
-            particles_sel: None,
-            refs: crate::refs_index::RefsIndex::default(),
-            refs_dirty: true,
-        }
     }
 
     /// Настройки редактора (этап 27): снапшот панелей/вьюпорта переносится
@@ -6592,6 +6821,7 @@ mod tests {
             rot_z: 0.0,
             scale: [1.0; 3],
             material: crate::scene::SceneMaterial {
+                sg_params: std::collections::BTreeMap::new(),
                 albedo: [0.8, 0.8, 0.8],
                 roughness: 0.8,
                 metalness: 0.0,

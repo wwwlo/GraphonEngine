@@ -48,7 +48,7 @@ pub mod tri_bvh;
 
 pub use debug_view::DebugView;
 pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
-pub use snapshot::{EditorGrid, RenderSnapshot};
+pub use snapshot::{EditorGrid, RenderSnapshot, SgFrameGraph};
 pub use stage::{FrameContext, Renderer, Stage, default_stages};
 
 #[cfg(test)]

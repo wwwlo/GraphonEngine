@@ -1,4 +1,4 @@
-version: 1
+version: 2
 kind: post
 name: 'Демо-пост: пульс яркости'
 nodes:

@@ -17,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 /// Версия формата .gsg (несовместимые правки модели — инкремент).
-pub const SG_VERSION: u32 = 1;
+/// SG8 (v2): секция `params` — именованные параметры графа; их значения
+/// едут в uniform-странице кадра и в структуру варианта не входят.
+pub const SG_VERSION: u32 = 2;
 
 /// Маркеры заменяемого блока поверхности в mesh.wgsl.
 pub const SG_BEGIN: &str = "//%SG_BEGIN%";
@@ -43,6 +45,34 @@ pub const SURFACE_EPILOGUE: &str = concat!(
     "    let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;\n",
 );
 
+/// Декларации теней (SG12c): инжектятся в surface-вариант ТОЛЬКО когда граф
+/// использует ноду [`SgNodeKind::ShadowAtten`] — лимит
+/// `max_sampled_textures_per_shader_stage` (16) wgpu считает по БИНД-ЛЕЙАУТУ
+/// (не по использованию шейдером), поэтому атлас не может жить в общем
+/// bgl_frame. Биндинг — группа 1 b6/b7 (`bgl_geometry_sg`, только у
+/// SG-вариантов). Вставляется ПОСЛЕ последнего `#import`: хелпер зовёт
+/// cascade_* из common.wgsl (WGSL требует объявления до использования).
+pub const SG_SHADOW_DECLS: &str = concat!(
+    "\n// Теневой атлас (SG12): только для графов с shadow-atten.\n",
+    "@group(1) @binding(6) var sg_shadow_atlas: texture_depth_2d;\n",
+    "@group(1) @binding(7) var sg_shadow_sampler: sampler;\n\n",
+    // Один тап атласа по каскаду текущей view-дистанции — жёсткая тень
+    // (сглаженное поле shadow_vis в gbuffer-фазе ещё не существует).
+    // Вне диапазона каскадов — считаем освещённым.
+    "fn sg_custom_shadow(world: vec3f) -> f32 {\n",
+    "    let view_dist = -(frame.view * vec4f(world, 1.0)).z;\n",
+    "    let k = cascade_index(view_dist);\n",
+    "    if (view_dist > cascade_split_far(k) || view_dist < cascade_split_near(k)) {\n",
+    "        return 1.0;\n",
+    "    }\n",
+    "    let pos = frame.csm[k] * vec4f(world, 1.0);\n",
+    "    let ndc = pos.xyz / pos.w;\n",
+    "    let tile = cascade_tile(k);\n",
+    "    let tuv = tile + vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * 0.5;\n",
+    "    return select(0.0, 1.0, textureSampleLevel(sg_shadow_atlas, sg_shadow_sampler, tuv, 0) >= ndc.z - 0.002);\n",
+    "}\n\n",
+);
+
 /// Базовый исходник object-шейдера — шаблон кодогенерации surface-графов
 /// (вариант пайплайна = mesh.wgsl с заменённым блоком между маркерами).
 pub const MESH_WGSL: &str = include_str!("../../../shaders/mesh.wgsl");
@@ -57,7 +87,15 @@ pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
     match kind {
         SgKind::Surface => (
             MESH_WGSL,
-            &["sg_albedo", "sg_rough", "sg_metal", "sg_emissive", "sg_normal"],
+            &[
+                "sg_albedo",
+                "sg_rough",
+                "sg_metal",
+                "sg_emissive",
+                "sg_normal",
+                // Кастомное освещение (SG12): 0/1/2 → канал gbuffer2.b (×0.5).
+                "sg_shading_model",
+            ],
         ),
         SgKind::Glass => (GLASS_WGSL, &["sg_glass_color"]),
         SgKind::Post => (POST_WGSL, &["sg_color"]),
@@ -124,6 +162,101 @@ pub enum SgKind {
     Glass,
     /// Пост-эффект на весь экран (этап SG4, резерв).
     Post,
+}
+
+/// Операция свёртки узла [`SgNodeKind::Loop`] (SG12).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgFold {
+    /// acc = acc + body — накопление света/цвета (типовой кейс).
+    #[default]
+    Add,
+    /// acc = min(acc, body).
+    Min,
+    /// acc = max(acc, body).
+    Max,
+}
+
+impl SgFold {
+    /// WGSL-выражение свёртки с подставленными аккумулятором и телом.
+    fn expr(self, acc: &str, body: &str) -> String {
+        match self {
+            SgFold::Add => format!("({acc} + {body})"),
+            SgFold::Min => format!("min({acc}, {body})"),
+            SgFold::Max => format!("max({acc}, {body})"),
+        }
+    }
+}
+
+// ─── Параметры графа (SG8) ───────────────────────────────────────────────
+
+/// Максимум параметров на граф: страница uniform-буфера — 16 × vec4,
+/// параметр занимает одну строку (позиция — в отсортированной по имени
+/// таблице).
+pub const MAX_SG_PARAMS: usize = 16;
+/// f32 на страницу параметров (16 × vec4 = 256 Б — выравнивание
+/// динамического offset'а uniform).
+pub const SG_PARAMS_PAGE_FLOATS: usize = MAX_SG_PARAMS * 4;
+
+/// Тип параметра — выводится из значения ([`SgParamValue::ty`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SgParamType {
+    Scalar,
+    Color,
+    Texture,
+}
+
+impl fmt::Display for SgParamType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SgParamType::Scalar => "число",
+            SgParamType::Color => "цвет",
+            SgParamType::Texture => "текстура",
+        })
+    }
+}
+
+/// Значение параметра: дефолт в .gsg или оверрайд в материале (SG9).
+/// Untagged-сериализация: число — скаляр, массив из 4 — цвет RGBA,
+/// строка — путь текстуры.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SgParamValue {
+    Scalar(f32),
+    Color([f32; 4]),
+    Texture(String),
+}
+
+impl SgParamValue {
+    pub fn ty(&self) -> SgParamType {
+        match self {
+            SgParamValue::Scalar(_) => SgParamType::Scalar,
+            SgParamValue::Color(_) => SgParamType::Color,
+            SgParamValue::Texture(_) => SgParamType::Texture,
+        }
+    }
+
+    /// Нулевое значение того же типа — для [`ShaderGraph::structure_key`]:
+    /// значения не структурны, их смена не перекомпилирует вариант.
+    pub fn zeroed(&self) -> Self {
+        match self {
+            SgParamValue::Scalar(_) => SgParamValue::Scalar(0.0),
+            SgParamValue::Color(_) => SgParamValue::Color([0.0; 4]),
+            SgParamValue::Texture(_) => SgParamValue::Texture(String::new()),
+        }
+    }
+}
+
+/// Параметр графа: имя + значение по умолчанию. Тип — из значения.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgParam {
+    pub name: String,
+    pub default: SgParamValue,
+    /// Статический параметр (SG11b, UE StaticSwitch / Unigine states):
+    /// значение — ЧАСТЬ СТРУКТУРЫ ВАРИАНТА (смена = перекомпиляция, мёртвая
+    /// ветка StaticSwitch не эмитится); в uniform-страницу не попадает.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_static: bool,
 }
 
 /// Вид ноды. Портовые таблицы — [`SgNodeKind::inputs`]/[`SgNodeKind::outputs`].
@@ -208,6 +341,66 @@ pub enum SgNodeKind {
     Fract,
     Floor,
     Sin,
+    // SG10a: расширение математики.
+    Cos,
+    Tan,
+    /// Нормализация вектора (полиморфная).
+    Normalize,
+    /// Длина вектора → скаляр.
+    Length,
+    /// Шаг: 0 если x < edge, иначе 1.
+    Step,
+    /// Скалярное произведение → скаляр.
+    Dot,
+    /// Векторное произведение (строго vec3).
+    Cross,
+    /// Отражение падающего вектора a относительно направления b.
+    Reflect,
+    /// Шлик: f0 + (1−f0)·(1−cosθ)^5.
+    Fresnel,
+    /// Нормаль из касательного пространства в мир (SG10b): cotangent-фрейм
+    /// по производным мировой позиции и UV — только в surface-шаблоне
+    /// (нужны in.world/in.uv; в glass/post даст ошибку валидации).
+    TangentNormalToWorld,
+    /// Статический переключатель (SG11b): значение статического параметра
+    /// выбирает вход на этапе кодогена — мёртвая ветка не эмитится. Значение
+    /// входит в structure_key варианта: смена = честная перекомпиляция.
+    StaticSwitch {
+        name: String,
+    },
+
+    // ── Освещение (SG12, surface-шаблон) ──
+    /// Направление НА солнце (frame.sun_dir.xyz, нормализовано).
+    SunDirection,
+    /// Радианс солнца: цвет × интенсивность (frame.sun_color.rgb · w).
+    SunColor,
+    /// Цвет небесной полусферы ambient (frame.ambient_sky.rgb).
+    AmbientSky,
+    /// Цвет земной полусферы ambient (frame.ambient_ground.rgb).
+    AmbientGround,
+    /// Позиция камеры (frame.camera_pos.xyz).
+    CameraPos,
+    /// Число точечных огней кадра (frame.params.w) — счётчик для узла Loop.
+    NumPointLights,
+    /// Точечный огонь по индексу (тело Loop): выходы pos (vec3), radius,
+    /// color (vec3). Динамическая индексация uniform-массива — как в
+    /// light.wgsl; биндинг уже в bgl_frame (b1), в glass/post не объявлен.
+    PointLightByIndex,
+    /// Теневая аттенюация по теневому атласу (SG12c): один тап, жёсткая
+    /// тень (сглаженное shadow_vis в gbuffer-фазе ещё не существует).
+    ShadowAtten,
+
+    // ── Циклы (SG12) ──
+    /// Цикл-свёртка (аналог Unigine Loop): count итераций, аккумулятор
+    /// стартует с init, каждый проход выполняет тело (подграф, подключённый
+    /// к порту body — он может читать выход index) и сворачивает через fold.
+    /// Единственный много-стейтментный узел кодогена: эмитится как
+    /// `var acc; for …` + let'ы тела внутри (см. Codegen::loop_lines).
+    Loop {
+        /// Операция свёртки (по умолчанию — сумма).
+        #[serde(default)]
+        fold: SgFold,
+    },
 
     // ── Сборка/разбор векторов ──
     /// vec2 → два скаляра x, y (компоненты UV).
@@ -216,6 +409,23 @@ pub enum SgNodeKind {
     SplitVec3,
     /// Три скаляра → vec3.
     CombineVec3,
+
+    // ── Параметры графа (SG8) ──
+    /// Скалярный параметр: чтение из uniform-страницы кадра
+    /// (sg_params.data[i].x); значение в структуру варианта не входит —
+    /// смена дефолта/оверрайда не перекомпилирует.
+    ParamScalar {
+        name: String,
+    },
+    /// Цветовой параметр (выход rgb из vec4-страницы).
+    ParamColor {
+        name: String,
+    },
+    /// Текстурный параметр: extract резолвит путь в слой библиотеки
+    /// (динамический индекс сэмпла — смена текстуры без перекомпиляции).
+    ParamTexture {
+        name: String,
+    },
 
     // ── Выход (ровно одна нода на граф, класс по kind графа) ──
     SurfaceOutput,
@@ -271,9 +481,32 @@ impl SgNodeKind {
             SgNodeKind::Fract => "Дробная часть",
             SgNodeKind::Floor => "Пол",
             SgNodeKind::Sin => "Синус",
+            SgNodeKind::Cos => "Косинус",
+            SgNodeKind::Tan => "Тангенс",
+            SgNodeKind::Normalize => "Нормализовать",
+            SgNodeKind::Length => "Длина",
+            SgNodeKind::Step => "Шаг",
+            SgNodeKind::Dot => "Dot",
+            SgNodeKind::Cross => "Cross",
+            SgNodeKind::Reflect => "Отражение",
+            SgNodeKind::Fresnel => "Френель (Шлик)",
+            SgNodeKind::TangentNormalToWorld => "Нормаль T→мир",
+            SgNodeKind::StaticSwitch { .. } => "Статический переключатель",
+            SgNodeKind::SunDirection => "Направление солнца",
+            SgNodeKind::SunColor => "Цвет солнца",
+            SgNodeKind::AmbientSky => "Ambient (небо)",
+            SgNodeKind::AmbientGround => "Ambient (земля)",
+            SgNodeKind::CameraPos => "Позиция камеры",
+            SgNodeKind::NumPointLights => "Число точечных огней",
+            SgNodeKind::PointLightByIndex => "Точечный огонь",
+            SgNodeKind::ShadowAtten => "Тень (атлас)",
+            SgNodeKind::Loop { .. } => "Цикл (свёртка)",
             SgNodeKind::SplitVec2 => "Разобрать vec2",
             SgNodeKind::SplitVec3 => "Разобрать vec3",
             SgNodeKind::CombineVec3 => "Собрать vec3",
+            SgNodeKind::ParamScalar { .. } => "Параметр (число)",
+            SgNodeKind::ParamColor { .. } => "Параметр (цвет)",
+            SgNodeKind::ParamTexture { .. } => "Параметр (текстура)",
             SgNodeKind::SurfaceOutput => "Поверхность (выход)",
             SgNodeKind::GlassOutput => "Стекло (выход)",
             SgNodeKind::PostOutput => "Пост (выход)",
@@ -343,7 +576,51 @@ impl SgNodeKind {
             | SgNodeKind::Abs
             | SgNodeKind::Fract
             | SgNodeKind::Floor
-            | SgNodeKind::Sin => SCALAR_IN,
+            | SgNodeKind::Sin
+            | SgNodeKind::Cos
+            | SgNodeKind::Tan
+            | SgNodeKind::Normalize
+            | SgNodeKind::Length => SCALAR_IN,
+            SgNodeKind::Step => &[
+                SgPort { name: "edge", ty: SgType::Scalar, default: "0.5" },
+                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
+            ],
+            SgNodeKind::Dot => &[
+                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "b", ty: SgType::Scalar, default: "0.0" },
+            ],
+            SgNodeKind::Cross | SgNodeKind::Reflect => &[
+                SgPort { name: "a", ty: SgType::Vec3, default: "vec3f(0.0)" },
+                SgPort { name: "b", ty: SgType::Vec3, default: "vec3f(0.0, 0.0, 1.0)" },
+            ],
+            SgNodeKind::Fresnel => &[
+                SgPort { name: "cos_theta", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "f0", ty: SgType::Scalar, default: "0.04" },
+            ],
+            SgNodeKind::TangentNormalToWorld => &[SgPort {
+                name: "normal",
+                ty: SgType::Vec3,
+                default: "vec3f(0.0, 0.0, 1.0)",
+            }],
+            SgNodeKind::StaticSwitch { .. } => &[
+                SgPort { name: "true", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "false", ty: SgType::Scalar, default: "0.0" },
+            ],
+            SgNodeKind::PointLightByIndex => &[SgPort {
+                name: "index",
+                ty: SgType::Scalar,
+                default: "0.0",
+            }],
+            SgNodeKind::ShadowAtten => &[SgPort {
+                name: "world",
+                ty: SgType::Vec3,
+                default: "in.world",
+            }],
+            SgNodeKind::Loop { .. } => &[
+                SgPort { name: "count", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "init", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "body", ty: SgType::Scalar, default: "0.0" },
+            ],
             SgNodeKind::SplitVec2 => &[SgPort {
                 name: "v",
                 ty: SgType::Vec2,
@@ -355,6 +632,11 @@ impl SgNodeKind {
                 SgPort { name: "y", ty: SgType::Scalar, default: "0.0" },
                 SgPort { name: "z", ty: SgType::Scalar, default: "0.0" },
             ],
+            SgNodeKind::ParamTexture { .. } => &[SgPort {
+                name: "uv",
+                ty: SgType::Vec2,
+                default: "in.uv",
+            }],
             SgNodeKind::SurfaceOutput => &[
                 SgPort { name: "base_color", ty: SgType::Vec3, default: "object.albedo.rgb" },
                 SgPort { name: "roughness", ty: SgType::Scalar, default: "object.params.x" },
@@ -366,6 +648,11 @@ impl SgNodeKind {
                 // Нормал-карта (SG7b): tangent-space, (0,0,1) — геометрическая
                 // нормаль (epilogue select возвращает бит-в-бит прежний путь).
                 SgPort { name: "normal", ty: SgType::Vec3, default: "vec3f(0.0, 0.0, 1.0)" },
+                // Кастомное освещение (SG12): 0 — стандартный deferred-свет;
+                // 1 — граф сам посчитал прямой свет в emissive (light-пасс
+                // пропустит солнце/точечные/ambient); 2 — гасится и GI.
+                // Пишется в канал shading model gbuffer2.b (код ×0.5).
+                SgPort { name: "custom_lighting", ty: SgType::Scalar, default: "0.0" },
             ],
             SgNodeKind::GlassOutput => &[SgPort {
                 name: "tint",
@@ -400,6 +687,21 @@ impl SgNodeKind {
             SgNodeKind::SplitVec2 => &[SgType::Scalar, SgType::Scalar],
             SgNodeKind::SplitVec3 => &[SgType::Scalar, SgType::Scalar, SgType::Scalar],
             SgNodeKind::CombineVec3 => &[SgType::Vec3],
+            SgNodeKind::Cross => &[SgType::Vec3],
+            SgNodeKind::TangentNormalToWorld => &[SgType::Vec3],
+            SgNodeKind::SunDirection
+            | SgNodeKind::SunColor
+            | SgNodeKind::AmbientSky
+            | SgNodeKind::AmbientGround
+            | SgNodeKind::CameraPos => &[SgType::Vec3],
+            SgNodeKind::NumPointLights | SgNodeKind::ShadowAtten => &[SgType::Scalar],
+            // (out — полиморфный, реальный тип в Codegen::out_type; index).
+            SgNodeKind::Loop { .. } => &[SgType::Scalar, SgType::Scalar],
+            SgNodeKind::PointLightByIndex => &[SgType::Vec3, SgType::Scalar, SgType::Vec3],
+            SgNodeKind::ParamScalar { .. } => &[SgType::Scalar],
+            SgNodeKind::ParamColor { .. } => &[SgType::Vec3],
+            // Текстурный параметр — как SampleTexture: rgb + alpha.
+            SgNodeKind::ParamTexture { .. } => &[SgType::Vec3, SgType::Scalar],
             SgNodeKind::ConstantScalar { .. } => &[],
             SgNodeKind::ConstantColor { .. } => &[],
             SgNodeKind::SurfaceOutput => &[],
@@ -419,9 +721,9 @@ impl SgNodeKind {
         }
     }
 
-    /// WGSL-выражение ноды с подставленными выражениями входов.
-    /// Возвращает None для узлов без выходов (SurfaceOutput).
-    fn expr(&self, ins: &[String], out: usize) -> String {
+    /// WGSL-выражение ноды с подставленными выражениями входов. `dom` —
+    /// доминирующий тип входов (сплат литералов: pow требует совпадения).
+    fn expr(&self, ins: &[String], out: usize, dom: SgType) -> String {
         match self {
             SgNodeKind::Uv => "in.uv".into(),
             SgNodeKind::WorldPos => "in.world".into(),
@@ -493,9 +795,60 @@ impl SgNodeKind {
             SgNodeKind::Fract => format!("fract({})", ins[0]),
             SgNodeKind::Floor => format!("floor({})", ins[0]),
             SgNodeKind::Sin => format!("sin({})", ins[0]),
+            SgNodeKind::Cos => format!("cos({})", ins[0]),
+            SgNodeKind::Tan => format!("tan({})", ins[0]),
+            SgNodeKind::Normalize => format!("normalize({})", ins[0]),
+            SgNodeKind::Length => format!("length({})", ins[0]),
+            SgNodeKind::Step => format!("step({}, {})", ins[0], ins[1]),
+            SgNodeKind::Dot => format!("dot({}, {})", ins[0], ins[1]),
+            SgNodeKind::Cross => format!("cross({}, {})", ins[0], ins[1]),
+            SgNodeKind::Reflect => format!("reflect({}, {})", ins[0], ins[1]),
+            SgNodeKind::Fresnel => format!(
+                "({} + (1.0 - {}) * pow(1.0 - saturate({}), {}))",
+                ins[1],
+                ins[1],
+                ins[0],
+                splat("5.0", SgType::Scalar, dom)
+            ),
+            SgNodeKind::TangentNormalToWorld => {
+                // Cotangent-фрейм (тот же, что в SURFACE_EPILOGUE), одним
+                // выражением; (0,0,1) на входе возвращает геометрическую.
+                let n = &ins[0];
+                format!(
+                    "normalize(normalize(dpdx(in.world) * dpdy(in.uv).y - dpdy(in.world) * dpdx(in.uv).y) * {n}.x + normalize(dpdy(in.world) * dpdx(in.uv).x - dpdx(in.world) * dpdx(in.uv).y) * {n}.y + in.normal * {n}.z)"
+                )
+            }
             SgNodeKind::SplitVec2 => format!("{}.{}", ins[0], ["x", "y"][out]),
+            // Освещение (SG12): значения кадра (Frame-uniform) и хелперы
+            // mesh.wgsl. PointLightByIndex — динамическая индексация
+            // uniform-массива, как в light.wgsl; отрицательный index клампим.
+            SgNodeKind::SunDirection => "frame.sun_dir.xyz".into(),
+            SgNodeKind::SunColor => "(frame.sun_color.rgb * frame.sun_dir.w)".into(),
+            SgNodeKind::AmbientSky => "frame.ambient_sky.rgb".into(),
+            SgNodeKind::AmbientGround => "frame.ambient_ground.rgb".into(),
+            SgNodeKind::CameraPos => "frame.camera_pos.xyz".into(),
+            SgNodeKind::NumPointLights => "frame.params.w".into(),
+            SgNodeKind::ShadowAtten => format!("sg_custom_shadow({})", ins[0]),
+            SgNodeKind::PointLightByIndex => {
+                let idx = format!("u32(max({}, 0.0))", ins[0]);
+                match out {
+                    0 => format!("point_lights[{idx}].pos_radius.xyz"),
+                    1 => format!("point_lights[{idx}].pos_radius.w"),
+                    _ => format!("point_lights[{idx}].color.rgb"),
+                }
+            }
+            // Цикл эмитится много-стейтментно в surface_block (Codegen::
+            // loop_lines) — сюда не доходит.
+            SgNodeKind::Loop { .. } => String::new(),
             SgNodeKind::SplitVec3 => format!("{}.{}", ins[0], ["x", "y", "z"][out]),
             SgNodeKind::CombineVec3 => format!("vec3f({}, {}, {})", ins[0], ins[1], ins[2]),
+            // Параметры (SG8) и переключатель (SG11b) эмитятся в
+            // Codegen::out_expr (нужны таблица статов/params) — здесь
+            // недостижимы.
+            SgNodeKind::ParamScalar { .. } => String::new(),
+            SgNodeKind::StaticSwitch { .. } => String::new(),
+            SgNodeKind::ParamColor { .. } => String::new(),
+            SgNodeKind::ParamTexture { .. } => String::new(),
             SgNodeKind::SurfaceOutput => String::new(),
             SgNodeKind::GlassOutput => String::new(),
             SgNodeKind::PostOutput => String::new(),
@@ -530,6 +883,11 @@ pub struct ShaderGraph {
     pub kind: SgKind,
     #[serde(default)]
     pub name: String,
+    /// Именованные параметры (SG8): узлы Param* читают их значения из
+    /// uniform-страницы кадра. В структуре варианта — только объявления
+    /// (имена), значения — нет ([`ShaderGraph::structure_key`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<SgParam>,
     #[serde(default)]
     pub nodes: Vec<SgNode>,
     #[serde(default)]
@@ -544,6 +902,7 @@ impl ShaderGraph {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: name.to_string(),
+            params: Vec::new(),
             nodes: vec![SgNode {
                 id: 1,
                 pos: [360.0, 160.0],
@@ -565,11 +924,87 @@ impl ShaderGraph {
         serde_yaml_ng::from_str(s)
     }
 
-    /// Канонизация: узлы по возрастанию id, рёбра по (to_node, to_port).
+    /// Канонизация: узлы по возрастанию id, рёбра по (to_node, to_port),
+    /// параметры по имени (индекс строки uniform-страницы — позиция здесь).
     pub fn canonicalize(&mut self) {
+        self.params.sort_by(|a, b| a.name.cmp(&b.name));
         self.nodes.sort_by_key(|n| n.id);
         self.edges
             .sort_by_key(|e| (e.to_node, e.to_port, e.from_node, e.from_port));
+    }
+
+    /// Структурный ключ варианта (SG8): канонический текст графа, где
+    /// значения дефолтов параметров обнулены. Параметры едут в
+    /// uniform-странице кадра — смена значения (дефолт в панели, оверрайд
+    /// материала в SG9) не перекомпилирует вариант. Всё остальное — ноды,
+    /// рёбра, имена, константы ConstantScalar/ConstantColor и запечённые
+    /// слои BakedTexture (инлайнятся в WGSL) — структурно.
+    pub fn structure_key(&self) -> String {
+        self.structure_key_with(&BTreeMap::new())
+    }
+
+    /// То же с оверрайдами статических параметров (SG11b): значения статов —
+    /// часть структуры (смена = перекомпиляция варианта), динамика — нули.
+    pub fn structure_key_with(&self, statics: &BTreeMap<String, SgParamValue>) -> String {
+        let mut g = self.clone();
+        g.canonicalize();
+        for p in &mut g.params {
+            if p.is_static {
+                if let Some(v) = statics.get(&p.name) {
+                    p.default = v.clone();
+                }
+            } else {
+                p.default = p.default.zeroed();
+            }
+        }
+        serde_yaml_ng::to_string(&g).unwrap_or_default()
+    }
+
+    /// Хэш набора статических значений (ключ варианта: одинаковые статы —
+    /// один вариант пайплайнов). Пустой набор — 0 (дефолты и так в
+    /// structure_key).
+    pub fn static_hash_of(statics: &BTreeMap<String, SgParamValue>) -> u64 {
+        Self::static_hash(statics)
+    }
+
+    /// См. [`Self::static_hash_of`].
+    pub fn static_hash(statics: &BTreeMap<String, SgParamValue>) -> u64 {
+        if statics.is_empty() {
+            return 0;
+        }
+        let mut buf = Vec::new();
+        for (k, v) in statics {
+            buf.extend_from_slice(k.as_bytes());
+            buf.push(0);
+            match v {
+                SgParamValue::Scalar(x) => buf.extend_from_slice(&x.to_bits().to_le_bytes()),
+                SgParamValue::Color(c) => {
+                    for f in c {
+                        buf.extend_from_slice(&f.to_bits().to_le_bytes());
+                    }
+                }
+                SgParamValue::Texture(p) => buf.extend_from_slice(p.as_bytes()),
+            }
+        }
+        fnv1a_bytes(&buf)
+    }
+
+    /// Статические значения графа: оверрайды `overrides` поверх дефолтов.
+    pub fn resolve_statics(
+        &self,
+        overrides: &BTreeMap<String, SgParamValue>,
+    ) -> BTreeMap<String, SgParamValue> {
+        let mut out = BTreeMap::new();
+        let mut g = self.clone();
+        g.canonicalize();
+        for p in &g.params {
+            if !p.is_static {
+                continue;
+            }
+            let v = overrides.get(&p.name).unwrap_or(&p.default);
+            out.insert(p.name.clone(), v.clone());
+        }
+        out
     }
 
     fn node(&self, id: u64) -> Option<&SgNode> {
@@ -589,6 +1024,18 @@ impl ShaderGraph {
     pub fn free_node_id(&self) -> u64 {
         self.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1
     }
+
+    /// Использует ли граф узлы-параметры (SG8) — нужна декларация sg_params.
+    pub fn params_use(&self) -> bool {
+        self.nodes.iter().any(|n| {
+            matches!(
+                n.kind,
+                SgNodeKind::ParamScalar { .. }
+                    | SgNodeKind::ParamColor { .. }
+                    | SgNodeKind::ParamTexture { .. }
+            )
+        })
+    }
 }
 
 // ─── Ошибки ──────────────────────────────────────────────────────────────
@@ -605,6 +1052,18 @@ pub enum SgError {
     OutputCount { found: usize },
     /// NaN/бесконечность в константе — YAML их допускает, WGSL нет.
     BadConstant { node: u64 },
+    /// Секция params некорректна: дубль имени, превышен лимит, NaN-дефолт.
+    BadParams { reason: String },
+    /// Узел-параметр ссылается на неописанное имя или не тот тип.
+    BadParam { node: u64, name: String, reason: String },
+    /// Узел тела Loop потребляется снаружи цикла (SG12): тело эмитится
+    /// внутри for-блока — внешний читатель видел бы let вне скоупа.
+    LoopBodyLeak { node: u64, loop_node: u64 },
+    /// Выход index цикла прочитан вне тела этого цикла (SG12): индекс
+    /// существует только внутри for-блока.
+    LoopIndexLeak { node: u64, loop_node: u64 },
+    /// Вложенный Loop в теле другого Loop (SG12, не поддерживается в v1).
+    LoopNested { node: u64 },
 }
 
 impl fmt::Display for SgError {
@@ -624,6 +1083,23 @@ impl fmt::Display for SgError {
             }
             SgError::BadConstant { node } => {
                 write!(f, "узел {node}: константа NaN/∞ недопустима")
+            }
+            SgError::BadParams { reason } => write!(f, "параметры графа: {reason}"),
+            SgError::BadParam { node, name, reason } => {
+                write!(f, "узел {node}: параметр «{name}»: {reason}")
+            }
+            SgError::LoopBodyLeak { node, loop_node } => write!(
+                f,
+                "узел {node} из тела цикла {loop_node} используется снаружи цикла — \
+                 продублируй ноду для внешнего потребителя"
+            ),
+            SgError::LoopIndexLeak { node, loop_node } => write!(
+                f,
+                "узел {node} читает index цикла {loop_node} вне его тела — \
+                 index доступен только нодам тела"
+            ),
+            SgError::LoopNested { node } => {
+                write!(f, "узел {node}: вложенный цикл в теле другого цикла")
             }
         }
     }
@@ -656,14 +1132,30 @@ fn splat(expr: &str, from: SgType, to: SgType) -> String {
 
 /// Полный исходник фрагментного модуля: базовый текст mesh.wgsl с заменённым
 /// блоком поверхности. `None` — источник без изменений (быстрый путь).
+/// Статические параметры — по дефолтам (панель/тесты; рантайм —
+/// [`fragment_source_with`]).
 pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String, SgError> {
     match graph {
         None => Ok(base.to_string()),
-        Some(g) => generate_fragment(base, g),
+        Some(g) => generate_fragment(base, g, &g.resolve_statics(&BTreeMap::new())),
     }
 }
 
-fn generate_fragment(base: &str, graph: &ShaderGraph) -> Result<String, SgError> {
+/// То же с конкретными значениями статических параметров (SG11b): вариант
+/// пайплайна компилируется под свой набор статов.
+pub fn fragment_source_with(
+    base: &str,
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+) -> Result<String, SgError> {
+    generate_fragment(base, graph, statics)
+}
+
+fn generate_fragment(
+    base: &str,
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+) -> Result<String, SgError> {
     let begin = base
         .find(SG_BEGIN)
         .expect("mesh.wgsl: нет маркера %SG_BEGIN%");
@@ -672,18 +1164,53 @@ fn generate_fragment(base: &str, graph: &ShaderGraph) -> Result<String, SgError>
         .expect("mesh.wgsl: нет маркера %SG_END%");
     assert!(begin < end, "mesh.wgsl: маркеры %SG_*% перепутаны");
 
-    let block = surface_block(graph)?;
+    let block = surface_block(graph, statics)?;
     let mut out = String::with_capacity(base.len() + block.len());
     out.push_str(&base[..begin]);
     out.push_str(&block);
     out.push_str(&base[end + SG_END.len()..]);
+    // Параметры (SG8): var<uniform> обязан жить на уровне модуля (блок
+    // маркеров — внутри функции), поэтому декларация дописывается сверху.
+    // Графы без Param*-нод декларации не получают (биндинг не нужен).
+    if graph.params_use() {
+        out.insert_str(0, &sg_params_decls(graph.kind));
+    }
+    // Тени (SG12c): декларации атласа + хелпер — только графам с
+    // shadow-atten (см. SG_SHADOW_DECLS); встают после раскрытия #import.
+    if graph.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::ShadowAtten)) {
+        let at = out
+            .rfind("\n#import")
+            .map(|i| out[i..].find('\n').map_or(out.len(), |j| i + j + 1))
+            .unwrap_or(0);
+        out.insert_str(at, SG_SHADOW_DECLS);
+    }
     Ok(out)
+}
+
+/// Декларация страницы параметров (SG8). Биндинг зависит от класса графа:
+/// Surface — b3 свободный слот bgl_geometry_sg, Glass — b5 bgl_glass_sg,
+/// Post — b4 bgl_sg_post.
+fn sg_params_decls(kind: SgKind) -> String {
+    let binding = match kind {
+        SgKind::Surface => 3,
+        SgKind::Glass => 5,
+        SgKind::Post => 4,
+    };
+    format!(
+        "// Параметры шейдер-графа (SG8): страница uniform кадра, индекс \
+         строки — позиция параметра в таблице params.\n\
+         struct SgParams {{\n    data: array<vec4f, {MAX_SG_PARAMS}>,\n}}\n\
+         @group(1) @binding({binding}) var<uniform> sg_params: SgParams;\n\n"
+    )
 }
 
 /// Тело блока поверхности: под ним fs_gbuffer ждёт sg_albedo/sg_rough/
 /// sg_metal/sg_emissive. Отступ — как у кода fs_gbuffer (4 пробела).
-fn surface_block(graph: &ShaderGraph) -> Result<String, SgError> {
-    let ctx = Codegen::new(graph)?;
+fn surface_block(
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+) -> Result<String, SgError> {
+    let ctx = Codegen::new(graph, statics)?;
     let mut lines = Vec::new();
     lines.push(format!(
         "    // Шейдер-граф «{}»: {} нод, {} связей (сгенерировано, не правится руками).",
@@ -698,19 +1225,31 @@ fn surface_block(graph: &ShaderGraph) -> Result<String, SgError> {
         .reachable
         .iter()
         .copied()
-        .filter(|&id| ctx.deps_ready(id, &emitted))
+        // Узлы тела цикла (SG12) эмитятся внутри for-блока своего Loop.
+        .filter(|&id| !ctx.is_loop_body_node(&id) && ctx.deps_ready(id, &emitted))
         .collect();
     while let Some(&id) = ready.iter().next() {
         ready.remove(&id);
-        let node = ctx.node(id);
-        for out_port in 0..node.kind.outputs().len() {
-            let expr = ctx.out_expr(id, out_port)?;
-            lines.push(format!("    let sg{id}_{out_port} = {expr};"));
+        if matches!(ctx.node(id).kind, SgNodeKind::Loop { .. }) {
+            // Много-стейтментная эмиссия цикла: var/for/свёртка + тело.
+            lines.extend(ctx.loop_lines(id)?);
+            for nid in ctx.loops[&id].region.iter() {
+                emitted.insert(*nid);
+            }
+        } else {
+            let node = ctx.node(id);
+            for out_port in 0..node.kind.outputs().len() {
+                let expr = ctx.out_expr(id, out_port)?;
+                lines.push(format!("    let sg{id}_{out_port} = {expr};"));
+            }
         }
         emitted.insert(id);
         for dep in ctx.dependents(id) {
             let dep = *dep;
-            if ctx.reachable.contains(&dep) && ctx.deps_ready(dep, &emitted) {
+            if ctx.reachable.contains(&dep)
+                && !ctx.is_loop_body_node(&dep)
+                && ctx.deps_ready(dep, &emitted)
+            {
                 ready.insert(dep);
             }
         }
@@ -742,6 +1281,15 @@ fn surface_block(graph: &ShaderGraph) -> Result<String, SgError> {
     Ok(s)
 }
 
+/// Регион тела узла [`SgNodeKind::Loop`] (SG12): узлы, эмитящиеся внутри
+/// for-блока цикла, и их внешние зависимости (эмитятся до цикла).
+struct LoopInfo {
+    /// Узлы тела (предки порта body, кроме самого цикла).
+    region: BTreeSet<u64>,
+    /// Источники вне региона, от которых зависит тело: цикл ждёт их в Кана.
+    external: BTreeSet<u64>,
+}
+
 /// Контекст кодогенерации одного графа.
 struct Codegen<'g> {
     graph: &'g ShaderGraph,
@@ -751,12 +1299,82 @@ struct Codegen<'g> {
     reachable: BTreeSet<u64>,
     /// Обратные списки Кана: источник → зависимые узлы.
     dependents: HashMap<u64, Vec<u64>>,
+    /// Регионы циклов Loop (SG12) по id цикла.
+    loops: BTreeMap<u64, LoopInfo>,
+    /// ДИНАМИЧЕСКИЕ параметры в порядке uniform-страницы: сортировка по
+    /// имени (индекс строки sg_params). Статические в страницу не входят.
+    params: Vec<(&'g str, SgParamType)>,
+    /// Значения статических параметров варианта (SG11b): имя → ≠0 = true.
+    statics: BTreeMap<String, f32>,
+    /// Имя сэмплера текстур в шаблоне: пост-шаблон биндит свой
+    /// linear_sampler (g1b2), surface/glass — общий material_sampler (g0b4).
+    sampler: &'static str,
     output_id: u64,
 }
 
 impl<'g> Codegen<'g> {
-    fn new(graph: &'g ShaderGraph) -> Result<Self, SgError> {
+    fn new(
+        graph: &'g ShaderGraph,
+        statics_checked: &BTreeMap<String, SgParamValue>,
+    ) -> Result<Self, SgError> {
         let nodes: BTreeMap<u64, &SgNode> = graph.nodes.iter().map(|n| (n.id, n)).collect();
+        // Таблица параметров (SG8): кодоген может получить неканонизованный
+        // граф (превью панели до сохранения) — сортирует сам. Статические
+        // (SG11b) в страницу не входят — их индексация не нужна.
+        let mut params: Vec<(&str, SgParamType)> = graph
+            .params
+            .iter()
+            .filter(|p| !p.is_static)
+            .map(|p| (p.name.as_str(), p.default.ty()))
+            .collect();
+        params.sort_by(|a, b| a.0.cmp(b.0));
+        if params.len() > MAX_SG_PARAMS {
+            return Err(SgError::BadParams {
+                reason: format!("параметров {}, лимит {MAX_SG_PARAMS}", params.len()),
+            });
+        }
+        for (i, &(name, _)) in params.iter().enumerate() {
+            if i + 1 < params.len() && params[i + 1].0 == name {
+                return Err(SgError::BadParams {
+                    reason: format!("дубль имени «{name}»"),
+                });
+            }
+        }
+        // Значения статов варианта: оверрайд уже выбран вызывающим
+        // (resolve_statics), здесь — только скалярная проекция (≠0 = true).
+        let mut statics = BTreeMap::new();
+        for p in &graph.params {
+            if !p.is_static {
+                continue;
+            }
+            let v = match statics_checked.get(&p.name) {
+                Some(v) => v.clone(),
+                None => p.default.clone(),
+            };
+            let x = match v {
+                SgParamValue::Scalar(x) => x,
+                SgParamValue::Color(_) => 0.0,
+                SgParamValue::Texture(_) => 0.0,
+            };
+            if !x.is_finite() {
+                return Err(SgError::BadParams {
+                    reason: format!("стат «{}» — NaN/∞", p.name),
+                });
+            }
+            statics.insert(p.name.clone(), x);
+        }
+        for p in &graph.params {
+            let finite = match &p.default {
+                SgParamValue::Scalar(v) => v.is_finite(),
+                SgParamValue::Color(c) => c.iter().all(|v| v.is_finite()),
+                SgParamValue::Texture(_) => true,
+            };
+            if !finite {
+                return Err(SgError::BadParams {
+                    reason: format!("дефолт «{}» — NaN/∞", p.name),
+                });
+            }
+        }
         // Выходная нода — по классу графа (Surface/Glass; Post — SG4).
         let out_kind = match graph.kind {
             SgKind::Surface => SgNodeKind::SurfaceOutput,
@@ -783,7 +1401,19 @@ impl<'g> Codegen<'g> {
                 continue;
             }
             let kind = &nodes.get(&id).expect("reachable: узел графа").kind;
+            // Мёртвая ветка StaticSwitch не достигается (SG11b).
+            let dead_port = match kind {
+                SgNodeKind::StaticSwitch { name } => {
+                    // Карта статов уже построена выше в new().
+                    let on = statics.get(name).copied().unwrap_or(0.0) != 0.0;
+                    Some(if on { 1 } else { 0 })
+                }
+                _ => None,
+            };
             for (port_idx, _port) in kind.inputs().iter().enumerate() {
+                if dead_port == Some(port_idx) {
+                    continue;
+                }
                 if let Some(e) = incoming.get(&(id, port_idx as u32)) {
                     if nodes.get(&e.from_node).is_none()
                         || (e.from_port as usize) >= nodes[&e.from_node].kind.output_count()
@@ -806,8 +1436,80 @@ impl<'g> Codegen<'g> {
             }
         }
 
+        // Регионы циклов (SG12). Тело Loop — предки порта body (2).
+        // Валидации: вложенных Loop нет; узел тела не потребляется снаружи
+        // (его let живёт только внутри for-блока); index читает только тело;
+        // внешняя зависимость тела — не узел чужого региона (чужой let тоже
+        // скоупится чужим for-блоком).
+        let mut loops: BTreeMap<u64, LoopInfo> = BTreeMap::new();
+        for &loop_id in reachable.iter() {
+            if !matches!(nodes[&loop_id].kind, SgNodeKind::Loop { .. }) {
+                continue;
+            }
+            let mut region: BTreeSet<u64> = BTreeSet::new();
+            let mut external: BTreeSet<u64> = BTreeSet::new();
+            if let Some(e) = incoming.get(&(loop_id, 2)) {
+                let mut stack = vec![e.from_node];
+                while let Some(id) = stack.pop() {
+                    if id == loop_id || !reachable.contains(&id) || !region.insert(id) {
+                        continue;
+                    }
+                    if matches!(nodes[&id].kind, SgNodeKind::Loop { .. }) {
+                        return Err(SgError::LoopNested { node: id });
+                    }
+                    for (port_idx, _port) in nodes[&id].kind.inputs().iter().enumerate() {
+                        if let Some(e2) = incoming.get(&(id, port_idx as u32)) {
+                            stack.push(e2.from_node);
+                        }
+                    }
+                }
+            }
+            for &id in &region {
+                for (port_idx, _port) in nodes[&id].kind.inputs().iter().enumerate() {
+                    if let Some(e2) = incoming.get(&(id, port_idx as u32)) {
+                        // index (порт 1) приходит от самого цикла — он
+                        // существует внутри for-блока, внешним не считается.
+                        if e2.from_node != loop_id && !region.contains(&e2.from_node) {
+                            external.insert(e2.from_node);
+                        }
+                    }
+                }
+                for &dep in dependents.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
+                    if dep != loop_id && !region.contains(&dep) {
+                        return Err(SgError::LoopBodyLeak { node: id, loop_node: loop_id });
+                    }
+                }
+            }
+            // Потребители index (from_port 1) — только узлы тела.
+            for &id in &reachable {
+                for (port_idx, _port) in nodes[&id].kind.inputs().iter().enumerate() {
+                    if let Some(e2) = incoming.get(&(id, port_idx as u32)) {
+                        if e2.from_node == loop_id
+                            && e2.from_port == 1
+                            && !region.contains(&id)
+                        {
+                            return Err(SgError::LoopIndexLeak { node: id, loop_node: loop_id });
+                        }
+                    }
+                }
+            }
+            loops.insert(loop_id, LoopInfo { region, external });
+        }
+        // Внешняя зависимость тела не может быть узлом другого региона:
+        // тот let тоже живёт внутри чужого for-блока.
+        for (&loop_id, info) in &loops {
+            for &ext in &info.external {
+                for (&other, other_info) in &loops {
+                    if other != loop_id && other_info.region.contains(&ext) {
+                        return Err(SgError::LoopBodyLeak { node: ext, loop_node: other });
+                    }
+                }
+            }
+        }
+
         // Константы не проходят через out_expr (без let) — конечность
-        // проверяем сканом достижимого множества.
+        // проверяем сканом достижимого множества. Узлы-параметры (SG8)
+        // сверяются с таблицей: имя объявлено, тип совпадает.
         for &id in &reachable {
             match &nodes[&id].kind {
                 SgNodeKind::ConstantScalar { value } if !value.is_finite() => {
@@ -816,21 +1518,107 @@ impl<'g> Codegen<'g> {
                 SgNodeKind::ConstantColor { value } if value.iter().any(|v| !v.is_finite()) => {
                     return Err(SgError::BadConstant { node: id });
                 }
+                SgNodeKind::ParamScalar { name } => {
+                    Self::check_param(&params, id, name, SgParamType::Scalar)?;
+                }
+                SgNodeKind::ParamColor { name } => {
+                    Self::check_param(&params, id, name, SgParamType::Color)?;
+                }
+                SgNodeKind::ParamTexture { name } => {
+                    Self::check_param(&params, id, name, SgParamType::Texture)?;
+                }
+                SgNodeKind::StaticSwitch { name } => {
+                    // Переключатель смотрит на СТАТИЧЕСКИЙ параметр.
+                    if !graph.params.iter().any(|p| p.is_static && &p.name == name) {
+                        return Err(SgError::BadParam {
+                            node: id,
+                            name: name.clone(),
+                            reason: "нет статического параметра с таким именем".into(),
+                        });
+                    }
+                }
                 _ => {}
             }
         }
 
-        Ok(Codegen { graph, nodes, incoming, reachable, dependents, output_id })
+        let sampler = match graph.kind {
+            SgKind::Post => "linear_sampler",
+            _ => "material_sampler",
+        };
+        Ok(Codegen {
+            graph,
+            nodes,
+            incoming,
+            reachable,
+            dependents,
+            loops,
+            params,
+            statics,
+            sampler,
+            output_id,
+        })
+    }
+
+    /// Параметр объявлен и его тип совпадает с ожиданием узла.
+    fn check_param(
+        params: &[(&str, SgParamType)],
+        node: u64,
+        name: &str,
+        want: SgParamType,
+    ) -> Result<(), SgError> {
+        match params.iter().find(|(n, _)| *n == name) {
+            None => Err(SgError::BadParam {
+                node,
+                name: name.to_string(),
+                reason: "не объявлен в таблице params".into(),
+            }),
+            Some(&(_, got)) if got != want => Err(SgError::BadParam {
+                node,
+                name: name.to_string(),
+                reason: format!("в таблице {got}, узел ждёт {want}"),
+            }),
+            Some(_) => Ok(()),
+        }
     }
 
     fn node(&self, id: u64) -> &'g SgNode {
         *self.nodes.get(&id).expect("node: узел графа")
     }
 
+    /// Узел принадлежит телу какого-нибудь Loop (эмитится внутри for-блока,
+    /// в общий топ-порядок не попадает).
+    fn is_loop_body_node(&self, id: &u64) -> bool {
+        self.loops.values().any(|info| info.region.contains(id))
+    }
+
     /// Зависимости узла (источники подключённых рёбер) в достижимом множестве.
+    /// У StaticSwitch (SG11b) мёртвая ветка не требуется — её подграф не
+    /// эмитится вовсе. У Loop (SG12) тело не считается: оно эмитится вместе
+    /// с циклом; ждём только count/init и внешние зависимости тела.
     fn deps_ready(&self, id: u64, done: &BTreeSet<u64>) -> bool {
         let kind = &self.nodes[&id].kind;
+        if let SgNodeKind::Loop { .. } = kind {
+            let info = &self.loops[&id];
+            for port_idx in [0usize, 1] {
+                if let Some(e) = self.incoming.get(&(id, port_idx as u32)) {
+                    if !done.contains(&e.from_node) {
+                        return false;
+                    }
+                }
+            }
+            return info.external.iter().all(|d| done.contains(d));
+        }
+        let dead_port = match kind {
+            SgNodeKind::StaticSwitch { name } => {
+                let on = self.statics.get(name).copied().unwrap_or(0.0) != 0.0;
+                Some(if on { 1 } else { 0 })
+            }
+            _ => None,
+        };
         kind.inputs().iter().enumerate().all(|(port_idx, _)| {
+            if dead_port == Some(port_idx) {
+                return true;
+            }
             match self.incoming.get(&(id, port_idx as u32)) {
                 Some(e) => done.contains(&e.from_node),
                 None => true,
@@ -850,6 +1638,28 @@ impl<'g> Codegen<'g> {
             SgNodeKind::ConstantScalar { .. } => SgType::Scalar,
             SgNodeKind::ConstantColor { .. } => SgType::Vec3,
             // Полиморфная арифметика/функции: доминирующий тип входов.
+            // SG11b: тип переключателя — тип ВЫБРАННОЙ ветки (мёртвая не
+            // считается).
+            SgNodeKind::StaticSwitch { name } => {
+                let on = self.statics.get(name).copied().unwrap_or(0.0) != 0.0;
+                let port = if on { 0 } else { 1 };
+                let p = node.kind.inputs()[port];
+                self.input_type(id, port as u32, &p)
+            }
+            // SG10a: Dot/Length — вход доминирует, выход всегда скаляр.
+            SgNodeKind::Dot | SgNodeKind::Length => SgType::Scalar,
+            // SG12: у Loop out = доминирующий тип init/body (index — скаляр).
+            SgNodeKind::Loop { .. } => {
+                if port == 0 {
+                    let mut w = 1;
+                    for p in [1usize, 2] {
+                        w = w.max(self.input_type(id, p as u32, &node.kind.inputs()[p]).width());
+                    }
+                    SgType::from_width(w)
+                } else {
+                    SgType::Scalar
+                }
+            }
             SgNodeKind::Add
             | SgNodeKind::Subtract
             | SgNodeKind::Multiply
@@ -865,7 +1675,13 @@ impl<'g> Codegen<'g> {
             | SgNodeKind::Abs
             | SgNodeKind::Fract
             | SgNodeKind::Floor
-            | SgNodeKind::Sin => {
+            | SgNodeKind::Sin
+            | SgNodeKind::Cos
+            | SgNodeKind::Tan
+            | SgNodeKind::Normalize
+            | SgNodeKind::Step
+            | SgNodeKind::Reflect
+            | SgNodeKind::Fresnel => {
                 let mut w = 1;
                 for (i, p) in node.kind.inputs().iter().enumerate() {
                     let t = self.input_type(id, i as u32, p);
@@ -886,7 +1702,9 @@ impl<'g> Codegen<'g> {
     }
 
     /// Выражение источника ребра: константы инлайнятся литералом,
-    /// остальные — ссылка на let sg{id}_{порт}.
+    /// остальные — ссылка на let sg{id}_{порт}. Чтение index цикла (SG12)
+    /// — переменная for-блока: f32(sg{id}_i), валидно только в теле
+    /// (скоуп проверяет Codegen::new, LoopIndexLeak).
     fn src_expr(&self, e: SgEdge) -> String {
         match &self.node(e.from_node).kind {
             SgNodeKind::ConstantScalar { value } => fmt_f32(*value),
@@ -896,6 +1714,10 @@ impl<'g> Codegen<'g> {
                 fmt_f32(value[1]),
                 fmt_f32(value[2])
             ),
+            SgNodeKind::Loop { .. } if e.from_port == 1 => {
+                let n = e.from_node;
+                format!("f32(sg{n}_i)")
+            }
             _ => format!("sg{}_{}", e.from_node, e.from_port),
         }
     }
@@ -912,7 +1734,14 @@ impl<'g> Codegen<'g> {
                 let src = self.src_expr(*e);
                 // Полиморфные ноды принимают любой тип (доминирующий
                 // выводится в out_expr); типизированные проверяют строго.
-                if self.is_polymorphic(&self.node(id).kind) {
+                // У Loop (SG12) init/body — любой тип (сплат до доминирующего
+                // в loop_lines), count остаётся строгим скаляром.
+                if self.is_polymorphic(&self.node(id).kind)
+                    || matches!(
+                        &self.node(id).kind,
+                        SgNodeKind::Loop { .. } if port.name != "count"
+                    )
+                {
                     return Ok(src);
                 }
                 let got = self.out_type(e.from_node, e.from_port);
@@ -947,14 +1776,68 @@ impl<'g> Codegen<'g> {
                 | SgNodeKind::Fract
                 | SgNodeKind::Floor
                 | SgNodeKind::Sin
+                | SgNodeKind::Cos
+                | SgNodeKind::Tan
+                | SgNodeKind::Normalize
+                | SgNodeKind::Length
+                | SgNodeKind::Step
+                | SgNodeKind::Dot
+                | SgNodeKind::Reflect
+                | SgNodeKind::Fresnel
         )
     }
 
     /// Выражение выхода (узел, порт) с проверкой типов входов.
     fn out_expr(&self, id: u64, out_port: usize) -> Result<String, SgError> {
         let node = self.node(id);
+        // Узлы-параметры (SG8): чтение из uniform-страницы кадра. Индекс
+        // строки — позиция имени в отсортированной таблице.
+        match &node.kind {
+            SgNodeKind::ParamScalar { name } => {
+                let i = self.param_slot(name, id)?;
+                return Ok(format!("sg_params.data[{i}].x"));
+            }
+            SgNodeKind::ParamColor { name } => {
+                let i = self.param_slot(name, id)?;
+                return Ok(format!("sg_params.data[{i}].rgb"));
+            }
+            SgNodeKind::ParamTexture { name } => {
+                let i = self.param_slot(name, id)?;
+                let uv = self.input_expr(id, &node.kind.inputs()[0])?;
+                let sample = format!(
+                    "textureSample(material_tex, {}, {uv}, i32(sg_params.data[{i}].x + 0.5))",
+                    self.sampler
+                );
+                return Ok(match out_port {
+                    0 => format!("{sample}.rgb"),
+                    _ => format!("{sample}.a"),
+                });
+            }
+            _ => {}
+        }
+        // StaticSwitch (SG11b): мёртвая ветка не эмитится — значение
+        // стата выбирает вход прямо в кодогене. Loop (SG12) эмитится
+        // много-стейтментно в surface_block — сюда не доходит.
+        if let SgNodeKind::StaticSwitch { name } = &node.kind {
+            let on = self.statics.get(name).copied().unwrap_or(0.0) != 0.0;
+            let port = if on { 0 } else { 1 };
+            return Ok(self.input_expr(id, &node.kind.inputs()[port])?);
+        }
+        if matches!(&node.kind, SgNodeKind::Loop { .. }) {
+            return Ok(String::new());
+        }
         let poly = self.is_polymorphic(&node.kind);
-        let dominant = self.out_type(id, 0);
+        // Цель сплата входов — максимальная ширина входов; для Dot/Length
+        // выход скалярный, сплат к нему сломал бы dot(vec3, vec3).
+        let dominant = if poly {
+            let mut w = 1;
+            for (i, p) in node.kind.inputs().iter().enumerate() {
+                w = w.max(self.input_type(id, i as u32, p).width());
+            }
+            SgType::from_width(w)
+        } else {
+            self.out_type(id, 0)
+        };
         let mut ins = Vec::with_capacity(node.kind.inputs().len());
         for p in node.kind.inputs() {
             let expr = self.input_expr(id, p)?;
@@ -963,7 +1846,7 @@ impl<'g> Codegen<'g> {
             let t = self.input_type(id, self.port_index(id, p.name) as u32, p);
             ins.push(if poly { splat(&expr, t, dominant) } else { expr });
         }
-        Ok(node.kind.expr(&ins, out_port))
+        Ok(node.kind.expr(&ins, out_port, dominant))
     }
 
     fn port_index(&self, id: u64, name: &str) -> usize {
@@ -974,6 +1857,115 @@ impl<'g> Codegen<'g> {
             .position(|p| p.name == name)
             .expect("port_index: порт есть в таблице")
     }
+
+    /// Индекс строки uniform-страницы параметра (позиция в сортированной
+    /// таблице; имя и тип уже проверены в [`Codegen::new`]).
+    fn param_slot(&self, name: &str, id: u64) -> Result<usize, SgError> {
+        self.params.iter().position(|(n, _)| *n == name).ok_or_else(|| {
+            SgError::BadParam {
+                node: id,
+                name: name.to_string(),
+                reason: "не объявлен в таблице params".into(),
+            }
+        })
+    }
+
+    /// Эмиссия узла Loop (SG12): var-аккумулятор + for-блок, внутри — let'ы
+    /// тела (локальный Кана по региону), свёртка fold'ом. Внешние
+    /// зависимости тела гарантированно эмитятся до цикла (deps_ready цикла
+    /// их ждёт), поэтому в теле доступны по имени.
+    fn loop_lines(&self, id: u64) -> Result<Vec<String>, SgError> {
+        let info = &self.loops[&id];
+        let node = self.node(id);
+        let SgNodeKind::Loop { fold } = &node.kind else {
+            unreachable!("loop_lines: узел не цикл")
+        };
+        // Доминирующий тип аккумулятора — самый широкий из init/body.
+        let mut w = 1;
+        for p in [1usize, 2] {
+            w = w.max(self.input_type(id, p as u32, &node.kind.inputs()[p]).width());
+        }
+        let dom = SgType::from_width(w);
+        // count — строгий скаляр (ошибка типа вместо мусорного WGSL).
+        let count_decl = &node.kind.inputs()[0];
+        let count_expr = self.input_expr(id, count_decl)?;
+        let count_ty = self.input_type(id, 0, count_decl);
+        if count_ty != SgType::Scalar {
+            return Err(SgError::TypeMismatch {
+                node: id,
+                port: "count",
+                want: SgType::Scalar,
+                got: count_ty,
+            });
+        }
+        let init_t = self.input_type(id, 1, &node.kind.inputs()[1]);
+        let init_expr = splat(&self.input_expr(id, &node.kind.inputs()[1])?, init_t, dom);
+        let body_t = self.input_type(id, 2, &node.kind.inputs()[2]);
+        let body_expr = splat(&self.input_expr(id, &node.kind.inputs()[2])?, body_t, dom);
+
+        // Локальный Кана по региону: источник считается готовым, если он
+        // вне региона (эмитится до цикла) или уже эмитен внутри.
+        let region_ready = |nid: u64, done: &BTreeSet<u64>| -> bool {
+            node_inputs_all_ready(self, nid, info, done)
+        };
+        let mut order: Vec<u64> = Vec::with_capacity(info.region.len());
+        let mut done: BTreeSet<u64> = BTreeSet::new();
+        let mut ready: BTreeSet<u64> = info
+            .region
+            .iter()
+            .copied()
+            .filter(|&nid| region_ready(nid, &done))
+            .collect();
+        while let Some(&nid) = ready.iter().next() {
+            ready.remove(&nid);
+            order.push(nid);
+            done.insert(nid);
+            for &d in info.region.iter() {
+                if !done.contains(&d) && region_ready(d, &done) {
+                    ready.insert(d);
+                }
+            }
+        }
+
+        let mut lines = Vec::with_capacity(order.len() + 5);
+        lines.push(format!("    var sg{id}_acc = {init_expr};"));
+        lines.push(format!(
+            "    for (var sg{id}_i = 0u; sg{id}_i < u32(max({count_expr}, 0.0)); sg{id}_i++) {{"
+        ));
+        for nid in &order {
+            let rn = self.node(*nid);
+            for out_port in 0..rn.kind.outputs().len() {
+                let expr = self.out_expr(*nid, out_port)?;
+                lines.push(format!("        let sg{nid}_{out_port} = {expr};"));
+            }
+        }
+        lines.push(format!(
+            "        sg{id}_acc = {};",
+            fold.expr(&format!("sg{id}_acc"), &body_expr)
+        ));
+        lines.push("    }".to_string());
+        lines.push(format!("    let sg{id}_0 = sg{id}_acc;"));
+        Ok(lines)
+    }
+}
+
+/// Готовность узла региона цикла: все источники либо вне региона (эмитятся
+/// до цикла), либо уже внутри. Свободная функция — замыкание с borrow self
+/// и info одновременно.
+fn node_inputs_all_ready(
+    ctx: &Codegen<'_>,
+    nid: u64,
+    info: &LoopInfo,
+    done: &BTreeSet<u64>,
+) -> bool {
+    for (port_idx, _port) in ctx.node(nid).kind.inputs().iter().enumerate() {
+        if let Some(e) = ctx.incoming.get(&(nid, port_idx as u32)) {
+            if info.region.contains(&e.from_node) && !done.contains(&e.from_node) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 // ─── Валидация сгенерированного WGSL (naga) ──────────────────────────────
@@ -1016,6 +2008,53 @@ pub fn bake_textures(
         }
     }
     missing
+}
+
+/// FNV-1a по байтам (публичный: ключ значений параметров считает extract).
+pub fn fnv1a_bytes(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Страница параметров кадра (SG8): значения дефолтов (оверрайды `overrides`
+/// поверх, SG9) по сортированной таблице — раскладка та же, что в кодогене.
+/// Текстурные пути резолвятся в слои (`resolve`; нет в библиотеке — белый
+/// слой 0, warn звонит вызывающий по списку ненайденных). Возвращает
+/// (страница, ненайденные пути, ключ значений): ключ группирует дро-слоты —
+/// графы с одинаковыми значениями → один draw.
+pub fn params_page(
+    graph: &ShaderGraph,
+    resolve: &mut dyn FnMut(&str) -> Option<u32>,
+    overrides: &BTreeMap<String, SgParamValue>,
+) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
+    let mut g = graph.clone();
+    g.canonicalize();
+    let mut page = [0.0f32; SG_PARAMS_PAGE_FLOATS];
+    let mut missing = Vec::new();
+    for (i, p) in g.params.iter().take(MAX_SG_PARAMS).enumerate() {
+        let v = overrides.get(&p.name).unwrap_or(&p.default);
+        let row = &mut page[i * 4..i * 4 + 4];
+        match v {
+            SgParamValue::Scalar(x) => row[0] = *x,
+            SgParamValue::Color(c) => row.copy_from_slice(c),
+            SgParamValue::Texture(path) => match resolve(path) {
+                Some(layer) => row[0] = layer as f32,
+                None => {
+                    missing.push(path.clone());
+                    row[0] = 0.0;
+                }
+            },
+        }
+    }
+    let mut bytes = Vec::with_capacity(page.len() * 4);
+    for f in &page {
+        bytes.extend_from_slice(&f.to_bits().to_le_bytes());
+    }
+    (page, missing, fnv1a_bytes(&bytes))
 }
 
 // ─── Тесты ───────────────────────────────────────────────────────────────
@@ -1061,6 +2100,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "демо".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 40.0, 40.0, SgNodeKind::ObjectAlbedo),
                 n(2, 40.0, 160.0, SgNodeKind::SampleTexture),
@@ -1106,6 +2146,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "ромб".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
                 n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
@@ -1139,6 +2180,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "сплат".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
                 n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.5 }),
@@ -1159,6 +2201,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "ошибка".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -1179,6 +2222,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "цикл".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::Multiply),
                 n(2, 0.0, 0.0, SgNodeKind::Multiply),
@@ -1201,6 +2245,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "двойной".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -1220,6 +2265,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "висячий".into(),
+    params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
             edges: vec![e(99, 0, 1, 0)],
         };
@@ -1234,6 +2280,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "nan".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: f32::NAN }),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -1272,6 +2319,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "round: trip".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(7, 12.5, -3.0, SgNodeKind::ConstantColor { value: [1.0, 0.5, 0.25] }),
                 n(2, 0.0, 0.0, SgNodeKind::CombineVec3),
@@ -1310,6 +2358,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Glass,
             name: "стекло".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
                 n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
@@ -1333,6 +2382,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Glass,
             name: "перепутал".into(),
+    params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
             edges: vec![],
         };
@@ -1350,6 +2400,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Post,
             name: "пост".into(),
+    params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::PostOutput)],
             edges: vec![],
         };
@@ -1363,6 +2414,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Post,
             name: "пульс".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::SceneColor),
                 n(2, 0.0, 0.0, SgNodeKind::Time),
@@ -1406,6 +2458,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "текстура".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ConstantTexture { path: "assets/textures/grid.png".into() }),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -1432,6 +2485,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "мимо".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ConstantTexture { path: "assets/textures/нет.png".into() }),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -1453,6 +2507,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "рельеф".into(),
+    params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::SampleNormal),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -1479,6 +2534,527 @@ mod tests {
         validate_wgsl(&src).unwrap();
         assert!(src.contains("let sg_normal = vec3f(0.0, 0.0, 1.0);"));
         assert!(src.contains("let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;"));
+    }
+
+    /// SG8: узлы-параметры читают uniform-страницу; декларация дописана
+    /// на уровень модуля; без параметров декларации нет.
+    #[test]
+    fn param_nodes_codegen_reads_uniform_page() {
+        let mut g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "параметры".into(),
+            params: vec![
+                SgParam { name: "tint".into(), default: SgParamValue::Color([1.0, 0.5, 0.5, 1.0]) , is_static: false },
+                SgParam { name: "scale".into(), default: SgParamValue::Scalar(4.0) , is_static: false },
+                SgParam { name: "tex".into(), default: SgParamValue::Texture("assets/textures/grid.png".into()) , is_static: false },
+            ],
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ParamColor { name: "tint".into() }),
+                n(2, 0.0, 0.0, SgNodeKind::ParamScalar { name: "scale".into() }),
+                n(3, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into() }),
+                n(4, 0.0, 0.0, SgNodeKind::Multiply),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 4, 0), e(3, 0, 4, 1), e(4, 0, 5, 0), e(2, 0, 5, 1)],
+        };
+        // Сортировка по имени: scale=0, tex=1, tint=2 — независимо от
+        // порядка в файле.
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("struct SgParams"));
+        assert!(src.contains("@group(1) @binding(3) var<uniform> sg_params: SgParams;"));
+        assert!(src.contains("sg_params.data[2].rgb"));
+        assert!(src.contains("sg_params.data[0].x"));
+        assert!(src.contains("i32(sg_params.data[1].x + 0.5)"));
+        // Пост — свой свободный биндинг (b4) и своя выходная нода.
+        let mut gp = g.clone();
+        gp.kind = SgKind::Post;
+        gp.nodes.retain(|nd| nd.id != 5);
+        gp.nodes.push(n(5, 0.0, 0.0, SgNodeKind::PostOutput));
+        gp.edges.retain(|ed| ed.to_node != 5);
+        gp.edges.push(e(4, 0, 5, 0));
+        let post = fragment_source(POST_WGSL, Some(&gp)).unwrap();
+        validate_wgsl(&post).unwrap();
+        assert!(post.contains("@group(1) @binding(4) var<uniform> sg_params: SgParams;"));
+        // Граф без параметров декларацию не получает.
+        let plain = fragment_source(MESH_WGSL, Some(&ShaderGraph::new_surface("пустой"))).unwrap();
+        assert!(!plain.contains("SgParams"));
+    }
+
+    /// SG8: значения не структурны — смена дефолта и оверрайда держит
+    /// structure_key; переименование и смена нод — меняют.
+    #[test]
+    fn structure_key_ignores_param_values() {
+        let mk = |tint: [f32; 4], name: &str| ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "ключ".into(),
+            params: vec![SgParam { name: name.into(), default: SgParamValue::Color(tint) , is_static: false }],
+            nodes: vec![n(1, 0.0, 0.0, SgNodeKind::ParamColor { name: name.into() }), n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
+            edges: vec![e(1, 0, 2, 0)],
+        };
+        let a = mk([1.0, 0.0, 0.0, 1.0], "tint");
+        let b = mk([0.0, 1.0, 0.0, 0.5], "tint");
+        assert_eq!(a.structure_key(), b.structure_key(), "смена дефолта — не структура");
+        let c = mk([1.0, 0.0, 0.0, 1.0], "оттенок");
+        assert_ne!(a.structure_key(), c.structure_key(), "переименование — структура");
+        // Запечённый слой остаётся структурным (инлайнится в код WGSL).
+        let mut d = ShaderGraph::new_surface("слой");
+        d.nodes.push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3 }));
+        let mut e5 = d.clone();
+        e5.nodes.pop();
+        e5.nodes.push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5 }));
+        assert_ne!(d.structure_key(), e5.structure_key());
+    }
+
+    /// SG8: узел-параметр без объявления в таблице и несовместимый тип —
+    /// ошибки валидации.
+    #[test]
+    fn param_validation_errors() {
+        let mut g = ShaderGraph::new_surface("мимо");
+        g.nodes.push(n(9, 0.0, 0.0, SgNodeKind::ParamScalar { name: "нет".into() }));
+        g.edges.push(e(9, 0, 1, 1));
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+            SgError::BadParam { .. }
+        ));
+        // Объявлен цветом, узел ждёт скаляр.
+        let mut g2 = ShaderGraph::new_surface("не тот тип");
+        g2.params.push(SgParam { name: "x".into(), default: SgParamValue::Color([0.0; 4]) , is_static: false });
+        g2.nodes.push(n(9, 0.0, 0.0, SgNodeKind::ParamScalar { name: "x".into() }));
+        g2.edges.push(e(9, 0, 1, 1));
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&g2)).unwrap_err(),
+            SgError::BadParam { .. }
+        ));
+        // Лимит страницы.
+        let mut g3 = ShaderGraph::new_surface("много");
+        for i in 0..MAX_SG_PARAMS + 1 {
+            g3.params.push(SgParam { name: format!("p{i}"), default: SgParamValue::Scalar(0.0) , is_static: false });
+        }
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&g3)).unwrap_err(),
+            SgError::BadParams { .. }
+        ));
+    }
+
+    /// SG8: страница параметров — сортировка по имени, оверрайды поверх
+    /// дефолтов, резолв текстур в слои, ключ различает значения.
+    #[test]
+    fn params_page_layout_and_overrides() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "страница".into(),
+            params: vec![
+                SgParam { name: "zeta".into(), default: SgParamValue::Scalar(1.0) , is_static: false },
+                SgParam { name: "alpha".into(), default: SgParamValue::Texture("assets/t.png".into()) , is_static: false },
+                SgParam { name: "mid".into(), default: SgParamValue::Color([0.1, 0.2, 0.3, 0.4]) , is_static: false },
+            ],
+            nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
+            edges: vec![],
+        };
+        let mut resolve = |p: &str| (p == "assets/t.png").then_some(7);
+        let (page, missing, key) = params_page(&g, &mut resolve, &BTreeMap::new());
+        assert!(missing.is_empty());
+        // alpha (текстура) → строка 0, mid → 1, zeta → 2.
+        assert_eq!(page[0], 7.0);
+        assert_eq!(&page[4..8], &[0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(page[8], 1.0);
+        // Оверрайд перекрывает дефолт и меняет ключ; частичный оверрайд
+        // ключ тоже меняет.
+        let mut over = BTreeMap::new();
+        over.insert("zeta".to_string(), SgParamValue::Scalar(5.0));
+        let (_, _, key_over) = params_page(&g, &mut resolve, &over);
+        assert_ne!(key, key_over);
+        let (_, _, key_same) = params_page(&g, &mut resolve, &BTreeMap::new());
+        assert_eq!(key, key_same);
+        // Нет пути в библиотеке — слой 0 и путь в отчёте.
+        let (page2, missing2, _) = params_page(&g, &mut |_| None, &BTreeMap::new());
+        assert_eq!(missing2, vec!["assets/t.png".to_string()]);
+        assert_eq!(page2[0], 0.0);
+    }
+
+    /// SG10a: математика — Dot даёт скаляр, Fresnel — формула Шлика,
+    /// Normalize полиморфен, Cross строго vec3.
+    #[test]
+    fn math_nodes_codegen() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "математика".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::Normal),
+                n(2, 0.0, 0.0, SgNodeKind::Dot),
+                n(3, 0.0, 0.0, SgNodeKind::Fresnel),
+                n(4, 0.0, 0.0, SgNodeKind::Multiply),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                n(6, 0.0, 0.0, SgNodeKind::Cross),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(1, 0, 2, 1), // dot(n, n)
+                e(1, 0, 3, 0), // cosθ = n·v ≈ n (демо)
+                e(2, 0, 4, 1),
+                e(3, 0, 4, 0),
+                e(4, 0, 5, 0),
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg2_0 = dot(sg1_0, sg1_0);"));
+        let fresnel_line = src
+            .lines()
+            .find(|l| l.contains("let sg3_0"))
+            .expect("строка френеля")
+            .to_string();
+        assert!(
+            fresnel_line.contains("pow(1.0 - saturate(sg1_0)") && fresnel_line.contains("5.0"),
+            "френель: {fresnel_line}"
+        );
+        // Dot-выход скалярный: сплат до vec3 в multiply с vec3.
+        assert!(src.contains("vec3f(sg2_0)"));
+        // Cross со скаляром — ошибка типов (строгий vec3).
+        let mut bad = ShaderGraph::new_surface("кросс");
+        bad.nodes.push(n(9, 0.0, 0.0, SgNodeKind::Cross));
+        bad.edges.push(e(9, 0, 1, 1));
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&bad)).unwrap_err(),
+            SgError::TypeMismatch { .. }
+        ));
+    }
+
+    /// SG10b: TBN-нода — cotangent-фрейм в теле графа (surface-шаблон).
+    #[test]
+    fn tangent_normal_to_world_node() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "тбн".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::TangentNormalToWorld),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 4)],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("dpdx(in.world) * dpdy(in.uv).y"));
+        assert!(src.contains("let sg_normal = sg1_0;"));
+    }
+
+    /// SG11b: статический переключатель — мёртвая ветка не эмитится,
+    /// значение входит в structure_key (смена = перекомпиляция варианта),
+    /// подграф мёртвой ветки может быть даже невалидным.
+    #[test]
+    fn static_switch_dead_branch_not_emitted() {
+        let mk = |strength: f32| ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "переключатель".into(),
+            params: vec![SgParam {
+                name: "detail".into(),
+                default: SgParamValue::Scalar(strength),
+                is_static: true,
+            }],
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::Time),
+                n(2, 0.0, 0.0, SgNodeKind::Sin),
+                n(3, 0.0, 0.0, SgNodeKind::StaticSwitch { name: "detail".into() }),
+                n(4, 0.0, 0.0, SgNodeKind::ObjectRoughness),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(2, 0, 3, 0), // true-ветка: пульс
+                e(4, 0, 3, 1), // false-ветка: константа материала
+                e(3, 0, 5, 1), // roughness
+            ],
+        };
+        // Стат false (0.0): live-ветка — roughness материала; sin не эмитится.
+        let off = mk(0.0);
+        let src = fragment_source(MESH_WGSL, Some(&off)).unwrap();
+        validate_wgsl(&src).unwrap();
+        let line = src.lines().find(|l| l.contains("let sg3_0")).unwrap();
+        assert!(
+            line.contains("sg4_0"),
+            "выбрана false-ветка (источник roughness), факт: {line}"
+        );
+        assert!(src.contains("let sg4_0 = object.params.x;"));
+        assert!(!src.contains("sg2_0"), "мёртвая ветка (sin) не эмитится");
+        // Стат true: live-ветка — пульс; структура изменилась.
+        let on = mk(1.0);
+        let src_on = fragment_source(MESH_WGSL, Some(&on)).unwrap();
+        validate_wgsl(&src_on).unwrap();
+        let line_on = src_on.lines().find(|l| l.contains("let sg3_0")).unwrap();
+        assert!(line_on.contains("sg2_0"), "выбрана true-ветка, факт: {line_on}");
+        assert!(!src_on.contains("object.params.x"), "мёртвая ветка не читает материал");
+        // Значение стата — структура: ключи различаются, дефолтная динамика — нет.
+        assert_ne!(on.structure_key(), off.structure_key());
+        // Оверрайд стата через fragment_source_with: тот же граф, другой код.
+        let mut over = std::collections::BTreeMap::new();
+        over.insert("detail".to_string(), SgParamValue::Scalar(1.0));
+        let src_over =
+            fragment_source_with(MESH_WGSL, &off, &over).unwrap();
+        assert!(src_over.contains("let sg3_0 = sg2_0;"), "оверрайд стата сработал");
+    }
+
+    /// SG12a: порт custom_lighting — дефолт 0.0 (бит-в-бит стандартный
+    /// свет), константа 2.0 доезжает в let sg_shading_model.
+    #[test]
+    fn custom_lighting_port_and_shading_model() {
+        let src =
+            fragment_source(MESH_WGSL, Some(&ShaderGraph::new_surface("пустой"))).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg_shading_model = 0.0;"));
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "unlit".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 5)], // custom_lighting
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg_shading_model = 2.0;"));
+    }
+
+    /// SG12a: ноды света читают Frame-uniform (те же значения, что
+    /// deferred-пасс).
+    #[test]
+    fn light_nodes_read_frame_uniform() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "свет".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::SunDirection),
+                n(2, 0.0, 0.0, SgNodeKind::SunColor),
+                n(3, 0.0, 0.0, SgNodeKind::Multiply),
+                n(4, 0.0, 0.0, SgNodeKind::AmbientSky),
+                n(5, 0.0, 0.0, SgNodeKind::Add),
+                n(6, 0.0, 0.0, SgNodeKind::CameraPos),
+                n(7, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                n(8, 0.0, 0.0, SgNodeKind::NumPointLights),
+            ],
+            edges: vec![
+                e(1, 0, 3, 0),
+                e(2, 0, 3, 1),
+                e(3, 0, 5, 0),
+                e(4, 0, 5, 1),
+                e(5, 0, 7, 3), // emissive
+                e(6, 0, 7, 0), // base_color (демо-проводка)
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg1_0 = frame.sun_dir.xyz;"));
+        assert!(src.contains("let sg2_0 = (frame.sun_color.rgb * frame.sun_dir.w);"));
+        assert!(src.contains("let sg4_0 = frame.ambient_sky.rgb;"));
+        assert!(src.contains("let sg6_0 = frame.camera_pos.xyz;"));
+        // NumPointLights недостижим от выхода (не подключён) — не эмитится.
+        assert!(!src.contains("frame.params.w"));
+    }
+
+    /// SG12b: цикл-свёртка — аккумулирует цвет точечных огней; тело
+    /// (PointLightByIndex) эмитится внутри for-блока, index подставляется
+    /// переменной цикла.
+    #[test]
+    fn loop_node_folds_point_lights() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "цикл огней".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::NumPointLights),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
+                n(3, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.0, 0.0, 0.0] }),
+                n(4, 0.0, 0.0, SgNodeKind::PointLightByIndex),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0), // count
+                e(3, 0, 2, 1), // init = чёрный
+                e(2, 1, 4, 0), // index → огонь
+                e(4, 2, 2, 2), // color → body
+                e(2, 0, 5, 3), // сумма → emissive
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("var sg2_acc = vec3f(0.0, 0.0, 0.0);"));
+        assert!(src.contains(
+            "for (var sg2_i = 0u; sg2_i < u32(max(sg1_0, 0.0)); sg2_i++) {"
+        ));
+        // Тело — внутри цикла: PointLightByIndex читает point_lights по
+        // переменной цикла (u32(max(f32(sg2_i), 0.0)) — кламп отрицательных).
+        assert!(src.contains(
+            "let sg4_2 = point_lights[u32(max(f32(sg2_i), 0.0))].color.rgb;"
+        ));
+        assert!(src.contains("sg2_acc = (sg2_acc + sg4_2);"));
+        assert!(src.contains("let sg2_0 = sg2_acc;"));
+        assert!(src.contains("let sg_emissive = sg2_0;"));
+    }
+
+    /// SG12b: fold Min и скалярный аккумулятор; скаляр-выход сплатится на
+    /// векторном порту выхода.
+    #[test]
+    fn loop_min_fold_and_splat() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "минимум".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 4.0 }),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Min }),
+                n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+                n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.5 }),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0), // count = 4
+                e(3, 0, 2, 1), // init = 1.0
+                e(4, 0, 2, 2), // body = 0.5 (константа, регион пуст)
+                e(2, 0, 5, 1), // → roughness (скаляр)
+                e(2, 0, 5, 3), // → emissive (вектор: сплат)
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("var sg2_acc = 1.0;"));
+        assert!(src.contains("for (var sg2_i = 0u; sg2_i < u32(max(4.0, 0.0)); sg2_i++) {"));
+        assert!(src.contains("sg2_acc = min(sg2_acc, 0.5);"));
+        assert!(src.contains("let sg_rough = sg2_0;"));
+        assert!(src.contains("let sg_emissive = vec3f(sg2_0);"));
+    }
+
+    /// SG12b: узел тела, потребляемый снаружи цикла, — ошибка (его let
+    /// скоупится for-блоком).
+    #[test]
+    fn loop_body_leak_is_error() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "утечка тела".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::NumPointLights),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
+                n(4, 0.0, 0.0, SgNodeKind::PointLightByIndex),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(2, 1, 4, 0), // index → огонь
+                e(4, 2, 2, 2), // color → body
+                e(2, 0, 5, 3), // сумма → emissive
+                e(4, 0, 5, 0), // УТЕЧКА: pos → base_color снаружи
+            ],
+        };
+        assert_eq!(
+            fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+            SgError::LoopBodyLeak { node: 4, loop_node: 2 }
+        );
+    }
+
+    /// SG12b: чтение index вне тела — ошибка (переменная живёт только в for).
+    #[test]
+    fn loop_index_leak_is_error() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "утечка index".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::NumPointLights),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
+                n(3, 0.0, 0.0, SgNodeKind::PointLightByIndex),
+                n(4, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.0, 0.0, 0.0] }),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(4, 0, 2, 1),
+                e(2, 1, 3, 0), // index → огонь
+                e(3, 2, 2, 2), // color → body
+                e(2, 0, 5, 3),
+                e(2, 1, 5, 1), // УТЕЧКА: index → roughness (вне тела)
+            ],
+        };
+        assert_eq!(
+            fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+            SgError::LoopIndexLeak { node: 5, loop_node: 2 }
+        );
+    }
+
+    /// SG12b: вложенный Loop в теле — отклоняется (v1).
+    #[test]
+    fn nested_loop_rejected() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "вложенный".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
+                n(3, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
+                n(4, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.0, 0.0, 0.0] }),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(4, 0, 2, 1),
+                e(1, 0, 3, 0), // внутренний: count
+                e(4, 0, 3, 1), // init
+                e(4, 0, 3, 2), // body
+                e(3, 0, 2, 2), // внутренний цикл — ТЕЛО внешнего
+                e(2, 0, 5, 3),
+            ],
+        };
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+            SgError::LoopNested { .. }
+        ));
+    }
+
+    /// SG12c: ShadowAtten зовёт хелпер атласа; полный модуль валиден
+    /// (биндинги b6/b7 объявлены в mesh.wgsl).
+    #[test]
+    fn shadow_atten_node_validates() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "тень".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ShadowAtten),
+                n(2, 0.0, 0.0, SgNodeKind::SunColor),
+                n(3, 0.0, 0.0, SgNodeKind::Multiply),
+                n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                n(5, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+            ],
+            edges: vec![
+                e(1, 0, 3, 0),
+                e(2, 0, 3, 1),
+                e(3, 0, 4, 3), // emissive = солнце × тень
+                e(5, 0, 4, 5), // custom_lighting = 1
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world);"));
+        assert!(src.contains("let sg_shading_model = 1.0;"));
     }
 
     /// Демо-ассеты в репо каноничны и генерируют валидные модули (все .gsg

@@ -14,15 +14,17 @@ use crate::stage::FrameContext;
 /// нельзя.
 pub fn run_shader_post(ctx: &mut FrameContext) {
     // Варианты пост-графов в порядке снапшота (скомпилированы в prepare).
-    let chain: Vec<usize> = ctx
+    let chain: Vec<(usize, usize)> = ctx
         .snapshot
         .post_graphs
         .iter()
-        .filter_map(|(uid, _)| {
+        .enumerate()
+        .filter_map(|(i, g)| {
             ctx.resources
                 .surface_variants
                 .iter()
-                .position(|v| v.uid == *uid && v.error.is_none() && v.post.is_some())
+                .position(|v| v.uid == g.uid && v.error.is_none() && v.post.is_some())
+                .map(|vi| (i, vi))
         })
         .collect();
     if chain.is_empty() {
@@ -30,7 +32,7 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
     }
     let parity = (ctx.frame_index % 2) as u32;
 
-    for (i, vi) in chain.iter().enumerate() {
+    for (i, (gi, vi)) in chain.iter().enumerate() {
         // Источник: первый граф читает выход TAA по паритету (группы 0/1),
         // дальше — чужой выход ping-pong (2 = post_a, 3 = post_b).
         let group_idx = if i == 0 {
@@ -78,7 +80,16 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-        pass.set_bind_group(1, ctx.resources.post_group(group_idx), &[]);
+        // SG8: страница параметров этого пост-графа — после слотов
+        // surface/glass (индекс в снапшоте, а не в цепочке: ошибочные
+        // варианты цепочку пропускают, страницы всё равно заняты).
+        pass.set_bind_group(
+            1,
+            ctx.resources.post_group(group_idx),
+            &[crate::resources::sg_params_page_offset(
+                crate::resources::MAX_GRAPH_DRAWS + gi,
+            )],
+        );
         pass.draw(0..3, 0..1);
         drop(pass);
 

@@ -16,6 +16,7 @@
 //! `.gsg`): узел несёт `kind` (внутренний тег enum) + собственные параметры,
 //! рёбра — ссылки (узел, порт). Порты нумеруются с 0.
 
+use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -1274,6 +1275,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
+                sg_params: BTreeMap::new(),
                 mesh: graphon_render::mesh::MeshId::CUBE,
                 transform: glam::Mat4::IDENTITY,
                 prev_transform: glam::Mat4::IDENTITY,
@@ -1413,6 +1415,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
+                sg_params: BTreeMap::new(),
                 mesh: graphon_render::mesh::MeshId::CUBE,
                 transform: glam::Mat4::IDENTITY,
                 prev_transform: glam::Mat4::IDENTITY,

@@ -81,56 +81,62 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
 
     var result = vec3f(0.0);
 
-    // Солнце + CSM-тени.
-    if (frame.sun_dir.w > 0.0) {
-        let l = normalize(frame.sun_dir.xyz);
-        var shadow_debug_pos = vec4f(0.0);
-        let shadow = sample_shadow(in.uv, world, view_dist, &shadow_debug_pos);
-        // Диагностика (misc.w): 1 — видимость, 2 — каскадный z, 3 — uv/каскад.
-        let dbg = frame.misc.w;
-        if (dbg > 0.5 && dbg < 1.5) {
-            return vec4f(vec3f(shadow), 1.0);
+    // Кастомное освещение (SG12): shading model из gbuffer2.b, код ×0.5
+    // (RGBA8 unorm). 1+ — граф сам посчитал прямой свет в emissive:
+    // пропускаем солнце/точечные/ambient, оставляя движку GI/туман/SSR.
+    let shading_model = g2.b * 2.0;
+    if (shading_model < 0.25) {
+        // Солнце + CSM-тени.
+        if (frame.sun_dir.w > 0.0) {
+            let l = normalize(frame.sun_dir.xyz);
+            var shadow_debug_pos = vec4f(0.0);
+            let shadow = sample_shadow(in.uv, world, view_dist, &shadow_debug_pos);
+            // Диагностика (misc.w): 1 — видимость, 2 — каскадный z, 3 — uv/каскад.
+            let dbg = frame.misc.w;
+            if (dbg > 0.5 && dbg < 1.5) {
+                return vec4f(vec3f(shadow), 1.0);
+            }
+            if (dbg >= 1.5 && dbg < 2.5) {
+                return vec4f(vec3f(clamp(shadow_debug_pos.z, 0.0, 1.0)), 1.0);
+            }
+            if (dbg >= 2.5) {
+                return vec4f(shadow_debug_pos.xy, shadow_debug_pos.w * 0.25, 1.0);
+            }
+            let radiance = frame.sun_color.rgb * frame.sun_dir.w;
+            // frame.shadows.x — сила тени: 0 = теней нет, но солнце горит
+            // (shadow = 1 повсюду); фототест A/B. Дебаг-выходы выше остаются
+            // сырым полем марша.
+            let sun_shadow = mix(1.0, shadow, frame.shadows.x);
+            result += shade(n, l, v, f0, rough, albedo, metal) * radiance * sun_shadow;
         }
-        if (dbg >= 1.5 && dbg < 2.5) {
-            return vec4f(vec3f(clamp(shadow_debug_pos.z, 0.0, 1.0)), 1.0);
+
+        // Точечные света через кластеры (фаза 3, приём Bevy): пиксель шейдит
+        // только огни своего кластера 16×16×16 (битовая маска до 32).
+        let dist_frag = linear_depth(depth);
+        let nd = clamp((dist_frag - frame.misc.x) / (frame.misc.y - frame.misc.x), 0.0, 0.9999);
+        let slice = i32(nd * 16.0);
+        let cx = min(i32(in.uv.x * 16.0), 15);
+        let cy = min(i32(in.uv.y * 16.0), 15);
+        let bits = light_clusters[(slice * 16 + cy) * 16 + cx];
+
+        for (var j = 0u; j < 32u; j++) {
+            if ((bits & (1u << j)) == 0u) {
+                continue;
+            }
+            let pl = point_lights[j];
+            let to_light = pl.pos_radius.xyz - world;
+            let dist = length(to_light);
+            let r = pl.pos_radius.w;
+            if (dist < r) {
+                let l = to_light / dist;
+                result += shade(n, l, v, f0, rough, albedo, metal) * pl.color.rgb * point_light_falloff(dist, r);
+            }
         }
-        if (dbg >= 2.5) {
-            return vec4f(shadow_debug_pos.xy, shadow_debug_pos.w * 0.25, 1.0);
-        }
-        let radiance = frame.sun_color.rgb * frame.sun_dir.w;
-        // frame.shadows.x — сила тени: 0 = теней нет, но солнце горит
-        // (shadow = 1 повсюду); фототест A/B. Дебаг-выходы выше остаются
-        // сырым полем марша.
-        let sun_shadow = mix(1.0, shadow, frame.shadows.x);
-        result += shade(n, l, v, f0, rough, albedo, metal) * radiance * sun_shadow;
+
+        // Полусферный ambient.
+        let hemi = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5);
+        result += hemi * albedo * ao;
     }
-
-    // Точечные света через кластеры (фаза 3, приём Bevy): пиксель шейдит
-    // только огни своего кластера 16×16×16 (битовая маска до 32).
-    let dist_frag = linear_depth(depth);
-    let nd = clamp((dist_frag - frame.misc.x) / (frame.misc.y - frame.misc.x), 0.0, 0.9999);
-    let slice = i32(nd * 16.0);
-    let cx = min(i32(in.uv.x * 16.0), 15);
-    let cy = min(i32(in.uv.y * 16.0), 15);
-    let bits = light_clusters[(slice * 16 + cy) * 16 + cx];
-
-    for (var j = 0u; j < 32u; j++) {
-        if ((bits & (1u << j)) == 0u) {
-            continue;
-        }
-        let pl = point_lights[j];
-        let to_light = pl.pos_radius.xyz - world;
-        let dist = length(to_light);
-        let r = pl.pos_radius.w;
-        if (dist < r) {
-            let l = to_light / dist;
-            result += shade(n, l, v, f0, rough, albedo, metal) * pl.color.rgb * point_light_falloff(dist, r);
-        }
-    }
-
-    // Полусферный ambient.
-    let hemi = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5);
-    result += hemi * albedo * ao;
 
     return vec4f(result, 1.0);
 }

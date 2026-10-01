@@ -437,12 +437,21 @@ impl App {
             for event in watcher_events {
                 match event {
                     graphon_app::watcher::AssetEvent::Changed(rel) => {
+                        // SG11a: превью график-шара протухает при внешней
+                        // правке .gsg (uid тот же — снимаем кэш до реимпорта).
+                        let sg_uid = self.world.shader_uid_of(&rel);
                         if let Err(e) = self.world.reimport_asset(&rel) {
                             log::warn!("{e}");
                         }
                         if let Some(editor) = &mut self.editor {
                             editor.session.browser.invalidate_asset(&rel);
                             editor.session.refs_dirty = true;
+                            if let Some(uid) = sg_uid {
+                                let key = format!("sgpreview:{uid}");
+                                editor.session.browser.thumbs.remove(&key);
+                                editor.session.browser.pending_previews.remove(&key);
+                                editor.previews.lock().unwrap().remove(&key);
+                            }
                         }
                     }
                     graphon_app::watcher::AssetEvent::Structural => structural = true,

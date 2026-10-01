@@ -127,7 +127,14 @@ fn main() {
             graphon_render::shader_graph::bake_textures(&mut graph, &mut |p| {
                 textures.id_of(p)
             });
-            match renderer.render_material_preview(&device, &queue, uid, &graph, &world.textures)
+            match renderer.render_material_preview(
+                &device,
+                &queue,
+                uid,
+                &graph,
+                &world.textures,
+                &std::collections::BTreeMap::new(),
+            )
             {
                 Some(rgba) => {
                     // Мини-таргет Rgba8UnormSrgb — байты уже RGBA.

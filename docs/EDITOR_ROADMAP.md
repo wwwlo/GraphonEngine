@@ -929,6 +929,24 @@ Box-select (25b, 36e6ca6): жест ЛКМ длиннее порога клик�
 - Тесты: 315 workspace (было 290+). Смоуки: A/B surface/glass/post PNG в
   `artifacts/sg_ab/`, скриншот панели `ui_panel.png`.
 
+## Этап SG12 — кастомное освещение + узел цикла — готов
+
+Аналог Unity ShaderGraph-Custom-Lighting и узла Loop из сэмпла Unigine
+(2026-10-01). Поверхность сама считает свет, deferred-пасс её пропускает:
+
+- порт `custom_lighting` у `surface-output` (0/1/2) → канал shading model
+  `gbuffer2.b` (код ×0.5); гейты: `light.wgsl` пропускает солнце/точечные/
+  ambient при ≥1, `gi_apply`/`indirect_apply` гасят непрямое при 2;
+- ноды «Освещение»: sun-direction/sun-color/ambient-sky/ambient-ground/
+  camera-pos/num-point-lights/point-light-by-index/shadow-atten (атлас —
+  b6/b7 bgl_frame, хелпер `sg_custom_shadow` в mesh.wgsl; `point_lights`
+  b1 объявлен в mesh.wgsl — биндинг уже был в лейауте);
+- узел `loop` (fold сумма/мин/макс): единственный много-стейтментный узел
+  кодогена — тело-подграф инлайнится в for-блок, `index` — переменная
+  цикла; валидации loop-body-leak / loop-index-leak / loop-nested;
+- демо `demo_toon.gsg` (cel-полосы × тень атласа + цикл точечных);
+  детали и ограничения — SHADER_GRAPH.md §8.
+
 ## Этап 27 — сохранение настроек редактора — готов
 
 Реализовано (2026-09-30, uncommitted). `editor_settings.rs` (15e: избранное

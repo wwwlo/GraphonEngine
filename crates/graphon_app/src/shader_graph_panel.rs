@@ -9,7 +9,9 @@
 use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
-use graphon_render::shader_graph::{self, SgKind, SgNode, SgNodeKind, SgPort, SgType, ShaderGraph};
+use graphon_render::shader_graph::{
+    self, SgFold, SgKind, SgNode, SgNodeKind, SgPort, SgType, ShaderGraph,
+};
 
 use crate::editor::EditorSession;
 use crate::world::World;
@@ -25,6 +27,9 @@ pub struct PanelState {
     pub name: String,
     /// Класс графа (набор выходных нод и семантика).
     pub kind: SgKind,
+    /// Параметры графа (SG8): таблица редактируется тулбаром панели,
+    /// значения дефолтов — прямо в строках.
+    pub params: Vec<shader_graph::SgParam>,
     /// Показать сгенерированный WGSL.
     pub wgsl_open: bool,
 }
@@ -74,6 +79,7 @@ impl PanelState {
         }
         self.name = g.name.clone();
         self.kind = g.kind;
+        self.params = g.params.clone();
         self.loaded = Some(rel.to_string());
     }
 
@@ -98,6 +104,7 @@ impl PanelState {
             version: shader_graph::SG_VERSION,
             kind: self.kind,
             name: self.name.clone(),
+            params: self.params.clone(),
             nodes,
             edges,
         }
@@ -187,6 +194,14 @@ fn is_polymorphic(kind: &SgNodeKind) -> bool {
             | SgNodeKind::Fract
             | SgNodeKind::Floor
             | SgNodeKind::Sin
+            | SgNodeKind::Cos
+            | SgNodeKind::Tan
+            | SgNodeKind::Normalize
+            | SgNodeKind::Length
+            | SgNodeKind::Step
+            | SgNodeKind::Dot
+            | SgNodeKind::Reflect
+            | SgNodeKind::Fresnel
     )
 }
 
@@ -202,10 +217,19 @@ struct GraphViewer<'a> {
     events: &'a mut Events,
     kind: SgKind,
     textures: &'a [String],
+    params: &'a [shader_graph::SgParam],
 }
 
 impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     fn title(&mut self, node: &SgNode) -> String {
+        // Параметры (SG8) — с именем: узлов-параметров может быть много.
+        match &node.kind {
+            SgNodeKind::ParamScalar { name } => return format!("№ {name}"),
+            SgNodeKind::ParamColor { name } => return format!("№ {name}"),
+            SgNodeKind::ParamTexture { name } => return format!("№ {name}"),
+            SgNodeKind::StaticSwitch { name } => return format!("? {name}"),
+            _ => {}
+        }
         node.kind.title().to_string()
     }
 
@@ -238,9 +262,15 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 match node.kind {
                     SgNodeKind::SampleTexture
                     | SgNodeKind::ConstantTexture { .. }
-                    | SgNodeKind::BakedTexture { .. } => ["rgb", "a"][pin.id.output as usize % 2],
+                    | SgNodeKind::BakedTexture { .. }
+                    | SgNodeKind::ParamTexture { .. } => ["rgb", "a"][pin.id.output as usize % 2],
                     SgNodeKind::SplitVec2 => ["x", "y"][pin.id.output as usize % 2],
                     SgNodeKind::SplitVec3 => ["x", "y", "z"][pin.id.output as usize % 3],
+                    // SG12: у цикла — результат и индекс; у огня — данные.
+                    SgNodeKind::Loop { .. } => ["out", "i"][pin.id.output as usize % 2],
+                    SgNodeKind::PointLightByIndex => {
+                        ["pos", "radius", "color"][pin.id.output as usize % 3]
+                    }
                     _ => "out",
                 },
                 out_type(node, pin.id.output as u32),
@@ -257,6 +287,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             SgNodeKind::ConstantScalar { .. }
                 | SgNodeKind::ConstantColor { .. }
                 | SgNodeKind::ConstantTexture { .. }
+                | SgNodeKind::Loop { .. }
         )
     }
 
@@ -294,6 +325,24 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                         "нет в библиотеке — белый слой",
                     );
                 }
+            }
+            SgNodeKind::Loop { fold } => {
+                // Операция свёртки цикла (SG12): сумма / минимум / максимум.
+                egui::ComboBox::from_id_salt(("sg_fold", node_id))
+                    .selected_text(match fold {
+                        SgFold::Add => "сумма",
+                        SgFold::Min => "минимум",
+                        SgFold::Max => "максимум",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (f, label) in [
+                            (SgFold::Add, "сумма"),
+                            (SgFold::Min, "минимум"),
+                            (SgFold::Max, "максимум"),
+                        ] {
+                            ui.selectable_value(fold, f, label);
+                        }
+                    });
             }
             _ => {}
         }
@@ -387,6 +436,13 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::Lerp,
                 SgNodeKind::SmoothStep,
                 SgNodeKind::Remap,
+                SgNodeKind::Step,
+                SgNodeKind::Dot,
+                SgNodeKind::Cross,
+                SgNodeKind::Normalize,
+                SgNodeKind::Length,
+                SgNodeKind::Reflect,
+                SgNodeKind::Fresnel,
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -401,6 +457,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::Fract,
                 SgNodeKind::Floor,
                 SgNodeKind::Sin,
+                SgNodeKind::Cos,
+                SgNodeKind::Tan,
+                SgNodeKind::TangentNormalToWorld,
                 SgNodeKind::SplitVec2,
                 SgNodeKind::SplitVec3,
                 SgNodeKind::CombineVec3,
@@ -415,6 +474,66 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::ConstantScalar { value: 0.5 },
                 SgNodeKind::ConstantColor { value: [1.0, 1.0, 1.0] },
             ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        // Освещение (SG12): данные света кадра + аттенюация тени. Ноды
+        // читают те же uniform, что и deferred-пасс; точечные — через тело
+        // цикла (PointLightByIndex живёт внутри Loop).
+        ui.menu_button("Освещение", |ui| {
+            for k in [
+                SgNodeKind::SunDirection,
+                SgNodeKind::SunColor,
+                SgNodeKind::AmbientSky,
+                SgNodeKind::AmbientGround,
+                SgNodeKind::CameraPos,
+                SgNodeKind::NumPointLights,
+                SgNodeKind::PointLightByIndex,
+                SgNodeKind::ShadowAtten,
+            ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        ui.menu_button("Циклы", |ui| {
+            // Свёртка по умолчанию — сумма (типовой цикл по огням).
+            if let Some(k) = pick(ui, SgNodeKind::Loop { fold: SgFold::Add }) {
+                spawn = Some(k);
+            }
+        });
+        // Параметры (SG8): по ноде на объявленное имя — тип из значения.
+        // Переключатели — по статическим параметрам (SG11b).
+        let statics: Vec<&shader_graph::SgParam> =
+            self.params.iter().filter(|p| p.is_static).collect();
+        if !statics.is_empty() {
+            ui.menu_button("Переключатели", |ui| {
+                for p in statics {
+                    let k = SgNodeKind::StaticSwitch { name: p.name.clone() };
+                    if let Some(k) = pick(ui, k) {
+                        spawn = Some(k);
+                    }
+                }
+            });
+        }
+        ui.menu_button("Параметры", |ui| {
+            if self.params.is_empty() {
+                ui.label(egui::RichText::new("объяви в тулбаре «Параметры»").weak());
+            }
+            for p in self.params {
+                let k = match p.default {
+                    shader_graph::SgParamValue::Scalar(_) => {
+                        SgNodeKind::ParamScalar { name: p.name.clone() }
+                    }
+                    shader_graph::SgParamValue::Color(_) => {
+                        SgNodeKind::ParamColor { name: p.name.clone() }
+                    }
+                    shader_graph::SgParamValue::Texture(_) => {
+                        SgNodeKind::ParamTexture { name: p.name.clone() }
+                    }
+                };
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
                 }
@@ -558,6 +677,146 @@ fn show_core(
     dock_rect
 }
 
+/// Секция «Параметры» (SG8): таблица имён+дефолтов; узлы Param* читают
+/// значения из uniform-страницы кадра — смена дефолта не перекомпилирует
+/// вариант. Правки идут через общий undo-снимок YAML (show_core).
+fn params_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, changed: &mut bool) {
+    let header = format!("Параметры ({})", panel.params.len());
+    egui::CollapsingHeader::new(header)
+        .default_open(!panel.params.is_empty())
+        .show(ui, |ui| {
+            let tex_names: Vec<String> = (0..world.textures.len() as u32)
+                .map(|l| world.textures.name_of(l).to_string())
+                .collect();
+            let mut renames: Vec<(String, String)> = Vec::new();
+            let mut remove: Option<usize> = None;
+            for (i, p) in panel.params.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let before_name = p.name.clone();
+                    ui.add_sized(
+                        [110.0, 18.0],
+                        egui::TextEdit::singleline(&mut p.name).hint_text("имя"),
+                    );
+                    if p.name != before_name {
+                        renames.push((before_name, p.name.clone()));
+                    }
+                    // Стат (SG11b): значение — часть структуры варианта.
+                    if ui
+                        .checkbox(&mut p.is_static, "стат")
+                        .on_hover_text(
+                            "статический: смена значения перекомпилирует вариант",
+                        )
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                    match &mut p.default {
+                        shader_graph::SgParamValue::Scalar(v) => {
+                            ui.add(egui::DragValue::new(v).speed(0.05));
+                        }
+                        shader_graph::SgParamValue::Color(c) => {
+                            // egui-пикер в u8 (sRGB + альфа); храним линейный f32.
+                            let mut col = egui::Color32::from_rgba_unmultiplied(
+                                (c[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (c[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (c[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (c[3].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                            );
+                            if ui.color_edit_button_srgba(&mut col).changed() {
+                                let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
+                                *c = [
+                                    lin(col.r()),
+                                    lin(col.g()),
+                                    lin(col.b()),
+                                    lin(col.a()),
+                                ];
+                            }
+                        }
+                        shader_graph::SgParamValue::Texture(path) => {
+                            ui.add_sized(
+                                [220.0, 18.0],
+                                egui::TextEdit::singleline(path)
+                                    .hint_text("assets/textures/x.png"),
+                            );
+                            let key = path.trim();
+                            if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
+                                    "нет в библиотеке — белый слой",
+                                );
+                            }
+                        }
+                    }
+                    if ui.button("✕").on_hover_text("Удалить параметр").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                panel.params.remove(i);
+                *changed = true;
+            }
+            // Переименование протаскивается в узлы-параметры (иначе они
+            // отвалятся с «не объявлен» — предупреждение в окне WGSL).
+            for (old, new) in renames {
+                if old.is_empty() || new.is_empty() || old == new {
+                    continue;
+                }
+                let ids: Vec<egui_snarl::NodeId> = panel
+                    .snarl
+                    .nodes_pos()
+                    .enumerate()
+                    .map(|(i, _)| egui_snarl::NodeId(i))
+                    .collect();
+                for id in ids {
+                    if let Some(node) = panel.snarl.get_node_mut(id) {
+                        match &mut node.kind {
+                            SgNodeKind::ParamScalar { name } if *name == old => *name = new.clone(),
+                            SgNodeKind::ParamColor { name } if *name == old => *name = new.clone(),
+                            SgNodeKind::ParamTexture { name } if *name == old => {
+                                *name = new.clone()
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                *changed = true;
+            }
+            ui.horizontal(|ui| {
+                // Свободное имя paramN (замыкание до мутаций — borrow).
+                fn next(params: &[shader_graph::SgParam], prefix: &str) -> String {
+                    let mut n = 1;
+                    while params.iter().any(|p| p.name == format!("{prefix}{n}")) {
+                        n += 1;
+                    }
+                    format!("{prefix}{n}")
+                }
+                if ui.button("+ число").clicked() {
+                    panel.params.push(shader_graph::SgParam {
+                        name: next(&panel.params, "param"),
+                        default: shader_graph::SgParamValue::Scalar(0.5),
+                     is_static: false });
+                    *changed = true;
+                }
+                if ui.button("+ цвет").clicked() {
+                    panel.params.push(shader_graph::SgParam {
+                        name: next(&panel.params, "param"),
+                        default: shader_graph::SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
+                     is_static: false });
+                    *changed = true;
+                }
+                if ui.button("+ текстура").clicked() {
+                    panel.params.push(shader_graph::SgParam {
+                        name: next(&panel.params, "param"),
+                        default: shader_graph::SgParamValue::Texture(String::new()),
+                     is_static: false });
+                    *changed = true;
+                }
+                ui.weak("лимит 16");
+            });
+        });
+}
+
 /// Тело редактора — общее для дока и плавающего окна (этап 29).
 fn body_ui(
     ui: &mut egui::Ui,
@@ -587,12 +846,18 @@ fn body_ui(
         }
         ui.separator();
     }
+    params_ui(ui, world, panel, changed);
     let style = SnarlStyle::default();
     let mut events = Events::default();
     let tex_names: Vec<String> = (0..world.textures.len() as u32)
         .map(|l| world.textures.name_of(l).to_string())
         .collect();
-    let mut viewer = GraphViewer { events: &mut events, kind: panel.kind, textures: &tex_names };
+    let mut viewer = GraphViewer {
+        events: &mut events,
+        kind: panel.kind,
+        textures: &tex_names,
+        params: &panel.params,
+    };
     panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
     if events.changed {
         *changed = true;

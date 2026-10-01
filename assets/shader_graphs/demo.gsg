@@ -1,4 +1,4 @@
-version: 1
+version: 2
 kind: surface
 name: 'Демо: текстура, полосы roughness, пульс свечения'
 nodes:

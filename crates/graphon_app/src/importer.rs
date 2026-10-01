@@ -4,6 +4,7 @@
 //! прежде схлопывались), PBR-факторы материалов первого примитива —
 //! материалом ноды. Локали пишутся 1:1 из glTF (этап 19: полный Эйлер YXZ).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::asset_ids::{self, MetaKind};
@@ -53,6 +54,7 @@ fn template_settings() -> GesSettings {
         fog: Default::default(),
         exposure: 1.0,
         post_graphs: Vec::new(),
+        post_params: BTreeMap::new(),
     }
 }
 

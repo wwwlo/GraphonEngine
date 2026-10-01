@@ -92,7 +92,17 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.set_bind_group(1, ctx.resources.glass_group(), &[gd.byte_offset]);
+        // SG8: живой вариант — SG-группа со страницей параметров; фолбэк —
+        // дефолтная glass-группа (лейауты разные).
+        if variant.error.is_none() && variant.glass.is_some() {
+            pass.set_bind_group(
+                1,
+                ctx.resources.glass_sg(),
+                &[gd.byte_offset, gd.params_offset],
+            );
+        } else {
+            pass.set_bind_group(1, ctx.resources.glass_group(), &[gd.byte_offset]);
+        }
         pass.draw_indexed(0..gpu.index_count, 0, 0..gd.count);
     }
 }

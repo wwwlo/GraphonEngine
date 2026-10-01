@@ -134,8 +134,11 @@ fn main() {
                             ior: 1.5,
                             texture: 0,
                             shader: 0,
+                            sg_params_key: 0,
+                            sg_statics_key: 0,
                         },
                         transparent: false,
+                        sg_params: std::collections::BTreeMap::new(),
                     },
                 });
             }

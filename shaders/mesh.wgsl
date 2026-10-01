@@ -14,6 +14,15 @@
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
 
+// Точечные огни кадра (SG12): нодам освещения шейдер-графа — те же данные,
+// что и deferred-пассу. Биндинг уже был в bgl_frame (b1), объявляем
+// (uniform — лимита сэмпл-текстур не касается). Теневой атлас сюда НЕ
+// входит: лимит max_sampled_textures_per_shader_stage (16) считается по
+// ЛЕЙАУТУ — декларация b6/b7 (группа 1 bgl_geometry_sg) и хелпер тени
+// инжектятся кодогеном только графам с нодой shadow-atten
+// (shader_graph::SG_SHADOW_DECLS).
+@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
+
 // Смещение на регион меша своего дро задаёт динамический offset биндинга.
 
 struct VsIn {
@@ -103,7 +112,8 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
     // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
     // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive/sg_normal
-    // и n_view (эпилог TBN, SG7b — shader_graph::SURFACE_EPILOGUE).
+    // и n_view (эпилог TBN, SG7b — shader_graph::SURFACE_EPILOGUE), а с SG12
+    // ещё sg_shading_model (0/1/2 — канал кастомного освещения gbuffer2.b).
     //%SG_BEGIN%
     var albedo = object.albedo.rgb;
     var sg_rough = object.params.x;
@@ -133,6 +143,8 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);
     let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
+    // Кастомное освещение (SG12): 0 — стандартный deferred-свет.
+    let sg_shading_model = 0.0;
     //%SG_END%
 
     // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).
@@ -143,7 +155,9 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     out.light = vec4f(sg_emissive, 1.0);
     out.gbuffer0 = vec4f(sg_albedo, 1.0);
     out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);
-    out.gbuffer2 = vec4f(clamp(sg_metal, 0.0, 1.0), 0.04, 0.0, 1.0);
+    // Канал b — shading model (SG12): 0 стандарт / 1 кастомный прямой /
+    // 2 кастомный без GI. RGBA8 unorm хранит [0,1] — код ×0.5 (0/0.5/1.0).
+    out.gbuffer2 = vec4f(clamp(sg_metal, 0.0, 1.0), 0.04, clamp(sg_shading_model * 0.5, 0.0, 1.0), 1.0);
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     out.mask = vec4u(0u);
     return out;

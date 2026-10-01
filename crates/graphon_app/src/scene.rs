@@ -19,7 +19,7 @@
 //! списки — порядок авторского дерева, дефолтные значения не пишутся,
 //! `-0.0` нормализуется ([`decompose_trs`]). Эталон — бин `scenedump`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -32,6 +32,7 @@ use graphon_render::snapshot::{
     DecalSnapshot, DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES,
     MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
+use graphon_render::shader_graph::SgParamValue;
 
 use crate::asset_ids::AssetRegistry;
 use crate::particles::{
@@ -87,6 +88,8 @@ pub struct SceneData {
     /// Пост-цепочка (SG7c): ключи .gsg («assets/shader_graphs/x.gsg») в
     /// порядке применения. Пустая — пост-эффектов нет.
     pub post_graphs: Vec<String>,
+    /// Оверрайды параметров пост-графов (SG9): ключ .gsg → карта значений.
+    pub post_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
 }
 
 /// Новый стабильный id сущности (реэкспорт реестра — единая точка).
@@ -210,6 +213,26 @@ pub struct SceneMaterial {
     /// Шейдер-граф (SG5): путь .gsg относительно корня ассетов; None —
     /// дефолтная поверхность.
     pub shader: Option<String>,
+    /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
+    /// ассета — материал-«инстанс» в духе Unigine .mat / UE MaterialInstance.
+    pub sg_params: BTreeMap<String, SgParamValue>,
+}
+
+impl Default for SceneMaterial {
+    fn default() -> Self {
+        SceneMaterial {
+            albedo: [1.0, 1.0, 1.0],
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive: 0.0,
+            checker: false,
+            transmission: 0.0,
+            ior: 1.5,
+            texture: None,
+            shader: None,
+            sg_params: BTreeMap::new(),
+        }
+    }
 }
 
 /// Точечный свет: цвет хранится до умножения на intensity — слайдеры
@@ -378,6 +401,10 @@ pub struct GesSettings {
     /// fullscreen-пассы до тонмапа. Пустая не пишется.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub post_graphs: Vec<GesRef>,
+    /// Оверрайды параметров пост-графов (SG9): rel-путь → карта значений.
+    /// Пустая не пишется.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub post_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
 }
 
 /// Туман сцены: плотность у земли (высотный спад — константа рендера).
@@ -562,6 +589,9 @@ pub struct GesMaterial {
     /// Шейдер-граф (SG5): uid-ссылка на .gsg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shader: Option<GesRef>,
+    /// Оверрайды параметров графа (SG9); пустая — не пишется.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
+    pub sg_params: BTreeMap<String, SgParamValue>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -938,6 +968,7 @@ impl Default for GesMaterial {
             ior: 1.5,
             texture: None,
             shader: None,
+            sg_params: BTreeMap::new(),
         }
     }
 }
@@ -1030,6 +1061,7 @@ fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> GesMaterial {
         ior: m.ior,
         texture: m.texture.as_ref().map(|t| asset_ref(t, reg)),
         shader: m.shader.as_ref().map(|t| asset_ref(t, reg)),
+        sg_params: m.sg_params.clone(),
     }
 }
 
@@ -1044,6 +1076,7 @@ fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMaterial {
         ior: g.ior,
         texture: g.texture.as_ref().map(|t| asset_key(reg, t)),
         shader: g.shader.as_ref().map(|t| asset_key(reg, t)),
+        sg_params: g.sg_params.clone(),
     }
 }
 
@@ -1109,6 +1142,7 @@ impl SceneData {
             fog_density: SceneFogSettings::default().density,
             exposure: 1.0,
             post_graphs: Vec::new(),
+            post_params: BTreeMap::new(),
         }
     }
 
@@ -1119,6 +1153,7 @@ impl SceneData {
     /// значений (тест сравнивает байт-в-байт).
     pub fn demo() -> Self {
         let checker_gray = SceneMaterial {
+        sg_params: BTreeMap::new(),
             albedo: [0.7, 0.7, 0.7],
             roughness: 0.9,
             metalness: 0.0,
@@ -1130,6 +1165,7 @@ impl SceneData {
         shader: None,
         };
         let clay = SceneMaterial {
+        sg_params: BTreeMap::new(),
             albedo: [0.78, 0.36, 0.20],
             roughness: 0.5,
             metalness: 0.0,
@@ -1141,6 +1177,7 @@ impl SceneData {
         shader: None,
         };
         let rough_blue = SceneMaterial {
+        sg_params: BTreeMap::new(),
             albedo: [0.18, 0.42, 0.85],
             roughness: 0.55,
             metalness: 0.0,
@@ -1152,6 +1189,7 @@ impl SceneData {
         shader: None,
         };
         let metal = SceneMaterial {
+        sg_params: BTreeMap::new(),
             albedo: [0.95, 0.93, 0.90],
             roughness: 0.22,
             metalness: 1.0,
@@ -1163,6 +1201,7 @@ impl SceneData {
         shader: None,
         };
         let glowing = SceneMaterial {
+        sg_params: BTreeMap::new(),
             albedo: [1.0, 0.45, 0.10],
             roughness: 1.0,
             metalness: 0.0,
@@ -1175,6 +1214,7 @@ impl SceneData {
         };
         // webray KDielectricMat: прозрачность, ior 1.5 (стекло).
         let glass = SceneMaterial {
+        sg_params: BTreeMap::new(),
             albedo: [1.0, 1.0, 1.0],
             roughness: 0.05,
             metalness: 0.0,
@@ -1367,6 +1407,7 @@ impl SceneData {
             fog_density: SceneFogSettings::default().density,
             exposure: 1.0,
             post_graphs: Vec::new(),
+            post_params: BTreeMap::new(),
         };
         // Сквозные стабильные id: объекты 1..=9, свет 10..=19.
         for (i, o) in scene.objects.iter_mut().enumerate() {
@@ -1744,6 +1785,13 @@ impl SceneData {
                     .iter()
                     .map(|k| asset_ref(k, assets))
                     .collect(),
+                post_params: self
+                    .post_params
+                    .iter()
+                    .map(|(k, v)| {
+                        (k.strip_prefix("assets/").unwrap_or(k).to_string(), v.clone())
+                    })
+                    .collect(),
             },
             nodes,
         }
@@ -1783,6 +1831,12 @@ impl SceneData {
                 .post_graphs
                 .iter()
                 .map(|r| asset_key(assets, r))
+                .collect(),
+            post_params: doc
+                .settings
+                .post_params
+                .iter()
+                .map(|(k, v)| (asset_key(assets, &GesRef { uid: 0, path: k.clone() }), v.clone()))
                 .collect(),
         };
         let mut used: HashSet<u64> = HashSet::new();
@@ -2271,6 +2325,21 @@ impl SceneData {
                         v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
                     };
                 }
+                // Оверрайд параметра графа (SG9): число/4-массив/строка;
+                // Null снимает оверрайд (возвращает дефолт ассета).
+                p if p.starts_with("material.params.") => {
+                    let name = p.strip_prefix("material.params.").unwrap_or(p).to_string();
+                    if value.is_null() {
+                        o.material.sg_params.remove(&name);
+                    } else {
+                        match serde_yaml_ng::from_value::<SgParamValue>(value.clone()) {
+                            Ok(v) => {
+                                o.material.sg_params.insert(name, v);
+                            }
+                            Err(e) => log::warn!("патч material.params.{name}: {e}"),
+                        }
+                    }
+                }
                 // Физика — атомарный блоб (как particles.params); Null снимает.
                 "physics" => {
                     if value.is_null() {
@@ -2426,6 +2495,7 @@ impl SceneData {
             fog_density: SceneFogSettings::default().density,
             exposure: 1.0,
             post_graphs: Vec::new(),
+            post_params: BTreeMap::new(),
         };
         let mut used = HashSet::new();
         walk_nodes(
@@ -2536,165 +2606,181 @@ impl SceneData {
 }
 
 /// Diff объекта с шаблонным: список отличий (prop, текущее значение).
-pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(&'static str, Value)> {
+pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Value)> {
     let mut d = Vec::new();
     if t.name != c.name {
-        d.push(("name", v_string(&c.name)));
+        d.push(("name".to_string(), v_string(&c.name)));
     }
     if t.pos != c.pos {
-        d.push(("transform.pos", v_f3(c.pos)));
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
     }
     if t.rot_x != c.rot_x {
-        d.push(("transform.rot_x", v_f32(c.rot_x)));
+        d.push(("transform.rot_x".to_string(), v_f32(c.rot_x)));
     }
     if t.rot_y != c.rot_y {
-        d.push(("transform.rot_y", v_f32(c.rot_y)));
+        d.push(("transform.rot_y".to_string(), v_f32(c.rot_y)));
     }
     if t.rot_z != c.rot_z {
-        d.push(("transform.rot_z", v_f32(c.rot_z)));
+        d.push(("transform.rot_z".to_string(), v_f32(c.rot_z)));
     }
     if t.scale != c.scale {
-        d.push(("transform.scale", v_f3(c.scale)));
+        d.push(("transform.scale".to_string(), v_f3(c.scale)));
     }
     if t.mesh != c.mesh {
-        d.push(("mesh.source", v_string(&mesh_ref(&c.mesh, None).path)));
+        d.push(("mesh.source".to_string(), v_string(&mesh_ref(&c.mesh, None).path)));
     }
     if t.transparent != c.transparent {
-        d.push(("transparent", v_bool(c.transparent)));
+        d.push(("transparent".to_string(), v_bool(c.transparent)));
     }
     let (tm, cm) = (&t.material, &c.material);
     if tm.albedo != cm.albedo {
-        d.push(("material.albedo", v_f3(cm.albedo)));
+        d.push(("material.albedo".to_string(), v_f3(cm.albedo)));
     }
     if tm.roughness != cm.roughness {
-        d.push(("material.roughness", v_f32(cm.roughness)));
+        d.push(("material.roughness".to_string(), v_f32(cm.roughness)));
     }
     if tm.metalness != cm.metalness {
-        d.push(("material.metalness", v_f32(cm.metalness)));
+        d.push(("material.metalness".to_string(), v_f32(cm.metalness)));
     }
     if tm.emissive != cm.emissive {
-        d.push(("material.emissive", v_f32(cm.emissive)));
+        d.push(("material.emissive".to_string(), v_f32(cm.emissive)));
     }
     if tm.checker != cm.checker {
-        d.push(("material.checker", v_bool(cm.checker)));
+        d.push(("material.checker".to_string(), v_bool(cm.checker)));
     }
     if tm.transmission != cm.transmission {
-        d.push(("material.transmission", v_f32(cm.transmission)));
+        d.push(("material.transmission".to_string(), v_f32(cm.transmission)));
     }
     if tm.ior != cm.ior {
-        d.push(("material.ior", v_f32(cm.ior)));
+        d.push(("material.ior".to_string(), v_f32(cm.ior)));
     }
     if tm.texture != cm.texture {
         let v = match &cm.texture {
             None => Value::Null,
             Some(k) => v_string(&asset_ref(k, None).path),
         };
-        d.push(("material.texture", v));
+        d.push(("material.texture".to_string(), v));
+    }
+    // Оверрайды параметров графа (SG9): объединение ключей, отличие — патч
+    // material.params.<имя> (Null — оверрайд снят).
+    let mut keys: std::collections::BTreeSet<&String> = tm.sg_params.keys().collect();
+    keys.extend(cm.sg_params.keys());
+    for k in keys {
+        let tv = tm.sg_params.get(k);
+        let cv = cm.sg_params.get(k);
+        if tv != cv {
+            let v = match cv {
+                None => Value::Null,
+                Some(v) => serde_yaml_ng::to_value(v)
+                    .unwrap_or(Value::Null),
+            };
+            d.push((format!("material.params.{k}"), v));
+        }
     }
     d
 }
 
 /// Diff пустышки с шаблонной (этап 20).
-pub(crate) fn diff_group(t: &SceneGroup, c: &SceneGroup) -> Vec<(&'static str, Value)> {
+pub(crate) fn diff_group(t: &SceneGroup, c: &SceneGroup) -> Vec<(String, Value)> {
     let mut d = Vec::new();
     if t.name != c.name {
-        d.push(("name", v_string(&c.name)));
+        d.push(("name".to_string(), v_string(&c.name)));
     }
     if t.pos != c.pos {
-        d.push(("transform.pos", v_f3(c.pos)));
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
     }
     if t.rot_x != c.rot_x {
-        d.push(("transform.rot_x", v_f32(c.rot_x)));
+        d.push(("transform.rot_x".to_string(), v_f32(c.rot_x)));
     }
     if t.rot_y != c.rot_y {
-        d.push(("transform.rot_y", v_f32(c.rot_y)));
+        d.push(("transform.rot_y".to_string(), v_f32(c.rot_y)));
     }
     if t.rot_z != c.rot_z {
-        d.push(("transform.rot_z", v_f32(c.rot_z)));
+        d.push(("transform.rot_z".to_string(), v_f32(c.rot_z)));
     }
     if t.scale != c.scale {
-        d.push(("transform.scale", v_f3(c.scale)));
+        d.push(("transform.scale".to_string(), v_f3(c.scale)));
     }
     d
 }
 
 /// Diff света с шаблонным.
-pub(crate) fn diff_light(t: &SceneLight, c: &SceneLight) -> Vec<(&'static str, Value)> {
+pub(crate) fn diff_light(t: &SceneLight, c: &SceneLight) -> Vec<(String, Value)> {
     let mut d = Vec::new();
     if t.name != c.name {
-        d.push(("name", v_string(&c.name)));
+        d.push(("name".to_string(), v_string(&c.name)));
     }
     if t.pos != c.pos {
-        d.push(("transform.pos", v_f3(c.pos)));
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
     }
     if t.color != c.color {
-        d.push(("light.color", v_f3(c.color)));
+        d.push(("light.color".to_string(), v_f3(c.color)));
     }
     if t.intensity != c.intensity {
-        d.push(("light.intensity", v_f32(c.intensity)));
+        d.push(("light.intensity".to_string(), v_f32(c.intensity)));
     }
     if t.radius != c.radius {
-        d.push(("light.radius", v_f32(c.radius)));
+        d.push(("light.radius".to_string(), v_f32(c.radius)));
     }
     d
 }
 
 /// Diff декали с шаблонной.
-pub(crate) fn diff_decal(t: &SceneDecal, c: &SceneDecal) -> Vec<(&'static str, Value)> {
+pub(crate) fn diff_decal(t: &SceneDecal, c: &SceneDecal) -> Vec<(String, Value)> {
     let mut d = Vec::new();
     if t.center != c.center {
-        d.push(("transform.pos", v_f3(c.center)));
+        d.push(("transform.pos".to_string(), v_f3(c.center)));
     }
     if t.diameter != c.diameter {
-        d.push(("decal.diameter", v_f32(c.diameter)));
+        d.push(("decal.diameter".to_string(), v_f32(c.diameter)));
     }
     if t.color != c.color {
-        d.push(("decal.color", v_f3(c.color)));
+        d.push(("decal.color".to_string(), v_f3(c.color)));
     }
     if t.alpha != c.alpha {
-        d.push(("decal.alpha", v_f32(c.alpha)));
+        d.push(("decal.alpha".to_string(), v_f32(c.alpha)));
     }
     if t.roughness != c.roughness {
-        d.push(("decal.roughness", v_f32(c.roughness)));
+        d.push(("decal.roughness".to_string(), v_f32(c.roughness)));
     }
     d
 }
 
 /// Diff эмиттера с шаблонным.
-pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(&'static str, Value)> {
+pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(String, Value)> {
     let mut d = Vec::new();
     if t.name != c.name {
-        d.push(("name", v_string(&c.name)));
+        d.push(("name".to_string(), v_string(&c.name)));
     }
     if t.pos != c.pos {
-        d.push(("transform.pos", v_f3(c.pos)));
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
     }
     if t.buffer != c.buffer {
-        d.push(("audio.buffer", v_string(&asset_ref(&c.buffer, None).path)));
+        d.push(("audio.buffer".to_string(), v_string(&asset_ref(&c.buffer, None).path)));
     }
     if t.gain != c.gain {
-        d.push(("audio.gain", v_f32(c.gain)));
+        d.push(("audio.gain".to_string(), v_f32(c.gain)));
     }
     if t.pitch != c.pitch {
-        d.push(("audio.pitch", v_f32(c.pitch)));
+        d.push(("audio.pitch".to_string(), v_f32(c.pitch)));
     }
     if t.looping != c.looping {
-        d.push(("audio.looping", v_bool(c.looping)));
+        d.push(("audio.looping".to_string(), v_bool(c.looping)));
     }
     if t.reference_distance != c.reference_distance {
-        d.push(("audio.reference_distance", v_f32(c.reference_distance)));
+        d.push(("audio.reference_distance".to_string(), v_f32(c.reference_distance)));
     }
     if t.max_distance != c.max_distance {
-        d.push(("audio.max_distance", v_f32(c.max_distance)));
+        d.push(("audio.max_distance".to_string(), v_f32(c.max_distance)));
     }
     if t.send_reverb != c.send_reverb {
-        d.push(("audio.send_reverb", v_f32(c.send_reverb)));
+        d.push(("audio.send_reverb".to_string(), v_f32(c.send_reverb)));
     }
     if t.send_echo != c.send_echo {
-        d.push(("audio.send_echo", v_f32(c.send_echo)));
+        d.push(("audio.send_echo".to_string(), v_f32(c.send_echo)));
     }
     if t.occlusion != c.occlusion {
-        d.push(("audio.occlusion", v_f32(c.occlusion)));
+        d.push(("audio.occlusion".to_string(), v_f32(c.occlusion)));
     }
     d
 }
@@ -2702,17 +2788,17 @@ pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(&
 /// Diff частиц с шаблонными. Параметры — атомарно: одно отличие параметров
 /// = один set-патч с YAML-мапой params (по-полевой дифф 20+ полей не
 /// окупается; сетевой формат читается тем же serde).
-pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(&'static str, Value)> {
+pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(String, Value)> {
     let mut d = Vec::new();
     if t.name != c.name {
-        d.push(("name", v_string(&c.name)));
+        d.push(("name".to_string(), v_string(&c.name)));
     }
     if t.pos != c.pos {
-        d.push(("transform.pos", v_f3(c.pos)));
+        d.push(("transform.pos".to_string(), v_f3(c.pos)));
     }
     if t.params != c.params {
         match serde_yaml_ng::to_value(&c.params) {
-            Ok(v) => d.push(("particles.params", v)),
+            Ok(v) => d.push(("particles.params".to_string(), v)),
             Err(e) => log::warn!("дифф частиц: сериализация params: {e}"),
         }
     }
@@ -2721,7 +2807,7 @@ pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(&'s
             None => Value::Null,
             Some(k) => v_string(&asset_ref(k, None).path),
         };
-        d.push(("particles.texture", v));
+        d.push(("particles.texture".to_string(), v));
     }
     d
 }
@@ -2732,7 +2818,7 @@ pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(&'s
 pub(crate) fn upsert_set_patches(
     patches: &mut Vec<GesPatch>,
     template_id: u64,
-    diffs: Vec<(&'static str, Value)>,
+    diffs: Vec<(String, Value)>,
 ) {
     patches.retain(|p| match p {
         GesPatch::Set { node, .. } => *node != template_id,
@@ -2741,7 +2827,7 @@ pub(crate) fn upsert_set_patches(
     for (prop, value) in diffs {
         patches.push(GesPatch::Set {
             node: template_id,
-            prop: prop.to_string(),
+            prop,
             value,
         });
     }
@@ -2790,6 +2876,7 @@ impl SceneData {
                     o.name.clone(),
                     o.parent,
                     MeshInstance {
+                        sg_params: o.material.sg_params.clone(),
                         mesh: resolve_mesh(library, &o.mesh),
                         transform,
                         prev_transform: transform,
@@ -3088,7 +3175,17 @@ impl SceneData {
             // Туман и экспозиция (этап 24d): настройки сцены.
             fog_density: world.fog_density,
             exposure: world.exposure,
-            // Пост-цепочка (SG7c): uid → rel-ключ → «assets/…» (форма asset_key).
+            // Пост-цепочка (SG7c): uid → rel-ключ → «assets/…» (форма
+            // asset_key); пост-параметры (SG9) — по rel-ключу.
+            post_params: world
+                .post_graph_uids
+                .iter()
+                .filter_map(|uid| {
+                    let rel = world.shader_graph_paths.get(uid)?;
+                    let v = world.post_sg_params.get(uid)?;
+                    Some((format!("assets/{rel}"), v.clone()))
+                })
+                .collect(),
             post_graphs: world
                 .post_graph_uids
                 .iter()
@@ -3166,6 +3263,7 @@ pub(crate) fn content_scene(
         fog_density: SceneFogSettings::default().density,
         exposure: 1.0,
         post_graphs: Vec::new(),
+        post_params: BTreeMap::new(),
     }
 }
 
@@ -3250,6 +3348,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
             } else {
                 world.assets.path_of(m.shader).map(str::to_string)
             },
+            sg_params: o.instance.sg_params.clone(),
         },
         transparent: o.instance.transparent,
         physics: o.physics.map(body_to_physics),
@@ -3415,6 +3514,8 @@ impl SceneMaterial {
             // Шейдер-граф (SG5): назначение через .ges придёт с ассетной
             // интеграцией; сцена пока всегда дефолтная поверхность.
             shader: 0,
+            sg_params_key: 0,
+            sg_statics_key: 0,
         }
     }
 }
@@ -3677,6 +3778,98 @@ mod tests {
         assert!(!text2.contains("post_graphs:"));
     }
 
+    /// SG9: оверрайды параметров материала — round-trip .ges (только
+    /// отличия), старая сцена без params читается.
+    #[test]
+    fn material_params_round_trip() {
+        let mut s = SceneData::demo();
+        s.objects[0].material.shader =
+            Some("assets/shader_graphs/vignette.gsg".to_string());
+        s.objects[0].material.sg_params.insert(
+            "radius".to_string(),
+            graphon_render::shader_graph::SgParamValue::Scalar(0.7),
+        );
+        s.objects[0].material.sg_params.insert(
+            "tint".to_string(),
+            graphon_render::shader_graph::SgParamValue::Color([1.0, 0.5, 0.5, 1.0]),
+        );
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("params:"), "params в material");
+        assert!(text.contains("radius: 0.7"));
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].material.sg_params.len(), 2);
+        assert_eq!(
+            back.objects[0].material.sg_params["radius"],
+            graphon_render::shader_graph::SgParamValue::Scalar(0.7)
+        );
+        // Объект без оверрайдов — секции params нет.
+        let text2 = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!text2.contains("params:"), "пустые params не пишутся");
+    }
+
+    /// SG9: патч material.params.<имя> — set вставляет (число/цвет/путь),
+    /// Null снимает оверрайд.
+    #[test]
+    fn material_params_patch() {
+        let mut s = SceneData::demo();
+        let reg = AssetRegistry::empty();
+        let scalar: serde_yaml_ng::Value = serde_yaml_ng::from_str("0.9").unwrap();
+        s.apply_patch(
+            &GesPatch::Set {
+                node: 1,
+                prop: "material.params.radius".into(),
+                value: scalar,
+            },
+            &reg,
+        );
+        assert_eq!(
+            s.objects[0].material.sg_params["radius"],
+            graphon_render::shader_graph::SgParamValue::Scalar(0.9)
+        );
+        let color: serde_yaml_ng::Value = serde_yaml_ng::from_str("[1, 0, 0, 1]").unwrap();
+        s.apply_patch(
+            &GesPatch::Set {
+                node: 1,
+                prop: "material.params.tint".into(),
+                value: color,
+            },
+            &reg,
+        );
+        assert_eq!(s.objects[0].material.sg_params.len(), 2);
+        // Null снимает.
+        s.apply_patch(
+            &GesPatch::Set {
+                node: 1,
+                prop: "material.params.radius".into(),
+                value: serde_yaml_ng::Value::Null,
+            },
+            &reg,
+        );
+        assert!(!s.objects[0].material.sg_params.contains_key("radius"));
+    }
+
+    /// SG9: пост-параметры — round-trip settings.post_params.
+    #[test]
+    fn post_params_round_trip() {
+        use graphon_render::shader_graph::SgParamValue;
+        let mut s = SceneData::demo();
+        s.post_graphs = vec!["assets/shader_graphs/vignette.gsg".to_string()];
+        let mut over = std::collections::BTreeMap::new();
+        over.insert("radius".to_string(), SgParamValue::Scalar(0.55));
+        s.post_params
+            .insert("assets/shader_graphs/vignette.gsg".to_string(), over);
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("post_params:"));
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(
+            back.post_params["assets/shader_graphs/vignette.gsg"]["radius"],
+            SgParamValue::Scalar(0.55)
+        );
+        // Дефолт — ключа нет.
+        let text2 = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!text2.contains("post_params:"));
+    }
+
     /// Патч physics — атомарный блок: set меняет целиком, Null снимает.
     #[test]
     fn physics_patch_set_and_clear() {
@@ -3782,6 +3975,7 @@ mod tests {
                 rot_z: 0.0,
                 scale: [1.0; 3],
                 material: SceneMaterial {
+                sg_params: BTreeMap::new(),
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,
@@ -4156,6 +4350,7 @@ mod tests {
                 rot_z: 0.0,
                 scale: [1.0; 3],
                 material: crate::scene::SceneMaterial {
+                sg_params: BTreeMap::new(),
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,

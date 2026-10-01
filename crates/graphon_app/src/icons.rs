@@ -6,7 +6,8 @@
 //!
 //! Кадр: [`collect_icons`] (чистая, тестируется) → [`place_icons`]
 //! (проекция + сортировка дальние→ближние) → [`icons_ui`] (рисование и
-//! хит-прямоугольники в `session.icon_hits` для `finish_click`).
+//! хит-прямоугольники в `session.icon_hits` для `finish_click`; при захвате
+//! камеры значки продолжают рисоваться — гасится только интерактив).
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
@@ -178,7 +179,18 @@ fn place_icons(world: &World, w: f32, h: f32) -> Vec<PlacedIcon> {
 /// Кадр значков: Area-слой рядом с гизмо (создаётся до панелей — панели
 /// при перекрытии забирают клики). Заполняет `session.icon_hits` — их
 /// читает `finish_click` ДО пробы по мешам (значок приоритетнее).
-pub fn icons_ui(ctx: &egui::Context, world: &World, session: &mut EditorSession) {
+///
+/// `interactive = false` — захват камеры (ПКМ-облёт/полёт, панорама):
+/// значки рисуются и следуют за камерой, но хит-тест, подсветка и тултип
+/// гасятся — egui-указатель при захвате заморожен, а клики всё равно не
+/// обрабатываются. Без этого слой приходилось прятать целиком, и значки
+/// исчезали на каждый жест камеры.
+pub fn icons_ui(
+    ctx: &egui::Context,
+    world: &World,
+    session: &mut EditorSession,
+    interactive: bool,
+) {
     let ppp = ctx.pixels_per_point();
     // egui 0.36: экранная область — Option в raw input (вьюпорт-модель).
     let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
@@ -212,7 +224,7 @@ pub fn icons_ui(ctx: &egui::Context, world: &World, session: &mut EditorSession)
                     icon.px,
                     Vec2::splat(size_pt * ppp + 2.0 * HIT_SLOP_PX),
                 );
-                let hovered = pointer_px.map_or(false, |p| hit.contains(p));
+                let hovered = interactive && pointer_px.map_or(false, |p| hit.contains(p));
 
                 // Тёмная подложка — читаемость на светлом небе (как пластина
                 // иконок Unity).
@@ -250,7 +262,9 @@ pub fn icons_ui(ctx: &egui::Context, world: &World, session: &mut EditorSession)
                     );
                 }
 
-                session.icon_hits.push((hit, icon.draw.slot));
+                if interactive {
+                    session.icon_hits.push((hit, icon.draw.slot));
+                }
             }
         });
 }
@@ -526,5 +540,57 @@ mod tests {
         let near = lights.iter().position(|p| p.draw.name == "близкий").unwrap();
         let far = lights.iter().position(|p| p.draw.name == "далёкий").unwrap();
         assert!(far < near, "дальний рисуется раньше (индекс меньше)");
+    }
+
+    /// Headless-кадр icons_ui: чистый egui::Context без winit, экран
+    /// 1280×720 (ppp=1 — физ. px равны points). Возвращает FullOutput —
+    /// из shapes берётся факт рисования.
+    fn run_icons_ui(
+        world: &World,
+        session: &mut EditorSession,
+        interactive: bool,
+    ) -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 720.0),
+        ));
+        let mut full =
+            ctx.run_ui(raw, |ctx| crate::icons::icons_ui(ctx, world, session, interactive));
+        // Контракт egui 0.36: TexturesDelta с неприменёнными изменениями
+        // паникует в Drop — рендерера в тесте нет, атлас шрифтов сбрасываем.
+        full.textures_delta.clear();
+        full
+    }
+
+    /// Хит-прямоугольники пишутся по одному на значок кадра — их читает
+    /// finish_click (клик по значку выделяет сущность).
+    #[test]
+    fn icons_ui_records_hits_for_every_placed_icon() {
+        let world = World::from_scene(&SceneData::demo());
+        let mut session = crate::editor::test_session();
+        run_icons_ui(&world, &mut session, true);
+        let placed = place_icons(&world, 1280.0, 720.0);
+        assert!(!placed.is_empty(), "в демо-сцене есть значки в кадре");
+        assert_eq!(session.icon_hits.len(), placed.len(), "хит на каждый значок");
+        for ((_, slot), p) in session.icon_hits.iter().zip(&placed) {
+            assert_eq!(*slot, p.draw.slot, "слот хита совпадает со значком");
+        }
+    }
+
+    /// Захват камеры: интерактив гасится (icon_hits пуст — клики при облёте
+    /// невозможны, замороженный указатель не подсвечивает), но слой
+    /// рисуется — значки не исчезают при движении камеры.
+    #[test]
+    fn icons_ui_while_camera_grabbed_draws_without_hits() {
+        let world = World::from_scene(&SceneData::demo());
+        let mut session = crate::editor::test_session();
+        let out = run_icons_ui(&world, &mut session, false);
+        assert!(session.icon_hits.is_empty(), "хит-тест при захвате погашен");
+        assert!(!out.shapes.is_empty(), "значки рисуются и при захвате камеры");
+        // Контроль: тот же кадр с интерактивом даёт хиты.
+        run_icons_ui(&world, &mut session, true);
+        assert!(!session.icon_hits.is_empty());
     }
 }

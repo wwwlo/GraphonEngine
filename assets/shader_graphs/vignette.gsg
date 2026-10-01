@@ -1,6 +1,11 @@
-version: 1
+version: 2
 kind: post
 name: 'Демо-пост: винетка'
+params:
+- name: radius
+  default: 0.3
+- name: softness
+  default: 1.0
 nodes:
 - id: 1
   pos:
@@ -53,14 +58,14 @@ nodes:
   pos:
   - 320.0
   - 260.0
-  kind: constant-scalar
-  value: 0.3
+  kind: param-scalar
+  name: radius
 - id: 11
   pos:
   - 320.0
   - 360.0
-  kind: constant-scalar
-  value: 1.0
+  kind: param-scalar
+  name: softness
 - id: 12
   pos:
   - 900.0

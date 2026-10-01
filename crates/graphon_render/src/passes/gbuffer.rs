@@ -142,7 +142,18 @@ pub fn run(ctx: &mut FrameContext) {
             }
         }
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+        // SG8: живой вариант собран на bgl_geometry_sg (+ страница параметров
+        // вторым динамическим offset'ом); фолбэк на дефолтный пайплайн —
+        // дефолтная группа (лейауты разные, группы не взаимозаменяемы).
+        if variant.error.is_none() && variant.gbuffer.is_some() {
+            pass.set_bind_group(
+                1,
+                ctx.resources.geometry_sg(),
+                &[gd.byte_offset, gd.params_offset],
+            );
+        } else {
+            pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+        }
         pass.draw_indexed(0..gpu.index_count, 0, 0..gd.count);
     }
 }
