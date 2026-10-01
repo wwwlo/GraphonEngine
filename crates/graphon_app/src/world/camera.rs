@@ -1,0 +1,350 @@
+//! Камеры редактора и Play: орбита/свободная камера, зум/панорама,
+//! фокус, проекция (camera), углы солнца для панели «Освещение».
+//!
+//! (этап R4: механический вынос из world.rs без изменения логики)
+
+use super::*;
+
+/// Скорость полёта камеры, мировых единиц в секунду.
+pub(crate) const CAMERA_SPEED: f32 = 6.0;
+
+/// Вертикальный FOV и клип-плоскости камеры — единая точка правды для окна,
+/// пробы (probe) и гизмо редактора: камера пробы обязана совпадать с камерой
+/// кадра (extract/профиль в main.rs использует эти же константы).
+pub const FOV_DEG: f32 = 50.0;
+pub const NEAR: f32 = 0.1;
+pub const FAR: f32 = 80.0;
+
+/// Направление взгляда свободной камеры по yaw/pitch.
+pub(crate) fn camera_dir(yaw: f32, pitch: f32) -> Vec3 {
+    vec3(
+        yaw.cos() * pitch.cos(),
+        pitch.sin(),
+        yaw.sin() * pitch.cos(),
+    )
+}
+
+
+/// Направление НА солнце из азимута и высоты (градусы). Конвенция сцены
+/// (world.rs/new комментарий): +X — восток, +Z — юг; азимут — от севера по
+/// часовой (145° ≈ юго-восток, 10:00 при широте 55.75°), высота — угол над
+/// горизонтом. Обратное преобразование — [`sun_angles`].
+pub fn sun_dir_from_angles(az_deg: f32, el_deg: f32) -> Vec3 {
+    let (az, el) = (az_deg.to_radians(), el_deg.to_radians());
+    vec3(az.sin() * el.cos(), el.sin(), -az.cos() * el.cos()).normalize()
+}
+
+/// Азимут/высота (градусы) из направления НА солнце. На зените (высота 90°)
+/// азимут вырожден — возвращается 0.
+pub fn sun_angles(dir: Vec3) -> (f32, f32) {
+    let d = dir.normalize_or_zero();
+    let el = d.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let az = if el >= 89.99 {
+        0.0
+    } else {
+        d.x.atan2(-d.z).to_degrees()
+    };
+    (az, el)
+}
+
+
+impl World {
+    /// Стартовые параметры орбитальной камеры (для сохранения сцены).
+    pub fn orbit_camera(&self) -> (f32, f32, Vec3) {
+        (self.camera_orbit_radius, self.camera_height, self.camera_target)
+    }
+
+    /// Стресс-тест фазы 5: поле статичных «камней» (кубы/сферы) по земле
+    /// вне центральной зоны. Демонстрирует GPU-driven indirect-батчи и BVH
+    /// GI-прокси на тысячах инстансов.
+    pub fn populate_rocks(&mut self, count: usize) {
+        let base = self.instances.len();
+        let count = count.min(graphon_render::snapshot::MAX_INSTANCES.saturating_sub(base));
+        let mut rng = Rng::new(0xA12);
+        let palette = [
+            MaterialSnapshot {
+                albedo: vec3(0.42, 0.40, 0.38),
+                roughness: 0.85,
+                metalness: 0.0,
+                emissive_intensity: 0.0,
+                checker: false,
+                transmission: 0.0,
+                ior: 1.5,
+                texture: 0,
+                shader: 0,
+                sg_params_key: 0,
+                sg_statics_key: 0,
+            },
+            MaterialSnapshot {
+                albedo: vec3(0.30, 0.34, 0.44),
+                roughness: 0.7,
+                metalness: 0.0,
+                emissive_intensity: 0.0,
+                checker: false,
+                transmission: 0.0,
+                ior: 1.5,
+                texture: 0,
+                shader: 0,
+                sg_params_key: 0,
+                sg_statics_key: 0,
+            },
+            MaterialSnapshot {
+                albedo: vec3(0.46, 0.38, 0.30),
+                roughness: 0.9,
+                metalness: 0.0,
+                emissive_intensity: 0.0,
+                checker: false,
+                transmission: 0.0,
+                ior: 1.5,
+                texture: 0,
+                shader: 0,
+                sg_params_key: 0,
+                sg_statics_key: 0,
+            },
+        ];
+        let mut placed = 0;
+        while placed < count {
+            let x = rng.unit() * 22.0 - 11.0;
+            let z = rng.unit() * 22.0 - 11.0;
+            // Центральная зона сцены свободна.
+            if (x * x + z * z) < 16.0 {
+                continue;
+            }
+            let s = 0.12 + rng.unit() * 0.4;
+            let mesh = if rng.unit() < 0.5 { MeshId::CUBE } else { MeshId::SPHERE };
+            let y = if mesh == MeshId::SPHERE { s * 0.8 } else { s * 0.5 };
+            let transform = trs(vec3(x, y, z), vec3(0.0, rng.unit() * std::f32::consts::TAU, 0.0), vec3(
+                s * (0.8 + rng.unit() * 0.4),
+                s,
+                s * (0.8 + rng.unit() * 0.4),
+            ));
+            let material = palette[rng.next() as usize % palette.len()];
+            self.instances.push(WorldObject {
+                id: crate::scene::new_scene_id(),
+                name: format!("Камень {}", base + placed),
+                parent: None,
+                local: transform,
+                physics: None,
+                behaviors: Vec::new(),
+                behavior_graph: None,
+                enabled: true,
+                instance: MeshInstance {
+                    sg_params: BTreeMap::new(),
+                    mesh,
+                    transform,
+                    prev_transform: transform, // статичный камень: velocity = 0
+                    material,
+                    transparent: false,
+                },
+            });
+            placed += 1;
+        }
+        self.touch();
+    }
+
+    /// Включает свободную камеру: позиция и углы наследуются от текущего
+    /// орбитального ракурса, чтобы переход был бесшовным.
+    pub fn enable_free_camera(&mut self) {
+        if self.free_cam {
+            return;
+        }
+        let eye = vec3(
+            self.orbit_yaw.cos() * self.camera_orbit_radius,
+            self.camera_height,
+            self.orbit_yaw.sin() * self.camera_orbit_radius,
+        );
+        let dir = (self.camera_target - eye).normalize_or_zero();
+        self.free_cam_pos = eye;
+        self.free_cam_yaw = dir.z.atan2(dir.x);
+        self.free_cam_pitch = dir.y.clamp(-1.0, 1.0).asin();
+        self.free_cam = true;
+    }
+
+    /// Поза фототестов (screenshot/probe): время управляет анимациями,
+    /// азимут камеры — тем же числом, как было до развязки (бит-в-бит
+    /// прежние ракурсы GRAPHON_TIME).
+    pub fn set_demo_time(&mut self, t: f32) {
+        self.time_s = t;
+        self.orbit_yaw = t;
+    }
+
+    /// Инструментам (screenshot/probe): жёстко задать свободную камеру
+    /// позицией и точкой взгляда.
+    pub fn set_free_camera(&mut self, pos: Vec3, look_at: Vec3) {
+        let dir = (look_at - pos).normalize_or_zero();
+        self.free_cam_pos = pos;
+        self.free_cam_yaw = dir.z.atan2(dir.x);
+        self.free_cam_pitch = dir.y.clamp(-1.0, 1.0).asin();
+        self.free_cam = true;
+    }
+
+    /// Диагностика свободной камеры: (позиция, yaw, pitch).
+    pub fn free_cam_debug(&self) -> (Vec3, f32, f32) {
+        (self.free_cam_pos, self.free_cam_yaw, self.free_cam_pitch)
+    }
+
+    /// Приближение/отдаление вдоль взгляда (колесо мыши, этап 8). В
+    /// орбитальном режиме камера сначала наследует текущий ракурс —
+    /// жест означает «пользователь взял камеру в руки», автоворот стоп.
+    pub fn zoom_camera(&mut self, units: f32) {
+        if units == 0.0 {
+            return;
+        }
+        self.enable_free_camera();
+        let dir = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+        self.free_cam_pos += dir * units;
+        // Под землю не ныряем (плоскость односторонняя).
+        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
+    }
+
+    /// Панорама: сдвиг камеры вбок/вперёд по экрану (ММД-драг, этап 8).
+    /// Горизонтальная плоскость — как у shift_camera: вертикальная
+    /// составляющая драга едет «вперёд по взгляду» без тангажа.
+    pub fn pan_camera(&mut self, right_units: f32, forward_units: f32) {
+        if right_units.abs() < 1e-6 && forward_units.abs() < 1e-6 {
+            return;
+        }
+        self.enable_free_camera();
+        self.shift_camera(forward_units, right_units);
+    }
+
+    /// Фокус на объекте (F, этап 8): направление взгляда сохраняется,
+    /// камера отъезжает на дистанцию от радиуса объекта.
+    pub fn focus_camera_on(&mut self, center: Vec3, radius: f32) {
+        self.enable_free_camera();
+        let dist = (radius * 3.0).max(2.0);
+        let dir = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+        self.free_cam_pos = center - dir * dist;
+        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
+    }
+
+    /// Центр и радиус описывающей сферы инстанса (фокус камеры, подсказка
+    /// UI): граница меша из библиотеки + масштаб инстанса.
+    pub fn instance_bounds(&self, index: usize) -> Option<(Vec3, f32)> {
+        let obj = self.instances.get(index)?;
+        let asset = self.meshes.asset(obj.instance.mesh);
+        let model = obj.instance.transform;
+        let center = model.transform_point3(Vec3::from(asset.bounds_center));
+        let scale = model
+            .x_axis
+            .length()
+            .max(model.y_axis.length())
+            .max(model.z_axis.length());
+        Some((center, asset.bounds_radius * scale))
+    }
+
+    /// Текущая позиция глаза камеры (орбита или свободная) — дебаг-вывод.
+    pub fn camera_position(&self) -> Vec3 {
+        if self.free_cam {
+            self.free_cam_pos
+        } else {
+            vec3(
+                self.orbit_yaw.cos() * self.camera_orbit_radius,
+                self.camera_height,
+                self.orbit_yaw.sin() * self.camera_orbit_radius,
+            )
+        }
+    }
+
+    /// Поворот взгляда мышью (радианы).
+    pub fn rotate_camera(&mut self, dyaw: f32, dpitch: f32) {        if !self.free_cam {
+            return;
+        }
+        self.free_cam_yaw += dyaw;
+        self.free_cam_pitch = (self.free_cam_pitch + dpitch)
+            .clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
+    }
+
+    /// Полёт: вперёд/вбок по взгляду (вперёд — включая тангаж).
+    pub fn move_camera(&mut self, forward_input: f32, strafe_input: f32, dt: f32) {
+        if !self.free_cam {
+            return;
+        }
+        let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+        let right = vec3(-f.z, 0.0, f.x);
+        let move_dir = f * forward_input + right * strafe_input;
+        if move_dir.length_squared() > 1e-8 {
+            self.free_cam_pos += move_dir.normalize() * CAMERA_SPEED * dt;
+        }
+        // Под землю не ныряем (плоскость односторонняя).
+        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
+    }
+
+    /// Дискретный сдвиг камеры ровно на заданные юниты (стрелки фототеста):
+    /// горизонтальный вперёд по взгляду и вбок, без тангажа — воспроизводимые
+    /// смещения для сравнения фото «тень не плывёт».
+    pub fn shift_camera(&mut self, forward_units: f32, strafe_units: f32) {
+        if !self.free_cam {
+            return;
+        }
+        let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+        let fwd_h = vec3(f.x, 0.0, f.z);
+        let fwd_h = if fwd_h.length_squared() > 1e-8 { fwd_h.normalize() } else { fwd_h };
+        // Вбок — перпендикуляр горизонтального вперёд-вектора (единичный):
+        // от наклонного взгляда он вышел бы длиной cos(pitch).
+        let right = vec3(-fwd_h.z, 0.0, fwd_h.x);
+        self.free_cam_pos += fwd_h * forward_units + right * strafe_units;
+        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
+    }
+
+    /// Камера extract/пробы координат: (глаз, view, proj) — единая точка
+    /// правды, чтобы probe() видела ровно ту же камеру, что и кадр.
+    /// В Play (этап 21c) — игровая камера: поза из [`World::play_cam`],
+    /// проекция из активной камеры-сущности (дефолты без неё).
+    pub(crate) fn camera(
+        &self,
+        aspect_ratio: f32,
+        fov_deg: f32,
+        near: f32,
+        far: f32,
+    ) -> (Vec3, Mat4, Mat4) {
+        if self.playing {
+            let (fov, near, far) = self.play_view_params();
+            let f = camera_dir(self.play_cam.yaw, self.play_cam.pitch);
+            let v = glam::camera::rh::view::look_at_mat4(
+                self.play_cam.pos,
+                self.play_cam.pos + f,
+                Vec3::Y,
+            );
+            let proj = glam::camera::rh::proj::directx::perspective(
+                fov.to_radians(),
+                aspect_ratio,
+                near,
+                far,
+            );
+            return (self.play_cam.pos, v, proj);
+        }
+        let (position, view) = if self.free_cam {
+            let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
+            let v = glam::camera::rh::view::look_at_mat4(
+                self.free_cam_pos,
+                self.free_cam_pos + f,
+                Vec3::Y,
+            );
+            (self.free_cam_pos, v)
+        } else {
+            let position = vec3(
+                self.orbit_yaw.cos() * self.camera_orbit_radius,
+                self.camera_height,
+                self.orbit_yaw.sin() * self.camera_orbit_radius,
+            );
+            let v = glam::camera::rh::view::look_at_mat4(position, self.camera_target, Vec3::Y);
+            (position, v)
+        };
+        let proj = glam::camera::rh::proj::directx::perspective(fov_deg.to_radians(), aspect_ratio, near, far);
+        (position, view, proj)
+    }
+
+    /// Параметры проекции Play: активная камера-сущность или дефолты кадра.
+    pub(crate) fn play_view_params(&self) -> (f32, f32, f32) {
+        match self.play_source_camera() {
+            Some(c) => (c.fov, c.near, c.far),
+            None => (FOV_DEG, NEAR, FAR),
+        }
+    }
+
+    /// Активная камера Play: первая «летающая» (fly), иначе первая вообще.
+    pub fn play_source_camera(&self) -> Option<&CameraNode> {
+        self.cameras.iter().find(|c| c.fly).or_else(|| self.cameras.first())
+    }
+}

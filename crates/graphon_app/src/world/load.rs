@@ -1,0 +1,301 @@
+//! Загрузка сцены: from_scene/from_scene_in — библиотеки мешей и
+//! текстур, спавн сущностей из SceneData.
+//!
+//! (этап R4: механический вынос из world.rs без изменения логики)
+
+use super::*;
+
+impl World {
+    /// Мир из данных сцены: контент (объекты/свет/солнце/окружение/камера)
+    /// — из сцены, режимы рендера — дефолты. Анимации (прыгун, орбиты
+    /// огней) остаются частью симуляции — см. `update()`.
+    pub fn from_scene(scene: &SceneData) -> Self {
+        Self::from_scene_in(scene, &crate::asset_ids::AssetRegistry::empty())
+    }
+
+    /// То же с реестром ассетов (этап 18): реестр нужен ДО спавна —
+    /// инстансы из сцены резолвят свои uid-ссылки при спавне, а пустой
+    /// реестр молча ронял их на путь-фолбэк (и терялся после Ctrl+O).
+    pub fn from_scene_in(scene: &SceneData, assets: &crate::asset_ids::AssetRegistry) -> Self {
+        // Библиотека мешей (этап 7): процедурные слоты 0..3 + файловые из
+        // сцены. Неудачная загрузка — куб-заглушка с warn, мир живёт.
+        // Капа числа мешей нет — раскладка рендера растёт с библиотекой.
+        let mut library = MeshLibrary::procedural();
+        for mesh_ref in scene.file_mesh_refs() {
+            match load_file_mesh_full(mesh_ref) {
+                Ok((name, mut loaded)) => {
+                    bake_env_morphs(&mut loaded);
+                    log::info!(
+                        "меш «{name}»: {} вершин, {} индексов{}{}",
+                        loaded.cpu.vertices.len(),
+                        loaded.cpu.indices.len(),
+                        if loaded.skin.is_some() { ", скин" } else { "" },
+                        if loaded.morphs.is_some() { ", морфы" } else { "" }
+                    );
+                    library.push_full(name, loaded);
+                }
+                Err(e) => log::warn!("{e} — объект получит куб-заглушку"),
+            }
+        }
+        // Текстуры материалов (этап 7b): белый слой 0 + PNG из сцены.
+        // Капа числа текстур нет — массив слоёв растёт с библиотекой.
+        let mut textures = TextureLibrary::with_white_layer();
+        // Процедурная «мягкая точка» (этап 17): радиальный спад для
+        // билбордов частиц без файловых ассетов (аналог procedural:ping
+        // у звука). Ключ — «procedural:soft».
+        {
+            const S: u32 = 64;
+            let mut soft = vec![0u8; (S * S * 4) as usize];
+            for y in 0..S {
+                for x in 0..S {
+                    let dx = (x as f32 + 0.5) / S as f32 * 2.0 - 1.0;
+                    let dy = (y as f32 + 0.5) / S as f32 * 2.0 - 1.0;
+                    let d = (dx * dx + dy * dy).sqrt().clamp(0.0, 1.0);
+                    let a = ((1.0 - d) * (1.0 - d) * 255.0) as u8;
+                    let i = ((y * S + x) * 4) as usize;
+                    soft[i..i + 4].copy_from_slice(&[255, 255, 255, a]);
+                }
+            }
+            textures.push("procedural:soft".to_string(), &soft, S, S);
+        }
+        for tex_ref in scene.texture_refs() {
+            match crate::gltf::load_png_rgba(tex_ref) {
+                Ok((rgba, w, h)) => {
+                    log::info!("текстура «{tex_ref}»: {w}×{h} → слой {}", textures.len());
+                    textures.push(tex_ref.to_string(), &rgba, w, h);
+                }
+                Err(e) => log::warn!("{e} — материал останется без текстуры"),
+            }
+        }
+        let textures = Arc::new(textures);
+        // Библиотека звука (этап 11b): процедурные тоны всегда (демо живёт
+        // на свежей выгрузке) + WAV из сцены; неудачный файл — warn.
+        let mut audio_buffers = graphon_audio::tone::procedural_library();
+        for wav in scene.audio_buffer_refs() {
+            match graphon_audio::buffer::load_wav(wav) {
+                Ok(asset) => {
+                    log::info!(
+                        "звук «{}»: {:.2} сек, {} кан.",
+                        asset.name,
+                        asset.duration_secs(),
+                        asset.channels
+                    );
+                    audio_buffers.push(asset.name, asset.samples, asset.freq, asset.channels);
+                }
+                Err(e) => log::warn!("{e} — эмиттер останется беззвучным"),
+            }
+        }
+        let audio_buffers = Arc::new(audio_buffers);
+        // Визуальные скрипты (23b): прогрузка до построения мира — uid
+        // и граф едут в инстансы и в реестры вместе.
+        let mut bg_loaded: Vec<(u64, u64, String, crate::behavior_graph::BehaviorGraph)> =
+            Vec::new();
+        for o in &scene.objects {
+            let Some(path) = &o.behavior_graph else { continue };
+            match crate::behavior_graph::load_asset(path) {
+                Ok((uid, g)) => bg_loaded.push((o.id, uid, graph_rel_key(path), g)),
+                Err(e) => log::warn!("скрипт «{path}»: {e}"),
+            }
+        }
+        let instances: Vec<WorldObject> = scene
+            .to_instances(&library, &textures)
+            .into_iter()
+            .map(
+                |(id, name, parent, instance, physics, behaviors, enabled)| WorldObject {
+                    id,
+                    name,
+                    parent,
+                    // to_instances даёт ЛОКАЛЬНЫЙ трансформ (у корней =
+                    // мировой); мировые матрицы собирает recompute_hierarchy
+                    // ниже.
+                    local: instance.transform,
+                    instance,
+                    physics,
+                    behaviors,
+                    behavior_graph: bg_loaded
+                        .iter()
+                        .find(|(oid, _, _, _)| *oid == id)
+                        .map(|(_, uid, _, _)| *uid),
+                    enabled,
+                },
+            )
+            .collect();
+        let hopper_index = instances.iter().position(|o| o.name == HOPPER_NAME);
+        let (decals, decal_ids) = {
+            let with_ids = scene.to_decals_with_ids();
+            (
+                with_ids.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>(),
+                with_ids.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            )
+        };
+        let mut world = Self {
+            scene_name: scene.name.clone(),
+            scene_path: String::new(),
+            scene_load_error: None,
+            assets: assets.clone(),
+            asset_db: crate::asset_db::AssetDatabase::default(),
+            meshes: Arc::new(library),
+            textures,
+            audio_buffers,
+            groups: scene
+                .groups
+                .iter()
+                .map(|g| {
+                    let local = trs(
+                        vec3(g.pos[0], g.pos[1], g.pos[2]),
+                        vec3(g.rot_x, g.rot_y, g.rot_z),
+                        vec3(g.scale[0], g.scale[1], g.scale[2]),
+                    );
+                    GroupNode {
+                        id: g.id,
+                        name: g.name.clone(),
+                        parent: g.parent,
+                        local,
+                        transform: local,
+                        prev_transform: local,
+                    }
+                })
+                .collect(),
+            cameras: scene.to_cameras(),
+            playing: false,
+            play_bg: Vec::new(),
+            play_time_s: 0.0,
+            behavior_graphs: bg_loaded
+                .iter()
+                .map(|(_, uid, _, g)| (*uid, g.clone()))
+                .collect(),
+            behavior_graph_paths: bg_loaded
+                .iter()
+                .map(|(_, uid, rel, _)| (*uid, rel.clone()))
+                .collect(),
+            physics_gravity: Vec3::new(
+                scene.physics.gravity[0],
+                scene.physics.gravity[1],
+                scene.physics.gravity[2],
+            ),
+            fog_density: scene.fog_density,
+            exposure: scene.exposure,
+            post: PostSettingsSnapshot::default(),
+            // Аномальные объёмы на координатах одноимённых огней demo-сцены:
+            // цветное свечение в тумане + шахты огней внутри плотности.
+            fog_volumes: vec![
+                FogVolumeSnapshot {
+                    center: vec3(3.4, 0.6, 2.6),
+                    radius: 2.2,
+                    tint: vec3(0.05, 0.75, 0.62),
+                    density: 0.10,
+                },
+                FogVolumeSnapshot {
+                    center: vec3(-3.8, 0.6, 3.1),
+                    radius: 2.4,
+                    tint: vec3(0.75, 0.28, 0.06),
+                    density: 0.10,
+                },
+                FogVolumeSnapshot {
+                    center: vec3(0.2, 0.6, -4.4),
+                    radius: 2.2,
+                    tint: vec3(0.45, 0.12, 0.65),
+                    density: 0.10,
+                },
+            ],
+            play_physics: None,
+            physics_accum: 0.0,
+            play_behaviors: Vec::new(),
+            play_input_state: crate::input::InputState::default(),
+            play_events: Vec::new(),
+            play_cam: PlayCamera { pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
+            emitters: scene.to_audio_emitters(),
+            particles_enabled: true,
+            particles: scene.to_particles(),
+            particle_sim: crate::particles::ParticleSimulator::default(),
+            shader_graphs: HashMap::new(),
+            shader_graph_paths: HashMap::new(),
+            post_graph_uids: Vec::new(),
+            post_sg_params: HashMap::new(),
+            warned_sg_textures: std::cell::RefCell::new(std::collections::HashSet::new()),
+            sg_param_cache: std::cell::RefCell::new(HashMap::new()),
+            particle_frame: crate::particles::ParticleFrame::default(),
+            audio: scene.audio_settings(),
+            time_s: 0.0,
+            camera_orbit_radius: scene.camera.orbit_radius,
+            camera_height: scene.camera.height,
+            orbit_yaw: 0.0,
+            camera_target: vec3(
+                scene.camera.target[0],
+                scene.camera.target[1],
+                scene.camera.target[2],
+            ),
+            free_cam: false,
+            free_cam_pos: Vec3::ZERO,
+            free_cam_yaw: 0.0,
+            free_cam_pitch: 0.0,
+            hopper_index,
+            scene_version: 0,
+            instances,
+            animators: Vec::new(),
+            lights: scene.to_point_lights(),
+            // Солнце и приглушённый заполняющий свет — часть сцены
+            // (баланс и комментарии — в scene.rs::demo).
+            sun: scene.to_sun(),
+            ambient_sky: scene.ambient_sky(),
+            ambient_ground: scene.ambient_ground(),
+            debug_view: DebugView::Final,
+            shadow_debug: false,
+            shadow_debug_level: 1.0,
+            shadows_enabled: true,
+            paused: false,
+            taa_enabled: true,
+            fog_enabled: true,
+            ssr_enabled: true,
+            cas_enabled: true,
+            gi_mode: GiMode::Webray,
+            glass_enabled: true,
+            pt_temporal_enabled: true,
+            pt_denoise_enabled: true,
+            decals,
+            decal_ids,
+            prefab_instances: Vec::new(),
+            prefab_links: std::collections::HashMap::new(),
+        };
+        // Инстансы префабов (14b): спавн после основного контента.
+        for inst in &scene.instances {
+            let t = &inst.transform;
+            let m = trs(
+                vec3(t.pos[0], t.pos[1], t.pos[2]),
+                vec3(t.rot_x, t.rot_y, t.rot_z),
+                vec3(t.scale[0], t.scale[1], t.scale[2]),
+            );
+            if let Err(e) = world.spawn_prefab_ref(inst.id, &inst.source, &inst.name, m, &inst.patches) {
+                log::warn!("инстанс «{}»: {e}", inst.name);
+            }
+        }
+        // Аниматоры скин-объектов (этап 13d): после спавна префабов, чтобы
+        // инстансы из префабов тоже попали. Старт — первый клип с мягким
+        // входом; GRAPHON_ANIM_CLIP / GRAPHON_ANIM переопределяют в new().
+        world.animators = world
+            .instances
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| {
+                let skin = world.meshes.skin_of(o.instance.mesh)?;
+                let mut controller = AnimationController::new(skin.skeleton.rest_local.clone());
+                if !skin.clips.is_empty() {
+                    controller.play(0, 0.5);
+                }
+                Some(Animator { instance: i, mesh: o.instance.mesh, controller })
+            })
+            .collect();
+        // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.
+        world.apply_post_chain(&scene.post_graphs);
+        // Пост-параметры (SG9): rel-ключ («assets/…») → uid цепочки.
+        for (key, params) in &scene.post_params {
+            if let Some(uid) = world.shader_uid_of(key) {
+                world.post_sg_params.insert(uid, params.clone());
+            } else {
+                log::warn!("пост-параметры «{key}»: граф не в цепочке");
+            }
+        }
+        world.recompute_hierarchy();
+        world
+    }
+}

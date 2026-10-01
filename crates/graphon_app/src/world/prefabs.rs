@@ -1,0 +1,994 @@
+//! Префабы (этап 14b): спавн из шаблона, диффы патчей,
+//! apply/revert, create_prefab_from, перестройка связей.
+//!
+//! (этап R4: механический вынос из world.rs без изменения логики)
+
+use super::*;
+
+impl World {
+    /// Спавн инстанса по ссылке из файла сцены: резолв пути через реестр,
+    /// загрузка .gesp, спавн шаблона с патчами. instance_id = 0 — свежий
+    /// id (спавн из редактора); из файла сцены приходит id ноды — так id
+    /// инстанса и деривированных сущностей стабильны между сессиями.
+    pub fn spawn_prefab_ref(
+        &mut self,
+        instance_id: u64,
+        source: &GesRef,
+        name: &str,
+        instance_trs: Mat4,
+        patches: &[GesPatch],
+    ) -> Result<u64, String> {
+        let rel = crate::scene::resolve_ref(&self.assets, source);
+        let disk = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&rel);
+        let template = SceneData::load(disk.to_str().unwrap_or(&rel), &self.assets)?;
+        let uid = if source.uid != 0 {
+            source.uid
+        } else {
+            self.assets.uid_of(&rel).unwrap_or(0)
+        };
+        Ok(self.spawn_prefab_from_template(
+            if instance_id == 0 { new_scene_id() } else { instance_id },
+            name,
+            uid,
+            rel,
+            &template,
+            patches,
+            instance_trs,
+        ))
+    }
+
+    /// Спавн из загруженного шаблона: патчи применяются к КОПИИ (кэш
+    /// шаблона остаётся чистым), id сущностей деривируются из
+    /// (instance_id, template_id), трансформ инстанса композируется с
+    /// корнем и мировыми позициями света/декалей/эмиттеров без хозяина.
+    pub(crate) fn spawn_prefab_from_template(
+        &mut self,
+        instance_id: u64,
+        name: &str,
+        source_uid: u64,
+        source_path: String,
+        template: &SceneData,
+        patches: &[GesPatch],
+        instance_trs: Mat4,
+    ) -> u64 {
+        // Файловые ассеты шаблона — в библиотеки мира (если их ещё нет).
+        self.ensure_template_assets(template);
+
+        let mut content = template.clone();
+        content.apply_patches(patches, &self.assets);
+
+        // Деривация id: (instance_id, template_id) → scene-id; карта нужна
+        // и для ремапа parent/attach.
+        let mut id_map: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        let mut derived: Vec<(u64, u64)> = Vec::new(); // (scene_id, template_id)
+        for e in content
+            .objects
+            .iter().map(|o| o.id)
+            .chain(content.groups.iter().map(|g| g.id))
+            .chain(content.lights.iter().map(|l| l.id))
+            .chain(content.decals.iter().map(|d| d.id))
+            .chain(content.audio.iter().map(|a| a.id))
+            .chain(content.particles.iter().map(|p| p.id))
+        {
+            let sid = crate::scene::derived_id(instance_id, e);
+            id_map.insert(e, sid);
+            derived.push((sid, e));
+        }
+
+        // Камеры шаблона (этап 21) спавном пока не поднимаются — warn,
+        // чтобы автор видел, что камера осталась в файле.
+        if !content.cameras.is_empty() {
+            log::warn!(
+                "префаб «{source_path}»: {} камер шаблона не спавнятся (камеры — сущности сцены)",
+                content.cameras.len()
+            );
+        }
+
+        // Объекты: корень получает композицию инстанса с шаблонной локалью
+        // (instance_trs — ПОВЕРХ корневой ноды шаблона: масштаб/пивот корня
+        // — часть контента шаблона), остальные — шаблонно-локальные
+        // (композицию иерархии сделает recompute_hierarchy).
+        let mut root_entity = None;
+        for o in content.objects.iter() {
+            let id = id_map[&o.id];
+            let local = trs(
+                vec3(o.pos[0], o.pos[1], o.pos[2]),
+                vec3(o.rot_x, o.rot_y, o.rot_z),
+                vec3(o.scale[0], o.scale[1], o.scale[2]),
+            );
+            let world_local = if o.parent.is_none() {
+                if root_entity.is_none() {
+                    root_entity = Some(id);
+                }
+                instance_trs * local
+            } else {
+                local
+            };
+            // Шейдер-граф (SG5): прогрузка до push (заём self на мутацию).
+            let mut material = o.material.to_material(&self.textures);
+            if let Some(path) = &o.material.shader {
+                match self.load_shader_graph(path) {
+                    Ok(uid) => material.shader = uid,
+                    Err(e) => log::warn!("шейдер-граф «{path}»: {e}"),
+                }
+            }
+            // Визуальный скрипт (23b): тот же паттерн — прогрузка до push.
+            let behavior_graph = o
+                .behavior_graph
+                .as_ref()
+                .map(|path| self.load_behavior_graph(path))
+                .transpose()
+                .unwrap_or_else(|e| {
+                    log::warn!("{e}");
+                    None
+                });
+            self.instances.push(WorldObject {
+                id,
+                name: o.name.clone(),
+                parent: o.parent.map(|p| id_map[&p]),
+                local: world_local,
+                instance: MeshInstance {
+                    sg_params: o.material.sg_params.clone(),
+                    mesh: crate::scene::resolve_mesh(&self.meshes, &o.mesh),
+                    transform: world_local,
+                    prev_transform: world_local,
+                    material,
+                    transparent: o.transparent,
+                },
+                physics: o.physics.map(crate::scene::physics_to_body),
+                behaviors: o.behaviors.clone(),
+                behavior_graph,
+                enabled: o.enabled,
+            });
+        }
+        // Пустышки шаблона (этап 20): безродительские получают instance_trs
+        // (как корни-объекты), остальные — шаблонно-локальные.
+        for g in content.groups.iter() {
+            let id = id_map[&g.id];
+            let local = trs(
+                vec3(g.pos[0], g.pos[1], g.pos[2]),
+                vec3(g.rot_x, g.rot_y, g.rot_z),
+                vec3(g.scale[0], g.scale[1], g.scale[2]),
+            );
+            let world_local = if g.parent.is_none() { instance_trs * local } else { local };
+            self.groups.push(GroupNode {
+                id,
+                name: g.name.clone(),
+                parent: g.parent.map(|p| id_map[&p]),
+                local: world_local,
+                transform: world_local,
+                prev_transform: world_local,
+            });
+        }
+        let root_entity = match root_entity {
+            Some(r) => r,
+            None => {
+                log::warn!(
+                    "префаб «{source_path}»: меш-нод нет — инстанс пуст (остались свет/декали/эмиттеры)"
+                );
+                0
+            }
+        };
+        // Свет: позиция композируется с инстансом (шаблонная — уже с
+        // предками шаблона, см. from_ges).
+        for l in &content.lights {
+            self.lights.push(PointLight {
+                id: id_map[&l.id],
+                name: l.name.clone(),
+                position: instance_trs.transform_point3(vec3(l.pos[0], l.pos[1], l.pos[2])),
+                color: vec3(l.color[0], l.color[1], l.color[2]),
+                intensity: l.intensity,
+                radius: l.radius,
+                pulse: 1.0,
+            });
+        }
+        for d in &content.decals {
+            let c = instance_trs.transform_point3(vec3(d.center[0], d.center[1], d.center[2]));
+            self.decals.push(stain(
+                c,
+                d.diameter,
+                vec3(d.color[0], d.color[1], d.color[2]),
+                d.alpha,
+                d.roughness,
+            ));
+            self.decal_ids.push(id_map[&d.id]);
+        }
+        for a in &content.audio {
+            // Attach-эмиттер хранит ЛОКАЛЬНЫЙ offset — не композируется;
+            // бездомный — мировая позиция с трансформом инстанса.
+            let pos = if a.attach.is_some() {
+                vec3(a.pos[0], a.pos[1], a.pos[2])
+            } else {
+                instance_trs.transform_point3(vec3(a.pos[0], a.pos[1], a.pos[2]))
+            };
+            self.emitters.push(AudioEmitter {
+                id: id_map[&a.id],
+                name: a.name.clone(),
+                buffer: a.buffer.clone(),
+                attach: a.attach.map(|p| id_map[&p]),
+                pos,
+                gain: a.gain,
+                pitch: a.pitch,
+                looping: a.looping,
+                reference_distance: a.reference_distance,
+                max_distance: a.max_distance,
+                send_reverb: a.send_reverb,
+                send_echo: a.send_echo,
+                occlusion: a.occlusion,
+            });
+        }
+        // Частицы (этап 17): та же семантика attach, что у эмиттеров.
+        for pn in &content.particles {
+            let pos = if pn.attach.is_some() {
+                vec3(pn.pos[0], pn.pos[1], pn.pos[2])
+            } else {
+                instance_trs.transform_point3(vec3(pn.pos[0], pn.pos[1], pn.pos[2]))
+            };
+            self.particles.push(ParticlesNode {
+                id: id_map[&pn.id],
+                name: pn.name.clone(),
+                attach: pn.attach.map(|p| id_map[&p]),
+                pos,
+                params: pn.params.clone(),
+            });
+        }
+        // Связи + запись инстанса.
+        let entity_ids: Vec<u64> = derived.iter().map(|(s, _)| *s).collect();
+        for (sid, tid) in &derived {
+            self.prefab_links.insert(
+                *sid,
+                PrefabLink { instance_id, template_id: *tid },
+            );
+        }
+        self.prefab_instances.push(PrefabInstance {
+            instance_id,
+            name: name.to_string(),
+            source_uid,
+            source_path,
+            patches: patches.to_vec(),
+            template: template.clone(),
+            root_entity,
+            entity_ids,
+        });
+        self.recompute_hierarchy();
+        self.touch();
+        log::info!(
+            "инстанс «{name}» (id {instance_id}): {} объектов, {} огней, {} декалей, {} эмиттеров, {} частиц",
+            content.objects.len(),
+            content.lights.len(),
+            content.decals.len(),
+            content.audio.len(),
+            content.particles.len()
+        );
+        instance_id
+    }
+
+    /// Дозагрузка файловых ассетов шаблона в библиотеки мира (то, чего
+    /// нет в сцене: меши/текстуры/WAV). Существующие ключи пропускаются.
+    pub(crate) fn ensure_template_assets(&mut self, scene: &SceneData) {
+        if !scene.file_mesh_refs().is_empty() {
+            let meshes = Arc::make_mut(&mut self.meshes);
+            for mesh_ref in scene.file_mesh_refs() {
+                if meshes.id_of(mesh_ref).is_some() {
+                    continue;
+                }
+                match load_file_mesh(mesh_ref) {
+                    Ok((name, cpu)) => {
+                        log::info!(
+                            "меш «{name}»: {} вершин, {} индексов (из префаба)",
+                            cpu.vertices.len(),
+                            cpu.indices.len()
+                        );
+                        meshes.push(name, cpu);
+                    }
+                    Err(e) => log::warn!("{e} — куб-заглушка"),
+                }
+            }
+        }
+        if !scene.texture_refs().is_empty() {
+            let textures = Arc::make_mut(&mut self.textures);
+            for tex_ref in scene.texture_refs() {
+                if textures.id_of(tex_ref).is_some() {
+                    continue;
+                }
+                match crate::gltf::load_png_rgba(tex_ref) {
+                    Ok((rgba, w, h)) => {
+                        log::info!("текстура «{tex_ref}»: {w}×{h} → слой {}", textures.len());
+                        textures.push(tex_ref.to_string(), &rgba, w, h);
+                    }
+                    Err(e) => log::warn!("{e} — материал останется без текстуры"),
+                }
+            }
+        }
+        if !scene.audio_buffer_refs().is_empty() {
+            let buffers = Arc::make_mut(&mut self.audio_buffers);
+            for wav in scene.audio_buffer_refs() {
+                if buffers.id_of(wav).is_some() {
+                    continue;
+                }
+                match graphon_audio::buffer::load_wav(wav) {
+                    Ok(asset) => {
+                        log::info!(
+                            "звук «{}»: {:.2} сек, {} кан. (из префаба)",
+                            asset.name,
+                            asset.duration_secs(),
+                            asset.channels
+                        );
+                        buffers.push(asset.name, asset.samples, asset.freq, asset.channels);
+                    }
+                    Err(e) => log::warn!("{e} — эмиттер останется беззвучным"),
+                }
+            }
+        }
+    }
+
+    /// Удалить все сущности инстанса из мира (слоты снимать ДО мутаций:
+    /// вызывающий собирает их сам, в порядке убывания индексов по векторам).
+    pub fn drop_prefab_entities(&mut self, instance_id: u64) -> Vec<(EntitySlot, EntityValue)> {
+        let Some(inst) = self
+            .prefab_instances
+            .iter()
+            .find(|i| i.instance_id == instance_id)
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let mut removed = Vec::new();
+        // Убывание индексов внутри каждого вектора — чтобы LIFO-удаления
+        // не сдвигали ещё не снятые слоты.
+        let mut object_slots: Vec<usize> = Vec::new();
+        let mut light_slots: Vec<usize> = Vec::new();
+        let mut decal_slots: Vec<usize> = Vec::new();
+        let mut emitter_slots: Vec<usize> = Vec::new();
+        let mut particles_slots: Vec<usize> = Vec::new();
+        let mut group_slots: Vec<usize> = Vec::new();
+        for id in &inst.entity_ids {
+            if let Some(slot) = self.slot_of(EntityId::Object(*id)) {
+                if let EntitySlot::Object(i) = slot {
+                    object_slots.push(i);
+                }
+            } else if let Some(slot) = self.slot_of(EntityId::Light(*id)) {
+                if let EntitySlot::Light(i) = slot {
+                    light_slots.push(i);
+                }
+            } else if let Some(slot) = self.slot_of(EntityId::Decal(*id)) {
+                if let EntitySlot::Decal(i) = slot {
+                    decal_slots.push(i);
+                }
+            } else if let Some(slot) = self.slot_of(EntityId::Emitter(*id)) {
+                if let EntitySlot::Emitter(i) = slot {
+                    emitter_slots.push(i);
+                }
+            } else if let Some(slot) = self.slot_of(EntityId::Particles(*id)) {
+                if let EntitySlot::Particles(i) = slot {
+                    particles_slots.push(i);
+                }
+            } else if let Some(slot) = self.slot_of(EntityId::Group(*id)) {
+                if let EntitySlot::Group(i) = slot {
+                    group_slots.push(i);
+                }
+            }
+        }
+        for i in object_slots.into_iter().rev() {
+            if let Some(v) = self.remove_entity(EntitySlot::Object(i)) {
+                removed.push((EntitySlot::Object(i), v));
+            }
+        }
+        for i in light_slots.into_iter().rev() {
+            if let Some(v) = self.remove_entity(EntitySlot::Light(i)) {
+                removed.push((EntitySlot::Light(i), v));
+            }
+        }
+        for i in decal_slots.into_iter().rev() {
+            if let Some(v) = self.remove_entity(EntitySlot::Decal(i)) {
+                removed.push((EntitySlot::Decal(i), v));
+            }
+        }
+        for i in emitter_slots.into_iter().rev() {
+            if let Some(v) = self.remove_entity(EntitySlot::Emitter(i)) {
+                removed.push((EntitySlot::Emitter(i), v));
+            }
+        }
+        for i in particles_slots.into_iter().rev() {
+            if let Some(v) = self.remove_entity(EntitySlot::Particles(i)) {
+                removed.push((EntitySlot::Particles(i), v));
+            }
+        }
+        for i in group_slots.into_iter().rev() {
+            if let Some(v) = self.remove_entity(EntitySlot::Group(i)) {
+                removed.push((EntitySlot::Group(i), v));
+            }
+        }
+        self.prefab_instances
+            .retain(|i| i.instance_id != instance_id);
+        for id in &inst.entity_ids {
+            self.prefab_links.remove(id);
+        }
+        removed
+    }
+
+    /// Пересобрать карту связей из списка инстансов (после структурного
+    /// undo/redo — связи деривируются, снапшотить их не нужно).
+    pub fn rebuild_prefab_links(&mut self) {
+        self.prefab_links.clear();
+        let mut derived: Vec<(u64, u64)> = Vec::new();
+        for inst in &self.prefab_instances {
+            let mut tids: Vec<u64> = inst
+                .template
+                .objects
+                .iter().map(|o| o.id)
+                .chain(inst.template.groups.iter().map(|g| g.id))
+                .chain(inst.template.lights.iter().map(|l| l.id))
+                .chain(inst.template.decals.iter().map(|d| d.id))
+                .chain(inst.template.audio.iter().map(|a| a.id))
+                .chain(inst.template.particles.iter().map(|p| p.id))
+                .collect();
+            // Ноды из add-патчей: их id лежат в самих патчах.
+            for p in &inst.patches {
+                if let GesPatch::Add { child, .. } = p {
+                    collect_node_ids(child, &mut tids);
+                }
+            }
+            for tid in tids {
+                derived.push((crate::scene::derived_id(inst.instance_id, tid), tid));
+            }
+        }
+        for inst in &self.prefab_instances {
+            // entity_ids у живого инстанса уже корректны — связи по ним
+            // точнее деривации (учитывают дедупликацию коллизий).
+            for id in &inst.entity_ids {
+                if let Some(tid) = derived.iter().find(|(s, _)| s == id).map(|(_, t)| *t) {
+                    self.prefab_links
+                        .insert(*id, PrefabLink { instance_id: inst.instance_id, template_id: tid });
+                }
+            }
+        }
+    }
+
+    // ─── Префабы (этап 14b): apply/revert/создание ───────────────────────
+
+    /// Матрица вклада инстанса: instance_trs = root.world ∘ root_local⁻¹
+    /// (зеркалит root_transform в scene.rs — композиция спавна вычитает
+    /// шаблонную локаль корня).
+    pub(crate) fn instance_trs(&self, instance_id: u64) -> Mat4 {
+        let Some(inst) = self.prefab_instances.iter().find(|i| i.instance_id == instance_id)
+        else {
+            return Mat4::IDENTITY;
+        };
+        let Some(root) = self.instances.iter().find(|o| o.id == inst.root_entity) else {
+            return Mat4::IDENTITY;
+        };
+        let root_local = inst
+            .template
+            .objects
+            .iter()
+            .find(|o| {
+                o.parent.is_none()
+                    && crate::scene::derived_id(inst.instance_id, o.id) == inst.root_entity
+            })
+            .map(|t| {
+                trs(
+                    vec3(t.pos[0], t.pos[1], t.pos[2]),
+                    vec3(t.rot_x, t.rot_y, t.rot_z),
+                    vec3(t.scale[0], t.scale[1], t.scale[2]),
+                )
+            })
+            .unwrap_or(Mat4::IDENTITY);
+        root.instance.transform * root_local.inverse()
+    }
+
+    /// Слоты и значения живых сущностей по списку scene-id (для undo-
+    /// снимков структурных команд). id неизвестного типа пропускается.
+    pub fn entity_slots_of(&self, ids: &[u64]) -> Vec<(EntitySlot, EntityValue)> {
+        let mut out = Vec::new();
+        for &id in ids {
+            let slot = self
+                .slot_of(EntityId::Object(id))
+                .or_else(|| self.slot_of(EntityId::Group(id)))
+                .or_else(|| self.slot_of(EntityId::Camera(id)))
+                .or_else(|| self.slot_of(EntityId::Light(id)))
+                .or_else(|| self.slot_of(EntityId::Decal(id)))
+                .or_else(|| self.slot_of(EntityId::Emitter(id)))
+                .or_else(|| self.slot_of(EntityId::Particles(id)));
+            if let Some(slot) = slot {
+                if let Some(v) = self.get_entity(slot) {
+                    out.push((slot, v));
+                }
+            }
+        }
+        out
+    }
+
+    /// Дифф живого значения сущности против шаблона: список (prop, значение)
+    /// для set-патчей. Трансформ КОРНЯ — уровень инстанса и не патчится
+    /// (он уже в SceneInstance.transform); свет/декаль/бездомный эмиттер
+    /// переводятся обратно в локаль шаблона (спавн композировал с инстансом).
+    pub(crate) fn entity_template_diff(
+        &self,
+        link: PrefabLink,
+        value: &EntityValue,
+    ) -> Vec<(String, serde_yaml_ng::Value)> {
+        let Some(inst) = self
+            .prefab_instances
+            .iter()
+            .find(|i| i.instance_id == link.instance_id)
+        else {
+            return Vec::new();
+        };
+        match value {
+            EntityValue::Object(o) => {
+                let Some(t) = inst.template.objects.iter().find(|x| x.id == link.template_id)
+                else {
+                    return Vec::new();
+                };
+                let Some(mut a) = self
+                    .instances
+                    .iter()
+                    .position(|x| x.id == o.id)
+                    .and_then(|i| crate::scene::author_object(self, i))
+                else {
+                    return Vec::new();
+                };
+                if o.id == inst.root_entity {
+                    // Трансформ корня живёт в instance.transform — исключаем
+                    // его из диффа, чтобы не плодить фиктивные set-патчи.
+                    a.pos = t.pos;
+                    a.rot_x = t.rot_x;
+                    a.rot_y = t.rot_y;
+                    a.rot_z = t.rot_z;
+                    a.scale = t.scale;
+                }
+                crate::scene::diff_object(t, &a)
+            }
+            EntityValue::Group(g) => {
+                let Some(t) = inst.template.groups.iter().find(|x| x.id == link.template_id)
+                else {
+                    return Vec::new();
+                };
+                let Some(mut a) = self
+                    .groups
+                    .iter()
+                    .position(|x| x.id == g.id)
+                    .and_then(|i| crate::scene::author_group(self, i))
+                else {
+                    return Vec::new();
+                };
+                // Безродительская пустышка — уровень инстанса (как корень-
+                // объект): instance_trs уже в её мировом трансформе.
+                if g.parent.is_none() {
+                    a.pos = t.pos;
+                    a.rot_x = t.rot_x;
+                    a.rot_y = t.rot_y;
+                    a.rot_z = t.rot_z;
+                    a.scale = t.scale;
+                }
+                crate::scene::diff_group(t, &a)
+            }
+            EntityValue::Light(l) => {
+                let Some(t) = inst.template.lights.iter().find(|x| x.id == link.template_id)
+                else {
+                    return Vec::new();
+                };
+                let mut a = crate::scene::author_light(l);
+                let p = self.instance_trs(link.instance_id).inverse().transform_point3(l.position);
+                a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                crate::scene::diff_light(t, &a)
+            }
+            // Декаль: центр/диаметр восстанавливаются из мировой матрицы
+            // (stain строит scale = (diameter, 0.08, diameter)).
+            EntityValue::Decal(d, id) => {
+                let Some(t) = inst.template.decals.iter().find(|x| x.id == link.template_id)
+                else {
+                    return Vec::new();
+                };
+                let c = self
+                    .instance_trs(link.instance_id)
+                    .inverse()
+                    .transform_point3(d.model.w_axis.truncate());
+                let a = crate::scene::SceneDecal {
+                    id: *id,
+                    center: [crate::scene::trim_zero(c.x), crate::scene::trim_zero(c.y), crate::scene::trim_zero(c.z)],
+                    diameter: d.model.x_axis.length(),
+                    color: [d.color.x, d.color.y, d.color.z],
+                    alpha: d.alpha,
+                    roughness: d.roughness,
+                };
+                crate::scene::diff_decal(t, &a)
+            }
+            EntityValue::Emitter(e) => {
+                let Some(t) = inst.template.audio.iter().find(|x| x.id == link.template_id)
+                else {
+                    return Vec::new();
+                };
+                let mut a = crate::scene::author_emitter(e);
+                if e.attach.is_none() {
+                    let p = self
+                        .instance_trs(link.instance_id)
+                        .inverse()
+                        .transform_point3(e.pos);
+                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                }
+                crate::scene::diff_audio(t, &a)
+            }
+            EntityValue::Particles(pn) => {
+                let Some(t) = inst.template.particles.iter().find(|x| x.id == link.template_id)
+                else {
+                    return Vec::new();
+                };
+                let mut a = crate::scene::author_particles(pn);
+                if pn.attach.is_none() {
+                    let p = self
+                        .instance_trs(link.instance_id)
+                        .inverse()
+                        .transform_point3(pn.pos);
+                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                }
+                crate::scene::diff_particles(t, &a)
+            }
+            // Камеры (этап 21) в шаблонах не патчатся: спавн их пока не
+            // поднимает (spawn_prefab_from_template пишет warn).
+            EntityValue::Camera(_) => Vec::new(),
+        }
+    }
+
+    /// Значение сущности из ЧИСТОГО шаблона (без патчей) — мишень revert.
+    /// Зеркало спавна: те же композиции и деривация id.
+    pub(crate) fn template_entity_value(&self, link: PrefabLink) -> Option<EntityValue> {
+        let inst = self
+            .prefab_instances
+            .iter()
+            .find(|i| i.instance_id == link.instance_id)?;
+        let itr = self.instance_trs(link.instance_id);
+        let sid = crate::scene::derived_id(inst.instance_id, link.template_id);
+        if let Some(t) = inst.template.objects.iter().find(|o| o.id == link.template_id) {
+            let local = trs(
+                vec3(t.pos[0], t.pos[1], t.pos[2]),
+                vec3(t.rot_x, t.rot_y, t.rot_z),
+                vec3(t.scale[0], t.scale[1], t.scale[2]),
+            );
+            let world_local = if t.parent.is_none() { itr * local } else { local };
+            return Some(EntityValue::Object(WorldObject {
+                id: sid,
+                name: t.name.clone(),
+                parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                local: world_local,
+                instance: MeshInstance {
+                    sg_params: t.material.sg_params.clone(),
+                    mesh: crate::scene::resolve_mesh(&self.meshes, &t.mesh),
+                    transform: world_local,
+                    prev_transform: world_local,
+                    material: t.material.to_material(&self.textures),
+                    transparent: t.transparent,
+                },
+                physics: t.physics.map(crate::scene::physics_to_body),
+                behaviors: t.behaviors.clone(),
+                behavior_graph: t.behavior_graph.as_ref().and_then(|p| self.behavior_uid_of(p)),
+                enabled: t.enabled,
+            }));
+        }
+        if let Some(t) = inst.template.groups.iter().find(|g| g.id == link.template_id) {
+            let local = trs(
+                vec3(t.pos[0], t.pos[1], t.pos[2]),
+                vec3(t.rot_x, t.rot_y, t.rot_z),
+                vec3(t.scale[0], t.scale[1], t.scale[2]),
+            );
+            let world_local = if t.parent.is_none() { itr * local } else { local };
+            return Some(EntityValue::Group(GroupNode {
+                id: sid,
+                name: t.name.clone(),
+                parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                local: world_local,
+                transform: world_local,
+                prev_transform: world_local,
+            }));
+        }
+        if let Some(t) = inst.template.lights.iter().find(|l| l.id == link.template_id) {
+            return Some(EntityValue::Light(PointLight {
+                id: sid,
+                name: t.name.clone(),
+                position: itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2])),
+                color: vec3(t.color[0], t.color[1], t.color[2]),
+                intensity: t.intensity,
+                radius: t.radius,
+                pulse: 1.0,
+            }));
+        }
+        if let Some(t) = inst.template.decals.iter().find(|d| d.id == link.template_id) {
+            let c = itr.transform_point3(vec3(t.center[0], t.center[1], t.center[2]));
+            return Some(EntityValue::Decal(
+                stain(c, t.diameter, vec3(t.color[0], t.color[1], t.color[2]), t.alpha, t.roughness),
+                sid,
+            ));
+        }
+        if let Some(t) = inst.template.audio.iter().find(|a| a.id == link.template_id) {
+            let pos = if t.attach.is_some() {
+                vec3(t.pos[0], t.pos[1], t.pos[2])
+            } else {
+                itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2]))
+            };
+            return Some(EntityValue::Emitter(AudioEmitter {
+                id: sid,
+                name: t.name.clone(),
+                buffer: t.buffer.clone(),
+                attach: t.attach.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                pos,
+                gain: t.gain,
+                pitch: t.pitch,
+                looping: t.looping,
+                reference_distance: t.reference_distance,
+                max_distance: t.max_distance,
+                send_reverb: t.send_reverb,
+                send_echo: t.send_echo,
+                occlusion: t.occlusion,
+            }));
+        }
+        if let Some(t) = inst.template.particles.iter().find(|p| p.id == link.template_id) {
+            let pos = if t.attach.is_some() {
+                vec3(t.pos[0], t.pos[1], t.pos[2])
+            } else {
+                itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2]))
+            };
+            return Some(EntityValue::Particles(ParticlesNode {
+                id: sid,
+                name: t.name.clone(),
+                attach: t.attach.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                pos,
+                params: t.params.clone(),
+            }));
+        }
+        None
+    }
+
+    /// Шаблон из живого контента инстанса («что легло бы в файл»):
+    /// сущности авторуются, id/parent/attach ремапятся в пространство
+    /// шаблона, свет/декали/бездомные эмиттеры переводятся в локаль
+    /// шаблона. Чистая функция над миром — тестируется без записи диска.
+    pub(crate) fn instance_content_scene(&self, inst: &PrefabInstance) -> SceneData {
+        let itr_inv = self.instance_trs(inst.instance_id).inverse();
+        let id2tid = |sid: u64| -> u64 {
+            self.prefab_links
+                .get(&sid)
+                .filter(|l| l.instance_id == inst.instance_id)
+                .map(|l| l.template_id)
+                .unwrap_or(sid)
+        };
+        let remap_parents = |p: Option<u64>, map: &std::collections::HashMap<u64, u64>| {
+            p.and_then(|x| map.get(&x).copied())
+        };
+        let mut map: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        for sid in &inst.entity_ids {
+            map.insert(*sid, id2tid(*sid));
+        }
+        let mut objects = Vec::new();
+        let mut groups = Vec::new();
+        let mut lights = Vec::new();
+        let mut decals = Vec::new();
+        let mut audio = Vec::new();
+        let mut particles = Vec::new();
+        for sid in &inst.entity_ids {
+            // Объекты (поддерево целиком, родители ремапятся).
+            if let Some(idx) = self.instances.iter().position(|o| o.id == *sid) {
+                if let Some(mut o) = crate::scene::author_object(self, idx) {
+                    o.id = map[&o.id];
+                    o.parent = remap_parents(o.parent, &map);
+                    // Корень: в шаблон идёт его ШАБЛОННАЯ локаль (itr⁻¹ ∘
+                    // root.world), не мировой трансформ — пивот/масштаб
+                    // корня не размазываются по инстансам при apply.
+                    if *sid == inst.root_entity {
+                        let root_world = self.instances[idx].instance.transform;
+                        let (p, rot, s) = crate::scene::decompose_trs(itr_inv * root_world);
+                        o.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                        o.rot_x = crate::scene::trim_zero(rot.x);
+                        o.rot_y = crate::scene::trim_zero(rot.y);
+                        o.rot_z = crate::scene::trim_zero(rot.z);
+                        o.scale = [s.x, s.y, s.z];
+                    }
+                    objects.push(o);
+                }
+                continue;
+            }
+            // Пустышки (этап 20): безродительским — шаблонная локаль
+            // (itr⁻¹ ∘ мир), с родителем — локаль как есть.
+            if let Some(gi) = self.groups.iter().position(|g| g.id == *sid) {
+                if let Some(mut a) = crate::scene::author_group(self, gi) {
+                    a.id = map[&a.id];
+                    a.parent = remap_parents(a.parent, &map);
+                    if a.parent.is_none() {
+                        let w = self.groups[gi].transform;
+                        let (p, rot, sc) = crate::scene::decompose_trs(itr_inv * w);
+                        a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                        a.rot_x = crate::scene::trim_zero(rot.x);
+                        a.rot_y = crate::scene::trim_zero(rot.y);
+                        a.rot_z = crate::scene::trim_zero(rot.z);
+                        a.scale = [sc.x, sc.y, sc.z];
+                    }
+                    groups.push(a);
+                }
+                continue;
+            }
+            // Свет: позиция — обратно в локаль шаблона.
+            if let Some(l) = self.lights.iter().find(|l| l.id == *sid) {
+                let mut a = crate::scene::author_light(l);
+                let p = itr_inv.transform_point3(l.position);
+                a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                a.id = map[&a.id];
+                lights.push(a);
+                continue;
+            }
+            // Декали.
+            if let Some(di) = self.decal_ids.iter().position(|&d| d == *sid) {
+                if let Some(mut d) = crate::scene::author_decal(self, di) {
+                    let p = itr_inv.transform_point3(vec3(d.center[0], d.center[1], d.center[2]));
+                    d.center = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                    d.id = map[&d.id];
+                    decals.push(d);
+                }
+                continue;
+            }
+            // Эмиттеры: attach хранит локальный offset — не вычитается.
+            if let Some(e) = self.emitters.iter().find(|e| e.id == *sid) {
+                let mut a = crate::scene::author_emitter(e);
+                if e.attach.is_none() {
+                    let p = itr_inv.transform_point3(e.pos);
+                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                }
+                a.id = map[&a.id];
+                a.attach = remap_parents(a.attach, &map);
+                audio.push(a);
+                continue;
+            }
+            // Частицы (этап 17): та же семантика attach, что у эмиттеров.
+            if let Some(pn) = self.particles.iter().find(|p| p.id == *sid) {
+                let mut a = crate::scene::author_particles(pn);
+                if pn.attach.is_none() {
+                    let p = itr_inv.transform_point3(pn.pos);
+                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                }
+                a.id = map[&a.id];
+                a.attach = remap_parents(a.attach, &map);
+                particles.push(a);
+            }
+        }
+        crate::scene::content_scene(
+            inst.name.clone(),
+            objects,
+            lights,
+            decals,
+            audio,
+            particles,
+            groups,
+            // Камеры в шаблоны префабов не попадают (спавн их не поднимает).
+            Vec::new(),
+        )
+    }
+
+    /// Применить инстанс к префабу без записи файла: патчи снимаются,
+    /// кэш шаблона := живой контент. Тестируемое ядро apply.
+    pub fn prepare_instance_apply(
+        &mut self,
+        i: usize,
+    ) -> Result<(Vec<PrefabInstance>, Vec<PrefabInstance>), String> {
+        let inst = self
+            .prefab_instances
+            .get(i)
+            .ok_or("инстанс не найден")?
+            .clone();
+        let before = self.prefab_instances.clone();
+        let template = self.instance_content_scene(&inst);
+
+        // Инстанс теперь совпадает с файлом — патчи сняты, кэш обновлён.
+        if let Some(slot) = self.prefab_instances.get_mut(i) {
+            slot.patches = Vec::new();
+            slot.template = template;
+        }
+        self.rebuild_prefab_links();
+        self.touch();
+        let after = self.prefab_instances.clone();
+        Ok((before, after))
+    }
+
+    /// Применить инстанс к префабу («Apply all», Flax): живой контент
+    /// вписывается в шаблон (id нод — шаблонные, патчи впечатываются),
+    /// файл .gesp перезаписывается, патчи инстанса снимаются — он теперь
+    /// совпадает с файлом. Правка списка инстансов возвращается для
+    /// undo-команды; запись файла в историю не попадает (как Ctrl+S).
+    pub fn apply_instance_to_prefab(
+        &mut self,
+        i: usize,
+    ) -> Result<(Vec<PrefabInstance>, Vec<PrefabInstance>), String> {
+        let source_path = self
+            .prefab_instances
+            .get(i)
+            .ok_or("инстанс не найден")?
+            .source_path
+            .clone();
+        let (before, after) = self.prepare_instance_apply(i)?;
+        // Шаблон перезаписывается живым контентом (патчи уже впечатаны).
+        let template = &after
+            .get(i)
+            .ok_or("инстанс не найден")?
+            .template;
+        let disk = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&source_path);
+        template
+            .save_ges(disk.to_str().unwrap_or(&source_path), Some(&self.assets))
+            .map_err(|e| format!("запись «{source_path}»: {e}"))?;
+        log::info!("инстанс применён к префабу «{source_path}»");
+        Ok((before, after))
+    }
+
+    /// Создать префаб из поддерева объекта: авторский снимок живых сущностей
+    /// (id нод = текущие scene-id), запись assets/prefabs/<имя>.gesp с
+    /// meta-uid. Возвращает путь относительно assets/.
+    pub fn create_prefab_from(&mut self, root_idx: usize, name: &str) -> Result<String, String> {
+        let root_id = self
+            .instances
+            .get(root_idx)
+            .ok_or("индекс вне сцены")?
+            .id;
+        // Поддерево: корень + потомки в порядке дерева (родители раньше
+        // детей — файл читается рекурсивно, порядок важен).
+        let mut ids = vec![root_id];
+        loop {
+            let mut grew = false;
+            for o in &self.instances {
+                if !ids.contains(&o.id) && o.parent.is_some_and(|p| ids.contains(&p)) {
+                    ids.push(o.id);
+                    grew = true;
+                }
+            }
+            for g in &self.groups {
+                if !ids.contains(&g.id) && g.parent.is_some_and(|p| ids.contains(&p)) {
+                    ids.push(g.id);
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let objects: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.index_of_id(*id))
+            .filter_map(|i| crate::scene::author_object(self, i))
+            .collect();
+        let groups: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.groups.iter().position(|g| g.id == *id))
+            .filter_map(|i| crate::scene::author_group(self, i))
+            .collect();
+        if objects.is_empty() {
+            return Err("поддерево не авторовалось".into());
+        }
+        let scene = crate::scene::content_scene(
+            name.to_string(),
+            objects,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            groups,
+            // Камеры в префаб-шаблоны не попадают (спавн их не поднимает).
+            Vec::new(),
+        );
+        // Имя файла: пробелы и разделители → '_'.
+        let safe: String = name
+            .trim()
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let rel = format!("prefabs/{safe}.gesp");
+        let dir = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join("prefabs");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("prefabs/: {e}"))?;
+        let disk = dir.join(format!("{safe}.gesp"));
+        scene
+            .save_ges(disk.to_str().unwrap_or(&rel), Some(&self.assets))
+            .map_err(|e| format!("запись «{rel}»: {e}"))?;
+        // uid-паспорт нового ассета + рескан реестра.
+        if let Some(kind) = crate::asset_ids::meta_kind_of(&format!("{safe}.gesp")) {
+            crate::asset_ids::ensure_uid(&disk, kind);
+            self.assets.rescan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+        }
+        log::info!("префаб «{name}» записан в {rel} ({} нод)", scene.objects.len());
+        Ok(rel)
+    }
+}

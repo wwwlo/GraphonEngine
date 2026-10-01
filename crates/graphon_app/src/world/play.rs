@@ -1,0 +1,622 @@
+//! Игровой режим (этап 21): start/stop_play, тик update, физика,
+//! поведения, события, фоновая сцена, снимки snapshot/restore, аудио-кадр.
+//!
+//! (этап R4: механический вынос из world.rs без изменения логики)
+
+use super::*;
+
+impl World {
+    /// Шаг симуляции: орбита камеры, орбита тёплого света, прыжки куба.
+    /// На паузе время и анимации заморожены — кадр рендерится как есть.
+    pub fn update(&mut self, dt: f32) {
+        if self.paused {
+            return;
+        }
+        // Прыгающий куб: prev — точка траектории прошлого кадра
+        // (честная скорость и в окне, и в offscreen-прогоне). Индекс —
+        // по имени из сцены; сцена без прыгуна просто не анимируется.
+        let now = self.time_s;
+        if let Some(obj) = self.hopper() {
+            obj.instance.prev_transform = moving_cube_transform(now);
+        }
+
+        self.time_s += dt;
+        let t = self.time_s;
+        // Тёплый орбитальный свет; у кастомных сцен огней может не быть.
+        if let Some(light) = self.lights.get_mut(1) {
+            light.position = vec3(t.cos() * 3.4, 1.6 + t.sin() * 0.5, t.sin() * 3.4);
+        }
+        // Пульс трёх аномальных огней (дыхание) — прежние индексы 2-4.
+        // Множитель отдельным полем: цвет остаётся авторским, сохранение
+        // сцены не захватывает момент анимации.
+        for i in [2usize, 3, 4] {
+            if let Some(light) = self.lights.get_mut(i) {
+                light.pulse = 0.8 + 0.2 * (t * 2.0 + i as f32).sin();
+            }
+        }
+        if let Some(obj) = self.hopper() {
+            let t = moving_cube_transform(t);
+            // local синхронно с миром: дети прыгуна (если появятся)
+            // композируются от его трансформа.
+            obj.local = t;
+            obj.instance.transform = t;
+        }
+        // Скелетные аниматоры (этап 13d): время клипов и фейдов. borrow:
+        // animators и meshes — разные поля.
+        for animator in &mut self.animators {
+            if let Some(skin) = self.meshes.skin_of(animator.mesh) {
+                animator.controller.update(&skin.clips, dt);
+            }
+        }
+        // Частицы (этап 17): матрицы эмиттеров (attach-хозяин × локальный
+        // offset), базис камеры кадра — и шаг симуляции в кадр снапшота.
+        // Флаг выключает и симуляцию, и рендер (кадр пуст).
+        self.particle_frame = if self.particles_enabled {
+            let matrices = self.particle_matrices();
+            let view = self.view_basis();
+            self.particle_sim.update(&self.particles, &matrices, view, &self.textures, dt)
+        } else {
+            Default::default()
+        };
+        // Поведения Play (этап 23): вращение/маятник/камера/персонаж.
+        self.play_behaviors_tick(dt);
+        // Визуальные скрипты Play (этап 23b): события кадра → exec-проход.
+        self.play_bg_tick(dt);
+        // Физика Play (этап 22): фиксированный шаг 1/60 аккумулятором,
+        // результат — обратно в трансформы корневых объектов (prev = старый
+        // кадр, velocity/TAA честные).
+        self.play_physics_step(dt);
+
+        // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
+        // каждый кадр (prev детей честно считается от prev родителя).
+        self.recompute_hierarchy();
+    }
+
+    /// Шаг физической симуляции Play (этап 22): аккумулятор фиксированного
+    /// шага (1/60, не больше 4 шагов за кадр — спираль смерти мимо), затем
+    /// синк трансформов тел в объекты. Пауза мира замораживает и физику.
+    pub(crate) fn play_physics_step(&mut self, dt: f32) {
+        let Some(phys) = self.play_physics.as_mut() else { return };
+        const FIXED: f32 = 1.0 / 60.0;
+        self.physics_accum = (self.physics_accum + dt).min(FIXED * 4.0);
+        while self.physics_accum >= FIXED {
+            phys.step(FIXED);
+            self.physics_accum -= FIXED;
+        }
+        let ids: Vec<u64> = phys.body_ids().to_vec();
+        for id in ids {
+            let Some(m) = phys.body_transform(id) else { continue };
+            // Только корневые (start_play заводит тела лишь у них).
+            if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
+                o.instance.prev_transform = o.instance.transform;
+                o.local = m;
+                o.instance.transform = m;
+            }
+        }
+    }
+
+    /// Тик поведений Play (этап 23): Rotate/PingPong двигают объект,
+    /// FollowCamera ведёт игровую камеру за целью, FpsController ходит по
+    /// физической сцене (капсула через move_character), Health пассивен.
+    /// Столкновения физики за кадр — в play_events (EventBus).
+    pub(crate) fn play_behaviors_tick(&mut self, dt: f32) {
+        if !self.playing {
+            return;
+        }
+        // Столкновения физики этого кадра — в шину событий.
+        if let Some(phys) = self.play_physics.as_mut() {
+            for (a, b) in phys.take_collision_starts() {
+                self.play_events.push(GameEvent::CollisionStart { a, b });
+            }
+        }
+        let input = self.play_input_state;
+        // Собираем приказы (id → новая поза/камера), применяем после —
+        // borrow: play_behaviors и instances — разные поля self.
+        let mut cam_pose: Option<(Vec3, Vec3)> = None;
+        let ids: Vec<u64> = self.play_behaviors.iter().map(|(id, _)| *id).collect();
+        for id in ids {
+            let Some(obj_idx) = self.instances.iter().position(|o| o.id == id) else {
+                continue;
+            };
+            // Скрытые объекты (этап 24c) поведений не тикают.
+            if !self.instances[obj_idx].enabled {
+                continue;
+            }
+            let base_pos = self.instances[obj_idx].instance.transform.w_axis.truncate();
+            let base_rot = decompose_trs_of(&self.instances[obj_idx].instance.transform);
+            let mut pos = base_pos;
+            let mut rot = base_rot;
+            let Some(states) = self.play_behaviors.iter_mut().find(|(i, _)| *i == id) else {
+                continue;
+            };
+            for state in &mut states.1 {
+                match state {
+                    BehaviorState::Rotate { speed } => {
+                        // Вращение вокруг своего origin: добавка к локальному
+                        // Эйлеру YXZ (параметры — ГРАДУСЫ/с, модель — радианы).
+                        rot += vec3(
+                            speed[0].to_radians() * dt,
+                            speed[1].to_radians() * dt,
+                            speed[2].to_radians() * dt,
+                        );
+                    }
+                    BehaviorState::PingPong { axis, distance, speed, phase, base } => {
+                        *phase += *speed * dt;
+                        let a = Vec3::new(axis[0], axis[1], axis[2]).normalize_or_zero();
+                        pos = *base + a * (*phase).sin() * *distance;
+                    }
+                    BehaviorState::FpsController { speed, jump_speed, vel_y, grounded } => {
+                        // Взгляд — игровая камера (yaw); WASD — по горизонтали.
+                        let yaw = self.play_cam.yaw;
+                        let fwd = vec3(yaw.cos(), 0.0, yaw.sin());
+                        let right = vec3(-fwd.z, 0.0, fwd.x);
+                        let move_dir = fwd * input.move_forward + right * input.move_strafe;
+                        let mut desired =
+                            move_dir * *speed * dt + Vec3::Y * (*vel_y * dt);
+                        // Гравитация: копится в воздухе, сбрасывается на земле.
+                        if input.action(crate::input::GameAction::Jump) && *grounded {
+                            *vel_y = *jump_speed;
+                        }
+                        *vel_y += self.physics_gravity.y * dt;
+                        desired.y = (move_dir.y) + *vel_y * dt;
+                        if let Some(phys) = self.play_physics.as_mut() {
+                            let (d, g) = phys.move_character(
+                                pos,
+                                desired,
+                                0.4,
+                                0.5,
+                                dt,
+                            );
+                            pos += d;
+                            *grounded = g;
+                            if g && *vel_y < 0.0 {
+                                *vel_y = 0.0;
+                            }
+                        }
+                    }
+                    BehaviorState::FollowCamera { target, offset } => {
+                        if let Some(t) = self
+                            .instances
+                            .iter()
+                            .find(|o| o.id == *target)
+                            .map(|o| o.instance.transform.w_axis.truncate())
+                        {
+                            let eye = t + Vec3::new(offset[0], offset[1], offset[2]);
+                            cam_pose = Some((eye, t));
+                        }
+                    }
+                    BehaviorState::Health { .. } => {}
+                }
+            }
+            // Применение позы: объекты двигаем (behavior-цели могут быть
+            // и не корневыми — двигаем прямую мировую матрицу).
+            let new_m = trs(pos, rot, Vec3::ONE);
+            let obj = &mut self.instances[obj_idx];
+            obj.instance.prev_transform = obj.instance.transform;
+            obj.local = new_m;
+            obj.instance.transform = new_m;
+            let _ = base_pos;
+        }
+        // FollowCamera: поза Play-камеры из поведения (перебивает fly).
+        if let Some((eye, target)) = cam_pose {
+            let dir = (target - eye).normalize_or_zero();
+            self.play_cam = PlayCamera {
+                pos: eye,
+                yaw: dir.z.atan2(dir.x),
+                pitch: dir.y.clamp(-1.0, 1.0).asin(),
+            };
+        }
+    }
+
+    /// События геймплея кадра (этап 23) и очистка шины.
+    pub fn drain_game_events(&mut self) -> Vec<GameEvent> {
+        std::mem::take(&mut self.play_events)
+    }
+
+    /// Спавн простого объекта из геймплея (API поведений, этап 23):
+    /// процедурный меш + трансформ (+ физическое тело в Play).
+    /// Вне undo (игровая логика) — снимок Play откатит. Возвращает id.
+    pub fn spawn_gameplay_object(
+        &mut self,
+        name: &str,
+        mesh: &str,
+        transform: Mat4,
+        physics: Option<graphon_physics::BodyParams>,
+    ) -> u64 {
+        let id = new_scene_id();
+        let obj = WorldObject {
+            id,
+            name: name.to_string(),
+            parent: None,
+            local: transform,
+            physics,
+            behaviors: Vec::new(),
+            behavior_graph: None,
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                mesh: crate::scene::resolve_mesh(&self.meshes, mesh),
+                transform,
+                prev_transform: transform,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+            },
+        };
+        if let (Some(phys), Some(params)) = (self.play_physics.as_mut(), obj.physics) {
+            phys.add_body(id, &params, transform);
+        }
+        self.instances.push(obj);
+        self.recompute_hierarchy();
+        self.touch();
+        id
+    }
+
+    /// Позиция тела физики Play (панель/тесты). None — вне Play / нет тела.
+    pub fn physics_body_position(&self, id: u64) -> Option<Vec3> {
+        self.play_physics.as_ref()?.body_position(id)
+    }
+
+    /// Число тел физического мира Play (панель). 0 — вне Play.
+    pub fn physics_body_count(&self) -> usize {
+        self.play_physics.as_ref().map_or(0, |p| p.len())
+    }
+
+    // ─── Play mode (этап 21c/d): камера-сущность, ввод, снимок мира ──────
+
+    /// Вход в Play: сцена тикает как игра, рендер — из активной камеры.
+    /// Поза Play: из активной камеры-сущности, без неё — из текущей позы
+    /// редактора (Play можно жать сразу, не спавня камеру). Снимок мира
+    /// для отката берёт редактор ([`World::snapshot`]) ДО вызова.
+    pub fn start_play(&mut self) {
+        if self.playing {
+            return;
+        }
+        self.playing = true;
+        // Физический мир (этап 22): тела только у корневых объектов —
+        // физика дочерних (иерархия) не поддержана, warn.
+        let mut phys = graphon_physics::PhysicsWorld::new(self.physics_gravity);
+        let mut bodies = 0usize;
+        for o in &self.instances {
+            let Some(params) = o.physics else { continue };
+            // Скрытый объект (этап 24c) — вне симуляции, как и без коллайдера.
+            if !o.enabled {
+                continue;
+            }
+            if o.parent.is_some() {
+                log::warn!(
+                    "физика: «{}» — тело у дочернего объекта не поддержано, пропущен",
+                    o.name
+                );
+                continue;
+            }
+            phys.add_body(o.id, &params, o.instance.transform);
+            bodies += 1;
+        }
+        if bodies > 0 {
+            log::info!("play: физика — {bodies} тел, гравитация {gravity:?}", gravity = self.physics_gravity);
+            self.play_physics = Some(phys);
+        }
+        self.physics_accum = 0.0;
+        // Поведения (этап 23): рантайм-состояния из авторских параметров.
+        self.play_behaviors = self
+            .instances
+            .iter()
+            .filter(|o| !o.behaviors.is_empty())
+            .map(|o| {
+                let base = o.instance.transform.w_axis.truncate();
+                (
+                    o.id,
+                    o.behaviors
+                        .iter()
+                        .map(|g| BehaviorState::from_ges(g, base))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        self.play_events.clear();
+        if !self.play_behaviors.is_empty() {
+            log::info!("play: поведений у {} сущностей", self.play_behaviors.len());
+        }
+        // Визуальные скрипты (этап 23b): компиляция назначенных .geb.
+        self.play_bg.clear();
+        self.play_time_s = 0.0;
+        let assigned: Vec<(u64, bool, Option<u64>)> = self
+            .instances
+            .iter()
+            .map(|o| (o.id, o.enabled, o.behavior_graph))
+            .collect();
+        for (id, enabled, uid) in assigned {
+            let Some(uid) = uid else { continue };
+            if !enabled {
+                continue;
+            }
+            let Some(g) = self.behavior_graphs.get(&uid) else {
+                log::warn!("play: скрипт {uid} не загружен (сущность {id})");
+                continue;
+            };
+            match g.compile() {
+                Ok(plan) => self.play_bg.push(PlayBg {
+                    entity: id,
+                    rt: crate::behavior_graph::BgRuntime::from_graph(g),
+                    plan,
+                }),
+                Err(e) => log::warn!("play: скрипт «{}»: {e}", g.name),
+            }
+        }
+        if !self.play_bg.is_empty() {
+            log::info!("play: визуальных скриптов у {} сущностей", self.play_bg.len());
+        }
+        self.play_cam = match self.play_source_camera() {
+            Some(c) => {
+                // Взгляд камеры — вдоль −Z (look_at-конвенция trs()).
+                let f = -c.transform.z_axis.truncate();
+                let f = if f.length_squared() > 1e-8 { f.normalize() } else { Vec3::NEG_Z };
+                PlayCamera {
+                    pos: c.transform.w_axis.truncate(),
+                    yaw: f.z.atan2(f.x),
+                    pitch: f.y.clamp(-1.0, 1.0).asin(),
+                }
+            }
+            None => {
+                let eye = self.camera_position();
+                let dir = if self.free_cam {
+                    camera_dir(self.free_cam_yaw, self.free_cam_pitch)
+                } else {
+                    (self.camera_target - eye).normalize_or_zero()
+                };
+                PlayCamera {
+                    pos: eye,
+                    yaw: dir.z.atan2(dir.x),
+                    pitch: dir.y.clamp(-1.0, 1.0).asin(),
+                }
+            }
+        };
+        log::info!(
+            "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
+            [self.play_cam.pos.x, self.play_cam.pos.y, self.play_cam.pos.z],
+            self.play_cam.yaw,
+            self.play_cam.pitch,
+            match self.play_source_camera() {
+                Some(c) => format!(" (сущность «{}»)", c.name),
+                None => " (поза редактора)".to_string(),
+            }
+        );
+    }
+
+    /// Выход из Play: мир восстановит редактор из снимка ([`World::restore`]).
+    pub fn stop_play(&mut self) {
+        if !self.playing {
+            return;
+        }
+        self.playing = false;
+        // Физический мир и поведения снесены: восстановление трансформов
+        // делает World::restore из снимка редактора.
+        self.play_physics = None;
+        self.physics_accum = 0.0;
+        self.play_behaviors.clear();
+        self.play_bg.clear();
+        self.play_events.clear();
+        log::info!("play: стоп (восстановление из снимка — редактор)");
+    }
+
+    /// Тик визуальных скриптов Play (этап 23b): активации событий кадра,
+    /// созревшие Delay, exec-проход. Шина коллизий живёт кадр: после тика
+    /// чистится — скрипты её единственный потребитель (авторские поведения
+    /// Health пассивны, edit-дренажа нет).
+    pub(crate) fn play_bg_tick(&mut self, dt: f32) {
+        if !self.playing {
+            return;
+        }
+        self.play_time_s += dt;
+        let entities: Vec<u64> = self.play_bg.iter().map(|p| p.entity).collect();
+        for entity in entities {
+            let Some(idx) = self.play_bg.iter().position(|p| p.entity == entity) else {
+                continue;
+            };
+            let Some(obj) = self.instances.iter().find(|o| o.id == entity) else {
+                // Сущность уничтожена чужим скриптом — хвост не нужен.
+                self.play_bg.remove(idx);
+                continue;
+            };
+            if !obj.enabled {
+                continue;
+            }
+            // borrow: entry вынимается — tick требует &mut World целиком.
+            let mut entry = self.play_bg.remove(idx);
+            let events = std::mem::take(&mut self.play_events);
+            let input = self.play_input_state;
+            let ctx = crate::behavior_graph::BgCtx {
+                dt,
+                play_time: self.play_time_s,
+                input: &input,
+                events: &events,
+            };
+            crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &ctx);
+            self.play_events = events;
+            // Уничтоженный сам себя (Destroy своя) — запись не возвращается.
+            if self.instances.iter().any(|o| o.id == entity) {
+                self.play_bg.push(entry);
+            }
+        }
+        self.play_events.clear();
+    }
+
+    // ─── API скриптов (этап 23b): мутации из behavior_graph::tick ──────────
+
+    /// Позиция сущности (SpawnObject без входа позиции).
+    pub(crate) fn bg_self_pos(&self, id: u64) -> Option<Vec3> {
+        self.instances
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| o.instance.transform.w_axis.truncate())
+    }
+
+    /// Сдвиг сущности в мире (delta к позиции; масштаб, как у авторских
+    /// поведений, — 1: trs-пересборка от decompose).
+    pub(crate) fn bg_translate(&mut self, id: u64, delta: Vec3) {
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
+        let pos = o.instance.transform.w_axis.truncate();
+        let rot = decompose_trs_of(&o.instance.transform);
+        let m = trs(pos + delta, rot, Vec3::ONE);
+        o.instance.prev_transform = o.instance.transform;
+        o.local = m;
+        o.instance.transform = m;
+    }
+
+    /// Поворот сущности (дельта Эйлера YXZ, ГРАДУСЫ — как у BehaviorState
+    /// Rotate).
+    pub(crate) fn bg_rotate(&mut self, id: u64, degrees: Vec3) {
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
+        let pos = o.instance.transform.w_axis.truncate();
+        let mut rot = decompose_trs_of(&o.instance.transform);
+        rot += vec3(
+            degrees.x.to_radians(),
+            degrees.y.to_radians(),
+            degrees.z.to_radians(),
+        );
+        let m = trs(pos, rot, Vec3::ONE);
+        o.instance.prev_transform = o.instance.transform;
+        o.local = m;
+        o.instance.transform = m;
+    }
+
+    /// Включить/выключить сущность (глаз «Иерархии»).
+    pub(crate) fn bg_set_enabled(&mut self, id: u64, enabled: bool) {
+        if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
+            o.enabled = enabled;
+        }
+    }
+
+    /// Удаление объекта из геймплея (этап 23b, симметрично
+    /// [`World::spawn_gameplay_object`]): вне undo — снимок Play откатит.
+    /// Дети (объекты и пустышки) переезжают в корень, тело физики сносится.
+    pub fn remove_gameplay_object(&mut self, id: u64) -> bool {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return false };
+        self.instances.remove(idx);
+        for c in &mut self.instances {
+            if c.parent == Some(id) {
+                c.parent = None;
+            }
+        }
+        for g in &mut self.groups {
+            if g.parent == Some(id) {
+                g.parent = None;
+            }
+        }
+        if let Some(phys) = self.play_physics.as_mut() {
+            phys.remove_body(id);
+        }
+        self.recompute_hierarchy();
+        self.touch();
+        true
+    }
+
+    /// Загрузка .geb по пути ассета (этап 23b): uid из .meta — стабильный.
+    /// Повторный вызов перечитывает (правки из панели).
+    pub fn load_behavior_graph(&mut self, path: &str) -> Result<u64, String> {
+        let (uid, graph) = crate::behavior_graph::load_asset(path)?;
+        self.behavior_graphs.insert(uid, graph);
+        self.behavior_graph_paths.insert(uid, graph_rel_key(path));
+        Ok(uid)
+    }
+
+    /// Обновить скрипт в мире из текста (undo/redo панели, этап 23b).
+    pub fn store_behavior_graph(&mut self, path: &str, text: &str) -> Result<u64, String> {
+        use crate::asset_ids::{MetaKind, ensure_uid};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::BehaviorGraph)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let graph = crate::behavior_graph::BehaviorGraph::from_geb_str(text)
+            .map_err(|e| format!("{path}: {e}"))?;
+        self.behavior_graphs.insert(uid, graph);
+        self.behavior_graph_paths.insert(uid, graph_rel_key(path));
+        self.touch();
+        Ok(uid)
+    }
+
+    /// uid загруженного скрипта по rel-пути ассета (браузер/панель).
+    pub fn behavior_uid_of(&self, rel: &str) -> Option<u64> {
+        let key = graph_rel_key(rel);
+        self.behavior_graph_paths
+            .iter()
+            .find(|(_, p)| **p == key)
+            .map(|(uid, _)| *uid)
+    }
+
+    /// Шаг Play: поведение активной камеры из [`InputState`] (этап 21d —
+    /// первая «летающая» камера). Взгляд едет только от накопленных дельт
+    /// мыши (их копит main.rs при захвате курсора), оси — от клавиш.
+    /// Сущности-камеры в Play не мутируются: Stop откатит мир снимком,
+    /// камера останется там, где её поставили в редакторе.
+    pub fn play_update(&mut self, input: &crate::input::InputState, dt: f32) {
+        if !self.playing {
+            return;
+        }
+        // Снимок ввода кадра — поведениями (FpsController и пр.).
+        self.play_input_state = *input;
+        let (speed_base, sens) = match self.play_source_camera() {
+            Some(c) => (c.speed, c.sensitivity * 0.001),
+            None => (CAMERA_SPEED, Self::PLAY_CAM_SENS),
+        };
+        let speed = if input.action(crate::input::GameAction::Sprint) {
+            speed_base * 2.0
+        } else {
+            speed_base
+        };
+        let (dx, dy) = input.look;
+        self.play_cam.yaw += (dx as f32) * sens;
+        // Экранный Y растёт вниз — тангаж вверх от тяги мыши вниз.
+        self.play_cam.pitch = (self.play_cam.pitch - (dy as f32) * sens)
+            .clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
+        let f = camera_dir(self.play_cam.yaw, self.play_cam.pitch);
+        let right = vec3(-f.z, 0.0, f.x);
+        let move_dir = f * input.move_forward
+            + right * input.move_strafe
+            + Vec3::Y * input.move_up;
+        if move_dir.length_squared() > 1e-8 {
+            self.play_cam.pos += move_dir.normalize() * speed * dt;
+        }
+    }
+
+    /// Чувствительность Play-камеры без сущности (rad/px) — как у
+    /// редакторской свободной камеры.
+    const PLAY_CAM_SENS: f32 = 0.0022;
+
+    /// Полный снимок мутируемого контента мира (On Play): правки Play —
+    /// трансформы, симуляции, время — откатываются [`World::restore`] на
+    /// Stop. Библиотеки ассетов и режимы рендера не входят: Play их не
+    /// трогает; scene_version не входит — restore делает touch().
+    pub fn snapshot(&self) -> WorldSnapshot {
+        WorldSnapshot {
+            instances: self.instances.clone(),
+            lights: self.lights.clone(),
+            groups: self.groups.clone(),
+            cameras: self.cameras.clone(),
+            emitters: self.emitters.clone(),
+            particles: self.particles.clone(),
+            decals: self.decals.clone(),
+            decal_ids: self.decal_ids.clone(),
+            animators: self.animators.clone(),
+            time_s: self.time_s,
+        }
+    }
+
+    /// Восстановление мира из снимка (On Stop). Симуляция частиц —
+    /// с нуля: пулы — runtime-состояние, авторские ноды вернул снимок.
+    pub fn restore(&mut self, s: WorldSnapshot) {
+        self.instances = s.instances;
+        self.lights = s.lights;
+        self.groups = s.groups;
+        self.cameras = s.cameras;
+        self.emitters = s.emitters;
+        self.particles = s.particles;
+        self.decals = s.decals;
+        self.decal_ids = s.decal_ids;
+        self.animators = s.animators;
+        self.time_s = s.time_s;
+        self.particle_sim = crate::particles::ParticleSimulator::default();
+        self.particle_frame = Default::default();
+        self.recompute_hierarchy();
+        self.touch();
+    }
+}

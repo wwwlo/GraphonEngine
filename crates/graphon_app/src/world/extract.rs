@@ -1,0 +1,274 @@
+//! Extract-слой для рендера: кадр-снимок RenderSnapshot, матрицы
+//! частиц, статистика систем.
+//!
+//! (этап R4: механический вынос из world.rs без изменения логики)
+
+use super::*;
+
+impl World {
+    /// Мировая позиция эмиттера звука: attach — колонка переноса хозяина,
+    /// свободный — собственная (аудио-кадр и значки редактора, этап 26).
+    pub fn emitter_world_pos(&self, e: &AudioEmitter) -> Vec3 {
+        match e.attach.and_then(|id| self.world_transform_of(id)) {
+            Some(host) => host.w_axis.truncate(),
+            None => e.pos,
+        }
+    }
+
+    /// Мировая ТОЧКА партикл-системы (значки редактора, этап 26): attach —
+    /// хозяин × локальный offset. Для матрицы факела с поворотом хозяина
+    /// см. [`Self::particle_matrices`] — там полная композиция.
+    pub fn particles_world_pos(&self, p: &ParticlesNode) -> Vec3 {
+        match p.attach.and_then(|id| self.world_transform_of(id)) {
+            Some(host) => (host * Mat4::from_translation(p.pos)).w_axis.truncate(),
+            None => p.pos,
+        }
+    }
+
+    /// Матрицы эмиттеров частиц кадра: attach-хозяин — его ПОЛНАЯ мировая
+    /// матрица × локальный offset (конус факела едет и с поворотом
+    /// хозяина, в отличие от звука — там важна только точка), свободная
+    /// система — трансляция в собственную позицию.
+    pub(crate) fn particle_matrices(&self) -> Vec<Mat4> {
+        self.particles
+            .iter()
+            .map(|p| {
+                let local = Mat4::from_translation(p.pos);
+                match p.attach.and_then(|id| self.world_transform_of(id)) {
+                    Some(host) => host * local,
+                    None => local,
+                }
+            })
+            .collect()
+    }
+
+    /// Базис камеры кадра (сортировка alpha-систем, растяжка по скорости):
+    /// forward из геометрии взгляда (направление живёт в ТРЕТЬЕЙ СТРОКЕ
+    /// view-матрицы — читаем из тех же данных, что `camera()`).
+    pub(crate) fn view_basis(&self) -> crate::particles::ViewBasis {
+        let (eye, forward) = if self.playing {
+            (self.play_cam.pos, camera_dir(self.play_cam.yaw, self.play_cam.pitch))
+        } else if self.free_cam {
+            let eye = self.free_cam_pos;
+            (eye, camera_dir(self.free_cam_yaw, self.free_cam_pitch))
+        } else {
+            let eye = self.camera_position();
+            (eye, (self.camera_target - eye).normalize_or_zero())
+        };
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        crate::particles::ViewBasis { eye, forward, right, up }
+    }
+
+    /// Кадр частиц последнего шага update() (диагностика/панель: счётчик
+    /// живых). extract читает его же поле напрямую.
+    pub fn particle_stats(&self) -> (usize, u32) {
+        let systems = self.particle_frame.draws.len();
+        let alive: u32 = self.particle_frame.draws.iter().map(|d| d.count).sum();
+        (systems, alive)
+    }
+
+    /// Аудио-снимок кадра (этап 11): слушатель из камеры кадра — та же
+    /// точка зрения, что у extract (probe/гизмо/звук видят один мир).
+    /// Направление взгляда считается теми же данными, что в `camera()` —
+    /// колонки view-матрицы не читаем (вектор взгляда живёт в её ТРЕТЬЕЙ
+    /// СТРОКЕ, ловушка). Эмиттеры добавит sync 11b; настройки по умолчанию до 11c.
+    pub fn audio_frame(&self) -> graphon_audio::AudioFrame {
+        let (position, _, _) = self.camera(1.0, FOV_DEG, NEAR, FAR);
+        let forward = if self.playing {
+            camera_dir(self.play_cam.yaw, self.play_cam.pitch)
+        } else if self.free_cam {
+            camera_dir(self.free_cam_yaw, self.free_cam_pitch)
+        } else {
+            (self.camera_target - position).normalize_or_zero()
+        };
+        let mut frame = graphon_audio::AudioFrame {
+            listener_pos: position,
+            listener_forward: forward,
+            listener_up: Vec3::Y,
+            // Кламп настроек здесь: аудиосистема диффит «применённые» —
+            // стабильность обеспечивают приведённые значения.
+            settings: self.audio.clone().clamped(),
+            library: Arc::clone(&self.audio_buffers),
+            emitters: Vec::with_capacity(self.emitters.len()),
+        };
+        // Эмиттеры: позиция хозяина (мировая матрица, колонка переноса) или
+        // собственная. Хозяин не найден (удалён) — своя pos.
+        frame.emitters = self
+            .emitters
+            .iter()
+            .map(|e| {
+                let pos = self.emitter_world_pos(e);
+                graphon_audio::EmitterFrame {
+                    name: e.name.clone(),
+                    buffer: e.buffer.clone(),
+                    pos,
+                    gain: e.gain,
+                    pitch: e.pitch,
+                    looping: e.looping,
+                    reference_distance: e.reference_distance,
+                    max_distance: e.max_distance,
+                    send_reverb: e.send_reverb,
+                    send_echo: e.send_echo,
+                    occlusion: e.occlusion,
+                }
+            })
+            .collect();
+        frame
+    }
+
+    /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
+    pub fn extract(&self, aspect_ratio: f32, fov_deg: f32, near: f32, far: f32) -> RenderSnapshot {
+        let (position, view, proj) = self.camera(aspect_ratio, fov_deg, near, far);
+
+        // Палитра скиннинга кадра (этап 13d): блок joint-матриц на каждый
+        // скин-инстанс, base — в skin_base инстанса. Аниматор отсутствует
+        // (GRAPHON_ANIM=0) — бинд-поза из rest-позы скелета.
+        let mut skin_palette: Vec<Mat4> = Vec::new();
+        let mut skin_bases = vec![0u32; self.instances.len()];
+        for (i, o) in self.instances.iter().enumerate() {
+            let Some(skin) = self.meshes.skin_of(o.instance.mesh) else {
+                continue;
+            };
+            let mut block = Vec::new();
+            match self
+                .animators
+                .iter()
+                .find(|a| a.instance == i)
+            {
+                Some(a) => {
+                    a.controller.evaluate(&skin.clips, &skin.skeleton, &mut block);
+                }
+                None => {
+                    let mut rest = skin.skeleton.rest_local.clone();
+                    rest.resize(skin.skeleton.num_joints(), Default::default());
+                    block = skin.skeleton.skin_matrices(&rest);
+                }
+            }
+            skin_bases[i] = skin_palette.len() as u32;
+            skin_palette.extend(block);
+        }
+
+        // Графы кадра (SG2/SG8): уникальные uid — запечённый клон + страница
+        // значений параметров и её ключ. Ключ в материал инстанса — он
+        // группирует дро-слоты (одинаковые значения → один draw).
+        let surface_entries = self.sg_frame_entries(
+            self.instances
+                .iter()
+                .filter(|o| o.enabled)
+                .filter_map(|o| {
+                    let uid = o.instance.material.shader;
+                    (uid != 0 && self.graph_applies(uid, o.instance.transparent))
+                        .then(|| (uid, o.instance.sg_params.clone()))
+                }),
+        );
+        let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
+            (*uid, self.post_sg_params.get(uid).cloned().unwrap_or_default())
+        }));
+
+        RenderSnapshot {
+            time_s: self.time_s,
+            meshes: self.meshes.clone(),
+            textures: self.textures.clone(),
+            camera: CameraSnapshot {
+                position,
+                view,
+                inv_view: view.inverse(),
+                proj,
+                view_proj: proj * view,
+                inv_view_proj: (proj * view).inverse(),
+                near,
+                far,
+            },
+            instances: self
+                .instances
+                .iter()
+                .enumerate()
+                // Видимость (этап 24c): выключенные не попадают в кадр
+                // вовсе (ни в кулл, ни в тени). skin_bases параллелен
+                // исходному instances — индекс i честный до фильтра.
+                .filter(|(_, o)| o.enabled)
+                .map(|(i, o)| {
+                    let mut material = o.instance.material;
+                    // Граф обязан совпадать классом с веткой рендера (SG3):
+                    // Surface — непрозрачные (gbuffer), Glass — прозрачные
+                    // (forward). Чужой класс или незагруженный граф — дефолт.
+                    if material.shader != 0 && !self.graph_applies(material.shader, o.instance.transparent) {
+                        material.shader = 0;
+                    }
+                    // SG8/SG9: ключ страницы динамики + SG11b: стат-ключ
+                    // варианта — из тёплого кэша.
+                    if material.shader != 0 {
+                        let oh = sg_overrides_hash(&o.instance.sg_params);
+                        if let Some((k, _, sk)) =
+                            self.sg_param_cache.borrow().get(&(material.shader, oh))
+                        {
+                            material.sg_params_key = *k;
+                            material.sg_statics_key = *sk;
+                        }
+                    }
+                    InstanceSnapshot {
+                        mesh: o.instance.mesh,
+                        model: o.instance.transform,
+                        prev_model: o.instance.prev_transform,
+                        material,
+                        transparent: o.instance.transparent,
+                        skin_base: skin_bases[i],
+                    }
+                })
+                .collect(),
+            skin_palette,
+            particles_enabled: self.particles_enabled,
+            particles: self.particle_frame.clone(),
+            decals: self.decals.clone(),
+            sun: Some(self.sun),
+            ambient_sky: self.ambient_sky,
+            ambient_ground: self.ambient_ground,
+            lights: self
+                .lights
+                .iter()
+                .map(|l| LightSnapshot {
+                    position: l.position,
+                    // Баланс против солнца 8.0: цвета ×5-8 с радиусами до 8
+                    // заливали весь пол цветным светом — тени не читались.
+                    // Огни остаются цветными акцентами, не основным светом.
+                    // (l.pulse = 1.0 в статике — множитель бит-в-бит равен
+                    // прежнему (raw×intensity)×GAIN.)
+                    color: (l.color * l.intensity) * (l.pulse * POINT_LIGHT_GAIN),
+                    radius: l.radius * POINT_LIGHT_RADIUS_GAIN,
+                })
+                .collect(),
+            debug_view: self.debug_view,
+            shadow_debug: self.shadow_debug,
+            shadow_debug_level: self.shadow_debug_level,
+            shadows_enabled: self.shadows_enabled,
+            taa_enabled: self.taa_enabled,
+            fog_enabled: self.fog_enabled,
+            ssr_enabled: self.ssr_enabled,
+            cas_enabled: self.cas_enabled,
+            // Webray-непрямое подавляет вклад SSRTGI (frame.post.z = 0),
+            // сами стадии gi_trace/gi_apply идут: вторая — ещё и проход
+            // сцены в gi_applied, её пропуск ломал туман (тёмный «мрак»).
+            gi_enabled: self.gi_mode == GiMode::Ssrtgi,
+            indirect_enabled: self.gi_mode == GiMode::Webray,
+            glass_enabled: self.glass_enabled,
+            pt_temporal_enabled: self.pt_temporal_enabled,
+            pt_denoise_enabled: self.pt_denoise_enabled,
+            // Редактор (этап 3): версия сцены — в ключ сброса PT/GI,
+            // выделение подставляет App (живёт в EditorUi).
+            scene_version: self.scene_version,
+            selected: Vec::new(),
+            // Сетка редактора (24a) — инжектирует App, extract всегда None.
+            editor_grid: None,
+            exposure: self.exposure,
+            post: self.post,
+            fog_volumes: self.fog_volumes.clone(),
+            fog_density: self.fog_density,
+            // Шейдер-графы кадра (SG2/SG8): записи со страницами параметров.
+            surface_graphs: surface_entries,
+            // Пост-цепочка (SG4): страницы тоже запечены — пост-графам
+            // текстуры и параметры тоже доступны.
+            post_graphs: post_entries,
+        }
+    }
+}

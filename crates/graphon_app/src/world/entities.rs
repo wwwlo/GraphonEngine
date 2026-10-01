@@ -1,0 +1,231 @@
+//! Доступ к сущностям по слотам: get/set/insert/remove_entity,
+//! имена, связи префабов, позиции эмиттеров/частиц.
+//!
+//! (этап R4: механический вынос из world.rs без изменения логики)
+
+use super::*;
+
+impl World {
+    /// Связь сущности с шаблоном (None — сущность обычная).
+    pub fn link_of(&self, id: u64) -> Option<PrefabLink> {
+        self.prefab_links.get(&id).copied()
+    }
+
+    /// Связана ли сущность с префаб-инстансом (для партиции from_world).
+    pub fn is_prefab_linked(&self, id: EntityId) -> bool {
+        let raw = match id {
+            EntityId::Object(v)
+            | EntityId::Light(v)
+            | EntityId::Decal(v)
+            | EntityId::Emitter(v)
+            | EntityId::Particles(v)
+            | EntityId::Group(v)
+            | EntityId::Camera(v) => v,
+        };
+        self.prefab_links.contains_key(&raw)
+    }
+
+    /// Индекс инстанса по его id.
+    pub fn instance_index(&self, instance_id: u64) -> Option<usize> {
+        self.prefab_instances.iter().position(|i| i.instance_id == instance_id)
+    }
+
+    /// Слот сущности по стабильному id (для правок и структурных команд).
+    pub fn slot_of(&self, id: EntityId) -> Option<EntitySlot> {
+        match id {
+            EntityId::Object(v) => self.instances.iter().position(|o| o.id == v).map(EntitySlot::Object),
+            EntityId::Light(v) => self.lights.iter().position(|l| l.id == v).map(EntitySlot::Light),
+            EntityId::Decal(v) => self.decal_ids.iter().position(|&d| d == v).map(EntitySlot::Decal),
+            EntityId::Emitter(v) => self.emitters.iter().position(|e| e.id == v).map(EntitySlot::Emitter),
+            EntityId::Particles(v) => {
+                self.particles.iter().position(|p| p.id == v).map(EntitySlot::Particles)
+            }
+            EntityId::Group(v) => self.groups.iter().position(|g| g.id == v).map(EntitySlot::Group),
+            EntityId::Camera(v) => self.cameras.iter().position(|c| c.id == v).map(EntitySlot::Camera),
+        }
+    }
+
+    /// Имя сущности по слоту (лог выбора, значки редактора — этап 26):
+    /// авторское из сцены; у декалей имён нет — «Декаль {id}».
+    pub fn entity_name(&self, slot: EntitySlot) -> String {
+        match slot {
+            EntitySlot::Object(i) => self
+                .instances
+                .get(i)
+                .map_or_else(|| "объект".into(), |o| o.name.clone()),
+            EntitySlot::Light(i) => self
+                .lights
+                .get(i)
+                .map_or_else(|| "огонь".into(), |l| l.name.clone()),
+            EntitySlot::Emitter(i) => self
+                .emitters
+                .get(i)
+                .map_or_else(|| "эмиттер".into(), |e| e.name.clone()),
+            EntitySlot::Particles(i) => self
+                .particles
+                .get(i)
+                .map_or_else(|| "частицы".into(), |p| p.name.clone()),
+            EntitySlot::Group(i) => self
+                .groups
+                .get(i)
+                .map_or_else(|| "пустышка".into(), |g| g.name.clone()),
+            EntitySlot::Camera(i) => self
+                .cameras
+                .get(i)
+                .map_or_else(|| "камера".into(), |c| c.name.clone()),
+            EntitySlot::Decal(i) => self
+                .decal_ids
+                .get(i)
+                .map_or_else(|| "декаль".to_string(), |id| format!("Декаль {id}")),
+        }
+    }
+
+    /// Снимок значения сущности по слоту.
+    pub fn get_entity(&self, slot: EntitySlot) -> Option<EntityValue> {
+        Some(match slot {
+            EntitySlot::Object(i) => EntityValue::Object(self.instances.get(i)?.clone()),
+            EntitySlot::Light(i) => EntityValue::Light(self.lights.get(i)?.clone()),
+            EntitySlot::Decal(i) => EntityValue::Decal(self.decals.get(i)?.clone(), *self.decal_ids.get(i)?),
+            EntitySlot::Emitter(i) => EntityValue::Emitter(self.emitters.get(i)?.clone()),
+            EntitySlot::Particles(i) => EntityValue::Particles(self.particles.get(i)?.clone()),
+            EntitySlot::Group(i) => EntityValue::Group(self.groups.get(i)?.clone()),
+            EntitySlot::Camera(i) => EntityValue::Camera(self.cameras.get(i)?.clone()),
+        })
+    }
+
+    /// Запись значения сущности по слоту (без recompute — забота зовущего).
+    pub fn set_entity(&mut self, slot: EntitySlot, value: EntityValue) {
+        match (slot, value) {
+            (EntitySlot::Object(i), EntityValue::Object(v)) => {
+                if let Some(s) = self.instances.get_mut(i) {
+                    *s = v;
+                }
+            }
+            (EntitySlot::Light(i), EntityValue::Light(v)) => {
+                if let Some(s) = self.lights.get_mut(i) {
+                    *s = v;
+                }
+            }
+            (EntitySlot::Decal(i), EntityValue::Decal(v, id)) => {
+                if let Some(s) = self.decals.get_mut(i) {
+                    *s = v;
+                }
+                if let Some(s) = self.decal_ids.get_mut(i) {
+                    *s = id;
+                }
+            }
+            (EntitySlot::Emitter(i), EntityValue::Emitter(v)) => {
+                if let Some(s) = self.emitters.get_mut(i) {
+                    *s = v;
+                }
+            }
+            (EntitySlot::Particles(i), EntityValue::Particles(v)) => {
+                if let Some(s) = self.particles.get_mut(i) {
+                    *s = v;
+                }
+            }
+            (EntitySlot::Group(i), EntityValue::Group(v)) => {
+                if let Some(s) = self.groups.get_mut(i) {
+                    *s = v;
+                }
+            }
+            (EntitySlot::Camera(i), EntityValue::Camera(v)) => {
+                if let Some(s) = self.cameras.get_mut(i) {
+                    *s = v;
+                }
+            }
+            _ => log::warn!("set_entity: слот и значение разных типов"),
+        }
+    }
+
+    /// Вставка сущности по слоту (undo/redo структурных команд).
+    pub fn insert_entity(&mut self, slot: EntitySlot, value: EntityValue) {
+        match (slot, value) {
+            (EntitySlot::Object(i), EntityValue::Object(v)) => {
+                let i = i.min(self.instances.len());
+                self.instances.insert(i, v);
+            }
+            (EntitySlot::Light(i), EntityValue::Light(v)) => {
+                let i = i.min(self.lights.len());
+                self.lights.insert(i, v);
+            }
+            (EntitySlot::Decal(i), EntityValue::Decal(v, id)) => {
+                let i = i.min(self.decals.len());
+                self.decals.insert(i, v);
+                self.decal_ids.insert(i, id);
+            }
+            (EntitySlot::Emitter(i), EntityValue::Emitter(v)) => {
+                let i = i.min(self.emitters.len());
+                self.emitters.insert(i, v);
+            }
+            (EntitySlot::Particles(i), EntityValue::Particles(v)) => {
+                let i = i.min(self.particles.len());
+                self.particles.insert(i, v);
+            }
+            (EntitySlot::Group(i), EntityValue::Group(v)) => {
+                let i = i.min(self.groups.len());
+                self.groups.insert(i, v);
+            }
+            (EntitySlot::Camera(i), EntityValue::Camera(v)) => {
+                let i = i.min(self.cameras.len());
+                self.cameras.insert(i, v);
+            }
+            _ => log::warn!("insert_entity: слот и значение разных типов"),
+        }
+    }
+
+    /// Удаление сущности по слоту (возврат снимка для undo).
+    pub fn remove_entity(&mut self, slot: EntitySlot) -> Option<EntityValue> {
+        match slot {
+            EntitySlot::Object(i) => {
+                if i < self.instances.len() {
+                    Some(EntityValue::Object(self.instances.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::Light(i) => {
+                if i < self.lights.len() {
+                    Some(EntityValue::Light(self.lights.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::Decal(i) => {
+                if i < self.decals.len() {
+                    Some(EntityValue::Decal(self.decals.remove(i), self.decal_ids.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::Emitter(i) => {
+                if i < self.emitters.len() {
+                    Some(EntityValue::Emitter(self.emitters.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::Particles(i) => {
+                if i < self.particles.len() {
+                    Some(EntityValue::Particles(self.particles.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::Group(i) => {
+                if i < self.groups.len() {
+                    Some(EntityValue::Group(self.groups.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::Camera(i) => {
+                if i < self.cameras.len() {
+                    Some(EntityValue::Camera(self.cameras.remove(i)))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
