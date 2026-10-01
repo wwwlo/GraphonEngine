@@ -1,7 +1,5 @@
-//! Undo/redo: enum Command (27 вариантов), apply_command и
+//! Undo/redo: enum Command (27 вариантов), apply_command по семействам и
 //! семейство push_* со слиянием цепочек ползунков.
-//!
-//! (этап R2a: механический вынос из editor.rs без изменения логики)
 
 use super::*;
 
@@ -97,6 +95,42 @@ pub(crate) enum Command {
     },
 }
 
+// ─── Примитивы списков для структурных команд ────────────────────────────
+
+/// Откат спавна: снять вставленное по индексу. Индекс валиден, только
+/// если элемент всё ещё в списке (LIFO-порядок гарантирует это).
+fn remove_at<T>(list: &mut Vec<T>, idx: usize, what: &str) -> Result<(), String> {
+    if idx >= list.len() {
+        return Err(format!("{what} вне сцены"));
+    }
+    list.remove(idx);
+    Ok(())
+}
+
+/// Повтор спавна / откат удаления: вставить по индексу. Вставка на конец
+/// списка (idx == len) разрешена — снимки это допускают.
+fn insert_at<T: Clone>(list: &mut Vec<T>, idx: usize, value: &T, what: &str) -> Result<(), String> {
+    if idx > list.len() {
+        return Err(format!("{what} вне сцены"));
+    }
+    list.insert(idx, value.clone());
+    Ok(())
+}
+
+/// Правка-замена: целиком подменить элемент по индексу (undo — «было»).
+fn replace_at<T: Clone>(
+    list: &mut [T],
+    idx: usize,
+    before: &T,
+    after: &T,
+    what: &str,
+    undo: bool,
+) -> Result<(), String> {
+    let slot = list.get_mut(idx).ok_or_else(|| format!("{what} вне сцены"))?;
+    *slot = if undo { before.clone() } else { after.clone() };
+    Ok(())
+}
+
 /// Применение команды (undo=false) или её разворот (undo=true). Ошибки
 /// индексов не паникуют — история может ссылаться на мир после загрузки.
 ///
@@ -105,44 +139,246 @@ pub(crate) enum Command {
 /// следующей команды (структурные Add/Delete при развороте сдвигают
 /// индексы ровно обратно).
 pub(crate) fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
+    if let Command::Batch { cmds } = cmd {
+        if undo {
+            for c in cmds.iter().rev() {
+                apply_command(world, c, true)?;
+            }
+        } else {
+            for c in cmds {
+                apply_command(world, c, false)?;
+            }
+        }
+    } else {
+        apply_single(world, cmd, undo)?;
+    }
+    // Иерархия (этап 10): восстановленные/сдвинутые объекты получают свежие
+    // мировые матрицы из local — дети едут за восстановленным родителем.
+    world.recompute_hierarchy();
+    world.touch();
+    Ok(())
+}
+
+/// Одиночная команда: семейства-обработчики пробуются по очереди.
+fn apply_single(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
+    apply_structural(world, cmd, undo)
+        .or_else(|| apply_graph(world, cmd, undo))
+        .or_else(|| apply_prefab(world, cmd, undo))
+        .unwrap_or_else(|| apply_edit(world, cmd, undo))
+}
+
+/// Структурные команды (спавн/удаление с индексами). None — не её вариант.
+fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(), String>> {
+    let is_structural = matches!(
+        *cmd,
+        Command::Add { .. }
+            | Command::Delete { .. }
+            | Command::LightAdd { .. }
+            | Command::DecalAdd { .. }
+            | Command::EmitterAdd { .. }
+            | Command::ParticlesAdd { .. }
+            | Command::ParticlesDelete { .. }
+            | Command::GroupAdd { .. }
+            | Command::GroupDelete { .. }
+            | Command::CameraAdd { .. }
+            | Command::CameraDelete { .. }
+    );
+    if !is_structural {
+        return None;
+    }
+    let result = (|| -> Result<(), String> {
+        match *cmd {
+            Command::Add { idx, ref obj } => {
+                if undo {
+                    remove_at(&mut world.instances, idx, "индекс")?;
+                } else {
+                    insert_at(&mut world.instances, idx, obj, "индекс")?;
+                }
+            }
+            Command::Delete { idx, ref obj } => {
+                if undo {
+                    insert_at(&mut world.instances, idx, obj, "индекс")?;
+                } else {
+                    remove_at(&mut world.instances, idx, "индекс")?;
+                }
+            }
+            Command::LightAdd { idx, ref light } => {
+                if undo {
+                    remove_at(&mut world.lights, idx, "индекс огня")?;
+                } else {
+                    insert_at(&mut world.lights, idx, light, "индекс огня")?;
+                }
+            }
+            Command::DecalAdd { idx, ref decal, id } => {
+                if undo {
+                    remove_at(&mut world.decals, idx, "индекс декали")?;
+                    world.decal_ids.remove(idx);
+                } else {
+                    insert_at(&mut world.decals, idx, decal, "индекс декали")?;
+                    world.decal_ids.insert(idx, id);
+                }
+            }
+            Command::EmitterAdd { idx, ref emitter } => {
+                if undo {
+                    remove_at(&mut world.emitters, idx, "индекс эмиттера")?;
+                } else {
+                    insert_at(&mut world.emitters, idx, emitter, "индекс эмиттера")?;
+                }
+            }
+            Command::ParticlesAdd { idx, ref node } => {
+                if undo {
+                    remove_at(&mut world.particles, idx, "индекс частиц")?;
+                } else {
+                    insert_at(&mut world.particles, idx, node, "индекс частиц")?;
+                }
+            }
+            Command::ParticlesDelete { idx, ref node } => {
+                if undo {
+                    insert_at(&mut world.particles, idx, node, "индекс частиц")?;
+                } else {
+                    remove_at(&mut world.particles, idx, "индекс частиц")?;
+                }
+            }
+            Command::GroupAdd { idx, ref node } => {
+                if undo {
+                    remove_at(&mut world.groups, idx, "индекс пустышки")?;
+                } else {
+                    insert_at(&mut world.groups, idx, node, "индекс пустышки")?;
+                }
+            }
+            Command::GroupDelete { idx, ref node } => {
+                if undo {
+                    insert_at(&mut world.groups, idx, node, "индекс пустышки")?;
+                } else {
+                    remove_at(&mut world.groups, idx, "индекс пустышки")?;
+                }
+            }
+            Command::CameraAdd { idx, ref node } => {
+                if undo {
+                    remove_at(&mut world.cameras, idx, "индекс камеры")?;
+                } else {
+                    insert_at(&mut world.cameras, idx, node, "индекс камеры")?;
+                }
+            }
+            Command::CameraDelete { idx, ref node } => {
+                if undo {
+                    insert_at(&mut world.cameras, idx, node, "индекс камеры")?;
+                } else {
+                    remove_at(&mut world.cameras, idx, "индекс камеры")?;
+                }
+            }
+            _ => unreachable!("is_structural отсёк чужие варианты"),
+        }
+        Ok(())
+    })();
+    Some(result)
+}
+
+/// Правки-графы: снапшоты текста ассета по rel-пути. None — не её вариант.
+fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(), String>> {
+    let is_graph = matches!(
+        *cmd,
+        Command::ShaderGraph { .. } | Command::BehaviorGraph { .. }
+    );
+    if !is_graph {
+        return None;
+    }
+    let result = (|| -> Result<(), String> {
+        match *cmd {
+            Command::ShaderGraph { ref rel, ref before, ref after } => {
+                world.store_shader_graph(rel, if undo { before } else { after })?;
+            }
+            Command::BehaviorGraph { ref rel, ref before, ref after } => {
+                world.store_behavior_graph(rel, if undo { before } else { after })?;
+            }
+            _ => unreachable!("is_graph отсёк чужие варианты"),
+        }
+        Ok(())
+    })();
+    Some(result)
+}
+
+/// Команды префабов (этап 14b). None — не её вариант.
+fn apply_prefab(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(), String>> {
+    let is_prefab = matches!(
+        *cmd,
+        Command::PatchEdit { .. } | Command::PrefabStructural { .. }
+    );
+    if !is_prefab {
+        return None;
+    }
+    let result = (|| -> Result<(), String> {
+        match *cmd {
+            Command::PatchEdit {
+                slot,
+                ref before,
+                ref after,
+                instance,
+                ref patches_before,
+                ref patches_after,
+            } => {
+                world.set_entity(slot, if undo { before.clone() } else { after.clone() });
+                let Some(inst) = world.prefab_instances.get_mut(instance) else {
+                    return Err("инстанс префаба не найден".into());
+                };
+                inst.patches = if undo { patches_before.clone() } else { patches_after.clone() };
+            }
+            Command::PrefabStructural {
+                ref inserts,
+                ref removes,
+                ref instances_before,
+                ref instances_after,
+            } => {
+                let (first, second, target) = if undo {
+                    // Undo: снять вставленное (в обратном порядке), вернуть
+                    // удалённое (в обратном порядке списку — исходные
+                    // индексы), откатить список инстансов.
+                    (inserts, removes, instances_before)
+                } else {
+                    // Redo: снять удалённое (в порядке списка), вставить
+                    // вставленное, применить список инстансов.
+                    (removes, inserts, instances_after)
+                };
+                for (slot, _) in first.iter() {
+                    world.remove_entity(*slot);
+                }
+                for (slot, value) in second.iter().rev() {
+                    world.insert_entity(*slot, value.clone());
+                }
+                world.prefab_instances = target.clone();
+                world.rebuild_prefab_links();
+            }
+            _ => unreachable!("is_prefab отсёк чужие варианты"),
+        }
+        Ok(())
+    })();
+    Some(result)
+}
+
+/// Правки-замены (было → стало) и глобальные настройки. Замыкающий
+/// обработчик: его вариант — любой не попавший в семейства выше.
+fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
     match *cmd {
         Command::Edit { idx, ref before, ref after } => {
-            let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
-            *slot = if undo { before.clone() } else { after.clone() };
+            replace_at(&mut world.instances, idx, before, after, "индекс", undo)?
         }
         Command::Light { idx, ref before, ref after } => {
-            let slot = world.lights.get_mut(idx).ok_or("огонь вне сцены")?;
-            *slot = if undo { before.clone() } else { after.clone() };
+            replace_at(&mut world.lights, idx, before, after, "огонь", undo)?
         }
         Command::Decal { idx, ref before, ref after } => {
-            let slot = world.decals.get_mut(idx).ok_or("декаль вне сцены")?;
-            *slot = if undo { *before } else { *after };
+            replace_at(&mut world.decals, idx, before, after, "декаль", undo)?
         }
-        Command::LightAdd { idx, ref light } => {
-            if undo {
-                if idx >= world.lights.len() {
-                    return Err("индекс огня вне сцены".into());
-                }
-                world.lights.remove(idx);
-            } else if idx > world.lights.len() {
-                return Err("индекс огня вне сцены".into());
-            } else {
-                world.lights.insert(idx, light.clone());
-            }
+        Command::Emitter { idx, ref before, ref after } => {
+            replace_at(&mut world.emitters, idx, before, after, "эмиттер", undo)?
         }
-        Command::DecalAdd { idx, ref decal, id } => {
-            if undo {
-                if idx >= world.decals.len() {
-                    return Err("индекс декали вне сцены".into());
-                }
-                world.decals.remove(idx);
-                world.decal_ids.remove(idx);
-            } else if idx > world.decals.len() {
-                return Err("индекс декали вне сцены".into());
-            } else {
-                world.decals.insert(idx, *decal);
-                world.decal_ids.insert(idx, id);
-            }
+        Command::Particles { idx, ref before, ref after } => {
+            replace_at(&mut world.particles, idx, before, after, "частицы", undo)?
+        }
+        Command::Group { idx, ref before, ref after } => {
+            replace_at(&mut world.groups, idx, before, after, "пустышка", undo)?
+        }
+        Command::Camera { idx, ref before, ref after } => {
+            replace_at(&mut world.cameras, idx, before, after, "камера", undo)?
         }
         Command::Sun { ref before, ref after } => {
             world.sun = if undo { *before } else { *after };
@@ -156,18 +392,17 @@ pub(crate) fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Res
             world.ambient_sky = if undo { sky_before } else { sky_after };
             world.ambient_ground = if undo { ground_before } else { ground_after };
         }
-        Command::PostParams { uid, ref before, ref after } => {
-            let map = if undo { before.clone() } else { after.clone() };
-            world.post_sg_params.insert(uid, map);
-            world.touch();
+        Command::AudioSettings { ref before, ref after } => {
+            world.audio = if undo { before.clone() } else { after.clone() };
         }
         Command::PostStack { ref before, ref after } => {
             world.post_graph_uids = if undo { before.clone() } else { after.clone() };
             world.touch();
         }
-        Command::Emitter { idx, ref before, ref after } => {
-            let slot = world.emitters.get_mut(idx).ok_or("эмиттер вне сцены")?;
-            *slot = if undo { before.clone() } else { after.clone() };
+        Command::PostParams { uid, ref before, ref after } => {
+            let map = if undo { before.clone() } else { after.clone() };
+            world.post_sg_params.insert(uid, map);
+            world.touch();
         }
         Command::ShaderAssign { idx, before, after } => {
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
@@ -179,191 +414,8 @@ pub(crate) fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Res
             slot.behavior_graph = if undo { before } else { after };
             world.touch();
         }
-        Command::BehaviorGraph { ref rel, ref before, ref after } => {
-            world.store_behavior_graph(rel, if undo { before } else { after })?;
-        }
-        Command::ShaderGraph { ref rel, ref before, ref after } => {
-            world.store_shader_graph(rel, if undo { before } else { after })?;
-        }
-        Command::EmitterAdd { idx, ref emitter } => {
-            if undo {
-                if idx >= world.emitters.len() {
-                    return Err("индекс эмиттера вне сцены".into());
-                }
-                world.emitters.remove(idx);
-            } else if idx > world.emitters.len() {
-                return Err("индекс эмиттера вне сцены".into());
-            } else {
-                world.emitters.insert(idx, emitter.clone());
-            }
-        }
-        Command::Batch { ref cmds } => {
-            if undo {
-                for c in cmds.iter().rev() {
-                    apply_command(world, c, true)?;
-                }
-            } else {
-                for c in cmds {
-                    apply_command(world, c, false)?;
-                }
-            }
-        }
-        Command::Particles { idx, ref before, ref after } => {
-            let slot = world.particles.get_mut(idx).ok_or("частицы вне сцены")?;
-            *slot = if undo { before.clone() } else { after.clone() };
-        }
-        Command::ParticlesAdd { idx, ref node } => {
-            if undo {
-                if idx >= world.particles.len() {
-                    return Err("индекс частиц вне сцены".into());
-                }
-                world.particles.remove(idx);
-            } else if idx > world.particles.len() {
-                return Err("индекс частиц вне сцены".into());
-            } else {
-                world.particles.insert(idx, node.clone());
-            }
-        }
-        Command::ParticlesDelete { idx, ref node } => {
-            if undo {
-                if idx > world.particles.len() {
-                    return Err("индекс частиц вне сцены".into());
-                }
-                world.particles.insert(idx, node.clone());
-            } else if idx >= world.particles.len() {
-                return Err("индекс частиц вне сцены".into());
-            } else {
-                world.particles.remove(idx);
-            }
-        }
-        Command::Group { idx, ref before, ref after } => {
-            let slot = world.groups.get_mut(idx).ok_or("пустышка вне сцены")?;
-            *slot = if undo { before.clone() } else { after.clone() };
-        }
-        Command::GroupAdd { idx, ref node } => {
-            if undo {
-                if idx >= world.groups.len() {
-                    return Err("индекс пустышки вне сцены".into());
-                }
-                world.groups.remove(idx);
-            } else if idx > world.groups.len() {
-                return Err("индекс пустышки вне сцены".into());
-            } else {
-                world.groups.insert(idx, node.clone());
-            }
-        }
-        Command::GroupDelete { idx, ref node } => {
-            if undo {
-                if idx > world.groups.len() {
-                    return Err("индекс пустышки вне сцены".into());
-                }
-                world.groups.insert(idx, node.clone());
-            } else if idx >= world.groups.len() {
-                return Err("индекс пустышки вне сцены".into());
-            } else {
-                world.groups.remove(idx);
-            }
-        }
-        Command::Camera { idx, ref before, ref after } => {
-            let slot = world.cameras.get_mut(idx).ok_or("камера вне сцены")?;
-            *slot = if undo { before.clone() } else { after.clone() };
-        }
-        Command::CameraAdd { idx, ref node } => {
-            if undo {
-                if idx >= world.cameras.len() {
-                    return Err("индекс камеры вне сцены".into());
-                }
-                world.cameras.remove(idx);
-            } else if idx > world.cameras.len() {
-                return Err("индекс камеры вне сцены".into());
-            } else {
-                world.cameras.insert(idx, node.clone());
-            }
-        }
-        Command::CameraDelete { idx, ref node } => {
-            if undo {
-                if idx > world.cameras.len() {
-                    return Err("индекс камеры вне сцены".into());
-                }
-                world.cameras.insert(idx, node.clone());
-            } else if idx >= world.cameras.len() {
-                return Err("индекс камеры вне сцены".into());
-            } else {
-                world.cameras.remove(idx);
-            }
-        }
-        Command::AudioSettings { ref before, ref after } => {
-            world.audio = if undo { before.clone() } else { after.clone() };
-        }
-        Command::Add { idx, ref obj } => {
-            if undo {
-                if idx >= world.instances.len() {
-                    return Err("индекс вне сцены".into());
-                }
-                world.instances.remove(idx);
-            } else if idx > world.instances.len() {
-                return Err("индекс вне сцены".into());
-            } else {
-                world.instances.insert(idx, obj.clone());
-            }
-        }
-        Command::Delete { idx, ref obj } => {
-            if undo {
-                if idx > world.instances.len() {
-                    return Err("индекс вне сцены".into());
-                }
-                world.instances.insert(idx, obj.clone());
-            } else if idx >= world.instances.len() {
-                return Err("индекс вне сцены".into());
-            } else {
-                world.instances.remove(idx);
-            }
-        }
-        Command::PatchEdit {
-            slot,
-            ref before,
-            ref after,
-            instance,
-            ref patches_before,
-            ref patches_after,
-        } => {
-            world.set_entity(slot, if undo { before.clone() } else { after.clone() });
-            if let Some(inst) = world.prefab_instances.get_mut(instance) {
-                inst.patches = if undo { patches_before.clone() } else { patches_after.clone() };
-            } else {
-                return Err("инстанс префаба не найден".into());
-            }
-        }
-        Command::PrefabStructural {
-            ref inserts,
-            ref removes,
-            ref instances_before,
-            ref instances_after,
-        } => {
-            let (first, second, target) = if undo {
-                // Undo: снять вставленное (в обратном порядке), вернуть
-                // удалённое (в обратном порядке списку — исходные индексы),
-                // откатить список инстансов.
-                (inserts, removes, instances_before)
-            } else {
-                // Redo: снять удалённое (в порядке списка), вставить
-                // вставленное, применить список инстансов.
-                (removes, inserts, instances_after)
-            };
-            for (slot, _) in first.iter() {
-                world.remove_entity(*slot);
-            }
-            for (slot, value) in second.iter().rev() {
-                world.insert_entity(*slot, value.clone());
-            }
-            world.prefab_instances = target.clone();
-            world.rebuild_prefab_links();
-        }
+        _ => unreachable!("все варианты Command разобраны семействами"),
     }
-    // Иерархия (этап 10): восстановленные/сдвинутые объекты получают свежие
-    // мировые матрицы из local — дети едут за восстановленным родителем.
-    world.recompute_hierarchy();
-    world.touch();
     Ok(())
 }
 
@@ -377,7 +429,6 @@ pub(crate) fn mesh_name_ru(mesh: &str) -> &'static str {
     }
 }
 
-
 impl EditorSession {
     /// Обычная команда (структурная): история вперёд, redo сбрасывается.
     pub(crate) fn push(&mut self, cmd: Command) {
@@ -385,23 +436,38 @@ impl EditorSession {
         self.redo.clear();
     }
 
-    /// Правка объекта с ПОГЛОЩЕНИЕМ непрерывной цепочки: драг гизмо и
-    /// ползунки инспектора меняют объект каждый кадр — без слияния история
-    /// захлёбывается микрокомандами. Признак цепочки: та же правка «стало»
-    /// совпадает с «было» следующего шага (индекс, имя, трансформ).
-    pub(crate) fn push_edit(&mut self, idx: usize, before: WorldObject, after: WorldObject) {
-        if let Some(Command::Edit { idx: last_idx, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_idx == idx
-                && last_after.name == before.name
-                && last_after.instance.transform == before.instance.transform
-            {
-                *last_after = after;
+    /// Слияние непрерывной цепочки правок (ползунки/драги меняют объект
+    /// каждый кадр — без слияния история захлёбывается микрокомандами).
+    /// Единый протокол: если последняя команда истории — та же правка
+    /// (`is_same`), её «стало» правится на месте (`replace_after`); иначе
+    /// добавляется новая (`make`), redo сбрасывается.
+    fn merge_push(
+        &mut self,
+        is_same: impl FnOnce(&Command) -> bool,
+        replace_after: impl FnOnce(&mut Command),
+        make: impl FnOnce() -> Command,
+    ) {
+        if let Some(last) = self.undo.last_mut() {
+            if is_same(last) {
+                replace_after(last);
                 return;
             }
         }
-        self.push(Command::Edit { idx, before, after });
+        self.push(make());
+    }
+
+    /// Правка объекта с поглощением цепочки. Признак цепочки: тот же индекс
+    /// И непрерывность содержимого («стало» прошлой команды == «было» новой
+    /// по имени и трансформу).
+    pub(crate) fn push_edit(&mut self, idx: usize, before: WorldObject, after: WorldObject) {
+        self.merge_push(
+            |c| matches!(c, Command::Edit { idx: last_idx, after: last_after, .. }
+                if *last_idx == idx
+                    && last_after.name == before.name
+                    && last_after.instance.transform == before.instance.transform),
+            |c| if let Command::Edit { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::Edit { idx, before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Правка огня с поглощением непрерывной цепочки (ползунки кадр за
@@ -412,111 +478,87 @@ impl EditorSession {
             PointLight { pulse: 1.0, ..before },
             PointLight { pulse: 1.0, ..after },
         );
-        if let Some(Command::Light { idx: last_idx, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_idx == idx {
-                *last_after = after;
-                return;
-            }
-        }
-        self.push(Command::Light { idx, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::Light { idx: last_idx, .. } if *last_idx == idx),
+            |c| if let Command::Light { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::Light { idx, before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Правка декали с поглощением непрерывной цепочки (этап 26, гизмо и
     /// «Сведения»): слияние по индексу, как у огней.
     pub(crate) fn push_decal(&mut self, idx: usize, id: u64, before: DecalSnapshot, after: DecalSnapshot) {
         let _ = id; // id декали правками не меняется, в команду не входит
-        if let Some(Command::Decal { idx: last_idx, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_idx == idx {
-                *last_after = after;
-                return;
-            }
-        }
-        self.push(Command::Decal { idx, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::Decal { idx: last_idx, .. } if *last_idx == idx),
+            |c| if let Command::Decal { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::Decal { idx, before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Правка камеры с поглощением непрерывной цепочки (ползунки fov и пр.).
     pub(crate) fn push_camera(&mut self, idx: usize, before: CameraNode, after: CameraNode) {
-        if let Some(Command::Camera { idx: last_idx, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_idx == idx {
-                *last_after = after;
-                return;
-            }
-        }
-        self.push(Command::Camera { idx, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::Camera { idx: last_idx, .. } if *last_idx == idx),
+            |c| if let Command::Camera { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::Camera { idx, before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Правка солнца с поглощением непрерывной цепочки.
     pub(crate) fn push_sun(&mut self, before: DirectionalSnapshot, after: DirectionalSnapshot) {
-        if let Some(Command::Sun { after: last_after, .. }) = self.undo.last_mut() {
-            *last_after = after;
-            return;
-        }
-        self.push(Command::Sun { before, after });
+        self.merge_push(
+            |c| matches!(c, Command::Sun { .. }),
+            |c| if let Command::Sun { after: last_after, .. } = c { *last_after = after; },
+            || Command::Sun { before, after },
+        );
     }
 
     /// Правка заполняющего света с поглощением непрерывной цепочки.
     pub(crate) fn push_ambient(&mut self, sky_before: Vec3, sky_after: Vec3, ground_before: Vec3, ground_after: Vec3) {
-        if let Some(Command::Ambient { sky_after: last_sky, ground_after: last_ground, .. }) =
-            self.undo.last_mut()
-        {
-            *last_sky = sky_after;
-            *last_ground = ground_after;
-            return;
-        }
-        self.push(Command::Ambient {
-            sky_before,
-            sky_after,
-            ground_before,
-            ground_after,
-        });
+        self.merge_push(
+            |c| matches!(c, Command::Ambient { .. }),
+            |c| if let Command::Ambient { sky_after: last_sky, ground_after: last_ground, .. } = c {
+                *last_sky = sky_after;
+                *last_ground = ground_after;
+            },
+            || Command::Ambient {
+                sky_before,
+                sky_after,
+                ground_before,
+                ground_after,
+            },
+        );
     }
 
     /// Правка эмиттера звука с поглощением непрерывной цепочки (этап 11c).
     pub(crate) fn push_emitter(&mut self, idx: usize, before: AudioEmitter, after: AudioEmitter) {
-        if let Some(Command::Emitter { idx: last_idx, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_idx == idx {
-                *last_after = after;
-                return;
-            }
-        }
-        self.push(Command::Emitter { idx, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::Emitter { idx: last_idx, .. } if *last_idx == idx),
+            |c| if let Command::Emitter { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::Emitter { idx, before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Правка партикл-системы с поглощением непрерывной цепочки (этап 17).
     /// Кривые тянут много микроправок — слияние по индексу без сравнения
     /// содержимого (как push_light).
     pub(crate) fn push_particles(&mut self, idx: usize, before: ParticlesNode, after: ParticlesNode) {
-        if let Some(Command::Particles { idx: last_idx, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_idx == idx {
-                *last_after = after;
-                return;
-            }
-        }
-        self.push(Command::Particles { idx, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::Particles { idx: last_idx, .. } if *last_idx == idx),
+            |c| if let Command::Particles { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::Particles { idx, before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Назначение шейдер-графа материалу с поглощением цепочки (SG5):
     /// драги на тот же объект сливаются в одну команду.
     pub(crate) fn push_shader_assign(&mut self, idx: usize, before: u64, after: u64) {
-        if let Some(Command::ShaderAssign { idx: last_idx, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_idx == idx {
-                *last_after = after;
-                return;
-            }
-        }
-        self.push(Command::ShaderAssign { idx, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::ShaderAssign { idx: last_idx, .. } if *last_idx == idx),
+            |c| if let Command::ShaderAssign { after: last_after, .. } = c { *last_after = after; },
+            || Command::ShaderAssign { idx, before, after },
+        );
     }
 
     /// Назначение скрипта с merge подряд идущих правок одной сущности.
@@ -526,15 +568,11 @@ impl EditorSession {
         before: Option<u64>,
         after: Option<u64>,
     ) {
-        if let Some(Command::BehaviorAssign { idx: last_idx, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_idx == idx {
-                *last_after = after;
-                return;
-            }
-        }
-        self.push(Command::BehaviorAssign { idx, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::BehaviorAssign { idx: last_idx, .. } if *last_idx == idx),
+            |c| if let Command::BehaviorAssign { after: last_after, .. } = c { *last_after = after; },
+            || Command::BehaviorAssign { idx, before, after },
+        );
     }
 
     /// Вешает визуальный скрипт на сущность (uid None — снять).
@@ -554,28 +592,20 @@ impl EditorSession {
     /// Правка шейдер-графа с поглощением цепочки (SG6): последовательные
     /// правки одного ассета сливаются в одну команду.
     pub(crate) fn push_shader_graph(&mut self, rel: String, before: String, after: String) {
-        if let Some(Command::ShaderGraph { rel: last_rel, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_rel == rel {
-                *last_after = after;
-                return;
-            }
-        }
-        self.push(Command::ShaderGraph { rel, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::ShaderGraph { rel: last_rel, .. } if *last_rel == rel),
+            |c| if let Command::ShaderGraph { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::ShaderGraph { rel: rel.clone(), before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Правка визуального скрипта с merge подряд идущих правок одного .geb.
     pub(crate) fn push_behavior_graph(&mut self, rel: String, before: String, after: String) {
-        if let Some(Command::BehaviorGraph { rel: last_rel, after: last_after, .. }) =
-            self.undo.last_mut()
-        {
-            if *last_rel == rel {
-                *last_after = after;
-                return;
-            }
-        }
-        self.push(Command::BehaviorGraph { rel, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::BehaviorGraph { rel: last_rel, .. } if *last_rel == rel),
+            |c| if let Command::BehaviorGraph { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::BehaviorGraph { rel: rel.clone(), before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Назначить шейдер-граф объекту (SG5): cmd + touch.
@@ -596,16 +626,13 @@ impl EditorSession {
     /// Как у солнца: сливается с последней командой настроек независимо
     /// от вклинившихся правок эмиттеров.
     pub(crate) fn push_audio(&mut self, before: AudioSettings, after: AudioSettings) {
-        if let Some(Command::AudioSettings { after: last_after, .. }) = self.undo.last_mut() {
-            *last_after = after;
-            return;
-        }
-        self.push(Command::AudioSettings { before, after });
+        self.merge_push(
+            |c| matches!(c, Command::AudioSettings { .. }),
+            |c| if let Command::AudioSettings { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::AudioSettings { before: before.clone(), after: after.clone() },
+        );
     }
 
-    /// Правка пост-цепочки (SG7c): состав и порядок fullscreen-графов.
-    /// Один клик — одна команда (слитно с соседней, если это тоже стек —
-    /// последовательные правки списка схлопываются в одну).
     /// Оверрайды параметров пост-графа (SG9): непрерывные правки
     /// схлопываются в один шаг.
     pub fn push_post_params(
@@ -619,13 +646,16 @@ impl EditorSession {
             return;
         }
         world.set_post_sg_params(uid, after.clone());
-        if let Some(Command::PostParams { after: last_after, .. }) = self.undo.last_mut() {
-            *last_after = after;
-            return;
-        }
-        self.push(Command::PostParams { uid, before, after });
+        self.merge_push(
+            |c| matches!(c, Command::PostParams { .. }),
+            |c| if let Command::PostParams { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::PostParams { uid, before: before.clone(), after: after.clone() },
+        );
     }
 
+    /// Правка пост-цепочки (SG7c): состав и порядок fullscreen-графов.
+    /// Один клик — одна команда (слитно с соседней, если это тоже стек —
+    /// последовательные правки списка схлопываются в одну).
     pub fn push_post(&mut self, world: &mut World, after: Vec<u64>) {
         let before = world.post_graph_uids.clone();
         if before == after {
@@ -633,11 +663,11 @@ impl EditorSession {
         }
         world.post_graph_uids = after.clone();
         world.touch();
-        if let Some(Command::PostStack { after: last_after, .. }) = self.undo.last_mut() {
-            *last_after = after;
-            return;
-        }
-        self.push(Command::PostStack { before, after });
+        self.merge_push(
+            |c| matches!(c, Command::PostStack { .. }),
+            |c| if let Command::PostStack { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::PostStack { before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Добавить .gsg в конец пост-цепочки (SG7c; контекст-меню тайла).
