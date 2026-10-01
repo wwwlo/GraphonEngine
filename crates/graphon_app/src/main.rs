@@ -74,7 +74,7 @@ fn artifacts_path(name: &str) -> PathBuf {
 }
 
 /// Режим захвата курсора. Определяет, откуда брать дельты мыши.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Grab {
     /// Захвата нет.
     None,
@@ -115,6 +115,11 @@ struct App {
     /// обычный вращение камеры, выделение не трогается.
     click_origin: Option<(f64, f64)>,
     click_delta: f64,
+    /// Жест ПКМ (этап 30c): точка нажатия (прицел контекст-меню на release
+    /// без движения) и накопленный путь мыши за жест — тот же порог
+    /// CLICK_MAX_DELTA, что различает клик и рамку у ЛКМ.
+    rmb_press: Option<(f64, f64)>,
+    rmb_dragged: f64,
     /// Панорама камеры (этап 8): позиция курсора при зажатой средней
     /// кнопке — дельты CursorMoved едут в `World::pan_camera`.
     pan_last: Option<(f64, f64)>,
@@ -193,6 +198,8 @@ impl App {
             cursor_pos: None,
             click_origin: None,
             click_delta: 0.0,
+            rmb_press: None,
+            rmb_dragged: 0.0,
             pan_last: None,
             log_throttle: 0.0,
             show_coords: false,
@@ -712,7 +719,7 @@ impl ApplicationHandler for App {
         let win_size = self.settings.window.size;
         let mut attrs = Window::default_attributes()
             .with_title(
-                "GraphonEngine — редактор · ПКМ (удерживать): камера, ЛКМ: выбор, колесо: зум, СКМ: панорама, F: фокус, WASD: полёт, Esc: выход",
+                "GraphonEngine — редактор · ПКМ (удерживать): камера, ПКМ-клик: меню, ЛКМ: выбор, ЛКМ-рамка: мульти-выделение, колесо: зум, СКМ: панорама, F: фокус, WASD: полёт, Esc: выход",
             )
             .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]));
         if let Some([x, y]) = self.settings.window.pos {
@@ -779,7 +786,15 @@ impl ApplicationHandler for App {
         // до захвата камеры и хоткеев (клавиатура гейтится только при
         // фокусе ввода — см. editor.rs, Tab у игры свой).
         if let (Some(window), Some(editor)) = (self.window.as_ref(), self.editor.as_mut()) {
-            if editor.on_window_event(window, &event) {
+            let consumed = editor.on_window_event(window, &event);
+            graphon_app::input_trace::window_event(
+                Some(&editor.ctx),
+                &event,
+                consumed,
+                &format!("{:?}", self.grab),
+                self.world.playing,
+            );
+            if consumed {
                 return;
             }
         }
@@ -1165,11 +1180,20 @@ impl ApplicationHandler for App {
                     }
                     ElementState::Released => self.pan_last = None,
                 },
-                // ПКМ (удерживать) — вращение камеры (этап 8): захват при
-                // нажатии, освобождение при отпускании. Свободная камера
-                // наследует текущий ракурс при первом захвате.
+                // ПКМ (этап 30c): три состояния клика. Нажатие запоминает
+                // точку (прицел меню) и захватывает курсор; удержание с
+                // движением — орбита; отпускание с малой дельтой —
+                // контекст-меню объекта под курсором (как в Unity 6+).
                 MouseButton::Right => match state {
                     ElementState::Pressed => {
+                        // Точка клика — ДО захвата: Locked обнуляет cursor_pos.
+                        self.rmb_press = self.cursor_pos.or_else(|| {
+                            self.window.as_ref().map(|w| {
+                                let s = w.inner_size();
+                                (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                            })
+                        });
+                        self.rmb_dragged = 0.0;
                         if self.grab == Grab::None {
                             if let Some(window) = self.window.clone() {
                                 // Locked — основной путь (Windows); Confined — фолбэк.
@@ -1196,10 +1220,30 @@ impl ApplicationHandler for App {
                     }
                     ElementState::Released => {
                         if self.grab != Grab::None {
+                            // Клик без движения (порог как у ЛКМ-рамки) вне
+                            // Play — контекст-меню под точкой нажатия.
+                            if self.rmb_dragged <= CLICK_MAX_DELTA && !self.world.playing {
+                                if let (Some(editor), Some(window)) =
+                                    (&mut self.editor, self.window.clone())
+                                {
+                                    let size = window.inner_size();
+                                    let pos = self.rmb_press.map_or_else(
+                                        || ((size.width / 2) as f32, (size.height / 2) as f32),
+                                        |(x, y)| (x as f32, y as f32),
+                                    );
+                                    editor.session.open_context_menu(
+                                        &mut self.world,
+                                        pos,
+                                        (size.width, size.height),
+                                    );
+                                }
+                            }
                             if let Some(window) = self.window.clone() {
                                 Self::release_cursor(&window, self);
                             }
                         }
+                        self.rmb_press = None;
+                        self.rmb_dragged = 0.0;
                     }
                 },
                 // ЛКМ — только жест выбора: короткий клик выбирает объект
@@ -1261,8 +1305,9 @@ impl ApplicationHandler for App {
                 _ => {}
             },
             // Колесо — приближение/отдаление вдоль взгляда (этап 8). Над
-            // окном UI колесо съедается egui (гейт выше). В Play колесо —
-            // геймплей-событие (позже оружие), камера не зумится.
+            // панелями колесо гейтится (ui_rects, этап 30b), над вьюпортом
+            // доходит всегда. В Play колесо — геймплей-событие, камера
+            // не зумится.
             WindowEvent::MouseWheel { delta, .. } => {
                 if !self.world.playing {
                     let units = match delta {
@@ -1317,6 +1362,8 @@ impl ApplicationHandler for App {
                         self.mouse_delta.0 += dx;
                         self.mouse_delta.1 += dy;
                         self.click_delta += dx.abs() + dy.abs();
+                        // Путь жеста ПКМ (клик vs орбита, этап 30c).
+                        self.rmb_dragged += dx.abs() + dy.abs();
                     }
                     self.cursor_last = Some((position.x, position.y));
                 }
@@ -1342,6 +1389,8 @@ impl ApplicationHandler for App {
             self.mouse_delta.0 += dx;
             self.mouse_delta.1 += dy;
             self.click_delta += dx.abs() + dy.abs();
+            // Путь жеста ПКМ (клик vs орбита, этап 30c).
+            self.rmb_dragged += dx.abs() + dy.abs();
         }
     }
 }

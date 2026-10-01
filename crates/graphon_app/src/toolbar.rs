@@ -8,9 +8,14 @@ use crate::world::World;
 
 const HINT: &str = "идёт игра: WASD+мышь (ПКМ), Esc — выход";
 
-/// Кнопка «Играть/Стоп» по центру верхней полосы экрана.
-pub fn toolbar_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    egui::Panel::top("play_toolbar")
+/// Кнопка «Играть/Стоп» по центру верхней полосы экрана. Возвращает
+/// прямоугольник панели (пойнты egui) — для гейта мыши ui_rects (30b).
+pub fn toolbar_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) -> Option<egui::Rect> {
+    let resp = egui::Panel::top("play_toolbar")
         .resizable(false)
         .exact_size(30.0)
         .show(ui, |ui| {
@@ -59,4 +64,5 @@ pub fn toolbar_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                 }
             });
         });
+    Some(resp.response.rect)
 }

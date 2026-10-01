@@ -218,9 +218,10 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     // иначе ScrollArea выталкивает его за нижний край).
     egui::Panel::bottom("outliner_footer").show(ui, |ui| {
         ui.horizontal(|ui| {
-            // Точка спавна — центр вьюпорта (физ. пиксели, кадр build()).
+            // Прицел спавна — центр вьюпорта (физ. px; add_* лучат через
+            // точку экрана, размер берут из browser.win_px).
             let (w, h) = session.browser.win_px;
-            let viewport_px = (w.max(1.0), h.max(1.0));
+            let viewport_px = (w.max(2.0) * 0.5, h.max(2.0) * 0.5);
             if ui.button("＋Куб").clicked() {
                 session.add_object(world, viewport_px, "cube");
             }

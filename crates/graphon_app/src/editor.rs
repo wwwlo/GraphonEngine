@@ -55,7 +55,8 @@ impl UiFrame {
 
 /// Панель редактора: egui-контекст + мост ввода winit.
 pub struct EditorUi {
-    ctx: Context,
+    /// egui-контекст (трасса ввода читает его гейты на событии).
+    pub ctx: Context,
     state: State,
     /// Мутируемое состояние сессии — отдельный структур: замыкание run_ui
     /// заимствует его ЦЕЛИКОМ (&mut session), не конфликтуя с self.ctx.
@@ -110,6 +111,14 @@ pub struct EditorSession {
     /// пикселях окна. Заполняет App в жесте ЛКМ, рисует editor,
     /// завершает finish_box_select на отпускании кнопки.
     pub box_select: Option<((f32, f32), (f32, f32))>,
+    /// Запрос контекст-меню вьюпорта (этап 30): точка клика в физических
+    /// пикселях и сущность под ней (None — пустота, меню создания).
+    /// Ставит App на release ПКМ без движения, рисует и снимает editor.
+    pub pending_context_menu: Option<((f32, f32), Option<EntitySlot>)>,
+    /// Прямоугольники Panel-поверхностей прошлого кадра (тулбар, доки) —
+    /// egui 0.36 панели не Area, гейт мыши над ними делает App
+    /// (этап 30b). Пойнты egui; наполняется в build, читает on_window_event.
+    pub ui_rects: Vec<egui::Rect>,
     /// Редактор шейдер-графов (SG6): открыт ли и какой ассет (.gsg rel).
     pub shader_editor_open: bool,
     pub shader_editing: Option<String>,
@@ -218,6 +227,8 @@ impl EditorUi {
                 extra_selected: Vec::new(),
                 copied: Vec::new(),
                 box_select: None,
+                pending_context_menu: None,
+                ui_rects: Vec::new(),
                 shader_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph"),
                 shader_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph") {
                     Some(String::new())
@@ -312,8 +323,36 @@ impl EditorUi {
                 self.session.browser.os_hover = false;
                 true
             }
+            // Мышь (этап 30b): правильная маршрутизация между egui и камерой.
+            // egui получает все события всегда (см. вызов State выше),
+            // consumed — только совет приложению. Правила:
+            //  · над тулбаром/док-панелью (ui_rects) — всё egui: панели не
+            //    Area, сам egui их не гейтит;
+            //  · ПКМ и колесо над вьюпортом — всегда камера: перехваты
+            //    egui-оверлеев (ловушка драга гизмо) не глотают орбиту/зум;
+            //  · ЛКМ над вьюпортом — как решил egui (драг ручек гизмо).
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => {
+                if self.pointer_over_panel() {
+                    true
+                } else if matches!(
+                    event,
+                    WindowEvent::MouseInput { button: winit::event::MouseButton::Right, .. }
+                ) || matches!(event, WindowEvent::MouseWheel { .. })
+                {
+                    false
+                } else {
+                    resp.consumed
+                }
+            }
             _ => resp.consumed,
         }
+    }
+
+    /// Курсор над Panel-поверхностью прошлого кадра (тулбар, доки).
+    fn pointer_over_panel(&self) -> bool {
+        self.ctx
+            .input(|i| i.pointer.latest_pos())
+            .is_some_and(|p| self.session.ui_rects.iter().any(|r| r.contains(p)))
     }
 
     /// Кадр UI: панель → FullOutput → треугольники. Вызывается каждый кадр
@@ -391,6 +430,10 @@ impl EditorUi {
         crate::content_browser::drain_os_drops(world, session);
 
         let full = self.ctx.run_ui(raw, |ctx| {
+            // Гейт мыши (30b): список поверхностей текущего кадра. Читатель
+            // on_window_event видит rect'ы прошлого кадра — стандартный
+            // для egui лаг в один кадр.
+            session.ui_rects.clear();
             // Файлы висят над окном — рамка-подсказка (DB2).
             if session.browser.os_hover {
                 crate::content_browser::os_drop_overlay(ctx, &session.browser);
@@ -400,7 +443,9 @@ impl EditorUi {
             }
             // Верхний тулбар (этап 28): кнопка Играть/Стоп по центру. Первым
             // среди панелей — резервирует верхнюю полосу до доков.
-            crate::toolbar::toolbar_ui(ctx, world, session);
+            if let Some(rect) = crate::toolbar::toolbar_ui(ctx, world, session) {
+                session.ui_rects.push(rect);
+            }
             // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
             session.browser.win_px = win_px;
             // ── Док-блок (этап 29): ТОЛЬКО прикреплённые панели, строго
@@ -420,6 +465,26 @@ impl EditorUi {
             let shader_rect =
                 crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
             let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
+            // Все док-площади — в гейт мыши (30b): клики по ним не должны
+            // доставаться камере.
+            for rect in [
+                _browser_rect,
+                details_rect,
+                outliner_rect,
+                main_rect,
+                history_rect,
+                lights_rect,
+                sound_rect,
+                anim_rect,
+                particles_rect,
+                shader_rect,
+                behavior_rect,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                session.ui_rects.push(rect);
+            }
             // Угловые иконки-переключатели — ПОСЛЕ всех панелей: Area
             // поверх панели забирает клики в своём углу.
             crate::outliner::toggle_ui(ctx, session);
@@ -455,8 +520,11 @@ impl EditorUi {
             if let Some(((x0, y0), (x1, y1))) = session.box_select {
                 if let Some(screen) = ctx.input(|i| i.raw.screen_rect) {
                     let ppp = ctx.pixels_per_point();
+                    // Сквозная painter-область: рамка не должна глотать
+                    // release жеста, дорисовавшегося над egui (этап 30а).
                     egui::Area::new(egui::Id::new("editor_box_select"))
                         .fixed_pos(screen.min)
+                        .interactable(false)
                         .show(ctx, |ui| {
                             let p = ui.painter_at(screen);
                             let rect = egui::Rect::from_min_max(
@@ -495,10 +563,16 @@ impl EditorUi {
             // пре/пост-логика сохранения общая.
             crate::shader_graph_panel::show(ctx, world, session, &previews);
             crate::behavior_panel::show(ctx, world, session);
+            // Контекст-меню вьюпорта (этап 30d): поверх всего, запрос от
+            // App (ПКМ-клик без движения).
+            context_menu_ui(ctx, world, session);
             // (Плавающий инспектор (этап 3) заменён док-панелью
             // «Сведения» слева — см. details.rs.)
         });
 
+        // Трасса ввода (этап 30): список видимых Area прошлого кадра —
+        // видно перехватчиков, которых нет на картинке.
+        crate::input_trace::dump_areas(&self.ctx);
         self.state.handle_platform_output(window, full.platform_output);
         self.wants_keyboard_prev = self.ctx.egui_wants_keyboard_input();
         let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
@@ -569,6 +643,193 @@ fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
         if pin_overlay_ui(ui, "pin_main", rect, false, "Прикрепить «GraphonEngine» (левый док)", 52.0) {
             session.main_docked = true;
         }
+    }
+}
+
+// ─── Контекст-меню вьюпорта (этап 30d) ───────────────────────────────────
+
+/// Меню по ПКМ-клику во вьюпорте (как в Unity 6+): над сущностью —
+/// операции выделенного (фокус, копипаст, дублирование, удаление,
+/// прикрепление, префаб), над пустотой — вставка и создание примитивов
+/// в точке клика. Запрос ставит App (release ПКМ без движения,
+/// open_context_menu), меню рисуется в кадре build поверх всего.
+fn context_menu_ui(ctx: &egui::Context, world: &mut World, session: &mut EditorSession) {
+    let Some(((px, py), target)) = session.pending_context_menu else {
+        return;
+    };
+    let ppp = ctx.pixels_per_point();
+    let mut chosen = false;
+    let resp = egui::Area::new(egui::Id::new("editor_context_menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(px / ppp, py / ppp))
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(210.0);
+                match target {
+                    Some(slot) => entity_menu(ui, world, session, slot, &mut chosen),
+                    None => empty_menu(ui, world, session, (px, py), &mut chosen),
+                }
+            });
+        });
+    // Клик ЛКМ мимо меню закрывает. ПКМ мимо не закрывает: App переоткроет
+    // меню в новой точке (перенос, как в Unity).
+    let miss = ctx.input(|i| {
+        let in_rect = i
+            .pointer
+            .interact_pos()
+            .is_some_and(|p| resp.response.rect.contains(p));
+        i.pointer.button_clicked(egui::PointerButton::Primary) && !in_rect
+    });
+    if chosen || miss {
+        session.pending_context_menu = None;
+    }
+}
+
+/// Раздел сущности. Пункты сначала якорят цель (select_entity_slot) —
+/// команды копипаста/дублирования/удаления работают с якорем; каждая
+/// операция пишет свою undo-запись как из аутлайнера.
+fn entity_menu(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    slot: EntitySlot,
+    chosen: &mut bool,
+) {
+    ui.label(egui::RichText::new(world.entity_name(slot)).weak());
+    ui.separator();
+    // Фокус — только у мешей (bounds есть только у инстансов).
+    if let EntitySlot::Object(i) = slot {
+        if ui.button("Фокус (F)").clicked() {
+            if let Some((center, radius)) = world.instance_bounds(i) {
+                world.focus_camera_on(center, radius);
+            }
+            *chosen = true;
+        }
+    }
+    if ui.button("Копировать (Ctrl+C)").clicked() {
+        session.select_entity_slot(slot);
+        session.copy_selected(world);
+        *chosen = true;
+    }
+    if ui.button("Вставить (Ctrl+V)").clicked() {
+        session.paste_clipboard(world);
+        *chosen = true;
+    }
+    if ui.button("Дублировать (Ctrl+D)").clicked() {
+        session.select_entity_slot(slot);
+        session.duplicate_selected(world);
+        *chosen = true;
+    }
+    if ui.button("Удалить (Del)").clicked() {
+        session.select_entity_slot(slot);
+        session.delete_selected(world);
+        *chosen = true;
+    }
+    ui.separator();
+    // Прикрепление — как в аутлайнере: объекты и пустышки, цель под
+    // текущий якорь (или в корень).
+    let node = match slot {
+        EntitySlot::Object(i) => world.instances.get(i).map(|o| (o.id, o.parent)),
+        EntitySlot::Group(i) => world.groups.get(i).map(|g| (g.id, g.parent)),
+        _ => None,
+    };
+    if let Some((id, parent)) = node {
+        let anchor = session.anchor_id(world).filter(|a| *a != id);
+        if ui
+            .add_enabled(anchor.is_some(), egui::Button::new("Прикрепить к выделенному"))
+            .clicked()
+        {
+            let res = match slot {
+                EntitySlot::Object(i) => world.set_parent(i, anchor),
+                EntitySlot::Group(i) => world.set_parent_group(i, anchor),
+                _ => Ok(()),
+            };
+            if let Err(e) = &res {
+                log::warn!("{e}");
+            }
+            *chosen |= res.is_ok();
+        }
+        if ui
+            .add_enabled(parent.is_some(), egui::Button::new("Открепить в корень"))
+            .clicked()
+        {
+            let res = match slot {
+                EntitySlot::Object(i) => world.set_parent(i, None),
+                EntitySlot::Group(i) => world.set_parent_group(i, None),
+                _ => Ok(()),
+            };
+            if let Err(e) = &res {
+                log::warn!("{e}");
+            }
+            *chosen |= res.is_ok();
+        }
+    }
+    // Инстанс префаба (14b): вернуть ноду к шаблону.
+    let prefab = match slot {
+        EntitySlot::Object(i) => world.instances.get(i).map(|o| o.id),
+        EntitySlot::Group(i) => world.groups.get(i).map(|g| g.id),
+        _ => None,
+    }
+    .is_some_and(|id| world.link_of(id).is_some());
+    if prefab {
+        ui.separator();
+        if ui.button("Вернуть из префаба").clicked() {
+            session.revert_entity(world, slot);
+            *chosen = true;
+        }
+    }
+}
+
+/// Раздел пустоты: вставка и создание в точке клика (луч через пиксель —
+/// те же функции, что у футера «Иерархии», только прицел — курсор).
+fn empty_menu(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    at_px: (f32, f32),
+    chosen: &mut bool,
+) {
+    ui.label(egui::RichText::new("Сцена").weak());
+    ui.separator();
+    if ui.button("Вставить (Ctrl+V)").clicked() {
+        session.paste_clipboard(world);
+        *chosen = true;
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("Создать").weak());
+    if ui.button("Куб").clicked() {
+        session.add_object(world, at_px, "cube");
+        *chosen = true;
+    }
+    if ui.button("Сфера").clicked() {
+        session.add_object(world, at_px, "sphere");
+        *chosen = true;
+    }
+    if ui.button("Пол").clicked() {
+        session.add_object(world, at_px, "plane");
+        *chosen = true;
+    }
+    if ui.button("Пустышка").clicked() {
+        session.add_group(world, at_px);
+        *chosen = true;
+    }
+    if ui.button("Камера").clicked() {
+        session.add_camera(world, at_px);
+        *chosen = true;
+    }
+    if ui.button("Свет").clicked() {
+        session.add_light(world, at_px);
+        *chosen = true;
+    }
+    if ui.button("Декаль").clicked() {
+        session.add_decal(world, at_px);
+        *chosen = true;
+    }
+    if ui.button("Частицы").clicked() {
+        let win = session.browser.win_px;
+        session.spawn_particles_at(world, at_px, (win.0.max(1.0) as u32, win.1.max(1.0) as u32));
+        *chosen = true;
     }
 }
 
@@ -2024,6 +2285,23 @@ impl EditorSession {
         }
     }
 
+    /// Выделена ли сущность с учётом мультиселекта (якорь ИЛИ
+    /// extra_selected) — подсветка значков рамкой (этап 30e: рамкой
+    /// подсвечивались только якорные).
+    pub fn is_slot_highlighted(&self, world: &World, slot: EntitySlot) -> bool {
+        if self.is_selected_slot(slot) {
+            return true;
+        }
+        // Мультиселект (25a) хранит только объекты, пустышки и камеры.
+        let id = match slot {
+            EntitySlot::Object(i) => world.instances.get(i).map(|o| o.id),
+            EntitySlot::Group(i) => world.groups.get(i).map(|g| g.id),
+            EntitySlot::Camera(i) => world.cameras.get(i).map(|c| c.id),
+            _ => None,
+        };
+        id.is_some_and(|id| self.extra_selected.contains(&id))
+    }
+
     /// Выбор сущности любого типа (значок, этап 26): якорь один — остальные
     /// шесть полей сбрасываются. Мультиселект не трогается (семантика
     /// клика по мешу).
@@ -2099,6 +2377,22 @@ impl EditorSession {
             .rev()
             .find(|(r, _)| r.contains(pt))
             .map(|(_, s)| *s)
+    }
+
+    /// Открыть контекст-меню вьюпорта (этап 30c): точка клика в физ. px,
+    /// цель — значок под курсором, иначе меш (CPU-проба), иначе None
+    /// (пустота — меню создания).
+    pub fn open_context_menu(
+        &mut self,
+        world: &World,
+        pos: (f32, f32),
+        win_px: (u32, u32),
+    ) {
+        let target = self.icon_hit_at(pos).or_else(|| {
+            let probe = world.probe(pos, win_px, FOV_DEG, NEAR, FAR);
+            probe.hit.then_some(EntitySlot::Object(probe.object_index))
+        });
+        self.pending_context_menu = Some((pos, target));
     }
 
     /// Слот сущности по стабильному id: поиск по всем пулам. id глобально
@@ -2280,11 +2574,14 @@ impl EditorSession {
     /// Спавн объекта в центр экрана (панель, старая точка входа).
     /// Создать пустышку (этап 20) в точке под прицелом (центр вьюпорта,
     /// луч в землю). Кнопка «+Пустышка» в футере «Иерархии».
-    pub fn add_group(&mut self, world: &mut World, viewport_px: (f32, f32)) {
-        let viewport_u32 = (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32);
+    /// Создать пустышку в точке прицела `at_px` (физ. px экрана; луч в
+    /// землю через `browser.win_px`). Кнопка «＋Пустышка» и контекст-меню.
+    /// Одна undo-команда ([`Command::GroupAdd`]), сущность выделяется.
+    pub fn add_group(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let win = self.browser.win_px;
         let (ro, rd) = world.screen_ray(
-            (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
-            viewport_u32,
+            at_px,
+            (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
             FOV_DEG,
             NEAR,
             FAR,
@@ -2310,14 +2607,14 @@ impl EditorSession {
         log::info!("пустышка «{}» создана", world.groups[idx].name);
     }
 
-    /// Создать камеру (этап 21a) в точке под прицелом: на уровне глаз 1.7
-    /// над землёй, взглядом на центр сцены (target редакторской камеры).
-    /// Кнопка «＋Камера» в футере «Иерархии». Одна undo-команда.
-    pub fn add_camera(&mut self, world: &mut World, viewport_px: (f32, f32)) {
-        let viewport_u32 = (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32);
+    /// Создать камеру (этап 21a) в точке прицела `at_px`: на уровне глаз
+    /// 1.7 над землёй, взглядом на центр сцены (target редакторской
+    /// камеры). Кнопка «＋Камера» и контекст-меню. Одна undo-команда.
+    pub fn add_camera(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let win = self.browser.win_px;
         let (ro, rd) = world.screen_ray(
-            (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
-            viewport_u32,
+            at_px,
+            (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
             FOV_DEG,
             NEAR,
             FAR,
@@ -2350,13 +2647,12 @@ impl EditorSession {
         log::info!("камера «{}» создана", world.cameras[idx].name);
     }
 
-    /// Точка на земле под прицелом (общий помощник спавна): пересечение
-    /// луча из центра вьюпорта с плоскостью y=0, иначе цель камеры.
-    fn ground_target(world: &World, viewport_px: (f32, f32)) -> Vec3 {
-        let viewport_u32 = (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32);
+    /// Точка на земле под прицелом `at_px` (общий помощник спавна):
+    /// пересечение луча через пиксель с плоскостью y=0, иначе цель камеры.
+    fn ground_target(world: &World, at_px: (f32, f32), win_px: (f32, f32)) -> Vec3 {
         let (ro, rd) = world.screen_ray(
-            (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
-            viewport_u32,
+            at_px,
+            (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
             FOV_DEG,
             NEAR,
             FAR,
@@ -2366,10 +2662,10 @@ impl EditorSession {
             .unwrap_or_else(|| world.camera_target)
     }
 
-    /// Создать точечный огонь (этап 24c) под прицелом, 1.8 м над землёй.
+    /// Создать точечный огонь (этап 24c) в точке прицела, 1.8 м над землёй.
     /// Одна undo-команда ([`Command::LightAdd`]).
-    pub fn add_light(&mut self, world: &mut World, viewport_px: (f32, f32)) {
-        let pos = Self::ground_target(world, viewport_px) + Vec3::Y * 1.8;
+    pub fn add_light(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let pos = Self::ground_target(world, at_px, self.browser.win_px) + Vec3::Y * 1.8;
         self.spawned += 1;
         let light = PointLight {
             id: crate::scene::new_scene_id(),
@@ -2389,11 +2685,11 @@ impl EditorSession {
         ]);
     }
 
-    /// Создать декаль (этап 24c) на земле под прицелом (пятно 2 м).
+    /// Создать декаль (этап 24c) в точке прицела (пятно 2 м).
     /// Одна undo-команда ([`Command::DecalAdd`], id — в параллельный
     /// вектор decal_ids).
-    pub fn add_decal(&mut self, world: &mut World, viewport_px: (f32, f32)) {
-        let pos = Self::ground_target(world, viewport_px);
+    pub fn add_decal(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let pos = Self::ground_target(world, at_px, self.browser.win_px);
         // Пятно на земле: плоский объём декали чуть над плоскостью.
         let decal = crate::world::stain(pos + Vec3::Y * 0.02, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
         let id = crate::scene::new_scene_id();
@@ -2405,11 +2701,14 @@ impl EditorSession {
         log::info!("декаль создана в {:?}", [pos.x, pos.y, pos.z]);
     }
 
-    pub fn add_object(&mut self, world: &mut World, viewport_px: (f32, f32), mesh: &str) {
+    /// Спавн примитива в точке прицела `at_px` (физ. px экрана): куб,
+    /// сфера, пол. Кнопки футера «Иерархии» и контекст-меню (30d).
+    pub fn add_object(&mut self, world: &mut World, at_px: (f32, f32), mesh: &str) {
+        let win = self.browser.win_px;
         self.spawn_mesh_at(
             world,
-            (viewport_px.0 * 0.5, viewport_px.1 * 0.5),
-            (viewport_px.0.max(1.0) as u32, viewport_px.1.max(1.0) as u32),
+            at_px,
+            (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
             mesh,
         );
     }
@@ -3927,8 +4226,13 @@ fn gizmo_ui(
     });
     let hovered = hovered.or(dragging);
 
+    // Painter-область сквозная: interactable=false исключает её из
+    // layer_id_at, иначе bounding ручек глотает весь ввод мыши над
+    // вьюпортом (этап 30а — «мышь мертва после выделения объекта»).
+    // Интерактив — только в мини-ловушке editor_gizmo_drag ниже.
     egui::Area::new(egui::Id::new("editor_gizmo"))
         .fixed_pos(screen.min)
+        .interactable(false)
         .show(ctx, |ui| {
             let painter = ui.painter_at(screen);
             // Квад XZ — полупрозрачный, при ховере ярче.
@@ -3988,13 +4292,21 @@ fn gizmo_ui(
                 egui::Color32::WHITE,
             );
 
-            // Ловушка драга: аллоцируется при ховере ручки или во время
-            // активного драга — egui держит взаимодействие за виджетом,
-            // пока зажата кнопка, куда бы указатель ни уехал.
-            if hovered.is_some() {
-                let center = pointer.map_or(origin_px, |p| p) / ppp;
-                let rect = egui::Rect::from_center_size(center, egui::vec2(32.0, 32.0));
-                let resp = ui.allocate_rect(rect, egui::Sense::drag());
+        });
+
+    // Ловушка драга: отдельная interactable-Area 32×32 у курсора — egui
+    // держит взаимодействие за виджетом, пока зажата кнопка, куда бы
+    // указатель ни уехал. Painter-область editor_gizmo сквозная
+    // (interactable=false выше), поэтому хит-виджет живёт в своей Area.
+    if hovered.is_some() {
+        let center = pointer.map_or(origin_px, |p| p) / ppp;
+        let trap = egui::Rect::from_center_size(center, egui::vec2(32.0, 32.0));
+        egui::Area::new(egui::Id::new("editor_gizmo_drag"))
+            .order(egui::Order::Middle)
+            .fixed_pos(trap.min)
+            .show(ctx, |ui| {
+                let (_, resp) =
+                    ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::drag());
                 if resp.drag_started() {
                     if let Some(handle) = hovered {
                         // Для кольца нужен стартовый угол указателя в базисе
@@ -4180,9 +4492,9 @@ fn gizmo_ui(
                                 log::info!("мульти-драг: {pushed} сущностей одной командой");
                             }
                         }
-                    }
-            }
-        });
+                }
+            });
+    }
 }
 
 /// Инспектор пустышки (этап 20): имя и трансформ; префаб-связанная —
@@ -5580,6 +5892,8 @@ mod tests {
             extra_selected: Vec::new(),
             copied: Vec::new(),
             box_select: None,
+            pending_context_menu: None,
+            ui_rects: Vec::new(),
             shader_editor_open: false,
             shader_editing: None,
             shader_panel: Default::default(),
@@ -5596,6 +5910,9 @@ mod tests {
             browser: {
                 let mut browser = crate::content_browser::Browser::default();
                 browser.docked = true;
+                // Прицел спавна в тестах — «центр окна 1280×720»: add_*
+                // лучат через точку at_px при этом размере.
+                browser.win_px = (1280.0, 720.0);
                 browser
             },
             outliner: crate::outliner::Outliner::new(),
@@ -5685,8 +6002,8 @@ mod tests {
         let decals0 = world.decals.len();
         let mut session = test_session();
 
-        session.add_light(&mut world, (100.0, 100.0));
-        session.add_decal(&mut world, (100.0, 100.0));
+        session.add_light(&mut world, (50.0, 50.0));
+        session.add_decal(&mut world, (50.0, 50.0));
         assert_eq!(world.lights.len(), lights0 + 1);
         assert_eq!(world.decals.len(), decals0 + 1);
         assert_eq!(world.decal_ids.len(), world.decals.len(), "id параллелен");
@@ -5863,8 +6180,8 @@ mod tests {
         let (w, h) = (1280.0f32, 720.0f32);
         // Пустышка в точке пересечения центрального луча с землёй — её
         // проекция совпадает с центром экрана (тот же луч). add_group
-        // принимает РАЗМЕР вьюпорта: луч идёт из его центра.
-        session.add_group(&mut world, (1280.0, 720.0));
+        // принимает ТОЧКУ прицела: (640,360) — центр окна 1280×720.
+        session.add_group(&mut world, (640.0, 360.0));
         // Рамка 12×12 вокруг центра (точная точка не годится — дрейф f32
         // в проекции длинного луча даёт субпиксельное расхождение).
         session.finish_box_select(&mut world, w, h, (634.0, 354.0), (646.0, 366.0), false);
@@ -5890,7 +6207,7 @@ mod tests {
         let mut session = test_session();
         // Якорь — пустышка; прыгун берётся по факту (hopper_index), отец —
         // инстанс 0, ребёнок — первый не-прыгун дальше него.
-        session.add_group(&mut world, (1280.0, 720.0));
+        session.add_group(&mut world, (640.0, 360.0));
         let anchor = world.groups.last().unwrap().id;
         let hop_idx = world.hopper_index.expect("в демо есть прыгун");
         let hopper = world.instances[hop_idx].id;
@@ -5899,7 +6216,7 @@ mod tests {
         let parent_id = world.instances[parent_idx].id;
         let child_id = world.instances[child_idx].id;
         world.instances[child_idx].parent = Some(parent_id);
-        session.add_camera(&mut world, (1280.0, 720.0));
+        session.add_camera(&mut world, (320.0, 180.0));
         let cam_id = world.cameras.last().unwrap().id;
 
         let extra = [parent_id, hopper, child_id, cam_id];
@@ -6042,7 +6359,7 @@ mod tests {
         let mut session = test_session();
 
         // Add → Edit → Delete.
-        session.add_object(&mut world, (1280.0, 720.0), "cube");
+        session.add_object(&mut world, (640.0, 360.0), "cube");
         let added = session.selected.expect("новый объект выделен");
         let before = world.instances[added].clone();
         world.instances[added].instance.transform =
@@ -6233,7 +6550,7 @@ mod tests {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let mut session = test_session();
         session.selected = Some(0);
-        session.add_object(&mut world, (1280.0, 720.0), "sphere");
+        session.add_object(&mut world, (640.0, 360.0), "sphere");
         assert!(!session.undo.is_empty());
 
         session.scene_path = "nonexistent-scene.ges".into();
@@ -6636,7 +6953,7 @@ mod tests {
     fn group_spawn_delete_undo() {
         let mut session = test_session();
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
-        session.add_group(&mut world, (800.0, 600.0));
+        session.add_group(&mut world, (400.0, 300.0));
         assert_eq!(world.groups.len(), 1, "пустышка заспавнена");
         assert!(session.selected_group.is_some(), "выделена");
         let gid = world.groups[0].id;
@@ -6671,7 +6988,7 @@ mod tests {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         assert!(world.cameras.is_empty(), "в демо-сцене камер нет");
 
-        session.add_camera(&mut world, (800.0, 600.0));
+        session.add_camera(&mut world, (400.0, 300.0));
         assert_eq!(world.cameras.len(), 1, "камера заспавнена");
         assert_eq!(session.selected_camera, Some(0), "камера выделена");
         assert!(world.cameras[0].fly, "новая камера летящая");
@@ -6737,6 +7054,43 @@ mod tests {
 
     /// Хит-тест значков: верхний (последний нарисованный) побеждает, мимо —
     /// None.
+    #[test]
+    fn context_menu_targets_probe_and_empty() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        // Центр экрана — «Глиняный куб» (тот же луч, что у выбора ЛКМ).
+        session.open_context_menu(&world, (640.0, 360.0), (1280, 720));
+        assert_eq!(
+            session.pending_context_menu.map(|(_, t)| t),
+            Some(Some(EntitySlot::Object(1))),
+            "ПКМ по кубу — цель куб"
+        );
+        // Небо — меню сцены (создание в точке клика).
+        session.open_context_menu(&world, (640.0, 40.0), (1280, 720));
+        assert_eq!(
+            session.pending_context_menu.map(|(_, t)| t),
+            Some(None),
+            "ПКМ в небо — пустота"
+        );
+    }
+
+    #[test]
+    fn icon_highlight_includes_extra_selected() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let id1 = world.instances[1].id;
+        session.extra_selected.push(id1);
+        assert!(
+            session.is_slot_highlighted(&world, EntitySlot::Object(1)),
+            "extra_selected — рамка значка"
+        );
+        assert!(!session.is_slot_highlighted(&world, EntitySlot::Object(0)));
+        assert!(
+            !session.is_slot_highlighted(&world, EntitySlot::Light(0)),
+            "свет не входит в мультиселект (25a)"
+        );
+    }
+
     #[test]
     fn icon_hit_at_prefers_topmost() {
         let mut session = test_session();

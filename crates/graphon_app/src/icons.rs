@@ -8,7 +8,7 @@
 //! (проекция + сортировка дальние→ближние) → [`icons_ui`] (рисование и
 //! хит-прямоугольники в `session.icon_hits` для `finish_click`).
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::editor::EditorSession;
 use crate::world::{EntitySlot, World, FAR, FOV_DEG, NEAR};
@@ -187,16 +187,23 @@ pub fn icons_ui(ctx: &egui::Context, world: &World, session: &mut EditorSession)
     let placed = place_icons(world, w, h);
 
     session.icon_hits.clear();
+    // Сквозная painter-область: interactable=false — иначе bounding всех
+    // значков глотал клики мыши между ними (этап 30а). Выбор значка делает
+    // finish_click по icon_hits, egui-интеракция не нужна.
     egui::Area::new(egui::Id::new("editor_icons"))
         .fixed_pos(screen.min)
+        .interactable(false)
         .show(ctx, |ui| {
             let painter = ui.painter_at(screen);
+            let pointer_px = ctx
+                .input(|i| i.pointer.latest_pos())
+                .map(|p| p * ppp);
             for icon in &placed {
                 let script = icon.draw.kind == IconKind::Script;
                 let size_pt = if script { BADGE_SIZE_PT } else { ICON_SIZE_PT };
                 let center_pt = icon.px / ppp;
                 let rect = Rect::from_center_size(center_pt, Vec2::splat(size_pt));
-                let selected = session.is_selected_slot(icon.draw.slot);
+                let selected = session.is_slot_highlighted(world, icon.draw.slot);
                 let alpha = fade_alpha(icon.dist);
 
                 // Хит-прямоугольник в физ. px с запасом (курсор промахивается
@@ -205,7 +212,7 @@ pub fn icons_ui(ctx: &egui::Context, world: &World, session: &mut EditorSession)
                     icon.px,
                     Vec2::splat(size_pt * ppp + 2.0 * HIT_SLOP_PX),
                 );
-                let resp = ui.allocate_rect(rect, Sense::hover());
+                let hovered = pointer_px.map_or(false, |p| hit.contains(p));
 
                 // Тёмная подложка — читаемость на светлом небе (как пластина
                 // иконок Unity).
@@ -230,7 +237,18 @@ pub fn icons_ui(ctx: &egui::Context, world: &World, session: &mut EditorSession)
                         Color32::from_rgba_unmultiplied(tone, tone, tone, (230.0 * alpha) as u8),
                     );
                 }
-                resp.on_hover_text(format!("{} · {}", icon.draw.kind.label(), icon.draw.name));
+                // Самодельный тултип (область сквозная — egui-ховер не живёт):
+                // имя и тип под значком, ниже постоянной подписи.
+                if hovered {
+                    let tone = (235.0 * alpha) as u8;
+                    painter.text(
+                        egui::pos2(center_pt.x, rect.bottom() + 3.0),
+                        Align2::CENTER_TOP,
+                        format!("{} · {}", icon.draw.kind.label(), icon.draw.name),
+                        FontId::proportional(LABEL_FONT_SIZE),
+                        Color32::from_rgba_unmultiplied(tone, tone, tone, (240.0 * alpha) as u8),
+                    );
+                }
 
                 session.icon_hits.push((hit, icon.draw.slot));
             }
