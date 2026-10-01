@@ -102,6 +102,22 @@ pub fn default_stages() -> Vec<Stage> {
 pub const FOG_DENSITY: f32 = 0.004;
 pub const FOG_HEIGHT_FALLOFF: f32 = 0.15;
 
+/// Вес истории TAA (новый кадр × 0.1 + история × 0.9); значения — часть
+/// контракта с шейдерами, менять нельзя.
+const TAA_HISTORY_ALPHA: f32 = 0.1;
+/// Число фаз Гальтона джиттера TAA (Гальтон 2/3, 8 фаз).
+const TAA_JITTER_PHASES: u64 = 8;
+/// Радиус диагностики каскадов (level ≥ 3.5: каскад = матрица камеры).
+const SHADOW_DEBUG_CASCADE_RADIUS: f32 = 20.0;
+/// Раскладка lights-uniform: 8 f32 на огонь — vec4(position, radius)
+/// + vec4(color, 0). Зеркалит shaders/light.wgsl.
+const LIGHT_UNIFORM_STRIDE_F32: usize = 8;
+/// Слоты frame-uniform (в f32-элементах) для однокадрового DBG-дампа
+/// первого кадра ниже: 72..76 — near/far/aspect/shadow_debug (метка
+/// «misc» историческая), 76..80 — sun dir+intensity.
+const DBG_UNIFORM_RANGE: std::ops::Range<usize> = 72..80;
+const DBG_UNIFORM_SUN_RANGE: std::ops::Range<usize> = 76..80;
+
 /// Собирает Frame-uniform в f32-массив (побайтно зеркалит Frame в shaders/*.wgsl;
 /// 196 × f32 = 784 байт — см. resources::FRAME_UNIFORM_SIZE).
 #[allow(clippy::too_many_arguments)]
@@ -848,7 +864,7 @@ impl Renderer {
                 for cascade in cascades.iter_mut() {
                     cascade.view_proj = cam.view_proj;
                     cascade.split_far = cam.far;
-                    cascade.radius = 20.0;
+                    cascade.radius = SHADOW_DEBUG_CASCADE_RADIUS;
                 }
             }
             cascades
@@ -860,7 +876,7 @@ impl Renderer {
         let aspect = internal_size.0 as f32 / internal_size.1.max(1) as f32;
 
         // --- Джиттер TAA (Гальтон 2/3, 8 фаз) -----------------------------
-        let jitter_index = (self.frame_index % 8) as u32 + 1;
+        let jitter_index = (self.frame_index % TAA_JITTER_PHASES) as u32 + 1;
         let jx = (halton(jitter_index, 2) - 0.5) * 2.0 / internal_size.0.max(1) as f32;
         let jy = (halton(jitter_index, 3) - 0.5) * 2.0 / internal_size.1.max(1) as f32;
         // Сдвиг NDC после перспективного деления: c3.x += jx * c3.w.
@@ -874,7 +890,7 @@ impl Renderer {
         let prev_view_proj = self.prev_view_proj.unwrap_or(view_proj);
         // Первый кадр / выключенный TAA — alpha=1 (прозрачная история).
         let taa_alpha = if snapshot.taa_enabled && self.prev_view_proj.is_some() {
-            0.1
+            TAA_HISTORY_ALPHA
         } else {
             1.0
         };
@@ -907,20 +923,20 @@ impl Renderer {
         if self.frame_index == 0 {
             log::info!(
                 "DBG uniform: misc={:?} sun={:?} len={}",
-                &frame_uniform[72..80],
-                &frame_uniform[76..80],
+                &frame_uniform[DBG_UNIFORM_RANGE],
+                &frame_uniform[DBG_UNIFORM_SUN_RANGE],
                 frame_uniform.len()
             );
         }
         queue.write_buffer(&self.resources.frame_buffer, 0, frame_uniform_as_bytes(&frame_uniform));
 
-        let mut lights_uniform = vec![0.0f32; MAX_POINT_LIGHTS * 8];
+        let mut lights_uniform = vec![0.0f32; MAX_POINT_LIGHTS * LIGHT_UNIFORM_STRIDE_F32];
         for (i, light) in snapshot.lights.iter().take(MAX_POINT_LIGHTS).enumerate() {
-            let base = i * 8;
+            let base = i * LIGHT_UNIFORM_STRIDE_F32;
             lights_uniform[base..base + 4].copy_from_slice(&[
                 light.position.x, light.position.y, light.position.z, light.radius,
             ]);
-            lights_uniform[base + 4..base + 8]
+            lights_uniform[base + 4..base + LIGHT_UNIFORM_STRIDE_F32]
                 .copy_from_slice(&[light.color.x, light.color.y, light.color.z, 0.0]);
         }
         queue.write_buffer(

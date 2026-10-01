@@ -501,16 +501,16 @@ impl EditorUi {
             crate::details::toggle_ui(ctx, session);
             // Пины открепления поверх углов прикреплённых панелей (этап 29).
             // Браузер без углового пина — его пин встроен в строку тулбара.
-            undock_pin_ui(ctx, "pin_details", details_rect, 28.0, "Сведения", &mut session.details.docked);
-            undock_pin_ui(ctx, "pin_outliner", outliner_rect, 40.0, "Иерархия", &mut session.outliner.docked);
-            undock_pin_ui(ctx, "pin_main_dock", main_rect, 24.0, "GraphonEngine", &mut session.main_docked);
-            undock_pin_ui(ctx, "pin_history_dock", history_rect, 24.0, "История", &mut session.history_docked);
-            undock_pin_ui(ctx, "pin_lights_dock", lights_rect, 24.0, "Освещение", &mut session.lights_docked);
-            undock_pin_ui(ctx, "pin_sound_dock", sound_rect, 24.0, "Звук", &mut session.sound_docked);
-            undock_pin_ui(ctx, "pin_anim_dock", anim_rect, 24.0, "Анимация", &mut session.anim_docked);
-            undock_pin_ui(ctx, "pin_particles_dock", particles_rect, 24.0, "Частицы", &mut session.particles_docked);
-            undock_pin_ui(ctx, "pin_shader_dock", shader_rect, 24.0, "Шейдер-граф", &mut session.shader_editor_docked);
-            undock_pin_ui(ctx, "pin_behavior_dock", behavior_rect, 24.0, "Визуальный скрипт", &mut session.behavior_editor_docked);
+            undock_pin_ui(ctx, "pin_details", details_rect, 28.0, WIN_DETAILS, &mut session.details.docked);
+            undock_pin_ui(ctx, "pin_outliner", outliner_rect, 40.0, WIN_OUTLINER, &mut session.outliner.docked);
+            undock_pin_ui(ctx, "pin_main_dock", main_rect, 24.0, WIN_MAIN, &mut session.main_docked);
+            undock_pin_ui(ctx, "pin_history_dock", history_rect, 24.0, WIN_HISTORY, &mut session.history_docked);
+            undock_pin_ui(ctx, "pin_lights_dock", lights_rect, 24.0, WIN_LIGHTS, &mut session.lights_docked);
+            undock_pin_ui(ctx, "pin_sound_dock", sound_rect, 24.0, WIN_SOUND, &mut session.sound_docked);
+            undock_pin_ui(ctx, "pin_anim_dock", anim_rect, 24.0, WIN_ANIM, &mut session.anim_docked);
+            undock_pin_ui(ctx, "pin_particles_dock", particles_rect, 24.0, WIN_PARTICLES, &mut session.particles_docked);
+            undock_pin_ui(ctx, "pin_shader_dock", shader_rect, 24.0, WIN_SHADER_GRAPH, &mut session.shader_editor_docked);
+            undock_pin_ui(ctx, "pin_behavior_dock", behavior_rect, 24.0, WIN_BEHAVIOR, &mut session.behavior_editor_docked);
             // Иконки плавающих окон и панелей (правый край, под «Иерархией»).
             window_toggles_ui(ctx, session);
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
@@ -551,12 +551,12 @@ impl EditorUi {
                             p.rect_filled(
                                 rect,
                                 0.0,
-                                egui::Color32::from_rgba_unmultiplied(0x38, 0xa0, 0xff, 26),
+                                crate::theme::ACCENT_FILL,
                             );
                             p.rect_stroke(
                                 rect,
                                 0.0,
-                                egui::Stroke::new(1.5, egui::Color32::from_rgb(0x38, 0xa0, 0xff)),
+                                egui::Stroke::new(1.5, crate::theme::ACCENT),
                                 egui::StrokeKind::Inside,
                             );
                         });
@@ -632,6 +632,19 @@ fn undock_pin_ui(
     }
 }
 
+/// Заголовки окон редактора — единый источник для Window::new, тогглов,
+/// чекбоксов и пинов (переименование окна в одном месте, не россыпью).
+pub const WIN_MAIN: &str = "GraphonEngine";
+pub const WIN_HISTORY: &str = "История";
+pub const WIN_LIGHTS: &str = "Освещение";
+pub const WIN_SOUND: &str = "Звук";
+pub const WIN_ANIM: &str = "Анимация";
+pub const WIN_DETAILS: &str = "Сведения";
+pub const WIN_OUTLINER: &str = "Иерархия";
+pub const WIN_PARTICLES: &str = "Частицы";
+pub const WIN_SHADER_GRAPH: &str = "Шейдер-граф";
+pub const WIN_BEHAVIOR: &str = "Визуальный скрипт";
+
 /// «GraphonEngine» (главное окно): левый док или плавающее окно.
 fn main_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
     if !(session.main_open && session.main_docked) {
@@ -650,14 +663,14 @@ fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
         return;
     }
     let mut open = session.main_open;
-    let resp = egui::Window::new("GraphonEngine")
+    let resp = egui::Window::new(WIN_MAIN)
         .open(&mut open)
         .collapsible(false)
         .default_width(280.0)
         .show(ui, |ui| main_body_ui(ui, world, session));
     session.main_open = open;
     if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_main", rect, false, "Прикрепить «GraphonEngine» (левый док)", 52.0) {
+        if pin_overlay_ui(ui, "pin_main", rect, false, "Прикрепить «GraphonEngine» (левый док)", crate::theme::PIN_OVERLAY_OFFSET) {
             session.main_docked = true;
         }
     }
@@ -952,10 +965,10 @@ fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
     ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
     ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
-    ui.checkbox(&mut session.lights_open, "Освещение");
-    ui.checkbox(&mut session.sound_open, "Звук");
-    ui.checkbox(&mut session.anim_open, "Анимация");
-    ui.checkbox(&mut session.behavior_editor_open, "Визуальный скрипт");
+    ui.checkbox(&mut session.lights_open, WIN_LIGHTS);
+    ui.checkbox(&mut session.sound_open, WIN_SOUND);
+    ui.checkbox(&mut session.anim_open, WIN_ANIM);
+    ui.checkbox(&mut session.behavior_editor_open, WIN_BEHAVIOR);
     // Физика (этап 22): гравитация Play — правки напрямую
     // + touch (как огни, этап 6); тела считаются в Play.
     ui.separator();
@@ -1061,20 +1074,8 @@ fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                                     }
                                 }
                                 SgParamValue::Color(c) => {
-                                    let mut col = egui::Color32::from_rgba_unmultiplied(
-                                        (c[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                        (c[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                        (c[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                        (c[3].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                    );
-                                    if ui.color_edit_button_srgba(&mut col).changed() {
-                                        let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
-                                        edit = Some(SgParamValue::Color([
-                                            lin(col.r()),
-                                            lin(col.g()),
-                                            lin(col.b()),
-                                            lin(col.a()),
-                                        ]));
+                                    if sg_color_edit_ui(ui, c) {
+                                        edit = Some(SgParamValue::Color(*c));
                                     }
                                 }
                                 SgParamValue::Texture(path) => {
@@ -1173,7 +1174,7 @@ fn history_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         return;
     }
     let mut open = session.history_open;
-    let resp = egui::Window::new("История")
+    let resp = egui::Window::new(WIN_HISTORY)
         .open(&mut open)
         .collapsible(false)
         .default_width(200.0)
@@ -1181,7 +1182,7 @@ fn history_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         .show(ui, |ui| history_body_ui(ui, world, session));
     session.history_open = open;
     if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_history", rect, false, "Прикрепить «Историю» (левый док)", 52.0) {
+        if pin_overlay_ui(ui, "pin_history", rect, false, "Прикрепить «Историю» (левый док)", crate::theme::PIN_OVERLAY_OFFSET) {
             session.history_docked = true;
         }
     }
@@ -1234,7 +1235,7 @@ fn lights_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
         return;
     }
     let mut open = session.lights_open;
-    let resp = egui::Window::new("Освещение")
+    let resp = egui::Window::new(WIN_LIGHTS)
         .open(&mut open)
         .collapsible(false)
         .default_width(250.0)
@@ -1242,7 +1243,7 @@ fn lights_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
         .show(ui, |ui| lights_body_ui(ui, world, session));
     session.lights_open = open;
     if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_lights", rect, false, "Прикрепить «Освещение» (правый док)", 52.0) {
+        if pin_overlay_ui(ui, "pin_lights", rect, false, "Прикрепить «Освещение» (правый док)", crate::theme::PIN_OVERLAY_OFFSET) {
             session.lights_docked = true;
         }
     }
@@ -1375,7 +1376,7 @@ fn sound_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
         return;
     }
     let mut open = session.sound_open;
-    let resp = egui::Window::new("Звук")
+    let resp = egui::Window::new(WIN_SOUND)
         .open(&mut open)
         .collapsible(false)
         .default_width(250.0)
@@ -1383,7 +1384,7 @@ fn sound_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
         .show(ui, |ui| sound_body_ui(ui, world, session));
     session.sound_open = open;
     if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_sound", rect, false, "Прикрепить «Звук» (правый док)", 52.0) {
+        if pin_overlay_ui(ui, "pin_sound", rect, false, "Прикрепить «Звук» (правый док)", crate::theme::PIN_OVERLAY_OFFSET) {
             session.sound_docked = true;
         }
     }
@@ -1517,7 +1518,7 @@ fn anim_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
         return;
     }
     let mut open = session.anim_open;
-    let resp = egui::Window::new("Анимация")
+    let resp = egui::Window::new(WIN_ANIM)
         .open(&mut open)
         .collapsible(false)
         .default_width(280.0)
@@ -1525,7 +1526,7 @@ fn anim_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
         .show(ui, |ui| anim_body_ui(ui, world, session));
     session.anim_open = open;
     if let Some(rect) = resp.map(|r| r.response.rect) {
-        if pin_overlay_ui(ui, "pin_anim", rect, false, "Прикрепить «Анимацию» (правый док)", 52.0) {
+        if pin_overlay_ui(ui, "pin_anim", rect, false, "Прикрепить «Анимацию» (правый док)", crate::theme::PIN_OVERLAY_OFFSET) {
             session.anim_docked = true;
         }
     }
@@ -5113,6 +5114,30 @@ fn srgb2lin(c: f32) -> f32 {
     }
 }
 
+/// Линейный канал → байт пикера параметров шейдер-графов: упрощённая
+/// гамма 2.2 (осознанно НЕ каноничная piecewise-кривая `lin2srgb` —
+/// пикер параметров исторически показывает 2.2, менять конверсию нельзя).
+fn gamma22_to_u8(c: f32) -> u8 {
+    (c.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8
+}
+
+/// Редактор цвета параметра шейдер-графа: пикер с конверсией
+/// linear ↔ sRGB(2.2). true — значение изменено.
+fn sg_color_edit_ui(ui: &mut egui::Ui, c: &mut [f32; 4]) -> bool {
+    let mut col = egui::Color32::from_rgba_unmultiplied(
+        gamma22_to_u8(c[0]),
+        gamma22_to_u8(c[1]),
+        gamma22_to_u8(c[2]),
+        gamma22_to_u8(c[3]),
+    );
+    if ui.color_edit_button_srgba(&mut col).changed() {
+        let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
+        *c = [lin(col.r()), lin(col.g()), lin(col.b()), lin(col.a())];
+        return true;
+    }
+    false
+}
+
 /// Три DragValue в строке (поля Vec3). Возвращает true, если что-то менялось.
 pub(crate) fn drag_vec3(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32) -> bool {
     let mut changed = false;
@@ -5295,20 +5320,8 @@ pub(crate) fn inspect_object(
                             }
                         }
                         SgParamValue::Color(c) => {
-                            let mut col = egui::Color32::from_rgba_unmultiplied(
-                                (c[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                (c[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                (c[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                (c[3].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                            );
-                            if ui.color_edit_button_srgba(&mut col).changed() {
-                                let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
-                                edit = Some(graphon_render::shader_graph::SgParamValue::Color([
-                                    lin(col.r()),
-                                    lin(col.g()),
-                                    lin(col.b()),
-                                    lin(col.a()),
-                                ]));
+                            if sg_color_edit_ui(ui, c) {
+                                edit = Some(graphon_render::shader_graph::SgParamValue::Color(*c));
                             }
                         }
                         SgParamValue::Texture(path) => {
@@ -5567,9 +5580,9 @@ pub(crate) fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f32) 
 
 // ─── Иконки плавающих окон (этап 12) ────────────────────────────────────────
 
-const WINDOW_TOGGLE_ACCENT: egui::Color32 = egui::Color32::from_rgb(0x38, 0xa0, 0xff);
-const WINDOW_TOGGLE_GHOST: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x8e, 0x96);
-const WINDOW_TOGGLE_HOVER: egui::Color32 = egui::Color32::from_rgb(0x37, 0x39, 0x3d);
+const WINDOW_TOGGLE_ACCENT: egui::Color32 = crate::theme::ACCENT;
+const WINDOW_TOGGLE_GHOST: egui::Color32 = crate::theme::GHOST;
+const WINDOW_TOGGLE_HOVER: egui::Color32 = crate::theme::HOVER_BG;
 
 /// Пин-оверлей поверх заголовка плавающего окна или угла прикреплённой
 /// панели (этап 29). Рисуется тем же кадром, что rect (после Window::show,
@@ -5715,7 +5728,10 @@ fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
                               paint: &dyn Fn(&egui::Painter, egui::Rect, bool)|
              -> bool {
                 let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                    ui.allocate_exact_size(
+                        egui::vec2(crate::theme::ICON_SIZE, crate::theme::ICON_SIZE),
+                        egui::Sense::click(),
+                    );
                 if resp.hovered() {
                     ui.painter()
                         .rect_filled(rect, 4.0, WINDOW_TOGGLE_HOVER);
@@ -5731,13 +5747,13 @@ fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
                 paint(ui.painter(), rect, open);
                 resp.on_hover_text(tooltip).clicked()
             };
-            if toggle(ui, session.main_open, "GraphonEngine", &paint_window_icon) {
+            if toggle(ui, session.main_open, WIN_MAIN, &paint_window_icon) {
                 session.main_open = !session.main_open;
             }
-            if toggle(ui, session.history_open, "История", &paint_history_icon) {
+            if toggle(ui, session.history_open, WIN_HISTORY, &paint_history_icon) {
                 session.history_open = !session.history_open;
             }
-            if toggle(ui, session.particles_open, "Частицы", &paint_particles_icon) {
+            if toggle(ui, session.particles_open, WIN_PARTICLES, &paint_particles_icon) {
                 session.particles_open = !session.particles_open;
             }
             if toggle(
@@ -5764,13 +5780,13 @@ fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
                     session.behavior_editing = Some(String::new());
                 }
             }
-            if toggle(ui, session.lights_open, "Освещение", &paint_lights_icon) {
+            if toggle(ui, session.lights_open, WIN_LIGHTS, &paint_lights_icon) {
                 session.lights_open = !session.lights_open;
             }
-            if toggle(ui, session.sound_open, "Звук", &paint_sound_icon) {
+            if toggle(ui, session.sound_open, WIN_SOUND, &paint_sound_icon) {
                 session.sound_open = !session.sound_open;
             }
-            if toggle(ui, session.anim_open, "Анимация", &paint_anim_icon) {
+            if toggle(ui, session.anim_open, WIN_ANIM, &paint_anim_icon) {
                 session.anim_open = !session.anim_open;
             }
             if toggle(

@@ -5,6 +5,7 @@
 
 use wgpu::TextureFormat;
 
+use crate::resources::CullRegion;
 use crate::stage::FrameContext;
 
 /// LightBuffer — MRT0, сюда же аддитивно копится свет.
@@ -105,7 +106,7 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_bind_group(1, geometry, &[list_offset]);
         pass.draw_indexed_indirect(
             ctx.resources.cull_buffer(),
-            ctx.resources.indirect_args_offset(m, false),
+            ctx.resources.indirect_args_offset(m, CullRegion::Opaque),
         );
     }
 

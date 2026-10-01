@@ -38,7 +38,7 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         return;
     }
     let mut open = session.particles_open;
-    let resp = egui::Window::new("Частицы")
+    let resp = egui::Window::new(crate::editor::WIN_PARTICLES)
         .open(&mut open)
         .collapsible(false)
         .default_width(300.0)
@@ -47,7 +47,7 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     session.particles_open = open;
     // Пин в заголовке: прикрепить правым доком.
     if let Some(rect) = resp.map(|r| r.response.rect) {
-        if crate::editor::pin_overlay_ui(ui, "pin_particles", rect, false, "Прикрепить «Частицы» (правый док)", 52.0) {
+        if crate::editor::pin_overlay_ui(ui, "pin_particles", rect, false, "Прикрепить «Частицы» (правый док)", crate::theme::PIN_OVERLAY_OFFSET) {
             session.particles_docked = true;
         }
     }
@@ -425,7 +425,7 @@ fn curve_editor(
     );
 
     // Полилинии (кусочно-линейно — та же форма, что eval).
-    let col_a = egui::Color32::from_rgb(0x38, 0xa0, 0xff);
+    let col_a = crate::theme::ACCENT;
     let col_b = egui::Color32::from_rgb(0xff, 0xa0, 0x38);
     if pts_a.len() >= 2 {
         painter.add(egui::Shape::line(pts_a.clone(), egui::Stroke::new(1.5, col_a)));

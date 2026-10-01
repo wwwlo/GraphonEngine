@@ -631,7 +631,7 @@ fn show_core(
             .show(ui, |ui| body_ui(ui, world, panel, &mut changed, &mut save_requested));
         Some(resp.response.rect)
     } else {
-        let resp = egui::Window::new(format!("Шейдер-граф — {}", panel.name))
+        let resp = egui::Window::new(format!("{} — {}", crate::editor::WIN_SHADER_GRAPH, panel.name))
             .open(&mut open)
             .default_size([920.0, 640.0])
             .resizable(true)
@@ -644,7 +644,7 @@ fn show_core(
                 rect,
                 false,
                 "Прикрепить «Шейдер-граф» (нижний док)",
-                52.0,
+                crate::theme::PIN_OVERLAY_OFFSET,
             ) {
                 session.shader_editor_docked = true;
             }

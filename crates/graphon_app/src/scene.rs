@@ -1004,12 +1004,12 @@ impl Default for GesMaterial {
 
 /// Нормализация -0.0 → 0.0: разбор матриц даёт −0 в компонентах, а
 /// сериализатор честно пишет «−0.0» — шум в git-диффах.
-pub(crate) fn z(v: f32) -> f32 {
+pub(crate) fn trim_zero(v: f32) -> f32 {
     if v == 0.0 { 0.0 } else { v }
 }
 
-fn z3(v: [f32; 3]) -> [f32; 3] {
-    [z(v[0]), z(v[1]), z(v[2])]
+fn trim_zero3(v: [f32; 3]) -> [f32; 3] {
+    [trim_zero(v[0]), trim_zero(v[1]), trim_zero(v[2])]
 }
 
 /// Путь ассета из GesRef: uid выигрывает у пути (реестр), суффикс
@@ -1154,9 +1154,9 @@ pub fn decompose_trs(m: Mat4) -> (glam::Vec3, glam::Vec3, glam::Vec3) {
     // glam возвращает углы В ПОРЯДКЕ ИМЕНИ варианта: YXZ → (y, x, z).
     let (ey, ex, ez) = rot.to_euler(EulerRot::YXZ);
     (
-        vec3(z(pos.x), z(pos.y), z(pos.z)),
-        vec3(z(ex), z(ey), z(ez)),
-        vec3(z(scale.x), z(scale.y), z(scale.z)),
+        vec3(trim_zero(pos.x), trim_zero(pos.y), trim_zero(pos.z)),
+        vec3(trim_zero(ex), trim_zero(ey), trim_zero(ez)),
+        vec3(trim_zero(scale.x), trim_zero(scale.y), trim_zero(scale.z)),
     )
 }
 
@@ -1639,10 +1639,10 @@ impl SceneData {
                 name: c.name.clone(),
                 kind: GesKind::Camera,
                 transform: GesTransform {
-                    pos: z3(c.pos),
-                    rot_x: z(c.rot_x),
-                    rot_y: z(c.rot_y),
-                    rot_z: z(c.rot_z),
+                    pos: trim_zero3(c.pos),
+                    rot_x: trim_zero(c.rot_x),
+                    rot_y: trim_zero(c.rot_y),
+                    rot_z: trim_zero(c.rot_z),
                     scale: [1.0; 3],
                 },
                 physics: None,
@@ -1672,7 +1672,7 @@ impl SceneData {
                 id: l.id,
                 name: l.name.clone(),
                 kind: GesKind::Light,
-                transform: GesTransform { pos: z3(l.pos), ..Default::default() },
+                transform: GesTransform { pos: trim_zero3(l.pos), ..Default::default() },
                 mesh: None,
                 light: Some(GesLight { color: l.color, intensity: l.intensity, radius: l.radius }),
                 decal: None,
@@ -1692,7 +1692,7 @@ impl SceneData {
                 id: d.id,
                 name: format!("Декаль {}", d.id),
                 kind: GesKind::Decal,
-                transform: GesTransform { pos: z3(d.center), ..Default::default() },
+                transform: GesTransform { pos: trim_zero3(d.center), ..Default::default() },
                 mesh: None,
                 light: None,
                 decal: Some(GesDecal {
@@ -1718,7 +1718,7 @@ impl SceneData {
                     id: e.id,
                     name: e.name.clone(),
                     kind: GesKind::Audio,
-                    transform: GesTransform { pos: z3(e.pos), ..Default::default() },
+                    transform: GesTransform { pos: trim_zero3(e.pos), ..Default::default() },
                     mesh: None,
                     light: None,
                     decal: None,
@@ -1763,7 +1763,7 @@ impl SceneData {
                 id: pn.id,
                 name: pn.name.clone(),
                 kind: GesKind::Particles,
-                transform: GesTransform { pos: z3(pn.pos), ..Default::default() },
+                transform: GesTransform { pos: trim_zero3(pn.pos), ..Default::default() },
                 mesh: None,
                 light: None,
                 decal: None,
@@ -1962,11 +1962,11 @@ fn tree_node(
                 name: o.name.clone(),
                 kind: GesKind::Mesh,
                 transform: GesTransform {
-                    pos: z3(o.pos),
-                    rot_x: z(o.rot_x),
-                    rot_y: z(o.rot_y),
-                    rot_z: z(o.rot_z),
-                    scale: z3(o.scale),
+                    pos: trim_zero3(o.pos),
+                    rot_x: trim_zero(o.rot_x),
+                    rot_y: trim_zero(o.rot_y),
+                    rot_z: trim_zero(o.rot_z),
+                    scale: trim_zero3(o.scale),
                 },
                 instance: None,
                 physics: o.physics,
@@ -2021,11 +2021,11 @@ fn tree_node(
                 name: g.name.clone(),
                 kind: GesKind::Group,
                 transform: GesTransform {
-                    pos: z3(g.pos),
-                    rot_x: z(g.rot_x),
-                    rot_y: z(g.rot_y),
-                    rot_z: z(g.rot_z),
-                    scale: z3(g.scale),
+                    pos: trim_zero3(g.pos),
+                    rot_x: trim_zero(g.rot_x),
+                    rot_y: trim_zero(g.rot_y),
+                    rot_z: trim_zero(g.rot_z),
+                    scale: trim_zero3(g.scale),
                 },
                 instance: None,
                 mesh: None,
@@ -2193,7 +2193,7 @@ fn walk_nodes(
                 out.lights.push(SceneLight {
                     id,
                     name,
-                    pos: [z(p.x), z(p.y), z(p.z)],
+                    pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     color: l.color,
                     intensity: l.intensity,
                     radius: l.radius,
@@ -2210,7 +2210,7 @@ fn walk_nodes(
                 let p = world.w_axis.truncate();
                 out.decals.push(SceneDecal {
                     id,
-                    center: [z(p.x), z(p.y), z(p.z)],
+                    center: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     diameter: d.diameter,
                     color: d.color,
                     alpha: d.alpha,
@@ -2240,7 +2240,7 @@ fn walk_nodes(
                     // Хозяин — только меш-предок; у света/декали/эмиттера
                     // позиция уже запечена мировая.
                     attach: attach_to,
-                    pos: [z(p.x), z(p.y), z(p.z)],
+                    pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     gain: a.gain,
                     pitch: a.pitch,
                     looping: a.looping,
@@ -2275,7 +2275,7 @@ fn walk_nodes(
                     id,
                     name,
                     attach: attach_to,
-                    pos: [z(p.x), z(p.y), z(p.z)],
+                    pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     params,
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
@@ -2558,7 +2558,7 @@ impl SceneData {
         }
         let attach_to =
             matches!(parent_kind, Some(GesKind::Mesh) | Some(GesKind::Group)).then_some(parent_id);
-        let mut tmp = Self {
+        let mut added = Self {
             name: String::new(),
             camera: SceneCamera { orbit_radius: 0.0, height: 0.0, target: [0.0; 3] },
             objects: Vec::new(),
@@ -2586,16 +2586,16 @@ impl SceneData {
             Some(parent_id),
             attach_to,
             &mut used,
-            &mut tmp,
+            &mut added,
             reg,
         );
-        self.objects.extend(tmp.objects);
-        self.groups.extend(tmp.groups);
-        self.cameras.extend(tmp.cameras);
-        self.lights.extend(tmp.lights);
-        self.decals.extend(tmp.decals);
-        self.audio.extend(tmp.audio);
-        self.particles.extend(tmp.particles);
+        self.objects.extend(added.objects);
+        self.groups.extend(added.groups);
+        self.cameras.extend(added.cameras);
+        self.lights.extend(added.lights);
+        self.decals.extend(added.decals);
+        self.audio.extend(added.audio);
+        self.particles.extend(added.particles);
     }
 
     /// Remove: нода + потомки (для объектов — каскад по parent;
@@ -3192,9 +3192,9 @@ impl SceneData {
         Self {
             name: world.scene_name.clone(),
             camera: SceneCamera {
-                orbit_radius: z(orbit_radius),
-                height: z(height),
-                target: z3([target.x, target.y, target.z]),
+                orbit_radius: trim_zero(orbit_radius),
+                height: trim_zero(height),
+                target: trim_zero3([target.x, target.y, target.z]),
             },
             objects: (0..world.instances.len())
                 .filter(|&i| !world.is_prefab_linked(EntityId::Object(world.instances[i].id)))
@@ -3207,14 +3207,14 @@ impl SceneData {
                 .map(author_light)
                 .collect(),
             sun: SceneSun {
-                dir: z3([world.sun.dir_to_light.x, world.sun.dir_to_light.y, world.sun.dir_to_light.z]),
-                color: z3([world.sun.color.x, world.sun.color.y, world.sun.color.z]),
-                intensity: z(world.sun.intensity),
+                dir: trim_zero3([world.sun.dir_to_light.x, world.sun.dir_to_light.y, world.sun.dir_to_light.z]),
+                color: trim_zero3([world.sun.color.x, world.sun.color.y, world.sun.color.z]),
+                intensity: trim_zero(world.sun.intensity),
             },
             ambient: SceneAmbient {
-                sky: z3([world.ambient_sky.x, world.ambient_sky.y, world.ambient_sky.z]),
+                sky: trim_zero3([world.ambient_sky.x, world.ambient_sky.y, world.ambient_sky.z]),
                 sky_gain: 1.0,
-                ground: z3([world.ambient_ground.x, world.ambient_ground.y, world.ambient_ground.z]),
+                ground: trim_zero3([world.ambient_ground.x, world.ambient_ground.y, world.ambient_ground.z]),
                 ground_gain: 1.0,
             },
             decals: (0..world.decals.len())
@@ -3250,9 +3250,9 @@ impl SceneData {
                 .collect(),
             // Физика (этап 22): гравитация сцены.
             physics: ScenePhysicsSettings { gravity: [
-                z(world.physics_gravity.x),
-                z(world.physics_gravity.y),
-                z(world.physics_gravity.z),
+                trim_zero(world.physics_gravity.x),
+                trim_zero(world.physics_gravity.y),
+                trim_zero(world.physics_gravity.z),
             ] },
             // Туман и экспозиция (этап 24d): настройки сцены.
             fog_density: world.fog_density,
@@ -3276,15 +3276,15 @@ impl SceneData {
                 })
                 .collect(),
             audio_settings: SceneAudioSettings {
-                master_gain: z(world.audio.master_gain),
-                doppler_factor: z(world.audio.doppler_factor),
+                master_gain: trim_zero(world.audio.master_gain),
+                doppler_factor: trim_zero(world.audio.doppler_factor),
                 reverb_preset: world.audio.reverb_preset.as_key().to_string(),
-                reverb_wet: z(world.audio.reverb_wet),
-                echo_wet: z(world.audio.echo_wet),
+                reverb_wet: trim_zero(world.audio.reverb_wet),
+                echo_wet: trim_zero(world.audio.echo_wet),
                 echo: SceneEchoParams {
-                    delay: z(world.audio.echo.delay),
-                    feedback: z(world.audio.echo.feedback),
-                    damping: z(world.audio.echo.damping),
+                    delay: trim_zero(world.audio.echo.delay),
+                    feedback: trim_zero(world.audio.echo.feedback),
+                    damping: trim_zero(world.audio.echo.damping),
                 },
             },
             // Инстансы (14b): свёрнутые записи — трансформ корня и патчи.
@@ -3417,13 +3417,13 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         rot_z: rot.z,
         scale: [scale.x, scale.y, scale.z],
         material: SceneMaterial {
-            albedo: z3([m.albedo.x, m.albedo.y, m.albedo.z]),
-            roughness: z(m.roughness),
-            metalness: z(m.metalness),
-            emissive: z(m.emissive_intensity),
+            albedo: trim_zero3([m.albedo.x, m.albedo.y, m.albedo.z]),
+            roughness: trim_zero(m.roughness),
+            metalness: trim_zero(m.metalness),
+            emissive: trim_zero(m.emissive_intensity),
             checker: m.checker,
-            transmission: z(m.transmission),
-            ior: z(m.ior),
+            transmission: trim_zero(m.transmission),
+            ior: trim_zero(m.ior),
             texture: if m.texture == 0 {
                 None
             } else {
@@ -3472,10 +3472,10 @@ pub(crate) fn author_light(l: &PointLight) -> SceneLight {
     SceneLight {
         id: l.id,
         name: l.name.clone(),
-        pos: z3([l.position.x, l.position.y, l.position.z]),
-        color: z3([l.color.x, l.color.y, l.color.z]),
-        intensity: z(l.intensity),
-        radius: z(l.radius),
+        pos: trim_zero3([l.position.x, l.position.y, l.position.z]),
+        color: trim_zero3([l.color.x, l.color.y, l.color.z]),
+        intensity: trim_zero(l.intensity),
+        radius: trim_zero(l.radius),
     }
 }
 
@@ -3487,11 +3487,11 @@ pub(crate) fn author_decal(world: &World, i: usize) -> Option<SceneDecal> {
     let c = d.model.w_axis.truncate();
     Some(SceneDecal {
         id: *world.decal_ids.get(i)?,
-        center: z3([c.x, c.y, c.z]),
-        diameter: z(d.model.x_axis.truncate().length()),
-        color: z3([d.color.x, d.color.y, d.color.z]),
-        alpha: z(d.alpha),
-        roughness: z(d.roughness),
+        center: trim_zero3([c.x, c.y, c.z]),
+        diameter: trim_zero(d.model.x_axis.truncate().length()),
+        color: trim_zero3([d.color.x, d.color.y, d.color.z]),
+        alpha: trim_zero(d.alpha),
+        roughness: trim_zero(d.roughness),
     })
 }
 
@@ -3502,15 +3502,15 @@ pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
         name: e.name.clone(),
         buffer: e.buffer.clone(),
         attach: e.attach,
-        pos: z3([e.pos.x, e.pos.y, e.pos.z]),
-        gain: z(e.gain),
-        pitch: z(e.pitch),
+        pos: trim_zero3([e.pos.x, e.pos.y, e.pos.z]),
+        gain: trim_zero(e.gain),
+        pitch: trim_zero(e.pitch),
         looping: e.looping,
-        reference_distance: z(e.reference_distance),
-        max_distance: z(e.max_distance),
-        send_reverb: z(e.send_reverb),
-        send_echo: z(e.send_echo),
-        occlusion: z(e.occlusion),
+        reference_distance: trim_zero(e.reference_distance),
+        max_distance: trim_zero(e.max_distance),
+        send_reverb: trim_zero(e.send_reverb),
+        send_echo: trim_zero(e.send_echo),
+        occlusion: trim_zero(e.occlusion),
     }
 }
 
@@ -3520,7 +3520,7 @@ pub(crate) fn author_particles(pn: &ParticlesNode) -> SceneParticles {
         id: pn.id,
         name: pn.name.clone(),
         attach: pn.attach,
-        pos: z3([pn.pos.x, pn.pos.y, pn.pos.z]),
+        pos: trim_zero3([pn.pos.x, pn.pos.y, pn.pos.z]),
         params: pn.params.clone(),
     }
 }

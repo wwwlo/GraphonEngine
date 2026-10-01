@@ -14,17 +14,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
 
-use crate::editor::EditorSession;
+use crate::editor::{EditorSession, WIN_OUTLINER};
+use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE, NODE_COLOR, PIN_OVERLAY_OFFSET};
 use crate::world::{EntitySlot, World};
 
 // ─── Палитра (согласована с content_browser) ─────────────────────────────
 
-const ACCENT: Color32 = Color32::from_rgb(0x38, 0xa0, 0xff);
 const ROW_H: f32 = 20.0;
 const INDENT: f32 = 14.0;
-const GHOST: Color32 = Color32::from_rgb(0x8a, 0x8e, 0x96);
-const NODE_COLOR: Color32 = Color32::from_rgb(0x9f, 0xd0, 0x7f);
-const HOVER_BG: Color32 = Color32::from_rgb(0x37, 0x39, 0x3d);
 
 /// Состояние панели «Иерархия» (живёт в EditorSession).
 #[derive(Default)]
@@ -182,7 +179,7 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         return;
     }
     let mut open = session.outliner.open;
-    let resp = egui::Window::new("Иерархия")
+    let resp = egui::Window::new(WIN_OUTLINER)
         .open(&mut open)
         .collapsible(false)
         .default_size([300.0, 420.0])
@@ -191,7 +188,7 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     session.outliner.open = open;
     // Пин в заголовке: прикрепить правым доком.
     if let Some(rect) = resp.map(|r| r.response.rect) {
-        if crate::editor::pin_overlay_ui(ui, "pin_outliner_float", rect, false, "Прикрепить «Иерархию»", 52.0) {
+        if crate::editor::pin_overlay_ui(ui, "pin_outliner_float", rect, false, "Прикрепить «Иерархию»", PIN_OVERLAY_OFFSET) {
             session.outliner.docked = true;
         }
     }
@@ -199,7 +196,7 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
 
 fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Иерархия").strong());
+        ui.label(egui::RichText::new(WIN_OUTLINER).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Место под угловую иконку-переключатель и пин открепления
             // (рисуются поверх; в доке — шире).
@@ -437,7 +434,7 @@ fn draw_node(
         if world.link_of(id).is_some() {
             ui.label(
                 egui::RichText::new("◈")
-                    .color(egui::Color32::from_rgb(0x38, 0xa0, 0xff))
+                    .color(ACCENT)
                     .small(),
             )
             .on_hover_text("сущность префаб-инстанса");
@@ -497,7 +494,7 @@ fn draw_camera_row(
         ui.painter().circle_filled(
             c + vec2(6.5, 0.0),
             2.5,
-            egui::Color32::from_rgb(0x9f, 0xd0, 0x7f),
+            NODE_COLOR,
         );
         // Shift-клик (этап 25a) — камеры в общий мультиселект.
         let label = ui.selectable_label(selected, &name);
@@ -695,7 +692,7 @@ pub fn toggle_ui(ctx: &egui::Context, session: &mut EditorSession) {
     egui::Area::new(Id::new("outliner_toggle"))
         .anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0))
         .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::click());
             if resp.hovered() {
                 ui.painter().rect_filled(rect, 4.0, HOVER_BG);
             }

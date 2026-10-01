@@ -158,14 +158,14 @@ impl Builder {
         // Кватернион → канонический Эйлер YXZ движка (этап 19).
         let (ey, ex, ez) = glam::Quat::from_array(r).to_euler(glam::EulerRot::YXZ);
         let transform = GesTransform {
-            pos: [crate::scene::z(t[0]), crate::scene::z(t[1]), crate::scene::z(t[2])],
-            rot_x: crate::scene::z(ex),
-            rot_y: crate::scene::z(ey),
-            rot_z: crate::scene::z(ez),
+            pos: [crate::scene::trim_zero(t[0]), crate::scene::trim_zero(t[1]), crate::scene::trim_zero(t[2])],
+            rot_x: crate::scene::trim_zero(ex),
+            rot_y: crate::scene::trim_zero(ey),
+            rot_z: crate::scene::trim_zero(ez),
             scale: [
-                crate::scene::z(s[0]),
-                crate::scene::z(s[1]),
-                crate::scene::z(s[2]),
+                crate::scene::trim_zero(s[0]),
+                crate::scene::trim_zero(s[1]),
+                crate::scene::trim_zero(s[2]),
             ],
         };
         let index = node.index();

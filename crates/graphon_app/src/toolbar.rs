@@ -60,7 +60,7 @@ pub fn toolbar_ui(
                     session.toggle_play(world);
                 }
                 if playing {
-                    ui.colored_label(egui::Color32::from_rgb(0x38, 0xa0, 0xff), HINT);
+                    ui.colored_label(crate::theme::ACCENT, HINT);
                 }
             });
         });

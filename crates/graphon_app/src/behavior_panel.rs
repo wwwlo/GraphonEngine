@@ -520,7 +520,7 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
             .show(ui, |ui| body_ui(ui, panel, &mut changed, &mut save_requested));
         Some(resp.response.rect)
     } else {
-        let resp = egui::Window::new(format!("Визуальный скрипт — {}", panel.name))
+        let resp = egui::Window::new(format!("{} — {}", crate::editor::WIN_BEHAVIOR, panel.name))
             .open(&mut open)
             .default_size([920.0, 640.0])
             .resizable(true)
@@ -533,7 +533,7 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
                 rect,
                 false,
                 "Прикрепить «Визуальный скрипт» (нижний док)",
-                52.0,
+                crate::theme::PIN_OVERLAY_OFFSET,
             ) {
                 session.behavior_editor_docked = true;
             }

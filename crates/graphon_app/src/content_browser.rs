@@ -51,14 +51,14 @@ const TILE: Vec2 = vec2(92.0, 92.0);
 const TILE_W: f32 = 96.0;
 const LABEL_H: f32 = 16.0;
 
-// ─── Палитра (тёмная, в духе UE) ─────────────────────────────────────────
+// ─── Палитра (тёмная, в духе UE; общие цвета — в theme) ──────────────────
 
 const TILE_BG: Color32 = Color32::from_rgb(0x2a, 0x2b, 0x2e);
-const TILE_BG_HOVER: Color32 = Color32::from_rgb(0x37, 0x39, 0x3d);
-const ACCENT: Color32 = Color32::from_rgb(0x38, 0xa0, 0xff);
+const TILE_BG_HOVER: Color32 = crate::theme::HOVER_BG;
+const ACCENT: Color32 = crate::theme::ACCENT;
 const FOLDER_COLOR: Color32 = Color32::from_rgb(0xd9, 0xa9, 0x4b);
-const SCENE_COLOR: Color32 = Color32::from_rgb(0x9f, 0xd0, 0x7f);
-const GHOST: Color32 = Color32::from_rgb(0x8a, 0x8e, 0x96);
+const SCENE_COLOR: Color32 = crate::theme::NODE_COLOR;
+const GHOST: Color32 = crate::theme::GHOST;
 
 // ─── Модель ассетов ──────────────────────────────────────────────────────
 

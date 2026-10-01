@@ -83,14 +83,9 @@ pub fn meta_path_of(file: &Path) -> PathBuf {
 
 /// FNV-1a 64: стабильный хэш без зависимостей (DefaultHasher не даёт
 /// гарантии между версиями Rust, а отпечаток переживает перезапуски).
-pub fn fnv1a(data: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in data {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
+/// Каноничная реализация — [`graphon_render::hash::fnv1a`]; имя
+/// ре-экспортируется, чтобы callers `asset_ids::fnv1a` не менялись.
+pub use graphon_render::hash::fnv1a;
 
 /// Настройки импорта ассета (этап 18a): расширяемый контейнер — поля
 /// добавляются serde-default'ом, старые .meta остаются валидными. Живут в

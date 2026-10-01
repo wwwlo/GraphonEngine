@@ -24,6 +24,7 @@ pub mod refs_index;
 pub mod render_thread;
 pub mod scene;
 pub mod shader_graph_panel;
+pub mod theme;
 pub mod toolbar;
 pub mod watcher;
 pub mod world;

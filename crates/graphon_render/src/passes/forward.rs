@@ -13,6 +13,7 @@
 //! Ветка PathTrace (mode 14) пасс пропускает — там кадр рисует трассировщик.
 
 use crate::debug_view::DebugView;
+use crate::resources::CullRegion;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
@@ -75,7 +76,7 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_bind_group(1, ctx.resources.glass_group(), &[ctx.resources.trans_geometry_offset(m)]);
         pass.draw_indexed_indirect(
             ctx.resources.cull_buffer(),
-            ctx.resources.indirect_args_offset(m, true),
+            ctx.resources.indirect_args_offset(m, CullRegion::Transparent),
         );
     }
 

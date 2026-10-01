@@ -986,7 +986,7 @@ impl ShaderGraph {
                 SgParamValue::Texture(p) => buf.extend_from_slice(p.as_bytes()),
             }
         }
-        fnv1a_bytes(&buf)
+        crate::hash::fnv1a(&buf)
     }
 
     /// Статические значения графа: оверрайды `overrides` поверх дефолтов.
@@ -2010,16 +2010,6 @@ pub fn bake_textures(
     missing
 }
 
-/// FNV-1a по байтам (публичный: ключ значений параметров считает extract).
-pub fn fnv1a_bytes(data: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in data {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
-
 /// Страница параметров кадра (SG8): значения дефолтов (оверрайды `overrides`
 /// поверх, SG9) по сортированной таблице — раскладка та же, что в кодогене.
 /// Текстурные пути резолвятся в слои (`resolve`; нет в библиотеке — белый
@@ -2054,7 +2044,7 @@ pub fn params_page(
     for f in &page {
         bytes.extend_from_slice(&f.to_bits().to_le_bytes());
     }
-    (page, missing, fnv1a_bytes(&bytes))
+    (page, missing, crate::hash::fnv1a(&bytes))
 }
 
 // ─── Тесты ───────────────────────────────────────────────────────────────

@@ -68,6 +68,17 @@ pub const INSTANCE_RECORD_SIZE: u64 = 272;
 /// mesh_count заголовка — расхождение формул недопустимо.
 pub const CULL_ARGS_BASE: u64 = 4;
 pub const CULL_ARGS_STRIDE: u64 = 8;
+
+/// Половина cull-буфера, к которой относится indirect-аргумент меша:
+/// непрозрачный forward-регион или прозрачный (за ним).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CullRegion {
+    /// Аргументы gbuffer-пасса (opaque), первая половина.
+    Opaque,
+    /// Аргументы forward-пасса прозрачных, за opaque-регионом.
+    Transparent,
+}
+
 /// Начальная ёмкость cull-буфера и слотов теней в мешах (растёт с библиотекой).
 pub const INITIAL_MESH_CAPACITY: u64 = 8;
 /// Начальное число слоёв текстурного массива материалов (растёт с библиотекой).
@@ -658,14 +669,9 @@ fn gbuffer_target_states() -> [Option<ColorTargetState>; 6] {
     ]
 }
 
-/// FNV-1a по байтам (локальный — ассетный живёт в graphon_app).
+/// FNV-1a по байтам (каноничная реализация — [`crate::hash::fnv1a`]).
 fn fnv1a(data: &str) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in data.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
+    crate::hash::fnv1a(data.as_bytes())
 }
 
 pub struct FrameResources {
@@ -3730,15 +3736,13 @@ impl FrameResources {
             light_entries(&rt.gbuffer0, &rt.gbuffer1, &rt.gbuffer2, &rt.depth, atlas, linear, hist, &rt.ssao)
         };
         // Пари 0 пишет историю A → свет читает A; пари 1 — B.
-        let light_a = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("light pass group (hist a)"),
-            layout: light,
-            entries: &light_entries(&rt.shadow_hist_a),
-        });
-        let light_b = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("light pass group (hist b)"),
-            layout: light,
-            entries: &light_entries(&rt.shadow_hist_b),
+        let [light_a, light_b] = std::array::from_fn(|i| {
+            let hist = if i == 0 { &rt.shadow_hist_a } else { &rt.shadow_hist_b };
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(if i == 0 { "light pass group (hist a)" } else { "light pass group (hist b)" }),
+                layout: light,
+                entries: &light_entries(hist),
+            })
         });
         let shadow_march = device.create_bind_group(&BindGroupDescriptor {
             label: Some("shadow march group"),
@@ -3750,25 +3754,19 @@ impl FrameResources {
                 BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
             ],
         });
-        let shadow_taa_a = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("shadow taa group (hist b→a)"),
-            layout: shadow_taa,
-            entries: &[
-                BindGroupEntry { binding: 0, resource: tex(&rt.shadow_vis) },
-                BindGroupEntry { binding: 1, resource: tex(&rt.shadow_hist_b) },
-                BindGroupEntry { binding: 2, resource: tex(&rt.depth) },
-                BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
-            ],
-        });
-        let shadow_taa_b = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("shadow taa group (hist a→b)"),
-            layout: shadow_taa,
-            entries: &[
-                BindGroupEntry { binding: 0, resource: tex(&rt.shadow_vis) },
-                BindGroupEntry { binding: 1, resource: tex(&rt.shadow_hist_a) },
-                BindGroupEntry { binding: 2, resource: tex(&rt.depth) },
-                BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
-            ],
+        // Обратная пара: пари 0 пишет A → TAA читает B (hist b→a) и наоборот.
+        let [shadow_taa_a, shadow_taa_b] = std::array::from_fn(|i| {
+            let hist = if i == 0 { &rt.shadow_hist_b } else { &rt.shadow_hist_a };
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(if i == 0 { "shadow taa group (hist b→a)" } else { "shadow taa group (hist a→b)" }),
+                layout: shadow_taa,
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: tex(&rt.shadow_vis) },
+                    BindGroupEntry { binding: 1, resource: tex(hist) },
+                    BindGroupEntry { binding: 2, resource: tex(&rt.depth) },
+                    BindGroupEntry { binding: 3, resource: BindingResource::Sampler(linear) },
+                ],
+            })
         });
         let sky = device.create_bind_group(&BindGroupDescriptor {
             label: Some("sky group"),
@@ -5363,12 +5361,12 @@ impl FrameResources {
     }
 
     /// Indirect-аргументы меша: смещение в cull-буфере (байты).
-    /// transparent=true — аргументы forward-пасса (за opaque-регионом).
-    pub fn indirect_args_offset(&self, mesh_index: usize, transparent: bool) -> u64 {
-        let base = if transparent {
-            cull_trans_args_base(self.frame_mesh_count)
-        } else {
-            CULL_ARGS_BASE
+    /// [`CullRegion::Transparent`] — аргументы forward-пасса (за
+    /// opaque-регионом).
+    pub fn indirect_args_offset(&self, mesh_index: usize, region: CullRegion) -> u64 {
+        let base = match region {
+            CullRegion::Opaque => CULL_ARGS_BASE,
+            CullRegion::Transparent => cull_trans_args_base(self.frame_mesh_count),
         };
         (base + mesh_index as u64 * CULL_ARGS_STRIDE) * 4
     }

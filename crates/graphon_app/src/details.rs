@@ -6,17 +6,14 @@
 //! или нет) — клик тогглит панель. Иконка рисуется ПОСЛЕ панели и потому
 //! забирает клики в своём углу.
 
-use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, vec2};
+use egui::{Align2, Id, Rect, Sense, Stroke, StrokeKind, vec2};
 
 use crate::editor::{
-    EditorSession, inspect_camera, inspect_decal, inspect_emitter, inspect_group, inspect_light,
-    inspect_object, inspect_particles,
+    EditorSession, WIN_DETAILS, inspect_camera, inspect_decal, inspect_emitter, inspect_group,
+    inspect_light, inspect_object, inspect_particles,
 };
+use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE, PIN_OVERLAY_OFFSET};
 use crate::world::{EntitySlot, World};
-
-const ACCENT: Color32 = Color32::from_rgb(0x38, 0xa0, 0xff);
-const GHOST: Color32 = Color32::from_rgb(0x8a, 0x8e, 0x96);
-const HOVER_BG: Color32 = Color32::from_rgb(0x37, 0x39, 0x3d);
 
 /// Состояние панели «Сведения» (живёт в EditorSession).
 #[derive(Default)]
@@ -55,7 +52,7 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         return;
     }
     let mut open = session.details.open;
-    let resp = egui::Window::new("Сведения")
+    let resp = egui::Window::new(WIN_DETAILS)
         .open(&mut open)
         .collapsible(false)
         .default_width(280.0)
@@ -64,7 +61,7 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     session.details.open = open;
     // Пин в заголовке: прикрепить левым доком.
     if let Some(rect) = resp.map(|r| r.response.rect) {
-        if crate::editor::pin_overlay_ui(ui, "pin_details_float", rect, false, "Прикрепить «Сведения»", 52.0) {
+        if crate::editor::pin_overlay_ui(ui, "pin_details_float", rect, false, "Прикрепить «Сведения»", PIN_OVERLAY_OFFSET) {
             session.details.docked = true;
         }
     }
@@ -74,7 +71,7 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     ui.horizontal(|ui| {
         // Слева в углу — иконка-тоггл (Area поверх панели): отступ.
         ui.add_space(26.0);
-        ui.label(egui::RichText::new("Сведения").strong());
+        ui.label(egui::RichText::new(WIN_DETAILS).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Место под угловую иконку-переключатель и пин открепления
             // (рисуются поверх; в доке — шире).
@@ -131,7 +128,8 @@ pub fn toggle_ui(ctx: &egui::Context, session: &mut EditorSession) {
     egui::Area::new(Id::new("details_toggle"))
         .anchor(Align2::LEFT_TOP, vec2(8.0, 8.0))
         .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+            let (rect, resp) =
+                ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::click());
             if resp.hovered() {
                 ui.painter().rect_filled(rect, 4.0, HOVER_BG);
             }

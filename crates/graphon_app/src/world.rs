@@ -3254,7 +3254,7 @@ impl World {
                 };
                 let mut a = crate::scene::author_light(l);
                 let p = self.instance_trs(link.instance_id).inverse().transform_point3(l.position);
-                a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 crate::scene::diff_light(t, &a)
             }
             // Декаль: центр/диаметр восстанавливаются из мировой матрицы
@@ -3270,7 +3270,7 @@ impl World {
                     .transform_point3(d.model.w_axis.truncate());
                 let a = crate::scene::SceneDecal {
                     id: *id,
-                    center: [crate::scene::z(c.x), crate::scene::z(c.y), crate::scene::z(c.z)],
+                    center: [crate::scene::trim_zero(c.x), crate::scene::trim_zero(c.y), crate::scene::trim_zero(c.z)],
                     diameter: d.model.x_axis.length(),
                     color: [d.color.x, d.color.y, d.color.z],
                     alpha: d.alpha,
@@ -3289,7 +3289,7 @@ impl World {
                         .instance_trs(link.instance_id)
                         .inverse()
                         .transform_point3(e.pos);
-                    a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 crate::scene::diff_audio(t, &a)
             }
@@ -3304,7 +3304,7 @@ impl World {
                         .instance_trs(link.instance_id)
                         .inverse()
                         .transform_point3(pn.pos);
-                    a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 crate::scene::diff_particles(t, &a)
             }
@@ -3460,10 +3460,10 @@ impl World {
                     if *sid == inst.root_entity {
                         let root_world = self.instances[idx].instance.transform;
                         let (p, rot, s) = crate::scene::decompose_trs(itr_inv * root_world);
-                        o.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
-                        o.rot_x = crate::scene::z(rot.x);
-                        o.rot_y = crate::scene::z(rot.y);
-                        o.rot_z = crate::scene::z(rot.z);
+                        o.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                        o.rot_x = crate::scene::trim_zero(rot.x);
+                        o.rot_y = crate::scene::trim_zero(rot.y);
+                        o.rot_z = crate::scene::trim_zero(rot.z);
                         o.scale = [s.x, s.y, s.z];
                     }
                     objects.push(o);
@@ -3479,10 +3479,10 @@ impl World {
                     if a.parent.is_none() {
                         let w = self.groups[gi].transform;
                         let (p, rot, sc) = crate::scene::decompose_trs(itr_inv * w);
-                        a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
-                        a.rot_x = crate::scene::z(rot.x);
-                        a.rot_y = crate::scene::z(rot.y);
-                        a.rot_z = crate::scene::z(rot.z);
+                        a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                        a.rot_x = crate::scene::trim_zero(rot.x);
+                        a.rot_y = crate::scene::trim_zero(rot.y);
+                        a.rot_z = crate::scene::trim_zero(rot.z);
                         a.scale = [sc.x, sc.y, sc.z];
                     }
                     groups.push(a);
@@ -3493,7 +3493,7 @@ impl World {
             if let Some(l) = self.lights.iter().find(|l| l.id == *sid) {
                 let mut a = crate::scene::author_light(l);
                 let p = itr_inv.transform_point3(l.position);
-                a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 a.id = map[&a.id];
                 lights.push(a);
                 continue;
@@ -3502,7 +3502,7 @@ impl World {
             if let Some(di) = self.decal_ids.iter().position(|&d| d == *sid) {
                 if let Some(mut d) = crate::scene::author_decal(self, di) {
                     let p = itr_inv.transform_point3(vec3(d.center[0], d.center[1], d.center[2]));
-                    d.center = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                    d.center = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                     d.id = map[&d.id];
                     decals.push(d);
                 }
@@ -3513,7 +3513,7 @@ impl World {
                 let mut a = crate::scene::author_emitter(e);
                 if e.attach.is_none() {
                     let p = itr_inv.transform_point3(e.pos);
-                    a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 a.id = map[&a.id];
                 a.attach = remap_parents(a.attach, &map);
@@ -3525,7 +3525,7 @@ impl World {
                 let mut a = crate::scene::author_particles(pn);
                 if pn.attach.is_none() {
                     let p = itr_inv.transform_point3(pn.pos);
-                    a.pos = [crate::scene::z(p.x), crate::scene::z(p.y), crate::scene::z(p.z)];
+                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 a.id = map[&a.id];
                 a.attach = remap_parents(a.attach, &map);
@@ -4371,7 +4371,7 @@ impl World {
 /// путь). Ключ группировки страниц uniform — одинаковые наборы дают одну
 /// страницу и один дро-слот.
 fn sg_overrides_hash(m: &BTreeMap<String, SgParamValue>) -> u64 {
-    use graphon_render::shader_graph::fnv1a_bytes;
+    use graphon_render::hash::fnv1a;
     let mut buf = Vec::with_capacity(m.len() * 24);
     for (k, v) in m {
         buf.extend_from_slice(k.as_bytes());
@@ -4386,7 +4386,7 @@ fn sg_overrides_hash(m: &BTreeMap<String, SgParamValue>) -> u64 {
             SgParamValue::Texture(p) => buf.extend_from_slice(p.as_bytes()),
         }
     }
-    fnv1a_bytes(&buf)
+    fnv1a(&buf)
 }
 
 /// rel-ключ .gsg: срезает «assets/», повторные «file:», «./»; слэши —
