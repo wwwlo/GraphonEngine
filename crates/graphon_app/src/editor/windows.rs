@@ -623,19 +623,7 @@ pub(crate) fn lights_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut
         // анимация, не правка (в историю не попадает).
         let mut light_dirty = false;
         egui::CollapsingHeader::new(header).show(ui, |ui| {
-            light_dirty |=
-                drag_vec3(ui, "Позиция", &mut light.position, 0.05);
-            let mut c = srgb_of(light.color);
-            ui.horizontal(|ui| {
-                ui.label("Цвет");
-                if ui.color_edit_button_srgb(&mut c).changed() {
-                    light.color = lin_of(c);
-                    light_dirty = true;
-                }
-            });
-            light_dirty |=
-                drag_f32(ui, "Интенсивность", &mut light.intensity, 0.1);
-            light_dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
+            light_dirty |= light_rows(ui, light);
         });
         if light_dirty {
             light_edits.push((i, light_before, light.clone()));

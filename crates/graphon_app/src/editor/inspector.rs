@@ -98,34 +98,22 @@ pub(crate) fn inspect_light(
         return;
     }
     let before = world.lights[li].clone();
+    // Рабочая копия: строки light_rows правят её, apply забирает целиком.
+    let mut work = before.clone();
     let mut name_edit = before.name.clone();
-    let mut pos = before.position;
-    let mut color = srgb_of(before.color);
-    let mut intensity = before.intensity;
-    let mut radius = before.radius;
 
     let mut dirty = name_edit_ui(ui, &mut name_edit);
     ui.separator();
     ui.label("Свет");
-    dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-    ui.horizontal(|ui| {
-        ui.label("Цвет");
-        dirty |= ui.color_edit_button_srgb(&mut color).changed();
-    });
-    dirty |= drag_f32(ui, "Интенсивность", &mut intensity, 0.1);
-    dirty |= drag_f32(ui, "Радиус", &mut radius, 0.1);
+    dirty |= light_rows(ui, &mut work);
     ui.add_space(4.0);
     ui.small("тонкая настройка — панель «Освещение»");
 
     if !dirty {
         return;
     }
-    let mut after = before.clone();
+    let mut after = work;
     after.name = name_edit;
-    after.position = pos;
-    after.color = lin_of(color);
-    after.intensity = intensity;
-    after.radius = radius;
     let slot = EntitySlot::Light(li);
     let Some(before_v) = world.get_entity(slot) else { return };
     world.set_entity(slot, EntityValue::Light(after.clone()));
@@ -433,9 +421,107 @@ pub(crate) fn drag_vec3(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32
     changed
 }
 
-/// Инспектор объекта: правки собираются на локальных копиях, применяются
-/// одним &mut-заёмом мира (иначе borrow-конфликт с touch()) и уходят в
-/// историю undo (этап 5, со слиянием непрерывных цепочек ползунков).
+/// Строки правки точечного огня — общие для инспектора и панели
+/// «Освещение»: позиция, цвет (sRGB-пикер), интенсивность, радиус.
+/// true — что-то менялось.
+pub(crate) fn light_rows(ui: &mut egui::Ui, light: &mut PointLight) -> bool {
+    let mut dirty = drag_vec3(ui, "Позиция", &mut light.position, 0.05);
+    let mut color = srgb_of(light.color);
+    ui.horizontal(|ui| {
+        ui.label("Цвет");
+        if ui.color_edit_button_srgb(&mut color).changed() {
+            light.color = lin_of(color);
+            dirty = true;
+        }
+    });
+    dirty |= drag_f32(ui, "Интенсивность", &mut light.intensity, 0.1);
+    dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
+    dirty
+}
+
+/// Правки объекта за кадр: секции инспектора пишут в поля, [`Self::apply`]
+/// применяет всё одним &mut-заёмом мира (иначе borrow-конфликт с touch())
+/// и уходит в историю undo (этап 5, со слиянием цепочек ползунков).
+struct ObjectEdits {
+    /// Снимок «до» — данные для полей и заготовка undo-команды.
+    before: WorldObject,
+    name_edit: String,
+    dirty_name: bool,
+    /// Трансформ в авторских единицах: позиция, поворот в градусах
+    /// (модель хранит радианы, порядок YXZ), масштаб.
+    pos: Vec3,
+    rot_deg: Vec3,
+    scale: Vec3,
+    dirty_transform: bool,
+    mat: graphon_render::snapshot::MaterialSnapshot,
+    transparent: bool,
+    dirty_material: bool,
+    sg_params: BTreeMap<String, SgParamValue>,
+    dirty_sg_params: bool,
+    physics: Option<graphon_physics::BodyParams>,
+    dirty_physics: bool,
+    /// Some — новый список поведений (добавление/удаление за кадр).
+    behaviors_override: Option<Vec<crate::scene::GesBehavior>>,
+}
+
+impl ObjectEdits {
+    /// Применение: один &mut-заём, transform пересобирается целиком;
+    /// итог уходит в историю (непрерывные ползунки сливаются в один шаг).
+    fn apply(self, world: &mut World, idx: usize, session: &mut EditorSession) {
+        if !(self.dirty_name
+            || self.dirty_transform
+            || self.dirty_material
+            || self.dirty_sg_params
+            || self.dirty_physics
+            || self.behaviors_override.is_some())
+        {
+            return;
+        }
+        // Переименование больше ничего не ребиндит: дети ссылаются на
+        // родителя по стабильному id (этап 14a).
+        if self.dirty_name && !self.name_edit.trim().is_empty() {
+            world.instances[idx].name = self.name_edit.clone();
+        }
+        if self.dirty_sg_params && world.instances[idx].instance.sg_params != self.sg_params {
+            world.instances[idx].instance.sg_params = self.sg_params.clone();
+        }
+        {
+            let obj = &mut world.instances[idx];
+            if self.dirty_material {
+                obj.instance.material = self.mat;
+                obj.instance.transparent = self.transparent;
+            }
+            if self.dirty_physics {
+                obj.physics = self.physics;
+            }
+            if let Some(b) = self.behaviors_override {
+                obj.behaviors = b;
+            }
+        }
+        if self.dirty_transform {
+            // Через мировой трансформ: у объекта с родителем он конвертируется
+            // в локальную систему, дети перекопозируются.
+            let rot_rad = vec3(
+                self.rot_deg.x.to_radians(),
+                self.rot_deg.y.to_radians(),
+                self.rot_deg.z.to_radians(),
+            );
+            let transform = trs(self.pos, rot_rad, self.scale);
+            world.set_world_transform(idx, transform);
+        }
+        let after = world.instances[idx].clone();
+        session.push_entity_edit(
+            world,
+            EntitySlot::Object(idx),
+            EntityValue::Object(self.before),
+            EntityValue::Object(after),
+        );
+        world.touch();
+    }
+}
+
+/// Инспектор объекта: правки собираются на локальных копиях секциями,
+/// применяются одним &mut-заёмом мира ([`ObjectEdits::apply`]).
 pub(crate) fn inspect_object(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -443,56 +529,77 @@ pub(crate) fn inspect_object(
     session: &mut EditorSession,
 ) {
     let Some(obj) = world.instances.get(idx) else { return };
-    // Снимок «до» — и данные для полей, и заготовка undo-команды.
-    let before = obj.clone();
-    let name = before.name.clone();
-    let (mut pos, rot, mut scale) = decompose_trs(before.instance.transform);
-    let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
-    let mut mat = before.instance.material;
-    let mut transparent = before.instance.transparent;
+    let (pos, rot, scale) = decompose_trs(obj.instance.transform);
+    let mut edits = ObjectEdits {
+        before: obj.clone(),
+        name_edit: obj.name.clone(),
+        dirty_name: false,
+        pos,
+        rot_deg: vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees()),
+        scale,
+        dirty_transform: false,
+        mat: obj.instance.material,
+        transparent: obj.instance.transparent,
+        dirty_material: false,
+        sg_params: obj.instance.sg_params.clone(),
+        dirty_sg_params: false,
+        physics: obj.physics,
+        dirty_physics: false,
+        behaviors_override: None,
+    };
     let animated = world.hopper_index == Some(idx);
 
+    if !prefab_section(ui, world, session, idx) {
+        return;
+    }
+    name_visibility_section(ui, world, session, idx, &mut edits);
+    transform_section(ui, &mut edits);
+    material_section(ui, world, session, idx, &mut edits);
+    sg_params_section(ui, world, &mut edits);
+    script_behaviors_section(ui, world, session, idx, &mut edits);
+    physics_section(ui, world, &mut edits);
 
-    let mut dirty_name = false;
-    let mut dirty_transform = false;
-    let mut dirty_material = false;
-    // Оверрайды параметров графа (SG9): локальная копия + снимок «до».
-    use graphon_render::shader_graph::SgParamValue;
-    let mut sg_params = world.instances[idx].instance.sg_params.clone();
-    let before_sg_params = sg_params.clone();
-    let mut dirty_sg_params = false;
-    // Поведения: Some(новый список) — применить (этап 23).
-    let mut before_behaviors_override: Option<Vec<crate::scene::GesBehavior>> = None;
+    if animated {
+        ui.separator();
+        ui.small("⚠ объект анимируется — transform перезаписывается каждый кадр");
+    }
+    edits.apply(world, idx, session);
+}
 
-    // Сущность префаб-инстанса (14b): бейдж с источником + revert ноды.
+/// Бейдж префаб-инстанса (14b) с кнопкой возврата ноды. false — нода
+/// возвращена, кадр инспектора завершён.
+fn prefab_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize) -> bool {
+    let Some(link) = world.link_of(world.instances[idx].id) else {
+        return true;
+    };
     // Обычные поля ниже правятся как у свободных объектов — история сама
     // уводит их в патчи (push_entity_edit).
-    if let Some(link) = world.link_of(world.instances[idx].id) {
-        let source = world
-            .prefab_instances
-            .iter()
-            .find(|i| i.instance_id == link.instance_id)
-            .map(|i| i.source_path.clone())
-            .unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("◈ префаб").weak());
-            ui.small(&source);
-        });
-        if ui.button("Вернуть ноду из префаба").clicked() {
-            session.revert_entity(world, EntitySlot::Object(idx));
-            return;
-        }
-        ui.separator();
+    let source = world
+        .prefab_instances
+        .iter()
+        .find(|i| i.instance_id == link.instance_id)
+        .map(|i| i.source_path.clone())
+        .unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("◈ префаб").weak());
+        ui.small(&source);
+    });
+    if ui.button("Вернуть ноду из префаба").clicked() {
+        session.revert_entity(world, EntitySlot::Object(idx));
+        return false;
     }
+    ui.separator();
+    true
+}
 
-    // Имя (переименование прыгуна не страшно: анимация живёт по индексу).
-    let mut name_edit = name.clone();
+/// Имя (переименование прыгуна не страшно: анимация живёт по индексу)
+/// и видимость (этап 24c): дубль глаза из «Иерархии», та же undo.
+fn name_visibility_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
     ui.horizontal(|ui| {
         ui.label("Имя");
-        dirty_name |= ui
-            .add(egui::TextEdit::singleline(&mut name_edit).desired_width(150.0))
+        edits.dirty_name |= ui
+            .add(egui::TextEdit::singleline(&mut edits.name_edit).desired_width(150.0))
             .changed();
-        // Видимость (этап 24c): дубль глаза из «Иерархии», та же undo.
         let mut vis = world.instances[idx].enabled;
         if ui.checkbox(&mut vis, "Видимость").changed() {
             let slot = EntitySlot::Object(idx);
@@ -504,57 +611,61 @@ pub(crate) fn inspect_object(
             }
         }
     });
+}
 
-    // Трансформ: позиция, поворот X/Y/Z (в градусах — авторская единица
-    // сцены; в модели радианы, порядок YXZ), масштаб.
+/// Трансформ: позиция, поворот X/Y/Z (в градусах — авторская единица
+/// сцены), масштаб.
+fn transform_section(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
     ui.separator();
     ui.label("Трансформ");
-    dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-    dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
-    dirty_transform |= drag_vec3(ui, "Масштаб", &mut scale, 0.05);
+    edits.dirty_transform |= drag_vec3(ui, "Позиция", &mut edits.pos, 0.05);
+    edits.dirty_transform |= drag_vec3(ui, "Поворот°", &mut edits.rot_deg, 1.0);
+    edits.dirty_transform |= drag_vec3(ui, "Масштаб", &mut edits.scale, 0.05);
+}
 
-    // Материал: albedo через sRGB-пикер (в мире — линейный), остальное —
-    // числовые поля.
+/// Материал: albedo через sRGB-пикер (в мире — линейный), остальное —
+/// числовые поля; статус назначенного шейдер-графа (SG5).
+fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
     ui.separator();
     ui.label("Материал");
-    let mut albedo_srgb = srgb_of(mat.albedo);
+    let mut albedo_srgb = srgb_of(edits.mat.albedo);
     ui.horizontal(|ui| {
         ui.label("Albedo");
         if ui.color_edit_button_srgb(&mut albedo_srgb).changed() {
-            dirty_material = true;
-            mat.albedo = lin_of(albedo_srgb);
+            edits.dirty_material = true;
+            edits.mat.albedo = lin_of(albedo_srgb);
         }
     });
-    dirty_material |= drag_f32(ui, "Шероховатость", &mut mat.roughness, 0.01);
-    dirty_material |= drag_f32(ui, "Металличность", &mut mat.metalness, 0.01);
-    dirty_material |= drag_f32(ui, "Emissive", &mut mat.emissive_intensity, 0.1);
-    dirty_material |= drag_f32(ui, "Пропускание", &mut mat.transmission, 0.01);
-    dirty_material |= drag_f32(ui, "IOR", &mut mat.ior, 0.01);
-    if ui.checkbox(&mut mat.checker, "Шахматка").changed() {
-        dirty_material = true;
+    edits.dirty_material |= drag_f32(ui, "Шероховатость", &mut edits.mat.roughness, 0.01);
+    edits.dirty_material |= drag_f32(ui, "Металличность", &mut edits.mat.metalness, 0.01);
+    edits.dirty_material |= drag_f32(ui, "Emissive", &mut edits.mat.emissive_intensity, 0.1);
+    edits.dirty_material |= drag_f32(ui, "Пропускание", &mut edits.mat.transmission, 0.01);
+    edits.dirty_material |= drag_f32(ui, "IOR", &mut edits.mat.ior, 0.01);
+    if ui.checkbox(&mut edits.mat.checker, "Шахматка").changed() {
+        edits.dirty_material = true;
     }
-    if ui.checkbox(&mut transparent, "Прозрачный (стекло)").changed() {
-        dirty_material = true;
+    if ui.checkbox(&mut edits.transparent, "Прозрачный (стекло)").changed() {
+        edits.dirty_material = true;
     }
     // Текстура пока только для чтения (путь задаётся в файле сцены).
     ui.label(format!(
         "Текстура: {}",
-        if mat.texture == 0 {
+        if edits.mat.texture == 0 {
             "нет".to_string()
         } else {
-            world.textures.name_of(mat.texture).to_string()
+            world.textures.name_of(edits.mat.texture).to_string()
         }
     ));
     // Шейдер-граф (SG5): назначение драгом .gsg из браузера на выделенный
     // объект; здесь — статус и снятие. Открытие редактора — SG6.
     ui.horizontal(|ui| {
         ui.label("Граф:");
-        if mat.shader == 0 {
+        if edits.mat.shader == 0 {
             ui.label("нет (DnD .gsg из браузера)");
         } else {
             let path = world
                 .assets
-                .path_of(mat.shader)
+                .path_of(edits.mat.shader)
                 .unwrap_or("<не в реестре>")
                 .to_string();
             ui.label(path);
@@ -562,87 +673,91 @@ pub(crate) fn inspect_object(
                 session.assign_shader(world, idx, 0);
                 // Материал перечитан из мира — обновим копию кадра.
                 if let Some(slot) = world.instances.get(idx) {
-                    mat = slot.instance.material;
+                    edits.mat = slot.instance.material;
                 }
-                dirty_material = false;
+                edits.dirty_material = false;
             }
         }
     });
-    // Параметры назначенного графа (SG9): виджеты поверх дефолтов ассета.
-    // Переопределённое помечено «•», кнопка сброса убирает оверрайд.
-    if mat.shader != 0 {
-        let graph_params: Vec<graphon_render::shader_graph::SgParam> = world
-            .shader_graphs
-            .get(&mat.shader)
-            .map(|g| g.params.clone())
-            .unwrap_or_default();
-        if !graph_params.is_empty() {
-            ui.separator();
-            ui.small("Параметры графа");
-            let tex_names: Vec<String> = (0..world.textures.len() as u32)
-                .map(|l| world.textures.name_of(l).to_string())
-                .collect();
-            for p in &graph_params {
-                let overridden = sg_params.contains_key(&p.name);
-                let mut value = sg_params
-                    .get(&p.name)
-                    .cloned()
-                    .unwrap_or_else(|| p.default.clone());
-                let mut edit: Option<graphon_render::shader_graph::SgParamValue> = None;
-                let mut reset = false;
-                ui.horizontal(|ui| {
-                    ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
-                    ui.label(&p.name);
-                    match &mut value {
-                        SgParamValue::Scalar(v) => {
-                            if ui
-                                .add(egui::DragValue::new(v).speed(0.05))
-                                .changed()
-                            {
-                                edit = Some(graphon_render::shader_graph::SgParamValue::Scalar(*v));
-                            }
-                        }
-                        SgParamValue::Color(c) => {
-                            if sg_color_edit_ui(ui, c) {
-                                edit = Some(graphon_render::shader_graph::SgParamValue::Color(*c));
-                            }
-                        }
-                        SgParamValue::Texture(path) => {
-                            let shown = if path.is_empty() { "(белый)" } else { path.as_str() };
-                            egui::ComboBox::from_id_salt(("sg_param", &p.name))
-                                .selected_text(shown)
-                                .show_ui(ui, |ui| {
-                                    if ui
-                                        .selectable_label(!path.is_empty(), "(белый)")
-                                        .clicked()
-                                    {
-                                        edit = Some(graphon_render::shader_graph::SgParamValue::Texture(String::new()));
-                                    }
-                                    for t in &tex_names {
-                                        if ui.selectable_label(t == path, t).clicked() {
-                                            edit = Some(graphon_render::shader_graph::SgParamValue::Texture(t.clone()));
-                                        }
-                                    }
-                                });
-                        }
+}
+
+/// Параметры назначенного графа (SG9): виджеты поверх дефолтов ассета.
+/// Переопределённое помечено «•», кнопка сброса убирает оверрайд.
+fn sg_params_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits) {
+    use graphon_render::shader_graph::SgParamValue;
+    if edits.mat.shader == 0 {
+        return;
+    }
+    let graph_params: Vec<graphon_render::shader_graph::SgParam> = world
+        .shader_graphs
+        .get(&edits.mat.shader)
+        .map(|g| g.params.clone())
+        .unwrap_or_default();
+    if graph_params.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.small("Параметры графа");
+    let tex_names: Vec<String> = (0..world.textures.len() as u32)
+        .map(|l| world.textures.name_of(l).to_string())
+        .collect();
+    for p in &graph_params {
+        let overridden = edits.sg_params.contains_key(&p.name);
+        let mut value = edits
+            .sg_params
+            .get(&p.name)
+            .cloned()
+            .unwrap_or_else(|| p.default.clone());
+        let mut edit: Option<SgParamValue> = None;
+        let mut reset = false;
+        ui.horizontal(|ui| {
+            ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
+            ui.label(&p.name);
+            match &mut value {
+                SgParamValue::Scalar(v) => {
+                    if ui.add(egui::DragValue::new(v).speed(0.05)).changed() {
+                        edit = Some(SgParamValue::Scalar(*v));
                     }
-                    if overridden && ui.small_button("сброс").clicked() {
-                        reset = true;
-                    }
-                });
-                if let Some(v) = edit {
-                    sg_params.insert(p.name.clone(), v);
-                    dirty_sg_params = true;
                 }
-                if reset {
-                    sg_params.remove(&p.name);
-                    dirty_sg_params = true;
+                SgParamValue::Color(c) => {
+                    if sg_color_edit_ui(ui, c) {
+                        edit = Some(SgParamValue::Color(*c));
+                    }
+                }
+                SgParamValue::Texture(path) => {
+                    let shown = if path.is_empty() { "(белый)" } else { path.as_str() };
+                    egui::ComboBox::from_id_salt(("sg_param", &p.name))
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(!path.is_empty(), "(белый)").clicked() {
+                                edit = Some(SgParamValue::Texture(String::new()));
+                            }
+                            for t in &tex_names {
+                                if ui.selectable_label(t == path, t).clicked() {
+                                    edit = Some(SgParamValue::Texture(t.clone()));
+                                }
+                            }
+                        });
                 }
             }
+            if overridden && ui.small_button("сброс").clicked() {
+                reset = true;
+            }
+        });
+        if let Some(v) = edit {
+            edits.sg_params.insert(p.name.clone(), v);
+            edits.dirty_sg_params = true;
+        }
+        if reset {
+            edits.sg_params.remove(&p.name);
+            edits.dirty_sg_params = true;
         }
     }
-    // Визуальный скрипт (23b): назначение — DnD .geb из браузера на
-    // выделенный; здесь — статус и снятие. Редактор графа — 23b-d.
+}
+
+/// Визуальный скрипт (23b): статус/снятие, открытие графа. Поведения
+/// (этап 23): список + добавление/удаление; undo как у прочих.
+fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
     ui.horizontal(|ui| {
         ui.label("Скрипт:");
         match world.instances.get(idx).and_then(|o| o.behavior_graph) {
@@ -668,10 +783,9 @@ pub(crate) fn inspect_object(
             }
         }
     });
-    // Поведения (этап 23): список + добавление/удаление; undo как у прочих.
     ui.separator();
     ui.label("Поведения");
-    let mut behaviors = before.behaviors.clone();
+    let mut behaviors = edits.before.behaviors.clone();
     let mut dirty_behaviors = false;
     let mut remove: Option<usize> = None;
     for (bi, b) in behaviors.iter().enumerate() {
@@ -704,15 +818,16 @@ pub(crate) fn inspect_object(
         });
     if dirty_behaviors {
         // Параметры существующих не мутились — добавление/удаление точечно.
-        before_behaviors_override = Some(behaviors);
+        edits.behaviors_override = Some(behaviors);
     }
+}
 
-    // Физика (этап 22): вид тела, коллайдер, масса; добавление/снятие —
-    // те же undo-команды, что у прочих полей (push_entity_edit).
+/// Физика (этап 22): вид тела, коллайдер, масса; добавление/снятие —
+/// те же undo-команды, что у прочих полей (push_entity_edit).
+fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits) {
     ui.separator();
     ui.label("Физика");
-    let mut physics = before.physics;
-    let mut dirty_physics = false;
+    let mut physics = edits.physics;
     match physics.as_mut() {
         Some(params) => {
             use graphon_physics::{BodyKind, ColliderKind};
@@ -734,7 +849,7 @@ pub(crate) fn inspect_object(
                             ui.selectable_value(&mut params.kind, k, t);
                         }
                     });
-                dirty_physics |= body_combo.response.changed();
+                edits.dirty_physics |= body_combo.response.changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Коллайдер");
@@ -754,12 +869,12 @@ pub(crate) fn inspect_object(
                             ui.selectable_value(&mut params.collider, k, t);
                         }
                     });
-                dirty_physics |= shape_combo.response.changed();
+                edits.dirty_physics |= shape_combo.response.changed();
             });
-            dirty_physics |= drag_f32(ui, "Масса", &mut params.mass, 0.1);
+            edits.dirty_physics |= drag_f32(ui, "Масса", &mut params.mass, 0.1);
             if ui.button("Убрать физику").clicked() {
                 physics = None;
-                dirty_physics = true;
+                edits.dirty_physics = true;
             }
             ui.small(if world.playing {
                 "симуляция идёт (Play) — тела в play_physics"
@@ -771,66 +886,11 @@ pub(crate) fn inspect_object(
             ui.small("сущность вне симуляции");
             if ui.button("＋ Физика (static box)").clicked() {
                 physics = Some(graphon_physics::BodyParams::default());
-                dirty_physics = true;
+                edits.dirty_physics = true;
             }
         }
     }
-    if animated {
-        ui.separator();
-        ui.small("⚠ объект анимируется — transform перезаписывается каждый кадр");
-    }
-
-    // Применение: один &mut-заём, transform пересобирается целиком;
-    // итог уходит в историю (непрерывные ползунки сливаются в один шаг).
-    let behaviors_override = before_behaviors_override.take();
-    if dirty_name
-        || dirty_transform
-        || dirty_material
-        || dirty_sg_params
-        || dirty_physics
-        || behaviors_override.is_some()
-    {
-        // Переименование больше ничего не ребиндит: дети ссылаются на
-        // родителя по стабильному id (этап 14a).
-        if dirty_name && !name_edit.trim().is_empty() {
-            world.instances[idx].name = name_edit.clone();
-        }
-        if dirty_sg_params && world.instances[idx].instance.sg_params != sg_params {
-            world.instances[idx].instance.sg_params = sg_params.clone();
-        }
-        {
-            let obj = &mut world.instances[idx];
-            if dirty_material {
-                obj.instance.material = mat;
-                obj.instance.transparent = transparent;
-            }
-            if dirty_physics {
-                obj.physics = physics;
-            }
-            if let Some(b) = behaviors_override {
-                obj.behaviors = b;
-            }
-        }
-        if dirty_transform {
-            // Через мировой трансформ: у объекта с родителем он конвертируется
-            // в локальную систему, дети перекопозируются.
-            let rot_rad = vec3(
-                rot_deg.x.to_radians(),
-                rot_deg.y.to_radians(),
-                rot_deg.z.to_radians(),
-            );
-            let transform = trs(pos, rot_rad, scale);
-            world.set_world_transform(idx, transform);
-        }
-        let after = world.instances[idx].clone();
-        session.push_entity_edit(
-            world,
-            EntitySlot::Object(idx),
-            EntityValue::Object(before),
-            EntityValue::Object(after),
-        );
-        world.touch();
-    }
+    edits.physics = physics;
 }
 
 /// sRGB-байты пикера → линейный цвет мира.
