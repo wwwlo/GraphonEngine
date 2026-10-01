@@ -16,6 +16,7 @@ use graphon_render::snapshot::{
 use graphon_render::DebugView;
 use graphon_render::shader_graph::SgParamValue;
 
+use crate::asset_ids::AssetRegistry;
 use crate::scene::{
     DEFAULT_SCENE_PATH, GesNode, GesPatch, GesRef, HOPPER_NAME, SceneData, new_scene_id,
 };
@@ -342,6 +343,9 @@ pub struct World {
     /// Путь, откуда загружена сцена (дефолт сохранения Ctrl+S); пусто,
     /// если мир собран from_scene напрямую (тесты).
     pub scene_path: String,
+    /// Ошибка загрузки начальной сцены (битый файл/капы) — редактор
+    /// показывает её окном. None — старт штатный.
+    pub scene_load_error: Option<String>,
     /// Реестр uid ассетов (этап 14a): скан assets/ на старте и после
     /// импорта; сцены резолвят ссылки «uid + путь» через него.
     pub assets: crate::asset_ids::AssetRegistry,
@@ -755,7 +759,24 @@ impl World {
             .ok()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_SCENE_PATH.to_string());
-        let mut world = match SceneData::load(&path, &assets) {
+        let (mut world, load_error) = Self::load_initial(&path, &assets);
+        // Битая сцена не становится путём сохранения: Ctrl+S после такого
+        // старта пишет в дефолтный scene.ges, а не затирает файл
+        // демо-контентом (путь ведёт редактор).
+        world.scene_path = if load_error.is_some() { String::new() } else { path };
+        world.scene_load_error = load_error;
+        world.asset_db = asset_db;
+        world.apply_anim_env();
+        world.apply_shader_graph_env();
+        world.apply_post_graph_env();
+        world
+    }
+
+    /// Загрузка начальной сцены по пути; при ошибке — встроенная демо и
+    /// текст ошибки вызывающему. Env сюда не заходит — чистая точка для
+    /// тестов (env-тесты параллелятся плохо).
+    fn load_initial(path: &str, assets: &AssetRegistry) -> (World, Option<String>) {
+        match SceneData::load(path, assets) {
             Ok(scene) => {
                 log::info!(
                     "Сцена «{}» из {path}: {} объектов, {} огней, {} декалей",
@@ -764,19 +785,14 @@ impl World {
                     scene.lights.len(),
                     scene.decals.len()
                 );
-                Self::from_scene_in(&scene, &assets)
+                (Self::from_scene_in(&scene, assets), None)
             }
             Err(e) => {
-                log::warn!("Сцена {path}: {e} — откат на встроенную демо-сцену");
-                Self::from_scene_in(&SceneData::demo(), &assets)
+                let error = format!("{path}: {e}");
+                log::warn!("{error} — откат на встроенную демо-сцену");
+                (Self::from_scene_in(&SceneData::demo(), assets), Some(error))
             }
-        };
-        world.scene_path = path;
-        world.asset_db = asset_db;
-        world.apply_anim_env();
-        world.apply_shader_graph_env();
-        world.apply_post_graph_env();
-        world
+        }
     }
 
     /// Смоук-хук пост-графов (SG4): GRAPHON_POST_GRAPH=путь[,путь…] —
@@ -1138,6 +1154,7 @@ impl World {
         let mut world = Self {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
+            scene_load_error: None,
             assets: assets.clone(),
             asset_db: crate::asset_db::AssetDatabase::default(),
             meshes: Arc::new(library),
@@ -4396,8 +4413,23 @@ mod tests {
     use super::{World, camera_dir, load_file_mesh, sun_angles, sun_dir_from_angles, trs};
     use glam::{Vec3, vec3};
 
+    use crate::asset_ids::{ASSETS_ROOT, AssetRegistry};
     use crate::input::{GameAction, InputState};
     use crate::scene::{SceneData, SceneCameraNode, decompose_trs};
+
+    /// Битая начальная сцена не становится путём сохранения: мир — демо,
+    /// scene_path пуст (редактор подставит дефолтный scene.ges), ошибка
+    /// заполнена для окна редактора. Раньше Ctrl+S затирал битый файл
+    /// демо-контентом.
+    #[test]
+    fn broken_initial_scene_keeps_save_path_clean() {
+        let assets = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+        let (world, error) = World::load_initial("assets/scenes/нет_такой.ges", &assets);
+        let error = error.expect("ошибка загрузки заполнена");
+        assert!(error.contains("нет_такой.ges"), "{error}");
+        assert_eq!(world.scene_path, String::new(), "путь сохранения не указывает на битый файл");
+        assert_eq!(world.scene_name, "Демо-сцена фазы 1", "мир — встроенное демо");
+    }
 
     const TOL: f32 = 1e-4;
 

@@ -470,6 +470,11 @@ mod tests {
     /// source (артефакт смоук-сцены import_smoke.ges), шаблон читается
     /// SceneData и ссылается на меш через обычный диспетчер. CWD-лочка —
     /// с остальными CWD-тестами.
+    ///
+    /// Файл в репо коммитится: когда он есть — только чтение и проверка,
+    /// иначе каждый cargo test перезаписывал бы ассет (плывущий mtime →
+    /// скан реестра перезаписывает .meta → вечный git-дифф). Импорт —
+    /// только для первого создания.
     #[test]
     fn crystal_import_as_prefab_repo_smoke() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -482,12 +487,15 @@ mod tests {
         }
         with_cwd(&repo, || {
             let reg = AssetRegistry::scan(Path::new("assets"));
-            let info = import_as_prefab("meshes/crystal.gltf", &reg).expect("импорт");
-            assert_eq!(info.rel, "meshes/crystal.gesp");
-            assert_eq!(info.mesh_nodes, 1);
-            assert_eq!(info.groups, 0, "у crystal единственный узел с мешом");
+            let gesp = repo.join("assets/meshes/crystal.gesp");
+            if !gesp.is_file() {
+                let info = import_as_prefab("meshes/crystal.gltf", &reg).expect("импорт");
+                assert_eq!(info.rel, "meshes/crystal.gesp");
+                assert_eq!(info.mesh_nodes, 1);
+                assert_eq!(info.groups, 0, "у crystal единственный узел с мешом");
+            }
 
-            let src = std::fs::read_to_string("assets/meshes/crystal.gesp").unwrap();
+            let src = std::fs::read_to_string(&gesp).unwrap();
             let scene = SceneData::from_ges_str(&src, &reg).expect("шаблон читается");
             assert_eq!(scene.objects.len(), 1);
             assert_eq!(scene.objects[0].mesh, "file:meshes/crystal.gltf#Crystal");

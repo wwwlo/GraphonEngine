@@ -169,7 +169,10 @@ impl App {
                             world.scene_path = last.to_string();
                             log::info!("восстановлена последняя сцена: {last}");
                         }
-                        Err(e) => log::warn!("последняя сцена: {e}"),
+                        Err(e) => {
+                            world.scene_load_error = Some(format!("{last}: {e}"));
+                            log::warn!("последняя сцена: {e}");
+                        }
                     }
                 } else {
                     log::warn!("последняя сцена не найдена: {last}");
@@ -765,6 +768,8 @@ impl ApplicationHandler for App {
             } else {
                 self.world.scene_path.clone()
             };
+            // Ошибка стартовой загрузки (битый файл/капы) — окном в редакторе.
+            editor.session.load_error = self.world.scene_load_error.take();
         }
         // Состояние UI из настроек (этап 27): env-хуки (GRAPHON_PANEL,
         // GRAPHON_ICONS) сильнее пользовательских настроек — смоки детерминированы.

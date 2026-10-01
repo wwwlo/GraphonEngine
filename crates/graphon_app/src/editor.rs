@@ -136,6 +136,12 @@ pub struct EditorSession {
     play_snapshot: Option<crate::world::WorldSnapshot>,
     /// Путь файла сцены для Ctrl+S/Ctrl+O (инициализируется путём загрузки).
     pub scene_path: String,
+    /// Ошибка последней загрузки сцены (старт/Ctrl+O/браузер) — окно
+    /// «Загрузка сцены не удалась». ОК/крестик гасят.
+    pub load_error: Option<String>,
+    /// Предупреждения парсера последней загрузки (uid-подмены, дубли
+    /// id, патчи по чужому id) — окно-сводка. ОК/крестик гасят.
+    pub load_warnings: Vec<String>,
     /// Счётчик заспавненных объектов — для имён «Куб N».
     spawned: u32,
     /// Активный драг гизмо переноса (None — жеста нет).
@@ -247,6 +253,8 @@ impl EditorUi {
                 },
                 play_snapshot: None,
                 scene_path: String::new(),
+                load_error: None,
+                load_warnings: Vec::new(),
                 spawned: 0,
                 gizmo_drag: None,
                 undo: Vec::new(),
@@ -505,6 +513,9 @@ impl EditorUi {
             undock_pin_ui(ctx, "pin_behavior_dock", behavior_rect, 24.0, "Визуальный скрипт", &mut session.behavior_editor_docked);
             // Иконки плавающих окон и панелей (правый край, под «Иерархией»).
             window_toggles_ui(ctx, session);
+            // Окно ошибки/сводки предупреждений последней загрузки сцены —
+            // поверх всего, закрывается ОК/крестиком.
+            load_report_ui(ctx, session);
             // Значки сущностей (этап 26) — egui-слой рядом с гизмо. Видимы
             // всегда вне Play, в том числе при движении камеры: при захвате
             // (interactive=false) гасится только хит-тест/тултип, а значки
@@ -3559,6 +3570,10 @@ impl EditorSession {
             Ok(scene) => {
                 *world = World::from_scene_in(&scene, &assets);
                 world.scene_path = self.scene_path.clone();
+                // Успешная загрузка гасит прежнее окно ошибки; предупреждения
+                // парсера (uid-подмены, дубли id…) — окном-сводкой.
+                self.load_error = None;
+                self.load_warnings = scene.warnings;
                 self.selected = None;
                 self.gizmo_drag = None;
                 self.particles_sel = None;
@@ -3572,7 +3587,10 @@ impl EditorSession {
                     world.instances.len()
                 );
             }
-            Err(e) => log::warn!("загрузка не удалась: {e}"),
+            Err(e) => {
+                self.load_error = Some(e.clone());
+                log::warn!("загрузка не удалась: {e}");
+            }
         }
     }
 
@@ -5624,6 +5642,69 @@ fn paint_pin_icon(p: &egui::Painter, rect: egui::Rect, docked: bool) {
 
 /// Столбик иконок справа (под иконкой «Иерархии»): показ/скрытие плавающих
 /// окон и док-панелей. Area — после всех панелей, поверх.
+/// Окно ошибки/сводки предупреждений загрузки сцены. Битый файл, превышение
+/// капов или недостающий .ges больше не «молча заменяются демо» — автор
+/// видит причину; warnings парсера (uid-подмены, дубли id) — тем же окном.
+/// Закрывается ОК или крестиком — оба гасят оба отчёта.
+fn load_report_ui(ctx: &egui::Context, session: &mut EditorSession) {
+    let (title, body, is_error) = if let Some(error) = &session.load_error {
+        ("Загрузка сцены не удалась".to_string(), error.clone(), true)
+    } else if !session.load_warnings.is_empty() {
+        let mut body = session
+            .load_warnings
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        if session.load_warnings.len() > 8 {
+            body.push_str(&format!("\n… и ещё {}", session.load_warnings.len() - 8));
+        }
+        (
+            format!("Сцена загружена с предупреждениями ({})", session.load_warnings.len()),
+            body,
+            false,
+        )
+    } else {
+        return;
+    };
+    let mut open = true;
+    egui::Window::new(egui::RichText::new(title).strong())
+        .id(egui::Id::new("load_report"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            let color = if is_error {
+                egui::Color32::from_rgb(0xff, 0x6b, 0x6b)
+            } else {
+                egui::Color32::from_rgb(0xff, 0xd2, 0x66)
+            };
+            ui.colored_label(color, if is_error {
+                "Мир заменён встроенной демо-сценой."
+            } else {
+                "Сцена загружена, часть ссылок/нод деградировала:"
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&body).monospace()));
+            });
+            ui.add_space(8.0);
+            ui.vertical_centered_justified(|ui| {
+                if ui.button("ОК").clicked() {
+                    session.load_error = None;
+                    session.load_warnings.clear();
+                }
+            });
+        });
+    if !open {
+        session.load_error = None;
+        session.load_warnings.clear();
+    }
+}
+
 fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
     egui::Area::new(egui::Id::new("window_toggles"))
         .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 36.0))
@@ -5887,6 +5968,8 @@ pub(crate) fn test_session() -> EditorSession {
         selected_particles: None,
         selected_decal: None,
         icon_hits: Vec::new(),
+        load_error: None,
+        load_warnings: Vec::new(),
         show_icons: true,
         show_icon_labels: false,
         extra_selected: Vec::new(),
@@ -6785,6 +6868,10 @@ mod tests {
         session.scene_path = "nonexistent-scene.ges".into();
         session.load_scene(&mut world); // файла нет — мир не заменяется
         assert_eq!(session.undo.len(), 1, "неудачная загрузка историю не трогает");
+        assert!(
+            session.load_error.is_some(),
+            "ошибка загрузки видна в редакторе, а не только в логе"
+        );
 
         // Успешная загрузка (файл демо-сцены из репозитория).
         session.scene_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

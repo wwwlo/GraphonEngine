@@ -1,0 +1,214 @@
+# Тестовая карта «Освещение»: сетка 4×4 цветных точечных огней,
+# emissive-сферы на постаментах, движущийся emissive-куб (pingpong),
+# низкое вечернее солнце. Кап огней 32 — использовано 16.
+# Комментарии при Ctrl+S не сохраняются (писатель их не хранит).
+# Запуск: GRAPHON_SCENE=assets/scenes/test_lights.ges
+scene:
+  version: 1
+  name: "Тест: освещение"
+settings:
+  camera: { orbit_radius: 14.0, height: 7.0, target: [0.0, 1.2, 0.0] }
+  sun: { dir: [0.8, 0.22, 0.45], color: [1.0, 0.72, 0.5], intensity: 5.0 }
+  ambient: { sky: [0.2, 0.24, 0.4], sky_gain: 0.1, ground: [0.2, 0.14, 0.1], ground_gain: 0.06 }
+nodes:
+  - id: 1
+    name: "Пол"
+    kind: mesh
+    transform: { scale: [30.0, 1.0, 30.0] }
+    mesh:
+      source: { path: "procedural:plane" }
+      material: { albedo: [0.72, 0.7, 0.68], roughness: 0.85, checker: true }
+  # Кольцо колонн — ловцы цветного света.
+  - id: 10
+    name: "Колонна С"
+    kind: mesh
+    transform: { pos: [0.0, 1.5, -8.0], scale: [1.0, 3.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.85, 0.85, 0.85], roughness: 0.7 }
+  - id: 11
+    name: "Колонна В"
+    kind: mesh
+    transform: { pos: [8.0, 1.5, 0.0], scale: [1.0, 3.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.85, 0.85, 0.85], roughness: 0.7 }
+  - id: 12
+    name: "Колонна Ю"
+    kind: mesh
+    transform: { pos: [0.0, 1.5, 8.0], scale: [1.0, 3.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.85, 0.85, 0.85], roughness: 0.7 }
+  - id: 13
+    name: "Колонна З"
+    kind: mesh
+    transform: { pos: [-8.0, 1.5, 0.0], scale: [1.0, 3.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.85, 0.85, 0.85], roughness: 0.7 }
+  - id: 14
+    name: "Колонна СВ"
+    kind: mesh
+    transform: { pos: [5.7, 1.5, -5.7], scale: [1.0, 3.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.8, 0.8, 0.82], roughness: 0.7 }
+  - id: 15
+    name: "Колонна ЮВ"
+    kind: mesh
+    transform: { pos: [5.7, 1.5, 5.7], scale: [1.0, 3.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.8, 0.8, 0.82], roughness: 0.7 }
+  - id: 16
+    name: "Колонна ЮЗ"
+    kind: mesh
+    transform: { pos: [-5.7, 1.5, 5.7], scale: [1.0, 3.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.8, 0.8, 0.82], roughness: 0.7 }
+  - id: 17
+    name: "Колонна СЗ"
+    kind: mesh
+    transform: { pos: [-5.7, 1.5, -5.7], scale: [1.0, 3.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.8, 0.8, 0.82], roughness: 0.7 }
+  # Сетка 4×4 цветных огней.
+  - id: 30
+    name: "Огонь 1"
+    kind: light
+    transform: { pos: [-6.0, 2.2, -6.0] }
+    light: { color: [1.0, 0.2, 0.2], intensity: 6.0, radius: 5.0 }
+  - id: 31
+    name: "Огонь 2"
+    kind: light
+    transform: { pos: [-2.0, 2.2, -6.0] }
+    light: { color: [1.0, 0.6, 0.1], intensity: 5.0, radius: 4.5 }
+  - id: 32
+    name: "Огонь 3"
+    kind: light
+    transform: { pos: [2.0, 2.2, -6.0] }
+    light: { color: [1.0, 0.95, 0.2], intensity: 6.5, radius: 5.5 }
+  - id: 33
+    name: "Огонь 4"
+    kind: light
+    transform: { pos: [6.0, 2.2, -6.0] }
+    light: { color: [0.4, 1.0, 0.2], intensity: 5.0, radius: 4.0 }
+  - id: 34
+    name: "Огонь 5"
+    kind: light
+    transform: { pos: [-6.0, 2.2, -2.0] }
+    light: { color: [0.1, 1.0, 0.55], intensity: 6.0, radius: 5.0 }
+  - id: 35
+    name: "Огонь 6"
+    kind: light
+    transform: { pos: [-2.0, 2.2, -2.0] }
+    light: { color: [0.1, 0.85, 1.0], intensity: 7.0, radius: 6.0 }
+  - id: 36
+    name: "Огонь 7"
+    kind: light
+    transform: { pos: [2.0, 2.2, -2.0] }
+    light: { color: [0.2, 0.4, 1.0], intensity: 6.0, radius: 5.0 }
+  - id: 37
+    name: "Огонь 8"
+    kind: light
+    transform: { pos: [6.0, 2.2, -2.0] }
+    light: { color: [0.6, 0.2, 1.0], intensity: 5.5, radius: 4.5 }
+  - id: 38
+    name: "Огонь 9"
+    kind: light
+    transform: { pos: [-6.0, 2.2, 2.0] }
+    light: { color: [1.0, 0.2, 0.8], intensity: 6.0, radius: 5.0 }
+  - id: 39
+    name: "Огонь 10"
+    kind: light
+    transform: { pos: [-2.0, 2.2, 2.0] }
+    light: { color: [1.0, 0.35, 0.35], intensity: 4.5, radius: 4.0 }
+  - id: 40
+    name: "Огонь 11"
+    kind: light
+    transform: { pos: [2.0, 2.2, 2.0] }
+    light: { color: [0.9, 0.9, 0.9], intensity: 8.0, radius: 7.0 }
+  - id: 41
+    name: "Огонь 12"
+    kind: light
+    transform: { pos: [6.0, 2.2, 2.0] }
+    light: { color: [1.0, 0.75, 0.4], intensity: 5.0, radius: 4.5 }
+  - id: 42
+    name: "Огонь 13"
+    kind: light
+    transform: { pos: [-6.0, 2.2, 6.0] }
+    light: { color: [0.4, 0.9, 1.0], intensity: 6.0, radius: 5.0 }
+  - id: 43
+    name: "Огонь 14"
+    kind: light
+    transform: { pos: [-2.0, 2.2, 6.0] }
+    light: { color: [0.7, 1.0, 0.3], intensity: 5.0, radius: 4.0 }
+  - id: 44
+    name: "Огонь 15"
+    kind: light
+    transform: { pos: [2.0, 2.2, 6.0] }
+    light: { color: [1.0, 0.5, 0.15], intensity: 6.5, radius: 5.5 }
+  - id: 45
+    name: "Огонь 16"
+    kind: light
+    transform: { pos: [6.0, 2.2, 6.0] }
+    light: { color: [0.9, 0.4, 1.0], intensity: 5.5, radius: 4.5 }
+  # Emissive-сферы на постаментах.
+  - id: 50
+    name: "Постамент 1"
+    kind: mesh
+    transform: { pos: [-10.0, 0.5, 0.0], scale: [1.0, 1.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.3, 0.3, 0.32], roughness: 0.6 }
+  - id: 51
+    name: "Сфера светящаяся 1"
+    kind: mesh
+    transform: { pos: [-10.0, 1.7, 0.0] }
+    mesh:
+      source: { path: "procedural:sphere" }
+      material: { albedo: [1.0, 0.45, 0.1], emissive: 6.0, roughness: 0.4 }
+  - id: 52
+    name: "Постамент 2"
+    kind: mesh
+    transform: { pos: [10.0, 0.5, 0.0], scale: [1.0, 1.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.3, 0.3, 0.32], roughness: 0.6 }
+  - id: 53
+    name: "Сфера светящаяся 2"
+    kind: mesh
+    transform: { pos: [10.0, 1.7, 0.0] }
+    mesh:
+      source: { path: "procedural:sphere" }
+      material: { albedo: [0.2, 0.9, 1.0], emissive: 7.5, roughness: 0.4 }
+  - id: 54
+    name: "Постамент 3"
+    kind: mesh
+    transform: { pos: [0.0, 0.5, 11.0], scale: [1.0, 1.0, 1.0] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.3, 0.3, 0.32], roughness: 0.6 }
+  - id: 55
+    name: "Сфера светящаяся 3"
+    kind: mesh
+    transform: { pos: [0.0, 1.7, 11.0] }
+    mesh:
+      source: { path: "procedural:sphere" }
+      material: { albedo: [0.6, 1.0, 0.25], emissive: 5.0, roughness: 0.4 }
+  # Движущийся emissive-куб.
+  - id: 60
+    name: "Блуждающий куб"
+    kind: mesh
+    transform: { pos: [0.0, 0.7, -11.0], scale: [0.9, 0.9, 0.9] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [1.0, 0.8, 0.3], emissive: 8.0, roughness: 0.5 }
+    behaviors:
+      - type: pingpong
+        axis: [1.0, 0.0, 0.0]
+        distance: 6.0
+        speed: 1.2
