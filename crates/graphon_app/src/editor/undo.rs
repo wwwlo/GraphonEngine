@@ -766,6 +766,45 @@ impl EditorSession {
         });
     }
 
+    /// Пачка правок мультиселекта одним шагом истории (PM5): каждая правка
+    /// идёт через обычный push_entity_edit (коалесинг и живые патчи
+    /// префабов живут там), затем новые команды дрейфуются в один Batch —
+    /// как у мульти-драга гизмо (25c). Непрерывный драг поля (последняя
+    /// история — Batch из тех же слотов, по правилу «тот же индекс», как
+    /// у односущностных push_*) правит «стало» на месте — пачка не плодится
+    /// за каждый кадр драга.
+    pub(crate) fn push_multi_edit(
+        &mut self,
+        world: &mut World,
+        edits: &[(EntitySlot, EntityValue, EntityValue)],
+    ) {
+        if edits.is_empty() {
+            return;
+        }
+        if let Some(Command::Batch { cmds }) = self.undo.last_mut() {
+            if cmds.len() == edits.len()
+                && cmds
+                    .iter()
+                    .zip(edits.iter())
+                    .all(|(c, (slot, _, _))| batch_command_slot(c) == Some(*slot))
+            {
+                for (c, (_, _, after)) in cmds.iter_mut().zip(edits.iter()) {
+                    batch_replace_after(c, after.clone());
+                }
+                return;
+            }
+        }
+        let hist = self.undo.len();
+        for (slot, before, after) in edits {
+            self.push_entity_edit(world, *slot, before.clone(), after.clone());
+        }
+        let pushed = self.undo.len() - hist;
+        if pushed > 1 {
+            let cmds: Vec<Command> = self.undo.drain(hist..).collect();
+            self.push(Command::Batch { cmds });
+        }
+    }
+
     /// Отмена последней команды.
     pub fn undo(&mut self, world: &mut World) {
         let Some(cmd) = self.undo.pop() else {
@@ -796,5 +835,34 @@ impl EditorSession {
             }
             Err(e) => log::warn!("redo: {e}"),
         }
+    }
+}
+
+/// Слот обычной правки в команде (для непрерывности пачки мультиселекта,
+/// PM5). Структурные/префаб-команды — None: их непрерывность не сворачивается.
+fn batch_command_slot(c: &Command) -> Option<EntitySlot> {
+    match c {
+        Command::Edit { idx, .. } => Some(EntitySlot::Object(*idx)),
+        Command::Light { idx, .. } => Some(EntitySlot::Light(*idx)),
+        Command::Decal { idx, .. } => Some(EntitySlot::Decal(*idx)),
+        Command::Emitter { idx, .. } => Some(EntitySlot::Emitter(*idx)),
+        Command::Particles { idx, .. } => Some(EntitySlot::Particles(*idx)),
+        Command::Group { idx, .. } => Some(EntitySlot::Group(*idx)),
+        Command::Camera { idx, .. } => Some(EntitySlot::Camera(*idx)),
+        _ => None,
+    }
+}
+
+/// Замена «стало» обычной правки (непрерывный драг поля в мультиселекте).
+fn batch_replace_after(c: &mut Command, after: EntityValue) {
+    match (c, after) {
+        (Command::Edit { after: a, .. }, EntityValue::Object(v)) => *a = v,
+        (Command::Light { after: a, .. }, EntityValue::Light(v)) => *a = v,
+        (Command::Decal { after: a, .. }, EntityValue::Decal(v, _)) => *a = v,
+        (Command::Emitter { after: a, .. }, EntityValue::Emitter(v)) => *a = v,
+        (Command::Particles { after: a, .. }, EntityValue::Particles(v)) => *a = v,
+        (Command::Group { after: a, .. }, EntityValue::Group(v)) => *a = v,
+        (Command::Camera { after: a, .. }, EntityValue::Camera(v)) => *a = v,
+        _ => log::warn!("batch_replace_after: команда и значение разных типов"),
     }
 }

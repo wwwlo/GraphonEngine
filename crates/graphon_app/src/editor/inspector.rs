@@ -474,7 +474,156 @@ pub(crate) fn sg_color_edit_ui(ui: &mut egui::Ui, c: &mut [f32; 4]) -> bool {
     false
 }
 
+// ─── Мультиселект: общие поля (PM5, образец — Unigine Parameters) ───────────
+
+/// Общая правка трансформа выделенных (PM5): позиция — дельтой
+/// (взаимное расположение не ломается), поворот и масштаб — абсолютом
+/// (поворот в градусах — авторская единица панели). Флаги говорят,
+/// какое поле тронуто за кадр.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MultiTransform {
+    pub delta: Vec3,
+    pub rot_deg: Vec3,
+    pub scale: Vec3,
+    pub move_pos: bool,
+    pub rot: bool,
+    pub rescale: bool,
+}
+
+/// Правка трансформа одного слота общей правкой: (было, стало) для
+/// undo-пачки. None — сущность не участвует (attach-эмиттер при правке
+/// позиции, поворот/масштаб у векторных сущностей).
+pub(crate) fn multi_edit_of(
+    world: &World,
+    slot: EntitySlot,
+    t: &MultiTransform,
+) -> Option<(EntityValue, EntityValue)> {
+    /// Матричная сущность: новый мир из текущего TRS + общая правка.
+    fn matrix(world_pos: Vec3, rot: Vec3, scale: Vec3, t: &MultiTransform) -> Mat4 {
+        let rot_rad = vec3(
+            t.rot_deg.x.to_radians(),
+            t.rot_deg.y.to_radians(),
+            t.rot_deg.z.to_radians(),
+        );
+        trs(
+            if t.move_pos { world_pos + t.delta } else { world_pos },
+            if t.rot { rot_rad } else { rot },
+            if t.rescale { t.scale } else { scale },
+        )
+    }
+    match slot {
+        EntitySlot::Object(i) => {
+            let obj = world.instances.get(i)?;
+            let (p, r, s) = decompose_trs(obj.instance.transform);
+            let m = matrix(p, r, s, t);
+            let mut after = obj.clone();
+            // Мировой → локаль родителя (дети едут вместе). Композит пишем
+            // сразу — снимки undo должны быть в свежих координатах (как
+            // после set_world_transform + recompute_hierarchy).
+            after.local = match world_transform_of_parent(world, obj.parent) {
+                Some(pw) => pw.inverse() * m,
+                None => m,
+            };
+            after.instance.transform = m;
+            Some((EntityValue::Object(obj.clone()), EntityValue::Object(after)))
+        }
+        EntitySlot::Group(i) => {
+            let g = world.groups.get(i)?;
+            let (p, r, s) = decompose_trs(g.transform);
+            let m = matrix(p, r, s, t);
+            let mut after = g.clone();
+            after.local = match world_transform_of_parent(world, g.parent) {
+                Some(pw) => pw.inverse() * m,
+                None => m,
+            };
+            after.transform = m;
+            Some((EntityValue::Group(g.clone()), EntityValue::Group(after)))
+        }
+        EntitySlot::Camera(i) => {
+            let c = world.cameras.get(i)?;
+            let (p, r, _) = decompose_trs(c.transform);
+            // У камеры нет масштаба.
+            let mut after = c.clone();
+            after.transform = matrix(p, r, Vec3::ONE, &MultiTransform { rescale: false, ..*t });
+            Some((EntityValue::Camera(c.clone()), EntityValue::Camera(after)))
+        }
+        EntitySlot::Decal(i) => {
+            let id = *world.decal_ids.get(i).unwrap_or(&0);
+            let d = world.decals.get(i)?;
+            let (p, r, s) = decompose_trs(d.model);
+            let mut after = *d;
+            after.model = matrix(p, r, s, t);
+            after.inv_model = after.model.inverse();
+            Some((EntityValue::Decal(*d, id), EntityValue::Decal(after, id)))
+        }
+        // Векторные сущности: только перенос.
+        EntitySlot::Light(i) => {
+            let l = world.lights.get(i)?;
+            if !t.move_pos {
+                return None;
+            }
+            let mut after = l.clone();
+            after.position += t.delta;
+            Some((EntityValue::Light(l.clone()), EntityValue::Light(after)))
+        }
+        EntitySlot::Emitter(i) => {
+            let e = world.emitters.get(i)?;
+            if !t.move_pos || e.attach.is_some() {
+                return None;
+            }
+            let mut after = e.clone();
+            after.pos += t.delta;
+            Some((EntityValue::Emitter(e.clone()), EntityValue::Emitter(after)))
+        }
+        EntitySlot::Particles(i) => {
+            let n = world.particles.get(i)?;
+            if !t.move_pos || n.attach.is_some() {
+                return None;
+            }
+            let mut after = n.clone();
+            after.pos += t.delta;
+            Some((EntityValue::Particles(n.clone()), EntityValue::Particles(after)))
+        }
+    }
+}
+
+/// Мультиселект (PM5, образец — Unigine): общие поля пишутся во все
+/// выделенные. Смешанное выделение показывает только трансформ —
+/// позиция дельтой (все сдвигаются вместе), поворот/масштаб только
+/// матричным сущностям. Undo — один Batch за кадр (push_multi_edit).
+pub(crate) fn inspect_multi(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let slots = session.selected_entity_slots(world);
+    ui.label(format!("Выбрано: {}", slots.len()));
+    ui.add_space(4.0);
+
+    let mut t = MultiTransform::default();
+    let mut rot_deg = Vec3::ZERO;
+    let mut dirty = false;
+    section_ui(ui, "multi_transform", "Трансформ", |ui| {
+        t.move_pos |= drag_vec3(ui, "Позиция Δ", &mut t.delta, 0.05);
+        t.rot |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
+        t.rescale |= drag_vec3(ui, "Масштаб", &mut t.scale, 0.05);
+        dirty = t.move_pos || t.rot || t.rescale;
+    });
+    if !dirty {
+        return;
+    }
+    t.rot_deg = rot_deg;
+    let edits: Vec<_> = slots
+        .iter()
+        .filter_map(|slot| multi_edit_of(world, *slot, &t).map(|(b, a)| (*slot, b, a)))
+        .collect();
+    for (slot, _, after) in &edits {
+        world.set_entity(*slot, after.clone());
+    }
+    world.recompute_hierarchy();
+    world.touch();
+    session.push_multi_edit(world, &edits);
+}
+
 // ─── Общая секция ноды и секции-панели (PM1, образец — Unigine Parameters) ──
+
+
 
 /// Название типа сущности по слоту — для общей секции «Параметров».
 pub(crate) fn type_label_of(slot: EntitySlot) -> &'static str {

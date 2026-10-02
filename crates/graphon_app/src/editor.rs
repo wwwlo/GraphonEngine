@@ -186,10 +186,11 @@ mod tests {
     }
 
     use super::{
-        EditorSession, GizmoHandle, GizmoNode, UiFrame, axis_delta, clamp_audio_distances,
-        decompose_trs, lin2srgb, multi_drag_peers, plane_angle, plane_basis, plane_xz_delta,
-        scale_axis, scale_uniform, snap, snap_angle, srgb2lin, test_session, to_screen, trs,
-        type_label_of, wrap_pi, GIZMO_ROT_SNAP_DEG, TransformClipboard,
+        Command, EditorSession, GizmoHandle, GizmoNode, MultiTransform, UiFrame, axis_delta,
+        clamp_audio_distances, decompose_trs, lin2srgb, multi_drag_peers, multi_edit_of,
+        plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform, snap, snap_angle,
+        srgb2lin, test_session, to_screen, trs, type_label_of, wrap_pi, GIZMO_ROT_SNAP_DEG,
+        TransformClipboard,
     };
     use crate::scene::SceneData;
     use crate::world::{EntitySlot, FAR, FOV_DEG, NEAR, World};
@@ -1661,6 +1662,113 @@ mod tests {
         assert_eq!(type_label_of(EntitySlot::Particles(0)), "Частицы");
         assert_eq!(type_label_of(EntitySlot::Decal(0)), "Декаль");
         assert_eq!(type_label_of(EntitySlot::Camera(0)), "Камера");
+    }
+
+    /// Общая правка мультиселекта (PM5): поворот двух сущностей — один
+    /// Batch, undo/redo возвращает обоих.
+    #[test]
+    fn multi_transform_batch_undo() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let mut session = test_session();
+        session.add_camera(&mut world, (640.0, 360.0));
+        // Спавн камеры переякоряет сессию — якорим объект заново и добираем
+        // камеру в мультиселект.
+        session.select_entity_slot(EntitySlot::Object(0));
+        let cam_id = world.cameras.last().expect("камера").id;
+        session.toggle_extra_id(&world, cam_id);
+        assert_eq!(session.selected_entity_slots(&world).len(), 2);
+
+        let before_obj = decompose_trs(world.instances[0].instance.transform);
+        let t = MultiTransform { rot_deg: vec3(0.0, 90.0, 0.0), rot: true, ..Default::default() };
+        let slots = session.selected_entity_slots(&world);
+        let edits: Vec<_> = slots
+            .iter()
+            .filter_map(|s| multi_edit_of(&world, *s, &t).map(|(b, a)| (*s, b, a)))
+            .collect();
+        assert_eq!(edits.len(), 2, "объект и камера — матричные");
+        for (slot, _, after) in &edits {
+            world.set_entity(*slot, after.clone());
+        }
+        world.recompute_hierarchy();
+        world.touch();
+        session.push_multi_edit(&mut world, &edits);
+
+        // Шаг истории — пачка из двух правок (сверху; под ней — команда
+        // спавна камеры); оба повёрнуты на 90°.
+        assert!(matches!(session.undo.last(), Some(Command::Batch { cmds }) if cmds.len() == 2));
+        assert!((decompose_trs(world.instances[0].instance.transform).1.y.to_degrees() - 90.0).abs() < 1e-3);
+
+        // Undo возвращает исходные трансформы обоих, redo — поворот.
+        session.undo(&mut world);
+        assert!(decompose_trs(world.instances[0].instance.transform).1.abs_diff_eq(before_obj.1, 1e-4));
+        session.redo(&mut world);
+        assert!((decompose_trs(world.instances[0].instance.transform).1.y.to_degrees() - 90.0).abs() < 1e-3);
+    }
+
+    /// Непрерывный драг общего поля (PM5): второй кадр правит «стало»
+    /// пачки на месте — история не растёт, undo один.
+    #[test]
+    fn multi_edit_coalesces_into_batch() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let mut session = test_session();
+        session.select_entity_slot(EntitySlot::Object(0));
+        let x0 = decompose_trs(world.instances[0].instance.transform).0;
+
+        let mut frame = |world: &mut World, session: &mut EditorSession| {
+            let slots = session.selected_entity_slots(world);
+            let t = MultiTransform {
+                delta: vec3(1.0, 0.0, 0.0),
+                move_pos: true,
+                ..Default::default()
+            };
+            let edits: Vec<_> = slots
+                .iter()
+                .filter_map(|s| multi_edit_of(world, *s, &t).map(|(b, a)| (*s, b, a)))
+                .collect();
+            for (slot, _, after) in &edits {
+                world.set_entity(*slot, after.clone());
+            }
+            world.recompute_hierarchy();
+            world.touch();
+            session.push_multi_edit(world, &edits);
+        };
+        frame(&mut world, &mut session);
+        frame(&mut world, &mut session);
+        // Два кадра — один шаг истории; итого +2 по X от исходного.
+        assert_eq!(session.undo.len(), 1);
+        let x = decompose_trs(world.instances[0].instance.transform).0;
+        assert!((x.x - x0.x - 2.0).abs() < 1e-4, "x={x}, x0={x0}");
+        session.undo(&mut world);
+        let x = decompose_trs(world.instances[0].instance.transform).0;
+        assert!((x.x - x0.x).abs() < 1e-4, "undo вернул исходное");
+    }
+
+    /// Векторные сущности в мультиселекте (PM5): поворот/масштаб им не
+    /// достаётся, перенос — достаётся.
+    #[test]
+    fn multi_rot_skips_vector_entities() {
+        let world = World::from_scene(&SceneData::demo());
+        let rot_only = MultiTransform {
+            rot_deg: vec3(0.0, 45.0, 0.0),
+            rot: true,
+            ..Default::default()
+        };
+        assert!(
+            multi_edit_of(&world, EntitySlot::Light(0), &rot_only).is_none(),
+            "свет без переноса не участвует"
+        );
+        let (b, a) = multi_edit_of(
+            &world,
+            EntitySlot::Light(0),
+            &MultiTransform { delta: vec3(1.0, 0.0, 0.0), move_pos: true, ..Default::default() },
+        )
+        .expect("перенос света участвует");
+        match (b, a) {
+            (EntityValue::Light(b), EntityValue::Light(a)) => {
+                assert!((a.position.x - b.position.x - 1.0).abs() < 1e-5);
+            }
+            _ => panic!("слот света дал не свет"),
+        }
     }
 
     /// Слышимость звука (PM4): дальность тишины не бывает раньше начала

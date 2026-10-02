@@ -117,6 +117,12 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     ui.horizontal(|ui| {
         tab_strip_ui(ui, world, session);
         ui.vertical(|ui| {
+            // Мультиселект (PM5, образец — Unigine): больше одной сущности —
+            // общие поля вместо инспектора якоря.
+            if session.selected_entity_slots(world).len() > 1 {
+                crate::editor::inspect_multi(ui, world, session);
+                return;
+            }
             // Вкладка «Физика» существует только у меша; у прочих якорей
             // показываем содержимое «Ноды» (сам флаг не сбрасываем —
             // вернулись на меш, вернулась и вкладка).
@@ -160,7 +166,10 @@ fn tab_strip_ui(ui: &mut egui::Ui, world: &World, session: &mut EditorSession) {
         if tab_button_ui(ui, "Нода", session.details.tab == PanelTab::Node, paint_node_icon) {
             session.details.tab = PanelTab::Node;
         }
+        // «Физика» показывается только у одиночного меша (в мультиселекте
+        // контент — общие поля).
         if matches!(session.anchor_slot(world), Some(EntitySlot::Object(_)))
+            && session.selected_entity_slots(world).len() <= 1
             && tab_button_ui(
                 ui,
                 "Физика",
