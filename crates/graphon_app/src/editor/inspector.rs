@@ -604,6 +604,28 @@ struct ObjectEdits {
 }
 
 impl ObjectEdits {
+    /// Снимок объекта в набор правок кадра (секции пишут в поля).
+    fn snapshot(obj: &WorldObject) -> Self {
+        let (pos, rot, scale) = decompose_trs(obj.instance.transform);
+        Self {
+            before: obj.clone(),
+            name_edit: obj.name.clone(),
+            dirty_name: false,
+            pos,
+            rot_deg: vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees()),
+            scale,
+            dirty_transform: false,
+            mat: obj.instance.material,
+            transparent: obj.instance.transparent,
+            dirty_material: false,
+            sg_params: obj.instance.sg_params.clone(),
+            dirty_sg_params: false,
+            physics: obj.physics,
+            dirty_physics: false,
+            behaviors_override: None,
+        }
+    }
+
     /// Применение: один &mut-заём, transform пересобирается целиком;
     /// итог уходит в историю (непрерывные ползунки сливаются в один шаг).
     fn apply(self, world: &mut World, idx: usize, session: &mut EditorSession) {
@@ -668,24 +690,7 @@ pub(crate) fn inspect_object(
     session: &mut EditorSession,
 ) {
     let Some(obj) = world.instances.get(idx) else { return };
-    let (pos, rot, scale) = decompose_trs(obj.instance.transform);
-    let mut edits = ObjectEdits {
-        before: obj.clone(),
-        name_edit: obj.name.clone(),
-        dirty_name: false,
-        pos,
-        rot_deg: vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees()),
-        scale,
-        dirty_transform: false,
-        mat: obj.instance.material,
-        transparent: obj.instance.transparent,
-        dirty_material: false,
-        sg_params: obj.instance.sg_params.clone(),
-        dirty_sg_params: false,
-        physics: obj.physics,
-        dirty_physics: false,
-        behaviors_override: None,
-    };
+    let mut edits = ObjectEdits::snapshot(obj);
     let animated = world.hopper_index == Some(idx);
 
     if !prefab_section(ui, world, session, idx) {
@@ -717,14 +722,32 @@ pub(crate) fn inspect_object(
     section_ui(ui, "obj_script", "Скрипт и поведения", |ui| {
         script_behaviors_section(ui, world, session, idx, &mut edits);
     });
-    section_ui(ui, "obj_physics", "Физика", |ui| {
-        physics_section(ui, world, &mut edits);
-    });
+    // Физика с PM3 живёт на отдельной вкладке «Физика»
+    // (inspect_object_physics) — как вкладка Physics у Unigine.
 
     if animated {
         ui.separator();
         ui.small("⚠ объект анимируется — transform перезаписывается каждый кадр");
     }
+    edits.apply(world, idx, session);
+}
+
+/// Вкладка «Физика» (PM3): тело/коллайдер/масса выделенного меша — те же
+/// ObjectEdits/undo, что у прочих секций.
+pub(crate) fn inspect_object_physics(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    idx: usize,
+    session: &mut EditorSession,
+) {
+    let Some(obj) = world.instances.get(idx) else { return };
+    let mut edits = ObjectEdits::snapshot(obj);
+    if !prefab_section(ui, world, session, idx) {
+        return;
+    }
+    section_ui(ui, "obj_physics", "Физика", |ui| {
+        physics_section(ui, world, &mut edits);
+    });
     edits.apply(world, idx, session);
 }
 

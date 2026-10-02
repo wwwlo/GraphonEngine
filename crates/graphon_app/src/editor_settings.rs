@@ -120,6 +120,9 @@ pub struct UiPrefs {
     pub outliner_search: String,
     #[serde(default)]
     pub outliner_expanded: Vec<String>,
+    /// Активная вкладка «Параметров» (PM3): ключ PanelTab — «node»/«physics».
+    #[serde(default)]
+    pub details_tab: String,
     /// Content Browser: папка (rel), поиск, раскрытые узлы, фильтры типов.
     #[serde(default)]
     pub browser_cwd: String,
@@ -165,6 +168,7 @@ impl Default for UiPrefs {
             behavior_editor_docked: false,
             outliner_search: String::new(),
             outliner_expanded: Vec::new(),
+            details_tab: "node".to_string(),
             browser_cwd: String::new(),
             browser_search: String::new(),
             browser_expanded: Vec::new(),
@@ -465,6 +469,8 @@ mod tests {
         s.ui.lights_open = false;
         s.ui.outliner_search = "куб".into();
         s.ui.outliner_expanded = vec!["Комната".into(), "Комната/Стол".into()];
+        // Вкладка «Параметров» (PM3).
+        s.ui.details_tab = "physics".into();
         s.ui.browser_cwd = "meshes".into();
         s.ui.browser_expanded = vec!["meshes".into()];
         s.ui.browser_filters.texture = false;

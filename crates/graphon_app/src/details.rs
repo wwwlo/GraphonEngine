@@ -13,8 +13,7 @@ use egui::{Align2, Id, Rect, Sense, Stroke, StrokeKind, vec2};
 use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::{
     EditorSession, WIN_DETAILS, docked_window_ui, floating_window_ui, inspect_camera,
-    inspect_decal, inspect_emitter, inspect_group, inspect_light, inspect_object,
-    inspect_particles,
+    inspect_decal, inspect_emitter, inspect_group, inspect_light, inspect_particles,
 };
 use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE};
 use crate::world::{EntitySlot, World};
@@ -31,6 +30,35 @@ const DETAILS_SPEC: DockSpec = DockSpec {
     pin: Some(("pin_details_float", "Прикрепить «Параметры»")),
 };
 
+/// Вкладка «Параметров» (PM3, образец — вкладки Unigine Parameters):
+/// «Нода» — общая секция и типовые секции; «Физика» — тело/коллайдер/
+/// масса. Вкладка «Физика» показывается только у мешей (контекстная,
+/// как Property/Material у Unigine появляются по выбору).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PanelTab {
+    #[default]
+    Node,
+    Physics,
+}
+
+impl PanelTab {
+    /// Канонический ключ для UiPrefs (сериализация настроек).
+    pub fn key(self) -> &'static str {
+        match self {
+            PanelTab::Node => "node",
+            PanelTab::Physics => "physics",
+        }
+    }
+
+    /// Обратный разбор; неизвестный ключ — вкладка «Нода».
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "physics" => PanelTab::Physics,
+            _ => PanelTab::Node,
+        }
+    }
+}
+
 /// Состояние панели «Параметры» (живёт в EditorSession).
 #[derive(Default)]
 pub struct Details {
@@ -38,13 +66,15 @@ pub struct Details {
     pub open: bool,
     /// Прикреплена левым доком (этап 29); false — плавающее окно.
     pub docked: bool,
+    /// Активная вкладка (PM3); сохраняется в UiPrefs.details_tab.
+    pub tab: PanelTab,
 }
 
 impl Details {
     /// Панель открыта и прикреплена по умолчанию — преемник плавающего
     /// инспектора.
     pub fn new() -> Self {
-        Self { open: true, docked: true }
+        Self { open: true, docked: true, tab: PanelTab::Node }
     }
 }
 
@@ -82,22 +112,143 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     });
     ui.separator();
 
-    // Диспетчер (этап 26): якорь любого из семи типов.
-    match session.anchor_slot(world) {
-        Some(EntitySlot::Object(idx)) => inspect_object(ui, world, idx, session),
-        Some(EntitySlot::Group(gi)) => inspect_group(ui, world, gi, session),
-        Some(EntitySlot::Light(li)) => inspect_light(ui, world, li, session),
-        Some(EntitySlot::Emitter(ei)) => inspect_emitter(ui, world, ei, session),
-        Some(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
-        Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
-        Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
-        None => {
-            ui.add_space(8.0);
-            ui.small("Выберите объект —");
-            ui.small("ЛКМ по вьюпорту или");
-            ui.small("строка в «Иерархии».");
+    // Диспетчер (этап 26) с полоской вкладок слева (PM3, образец —
+    // Unigine Parameters): контент вкладки — правая часть горизонталей.
+    ui.horizontal(|ui| {
+        tab_strip_ui(ui, world, session);
+        ui.vertical(|ui| {
+            // Вкладка «Физика» существует только у меша; у прочих якорей
+            // показываем содержимое «Ноды» (сам флаг не сбрасываем —
+            // вернулись на меш, вернулась и вкладка).
+            let tab = match (session.anchor_slot(world), session.details.tab) {
+                (Some(EntitySlot::Object(_)), t) => t,
+                _ => PanelTab::Node,
+            };
+            match session.anchor_slot(world) {
+                Some(EntitySlot::Object(idx)) => {
+                    if tab == PanelTab::Physics {
+                        crate::editor::inspect_object_physics(ui, world, idx, session);
+                    } else {
+                        crate::editor::inspect_object(ui, world, idx, session);
+                    }
+                }
+                Some(EntitySlot::Group(gi)) => inspect_group(ui, world, gi, session),
+                Some(EntitySlot::Light(li)) => inspect_light(ui, world, li, session),
+                Some(EntitySlot::Emitter(ei)) => inspect_emitter(ui, world, ei, session),
+                Some(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
+                Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
+                Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
+                None => {
+                    ui.add_space(8.0);
+                    ui.small("Выберите объект —");
+                    ui.small("ЛКМ по вьюпорту или");
+                    ui.small("строка в «Иерархии».");
+                }
+            }
+        });
+    });
+}
+
+/// Полоска вкладок (PM3): узкая колонка кнопок-иконок слева; «Физика»
+/// рисуется только когда якорь — меш. Отступ сверху — под угловую
+/// иконку-тоггл, рисуемую поверх панели.
+fn tab_strip_ui(ui: &mut egui::Ui, world: &World, session: &mut EditorSession) {
+    ui.add_space(24.0);
+    ui.vertical(|ui| {
+        ui.set_min_width(30.0);
+        ui.add_space(2.0);
+        if tab_button_ui(ui, "Нода", session.details.tab == PanelTab::Node, paint_node_icon) {
+            session.details.tab = PanelTab::Node;
         }
+        if matches!(session.anchor_slot(world), Some(EntitySlot::Object(_)))
+            && tab_button_ui(
+                ui,
+                "Физика",
+                session.details.tab == PanelTab::Physics,
+                paint_physics_icon,
+            )
+        {
+            session.details.tab = PanelTab::Physics;
+        }
+    });
+    ui.add_space(4.0);
+}
+
+/// Квадратная кнопка-иконка вкладки; true — клик.
+fn tab_button_ui(
+    ui: &mut egui::Ui,
+    tooltip: &str,
+    selected: bool,
+    paint: impl FnOnce(&egui::Painter, Rect, egui::Color32),
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let color = if selected { ACCENT } else { GHOST };
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 4.0, HOVER_BG);
     }
+    if selected {
+        ui.painter()
+            .rect_stroke(rect, 4.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+    }
+    paint(ui.painter(), rect, color);
+    resp.on_hover_text(tooltip).clicked()
+}
+
+/// Иконка вкладки «Нода»: кубик в изометрии (шестиугольник + рёбра).
+fn paint_node_icon(p: &egui::Painter, rect: Rect, color: egui::Color32) {
+    let c = rect.center();
+    let r = rect.width() * 0.32;
+    let h = r * 0.5;
+    // Вершины шестиугольника (верх/низ сплюснуты — изометрический куб).
+    let top = c + vec2(0.0, -r);
+    let bottom = c + vec2(0.0, r);
+    let tl = c + vec2(-r, -h);
+    let tr = c + vec2(r, -h);
+    let bl = c + vec2(-r, h);
+    let br = c + vec2(r, h);
+    let stroke = Stroke::new(1.4, color);
+    p.add(egui::Shape::line_segment([tl, top], stroke));
+    p.add(egui::Shape::line_segment([top, tr], stroke));
+    p.add(egui::Shape::line_segment([tr, br], stroke));
+    p.add(egui::Shape::line_segment([br, bottom], stroke));
+    p.add(egui::Shape::line_segment([bottom, bl], stroke));
+    p.add(egui::Shape::line_segment([bl, tl], stroke));
+    // Видимые рёбра куба: центр — к верхней левой, верхней правой и
+    // нижней вершинам (три лица сходятся в центре силуэта).
+    p.add(egui::Shape::line_segment([tl, c], stroke));
+    p.add(egui::Shape::line_segment([tr, c], stroke));
+    p.add(egui::Shape::line_segment([c, bottom], stroke));
+}
+
+/// Иконка вкладки «Физика»: ящик на пружине-змейке (тело/коллайдер).
+fn paint_physics_icon(p: &egui::Painter, rect: Rect, color: egui::Color32) {
+    let stroke = Stroke::new(1.4, color);
+    // Ящик — верхняя треть.
+    let box_top = rect.top() + rect.height() * 0.14;
+    let box_h = rect.height() * 0.30;
+    let inset = rect.width() * 0.24;
+    let bx = Rect::from_min_size(
+        egui::pos2(rect.left() + inset, box_top),
+        vec2(rect.width() - 2.0 * inset, box_h),
+    );
+    p.rect_stroke(bx, 2.0, stroke, StrokeKind::Inside);
+    // Пружина — зигзаг под ящиком.
+    let mut y = bx.bottom() + 3.0;
+    let bottom = rect.bottom() - 4.0;
+    let mid = rect.center().x;
+    let amp = rect.width() * 0.22;
+    let mut left = true;
+    let steps = 3;
+    let dy = (bottom - y) / steps as f32;
+    let mut prev = egui::pos2(mid, y);
+    for _ in 0..steps {
+        y += dy;
+        let next = egui::pos2(mid + if left { -amp } else { amp }, y - dy * 0.5);
+        p.add(egui::Shape::line_segment([prev, next], stroke));
+        prev = next;
+        left = !left;
+    }
+    p.add(egui::Shape::line_segment([prev, egui::pos2(mid, bottom)], stroke));
 }
 
 /// Иконка-переключатель панели (левый верхний угол, видна всегда).

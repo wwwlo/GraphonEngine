@@ -1663,6 +1663,19 @@ mod tests {
         assert_eq!(type_label_of(EntitySlot::Camera(0)), "Камера");
     }
 
+    /// Вкладки «Параметров» (PM3): ключи для UiPrefs туда-обратно,
+    /// неизвестный ключ падает в «Ноду».
+    #[test]
+    fn panel_tab_key_round_trip() {
+        use crate::details::PanelTab;
+        assert_eq!(PanelTab::Node.key(), "node");
+        assert_eq!(PanelTab::Physics.key(), "physics");
+        assert_eq!(PanelTab::from_key("node"), PanelTab::Node);
+        assert_eq!(PanelTab::from_key("physics"), PanelTab::Physics);
+        assert_eq!(PanelTab::from_key("мусор"), PanelTab::Node);
+        assert_eq!(PanelTab::from_key(""), PanelTab::Node);
+    }
+
     /// Буфер трансформа (PM2): круг копия→вставка; источник без масштаба
     /// (камера) не трогает масштаб получателя.
     #[test]

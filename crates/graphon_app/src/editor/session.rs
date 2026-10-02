@@ -450,6 +450,7 @@ impl EditorSession {
             behavior_editor_docked: self.behavior_editor_docked,
             outliner_search: self.outliner.search_str().to_string(),
             outliner_expanded: self.outliner.expanded_vec(),
+            details_tab: self.details.tab.key().to_string(),
             browser_cwd: self.browser.cwd_rel().to_string(),
             browser_search: self.browser.search_str().to_string(),
             browser_expanded: self.browser.expanded_vec(),
@@ -488,6 +489,8 @@ impl EditorSession {
         self.outliner.open = ui.outliner_open;
         self.outliner.set_search_str(ui.outliner_search.clone());
         self.outliner.set_expanded_vec(ui.outliner_expanded.clone());
+        // Вкладка «Параметров» (PM3): неизвестный ключ — «Нода».
+        self.details.tab = crate::details::PanelTab::from_key(&ui.details_tab);
         // Прикрепление окон (этап 29) — без env-гейта: GRAPHON_PANEL
         // управляет только открытостью панелей.
         self.details.docked = ui.details_docked;
