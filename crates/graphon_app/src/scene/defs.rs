@@ -111,6 +111,8 @@ pub struct SceneObject {
     /// Видимость (этап 24c): false — не рендерится и без физики в Play
     /// (глаз в «Иерархии»).
     pub enabled: bool,
+    /// Стартовые слои анимации (этап 30c); None — автоплей первого клипа.
+    pub animation: Option<GesAnim>,
     /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
     /// имя/индекс: переименования и перестановки его не ломают.
     pub parent: Option<u64>,
@@ -435,6 +437,9 @@ pub struct GesNode {
     /// сцены без скрытых нод остаются без нового ключа.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Стартовые слои анимации (этап 30c, меш-ноды); None — не пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<GesAnim>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<GesInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -461,6 +466,7 @@ impl GesNode {
             behaviors: Vec::new(),
             behavior_graph: None,
             enabled: true,
+            animation: None,
             instance: None,
             children: Vec::new(),
         }
@@ -560,6 +566,50 @@ pub struct GesMesh {
     pub transparent: bool,
     #[serde(default)]
     pub material: GesMaterial,
+}
+
+/// Стартовый слой анимации инстанса (этап 30c): клип по имени + скорость,
+/// луп и фейд входа. Значения — авторские дефолты, не состояние плейбека
+/// (состояние в файл не пишется, как pulse у огней — но Ctrl+S выгружает
+/// текущий плейбек как новые стартовые слои).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesAnimLayer {
+    pub clip: String,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub speed: f32,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub looping: bool,
+    #[serde(default = "default_anim_fade", skip_serializing_if = "is_anim_fade")]
+    pub fade: f32,
+}
+
+/// Анимация меш-ноды (этап 30c): стартовые слои (снизу вверх). None —
+/// дефолтный автоплей первого клипа; пустой список слоёв = «ничего не
+/// играть» (бинд-поза).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct GesAnim {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<GesAnimLayer>,
+}
+
+/// Дефолт скорости слоя — 1.0 (serde default-функция).
+pub(crate) fn default_one_f32() -> f32 {
+    1.0
+}
+
+/// Сериализовать скорость, отличную от 1 (1 — дефолт, не пишется).
+pub(crate) fn is_one_f32(v: &f32) -> bool {
+    *v == 1.0
+}
+
+/// Дефолт фейда слоя — 0.5 с (как автоплей загрузки).
+pub(crate) fn default_anim_fade() -> f32 {
+    0.5
+}
+
+/// Сериализовать фейд, отличный от 0.5.
+pub(crate) fn is_anim_fade(v: &f32) -> bool {
+    *v == 0.5
 }
 
 /// Материал в файле: как [`SceneMaterial`], но текстура — uid-ссылка.

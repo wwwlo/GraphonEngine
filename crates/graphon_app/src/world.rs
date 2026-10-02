@@ -569,6 +569,9 @@ impl BehaviorState {
 pub enum GameEvent {
     /// Тела начали контакт (id сущностей, порядок не важен).
     CollisionStart { a: u64, b: u64 },
+    /// Сработало анимационное событие (этап 30c): сущность, слой и клип —
+    /// индексы (фильтр ноды OnAnimEvent: u32::MAX — любой клип).
+    Anim { entity: u64, layer: u32, clip: u32 },
 }
 
 /// Визуальный скрипт на сущности (этап 23b): скомпилированный план + его
@@ -874,6 +877,7 @@ mod tests {
             behaviors: Vec::new(),
             behavior_graph: None,
             enabled: true,
+            animation: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -1886,6 +1890,7 @@ mod tests {
                 behaviors: Vec::new(),
                 behavior_graph: None,
                 enabled: true,
+                animation: None,
                 pos: [1.0, 0.5, 0.0],
                 rot_x: 0.0,
                 rot_y: 0.0,

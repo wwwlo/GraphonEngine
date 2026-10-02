@@ -43,12 +43,27 @@ impl World {
         }
         // Скелетные аниматоры (этап 13d): время клипов и фейдов. borrow:
         // animators и meshes — разные поля. События слоёв (30b) — в шину
-        // кадра и журнал панели; тики поведений ниже по кадру их видят.
+        // кадра, в журнал панели и в шину скриптов (OnAnimEvent, 30c);
+        // тики поведений ниже по кадру их видят.
         let mut frame_anim_events: Vec<AnimEventFired> = Vec::new();
         for animator in &mut self.animators {
             if let Some(skin) = self.meshes.skin_of(animator.mesh) {
                 animator.controller.update(&skin.clips, dt);
-                frame_anim_events.extend(animator.controller.take_events());
+                let events = animator.controller.take_events();
+                if events.is_empty() {
+                    continue;
+                }
+                let entity = self.instances.get(animator.instance).map(|o| o.id);
+                for fired in events {
+                    if let Some(entity) = entity {
+                        self.play_events.push(GameEvent::Anim {
+                            entity,
+                            layer: fired.layer as u32,
+                            clip: fired.clip as u32,
+                        });
+                    }
+                    frame_anim_events.push(fired);
+                }
             }
         }
         self.anim_events = frame_anim_events;
@@ -493,6 +508,30 @@ impl World {
         if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
             o.enabled = enabled;
         }
+    }
+
+    // ─── API анимации из скриптов (этап 30c): клип — индекс в списке
+    // окна «Анимация», слой — 0 (база)..3; без аниматора — no-op ────
+
+    /// Играть клип на слое аниматора сущности.
+    pub(crate) fn bg_play_anim(&mut self, id: u64, clip: usize, layer: usize, fade: f32) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        a.controller.play_on(layer, clip, fade);
+    }
+
+    /// Погасить клип аниматора сущности (во всех слоях).
+    pub(crate) fn bg_stop_anim(&mut self, id: u64, clip: usize, fade: f32) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        a.controller.stop_clip_everywhere(clip, fade);
+    }
+
+    /// Вес слоя аниматора сущности.
+    pub(crate) fn bg_set_anim_layer_weight(&mut self, id: u64, layer: usize, weight: f32) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        a.controller.set_layer_weight(layer, weight);
     }
 
     /// Удаление объекта из геймплея (этап 23b, симметрично

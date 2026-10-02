@@ -87,4 +87,32 @@ impl World {
             animator.controller.stop_clip_everywhere(clip, fade);
         }
     }
+
+    /// Текущий плейбек как стартовые слои сцены (Ctrl+S, этап 30c): на
+    /// каждом слое с играющими клипами — верхний по весу. Нет аниматора
+    /// или ничего не играет — None (при загрузке сработает автоплей).
+    pub fn animation_snapshot(&self, instance: usize) -> Option<crate::scene::GesAnim> {
+        let animator = self.animators.iter().find(|a| a.instance == instance)?;
+        let skin = self.meshes.skin_of(animator.mesh)?;
+        let mut layers = Vec::new();
+        for layer in animator.controller.layers() {
+            let Some(top) = layer
+                .controller
+                .active_clips()
+                .iter()
+                .filter(|a| a.weight > 1e-4)
+                .max_by(|a, b| a.weight.total_cmp(&b.weight))
+            else {
+                continue;
+            };
+            let Some(clip) = skin.clips.get(top.clip) else { continue };
+            layers.push(crate::scene::GesAnimLayer {
+                clip: clip.name.clone(),
+                speed: top.speed,
+                looping: top.looping,
+                fade: 0.5,
+            });
+        }
+        (!layers.is_empty()).then_some(crate::scene::GesAnim { layers })
+    }
 }

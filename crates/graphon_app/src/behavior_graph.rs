@@ -126,6 +126,9 @@ pub enum BgNodeKind {
     /// Начало столкновения физики с участием сущности (EventBus, этап 23);
     /// второй участник — [`BgNodeKind::OtherEntity`].
     OnCollision,
+    /// Сработало анимационное событие шины (этап 30c). Параметр — индекс
+    /// клипа (u32::MAX — любой); фильтр по слою — Branch на выходах позже.
+    OnAnimEvent { clip: u32 },
 
     // ── Поток ──
     /// Развилка: cond → выход «да»/«нет».
@@ -151,6 +154,13 @@ pub enum BgNodeKind {
     SetVar { var: String },
     /// Сообщение в лог (раз в кадр на ноду — дебаг-вывод).
     Log { text: String },
+    /// Играть клип на слое аниматора цели (этап 30c; клип — индекс в
+    /// списке окна «Анимация», слой 0 — база).
+    PlayAnim,
+    /// Погасить клип аниматора цели (во всех слоях).
+    StopAnim,
+    /// Вес слоя аниматора цели (0..1; перезапись/аддитив — режим слоя).
+    SetLayerWeight,
 
     // ── Данные ──
     ConstantScalar { value: f32 },
@@ -188,6 +198,7 @@ impl BgNodeKind {
             BgNodeKind::OnUpdate => "Каждый кадр",
             BgNodeKind::OnKey { .. } => "По клавише",
             BgNodeKind::OnCollision => "При столкновении",
+            BgNodeKind::OnAnimEvent { .. } => "Событие анимации",
             BgNodeKind::Branch => "Развилка",
             BgNodeKind::Sequence => "Последовательность",
             BgNodeKind::Delay { .. } => "Задержка",
@@ -198,6 +209,9 @@ impl BgNodeKind {
             BgNodeKind::Destroy => "Удалить",
             BgNodeKind::SetVar { .. } => "Переменной ←",
             BgNodeKind::Log { .. } => "В лог",
+            BgNodeKind::PlayAnim => "Играть клип",
+            BgNodeKind::StopAnim => "Остановить клип",
+            BgNodeKind::SetLayerWeight => "Вес слоя",
             BgNodeKind::ConstantScalar { .. } => "Число",
             BgNodeKind::ConstantBool { .. } => "Истина/ложь",
             BgNodeKind::ConstantVec3 { .. } => "Вектор",
@@ -234,6 +248,25 @@ impl BgNodeKind {
         const SPAWN: &[BgPort] = &[EXEC_IN, data_in("позиция", BgValue::Vec3([0.0; 3]))];
         const DESTROY: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
         const SET_VAR: &[BgPort] = &[EXEC_IN, data_in("значение", BgValue::F32(0.0))];
+        const PLAY_ANIM: &[BgPort] = &[
+            EXEC_IN,
+            data_in("клип", BgValue::F32(0.0)),
+            data_in("слой", BgValue::F32(0.0)),
+            data_in("фейд", BgValue::F32(0.3)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
+        const STOP_ANIM: &[BgPort] = &[
+            EXEC_IN,
+            data_in("клип", BgValue::F32(0.0)),
+            data_in("фейд", BgValue::F32(0.3)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
+        const LAYER_WEIGHT: &[BgPort] = &[
+            EXEC_IN,
+            data_in("слой", BgValue::F32(0.0)),
+            data_in("вес", BgValue::F32(1.0)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
         const AB_F32: &[BgPort] = &[ZERO, data_in("b", BgValue::F32(0.0))];
         const LERP: &[BgPort] = &[
             data_in("a", BgValue::F32(0.0)),
@@ -247,7 +280,7 @@ impl BgNodeKind {
         ];
         match self {
             BgNodeKind::OnStart | BgNodeKind::OnUpdate | BgNodeKind::OnKey { .. }
-            | BgNodeKind::OnCollision => NONE,
+            | BgNodeKind::OnCollision | BgNodeKind::OnAnimEvent { .. } => NONE,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence | BgNodeKind::Delay { .. } | BgNodeKind::Log { .. } => SEQ_DELAY,
             BgNodeKind::Translate => TRANSLATE,
@@ -256,6 +289,9 @@ impl BgNodeKind {
             BgNodeKind::SpawnObject { .. } => SPAWN,
             BgNodeKind::Destroy => DESTROY,
             BgNodeKind::SetVar { .. } => SET_VAR,
+            BgNodeKind::PlayAnim => PLAY_ANIM,
+            BgNodeKind::StopAnim => STOP_ANIM,
+            BgNodeKind::SetLayerWeight => LAYER_WEIGHT,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
             | BgNodeKind::ConstantVec3 { .. } | BgNodeKind::GetVar { .. }
             | BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
@@ -289,13 +325,15 @@ impl BgNodeKind {
         const BOOL_RES: &[BgPort] = &[data_out("результат", BgType::Bool)];
         match self {
             BgNodeKind::OnStart | BgNodeKind::OnUpdate | BgNodeKind::OnKey { .. }
-            | BgNodeKind::OnCollision => NEXT,
+            | BgNodeKind::OnCollision | BgNodeKind::OnAnimEvent { .. } => NEXT,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence => SEQ,
             BgNodeKind::Delay { .. } => DELAY,
             BgNodeKind::Translate | BgNodeKind::Rotate | BgNodeKind::SetEnabled
             | BgNodeKind::SpawnObject { .. } | BgNodeKind::Destroy
-            | BgNodeKind::SetVar { .. } | BgNodeKind::Log { .. } => NEXT,
+            | BgNodeKind::SetVar { .. } | BgNodeKind::Log { .. }
+            | BgNodeKind::PlayAnim | BgNodeKind::StopAnim
+            | BgNodeKind::SetLayerWeight => NEXT,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::GetVar { .. }
             | BgNodeKind::DeltaTime | BgNodeKind::Time => F32_VAL,
             BgNodeKind::ConstantBool { .. } => BOOL_VAL,
@@ -315,6 +353,7 @@ impl BgNodeKind {
                 | BgNodeKind::OnUpdate
                 | BgNodeKind::OnKey { .. }
                 | BgNodeKind::OnCollision
+                | BgNodeKind::OnAnimEvent { .. }
         )
     }
 }
@@ -649,7 +688,8 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
     // Второй участник коллизии: первое событие шины с участием сущности.
     let mut other = 0u64;
     for ev in ctx.events {
-        let crate::world::GameEvent::CollisionStart { a, b } = *ev;
+        // Анимационные события (30c) — не про OnCollision, пропускаются.
+        let crate::world::GameEvent::CollisionStart { a, b } = *ev else { continue };
         let o = if a == self_id {
             b
         } else if b == self_id {
@@ -679,6 +719,17 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
                 activations.push((n.id, 0))
             }
             BgNodeKind::OnCollision if other != 0 => activations.push((n.id, 0)),
+            BgNodeKind::OnAnimEvent { clip }
+                if ctx.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        crate::world::GameEvent::Anim { entity, clip: fired, .. }
+                        if *entity == self_id && (*clip == u32::MAX || fired == clip)
+                    )
+                }) =>
+            {
+                activations.push((n.id, 0))
+            }
             _ => {}
         }
     }
@@ -745,6 +796,7 @@ fn exec_node(
         | BgNodeKind::OnUpdate
         | BgNodeKind::OnKey { .. }
         | BgNodeKind::OnCollision
+        | BgNodeKind::OnAnimEvent { .. }
         | BgNodeKind::ConstantScalar { .. }
         | BgNodeKind::ConstantBool { .. }
         | BgNodeKind::ConstantVec3 { .. }
@@ -819,6 +871,32 @@ fn exec_node(
         }
         BgNodeKind::Log { text } => {
             log::info!("[скрипт] {text}");
+            next!();
+        }
+        BgNodeKind::PlayAnim => {
+            let clip = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
+            let layer = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2).max(0.0) as usize;
+            let fade = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 3);
+            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 4);
+            world.bg_play_anim(if target == 0 { self_id } else { target }, clip, layer, fade);
+            next!();
+        }
+        BgNodeKind::StopAnim => {
+            let clip = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
+            let fade = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2);
+            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 3);
+            world.bg_stop_anim(if target == 0 { self_id } else { target }, clip, fade);
+            next!();
+        }
+        BgNodeKind::SetLayerWeight => {
+            let layer = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
+            let weight = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2);
+            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 3);
+            world.bg_set_anim_layer_weight(
+                if target == 0 { self_id } else { target },
+                layer,
+                weight,
+            );
             next!();
         }
     }
@@ -1345,6 +1423,58 @@ mod tests {
         // Одноразовость OnStart: второй тик ничего не меняет.
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
         assert!((world.bg_self_pos(id).unwrap().x - 1.0).abs() < 1e-4);
+    }
+
+    /// OnAnimEvent активируется событием шины; PlayAnim на сущности без
+    /// аниматора — безопасный no-op, exec доходит дальше.
+    #[test]
+    fn anim_event_activates_and_playanim_noop() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("анимация");
+        g.vars = vec![BgVar { name: "флаг".into(), value: 0.0 }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnAnimEvent { clip: u32::MAX }),
+            n(2, 160.0, 0.0, BgNodeKind::PlayAnim),
+            n(3, 320.0, 0.0, BgNodeKind::SetVar { var: "флаг".into() }),
+            n(4, 320.0, 120.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(4, 0, 3, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+
+        // Чужая сущность в событии — активации нет.
+        let events = [GameEvent::Anim { entity: 999, layer: 0, clip: 0 }];
+        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
+        assert_eq!(rt.vars[0], 0.0, "чужое событие не активирует");
+
+        // Своё событие: PlayAnim без аниматора — no-op, но exec дошёл.
+        let events = [GameEvent::Anim { entity: id, layer: 1, clip: 2 }];
+        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 2.0 / 60.0);
+        assert_eq!(rt.vars[0], 1.0, "своё событие активирует, SetVar сработал");
+    }
+
+    /// Фильтр клипа: событие чужого клипа не активирует узкую ноду.
+    #[test]
+    fn anim_event_clip_filter() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("фильтр");
+        g.vars = vec![BgVar { name: "x".into(), value: 0.0 }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnAnimEvent { clip: 3 }),
+            n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "x".into() }),
+            n(3, 160.0, 120.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        let events = [GameEvent::Anim { entity: id, layer: 0, clip: 4 }];
+        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
+        assert_eq!(rt.vars[0], 0.0, "клип 4 ≠ 3 — нет активации");
+        let events = [GameEvent::Anim { entity: id, layer: 0, clip: 3 }];
+        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 2.0 / 60.0);
+        assert_eq!(rt.vars[0], 1.0, "фильтр пропустил свой клип");
     }
 
     /// Трансформ подопытного (он в хвосте instances — демо-сцена впереди).

@@ -303,6 +303,33 @@ impl World {
                 Some(Animator { instance: i, mesh: o.instance.mesh, controller })
             })
             .collect();
+        // Стартовые слои из сцены (этап 30c): перебивают автоплей клипа 0.
+        // Соответствие инстансу — по имени (авторская привязка; инстансы
+        // префабов не участвуют — их контент шаблонный). GRAPHON_ANIM_CLIP /
+        // GRAPHON_ANIM применяются позже в new() и всё ещё сильнее.
+        for obj in &scene.objects {
+            let Some(anim) = &obj.animation else { continue };
+            let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
+                continue;
+            };
+            let Some(animator) = world.animators.iter_mut().find(|a| a.instance == idx) else {
+                continue;
+            };
+            let Some(skin) = world.meshes.skin_of(animator.mesh) else { continue };
+            animator.controller.stop_all(0.0);
+            for (li, entry) in anim.layers.iter().enumerate() {
+                let Some(ci) = skin.clips.iter().position(|c| c.name == entry.clip) else {
+                    log::warn!("анимация «{}»: клип «{}» не найден", obj.name, entry.clip);
+                    continue;
+                };
+                let layer_i = li.min(graphon_render::anim::MAX_ANIM_LAYERS - 1);
+                animator.controller.play_on(layer_i, ci, entry.fade);
+                if let Some(layer) = animator.controller.layer_mut(layer_i) {
+                    layer.controller.set_speed(ci, entry.speed);
+                    layer.controller.set_looping(ci, entry.looping);
+                }
+            }
+        }
         // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.
         world.apply_post_chain(&scene.post_graphs);
         // Пост-параметры (SG9): rel-ключ («assets/…») → uid цепочки.

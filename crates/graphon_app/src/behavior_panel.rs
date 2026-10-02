@@ -372,6 +372,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::OnUpdate,
                 BgNodeKind::OnKey { action: GameAction::Jump },
                 BgNodeKind::OnCollision,
+                BgNodeKind::OnAnimEvent { clip: u32::MAX },
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -396,6 +397,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetEnabled,
                 BgNodeKind::SpawnObject { mesh: "procedural:cube".to_string() },
                 BgNodeKind::Destroy,
+                BgNodeKind::PlayAnim,
+                BgNodeKind::StopAnim,
+                BgNodeKind::SetLayerWeight,
                 BgNodeKind::SetVar { var: String::new() },
                 BgNodeKind::Log { text: String::new() },
             ] {

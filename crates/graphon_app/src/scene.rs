@@ -184,6 +184,7 @@ impl SceneData {
                 behaviors: Vec::new(),
                 behavior_graph: None,
                 enabled: true,
+                animation: None,
                 parent: None,
             }
         };
@@ -881,11 +882,55 @@ nodes:
         assert_eq!(scene.decals[0].roughness, 0.5);
     }
 
+    /// Стартовые слои анимации (этап 30c): round-trip через .ges; дефолты
+    /// слоя (speed 1, looping true, fade 0.5) не пишутся.
+    #[test]
+    fn animation_layers_round_trip_through_ges() {
+        let src = r"
+scene: { version: 1, name: 'анимация' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 5
+    name: Лис
+    mesh:
+      source: { path: procedural:cube }
+    animation:
+      layers:
+        - { clip: Run, speed: 1.25, looping: false, fade: 0.25 }
+        - { clip: Wave }
+";
+        let scene = SceneData::from_ges_str(src, &AssetRegistry::empty()).unwrap();
+        let anim = scene.objects[0].animation.as_ref().expect("анимация прочитана");
+        assert_eq!(anim.layers.len(), 2);
+        assert_eq!(anim.layers[0].clip, "Run");
+        assert!((anim.layers[0].speed - 1.25).abs() < 1e-6);
+        assert!(!anim.layers[0].looping);
+        assert!((anim.layers[0].fade - 0.25).abs() < 1e-6);
+        // Второй слой — все дефолты.
+        assert_eq!(anim.layers[1].clip, "Wave");
+        assert!(anim.layers[1].looping);
+        assert!((anim.layers[1].fade - 0.5).abs() < 1e-6);
+
+        // Round-trip: текст туда-обратно сохраняет оба слоя.
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("animation:"), "анимация пишется");
+        assert!(text.contains("clip: Run"), "не-дефолтный слой полный");
+        assert!(text.contains("clip: Wave"), "дефолтный слой — только клип");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].animation, scene.objects[0].animation);
+
+        // Без анимации поле не пишется (канон demo.ges не меняется).
+        let plain = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!plain.contains("animation"), "demo.ges без нового ключа");
+    }
+
     /// Подмена по uid (вне реестра) и дубль id попадают в warnings —
     /// редактор показывает их сводкой после загрузки (раньше только лог).
     #[test]
-    fn from_ges_collects_warnings() {
-        let src = r"
+    fn from_ges_collects_warnings() {        let src = r"
 scene: { version: 1, name: 'с предупреждениями' }
 settings:
   camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
@@ -1047,6 +1092,7 @@ nodes:
                 behaviors: Vec::new(),
                 behavior_graph: None,
                 enabled: true,
+                animation: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,
@@ -1422,6 +1468,7 @@ nodes:
                 behaviors: Vec::new(),
                 behavior_graph: None,
                 enabled: true,
+                animation: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,

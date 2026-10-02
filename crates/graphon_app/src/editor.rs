@@ -1026,6 +1026,7 @@ mod tests {
             behaviors: Vec::new(),
             behavior_graph: None,
             enabled: true,
+            animation: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -1053,6 +1054,7 @@ mod tests {
             behaviors: Vec::new(),
             behavior_graph: None,
             enabled: true,
+            animation: None,
             pos: [0.0, 1.3, 0.0],
             rot_x: 0.0,
             rot_y: 0.0,
@@ -1168,6 +1170,7 @@ mod tests {
             behaviors: Vec::new(),
             behavior_graph: None,
             enabled: true,
+            animation: None,
             mesh: Some(crate::scene::GesMesh {
                 source: GesRef { uid: 0, path: "procedural:cube".into() },
                 transparent: false,

@@ -338,6 +338,7 @@ impl SceneData {
                 behaviors: Vec::new(),
                 behavior_graph: None,
                 enabled: true,
+                animation: None,
                 mesh: None,
                 light: None,
                 decal: None,
@@ -436,6 +437,7 @@ impl SceneData {
                 behaviors: Vec::new(),
                 behavior_graph: None,
                 enabled: true,
+                animation: None,
                 children: Vec::new(),
             };
             let mut node = Some(node);
@@ -622,6 +624,7 @@ pub(crate) fn tree_node(
                 behaviors: o.behaviors.clone(),
                 behavior_graph: o.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: o.enabled,
+                animation: o.animation.clone(),
                 mesh: Some(GesMesh {
                     source: mesh_ref(&o.mesh, assets),
                     transparent: o.transparent,
@@ -687,6 +690,7 @@ pub(crate) fn tree_node(
                 behaviors: Vec::new(),
                 behavior_graph: None,
                 enabled: true,
+                animation: None,
                 children,
             }
         }
@@ -827,6 +831,7 @@ pub(crate) fn walk_nodes(
                         .as_ref()
                         .map(|t| asset_key_into(reg, t, &mut out.warnings)),
                     enabled: n.enabled,
+                    animation: n.animation.clone(),
                     parent: parent_obj.filter(|p| *p != id),
                 });
                 walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);

@@ -522,6 +522,9 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         behaviors: o.behaviors.clone(),
         behavior_graph: None,
         enabled: o.enabled,
+        // Стартовые слои = текущий плейбек (этап 30c): Ctrl+S сохраняет то,
+        // что играет; без аниматора — None (при загрузке автоплей клипа 0).
+        animation: world.animation_snapshot(idx),
         parent: o.parent,
     })
 }
