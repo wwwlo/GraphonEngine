@@ -182,6 +182,7 @@ impl EditorSession {
         // локальная — ориентация и масштаб автора компонуются в трансформ
         // спавна, точка дропа остаётся позицией (объект появляется там,
         // куда его бросили, а не в авторских координатах).
+        let mut source_material = None;
         if mesh.starts_with("file:") {
             if let Some(m) = crate::gltf::node_world_matrix_of_ref(mesh) {
                 let rot_scale = glam::Mat4::from_cols(
@@ -191,6 +192,19 @@ impl EditorSession {
                     glam::Vec4::W,
                 );
                 transform *= rot_scale;
+            }
+            // Материал источника (BL3): PBR-факторы + базовая текстура
+            // (embedded PNG извлекается при первом спавне) вместо дефолта.
+            source_material = source_material_of_ref(mesh);
+        }
+        let mut material = MaterialSnapshot::default();
+        if let Some(mi) = &source_material {
+            material.albedo = vec3(mi.albedo[0], mi.albedo[1], mi.albedo[2]);
+            material.roughness = mi.roughness;
+            material.metalness = mi.metalness;
+            material.emissive_intensity = mi.emissive;
+            if let Some((key, _)) = &mi.texture {
+                material.texture = texture_layer_of(world, key);
             }
         }
         let obj = WorldObject {
@@ -204,8 +218,8 @@ impl EditorSession {
                 mesh: crate::scene::resolve_mesh(&world.meshes, mesh),
                 transform,
                 prev_transform: transform,
-                material: MaterialSnapshot::default(),
-                transparent: false,
+                material,
+                transparent: source_material.is_some_and(|mi| mi.transparent),
             },
             // Спавн без физики: включается в «Сведениях».
             physics: None,
@@ -458,4 +472,65 @@ impl EditorSession {
         });
         log::info!("сущность возвращена к шаблону (id {})", link.template_id);
     }
+}
+
+/// Материал источника прямой ссылки (BL3): PBR-факторы + базовая текстура
+/// меша из glTF/GLB (для .blend — после конверсии runtime). Ошибки чтения —
+/// None: спавн получает дефолтный материал, как прежде.
+fn source_material_of_ref(mesh: &str) -> Option<crate::gltf::MeshMaterialInfo> {
+    let rest = mesh.strip_prefix("file:")?;
+    if rest.to_ascii_lowercase().ends_with(".gem") {
+        return None;
+    }
+    let (path_str, name) = match rest.split_once('#') {
+        Some((p, n)) => (p, Some(n)),
+        None => (rest, None),
+    };
+    let resolved = crate::gltf::resolve_asset_path(path_str);
+    let gltf_path = if resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("blend"))
+        .unwrap_or(false)
+    {
+        crate::blend::ensure_glb(&resolved).ok()?
+    } else {
+        resolved
+    };
+    let stem = path_str
+        .rsplit(['/', '\\'])
+        .next()?
+        .rsplit_once('.')
+        .map(|(s, _)| s.to_string())
+        .unwrap_or_else(|| path_str.to_string());
+    // Имя из ссылки (#имя) может отсутствовать — тогда файл обязан быть
+    // одномешевым.
+    let found = crate::gltf::mesh_materials(&gltf_path, &stem);
+    match name {
+        Some(n) => found.into_iter().find(|mi| mi.mesh == n),
+        None => {
+            let mut items = found;
+            (items.len() == 1).then(|| items.remove(0))
+        }
+    }
+}
+
+/// Слой текстуры по ключу библиотеки («assets/…»): уже загружена — индекс,
+/// иначе PNG читается и добавляется слой (как двойной клик в браузере).
+fn texture_layer_of(world: &mut World, key: &str) -> u32 {
+    if let Some(layer) = world.textures.id_of(key) {
+        return layer;
+    }
+    let rel = key
+        .strip_prefix(crate::content_browser::ROOT)
+        .and_then(|r| r.strip_prefix('/'))
+        .unwrap_or(key);
+    let path = std::path::PathBuf::from(crate::content_browser::ROOT).join(rel);
+    let Ok((rgba, w, h)) = crate::gltf::load_png_rgba(path.to_str().unwrap_or_default()) else {
+        log::warn!("текстура {key}: файл не читается — слой не назначен");
+        return 0;
+    };
+    std::sync::Arc::make_mut(&mut world.textures).push(key.to_string(), &rgba, w, h);    world.touch();
+    log::info!("текстура {key} добавлена в библиотеку (спавн)");
+    (world.textures.len() - 1) as u32
 }

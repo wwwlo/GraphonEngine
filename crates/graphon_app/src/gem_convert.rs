@@ -259,7 +259,7 @@ pub struct ExportedMesh {
 }
 
 /// Символы, ломающие ссылку «file:путь#имя» и пути, — в '_'.
-fn sanitize_file_part(s: &str) -> String {
+pub(crate) fn sanitize_file_part(s: &str) -> String {
     s.chars()
         .map(|c| if " #:/\\<>|\"?*".contains(c) { '_' } else { c })
         .collect()

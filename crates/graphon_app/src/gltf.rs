@@ -160,6 +160,147 @@ pub(crate) fn resolve_asset_path_in(root: &Path, path: &str) -> std::path::PathB
     p.to_path_buf()
 }
 
+// ─── Материалы источника (BL3) ────────────────────────────────────────────
+
+/// Материал меша из источника (первый примитив — у движка один материал на
+/// ноду): PBR-факторы + базовая текстура.
+#[derive(Clone, Debug)]
+pub struct MeshMaterialInfo {
+    pub mesh: String,
+    pub mesh_index: usize,
+    pub albedo: [f32; 3],
+    pub roughness: f32,
+    pub metalness: f32,
+    pub emissive: f32,
+    pub transparent: bool,
+    /// У меша был материал в документе (без него — дефолт движка, не автора).
+    pub has_material: bool,
+    /// Базовая текстура: ключ в библиотеке мира («assets/…») + uid .meta.
+    /// У движка одна текстура на материал — normal/roughness-карты не читаются.
+    pub texture: Option<(String, u64)>,
+}
+
+/// Материалы всех мешей glTF/GLB (для .blend — runtime-GLB). Встроенные
+/// PNG-изображения извлекаются в `assets/textures/<stem>/` (файл пишется
+/// только если отсутствует — чтобы не будить вотчер), внешние URI
+/// резолвятся рядом с файлом. Не-PNG и недоступные текстуры — warn, материал
+/// без текстуры. Ошибка чтения файла — пустой список (материалы опциональны).
+pub fn mesh_materials(gltf_path: &Path, source_stem: &str) -> Vec<MeshMaterialInfo> {
+    let Ok((document, buffers, _images)) = gltf::import(gltf_path.to_str().unwrap_or_default())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for mesh in document.meshes() {
+        let Some(prim) = mesh.primitives().next() else { continue };
+        let mat = prim.material();
+        let has_material = mat.index().is_some();
+        let (albedo, roughness, metalness, emissive, transparent, texture) = match mat.index() {
+            None => ([1.0, 1.0, 1.0], 1.0, 0.0, 0.0, false, None),
+            Some(_) => {
+                let pbr = mat.pbr_metallic_roughness();
+                let base = pbr.base_color_factor();
+                let emissive = mat.emissive_factor().into_iter().fold(0.0f32, f32::max);
+                let transparent =
+                    !matches!(mat.alpha_mode(), gltf::material::AlphaMode::Opaque);
+                let texture = pbr
+                    .base_color_texture()
+                    .and_then(|info| extract_base_color(&info, &buffers, gltf_path, source_stem, mat.name()));
+                ([base[0], base[1], base[2]], pbr.roughness_factor(), pbr.metallic_factor(), emissive, transparent, texture)
+            }
+        };
+        let name = mesh
+            .name()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("mesh_{}", mesh.index()));
+        out.push(MeshMaterialInfo {
+            mesh: name,
+            mesh_index: mesh.index(),
+            albedo,
+            roughness,
+            metalness,
+            emissive,
+            transparent,
+            has_material,
+            texture,
+        });
+    }
+    out
+}
+
+/// Базовая текстура материала → (ключ «assets/…», uid). Встроенный PNG
+/// извлекается в assets/textures/<stem>/<материал>.png, внешний URI —
+/// резолвится рядом с файлом (для runtime-GLB в .runtimes соседей нет —
+/// пропускается).
+fn extract_base_color(
+    info: &gltf::texture::Info,
+    buffers: &[gltf::buffer::Data],
+    gltf_path: &Path,
+    source_stem: &str,
+    material_name: Option<&str>,
+) -> Option<(String, u64)> {
+    let image = info.texture().source();
+    let png_bytes: Vec<u8> = match image.source() {
+        gltf::image::Source::View { view, mime_type, .. } => {
+            if !mime_type.contains("png") {
+                log::warn!(
+                    "текстура материала {:?}: {mime_type} не поддерживается (только PNG)",
+                    material_name
+                );
+                return None;
+            }
+            let data = buffers.get(view.buffer().index()).map(|b| b.0.as_slice())?;
+            data[view.offset()..view.offset() + view.length()].to_vec()
+        }
+        gltf::image::Source::Uri { uri, .. } => {
+            if uri.starts_with("data:") {
+                log::warn!("текстура материала {:?}: data-URI не поддерживается", material_name);
+                return None;
+            }
+            let p = gltf_path.parent()?.join(uri);
+            if !p.is_file() {
+                log::warn!(
+                    "текстура материала {:?}: файл {} недоступен (runtime-GLB без соседей?)",
+                    material_name,
+                    p.display()
+                );
+                return None;
+            }
+            std::fs::read(&p).ok()?
+        }
+    };
+    // Движок грузит PNG RGBA8 — верим магическим байтам, кривой файл отсеет
+    // загрузчик слоя с warn.
+    if png_bytes.starts_with(b"\x89PNG") {
+        // ok
+    } else {
+        log::warn!("текстура материала {:?}: не PNG — пропущена", material_name);
+        return None;
+    }
+    // Имя файла из имени материала, иначе texture_N.
+    let base = material_name
+        .filter(|s| !s.is_empty())
+        .map(crate::gem_convert::sanitize_file_part)
+        .unwrap_or_else(|| format!("texture_{}", image.index()));
+    let dir = Path::new(crate::asset_ids::ASSETS_ROOT)
+        .join("textures")
+        .join(crate::gem_convert::sanitize_file_part(source_stem));
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = dir.join(format!("{base}.png"));
+    if !file.is_file() {
+        std::fs::write(&file, &png_bytes).ok()?;
+    }
+    let uid = crate::asset_ids::ensure_uid(&file, crate::asset_ids::MetaKind::Texture)?;
+    let rel = file
+        .strip_prefix(crate::asset_ids::ASSETS_ROOT)
+        .ok()?
+        .to_string_lossy()
+        .replace('\\', "/");
+    Some((format!("{}/{rel}", crate::asset_ids::ASSETS_ROOT), uid))
+}
+
+
+
 // ─── Мировая матрица узла для прямой ссылки (BL2) ─────────────────────────
 
 /// Запечь мировую матрицу в геометрию: позиции — трансформ, нормали —

@@ -414,7 +414,12 @@ try:
     if 'export_selected_objects' in props:
         kw['export_selected_objects'] = False
     if 'export_materials' in props:
-        kw['export_materials'] = 'PLACEHOLDER'
+        kw['export_materials'] = 'EXPORT'
+    if 'export_image_format' in props:
+        # Нужен PNG (движок читает только его), но не во всех версиях он есть
+        # в enum (5.x: AUTO/JPEG/WEBP/NONE) — там берём AUTO.
+        eitems = bpy.ops.export_scene.gltf.get_rna_type().properties['export_image_format'].enum_items
+        kw['export_image_format'] = 'PNG' if 'PNG' in eitems.keys() else 'AUTO'
     if 'export_yup' in props:
         kw['export_yup'] = True
     # Анимации и скины (BL1): дефолты экспортёра плавают между версиями.
@@ -562,6 +567,11 @@ mod tests {
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0))
 bpy.context.object.name = "Нижний"
+mat = bpy.data.materials.new("Красный")
+mat.use_nodes = True
+bsdf = mat.node_tree.nodes["Principled BSDF"]
+bsdf.inputs["Base Color"].default_value = (0.8, 0.1, 0.1, 1.0)
+bpy.context.object.data.materials.append(mat)
 bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 3))
 bpy.context.object.name = "Верхний"
 bpy.ops.wm.save_as_mainfile(filepath=r"{}")
@@ -640,6 +650,18 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
             (local_max_y - 0.5).abs() < 1e-3,
             "локальный куб в нуле: max_y = {local_max_y}"
         );
+
+        // BL3: PBR-факторы едут из Blender (экспорт материалов EXPORT) —
+        // «Нижний» красный, «Верхний» без материала — дефолт движка.
+        // Текстуры здесь нет (extraction покрыт тестом импортера, чтобы не
+        // плодить assets/ в CWD тестов).
+        let mats = crate::gltf::mesh_materials(&glb, "столбик");
+        let red = mats.iter().find(|m| m.mesh == "Нижний").expect("материал нижнего");
+        assert!((red.albedo[0] - 0.8).abs() < 1e-4, "albedo {:?}", red.albedo);
+        assert!((red.albedo[1] - 0.1).abs() < 1e-4, "albedo {:?}", red.albedo);
+        assert!(red.has_material, "флаг материала");
+        let bare = mats.iter().find(|m| m.mesh == "Верхний").expect("верхний");
+        assert!(!bare.has_material, "верхний без материала");
 
         // Внешняя правка source: runtime устарел — fresh не отдаёт его.
         std::thread::sleep(std::time::Duration::from_millis(1100));

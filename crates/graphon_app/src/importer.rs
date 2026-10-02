@@ -83,6 +83,13 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         .ok_or_else(|| format!("импорт сцены {rel}: в файле нет сцен"))?;
 
     let uid = reg.uid_of(rel).unwrap_or(0);
+    // Материалы источника (BL3): PBR-факторы + базовые текстуры (embedded
+    // PNG извлекаются в assets/textures/<stem>/) — один проход на файл.
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "mesh".to_string());
+    let materials = crate::gltf::mesh_materials(&gltf_source, &stem);
     let mut b = Builder {
         mesh_names: document
             .meshes()
@@ -95,6 +102,7 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         groups: 0,
         materials: 0,
         warned_multi: false,
+        source_materials: materials,
     };
     let mut roots = Vec::new();
     for node in scene.nodes() {
@@ -147,6 +155,9 @@ struct Builder {
     groups: usize,
     materials: usize,
     warned_multi: bool,
+    /// Материалы источника (BL3): факторы + извлечённые текстуры по индексу
+    /// меша glTF.
+    source_materials: Vec<crate::gltf::MeshMaterialInfo>,
 }
 
 impl Builder {
@@ -172,7 +183,28 @@ impl Builder {
         match node.mesh() {
             Some(mesh) => {
                 self.mesh_nodes += 1;
-                let (material, transparent, has_material) = ges_material_of(&mesh);
+                // Материал (BL3): из материалов источника (факторы + текстура),
+                // фолбэк — факторы документа без извлечения текстур.
+                let (material, transparent, has_material) = self
+                    .source_materials
+                    .iter()
+                    .find(|mi| mi.mesh_index == mesh.index())
+                    .filter(|mi| mi.has_material)
+                    .map(|mi| {
+                        let material = GesMaterial {
+                            albedo: mi.albedo,
+                            roughness: mi.roughness,
+                            metalness: mi.metalness,
+                            emissive: mi.emissive,
+                            texture: mi.texture.as_ref().map(|(key, uid)| GesRef {
+                                uid: *uid,
+                                path: key.clone(),
+                            }),
+                            ..Default::default()
+                        };
+                        (material, mi.transparent, true)
+                    })
+                    .unwrap_or_else(|| ges_material_of(&mesh));
                 if has_material {
                     self.materials += 1;
                     self.warn_multi_material(&mesh);
@@ -359,11 +391,17 @@ mod tests {
     fn with_cwd<T>(root: &Path, f: impl FnOnce() -> T) -> T {
         static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let old = std::env::current_dir().unwrap();
+        // Возврат CWD через Drop: паника теста не должна оставлять процесс
+        // в удалённой песочнице (ломает параллельные CWD-тесты).
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+        let _restore = Restore(std::env::current_dir().unwrap());
         std::env::set_current_dir(root).unwrap();
-        let out = f();
-        std::env::set_current_dir(old).unwrap();
-        out
+        f()
     }
 
     #[test]
@@ -462,6 +500,60 @@ mod tests {
             let reg = AssetRegistry::scan(Path::new("assets"));
             let err = import_as_prefab("meshes/нет.gltf", &reg).unwrap_err();
             assert!(err.contains("файла нет"), "{err}");
+        });
+    }
+
+    /// BL3: базовая текстура материала (embedded PNG) извлекается в
+    /// assets/textures/<stem>/, материал ноды получает GesRef {uid, путь};
+    /// безымянная текстура — texture_<index>.png. PNG настоящий (1×1) —
+    /// gltf::import декодирует изображения при чтении, фейк валит импорт.
+    #[test]
+    fn material_texture_extracted_to_asset() {
+        // HIER_GLT + baseColorTexture на материале: второй буфер —
+        // настоящий 1×1 PNG, data-URI.
+        let body = HIER_GLT
+            .replace(
+                r#""buffers": [{"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/", "byteLength": 36}],"#,
+                r#""buffers": [
+      {"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/", "byteLength": 36},
+      {"uri": "data:application/octet-stream;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "byteLength": 70}
+    ],"#,
+            )
+            .replace(
+                r#""bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}],"#,
+                r#""bufferViews": [
+      {"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962},
+      {"buffer": 1, "byteOffset": 0, "byteLength": 70}
+    ],
+    "samplers": [{}],
+    "textures": [{"sampler": 0, "source": 0}],
+    "images": [{"bufferView": 1, "mimeType": "image/png"}],"#,
+            )
+            .replace(
+                r#""baseColorFactor": [0.8, 0.2, 0.1, 1.0],"#,
+                r#""baseColorFactor": [0.8, 0.2, 0.1, 1.0], "baseColorTexture": {"index": 0},"#,
+            );
+        let t = TempAssets::new("tex", "textured.gltf", body.as_bytes());
+        with_cwd(&t.0, || {
+            let mats = crate::gltf::mesh_materials(Path::new("assets/meshes/textured.gltf"), "tex");
+            let reg = AssetRegistry::scan(Path::new("assets"));
+            import_as_prefab("meshes/textured.gltf", &reg).expect("импорт");
+            let png = t.0.join("assets/textures/textured/texture_0.png");
+            assert!(png.is_file(), "извлечённый PNG: {}", png.display());
+            // PNG появился после первого скана — реестр перечитывают (как UI
+            // после импорта).
+            let reg = AssetRegistry::scan(Path::new("assets"));
+            let uid = reg.uid_of("textures/textured/texture_0.png").expect("uid PNG");
+            let doc_src =
+                std::fs::read_to_string(t.0.join("assets/meshes/textured.gesp")).unwrap();
+            let scene = SceneData::from_ges_str(&doc_src, &reg).expect("шаблон читается");
+            let red = scene.objects.iter().find(|o| o.name == "Красный").expect("нода");
+            assert_eq!(
+                red.material.texture.as_deref(),
+                Some("assets/textures/textured/texture_0.png"),
+                "текстура в материале ноды"
+            );
+            let _ = uid;
         });
     }
 
