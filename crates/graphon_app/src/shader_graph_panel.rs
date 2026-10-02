@@ -498,7 +498,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::ConstantTexture { path: String::new() },
                 SgNodeKind::SampleNormal,
                 SgNodeKind::SceneColor,
+                SgNodeKind::SampleTextureLevel,
                 SgNodeKind::SceneDepth,
+                SgNodeKind::TextureLoad,
+                SgNodeKind::TextureDimensions,
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);

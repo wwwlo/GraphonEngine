@@ -373,6 +373,16 @@ pub enum SgNodeKind {
     SceneColor,
     /// Линейная view-глубина пост-пасса (SG4): загрузка g_depth + линейзация.
     SceneDepth,
+    /// Цвет кадра с явным уровнем LOD (SG13d): textureSampleLevel на
+    /// scene_color — циклы фильтров (tent/радиальный блюр) по mipmap'ам.
+    /// Биндинг scene_color есть только в post-шаблоне.
+    SampleTextureLevel,
+    /// Сырая (нелинеаризованная) глубина (SG13d): textureLoad g_depth без
+    /// linear_depth — сравнения порогов (небо = 1.0) и neighbor-clamp'ы.
+    TextureLoad,
+    /// Размер кадра в пикселях (SG13d): vec2f(textureDimensions(scene_color))
+    /// — шаг соседних сэмплов, зерно по пикселям экрана.
+    TextureDimensions,
 
     // ── Константы (запекаются в WGSL) ──
     ConstantScalar {
@@ -603,6 +613,9 @@ impl SgNodeKind {
             SgNodeKind::SampleNormal => "Нормал-карта",
             SgNodeKind::SceneColor => "Цвет кадра",
             SgNodeKind::SceneDepth => "Глубина (линейная)",
+            SgNodeKind::SampleTextureLevel => "Цвет кадра (LOD)",
+            SgNodeKind::TextureLoad => "Глубина (сырая)",
+            SgNodeKind::TextureDimensions => "Размер кадра",
             SgNodeKind::ConstantScalar { .. } => "Число",
             SgNodeKind::ConstantColor { .. } => "Цвет",
             SgNodeKind::ConstantVec2 { .. } => "Vec2",
@@ -709,6 +722,16 @@ impl SgNodeKind {
                 ty: SgType::Vec2,
                 default: "in.uv",
             }],
+            SgNodeKind::SampleTextureLevel => &[
+                SgPort { name: "uv", ty: SgType::Vec2, default: "in.uv" },
+                SgPort { name: "level", ty: SgType::Scalar, default: "0.0" },
+            ],
+            SgNodeKind::TextureLoad => &[SgPort {
+                name: "uv",
+                ty: SgType::Vec2,
+                default: "in.uv",
+            }],
+            // TextureDimensions — без входов (размер scene_color).
             SgNodeKind::Add
             | SgNodeKind::Subtract
             | SgNodeKind::Multiply
@@ -922,6 +945,9 @@ impl SgNodeKind {
             // Линейная глубина — скаляр (полиморфная арифметика с ней
             // доминируется правильно, без «везения» vec*scalar).
             SgNodeKind::SceneDepth => &[SgType::Scalar],
+            SgNodeKind::SampleTextureLevel => &[SgType::Vec3],
+            SgNodeKind::TextureLoad => &[SgType::Scalar],
+            SgNodeKind::TextureDimensions => &[SgType::Vec2],
             SgNodeKind::SplitVec2 => &[SgType::Scalar, SgType::Scalar],
             SgNodeKind::SplitVec3 => &[SgType::Scalar, SgType::Scalar, SgType::Scalar],
             SgNodeKind::SplitVec4 => &[
@@ -1044,6 +1070,15 @@ impl SgNodeKind {
                 "textureSampleLevel(scene_color, linear_sampler, {}, 0.0).rgb",
                 ins[0]
             ),
+            SgNodeKind::SampleTextureLevel => format!(
+                "textureSampleLevel(scene_color, linear_sampler, {}, {}).rgb",
+                ins[0], ins[1]
+            ),
+            SgNodeKind::TextureLoad => format!(
+                "textureLoad(g_depth, vec2i({} * vec2f(textureDimensions(g_depth))), 0)",
+                ins[0]
+            ),
+            SgNodeKind::TextureDimensions => "vec2f(textureDimensions(scene_color))".to_string(),
             SgNodeKind::SceneDepth => format!(
                 "linear_depth(textureLoad(g_depth, vec2i({} * vec2f(textureDimensions(g_depth))), 0))",
                 ins[0]
@@ -3040,6 +3075,59 @@ mod tests {
             fragment_source(MESH_WGSL, Some(&mk("z"))),
             Err(SgError::BadSwizzle { mask, .. }) if mask == "z"
         ));
+    }
+
+    /// SG13d: текстуры кадра в пост-графе — LOD-сэмпл scene_color, сырая
+    /// глубина (textureLoad без линейзации), размер кадра. Шаблон пост-графа
+    /// биндит scene_color/g_depth — только в нём эти ноды валидны.
+    #[test]
+    fn sg13d_frame_texture_nodes_codegen_validates() {
+        let post = template_for(SgKind::Post).0;
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Post,
+            name: "sg13d".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::Uv),
+                n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+                n(3, 0.0, 0.0, SgNodeKind::SampleTextureLevel),
+                n(4, 0.0, 0.0, SgNodeKind::TextureLoad),
+                n(5, 0.0, 0.0, SgNodeKind::ConstantColor { value: [1.0; 3] }),
+                n(6, 0.0, 0.0, SgNodeKind::Lerp),
+                n(7, 0.0, 0.0, SgNodeKind::TextureDimensions),
+                n(8, 0.0, 0.0, SgNodeKind::SplitVec2),
+                n(9, 0.0, 0.0, SgNodeKind::Multiply),
+                n(10, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.5 }),
+                n(11, 0.0, 0.0, SgNodeKind::PostOutput),
+            ],
+            edges: vec![
+                e(1, 0, 3, 0),
+                e(2, 0, 3, 1), // сэмпл уровня 1
+                e(1, 0, 4, 0),
+                e(3, 0, 6, 0), // a = lod-сэмпл
+                e(4, 0, 6, 1), // b = сырая глубина (сплат до vec3)
+                e(10, 0, 9, 0),
+                e(7, 0, 8, 0),
+                e(8, 0, 9, 1),
+                e(9, 0, 6, 2), // t = 0.5 * dims.x
+                e(6, 0, 11, 0),
+            ],
+        };
+        let src = fragment_source(post, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(
+            src.contains(
+                "let sg3_0 = textureSampleLevel(scene_color, linear_sampler, sg1_0, 1.0).rgb;"
+            ),
+            "сгенерированный блок:\n{src}"
+        );
+        // Сырая глубина — textureLoad БЕЗ linear_depth.
+        assert!(src.contains(
+            "let sg4_0 = textureLoad(g_depth, vec2i(sg1_0 * vec2f(textureDimensions(g_depth))), 0);"
+        ));
+        assert!(!src.contains("linear_depth"));
+        assert!(src.contains("let sg7_0 = vec2f(textureDimensions(scene_color));"));
     }
 
     /// Две выходных ноды — ошибка конфигурации.
