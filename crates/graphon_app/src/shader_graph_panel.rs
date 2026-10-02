@@ -49,6 +49,10 @@ pub struct PanelState {
     /// Выделение snarl прошлого кадра (индексы NodeId; пишет [`snarl_ui`],
     /// читает [`details_ui`] — отставание на кадр незаметно).
     pub selected: Vec<usize>,
+    /// Черновик правки дефолта пина (SD3): (нода, порт, буфер) —
+    /// семантические выражения («in.uv») правятся через явное «✎»,
+    /// буфер держит текст между кадрами.
+    pub defaults_edit: Option<(u64, String, String)>,
 }
 
 impl Default for PanelState {
@@ -62,6 +66,7 @@ impl Default for PanelState {
             wgsl_open: false,
             details_open: true,
             selected: Vec::new(),
+            defaults_edit: None,
         }
     }
 }
@@ -1054,8 +1059,16 @@ fn body_ui(
                 .min_scrolled_width(width)
                 .max_width(width)
                 .show(ui, |ui| {
+                    // max_width обязателен: длинные подписи иначе растянут
+                    // колонку и сдавят холст (поймано смоуком).
+                    // vertical обязателен: содержимое ScrollArea наследует
+                    // раскладку внешнего horizontal_top и ложится в одну
+                    // строку (поймано смоуком и пробом раскладки).
                     ui.set_min_width(width - 8.0);
-                    crate::sg_details::details_ui(ui, world, panel, changed);
+                    ui.set_max_width(width - 8.0);
+                    ui.vertical(|ui| {
+                        crate::sg_details::details_ui(ui, world, panel, changed);
+                    });
                 });
             ui.separator();
             ui.vertical(|ui| {
@@ -1094,5 +1107,110 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     .collect();
     if events.changed {
         *changed = true;
+    }
+}
+
+
+#[cfg(test)]
+mod smoke_layout {
+    use super::*;
+
+    /// Страж раскладки колонки «Детали» (регресс: ScrollArea внутри
+    /// horizontal_top наследует горизонтальную раскладку — весь столбец
+    /// ложится в одну строку, поймано смоуком). Позиции текстов кадра.
+    #[test]
+    fn details_column_stacks_vertically_in_window() {
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.details_open = true;
+        let mut world = crate::world::World::new();
+        let previews: crate::content_browser::PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let _ = previews; // body_ui превью не читает
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        assert!(!changed, "рендер не должен мутировать состояние");
+
+        // (текст, позиция) — для пары опорных меток.
+        let mut at = |needle: &str| -> egui::Pos2 {
+            for clipped in &full.shapes {
+                if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                    if t.galley.job.text == needle {
+                        return t.pos;
+                    }
+                }
+            }
+            panic!("нет метки «{needle}» в кадре");
+        };
+        // «Детали» есть и в тулбаре — заголовок колонки ниже (последнее вхождение).
+        let mut heading: Option<egui::Pos2> = None;
+        for clipped in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                if t.galley.job.text == "Детали" {
+                    match heading {
+                        Some(first) if t.pos.y > first.y => heading = Some(t.pos),
+                        None => heading = Some(t.pos),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let heading = heading.expect("нет метки «Детали»");
+        // «Имя» встречается в тулбаре и сетке — берём второе (сетка ниже).
+        let mut name_row: Option<egui::Pos2> = None;
+        for clipped in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                if t.galley.job.text == "Имя" {
+                    match name_row {
+                        Some(first) if t.pos.y > first.y => name_row = Some(t.pos),
+                        None => name_row = Some(t.pos),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let name = name_row.expect("нет метки «Имя»");
+        let hint = at("Таблица параметров — над холстом.");
+        let params = at("Параметры (0)");
+
+        assert!(
+            name.y > heading.y + 10.0,
+            "сетка должна быть ПОД заголовком: heading={heading:?} name={name:?}"
+        );
+        assert!(
+            hint.y > name.y,
+            "подсказки — под сеткой: name={name:?} hint={hint:?}"
+        );
+        assert!(
+            params.x > heading.x + 300.0,
+            "правая колонка — праве колонки «Детали»: heading={heading:?} params={params:?}"
+        );
     }
 }

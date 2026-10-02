@@ -343,27 +343,39 @@ fn details_node_ui(
             }
         });
 
-    // ── Входы ──
+    // ── Входы: подключение или редактируемый дефолт (аналог Default
+    // Value в UE) ──
     if !inputs.is_empty() {
         egui::CollapsingHeader::new(format!("Входы ({})", inputs.len()))
             .id_salt(("sg_details_inputs", node_id))
             .default_open(true)
             .show(ui, |ui| {
+                // Черновик правки чужой ноды больше не нужен.
+                if matches!(&panel.defaults_edit, Some((n, _, _)) if *n != node_id) {
+                    panel.defaults_edit = None;
+                }
                 let connected: std::collections::HashSet<usize> = panel
                     .snarl
                     .wires()
                     .filter(|(_, to)| to.node == idx)
                     .map(|(_, to)| to.input)
                     .collect();
+                let mut node = panel.snarl.get_node_mut(idx);
                 for (i, port) in inputs.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(port.name);
-                        ui.weak(type_label(port.ty));
                         if connected.contains(&i) {
+                            ui.label(port.name);
+                            ui.weak(type_label(port.ty));
                             ui.weak("подключено");
-                        } else {
-                            // Дефолт неприсоединённого пина (SD3 — редактор).
-                            ui.weak("дефолт");
+                        } else if let Some(n) = node.as_deref_mut() {
+                            pin_default_ui(
+                                ui,
+                                &mut n.defaults,
+                                &mut panel.defaults_edit,
+                                port,
+                                node_id,
+                                changed,
+                            );
                         }
                     });
                 }
@@ -408,4 +420,294 @@ fn param_combo(
             }
         });
     changed
+}
+
+/// WGSL-литерал дефолта: скаляр или vecNf(...) — то, что можно отдать
+/// типизированному редактору. Остальное («in.uv», «object.params.x») —
+/// семантическое выражение, правится текстом.
+#[derive(Debug, PartialEq)]
+enum Lit {
+    Scalar(f32),
+    Vec2([f32; 2]),
+    Vec3([f32; 3]),
+    Vec4([f32; 4]),
+}
+
+fn parse_literal(expr: &str) -> Option<Lit> {
+    let t = expr.trim();
+    if let Ok(v) = t.parse::<f32>() {
+        return Some(Lit::Scalar(v));
+    }
+    let (head, rest) = t.split_once('(')?;
+    let width = match head.trim() {
+        "vec2f" | "vec2<f32>" => 2,
+        "vec3f" | "vec3<f32>" => 3,
+        "vec4f" | "vec4<f32>" => 4,
+        _ => return None,
+    };
+    let inner = rest.strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    if parts.len() != width {
+        return None;
+    }
+    let vals: Vec<f32> = parts.iter().map(|p| p.parse::<f32>().ok()).collect::<Option<_>>()?;
+    Some(match width {
+        2 => Lit::Vec2([vals[0], vals[1]]),
+        3 => Lit::Vec3([vals[0], vals[1], vals[2]]),
+        _ => Lit::Vec4([vals[0], vals[1], vals[2], vals[3]]),
+    })
+}
+
+/// f32 → WGSL-литерал с точкой (требование float-литерала WGSL).
+fn fmt_f32_edit(v: f32) -> String {
+    let v = if v.is_finite() { v } else { 0.0 };
+    let mut s = format!("{v:.4}");
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.push('0');
+        }
+    }
+    if s == "-0.0" {
+        s = "0.0".into();
+    }
+    s
+}
+
+impl Lit {
+    fn to_wgsl(&self) -> String {
+        match self {
+            Lit::Scalar(v) => fmt_f32_edit(*v),
+            Lit::Vec2(v) => format!("vec2f({}, {})", fmt_f32_edit(v[0]), fmt_f32_edit(v[1])),
+            Lit::Vec3(v) => format!(
+                "vec3f({}, {}, {})",
+                fmt_f32_edit(v[0]),
+                fmt_f32_edit(v[1]),
+                fmt_f32_edit(v[2])
+            ),
+            Lit::Vec4(v) => format!(
+                "vec4f({}, {}, {}, {})",
+                fmt_f32_edit(v[0]),
+                fmt_f32_edit(v[1]),
+                fmt_f32_edit(v[2]),
+                fmt_f32_edit(v[3])
+            ),
+        }
+    }
+}
+
+/// Редактор дефолта неприсоединённого пина (SD3): литералы — типизированные
+/// поля, семантика («in.uv») — «✎» и текстовый буфер; «•» — переопределён,
+/// «⟳» возвращает статический дефолт портовой таблицы. `defaults` и `edit`
+/// — раздельные поля панели/ноды: вызов идёт под живым заимствованием ноды.
+fn pin_default_ui(
+    ui: &mut egui::Ui,
+    defaults: &mut std::collections::BTreeMap<String, String>,
+    edit: &mut Option<(u64, String, String)>,
+    port: &SgPort,
+    node_id: u64,
+    changed: &mut bool,
+) {
+    ui.label(port.name);
+    ui.weak(type_label(port.ty));
+    let overridden = defaults.contains_key(port.name);
+    if overridden {
+        ui.colored_label(egui::Color32::from_rgb(0xd0, 0xa0, 0x40), "•")
+            .on_hover_text("переопределён — «⟳» вернёт статический дефолт");
+    }
+    let effective = defaults
+        .get(port.name)
+        .cloned()
+        .unwrap_or_else(|| port.default.to_string());
+    let editing = matches!(
+        edit,
+        Some((n, p, _)) if *n == node_id && p == port.name
+    );
+
+    if editing {
+        if let Some((_, _, buf)) = edit {
+            let resp = ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(buf));
+            if resp.changed() {
+                defaults.insert(port.name.to_string(), buf.clone());
+                *changed = true;
+            }
+        }
+    } else {
+        match (port.ty, parse_literal(&effective)) {
+            (SgType::Scalar, Some(Lit::Scalar(v))) => {
+                let mut v = v;
+                if ui.add(egui::DragValue::new(&mut v).speed(0.05)).changed() {
+                    defaults.insert(port.name.to_string(), Lit::Scalar(v).to_wgsl());
+                    *changed = true;
+                }
+            }
+            (SgType::Vec2, Some(Lit::Vec2(mut v))) => {
+                let a = ui.add_sized([44.0, 18.0], egui::DragValue::new(&mut v[0]).speed(0.05));
+                let b = ui.add_sized([44.0, 18.0], egui::DragValue::new(&mut v[1]).speed(0.05));
+                if a.changed() || b.changed() {
+                    defaults.insert(port.name.to_string(), Lit::Vec2(v).to_wgsl());
+                    *changed = true;
+                }
+            }
+            (SgType::Vec3, Some(Lit::Vec3(mut v))) => {
+                let changed3 = [
+                    ui.add_sized([40.0, 18.0], egui::DragValue::new(&mut v[0]).speed(0.05)),
+                    ui.add_sized([40.0, 18.0], egui::DragValue::new(&mut v[1]).speed(0.05)),
+                    ui.add_sized([40.0, 18.0], egui::DragValue::new(&mut v[2]).speed(0.05)),
+                ]
+                .iter()
+                .any(|r| r.changed());
+                if changed3 {
+                    defaults.insert(port.name.to_string(), Lit::Vec3(v).to_wgsl());
+                    *changed = true;
+                }
+            }
+            (SgType::Vec4, Some(Lit::Vec4(mut v))) => {
+                let changed4 = [
+                    ui.add_sized([36.0, 18.0], egui::DragValue::new(&mut v[0]).speed(0.05)),
+                    ui.add_sized([36.0, 18.0], egui::DragValue::new(&mut v[1]).speed(0.05)),
+                    ui.add_sized([36.0, 18.0], egui::DragValue::new(&mut v[2]).speed(0.05)),
+                    ui.add_sized([36.0, 18.0], egui::DragValue::new(&mut v[3]).speed(0.05)),
+                ]
+                .iter()
+                .any(|r| r.changed());
+                if changed4 {
+                    defaults.insert(port.name.to_string(), Lit::Vec4(v).to_wgsl());
+                    *changed = true;
+                }
+            }
+            (SgType::Bool, _) if effective == "true" || effective == "false" => {
+                let mut b = effective == "true";
+                if ui.checkbox(&mut b, "").changed() {
+                    defaults.insert(port.name.to_string(), b.to_string());
+                    *changed = true;
+                }
+            }
+            _ => {
+                // Семантическое выражение: показать и дать переопределить.
+                ui.weak(&effective);
+                if ui
+                    .small_button("✎")
+                    .on_hover_text("переопределить выражение на этой ноде")
+                    .clicked()
+                {
+                    *edit = Some((node_id, port.name.to_string(), effective.clone()));
+                }
+            }
+        }
+    }
+    if overridden
+        && ui
+            .small_button("⟳")
+            .on_hover_text("вернуть статический дефолт")
+            .clicked()
+    {
+        defaults.remove(port.name);
+        if editing {
+            *edit = None;
+        }
+        *changed = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_literals() {
+        assert_eq!(parse_literal("0.5"), Some(Lit::Scalar(0.5)));
+        assert_eq!(parse_literal(" -1.25 "), Some(Lit::Scalar(-1.25)));
+        assert_eq!(parse_literal("2"), Some(Lit::Scalar(2.0)));
+        assert_eq!(
+            parse_literal("vec2f(1.0, 0.0)"),
+            Some(Lit::Vec2([1.0, 0.0]))
+        );
+        assert_eq!(
+            parse_literal("vec3<f32>(0.0, 0.0, 1.0)"),
+            Some(Lit::Vec3([0.0, 0.0, 1.0]))
+        );
+        // Семантика — не литерал.
+        assert_eq!(parse_literal("in.uv"), None);
+        assert_eq!(parse_literal("object.params.x"), None);
+        assert_eq!(parse_literal("sg_albedo * object.params.z"), None);
+        // Чужая арность/тип — не литерал.
+        assert_eq!(parse_literal("vec2f(1.0, 2.0, 3.0)"), None);
+        assert_eq!(parse_literal("vec9f(1.0)"), None);
+    }
+
+    #[test]
+    fn format_has_wgsl_decimal_point() {
+        assert_eq!(fmt_f32_edit(0.5), "0.5");
+        assert_eq!(fmt_f32_edit(1.0), "1.0");
+        assert_eq!(fmt_f32_edit(2.0), "2.0");
+        assert_eq!(fmt_f32_edit(-0.0), "0.0");
+        assert_eq!(fmt_f32_edit(f32::NAN), "0.0");
+        // Round-trip литерала.
+        for v in [0.5, 1.0, -2.25, 3.125] {
+            assert_eq!(parse_literal(&fmt_f32_edit(v)), Some(Lit::Scalar(v)));
+        }
+        assert_eq!(
+            parse_literal(&Lit::Vec3([0.0, 1.0, 0.25]).to_wgsl()),
+            Some(Lit::Vec3([0.0, 1.0, 0.25]))
+        );
+    }
+
+    /// Весь текст кадра (галлеи) — для ассертов на видимые надписи.
+    fn frame_texts(full: &egui::FullOutput) -> String {
+        let mut s = String::new();
+        for clipped in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                s.push_str(&t.galley.job.text);
+                s.push('\n');
+            }
+        }
+        s
+    }
+
+    /// Headless-кадр «Детали» (паттерн icons.rs: чистый Context, ppp=1).
+    fn details_frame(panel: &mut PanelState) -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 720.0),
+        ));
+        let mut world = World::new();
+        let mut changed = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                details_ui(ui, &mut world, panel, &mut changed);
+            });
+        });
+        // Контракт egui 0.36: TexturesDelta с неприменёнными изменениями
+        // паникует в Drop — рендерера в тесте нет.
+        full.textures_delta.clear();
+        assert!(!changed, "рендер не должен мутировать состояние");
+        full
+    }
+
+    /// Два состояния колонки: без выделения — свойства графа; выделен
+    /// выход пустого графа — свойства, входы с дефолтами (семантика и
+    /// литералы) и сведения.
+    #[test]
+    fn details_ui_renders_graph_and_selected_node() {
+        let mut panel = PanelState::default();
+        panel.ensure_blank();
+
+        let t = frame_texts(&details_frame(&mut panel));
+        assert!(t.contains("Выделите ноду"), "подсказка графа: {t}");
+        assert!(t.contains("Класс"), "сетка свойств графа: {t}");
+
+        panel.selected = vec![0];
+        let t = frame_texts(&details_frame(&mut panel));
+        assert!(t.contains("Поверхность (выход)"), "заголовок ноды: {t}");
+        assert!(t.contains("Входы (6)"), "секция входов: {t}");
+        assert!(t.contains("✎"), "семантические дефолты — правка по «✎»: {t}");
+        assert!(t.contains("Сведения"), "сведения: {t}");
+        // normal = "vec3f(0.0, 0.0, 1.0)" — литерал: типизированные поля.
+        assert!(t.contains("vec3"), "подпись типа входа: {t}");
+    }
 }
