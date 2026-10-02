@@ -965,7 +965,7 @@ impl BlockParse {
             params,
             nodes: nodes
                 .iter()
-                .map(|(id, kind, _)| SgNode { id: *id, pos: [0.0, 0.0], kind: kind.clone() })
+                .map(|(id, kind, _)| SgNode::new(*id, [0.0, 0.0], kind.clone()))
                 .collect(),
             edges,
         };
@@ -2038,7 +2038,7 @@ mod tests {
     }
 
     fn n(id: u64, x: f32, y: f32, kind: SgNodeKind) -> SgNode {
-        SgNode { id, pos: [x, y], kind }
+        SgNode::new(id, [x, y], kind)
     }
     fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
         SgEdge { from_node, from_port, to_node, to_port }

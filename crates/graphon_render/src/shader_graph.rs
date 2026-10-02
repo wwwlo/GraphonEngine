@@ -1385,6 +1385,18 @@ pub struct SgNode {
     pub pos: [f32; 2],
     #[serde(flatten)]
     pub kind: SgNodeKind,
+    /// Дефолты входов этой ноды (аналог «Default Value» в UE): имя порта →
+    /// WGSL-выражение, используется когда ребро не подключено. Пусто —
+    /// статический дефолт портовой таблицы ([`SgPort::default`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: BTreeMap<String, String>,
+}
+
+impl SgNode {
+    /// Новый узел без переопределённых дефолтов входов.
+    pub fn new(id: u64, pos: [f32; 2], kind: SgNodeKind) -> Self {
+        SgNode { id, pos, kind, defaults: BTreeMap::new() }
+    }
 }
 
 /// Ребро: выход (узел, порт) → вход (узел, порт). На вход — не более одного.
@@ -1423,11 +1435,7 @@ impl ShaderGraph {
             kind: SgKind::Surface,
             name: name.to_string(),
             params: Vec::new(),
-            nodes: vec![SgNode {
-                id: 1,
-                pos: [360.0, 160.0],
-                kind: SgNodeKind::SurfaceOutput,
-            }],
+            nodes: vec![SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput)],
             edges: Vec::new(),
         }
     }
@@ -2372,7 +2380,16 @@ impl<'g> Codegen<'g> {
                 }
                 Err(SgError::TypeMismatch { node: id, port: port.name, want: port.ty, got })
             }
-            None => Ok(port.default.to_string()),
+            None => Ok(self.input_default(id, port)),
+        }
+    }
+
+    /// Дефолт входа без ребра: переопределение ноды (`defaults`, панель
+    /// «Детали») или статический дефолт портовой таблицы.
+    fn input_default(&self, id: u64, port: &SgPort) -> String {
+        match self.node(id).defaults.get(port.name) {
+            Some(expr) => expr.clone(),
+            None => port.default.to_string(),
         }
     }
 
@@ -2611,7 +2628,10 @@ impl<'g> Codegen<'g> {
     fn raw_input(&self, id: u64, port_idx: usize) -> Result<String, SgError> {
         match self.incoming.get(&(id, port_idx as u32)) {
             Some(e) => Ok(self.src_expr(*e)),
-            None => Ok(self.node(id).kind.inputs()[port_idx].default.to_string()),
+            None => {
+                let port = self.node(id).kind.inputs()[port_idx];
+                Ok(self.input_default(id, &port))
+            }
         }
     }
 
@@ -2855,7 +2875,7 @@ mod tests {
     const MESH_WGSL: &str = include_str!("../../../shaders/mesh.wgsl");
 
     fn n(id: u64, x: f32, y: f32, kind: SgNodeKind) -> SgNode {
-        SgNode { id, pos: [x, y], kind }
+        SgNode::new(id, [x, y], kind)
     }
 
     fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
@@ -4298,5 +4318,57 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 3, "демо-ассеты .gsg пропали ({checked})");
+    }
+
+    /// Дефолты входов ноды: переопределение используется, когда ребра нет;
+    /// соседний порт без override берёт статический дефолт таблицы.
+    #[test]
+    fn node_input_default_override() {
+        let mut g = ShaderGraph::new_surface("дефолты");
+        let mut out = g.nodes.remove(0);
+        out.defaults.insert("roughness".into(), "0.75".into());
+        g.nodes.push(out);
+
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg_rough = 0.75;"));
+        // metallic без override — статический дефолт порта.
+        assert!(src.contains("object.params.y"));
+    }
+
+    /// Карта дефолтов: пустая не пишется в .gsg (старые файлы читаются
+    /// как прежде), непустая переживает round-trip байт-в-байт.
+    #[test]
+    fn node_defaults_roundtrip() {
+        let plain = ShaderGraph::new_surface("без дефолтов");
+        let text = plain.to_gsg_string().unwrap();
+        assert!(!text.contains("defaults"), "пустая карта не пишется");
+        assert!(ShaderGraph::from_gsg_str(&text).unwrap().nodes[0]
+            .defaults
+            .is_empty());
+
+        let mut with = ShaderGraph::new_surface("с дефолтами");
+        let mut out = with.nodes.remove(0);
+        out.defaults
+            .insert("base_color".into(), "vec3f(1.0, 0.0, 0.0)".into());
+        out.defaults.insert("custom_lighting".into(), "1.0".into());
+        with.nodes.push(out);
+        let text = with.to_gsg_string().unwrap();
+        assert!(text.contains("defaults:"));
+        let back = ShaderGraph::from_gsg_str(&text).unwrap();
+        assert_eq!(back.to_gsg_string().unwrap(), text);
+        assert_eq!(back.nodes[0].defaults.len(), 2);
+    }
+
+    /// Переопределённый дефолт — часть структуры варианта: ключ меняется
+    /// (компилтайм-выражение), в отличие от значений динамических параметров.
+    #[test]
+    fn node_defaults_are_structural() {
+        let mut a = ShaderGraph::new_surface("структура");
+        let mut out = a.nodes.remove(0);
+        out.defaults.insert("roughness".into(), "0.5".into());
+        a.nodes.push(out);
+        let b = ShaderGraph::new_surface("структура");
+        assert_ne!(a.structure_key(), b.structure_key());
     }
 }

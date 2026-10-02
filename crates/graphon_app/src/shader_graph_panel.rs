@@ -101,7 +101,7 @@ impl PanelState {
         let mut nodes: Vec<SgNode> = Vec::new();
         for (idx, (pos, n)) in self.snarl.nodes_pos().enumerate() {
             let _ = idx;
-            nodes.push(SgNode { id: n.id, pos: [pos.x, pos.y], kind: n.kind.clone() });
+            nodes.push(SgNode { id: n.id, pos: [pos.x, pos.y], kind: n.kind.clone(), defaults: n.defaults.clone() });
         }
         let mut edges: Vec<shader_graph::SgEdge> = Vec::new();
         for (from, to) in self.snarl.wires() {
@@ -725,7 +725,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             spawn = Some(k);
         }
         if let Some(kind) = spawn {
-            snarl.insert_node(pos, SgNode { id: next_id, pos: [pos.x, pos.y], kind });
+            snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], kind));
             self.events.changed = true;
         }
     }

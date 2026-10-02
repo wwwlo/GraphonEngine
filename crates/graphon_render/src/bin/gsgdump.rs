@@ -8,7 +8,7 @@ use graphon_render::shader_graph::{
 };
 
 fn n(id: u64, x: f32, y: f32, kind: SgNodeKind) -> SgNode {
-    SgNode { id, pos: [x, y], kind }
+    SgNode::new(id, [x, y], kind)
 }
 
 fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
