@@ -240,7 +240,14 @@ fn run(
         let first = match rx.recv_timeout(REDRAW_WATCHDOG) {
             Ok(job) => job,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                window.request_redraw();
+                // Цепочка кадров оборвалась (погибший request_redraw или
+                // затык GPU) — перезаказываем redraw. У свёрнутого окна
+                // кадров и не должно быть: молчим, оживит WM_SIZE при
+                // восстановлении окна.
+                if window.is_minimized() != Some(true) {
+                    log::warn!("watchdog: кадр не пришёл за {REDRAW_WATCHDOG:?} — перезаказ redraw");
+                    window.request_redraw();
+                }
                 continue;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return, // отправитель умер
@@ -274,6 +281,19 @@ fn run(
             continue;
         };
 
+        // Свёрнутое окно: в GPU-путь не заходим. На иконном окне DXGI
+        // перестаёт потреблять кадры свопчейна — acquire/present
+        // блокируются, и восстановление окна их не отпускает: картинка
+        // замирала до реального ресайза (баг «разворачивание из панели
+        // задач»). Дельты UI всё равно доводим до GPU; кадр пропущен,
+        // redraw не заказываем — при восстановлении оживит WM_SIZE.
+        if window.is_minimized() == Some(true) {
+            if let Some(mut ui) = frame_job.ui.take() {
+                paint_ui_deltas(&mut egui_renderer, &gfx, &mut ui);
+            }
+            continue;
+        }
+
         // Окно могло измениться, пока кадр ехал по каналу: свопчейн
         // приводим к текущему размеру ДО acquire — презентуемый кадр всегда
         // совпадает с окном, DWM не растягивает устаревшую картинку.
@@ -288,12 +308,23 @@ fn run(
                     frame = Some(f);
                     break;
                 }
-                wgpu::CurrentSurfaceTexture::Outdated => sync_size(&mut gfx, &window),
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    sync_size(&mut gfx, &window);
+                    // sync_size переконфигурирует только при смене размера;
+                    // после окклюзии (сворачивание) размер мог остаться тем
+                    // же — конфигурируем принудительно.
+                    gfx.reconfigure();
+                }
                 status => {
                     log::warn!("surface status: {status:?}");
                     // Пауза, чтобы вечный отказ surface не превратился
                     // в горячий цикл main ↔ render.
                     std::thread::sleep(Duration::from_millis(10));
+                    // Окклюзия «отравляет» свопчейн: acquire вечно отдаёт
+                    // Timeout, даже когда окно снова видно и размер не
+                    // менялся. Лечится переконфигурацией; кадр будет
+                    // повторен через request_redraw ниже.
+                    gfx.reconfigure();
                     break;
                 }
             }
@@ -338,7 +369,14 @@ fn run(
             if let Some(ui) = ui {
                 paint_ui(&mut egui_renderer, &gfx, &target, size, ui);
             }
-            gfx.queue.present(frame);
+            // Окно могло свернуться, пока кадр кодировался: present на
+            // иконном окне блокируется DXGI-окклюзией и восстановлением
+            // окна не отпускается (кадры замирали до реального ресайза).
+            // Такой кадр отбрасываем — следующий пройдёт через проверку
+            // минимизации в начале цикла.
+            if window.is_minimized() != Some(true) {
+                gfx.queue.present(frame);
+            }
 
             // 3D-превью мешей Content Browser (этап 9c): не более двух
             // за кадр — readback синхронный, очередь (≤ мешей в сцене)

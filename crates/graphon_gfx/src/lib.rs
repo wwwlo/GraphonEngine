@@ -104,6 +104,14 @@ impl Gfx {
         self.surface.configure(&self.device, &self.config);
     }
 
+    /// Принудительная переконфигурация свопчейна тем же размером. После
+    /// сворачивания/окклюзии окна acquire может вечно отдавать `Timeout`,
+    /// хотя размер не менялся (`resize` в таком случае — no-op); лечится
+    /// только reconfigure — например, по [`CurrentSurfaceTexture::Timeout`].
+    pub fn reconfigure(&mut self) {
+        self.surface.configure(&self.device, &self.config);
+    }
+
     /// Формат свопчейна (sRGB).
     pub fn surface_format(&self) -> TextureFormat {
         self.config.format
