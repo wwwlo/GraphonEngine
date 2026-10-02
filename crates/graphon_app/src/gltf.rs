@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3, Vec4};
 use graphon_render::anim::{
     Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton, MAX_JOINTS,
 };
@@ -158,6 +158,103 @@ pub(crate) fn resolve_asset_path_in(root: &Path, path: &str) -> std::path::PathB
         return from_root;
     }
     p.to_path_buf()
+}
+
+// ─── Мировая матрица узла для прямой ссылки (BL2) ─────────────────────────
+
+/// Запечь мировую матрицу в геометрию: позиции — трансформ, нормали —
+/// инверс-транспонированная 3×3 с ренормализацией (честно при неравномерном
+/// масштабе). Вызывается в ПРЯМОМ пути ссылок: геометрия в библиотеках
+/// хранится локальной, авторская расстановка объектов компонуется сюда.
+pub fn bake_world_matrix(cpu: &mut CpuMesh, m: &Mat4) {
+    if m.abs_diff_eq(Mat4::IDENTITY, 1e-9) {
+        return;
+    }
+    let normal_mat = glam::Mat3::from_mat4(*m).inverse().transpose();
+    for v in &mut cpu.vertices {
+        let p = *m * Vec4::new(v[0], v[1], v[2], 1.0);
+        v[0] = p.x;
+        v[1] = p.y;
+        v[2] = p.z;
+        let n = normal_mat * Vec3::new(v[3], v[4], v[5]);
+        let len = n.length();
+        if len > 1e-9 {
+            v[3] = n.x / len;
+            v[4] = n.y / len;
+            v[5] = n.z / len;
+        }
+    }
+}
+
+/// Мировая матрица узла меша для ПРЯМОЙ ссылки «file:путь#имя» (BL2):
+/// геометрия в библиотеке локальная, матрица компонуется в трансформ
+/// объекта при загрузке сцены/спавне — объекты стоят там, где их поставил
+/// автор в Blender/glTF-редакторе. У скинned-мешей берётся матрица корня
+/// иерархии (арматуры): вершины живут в пространстве скелета, палитру
+/// двигают кости. .gem — первоклассный ассет без узлового контекста →
+/// None. Любая неудача чтения — None (identity): загрузка не роняется.
+pub fn node_world_matrix_of_ref(r#ref: &str) -> Option<Mat4> {
+    let rest = r#ref.strip_prefix("file:")?;
+    let (path_str, name) = match rest.split_once('#') {
+        Some((p, n)) => (p, Some(n)),
+        None => (rest, None),
+    };
+    if path_str.to_ascii_lowercase().ends_with(".gem") {
+        return None;
+    }
+    let resolved = resolve_asset_path(path_str);
+    let resolved = if resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("blend"))
+        .unwrap_or(false)
+    {
+        crate::blend::ensure_glb(&resolved).ok()?
+    } else {
+        resolved
+    };
+    let (document, _buffers, _images) =
+        gltf::import(resolved.to_str()?).ok()?;
+    let nodes: Vec<gltf::Node> = document.nodes().collect();
+    let mesh_node = name.map_or_else(
+        || nodes.iter().find(|n| n.mesh().is_some()),
+        |n| {
+            nodes
+                .iter()
+                .find(|node| node.mesh().and_then(|m| m.name()) == Some(n))
+        },
+    )?;
+    // Родитель-карта для подъёма по цепочке.
+    let mut parent_of: Vec<Option<usize>> = vec![None; nodes.len()];
+    for n in &nodes {
+        for c in n.children() {
+            let i = c.index();
+            if i < parent_of.len() {
+                parent_of[i] = Some(n.index());
+            }
+        }
+    }
+    let local = |i: usize| -> Mat4 {
+        let cols = nodes[i].transform().matrix();
+        Mat4::from_cols_array_2d(&cols)
+    };
+    // Скинned: матрица КОРНЯ цепочки (арматура двигает скин целиком);
+    // статика: матрица самого узла меша.
+    let mut cur = mesh_node.index();
+    let skin = mesh_node.skin().is_some();
+    while let Some(p) = parent_of[cur] {
+        if !skin {
+            break;
+        }
+        cur = p;
+    }
+    let mut world = local(cur);
+    let mut walk = cur;
+    while let Some(p) = parent_of[walk] {
+        world = local(p) * world;
+        walk = p;
+    }
+    Some(world)
 }
 
 /// Выбор меша файла: по имени; `mesh_N` (синтетика read_mesh_names для

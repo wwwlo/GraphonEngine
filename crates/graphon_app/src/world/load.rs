@@ -97,8 +97,23 @@ impl World {
                 Err(e) => log::warn!("скрипт «{path}»: {e}"),
             }
         }
-        let instances: Vec<WorldObject> = scene
-            .to_instances(&library, &textures)
+        // Мировые матрицы узлов для прямых ссылок (BL2): геометрия в
+        // библиотеке локальная (запекание в вершины убрано из конверсии),
+        // авторская расстановка компонуется в трансформ объекта. Префабы
+        // не компонуют — у них авторские локали уже в нодах .gesp.
+        let mut instance_tuples = scene.to_instances(&library, &textures);
+        for (entry, o) in instance_tuples.iter_mut().zip(&scene.objects) {
+            if !o.mesh.starts_with("file:") {
+                continue;
+            }
+            if let Some(m) = crate::gltf::node_world_matrix_of_ref(&o.mesh) {
+                let (_, _, _, instance, ..) = entry;
+                let composed = m * instance.transform;
+                instance.transform = composed;
+                instance.prev_transform = composed;
+            }
+        }
+        let instances: Vec<WorldObject> = instance_tuples
             .into_iter()
             .map(
                 |(id, name, parent, instance, physics, behaviors, enabled)| WorldObject {

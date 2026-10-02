@@ -177,7 +177,22 @@ impl EditorSession {
 
         self.spawned += 1;
         let name = format!("{} {}", mesh_name_ru(mesh), self.spawned);
-        let transform = trs(pos, Vec3::ZERO, Vec3::ONE);
+        let mut transform = trs(pos, Vec3::ZERO, Vec3::ONE);
+        // Прямая ссылка на файловый меш (BL2): геометрия в библиотеке
+        // локальная — ориентация и масштаб автора компонуются в трансформ
+        // спавна, точка дропа остаётся позицией (объект появляется там,
+        // куда его бросили, а не в авторских координатах).
+        if mesh.starts_with("file:") {
+            if let Some(m) = crate::gltf::node_world_matrix_of_ref(mesh) {
+                let rot_scale = glam::Mat4::from_cols(
+                    m.x_axis.with_w(0.0),
+                    m.y_axis.with_w(0.0),
+                    m.z_axis.with_w(0.0),
+                    glam::Vec4::W,
+                );
+                transform *= rot_scale;
+            }
+        }
         let obj = WorldObject {
             id: crate::scene::new_scene_id(),
             name,

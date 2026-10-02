@@ -152,13 +152,19 @@ pub struct RuntimeInfo {
     /// [`set_runtime_info`], слой GLB её не трогает.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conv_gem: Option<u64>,
+    /// Отпечаток source-GLB (размер+mtime), с которого снят .gem (BL2):
+    /// GLB-слой перегенерировался (правка скрипта .blend) — .gem, снятый со
+    /// старого GLB, устаревает, хотя хэш source не менялся.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glb: Option<u64>,
 }
 
 /// Версия экспортного скрипта .blend → GLB. Изменение скрипта — bump:
 /// `blend::ensure_glb`/`fresh_runtime_glb` требуют совпадения, старые GLB
 /// перегенерируются сами. История: 1 — до BL1; 2 — скины без запекания
-/// трансформов, явные опции анимаций.
-pub const CONV_VERSION: u64 = 2;
+/// трансформов, явные опции анимаций; 3 — без transform_apply (узлы glTF
+/// несут реальные TRS, мировая матрица компонуется движком).
+pub const CONV_VERSION: u64 = 3;
 
 /// Версия правил gem-конверсии (чтение glTF → .gem/.gesk). История: 1 —
 /// до BL1; 2 — фикс ремапа IBM (позиция в skin.joints) и обхода леса
@@ -201,6 +207,8 @@ pub struct MetaRecord {
     pub runtime_conv: Option<u64>,
     /// Версия gem-конвертера (BL1); None — .gem ещё не писался или до BL1.
     pub runtime_conv_gem: Option<u64>,
+    /// Отпечаток source-GLB, с которого снят .gem (BL2); None — старая запись.
+    pub runtime_glb: Option<u64>,
 }
 
 impl MetaRecord {
@@ -264,6 +272,7 @@ pub fn read_meta(file: &Path) -> Option<MetaRecord> {
         runtime_settings: m.runtime.and_then(|r| r.settings),
         runtime_conv: m.runtime.and_then(|r| r.conv),
         runtime_conv_gem: m.runtime.and_then(|r| r.conv_gem),
+        runtime_glb: m.runtime.and_then(|r| r.glb),
     })
 }
 
@@ -273,17 +282,24 @@ fn hash_file(file: &Path) -> Option<u64> {
     Some(fnv1a(&bytes))
 }
 
-/// Секунды mtime + размер файла (быстрый путь свежести).
-pub fn size_mtime(file: &Path) -> Option<(u64, u64)> {
-    let meta = file.metadata().ok()?;
-    let mtime = meta
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    Some((meta.len(), mtime))
-}
+    /// Секунды mtime + размер файла (быстрый путь свежести).
+    pub fn size_mtime(file: &Path) -> Option<(u64, u64)> {
+        let meta = file.metadata().ok()?;
+        let mtime = meta
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        Some((meta.len(), mtime))
+    }
+
+    /// Отпечаток файла (размер+mtime) для отслеживания перегенераций
+    /// промежуточных слоёв (.gem снимается с GLB). None — файл не читается.
+    pub fn file_fingerprint(file: &Path) -> Option<u64> {
+        let (size, mtime) = size_mtime(file)?;
+        Some(fnv1a(format!("{size}:{mtime}").as_bytes()))
+    }
 
 /// Обновить .meta ассета: прочитать (или завести uid), сверить отпечаток
 /// содержимого, при изменении — дописать новые поля. Хэш пересчитывается
@@ -333,6 +349,7 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
                     settings: m.runtime_settings,
                     conv: m.runtime_conv,
                     conv_gem: m.runtime_conv_gem,
+                    glb: m.runtime_glb,
                 })
             }),
         })
@@ -351,6 +368,7 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
             runtime_settings: existing.as_ref().and_then(|m| m.runtime_settings),
             runtime_conv: existing.as_ref().and_then(|m| m.runtime_conv),
             runtime_conv_gem: existing.as_ref().and_then(|m| m.runtime_conv_gem),
+            runtime_glb: existing.as_ref().and_then(|m| m.runtime_glb),
         },
         hash_changed,
     })
@@ -361,21 +379,32 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
 /// зависит. Версия скрипта ([`CONV_VERSION`]) пишется автоматически,
 /// gem-версия переживает. .meta нет — заводится. false — не записать.
 pub fn set_runtime_hash(file: &Path, hash: u64) -> bool {
-    set_runtime_impl(file, hash, None, false)
+    set_runtime_impl(file, hash, None, false, None)
 }
 
 /// Отпечаток gem-конверсии С настройками (этап 18a): runtime-.gem пайплайн
-/// — смена настроек импорта должна устаревать конверсию. Версия gem-
-/// конвертера ([`CONV_GEM_VERSION`]) пишется автоматически, GLB-версия
-/// переживает.
+/// — смена настроек импорта должна устаревать конверсию. `glb_fp` —
+/// отпечаток source-GLB ([`file_fingerprint`]), с которого снят .gem (BL2):
+/// перегенерация GLB устаревает .gem без правки source.
 pub fn set_runtime_info(file: &Path, hash: u64, settings: Option<u64>) -> bool {
-    set_runtime_impl(file, hash, settings, true)
+    set_runtime_impl(file, hash, settings, true, None)
+}
+
+/// То же с явным отпечатком промежуточного GLB (пишет convert_all).
+pub fn set_runtime_info_with_glb(file: &Path, hash: u64, settings: Option<u64>, glb_fp: u64) -> bool {
+    set_runtime_impl(file, hash, settings, true, Some(glb_fp))
 }
 
 /// Общая запись runtime-отпечатка: `gem = true` — пишет gem-слой (настройки
-/// + [`CONV_GEM_VERSION`], GLB-версия переживает), иначе GLB-слой
-/// ([`CONV_VERSION`], gem-версия переживает).
-fn set_runtime_impl(file: &Path, hash: u64, settings: Option<u64>, gem: bool) -> bool {
+/// + [`CONV_GEM_VERSION`] + отпечаток GLB, GLB-версия переживает), иначе
+/// GLB-слой ([`CONV_VERSION`], gem-поля переживают).
+fn set_runtime_impl(
+    file: &Path,
+    hash: u64,
+    settings: Option<u64>,
+    gem: bool,
+    glb_fp: Option<u64>,
+) -> bool {
     let existing = read_meta(file);
     let mut meta = existing.as_ref().map_or_else(
         || MetaFile {
@@ -403,6 +432,7 @@ fn set_runtime_impl(file: &Path, hash: u64, settings: Option<u64>, gem: bool) ->
                 settings: m.runtime_settings,
                 conv: m.runtime_conv,
                 conv_gem: m.runtime_conv_gem,
+                glb: m.runtime_glb,
             }),
         },
     );
@@ -423,6 +453,11 @@ fn set_runtime_impl(file: &Path, hash: u64, settings: Option<u64>, gem: bool) ->
             Some(CONV_GEM_VERSION)
         } else {
             prev.and_then(|m| m.runtime_conv_gem)
+        },
+        glb: if gem {
+            glb_fp.or_else(|| prev.and_then(|m| m.runtime_glb))
+        } else {
+            prev.and_then(|m| m.runtime_glb)
         },
     });
     match serde_yaml_ng::to_string(&meta) {
@@ -447,6 +482,7 @@ pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
                 settings: m.runtime_settings,
                 conv: m.runtime_conv,
                 conv_gem: m.runtime_conv_gem,
+                glb: m.runtime_glb,
             }),
         },
         None => MetaFile {
@@ -765,6 +801,7 @@ mod tests {
             runtime_settings: None,
             runtime_conv: None,
             runtime_conv_gem: None,
+            runtime_glb: None,
         };
         assert!(!rec.runtime_fresh(&ImportSettings::default()), "runtime нет — не свеж");
         rec.runtime_hash = Some(10);

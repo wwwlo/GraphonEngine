@@ -16,10 +16,11 @@
 //! source — разрешение в runtime идёт по uid, GUID-своп Unigine не нужен.
 //!
 //! Ограничения: экспортируется АКТИВНАЯ сцена файла. Скинned-меши едут со
-//! скелетом и клипами (BL1: явные опции анимаций, запекание трансформов —
-//! только статике); материалы/текстуры не переносятся (как и у glTF-пути).
-//! Модификаторы применяет экспортёр glTF (`export_apply`); Geometry Nodes
-//! зависят от версии Blender.
+//! скелетом и клипами (BL1: явные опции анимаций); узлы glTF несут реальные
+//! TRS (BL2) — прямые ссылки компонуют мировую матрицу узла при загрузке,
+//! «Импорт как сцену» даёт редактируемое дерево. Материалы/текстуры не
+//! переносятся (как и у glTF-пути). Модификаторы применяет экспортёр glTF
+//! (`export_apply`); Geometry Nodes зависят от версии Blender.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -380,14 +381,16 @@ fn output_tail(stdout: &[u8], stderr: &[u8]) -> String {
     format!("…{}", &text[cut..])
 }
 
-/// Python-скрипт экспорта: запекание мировых трансформов СТАТИКИ + экспорт
-/// GLB со скинами и анимациями (BL1). Скинned-меши (арматурный модификатор
-/// или арматура-родитель) не трогаются — их вершины живут в пространстве
-/// арматуры, запекание сломало бы скиннинг. Опции экспортёра спрашиваются
-/// у самого оператора (интроспекция RNA) — имена опций плавают между
-/// версиями Blender; анимационные фиксируются явно: дефолты не гарантированы,
-/// а CUBICSPLINE движок пропускает — сэмплируем в LINEAR на экспорте.
-/// `@OUT@` заменяется путём результата.
+/// Python-скрипт экспорта: GLB со скинами, анимациями и РЕАЛЬНЫМИ
+/// трансформами узлов (BL2: запекание мировых трансформов в вершины убрано —
+/// движок компонует мировую матрицу узла в трансформ объекта при прямой
+/// загрузке, а «Импорт как сцену» получает редактируемые ноды с локальными
+/// TRS). Скинned-меши (арматурный модификатор или арматура-родитель)
+/// обрабатываются так же — их вершины и так живут в пространстве арматуры.
+/// Опции экспортёра спрашиваются у самого оператора (интроспекция RNA) —
+/// имена опций плавают между версиями Blender; анимационные фиксируются
+/// явно: дефолты не гарантированы, а CUBICSPLINE движок пропускает —
+/// сэмплируем в LINEAR на экспорте. `@OUT@` заменяется путём результата.
 pub fn export_script(out: &Path) -> String {
     format!(
         r#"import bpy, sys
@@ -399,29 +402,11 @@ try:
     if not meshes:
         print("GRAPHON_EXPORT_ERROR: в сцене нет меш-объектов")
         sys.exit(1)
-    def skinned(o):
-        if any(m.type == 'ARMATURE' for m in o.modifiers):
-            return True
-        p = o.parent
-        while p is not None:
-            if p.type == 'ARMATURE':
-                return True
-            p = p.parent
-        return False
-    static = [o for o in meshes if not skinned(o)]
     for o in meshes:
         if o.data.users > 1:
             o.data = o.data.copy()
         # Имя меша = имя объекта: ссылка "file:x.blend#ИмяОбъекта" резолвится.
         o.data.name = o.name
-    if static:
-        bpy.ops.object.select_all(action='DESELECT')
-        for o in static:
-            o.select_set(True)
-        bpy.context.view_layer.objects.active = static[0]
-        # Мировые трансформы в вершины у статики: движок трансформы нод
-        # glTF одиночных мешей не читает (skin'ы — никогда).
-        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     kw = {{'filepath': out, 'export_format': 'GLB'}}
     props = set(bpy.ops.export_scene.gltf.get_rna_type().properties.keys())
     if 'export_apply' in props:
@@ -468,13 +453,23 @@ pub fn load_blend_ref(r#ref: &str) -> Result<(String, CpuMesh), String> {
 }
 
 /// Конверсия (кэш) + загрузка меша из результата. `name = None` — первый.
+/// Прямая ссылка (BL2): геометрия в файле локальная — мировая матрица узла
+/// запекается в вершины здесь (тесты и внешние вызовы видят автора).
 pub fn load_blend_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String> {
     let resolved = crate::gltf::resolve_asset_path(path);
     let path = resolved.to_str().unwrap_or(path);
     let glb = ensure_glb(Path::new(path))?;
-    crate::gltf::load_gltf_mesh(glb.to_str().unwrap_or_default(), name)
+    let mut cpu = crate::gltf::load_gltf_mesh(glb.to_str().unwrap_or_default(), name)
         .map(|(cpu, _morphs)| cpu)
-        .map_err(|e| e.replace(&format!("glTF {}:", glb.display()), &format!("Blender {path}:")))
+        .map_err(|e| e.replace(&format!("glTF {}:", glb.display()), &format!("Blender {path}:")))?;
+    let ref_str = match name {
+        Some(n) => format!("file:{path}#{n}"),
+        None => format!("file:{path}"),
+    };
+    if let Some(m) = crate::gltf::node_world_matrix_of_ref(&ref_str) {
+        crate::gltf::bake_world_matrix(&mut cpu, &m);
+    }
+    Ok(cpu)
 }
 
 #[cfg(test)]
@@ -525,19 +520,15 @@ mod tests {
     fn script_embeds_output_path() {
         let s = export_script(Path::new(r"C:\temp\out dir\x.glb"));
         assert!(s.contains(r#"out = r"C:\temp\out dir\x.glb""#));
-        assert!(s.contains("transform_apply"));
+        // BL2: запекания трансформов больше нет — узлы несут реальные TRS.
+        assert!(!s.contains("transform_apply"));
         assert!(s.contains("export_scene.gltf"));
         assert!(s.contains("GRAPHON_EXPORT_ERROR"));
-        // BL1: скины/анимации — явно, запекание — до применения скина.
-        assert!(s.contains("'ARMATURE'"), "разделение skinned/статика");
+        // BL1: скины/анимации — явно.
         assert!(s.contains("export_animations"));
         assert!(s.contains("export_skins"));
         assert!(s.contains("'ACTIONS'"));
         assert!(s.contains("'LINEAR'"), "сэмпл в LINEAR (CUBICSPLINE движок пропускает)");
-        assert!(
-            s.find("transform_apply").unwrap() < s.find("export_scene.gltf").unwrap(),
-            "запекание статики до экспорта"
-        );
     }
 
     /// Ошибки понятны и без Blender: несуществующий файл, не-file-ссылка.
@@ -620,6 +611,35 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         // Несуществующее имя — ошибка со списком доступных.
         let err = load_blend_ref(&format!("file:{}#НетТакого", blend.display())).unwrap_err();
         assert!(err.contains("НетТакого"), "{err}");
+
+        // BL2: узлы GLB несут реальные TRS — мировая матрица «Верхнего»
+        // переносит на Z=3 (в Y-up это Y=3), геометрия в файле локальная
+        // (куб в нуле), авторская расстановка — дело композиции движка.
+        let m_top = crate::gltf::node_world_matrix_of_ref(&format!(
+            "file:{}#Верхний",
+            blend.display()
+        ))
+        .expect("матрица верхнего");
+        let mt = m_top.w_axis;
+        assert!((mt.y - 3.0).abs() < 1e-4, "Y=3 после Y-up: {mt}");
+        let m_bottom = crate::gltf::node_world_matrix_of_ref(&format!(
+            "file:{}#Нижний",
+            blend.display()
+        ))
+        .expect("матрица нижнего");
+        assert!(m_bottom.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5), "{m_bottom:?}");
+        let glb = fresh_runtime_glb(&blend).expect("GLB есть");
+        let (local_top, _) =
+            crate::gltf::load_gltf_mesh(glb.to_str().unwrap(), Some("Верхний")).unwrap();
+        let local_max_y = local_top
+            .vertices
+            .iter()
+            .map(|v| v[1])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            (local_max_y - 0.5).abs() < 1e-3,
+            "локальный куб в нуле: max_y = {local_max_y}"
+        );
 
         // Внешняя правка source: runtime устарел — fresh не отдаёт его.
         std::thread::sleep(std::time::Duration::from_millis(1100));

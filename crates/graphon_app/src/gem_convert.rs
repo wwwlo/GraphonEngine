@@ -43,9 +43,11 @@ fn runtime_gesk_path(source: &Path, uid: u64, skeleton_name: &str) -> PathBuf {
 
 /// Свежий runtime-.gem меша, если есть. Только чтение; свежесть = mtime и
 /// размер source совпадают с записанными, `runtime.hash` совпадает с
-/// отпечатком контента И отпечаток настроек импорта — с текущими (18a:
-/// смена настроек переконвертирует без правки source).
-fn fresh_gem_path(source: &Path, mesh_name: &str) -> Option<PathBuf> {
+/// отпечатком контента, отпечаток настроек импорта — с текущими (18a),
+/// версия gem-конвертера — текущая (BL1) И отпечаток source-GLB — текущий
+/// (BL2: перегенерация GLB новым скриптом устаревает .gem, снятый со
+/// старого, хотя хэш .blend не менялся).
+fn fresh_gem_path(source: &Path, gltf_path: &Path, mesh_name: &str) -> Option<PathBuf> {
     let meta = asset_ids::read_meta(source)?;
     let gem = runtime_gem_path(source, meta.uid, mesh_name);
     let (hash, size, mtime) = (meta.hash?, meta.size?, meta.mtime?);
@@ -54,8 +56,15 @@ fn fresh_gem_path(source: &Path, mesh_name: &str) -> Option<PathBuf> {
         return None;
     }
     let settings = meta.settings.clone().unwrap_or_default();
-    (gem.is_file() && meta.runtime_fresh(&settings) && meta.runtime_hash == Some(hash))
-        .then_some(gem)
+    let glb_fresh = match meta.runtime_glb {
+        Some(fp) => asset_ids::file_fingerprint(gltf_path) == Some(fp),
+        None => false,
+    };
+    (gem.is_file()
+        && glb_fresh
+        && meta.runtime_fresh(&settings)
+        && meta.runtime_hash == Some(hash))
+    .then_some(gem)
 }
 
 /// Полная загрузка `.gem`: геометрия + скин (скелет из sibling `.gesk`) +
@@ -128,7 +137,11 @@ fn convert_all(
         ) {
             Ok((cpu, skin, morphs)) => Some((cpu, Some(skin), morphs)),
             Err(e) => {
-                log::warn!("gem: {name}: скин не прочитан ({e}) — меш поедет статичным");
+                if e.contains("скинов нет") {
+                    log::debug!("gem: {name}: в файле нет скинов — меш статичный");
+                } else {
+                    log::warn!("gem: {name}: скин не прочитан ({e}) — меш поедет статичным");
+                }
                 crate::gltf::load_gltf_mesh_s(
                     gltf_path.to_str().unwrap_or_default(),
                     Some(name),
@@ -184,10 +197,11 @@ fn convert_all(
         }
     }
 
-    if !asset_ids::set_runtime_info(
+    if !asset_ids::set_runtime_info_with_glb(
         meta_source,
         refreshed.record.hash.unwrap_or_default(),
         Some(asset_ids::settings_fingerprint(&settings)),
+        asset_ids::file_fingerprint(gltf_path).unwrap_or_default(),
     ) {
         log::warn!(
             "gem: {} — .meta не обновлён, конверсия повторится",
@@ -215,7 +229,7 @@ pub fn load_via_gem(
             .next()
             .ok_or_else(|| format!("gem: {} — мешей нет", gltf_path.display()))?,
     };
-    if let Some(gem_path) = fresh_gem_path(meta_source, &name) {
+    if let Some(gem_path) = fresh_gem_path(meta_source, gltf_path, &name) {
         match load_gem_full(&gem_path) {
             Ok(found) => {
                 log::debug!(
@@ -277,7 +291,16 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                 .ok()
                 .map(|(cpu, morphs)| (cpu, None, morphs)),
         };
-        let Some((cpu, skin, morphs)) = loaded else { continue };
+        let Some((mut cpu, skin, morphs)) = loaded else { continue };
+        // Первоклассный .gem (BL2): у статики авторская расстановка
+        // запекается в вершины экспорта (ассет самодостаточен), у скина
+        // геометрия остаётся в пространстве арматуры.
+        if skin.is_none() {
+            let ref_str = format!("file:{}#{name}", source.display());
+            if let Some(m) = crate::gltf::node_world_matrix_of_ref(&ref_str) {
+                crate::gltf::bake_world_matrix(&mut cpu, &m);
+            }
+        }
         let safe_name = sanitize_file_part(name);
         let path = dir.join(if names.len() == 1 {
             format!("{stem}.gem")
@@ -359,7 +382,7 @@ mod tests {
         assert_eq!(skin.clips.len(), skin_ref.clips.len());
 
         // Свежий gem больше не конвертирует: файл читается напрямую.
-        let gem_path = fresh_gem_path(&source, "fox1").expect("gem свежий после конверсии");
+        let gem_path = fresh_gem_path(&source, &source, "fox1").expect("gem свежий после конверсии");
         assert!(gem_path.is_file());
         let lm2 = load_gem_full(&gem_path).expect("gem читается");
         assert_eq!(lm2.cpu.vertices.len(), cpu_ref.vertices.len());
@@ -385,7 +408,7 @@ mod tests {
         assert!(lm.skin.is_none(), "у кристалла нет скина");
         let (cpu_ref, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
         assert_eq!(lm.cpu.indices, cpu_ref.indices);
-        assert!(fresh_gem_path(&source, "Crystal").is_some());
+        assert!(fresh_gem_path(&source, &source, "Crystal").is_some());
     }
 
     /// Настройки импорта (18a): смена настроек устаревает runtime-.gem и
@@ -408,18 +431,18 @@ mod tests {
         let (cpu_ref, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
         let lm = load_via_gem(&source, &source, None).expect("конверсия");
         assert_eq!(lm.cpu.indices, cpu_ref.indices, "дефолт: без изменений");
-        assert!(fresh_gem_path(&source, "Crystal").is_some(), "runtime свежий");
+        assert!(fresh_gem_path(&source, &source, "Crystal").is_some(), "runtime свежий");
 
         // Масштаб ×2: старый runtime больше не свеж, переконверсия применяет.
         assert!(asset_ids::set_settings(&source, &asset_ids::ImportSettings { scale: 2.0, flip_uv_v: false }));
-        assert!(fresh_gem_path(&source, "Crystal").is_none(), "настройки устарели");
+        assert!(fresh_gem_path(&source, &source, "Crystal").is_none(), "настройки устарели");
         let scaled = load_via_gem(&source, &source, None).expect("переконверсия");
         assert_eq!(scaled.cpu.vertices.len(), cpu_ref.vertices.len());
         for (a, b) in scaled.cpu.vertices.iter().zip(&cpu_ref.vertices) {
             assert!((a[0] - b[0] * 2.0).abs() < 1e-5, "{a:?} vs {b:?}");
             assert!((a[7] - b[7]).abs() < 1e-6, "V не тронут без flip");
         }
-        assert!(fresh_gem_path(&source, "Crystal").is_some(), "снова свежий");
+        assert!(fresh_gem_path(&source, &source, "Crystal").is_some(), "снова свежий");
 
         // Переворот V: v' = 1 − v, без переконверсии геометрии позиций.
         assert!(asset_ids::set_settings(&source, &asset_ids::ImportSettings { scale: 2.0, flip_uv_v: true }));
