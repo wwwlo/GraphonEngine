@@ -4,7 +4,7 @@
 //! фуллскрин-блитом в промежуточный sRGB-таргет; он же выводит debug views.
 //! CAS — фаза 3.
 
-use crate::stage::FrameContext;
+use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
 
 /// Цепочка пост-графов (SG4): каждый — fullscreen-пасс над HDR-цветом.
 /// Источник первого — выход TAA этого кадра (то, что читает композит),
@@ -95,23 +95,13 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 
         if readback {
             // post_a → выход TAA штатным блитом (bgl_blit: src+сэмплер).
-            let mut blit = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shader post readback"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: taa_out,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            blit.set_pipeline(&ctx.resources.post_blit_pipeline);
-            blit.set_bind_group(0, ctx.resources.frame_group(), &[]);
-            blit.set_bind_group(1, ctx.resources.post_blit_group(), &[]);
-            blit.draw(0..3, 0..1);
+            fullscreen_draw(ctx.encoder, &ctx.resources, 
+                "shader post readback",
+                &ctx.resources.post_blit_pipeline,
+                ctx.resources.post_blit_group(),
+                taa_out,
+                CLEAR_BLACK,
+            );
         }
     }
 }
@@ -120,45 +110,23 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 /// (Material Mask) / debug views. Источник HDR — выход TAA текущего паритета.
 pub fn run_composite(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
-    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("post composite"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &ctx.resources.rt.intermediate,
-            resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    pass.set_pipeline(&ctx.resources.composite_pipeline);
-    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    pass.set_bind_group(1, ctx.resources.composite_group(parity), &[]);
-    pass.draw(0..3, 0..1);
+    fullscreen_draw(ctx.encoder, &ctx.resources, 
+        "post composite",
+        &ctx.resources.composite_pipeline,
+        ctx.resources.composite_group(parity),
+        &ctx.resources.rt.intermediate,
+        CLEAR_BLACK,
+    );
 }
 
 /// Contrast Adaptive Sharpening (AMD CAS, Flax): intermediate → sharpened.
 /// При выключенном CAS strength=0 в uniform — passthrough.
 pub fn run_cas(ctx: &mut FrameContext) {
-    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("cas sharpen"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &ctx.resources.rt.sharpened,
-            resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    pass.set_pipeline(&ctx.resources.cas_pipeline);
-    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    pass.set_bind_group(1, ctx.resources.cas_group(), &[]);
-    pass.draw(0..3, 0..1);
+    fullscreen_draw(ctx.encoder, &ctx.resources, 
+        "cas sharpen",
+        &ctx.resources.cas_pipeline,
+        ctx.resources.cas_group(),
+        &ctx.resources.rt.sharpened,
+        CLEAR_BLACK,
+    );
 }

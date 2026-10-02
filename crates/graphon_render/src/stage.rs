@@ -26,10 +26,6 @@ pub const CULL_WORKGROUP: u32 = 64;
 /// Число кадров, для которых печатается построчный лог стадий.
 const LOG_FIRST_FRAMES: u64 = 10;
 
-/// Экспозиция композита едет в снапшоте (этап 24d, настройка сцены);
-/// константа фазы 1 осталась дефолтом для тестов.
-pub(crate) const EXPOSURE: f32 = 1.0;
-
 /// Всё, что пассу может понадобиться в кадре.
 pub struct FrameContext<'a> {
     pub encoder: &'a mut CommandEncoder,
@@ -41,6 +37,43 @@ pub struct FrameContext<'a> {
     /// Масштаб внутреннего рендера (1.0 = натив; <1 — FSR-апскейл в blit).
     pub render_scale: f32,
     pub frame_index: u64,
+}
+
+/// Прозрачный чёрный Clear фуллскрин-пассов (пасс пишет каждый пиксель).
+pub(crate) const CLEAR_BLACK: wgpu::LoadOp<wgpu::Color> =
+    wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+
+/// Фуллскрин-пасс одним треугольником (draw 0..3): Clear/Load на
+/// `target`, пайплайн + frame-группа 0 + группа 1. Кодировщику и
+/// ресурсам передаются отдельные поля FrameContext (заимствования
+/// аргументов из &mut self запрещены borrowck'ом). Нестандартные пассы
+/// (динамический offset, depth, вершинные буферы) начинают пасс вручную.
+pub fn fullscreen_draw(
+    encoder: &mut CommandEncoder,
+    resources: &FrameResources,
+    label: &str,
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+    target: &TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, resources.frame_group(), &[]);
+    pass.set_bind_group(1, group, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 /// Одна стадия конвейера: имя (для логов/профайла) и функция.

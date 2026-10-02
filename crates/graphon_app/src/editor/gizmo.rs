@@ -50,13 +50,6 @@ impl GizmoHandle {
         matches!(self, GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ)
     }
 
-    pub(crate) fn is_scale(self) -> bool {
-        matches!(
-            self,
-            GizmoHandle::ScaleX | GizmoHandle::ScaleY | GizmoHandle::ScaleZ | GizmoHandle::ScaleCenter
-        )
-    }
-
     pub(crate) fn stroke(self, hovered: bool) -> egui::Stroke {
         let (r, g, b) = match self {
             GizmoHandle::AxisX | GizmoHandle::RotX | GizmoHandle::ScaleX => (215, 60, 50),
@@ -86,9 +79,6 @@ pub(crate) const GIZMO_HIT_PX: f32 = 10.0;
 /// Шаг снапа масштаба по Ctrl (фиксированный, как в Unity — у масштаба
 /// свой инкремент, не шаг сетки).
 pub(crate) const GIZMO_SCALE_SNAP: f32 = 0.1;
-/// Шаг снапа по умолчанию (мировых единиц) — настройка `grid_step`
-/// (этап 24a), константа осталась дефолтом тестов.
-pub(crate) const GIZMO_SNAP: f32 = 0.25;
 
 /// Активный драг: состояние на весь жест. `before` — снимок объекта на
 /// старте: при отпускании пара (before, стало) становится undo-командой

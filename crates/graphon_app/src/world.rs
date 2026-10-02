@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3, vec3};
 
 use graphon_render::anim::AnimationController;
-use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary, SkinAsset};
+use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, FogVolumeSnapshot, InstanceSnapshot,

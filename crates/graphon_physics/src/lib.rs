@@ -338,10 +338,6 @@ fn from_na_vec(v: &nalgebra::Vector3<f32>) -> Vec3 {
     Vec3::new(v.x, v.y, v.z)
 }
 
-fn from_na_point(v: &nalgebra::Point3<f32>) -> Vec3 {
-    Vec3::new(v.x, v.y, v.z)
-}
-
 fn to_na_quat(q: Quat) -> UnitQuaternion<f32> {
     UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(q.w, q.x, q.y, q.z))
 }

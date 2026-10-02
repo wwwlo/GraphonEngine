@@ -98,7 +98,7 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
     };
     let mut roots = Vec::new();
     for node in scene.nodes() {
-        b.visit(&node, None, &mut roots);
+        b.visit(&node, &mut roots);
     }
     if roots.is_empty() {
         return Err(format!("импорт сцены {rel}: в сцене нет нод с мешами"));
@@ -150,10 +150,9 @@ struct Builder {
 }
 
 impl Builder {
-    /// DFS по нодам glTF. Локаль ноды пишется 1:1 из glTF-TRS (каждый
-    /// родитель сохраняется — схлопывания больше нет), `parent_id` — id
-    /// ноды шаблона-родителя (None — корень шаблона).
-    fn visit(&mut self, node: &gltf::Node, parent_id: Option<u64>, out: &mut Vec<GesNode>) {
+    /// DFS по нодам glTF. Локаль ноды пишется 1:1 из glTF-TRS, родитель
+    /// сохраняется вместе с ней — схлопывания больше нет.
+    fn visit(&mut self, node: &gltf::Node, out: &mut Vec<GesNode>) {
         let (t, r, s) = node.transform().decomposed();
         // Кватернион → канонический Эйлер YXZ движка (этап 19).
         let (ey, ex, ez) = glam::Quat::from_array(r).to_euler(glam::EulerRot::YXZ);
@@ -208,7 +207,7 @@ impl Builder {
                 out.push(ges);
                 let slot = out.last_mut().expect("нода только что добавлена");
                 for child in node.children() {
-                    self.visit(&child, Some(id), &mut slot.children);
+                    self.visit(&child, &mut slot.children);
                 }
             }
             None => {
@@ -231,7 +230,7 @@ impl Builder {
                 out.push(ges);
                 let slot = out.last_mut().expect("нода только что добавлена");
                 for child in node.children() {
-                    self.visit(&child, Some(id), &mut slot.children);
+                    self.visit(&child, &mut slot.children);
                 }
             }
         }

@@ -7,7 +7,7 @@
 //! вход тумана. BVH-фолбэк промахов и глубинная фильтрация апсемпла —
 //! фаза 4 (сейчас это честно зафиксировано в спеке).
 
-use crate::stage::FrameContext;
+use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
 
 // Webray-непрямое освещение (фаза 5e) живёт в отдельной ветке
 // pathtrace.wgsl + стадии indirect_apply; подавление двойного учёта SSRTGI —
@@ -17,44 +17,22 @@ use crate::stage::FrameContext;
 
 pub fn run_trace(ctx: &mut FrameContext) {
     let rt = &ctx.resources.rt;
-    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("gi trace"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &rt.gi,
-            resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    pass.set_pipeline(&ctx.resources.gi_trace_pipeline);
-    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    pass.set_bind_group(1, ctx.resources.gi_trace_group(), &[]);
-    pass.draw(0..3, 0..1);
+    fullscreen_draw(ctx.encoder, &ctx.resources, 
+        "gi trace",
+        &ctx.resources.gi_trace_pipeline,
+        ctx.resources.gi_trace_group(),
+        &rt.gi,
+        CLEAR_BLACK,
+    );
 }
 
 pub fn run_apply(ctx: &mut FrameContext) {
     let rt = &ctx.resources.rt;
-    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("gi apply"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &rt.gi_applied,
-            resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    pass.set_pipeline(&ctx.resources.gi_apply_pipeline);
-    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    pass.set_bind_group(1, ctx.resources.gi_apply_group(), &[]);
-    pass.draw(0..3, 0..1);
+    fullscreen_draw(ctx.encoder, &ctx.resources, 
+        "gi apply",
+        &ctx.resources.gi_apply_pipeline,
+        ctx.resources.gi_apply_group(),
+        &rt.gi_applied,
+        CLEAR_BLACK,
+    );
 }

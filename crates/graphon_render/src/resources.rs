@@ -636,13 +636,12 @@ pub(crate) struct SurfaceVariant {
     pub uid: u64,
     /// Хэш набора статических значений (SG11b): 0 — дефолты.
     pub static_key: u64,
-    pub kind: SgKind,
     pub error: Option<String>,
     pub gbuffer: Option<RenderPipeline>,
     pub gbuffer_skinned: Option<RenderPipeline>,
-    /// Forward-пайплайн стекла (SG3; только у графов kind == Glass).
+    /// Forward-пайплайн стекла (SG3; только у Glass-графов).
     pub glass: Option<RenderPipeline>,
-    /// Fullscreen-пайплайн пост-эффекта (SG4; kind == Post).
+    /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
     pub post: Option<RenderPipeline>,
 }
 
@@ -4428,7 +4427,6 @@ impl FrameResources {
                 return SurfaceVariant {
                     uid,
                     static_key,
-                    kind: graph.kind,
                     error: Some(e.to_string()),
                     gbuffer: None,
                     gbuffer_skinned: None,
@@ -4441,7 +4439,6 @@ impl FrameResources {
             return SurfaceVariant {
                 uid,
                 static_key,
-                kind: graph.kind,
                 error: Some(e),
                 gbuffer: None,
                 gbuffer_skinned: None,
@@ -4504,7 +4501,6 @@ impl FrameResources {
                 SurfaceVariant {
                     uid,
                     static_key,
-                    kind: graph.kind,
                     error: None,
                     gbuffer: Some(make("vs_mesh", false)),
                     gbuffer_skinned: Some(make("vs_mesh_skinned", true)),
@@ -4552,7 +4548,6 @@ impl FrameResources {
                 SurfaceVariant {
                     uid,
                     static_key,
-                    kind: graph.kind,
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
@@ -4595,7 +4590,6 @@ impl FrameResources {
                 SurfaceVariant {
                     uid,
                     static_key,
-                    kind: graph.kind,
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,

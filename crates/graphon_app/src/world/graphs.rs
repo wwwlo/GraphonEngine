@@ -119,12 +119,6 @@ impl World {
         }
     }
 
-    /// Ключ .gsg в канонической rel-форме: «assets/…», «file:», «.\»,
-    /// обратные слэши — срезаются. Для карты путей и сохранения сцены.
-    pub(crate) fn normalize_graph_key(path: &str) -> String {
-        graph_rel_key(path)
-    }
-
     /// Назначить шейдер-граф меш-инстансу по индексу (панель/Details, SG5).
     /// uid = 0 — снять граф (дефолтная поверхность).
     pub fn assign_shader_graph(&mut self, instance: usize, uid: u64) {

@@ -16,6 +16,7 @@
 //! `.gsg`): узел несёт `kind` (внутренний тег enum) + собственные параметры,
 //! рёбра — ссылки (узел, порт). Порты нумеруются с 0.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

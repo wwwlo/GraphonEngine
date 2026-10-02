@@ -516,7 +516,6 @@ impl SgNodeKind {
     /// Входные порты. У каждого есть значение по умолчанию — граф без
     /// подключений валиден и регенерирует дефолтную поверхность.
     pub fn inputs(&self) -> &'static [SgPort] {
-        const UV: &[SgPort] = &[];
         const SCALAR_IN: &[SgPort] = &[SgPort {
             name: "x",
             ty: SgType::Scalar,
@@ -723,8 +722,23 @@ impl SgNodeKind {
 
     /// WGSL-выражение ноды с подставленными выражениями входов. `dom` —
     /// доминирующий тип входов (сплат литералов: pow требует совпадения).
+    /// Категории — цепочка до первого попадания; ноды, эмитящиеся вне expr
+    /// (Loop — много-стейтментно в surface_block/Codegen::loop_lines;
+    /// параметры SG8 и переключатель SG11b — в Codegen::out_expr, им нужны
+    /// таблица статов/params), дают пустую строку.
     fn expr(&self, ins: &[String], out: usize, dom: SgType) -> String {
-        match self {
+        self.expr_input(ins, out)
+            .or_else(|| self.expr_texture(ins, out))
+            .or_else(|| self.expr_constant())
+            .or_else(|| self.expr_math(ins, dom))
+            .or_else(|| self.expr_vector(ins, out))
+            .or_else(|| self.expr_frame(ins, out))
+            .unwrap_or_default()
+    }
+
+    /// Атрибуты поверхности и объекта.
+    fn expr_input(&self, _ins: &[String], _out: usize) -> Option<String> {
+        Some(match self {
             SgNodeKind::Uv => "in.uv".into(),
             SgNodeKind::WorldPos => "in.world".into(),
             SgNodeKind::Normal => "in.normal".into(),
@@ -733,6 +747,13 @@ impl SgNodeKind {
             SgNodeKind::ObjectRoughness => "object.params.x".into(),
             SgNodeKind::ObjectMetalness => "object.params.y".into(),
             SgNodeKind::ObjectEmissive => "object.params.z".into(),
+            _ => return None,
+        })
+    }
+
+    /// Выборки текстур и чтение кадра сцены.
+    fn expr_texture(&self, ins: &[String], out: usize) -> Option<String> {
+        Some(match self {
             SgNodeKind::SampleTexture
             | SgNodeKind::ConstantTexture { .. }
             | SgNodeKind::BakedTexture { .. } => {
@@ -769,6 +790,13 @@ impl SgNodeKind {
                 "linear_depth(textureLoad(g_depth, vec2i({} * vec2f(textureDimensions(g_depth))), 0))",
                 ins[0]
             ),
+            _ => return None,
+        })
+    }
+
+    /// Литералы-константы (инлайнятся без let).
+    fn expr_constant(&self) -> Option<String> {
+        Some(match self {
             SgNodeKind::ConstantScalar { value } => fmt_f32(*value),
             SgNodeKind::ConstantColor { value } => format!(
                 "vec3f({}, {}, {})",
@@ -776,6 +804,14 @@ impl SgNodeKind {
                 fmt_f32(value[1]),
                 fmt_f32(value[2])
             ),
+            _ => return None,
+        })
+    }
+
+    /// Арифметика и математические функции (полиморфные по доминирующему
+    /// типу входов).
+    fn expr_math(&self, ins: &[String], dom: SgType) -> Option<String> {
+        Some(match self {
             SgNodeKind::Add => format!("({} + {})", ins[0], ins[1]),
             SgNodeKind::Subtract => format!("({} - {})", ins[0], ins[1]),
             SgNodeKind::Multiply => format!("({} * {})", ins[0], ins[1]),
@@ -810,6 +846,13 @@ impl SgNodeKind {
                 ins[0],
                 splat("5.0", SgType::Scalar, dom)
             ),
+            _ => return None,
+        })
+    }
+
+    /// Сборка/разбор векторов и тангент-фрейм.
+    fn expr_vector(&self, ins: &[String], out: usize) -> Option<String> {
+        Some(match self {
             SgNodeKind::TangentNormalToWorld => {
                 // Cotangent-фрейм (тот же, что в SURFACE_EPILOGUE), одним
                 // выражением; (0,0,1) на входе возвращает геометрическую.
@@ -819,9 +862,17 @@ impl SgNodeKind {
                 )
             }
             SgNodeKind::SplitVec2 => format!("{}.{}", ins[0], ["x", "y"][out]),
-            // Освещение (SG12): значения кадра (Frame-uniform) и хелперы
-            // mesh.wgsl. PointLightByIndex — динамическая индексация
-            // uniform-массива, как в light.wgsl; отрицательный index клампим.
+            SgNodeKind::SplitVec3 => format!("{}.{}", ins[0], ["x", "y", "z"][out]),
+            SgNodeKind::CombineVec3 => format!("vec3f({}, {}, {})", ins[0], ins[1], ins[2]),
+            _ => return None,
+        })
+    }
+
+    /// Освещение (SG12): значения кадра (Frame-uniform) и хелперы
+    /// mesh.wgsl. PointLightByIndex — динамическая индексация
+    /// uniform-массива, как в light.wgsl; отрицательный index клампим.
+    fn expr_frame(&self, ins: &[String], out: usize) -> Option<String> {
+        Some(match self {
             SgNodeKind::SunDirection => "frame.sun_dir.xyz".into(),
             SgNodeKind::SunColor => "(frame.sun_color.rgb * frame.sun_dir.w)".into(),
             SgNodeKind::AmbientSky => "frame.ambient_sky.rgb".into(),
@@ -837,25 +888,10 @@ impl SgNodeKind {
                     _ => format!("point_lights[{idx}].color.rgb"),
                 }
             }
-            // Цикл эмитится много-стейтментно в surface_block (Codegen::
-            // loop_lines) — сюда не доходит.
-            SgNodeKind::Loop { .. } => String::new(),
-            SgNodeKind::SplitVec3 => format!("{}.{}", ins[0], ["x", "y", "z"][out]),
-            SgNodeKind::CombineVec3 => format!("vec3f({}, {}, {})", ins[0], ins[1], ins[2]),
-            // Параметры (SG8) и переключатель (SG11b) эмитятся в
-            // Codegen::out_expr (нужны таблица статов/params) — здесь
-            // недостижимы.
-            SgNodeKind::ParamScalar { .. } => String::new(),
-            SgNodeKind::StaticSwitch { .. } => String::new(),
-            SgNodeKind::ParamColor { .. } => String::new(),
-            SgNodeKind::ParamTexture { .. } => String::new(),
-            SgNodeKind::SurfaceOutput => String::new(),
-            SgNodeKind::GlassOutput => String::new(),
-            SgNodeKind::PostOutput => String::new(),
-        }
+            _ => return None,
+        })
     }
 }
-
 /// Узел графа: стабильный id (переиспользуется в undo и рёбрах), позиция
 /// для редактора и вид.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1005,10 +1041,6 @@ impl ShaderGraph {
             out.insert(p.name.clone(), v.clone());
         }
         out
-    }
-
-    fn node(&self, id: u64) -> Option<&SgNode> {
-        self.nodes.iter().find(|n| n.id == id)
     }
 
     /// Входящие рёбра: (узел, порт) → источник.
@@ -1292,7 +1324,6 @@ struct LoopInfo {
 
 /// Контекст кодогенерации одного графа.
 struct Codegen<'g> {
-    graph: &'g ShaderGraph,
     nodes: BTreeMap<u64, &'g SgNode>,
     incoming: HashMap<(u64, u32), SgEdge>,
     /// Достижимое множество от выходной ноды (обратный обход).
@@ -1318,6 +1349,37 @@ impl<'g> Codegen<'g> {
         statics_checked: &BTreeMap<String, SgParamValue>,
     ) -> Result<Self, SgError> {
         let nodes: BTreeMap<u64, &SgNode> = graph.nodes.iter().map(|n| (n.id, n)).collect();
+        let (params, statics) = Self::build_param_tables(graph, statics_checked)?;
+        let output_id = Self::find_output(graph)?;
+        let incoming = graph.incoming();
+        let reachable = Self::collect_reachable(&nodes, &incoming, output_id, &statics)?;
+        let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
+        Self::check_reachable(graph, &nodes, &reachable, &params)?;
+
+        let sampler = match graph.kind {
+            SgKind::Post => "linear_sampler",
+            _ => "material_sampler",
+        };
+        Ok(Codegen {
+            nodes,
+            incoming,
+            reachable,
+            dependents,
+            loops,
+            params,
+            statics,
+            sampler,
+            output_id,
+        })
+    }
+
+    /// Таблица динамических параметров (uniform-страница, сортировка по
+    /// имени) и карта статических значений варианта (≠0 = true). Кодоген
+    /// может получить неканонизованный граф (превью панели) — сортирует сам.
+    fn build_param_tables(
+        graph: &'g ShaderGraph,
+        statics_checked: &BTreeMap<String, SgParamValue>,
+    ) -> Result<(Vec<(&'g str, SgParamType)>, BTreeMap<String, f32>), SgError> {
         // Таблица параметров (SG8): кодоген может получить неканонизованный
         // граф (превью панели до сохранения) — сортирует сам. Статические
         // (SG11b) в страницу не входят — их индексация не нужна.
@@ -1375,6 +1437,11 @@ impl<'g> Codegen<'g> {
                 });
             }
         }
+        Ok((params, statics))
+    }
+
+    /// Выходная нода — ровно одна по классу графа (Surface/Glass; Post — SG4).
+    fn find_output(graph: &ShaderGraph) -> Result<u64, SgError> {
         // Выходная нода — по классу графа (Surface/Glass; Post — SG4).
         let out_kind = match graph.kind {
             SgKind::Surface => SgNodeKind::SurfaceOutput,
@@ -1391,8 +1458,18 @@ impl<'g> Codegen<'g> {
             return Err(SgError::OutputCount { found: output_id.len() });
         }
         let output_id = output_id[0];
+        Ok(output_id)
+    }
 
-        let incoming = graph.incoming();
+    /// Достижимое множество от выхода (обратный DFS): мёртвая ветка
+    /// StaticSwitch не обходит своих предков (SG11b).
+    fn collect_reachable(
+        nodes: &BTreeMap<u64, &'g SgNode>,
+        incoming: &HashMap<(u64, u32), SgEdge>,
+        output_id: u64,
+        statics: &BTreeMap<String, f32>,
+    ) -> Result<BTreeSet<u64>, SgError> {
+
         // Валидность рёбер + достижимость (обратный DFS от выхода).
         let mut reachable = BTreeSet::new();
         let mut stack = vec![output_id];
@@ -1404,7 +1481,7 @@ impl<'g> Codegen<'g> {
             // Мёртвая ветка StaticSwitch не достигается (SG11b).
             let dead_port = match kind {
                 SgNodeKind::StaticSwitch { name } => {
-                    // Карта статов уже построена выше в new().
+                    // Карта статов уже построена в build_param_tables.
                     let on = statics.get(name).copied().unwrap_or(0.0) != 0.0;
                     Some(if on { 1 } else { 0 })
                 }
@@ -1424,10 +1501,19 @@ impl<'g> Codegen<'g> {
                 }
             }
         }
+        Ok(reachable)
+    }
 
+    /// Обратные списки Кана по достижимому множеству + регионы циклов
+    /// Loop (SG12) с их валидацией.
+    fn build_topo(
+        nodes: &BTreeMap<u64, &'g SgNode>,
+        incoming: &HashMap<(u64, u32), SgEdge>,
+        reachable: &BTreeSet<u64>,
+    ) -> Result<(HashMap<u64, Vec<u64>>, BTreeMap<u64, LoopInfo>), SgError> {
         // Обратные списки для Кана (только по достижимым).
         let mut dependents: HashMap<u64, Vec<u64>> = HashMap::new();
-        for &id in &reachable {
+        for &id in reachable {
             let kind = &nodes[&id].kind;
             for (port_idx, _port) in kind.inputs().iter().enumerate() {
                 if let Some(e) = incoming.get(&(id, port_idx as u32)) {
@@ -1435,7 +1521,6 @@ impl<'g> Codegen<'g> {
                 }
             }
         }
-
         // Регионы циклов (SG12). Тело Loop — предки порта body (2).
         // Валидации: вложенных Loop нет; узел тела не потребляется снаружи
         // (его let живёт только внутри for-блока); index читает только тело;
@@ -1481,7 +1566,7 @@ impl<'g> Codegen<'g> {
                 }
             }
             // Потребители index (from_port 1) — только узлы тела.
-            for &id in &reachable {
+            for &id in reachable {
                 for (port_idx, _port) in nodes[&id].kind.inputs().iter().enumerate() {
                     if let Some(e2) = incoming.get(&(id, port_idx as u32)) {
                         if e2.from_node == loop_id
@@ -1506,11 +1591,22 @@ impl<'g> Codegen<'g> {
                 }
             }
         }
+        Ok((dependents, loops))
+    }
 
+    /// Константы не проходят через out_expr (без let) — конечность
+    /// проверяем сканом достижимого множества. Узлы-параметры (SG8)
+    /// сверяются с таблицей: имя объявлено, тип совпадает.
+    fn check_reachable(
+        graph: &ShaderGraph,
+        nodes: &BTreeMap<u64, &'g SgNode>,
+        reachable: &BTreeSet<u64>,
+        params: &[(&str, SgParamType)],
+    ) -> Result<(), SgError> {
         // Константы не проходят через out_expr (без let) — конечность
         // проверяем сканом достижимого множества. Узлы-параметры (SG8)
         // сверяются с таблицей: имя объявлено, тип совпадает.
-        for &id in &reachable {
+        for &id in reachable {
             match &nodes[&id].kind {
                 SgNodeKind::ConstantScalar { value } if !value.is_finite() => {
                     return Err(SgError::BadConstant { node: id });
@@ -1519,13 +1615,13 @@ impl<'g> Codegen<'g> {
                     return Err(SgError::BadConstant { node: id });
                 }
                 SgNodeKind::ParamScalar { name } => {
-                    Self::check_param(&params, id, name, SgParamType::Scalar)?;
+                    Self::check_param(params, id, name, SgParamType::Scalar)?;
                 }
                 SgNodeKind::ParamColor { name } => {
-                    Self::check_param(&params, id, name, SgParamType::Color)?;
+                    Self::check_param(params, id, name, SgParamType::Color)?;
                 }
                 SgNodeKind::ParamTexture { name } => {
-                    Self::check_param(&params, id, name, SgParamType::Texture)?;
+                    Self::check_param(params, id, name, SgParamType::Texture)?;
                 }
                 SgNodeKind::StaticSwitch { name } => {
                     // Переключатель смотрит на СТАТИЧЕСКИЙ параметр.
@@ -1540,25 +1636,8 @@ impl<'g> Codegen<'g> {
                 _ => {}
             }
         }
-
-        let sampler = match graph.kind {
-            SgKind::Post => "linear_sampler",
-            _ => "material_sampler",
-        };
-        Ok(Codegen {
-            graph,
-            nodes,
-            incoming,
-            reachable,
-            dependents,
-            loops,
-            params,
-            statics,
-            sampler,
-            output_id,
-        })
+        Ok(())
     }
-
     /// Параметр объявлен и его тип совпадает с ожиданием узла.
     fn check_param(
         params: &[(&str, SgParamType)],

@@ -5,7 +5,7 @@
 //! читает композит и аддит до тонмапа. Интенсивность 0 — стадии пропускают
 //! (приём тумана: выключенный эффект не меняет картинку).
 
-use crate::stage::FrameContext;
+use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
 
 pub fn run_down(ctx: &mut FrameContext) {
     if ctx.snapshot.post.bloom_intensity <= 0.0 {
@@ -28,23 +28,13 @@ pub fn run_down(ctx: &mut FrameContext) {
         } else {
             &ctx.resources.bloom_down_pipeline
         };
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(&format!("bloom down {i}")),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-        pass.set_bind_group(1, group, &[]);
-        pass.draw(0..3, 0..1);
+        fullscreen_draw(ctx.encoder, &ctx.resources, 
+            &format!("bloom down {i}"),
+            pipeline,
+            group,
+            target,
+            CLEAR_BLACK,
+        );
     }
 }
 
@@ -60,22 +50,12 @@ pub fn run_up(ctx: &mut FrameContext) {
         &ctx.resources.rt.bloom_u0,
     ];
     for (j, target) in targets.iter().enumerate() {
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(&format!("bloom up {j}")),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&ctx.resources.bloom_up_pipeline);
-        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-        pass.set_bind_group(1, ctx.resources.bloom_up_group(j), &[]);
-        pass.draw(0..3, 0..1);
+        fullscreen_draw(ctx.encoder, &ctx.resources, 
+            &format!("bloom up {j}"),
+            &ctx.resources.bloom_up_pipeline,
+            ctx.resources.bloom_up_group(j),
+            target,
+            CLEAR_BLACK,
+        );
     }
 }

@@ -32,7 +32,7 @@ impl EditorSession {
         let right = view.row(0).truncate();
         // Попавшие: id + дистанция центра до центра рамки (для якоря).
         let mut hits: Vec<(u64, f32)> = Vec::new();
-        let mut test = |pos: Vec3, radius: f32, id: u64, hits: &mut Vec<(u64, f32)>| {
+        let test = |pos: Vec3, radius: f32, id: u64, hits: &mut Vec<(u64, f32)>| {
             let Some(s) = to_screen(vp, w, h, pos) else { return };
             let r_px = if radius > 0.0 {
                 to_screen(vp, w, h, pos + right * radius).map_or(0.0, |e| e.distance(s))

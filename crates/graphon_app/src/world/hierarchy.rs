@@ -84,7 +84,6 @@ impl World {
             .collect();
         by_id.extend(self.groups.iter().enumerate().map(|(i, g)| (g.id, H::Group(i))));
         struct Node {
-            h: H,
             id: u64,
             parent: Option<u64>,
             local: Mat4,
@@ -100,7 +99,6 @@ impl World {
             .iter()
             .enumerate()
             .map(|(i, o)| Node {
-                h: H::Object(i),
                 id: o.id,
                 parent: o.parent,
                 local: o.local,
@@ -110,8 +108,7 @@ impl World {
                 name_log: o.name.clone(),
             })
             .collect();
-        nodes.extend(self.groups.iter().enumerate().map(|(i, g)| Node {
-            h: H::Group(i),
+        nodes.extend(self.groups.iter().enumerate().map(|(_i, g)| Node {
             id: g.id,
             parent: g.parent,
             local: g.local,

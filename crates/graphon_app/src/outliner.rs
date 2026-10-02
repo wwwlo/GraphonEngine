@@ -10,7 +10,9 @@
 //! неизвестный родитель и циклы — корень, как в recompute_hierarchy).
 //! Выбор общий с кликом по вьюпорту (`session.selected`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
 

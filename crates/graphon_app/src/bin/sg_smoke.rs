@@ -72,9 +72,8 @@ fn main() {
     world.update(1.0 / 60.0);
 
     // Кадр: 8 прогревочных (TAA/тени на стеди-стейт) + сохраняемый.
-    let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
     for i in 0..9 {
-        snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         let commands =
             renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
         if i + 1 < 9 {

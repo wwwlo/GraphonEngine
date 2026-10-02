@@ -109,6 +109,8 @@ impl KindFilters {
         }
     }
 
+    /// Живёт только для тестов фильтров.
+    #[cfg(test)]
     fn any_off(&self) -> bool {
         !(self.mesh
             && self.texture
