@@ -596,7 +596,11 @@ impl BlockParse {
     /// Привязка слота: совпадение с дефолтом порта → Free, ссылка → ребро,
     /// литерал → константа (сплат-обёртка снимается рекурсивно).
     fn bind_slot(&self, r: &Rhs, default: &str, is_bool: bool) -> Result<PortVal, SgImportError> {
-        let norm = |s: &str| s.replace(' ', "");
+        // Нормализация без пробелов и скобок: дефолты вида
+        // «sg_albedo * object.params.z» приходят деревом с лишними скобками.
+        let norm = |s: &str| {
+            s.replace(' ', "").replace('(', "").replace(')', "")
+        };
         if norm(&r.render()) == norm(default) {
             return Ok(PortVal::Free);
         }
