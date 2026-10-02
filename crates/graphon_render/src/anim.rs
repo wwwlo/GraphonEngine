@@ -117,12 +117,36 @@ pub struct Channel {
     pub values: ChannelValues,
 }
 
-/// Клип анимации: имя, длительность, каналы.
+/// Клип анимации: имя, длительность, каналы, события.
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub name: String,
     pub duration: f32,
     pub channels: Vec<Channel>,
+    /// События (этап 30b): маркеры внутри клипа (шаги, выстрелы, звуки),
+    /// приходят из sidecar `.anim.yaml` через блок EVNT в .gesk.
+    pub events: Vec<AnimEvent>,
+}
+
+/// Событие клипа (аналог .animevents CryEngine): окно [t, t_end] в секундах
+/// от начала клипа + свободный параметр (путь звука, имя эффекта…).
+/// Срабатывание — по пересечению начала окна границей кадра.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimEvent {
+    pub name: String,
+    pub t: f32,
+    pub t_end: f32,
+    pub custom: String,
+}
+
+/// Сработавшее событие кадра (шина `World::anim_events`, живёт кадр).
+#[derive(Clone, Debug)]
+pub struct AnimEventFired {
+    pub layer: usize,
+    pub clip: usize,
+    /// Момент срабатывания внутри клипа (сек).
+    pub time: f32,
+    pub event: AnimEvent,
 }
 
 impl Clip {
@@ -257,12 +281,19 @@ pub struct AnimationController {
     rest: Vec<LocalTransform>,
     /// Кривая новых фейдов.
     ease: Ease,
+    /// События последнего шага `update` (забираются `take_frame_events`).
+    frame_events: Vec<(usize, AnimEvent)>,
 }
 
 impl AnimationController {
     /// Rest-поза скелета — база: без клипов объект стоит в бинд-позе.
     pub fn new(rest: Vec<LocalTransform>) -> Self {
-        AnimationController { active: Vec::new(), rest, ease: Ease::Smoothstep }
+        AnimationController {
+            active: Vec::new(),
+            rest,
+            ease: Ease::Smoothstep,
+            frame_events: Vec::new(),
+        }
     }
 
     /// Кривая фейдов для последующих fadeIn/fadeOut/cross_fade.
@@ -351,10 +382,18 @@ impl AnimationController {
         &self.active
     }
 
+    /// События последнего шага `update` (клип, событие) — шина одного
+    /// вызова: следующий `update` перезаписывает.
+    pub fn take_frame_events(&mut self) -> Vec<(usize, AnimEvent)> {
+        std::mem::take(&mut self.frame_events)
+    }
+
     /// Шаг стека: время клипов (луп — wrap по длительности, не-луп — кламп
-    /// на конце), продвижение фейдов, уборка догоревших.
+    /// на конце), продвижение фейдов, уборка догоревших, детект событий.
     pub fn update(&mut self, clips: &[Clip], dt: f32) {
+        let mut fired: Vec<(usize, AnimEvent)> = Vec::new();
         for a in &mut self.active {
+            let prev = a.time;
             a.time += a.speed * dt;
             let duration = clips.get(a.clip).map(|c| c.duration).unwrap_or(0.0);
             if duration > 0.0 {
@@ -371,7 +410,17 @@ impl AnimationController {
                 let p = (f.elapsed / f.dur).min(1.0);
                 a.weight = f.from + (f.to - f.from) * a.ease.apply(p);
             }
+            if a.weight > 1e-4 {
+                if let Some(clip) = clips.get(a.clip) {
+                    for ev in &clip.events {
+                        if event_fired(prev, a.time, ev.t, a.looping) {
+                            fired.push((a.clip, ev.clone()));
+                        }
+                    }
+                }
+            }
         }
+        self.frame_events = fired;
         self.active.retain(|a| {
             if let Some(f) = &a.fade {
                 !(f.elapsed >= f.dur && f.to <= 0.0)
@@ -501,6 +550,8 @@ pub struct LayeredAnimator {
     layers: Vec<AnimLayer>,
     rest: Vec<LocalTransform>,
     pending: Vec<PendingStart>,
+    /// События последнего шага `update` (шина мира).
+    frame_events: Vec<AnimEventFired>,
 }
 
 impl LayeredAnimator {
@@ -510,7 +561,18 @@ impl LayeredAnimator {
             weight: 1.0,
             mode: LayerMode::Overwrite,
         };
-        LayeredAnimator { layers: vec![base], rest, pending: Vec::new() }
+        LayeredAnimator {
+            layers: vec![base],
+            rest,
+            pending: Vec::new(),
+            frame_events: Vec::new(),
+        }
+    }
+
+    /// События последнего шага `update` (шина кадра; следующий update
+    /// перезаписывает).
+    pub fn take_events(&mut self) -> Vec<AnimEventFired> {
+        std::mem::take(&mut self.frame_events)
     }
 
     pub fn layers(&self) -> &[AnimLayer] {
@@ -639,6 +701,21 @@ impl LayeredAnimator {
         for l in &mut self.layers {
             l.controller.update(clips, dt);
         }
+        // События слоёв → шина аниматора (с индексом слоя).
+        self.frame_events = self
+            .layers
+            .iter_mut()
+            .enumerate()
+            .flat_map(|(li, l)| {
+                l.controller
+                    .take_frame_events()
+                    .into_iter()
+                    .map(move |(clip, event)| {
+                        let time = event.t;
+                        AnimEventFired { layer: li, clip, time, event }
+                    })
+            })
+            .collect();
 
         let mut fire: Vec<PendingStart> = Vec::new();
         self.pending.retain(|p| {
@@ -739,6 +816,18 @@ fn layer_coverage(active: &[ActiveClip], clips: &[Clip], n: usize) -> Vec<bool> 
     cov
 }
 
+/// Пересекло ли начало окна события (момент `t`) границу кадра
+/// (prev, new]: луп — с учётом wrap; событие в t = 0 срабатывает на первом
+/// кадре (аналог старта клипа).
+fn event_fired(prev: f32, new: f32, t: f32, looping: bool) -> bool {
+    if looping && new < prev {
+        t > prev || t <= new
+    } else {
+        let entered = t > prev || (t == prev && prev <= 1e-6);
+        entered && t <= new
+    }
+}
+
 /// Линейная интерполяция TRS (поворот — slerp по кратчайшей дуге).
 fn lerp_local(a: LocalTransform, b: LocalTransform, t: f32) -> LocalTransform {
     LocalTransform { t: a.t.lerp(b.t, t), r: a.r.slerp(b.r, t), s: a.s.lerp(b.s, t) }
@@ -783,6 +872,7 @@ mod tests {
         Clip {
             name: "wave".into(),
             duration: 1.0,
+            events: Vec::new(),
             channels: vec![Channel {
                 joint: 1,
                 target: ChannelTarget::Rotation,
@@ -847,6 +937,7 @@ mod tests {
         let clip = Clip {
             name: "rise".into(),
             duration: 1.0,
+            events: Vec::new(),
             channels: vec![Channel {
                 joint: 0,
                 target: ChannelTarget::Translation,
@@ -868,6 +959,7 @@ mod tests {
         let clip = Clip {
             name: "blink".into(),
             duration: 2.0,
+            events: Vec::new(),
             channels: vec![Channel {
                 joint: 0,
                 target: ChannelTarget::Scale,
@@ -1066,6 +1158,7 @@ mod tests {
         Clip {
             name: "lift".into(),
             duration: 1.0,
+            events: Vec::new(),
             channels: vec![Channel {
                 joint: 0,
                 target: ChannelTarget::Translation,
@@ -1231,5 +1324,103 @@ mod tests {
         anim.start_at_phase(9, 0, 0.5, 0.0);
         let clips = [tip_wave_clip()];
         anim.update(&clips, 0.1); // не паникует
+    }
+
+    // ── События (этап 30b) ──────────────────────────────────────────────
+
+    /// Клип с событием в окне [0.5, 0.7] («шаг»).
+    fn stepped_clip() -> Clip {
+        Clip {
+            name: "run".into(),
+            duration: 1.0,
+            channels: Vec::new(),
+            events: vec![AnimEvent {
+                name: "шаг".into(),
+                t: 0.5,
+                t_end: 0.7,
+                custom: "footstep.wav".into(),
+            }],
+        }
+    }
+
+    /// Событие срабатывает один раз при пересечении начала окна; take
+    /// опустошает шину.
+    #[test]
+    fn event_fires_once_on_window_crossing() {
+        let clips = [stepped_clip()];
+        let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
+        ctrl.play(0, 0.0);
+        ctrl.update(&clips, 0.3); // 0 → 0.3: не дошло
+        assert!(ctrl.take_frame_events().is_empty());
+        ctrl.update(&clips, 0.3); // 0.3 → 0.6: пересекло 0.5
+        let fired = ctrl.take_frame_events();
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].0, 0);
+        assert_eq!(fired[0].1.name, "шаг");
+        assert_eq!(fired[0].1.custom, "footstep.wav");
+        assert!(ctrl.take_frame_events().is_empty(), "take опустошает");
+        // Повторный проход того же окна — только на следующем витке лупа.
+        ctrl.update(&clips, 0.3);
+        assert!(ctrl.take_frame_events().is_empty());
+    }
+
+    /// Wrap лупа ловит событие у границы (0.95 при 0.9 → 0.1).
+    #[test]
+    fn event_fires_on_loop_wrap() {
+        let clips = [Clip {
+            name: "loop".into(),
+            duration: 1.0,
+            channels: Vec::new(),
+            events: vec![AnimEvent {
+                name: "конец".into(),
+                t: 0.95,
+                t_end: 0.95,
+                custom: String::new(),
+            }],
+        }];
+        let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
+        ctrl.play(0, 0.0);
+        ctrl.update(&clips, 0.9);
+        assert!(ctrl.take_frame_events().is_empty());
+        ctrl.update(&clips, 0.2); // 0.9 → 0.1 через 1.0
+        let fired = ctrl.take_frame_events();
+        assert_eq!(fired.len(), 1, "wrap-пересечение ловится: {fired:?}");
+    }
+
+    /// Событие в нуле срабатывает на первом кадре клипа.
+    #[test]
+    fn event_at_zero_fires_on_first_frame() {
+        let clips = [Clip {
+            name: "hit".into(),
+            duration: 1.0,
+            channels: Vec::new(),
+            events: vec![AnimEvent {
+                name: "удар".into(),
+                t: 0.0,
+                t_end: 0.0,
+                custom: String::new(),
+            }],
+        }];
+        let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
+        ctrl.play(0, 0.0);
+        ctrl.update(&clips, 0.016);
+        assert_eq!(ctrl.take_frame_events().len(), 1, "стартовое событие");
+        ctrl.update(&clips, 0.016);
+        assert!(ctrl.take_frame_events().is_empty(), "один раз");
+    }
+
+    /// Шина слоёного аниматора несёт индекс слоя.
+    #[test]
+    fn layered_events_carry_layer_index() {
+        let clips = [stepped_clip()];
+        let mut anim = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
+        anim.add_layer(LayerMode::Overwrite, 1.0);
+        anim.layer_mut(1).unwrap().controller.play(0, 0.0);
+        anim.update(&clips, 0.6);
+        let fired = anim.take_events();
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].layer, 1);
+        assert_eq!(fired[0].clip, 0);
+        assert!((fired[0].time - 0.5).abs() < TOL);
     }
 }

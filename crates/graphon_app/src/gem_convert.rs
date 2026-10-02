@@ -101,6 +101,66 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
     })
 }
 
+/// События клипов из sidecar `<stem>.anim.yaml` рядом с ИСТОЧНИКОМ
+/// (этап 30b). Формат:
+///
+/// ```yaml
+/// clips:
+///   Run:
+///     - { name: шаг, t: 0.25, t_end: 0.4, custom: footstep.wav }
+/// ```
+///
+/// Sidecar переживает реимпорты (конверсия его не трогает) и вшивается в
+/// .gesk блоком EVNT. Файла нет — no-op; битый yaml — warn и no-op
+/// (конверсия не срывается).
+pub(crate) fn apply_event_sidecar(source: &Path, clips: &mut [graphon_render::anim::Clip]) {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct SidecarEvent {
+        name: String,
+        t: f32,
+        t_end: Option<f32>,
+        #[serde(default)]
+        custom: String,
+    }
+    #[derive(Deserialize)]
+    struct Sidecar {
+        #[serde(default)]
+        clips: std::collections::BTreeMap<String, Vec<SidecarEvent>>,
+    }
+
+    let sidecar_path = source.with_extension("anim.yaml");
+    let Ok(text) = std::fs::read_to_string(&sidecar_path) else {
+        return;
+    };
+    let parsed: Sidecar = match serde_yaml_ng::from_str(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("gem: {} — sidecar событий не прочитан: {e}", sidecar_path.display());
+            return;
+        }
+    };
+    let mut applied = 0usize;
+    for clip in clips.iter_mut() {
+        if let Some(events) = parsed.clips.get(&clip.name) {
+            clip.events = events
+                .iter()
+                .map(|e| graphon_render::anim::AnimEvent {
+                    name: e.name.clone(),
+                    t: e.t,
+                    t_end: e.t_end.unwrap_or(e.t).max(e.t),
+                    custom: e.custom.clone(),
+                })
+                .collect();
+            applied += clip.events.len();
+        }
+    }
+    if applied > 0 {
+        log::info!("gem: {} — {applied} событий в клипы", sidecar_path.display());
+    }
+}
+
 /// Конвертирует ВСЕ меши glTF-файла в `.gem` (+ `.gesk` на скелет) и
 /// возвращает `LoadedMesh` меша `want` (None — первый). Отпечаток source
 /// пишется в `.meta` после успешной записи всех файлов.
@@ -151,7 +211,14 @@ fn convert_all(
                 .map(|(cpu, morphs)| (cpu, None, morphs))
             }
         };
-        let Some((cpu, skin, morphs)) = loaded else { continue };
+        let Some((cpu, mut skin, morphs)) = loaded else { continue };
+        // Sidecar-события (30b): вшиваются в клипы до записи .gesk и до
+        // возврата in-memory меша.
+        if let Some(s) = skin.as_mut() {
+            let mut clips = (*s.clips).clone();
+            apply_event_sidecar(meta_source, &mut clips);
+            s.clips = std::sync::Arc::new(clips);
+        }
         let mut skeleton_path = String::new();
         if let Some(skin) = &skin {
             let skel_name = if skin.skeleton.name.is_empty() {
@@ -291,7 +358,13 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                 .ok()
                 .map(|(cpu, morphs)| (cpu, None, morphs)),
         };
-        let Some((mut cpu, skin, morphs)) = loaded else { continue };
+        let Some((mut cpu, mut skin, morphs)) = loaded else { continue };
+        // Sidecar-события (30b) — и в .gesk, и в экспортируемый скин.
+        if let Some(s) = skin.as_mut() {
+            let mut clips = (*s.clips).clone();
+            apply_event_sidecar(source, &mut clips);
+            s.clips = std::sync::Arc::new(clips);
+        }
         // Первоклассный .gem (BL2): у статики авторская расстановка
         // запекается в вершины экспорта (ассет самодостаточен), у скина
         // геометрия остаётся в пространстве арматуры.
@@ -364,6 +437,44 @@ mod tests {
 
     /// Конверсия + повторная загрузка: первый проход пишет .gem/.gesk и
     /// отпечаток, второй читает из .gem (Blender/gltf-парс не нужен).
+    /// Sidecar `.anim.yaml` вшивает события в клипы по имени (этап 30b).
+    #[test]
+    fn sidecar_events_merge_into_clips() {
+        let dir = std::env::temp_dir().join(format!("ge_sidecar_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hero.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        std::fs::write(
+            dir.join("hero.anim.yaml"),
+            "clips:\n  Run:\n    - { name: шаг, t: 0.25, t_end: 0.4, custom: foot.wav }\n    - { name: прыжок, t: 1.0 }\n  Idle:\n    - { name: blink, t: 2.0, custom: eye.wav }\n",
+        )
+        .unwrap();
+
+        let mk = |name: &str, duration: f32| graphon_render::anim::Clip {
+            name: name.into(),
+            duration,
+            channels: vec![],
+            events: vec![],
+        };
+        let mut clips = vec![mk("Run", 3.0), mk("Idle", 2.0)];
+        apply_event_sidecar(&source, &mut clips);
+        assert_eq!(clips[0].events.len(), 2);
+        assert_eq!(clips[0].events[0].name, "шаг");
+        assert_eq!(clips[0].events[0].custom, "foot.wav");
+        assert!((clips[0].events[0].t_end - 0.4).abs() < 1e-6);
+        // t_end отсутствует → равен t.
+        assert!((clips[1].events[0].t_end - 2.0).abs() < 1e-6);
+
+        // Нет sidecar — no-op (клипы не тронуты).
+        let other = dir.join("other.glb");
+        std::fs::write(&other, b"stub").unwrap();
+        let mut bare = vec![mk("Run", 3.0)];
+        apply_event_sidecar(&other, &mut bare);
+        assert!(bare[0].events.is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn fox_load_via_gem_round_trip() {
         let source = repo_path("assets/meshes/fox.glb");

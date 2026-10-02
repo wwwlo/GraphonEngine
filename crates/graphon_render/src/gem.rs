@@ -56,6 +56,8 @@
 //!   CLIP × clip_count — str name, f32 duration, u32 channel_count,
 //!     каналы: u16 joint, u8 target (0=T,1=R,2=S), u8 interp (0=Step,1=Linear),
 //!             u32 count, f32 times[count], f32 values[count·3] или [count·4]
+//!   EVNT (опционален, этап 30b) — u32 count, × (u32 clip_index, str name,
+//!     f32 t, f32 t_end, str custom) — события клипов
 //! ```
 //!
 //! Правила чтения: строгие magic/version/флаги; counts валидируются ДО
@@ -69,7 +71,8 @@ use glam::{Mat4, Quat, Vec3};
 use lz4_flex::{compress, decompress};
 
 use crate::anim::{
-    Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton, MAX_JOINTS,
+    AnimEvent, Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton,
+    MAX_JOINTS,
 };
 use crate::mesh::{compute_bounds, CpuMesh, MorphTargets};
 use crate::tri_bvh::TriBvh;
@@ -98,6 +101,10 @@ const BLOCK_IBND: u32 = fourcc(b"IBND");
 const BLOCK_CLIP: u32 = fourcc(b"CLIP");
 const BLOCK_TRIS: u32 = fourcc(b"TRIS");
 const BLOCK_MRPH: u32 = fourcc(b"MRPH");
+/// События клипов (этап 30b): u32 count, × (u32 clip_index, str name,
+/// f32 t, f32 t_end, str custom). Опциональный блок; старые файлы без
+/// него читаются как раньше.
+const BLOCK_EVENT: u32 = fourcc(b"EVNT");
 
 const ALGO_RAW: u8 = 0;
 const ALGO_LZ4: u8 = 1;
@@ -512,6 +519,10 @@ pub fn write_skeleton_bytes(skel: &Skeleton, clips: &[Clip]) -> Result<Vec<u8>, 
     for clip in clips {
         let payload = clip_payload(clip);
         blocks.push(prepare_block(BLOCK_CLIP, &payload));
+    }
+    // События всех клипов одним опциональным блоком (этап 30b).
+    if clips.iter().any(|c| !c.events.is_empty()) {
+        blocks.push(prepare_block(BLOCK_EVENT, &events_payload(clips)));
     }
 
     let mut w = BinWriter::new();
@@ -965,7 +976,46 @@ fn parse_clip(payload: &[u8], joint_count: u32) -> Result<Clip, String> {
         };
         channels.push(Channel { joint, target, interp, times, values });
     }
-    Ok(Clip { name, duration, channels })
+    Ok(Clip { name, duration, channels, events: Vec::new() })
+}
+
+/// Разбирает payload блока EVNT: пары (индекс клипа, событие).
+fn parse_events(payload: &[u8], clip_count: u32) -> Result<Vec<(u32, AnimEvent)>, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let clip_index = r.u32()?;
+        if clip_index >= clip_count {
+            return Err(format!(
+                "gem: событие ссылается на клип {clip_index} из {clip_count}"
+            ));
+        }
+        let name = r.str()?;
+        let t = r.f32()?;
+        let t_end = r.f32()?;
+        let custom = r.str()?;
+        out.push((clip_index, AnimEvent { name, t, t_end, custom }));
+    }
+    Ok(out)
+}
+
+/// Payload блока EVNT (писатель): события всех клипов одним блоком.
+fn events_payload(clips: &[Clip]) -> Vec<u8> {
+    let total: usize = clips.iter().map(|c| c.events.len()).sum();
+    let mut w = BinWriter::new();
+    w.u32(total as u32);
+    for (clip_index, clip) in clips.iter().enumerate() {
+        for ev in &clip.events {
+            w.u32(clip_index as u32);
+            w.str(&ev.name);
+            w.f32(ev.t);
+            // Окно нормализуется: конец не раньше начала.
+            w.f32(ev.t_end.max(ev.t));
+            w.str(&ev.custom);
+        }
+    }
+    w.out
 }
 
 /// Читает `.gesk` из байтов: скелет + клипы.
@@ -1035,6 +1085,13 @@ pub fn read_skeleton_bytes(data: &[u8]) -> Result<(Skeleton, Vec<Clip>), String>
     let mut clips = Vec::with_capacity(clip_entries.len());
     for e in clip_entries {
         clips.push(parse_clip(&block_bytes(data, e)?, joint_count)?);
+    }
+    // События (этап 30b): опциональный блок, прикрепляется к клипам по
+    // индексу. Может встретиться один раз (наш писатель) — но читаем все.
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_EVENT) {
+        for (clip_index, ev) in parse_events(&block_bytes(data, e)?, clip_count)? {
+            clips[clip_index as usize].events.push(ev);
+        }
     }
 
     Ok((Skeleton { name, parents, names, rest_local, inverse_binds }, clips))
@@ -1336,6 +1393,12 @@ mod tests {
             Clip {
                 name: "walk".into(),
                 duration: 1.5,
+                events: vec![AnimEvent {
+                    name: "шаг".into(),
+                    t: 0.25,
+                    t_end: 0.4,
+                    custom: "footstep.wav".into(),
+                }],
                 channels: vec![
                     Channel {
                         joint: 0,
@@ -1367,7 +1430,7 @@ mod tests {
                     },
                 ],
             },
-            Clip { name: "run".into(), duration: 3.25, channels: vec![] },
+            Clip { name: "run".into(), duration: 3.25, channels: vec![], events: Vec::new() },
         ]
     }
 
@@ -1377,7 +1440,6 @@ mod tests {
         let clips = test_clips();
         let bytes = write_skeleton_bytes(&skel, &clips).unwrap();
         let (read_skel, read_clips) = read_skeleton_bytes(&bytes).unwrap();
-
         assert_eq!(read_skel.name, "лис");
         assert_eq!(read_skel.parents, skel.parents);
         assert_eq!(read_skel.names, skel.names);
@@ -1401,6 +1463,7 @@ mod tests {
         for (rc, oc) in read_clips.iter().zip(&clips) {
             assert_eq!(rc.name, oc.name);
             assert_eq!(rc.duration.to_bits(), oc.duration.to_bits());
+            assert_eq!(rc.events, oc.events, "события клипа бит-в-бит");
             assert_eq!(rc.channels.len(), oc.channels.len());
             for (a, b) in rc.channels.iter().zip(&oc.channels) {
                 assert_eq!(a.joint, b.joint);
@@ -1431,6 +1494,31 @@ mod tests {
         }
     }
 
+    /// Событие с битым индексом клипа — ошибка чтения, а не паника.
+    #[test]
+    fn events_invalid_clip_index_rejected() {
+        let mut w = BinWriter::new();
+        w.u32(1);
+        w.u32(99);
+        w.str("x");
+        w.f32(0.0);
+        w.f32(0.0);
+        w.str("");
+        let err = parse_events(&w.out, 2).unwrap_err();
+        assert!(err.contains("клип 99"), "{err}");
+    }
+
+    /// Файл без блока EVNT (старые .gesk) читается — события пустые.
+    #[test]
+    fn skeleton_without_events_reads() {
+        let skel = test_skeleton();
+        let mut clips = test_clips();
+        clips[0].events.clear();
+        let bytes = write_skeleton_bytes(&skel, &clips).unwrap();
+        let (_, read_clips) = read_skeleton_bytes(&bytes).unwrap();
+        assert!(read_clips.iter().all(|c| c.events.is_empty()));
+    }
+
     #[test]
     fn joint_overflow_is_rejected_on_write() {
         let skel = Skeleton {
@@ -1450,6 +1538,7 @@ mod tests {
         let clips = vec![Clip {
             name: "битый".into(),
             duration: 1.0,
+            events: Vec::new(),
             channels: vec![Channel {
                 joint: 9,
                 target: ChannelTarget::Translation,

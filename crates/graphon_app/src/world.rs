@@ -1,12 +1,12 @@
 //! Игровой мир graphon_app: тест-сцена фазы 1 и extract-снапшот.
 //! Симуляция ничего не знает о GPU — рендер получает только `extract()`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3, vec3};
 
-use graphon_render::anim::{AnimationController, LayeredAnimator};
+use graphon_render::anim::{AnimEventFired, AnimationController, LayeredAnimator};
 use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
@@ -473,6 +473,11 @@ pub struct World {
     /// разреженно — только для мешей со скином. Палитру кадра собирает
     /// extract() по этим контроллерам.
     pub animators: Vec<Animator>,
+    /// Шина анимационных событий кадра (этап 30b): заполняется в update
+    /// из слоёв аниматоров, живёт до следующего кадра; читают поведения.
+    pub anim_events: Vec<AnimEventFired>,
+    /// Журнал последних событий для панели «Анимация» (мир-время, событие).
+    pub anim_event_log: VecDeque<(f32, AnimEventFired)>,
     /// Индекс прыгающего куба — по имени из сцены ([`HOPPER_NAME`]); None,
     /// если сцена без прыгуна: анимации нет, update не паникует.
     pub(crate) hopper_index: Option<usize>,

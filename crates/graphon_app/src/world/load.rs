@@ -248,6 +248,8 @@ impl World {
             scene_version: 0,
             instances,
             animators: Vec::new(),
+            anim_events: Vec::new(),
+            anim_event_log: VecDeque::new(),
             lights: scene.to_point_lights(),
             // Солнце и приглушённый заполняющий свет — часть сцены
             // (баланс и комментарии — в scene.rs::demo).

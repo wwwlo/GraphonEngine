@@ -42,12 +42,20 @@ impl World {
             obj.instance.transform = t;
         }
         // Скелетные аниматоры (этап 13d): время клипов и фейдов. borrow:
-        // animators и meshes — разные поля.
+        // animators и meshes — разные поля. События слоёв (30b) — в шину
+        // кадра и журнал панели; тики поведений ниже по кадру их видят.
+        let mut frame_anim_events: Vec<AnimEventFired> = Vec::new();
         for animator in &mut self.animators {
             if let Some(skin) = self.meshes.skin_of(animator.mesh) {
                 animator.controller.update(&skin.clips, dt);
+                frame_anim_events.extend(animator.controller.take_events());
             }
         }
+        self.anim_events = frame_anim_events;
+        for ev in &self.anim_events {
+            self.anim_event_log.push_front((self.time_s, ev.clone()));
+        }
+        self.anim_event_log.truncate(32);
         // Частицы (этап 17): матрицы эмиттеров (attach-хозяин × локальный
         // offset), базис камеры кадра — и шаг симуляции в кадр снапшота.
         // Флаг выключает и симуляцию, и рендер (кадр пуст).
