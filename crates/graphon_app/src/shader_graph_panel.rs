@@ -185,9 +185,14 @@ fn pin_info(t: SgType) -> PinInfo {
 
 /// Тип выхода ноды (для окраски пина; полиморфные — скаляр).
 fn out_type(node: &SgNode, port: u32) -> SgType {
-    match node.kind {
+    match &node.kind {
         SgNodeKind::ConstantScalar { .. } => SgType::Scalar,
         SgNodeKind::ConstantColor { .. } => SgType::Vec3,
+        SgNodeKind::ConstantVec2 { .. } => SgType::Vec2,
+        // Ширина выхода свизла = длина маски (валидность — на кодогене).
+        SgNodeKind::Swizzle { mask } => {
+            SgType::from_width(mask.chars().filter(|c| c.is_ascii_alphabetic()).count().max(1))
+        }
         _ => node.kind.outputs().get(port as usize).copied().unwrap_or(SgType::Scalar),
     }
 }
@@ -300,6 +305,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     | SgNodeKind::ParamTexture { .. } => ["rgb", "a"][pin.id.output as usize % 2],
                     SgNodeKind::SplitVec2 => ["x", "y"][pin.id.output as usize % 2],
                     SgNodeKind::SplitVec3 => ["x", "y", "z"][pin.id.output as usize % 3],
+                    SgNodeKind::SplitVec4 => ["x", "y", "z", "w"][pin.id.output as usize % 4],
                     // SG12: у цикла — результат и индекс; у огня — данные.
                     SgNodeKind::Loop { .. } => ["out", "i"][pin.id.output as usize % 2],
                     SgNodeKind::PointLightByIndex => {
@@ -323,6 +329,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 | SgNodeKind::ConstantTexture { .. }
                 | SgNodeKind::Loop { .. }
                 | SgNodeKind::Compare { .. }
+                | SgNodeKind::Swizzle { .. }
         )
     }
 
@@ -379,6 +386,21 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                         }
                     });
             }
+            SgNodeKind::Swizzle { mask } => {
+                // Маска свизла (SG13c): 1–4 символа xyzw; каждый индекс
+                // обязан быть в пределах ширины входа — это кодоген знает
+                // точнее, здесь только форма.
+                ui.add_sized([72.0, 18.0], egui::TextEdit::singleline(mask).hint_text("xyz"));
+                let ok = !mask.is_empty()
+                    && mask.chars().count() <= 4
+                    && mask.chars().all(|c| matches!(c, 'x' | 'y' | 'z' | 'w'));
+                if !ok {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
+                        "маска: 1–4 символа xyzw",
+                    );
+                }
+            }
             SgNodeKind::Compare { op } => {
                 // Операция сравнения (SG13b).
                 egui::ComboBox::from_id_salt(("sg_cmp", node_id))
@@ -404,7 +426,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     /// входы полиморфных нод принимают любой тип. Один вход — одно ребро
     /// (прежние вытесняются).
     fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<SgNode>) {
-        let (want, target_poly) = match snarl.get_node(to.id.node) {
+        let (want, target_poly, target_swizzle) = match snarl.get_node(to.id.node) {
             Some(n) => (
                 n.kind
                     .inputs()
@@ -412,6 +434,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     .map(|p: &SgPort| p.ty)
                     .unwrap_or(SgType::Scalar),
                 is_polymorphic(&n.kind),
+                matches!(n.kind, SgNodeKind::Swizzle { .. }),
             ),
             None => return,
         };
@@ -420,9 +443,12 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             .map(|n| out_type(n, from.id.output as u32))
             .unwrap_or(SgType::Scalar);
         // Bool со float не смешивается вовсе (SG13b): даже на полиморфный
-        // вход — иначе кодоген дал бы vecNf(bool).
+        // вход — иначе кодоген дал бы vecNf(bool). Свизл принимает любой
+        // float-вектор (объявлен vec2 ради дефолта).
         let compatible = if got.is_bool() || want.is_bool() {
             got == want
+        } else if target_swizzle {
+            matches!(got, SgType::Vec2 | SgType::Vec3 | SgType::Vec4)
         } else {
             target_poly || got == want || got == SgType::Scalar || want == SgType::Scalar
         };
@@ -551,7 +577,11 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::TangentNormalToWorld,
                 SgNodeKind::SplitVec2,
                 SgNodeKind::SplitVec3,
+                SgNodeKind::SplitVec4,
+                SgNodeKind::CombineVec2,
                 SgNodeKind::CombineVec3,
+                SgNodeKind::CombineVec4,
+                SgNodeKind::Swizzle { mask: "xyz".to_string() },
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -562,6 +592,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             for k in [
                 SgNodeKind::ConstantScalar { value: 0.5 },
                 SgNodeKind::ConstantColor { value: [1.0, 1.0, 1.0] },
+                SgNodeKind::ConstantVec2 { value: [0.0, 0.0] },
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);

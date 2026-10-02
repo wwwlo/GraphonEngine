@@ -143,7 +143,8 @@ impl SgType {
         }
     }
 
-    fn from_width(w: usize) -> SgType {
+    /// Float-тип по ширине (bool-семейство им не порождается).
+    pub fn from_width(w: usize) -> SgType {
         match w {
             1 => SgType::Scalar,
             2 => SgType::Vec2,
@@ -380,6 +381,11 @@ pub enum SgNodeKind {
     ConstantColor {
         value: [f32; 3],
     },
+    /// vec2-константа (SG13c): инлайнится vec2f(a, b) — скорость, масштабы,
+    /// UV-сдвиги.
+    ConstantVec2 {
+        value: [f32; 2],
+    },
 
     // ── Арифметика (все входы одного типа либо скаляр — сплат) ──
     Add,
@@ -529,8 +535,20 @@ pub enum SgNodeKind {
     SplitVec2,
     /// vec3 → три скаляра x, y, z.
     SplitVec3,
+    /// vec4 → четыре скаляра x, y, z, w (SG13c).
+    SplitVec4,
     /// Три скаляра → vec3.
     CombineVec3,
+    /// Два скаляра → vec2 (SG13c).
+    CombineVec2,
+    /// Четыре скаляра → vec4 (SG13c).
+    CombineVec4,
+    /// Свизл (SG13c): произвольная маска компонент («zyx», «xy», «xyx» —
+    /// hash12 требует именно повторные маски). Вход vec2/3/4, выход —
+    /// ширина маски; валидация маски — на кодогене ([`SgError::BadSwizzle`]).
+    Swizzle {
+        mask: String,
+    },
 
     // ── Параметры графа (SG8) ──
     /// Скалярный параметр: чтение из uniform-страницы кадра
@@ -587,6 +605,7 @@ impl SgNodeKind {
             SgNodeKind::SceneDepth => "Глубина (линейная)",
             SgNodeKind::ConstantScalar { .. } => "Число",
             SgNodeKind::ConstantColor { .. } => "Цвет",
+            SgNodeKind::ConstantVec2 { .. } => "Vec2",
             SgNodeKind::Add => "Сложить",
             SgNodeKind::Subtract => "Вычесть",
             SgNodeKind::Multiply => "Умножить",
@@ -649,7 +668,11 @@ impl SgNodeKind {
             SgNodeKind::Loop { .. } => "Цикл (свёртка)",
             SgNodeKind::SplitVec2 => "Разобрать vec2",
             SgNodeKind::SplitVec3 => "Разобрать vec3",
+            SgNodeKind::SplitVec4 => "Разобрать vec4",
             SgNodeKind::CombineVec3 => "Собрать vec3",
+            SgNodeKind::CombineVec2 => "Собрать vec2",
+            SgNodeKind::CombineVec4 => "Собрать vec4",
+            SgNodeKind::Swizzle { .. } => "Свизл",
             SgNodeKind::ParamScalar { .. } => "Параметр (число)",
             SgNodeKind::ParamColor { .. } => "Параметр (цвет)",
             SgNodeKind::ParamTexture { .. } => "Параметр (текстура)",
@@ -820,11 +843,33 @@ impl SgNodeKind {
                 default: "vec2f(0.0)",
             }],
             SgNodeKind::SplitVec3 => VEC3_IN,
+            SgNodeKind::SplitVec4 => &[SgPort {
+                name: "v",
+                ty: SgType::Vec4,
+                default: "vec4f(0.0)",
+            }],
             SgNodeKind::CombineVec3 => &[
                 SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
                 SgPort { name: "y", ty: SgType::Scalar, default: "0.0" },
                 SgPort { name: "z", ty: SgType::Scalar, default: "0.0" },
             ],
+            SgNodeKind::CombineVec2 => &[
+                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "y", ty: SgType::Scalar, default: "0.0" },
+            ],
+            SgNodeKind::CombineVec4 => &[
+                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "y", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "z", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "w", ty: SgType::Scalar, default: "0.0" },
+            ],
+            // Вход свизла — vec2/3/4; объявлен vec2 (частый кейс — UV),
+            // панель пускает vec3/vec4 мимо строгой таблицы.
+            SgNodeKind::Swizzle { .. } => &[SgPort {
+                name: "v",
+                ty: SgType::Vec2,
+                default: "vec2f(0.0)",
+            }],
             SgNodeKind::ParamTexture { .. } => &[SgPort {
                 name: "uv",
                 ty: SgType::Vec2,
@@ -879,7 +924,15 @@ impl SgNodeKind {
             SgNodeKind::SceneDepth => &[SgType::Scalar],
             SgNodeKind::SplitVec2 => &[SgType::Scalar, SgType::Scalar],
             SgNodeKind::SplitVec3 => &[SgType::Scalar, SgType::Scalar, SgType::Scalar],
+            SgNodeKind::SplitVec4 => &[
+                SgType::Scalar,
+                SgType::Scalar,
+                SgType::Scalar,
+                SgType::Scalar,
+            ],
             SgNodeKind::CombineVec3 => &[SgType::Vec3],
+            SgNodeKind::CombineVec2 => &[SgType::Vec2],
+            SgNodeKind::CombineVec4 => &[SgType::Vec4],
             SgNodeKind::Cross => &[SgType::Vec3],
             SgNodeKind::TangentNormalToWorld => &[SgType::Vec3],
             SgNodeKind::SunDirection
@@ -905,6 +958,7 @@ impl SgNodeKind {
             SgNodeKind::ParamTexture { .. } => &[SgType::Vec3, SgType::Scalar],
             SgNodeKind::ConstantScalar { .. } => &[],
             SgNodeKind::ConstantColor { .. } => &[],
+            SgNodeKind::ConstantVec2 { .. } => &[],
             SgNodeKind::SurfaceOutput => &[],
             SgNodeKind::GlassOutput => &[],
             SgNodeKind::PostOutput => &[],
@@ -917,7 +971,9 @@ impl SgNodeKind {
     /// выход (инлайнятся литералом, без let — потому outputs() пуст).
     pub fn output_count(&self) -> usize {
         match self {
-            SgNodeKind::ConstantScalar { .. } | SgNodeKind::ConstantColor { .. } => 1,
+            SgNodeKind::ConstantScalar { .. }
+            | SgNodeKind::ConstantColor { .. }
+            | SgNodeKind::ConstantVec2 { .. } => 1,
             _ => self.outputs().len(),
         }
     }
@@ -1006,6 +1062,11 @@ impl SgNodeKind {
                 fmt_f32(value[1]),
                 fmt_f32(value[2])
             ),
+            SgNodeKind::ConstantVec2 { value } => format!(
+                "vec2f({}, {})",
+                fmt_f32(value[0]),
+                fmt_f32(value[1])
+            ),
             _ => return None,
         })
     }
@@ -1084,7 +1145,12 @@ impl SgNodeKind {
             }
             SgNodeKind::SplitVec2 => format!("{}.{}", ins[0], ["x", "y"][out]),
             SgNodeKind::SplitVec3 => format!("{}.{}", ins[0], ["x", "y", "z"][out]),
+            SgNodeKind::SplitVec4 => format!("{}.{}", ins[0], ["x", "y", "z", "w"][out]),
+            SgNodeKind::CombineVec2 => format!("vec2f({}, {})", ins[0], ins[1]),
             SgNodeKind::CombineVec3 => format!("vec3f({}, {}, {})", ins[0], ins[1], ins[2]),
+            SgNodeKind::CombineVec4 => {
+                format!("vec4f({}, {}, {}, {})", ins[0], ins[1], ins[2], ins[3])
+            }
             _ => return None,
         })
     }
@@ -1317,6 +1383,9 @@ pub enum SgError {
     LoopIndexLeak { node: u64, loop_node: u64 },
     /// Вложенный Loop в теле другого Loop (SG12, не поддерживается в v1).
     LoopNested { node: u64 },
+    /// Свизл (SG13c): маска не из xyzw / длиннее 4 / компонента за шириной
+    /// входа.
+    BadSwizzle { node: u64, mask: String, reason: String },
 }
 
 impl fmt::Display for SgError {
@@ -1353,6 +1422,9 @@ impl fmt::Display for SgError {
             ),
             SgError::LoopNested { node } => {
                 write!(f, "узел {node}: вложенный цикл в теле другого цикла")
+            }
+            SgError::BadSwizzle { node, mask, reason } => {
+                write!(f, "узел {node}: свизл «{mask}»: {reason}")
             }
         }
     }
@@ -1835,6 +1907,9 @@ impl<'g> Codegen<'g> {
                 SgNodeKind::ConstantColor { value } if value.iter().any(|v| !v.is_finite()) => {
                     return Err(SgError::BadConstant { node: id });
                 }
+                SgNodeKind::ConstantVec2 { value } if value.iter().any(|v| !v.is_finite()) => {
+                    return Err(SgError::BadConstant { node: id });
+                }
                 SgNodeKind::ParamScalar { name } => {
                     Self::check_param(params, id, name, SgParamType::Scalar)?;
                 }
@@ -1937,6 +2012,7 @@ impl<'g> Codegen<'g> {
             // Константы: тип из вида (инлайнятся без let).
             SgNodeKind::ConstantScalar { .. } => SgType::Scalar,
             SgNodeKind::ConstantColor { .. } => SgType::Vec3,
+            SgNodeKind::ConstantVec2 { .. } => SgType::Vec2,
             // Полиморфная арифметика/функции: доминирующий тип входов.
             // SG11b: тип переключателя — тип ВЫБРАННОЙ ветки (мёртвая не
             // считается).
@@ -1967,6 +2043,11 @@ impl<'g> Codegen<'g> {
             }
             SgNodeKind::Not => self.input_type(id, 0, &node.kind.inputs()[0]),
             SgNodeKind::Any | SgNodeKind::All => SgType::Bool,
+            // Свизл (SG13c): ширина выхода = длина маски (валидность маски —
+            // в out_expr; здесь только ширина, битые маски дают Scalar).
+            SgNodeKind::Swizzle { mask } => {
+                SgType::from_width(mask.chars().filter(|c| c.is_ascii_alphabetic()).count().max(1))
+            }
             // SG12: у Loop out = доминирующий тип init/body (index — скаляр).
             SgNodeKind::Loop { .. } => {
                 if port == 0 {
@@ -2049,6 +2130,9 @@ impl<'g> Codegen<'g> {
                 fmt_f32(value[1]),
                 fmt_f32(value[2])
             ),
+            SgNodeKind::ConstantVec2 { value } => {
+                format!("vec2f({}, {})", fmt_f32(value[0]), fmt_f32(value[1]))
+            }
             SgNodeKind::Loop { .. } if e.from_port == 1 => {
                 let n = e.from_node;
                 format!("f32(sg{n}_i)")
@@ -2280,6 +2364,10 @@ impl<'g> Codegen<'g> {
                     format!("all({x})")
                 });
             }
+            SgNodeKind::Swizzle { mask } => {
+                validate_swizzle(id, mask, self.input_type(id, 0, &node.kind.inputs()[0]))?;
+                return Ok(format!("{}.{}", self.raw_input(id, 0)?, mask));
+            }
             _ => {}
         }
         let poly = self.is_polymorphic(&node.kind);
@@ -2432,6 +2520,48 @@ fn node_inputs_all_ready(
         }
     }
     true
+}
+
+/// Валидация маски свизла (SG13c): 1–4 символа xyzw, каждый индекс внутри
+/// ширины входа; вход — float-вектор (свизл bool в словарь не включён).
+fn validate_swizzle(node: u64, mask: &str, input: SgType) -> Result<(), SgError> {
+    let bad = |reason: &str| {
+        Err(SgError::BadSwizzle {
+            node,
+            mask: mask.to_string(),
+            reason: reason.to_string(),
+        })
+    };
+    if input.is_bool() {
+        return bad("вход — булев, свизл определён для float-векторов");
+    }
+    if input.width() == 1 {
+        return bad("вход — скаляр, свизлить нечего");
+    }
+    if mask.is_empty() || mask.len() > 4 {
+        return bad("маска — от 1 до 4 символов");
+    }
+    for c in mask.chars() {
+        let idx = match c {
+            'x' => 0,
+            'y' => 1,
+            'z' => 2,
+            'w' => 3,
+            _ => return bad("символы маски — только x/y/z/w"),
+        };
+        if idx >= input.width() {
+            return Err(SgError::BadSwizzle {
+                node,
+                mask: mask.to_string(),
+                reason: format!(
+                    "компонента '{}' за шириной входа {}",
+                    c,
+                    input.wgsl_name()
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 // ─── Валидация сгенерированного WGSL (naga) ──────────────────────────────
@@ -2828,6 +2958,87 @@ mod tests {
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)),
             Err(SgError::TypeMismatch { node: 4, port: "x", .. })
+        ));
+    }
+
+    /// SG13c: векторы — свизл с повторной маской (hash12-стиль), vec2/vec4
+    /// константы инлайнятся, Combine/Split четвёртой ширины работают.
+    #[test]
+    fn sg13c_vector_nodes_codegen_validates() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "sg13c".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+                n(2, 0.0, 0.0, SgNodeKind::Swizzle { mask: "zyx".into() }),
+                n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                n(4, 0.0, 0.0, SgNodeKind::ConstantVec2 { value: [0.5, 2.0] }),
+                n(5, 0.0, 0.0, SgNodeKind::SplitVec2),
+                n(6, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+                n(7, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+                n(8, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 3.0 }),
+                n(9, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 4.0 }),
+                n(10, 0.0, 0.0, SgNodeKind::CombineVec4),
+                n(11, 0.0, 0.0, SgNodeKind::SplitVec4),
+                n(12, 0.0, 0.0, SgNodeKind::Time),
+                n(13, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 8.0 }),
+                n(14, 0.0, 0.0, SgNodeKind::CombineVec2),
+                n(15, 0.0, 0.0, SgNodeKind::SplitVec2),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(2, 0, 3, 0), // base_color = albedo.zyx
+                e(4, 0, 5, 0),
+                e(5, 1, 3, 1), // roughness = vec2(0.5, 2.0).y
+                e(6, 0, 10, 0),
+                e(7, 0, 10, 1),
+                e(8, 0, 10, 2),
+                e(9, 0, 10, 3),
+                e(10, 0, 11, 0),
+                e(11, 3, 3, 2), // metallic = vec4(1,2,3,4).w
+                e(12, 0, 14, 0),
+                e(13, 0, 14, 1),
+                e(14, 0, 15, 0),
+                e(15, 1, 3, 5), // custom_lighting = vec2(t, 8).y
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg2_0 = sg1_0.zyx;"));
+        // Константы инлайнятся без let — прямо в точке использования.
+        assert!(src.contains("vec2f(0.5, 2.0).y"));
+        assert!(src.contains("let sg10_0 = vec4f(1.0, 2.0, 3.0, 4.0);"));
+        assert!(src.contains("let sg14_0 = vec2f(sg12_0, 8.0);"));
+    }
+
+    /// SG13c: битая маска свизла — BadSwizzle (не мусорный WGSL):
+    /// неизвестный символ и компонента за шириной входа.
+    #[test]
+    fn sg13c_bad_swizzle_is_error() {
+        let mk = |mask: &str| ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "swizzle".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::Uv),
+                n(2, 0.0, 0.0, SgNodeKind::Swizzle { mask: mask.into() }),
+                n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(2, 0, 3, 3), // emissive vec3… ширина маски проверит кодоген
+            ],
+        };
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&mk("zza"))),
+            Err(SgError::BadSwizzle { mask, .. }) if mask == "zza"
+        ));
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&mk("z"))),
+            Err(SgError::BadSwizzle { mask, .. }) if mask == "z"
         ));
     }
 
