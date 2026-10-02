@@ -25,7 +25,7 @@ impl World {
             match skin.clips.iter().position(|c| c.name.eq_ignore_ascii_case(name)) {
                 Some(idx) => {
                     animator.controller.stop_all(0.0);
-                    animator.controller.play(idx, 0.0);
+                    animator.controller.play_on(0, idx, 0.0);
                 }
                 None => log::warn!("GRAPHON_ANIM_CLIP «{name}»: клип не найден"),
             }
@@ -37,11 +37,7 @@ impl World {
     pub fn seek_anim(&mut self, t: f32) {
         for animator in &mut self.animators {
             let Some(skin) = self.meshes.skin_of(animator.mesh) else { continue };
-            let indices: Vec<usize> =
-                animator.controller.active_clips().iter().map(|c| c.clip).collect();
-            for idx in indices {
-                animator.controller.set_time(idx, t);
-            }
+            animator.controller.seek(t);
             animator.controller.update(&skin.clips, 0.0);
         }
     }
@@ -56,20 +52,23 @@ impl World {
             .collect()
     }
 
-    /// Контроллер аниматора инстанса (панель «Анимация»).
+    /// Контроллер базового слоя инстанса (панель «Анимация», этап 30a).
     pub fn animator_mut(&mut self, instance: usize) -> Option<&mut AnimationController> {
-        self.animators
+        let animator = self
+            .animators
             .iter_mut()
-            .find(|a| a.instance == instance)
-            .map(|a| &mut a.controller)
+            .find(|a| a.instance == instance)?;
+        animator.controller.layer_mut(0).map(|l| &mut l.controller)
     }
 
-    /// Панель: играть клип (прочие активные гасятся с тем же фейдом).
+    /// Панель: играть клип на базовом слое (прочие активные НА БАЗОВОМ
+    /// слое гасятся с тем же фейдом; верхние слои не трогаются).
     pub fn play_clip(&mut self, instance: usize, clip: usize, fade: f32) {
         let Some(animator) = self.animators.iter_mut().find(|a| a.instance == instance) else {
             return;
         };
-        let others: Vec<usize> = animator
+        let Some(base) = animator.controller.layer_mut(0) else { return };
+        let others: Vec<usize> = base
             .controller
             .active_clips()
             .iter()
@@ -77,15 +76,15 @@ impl World {
             .filter(|&c| c != clip)
             .collect();
         for from in others {
-            animator.controller.stop(from, fade);
+            base.controller.stop(from, fade);
         }
-        animator.controller.play(clip, fade);
+        base.controller.play(clip, fade);
     }
 
-    /// Панель: погасить клип.
+    /// Панель: погасить клип везде, где он играет.
     pub fn stop_clip(&mut self, instance: usize, clip: usize, fade: f32) {
         if let Some(animator) = self.animators.iter_mut().find(|a| a.instance == instance) {
-            animator.controller.stop(clip, fade);
+            animator.controller.stop_clip_everywhere(clip, fade);
         }
     }
 }

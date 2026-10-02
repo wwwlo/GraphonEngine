@@ -284,18 +284,19 @@ impl World {
                 log::warn!("инстанс «{}»: {e}", inst.name);
             }
         }
-        // Аниматоры скин-объектов (этап 13d): после спавна префабов, чтобы
-        // инстансы из префабов тоже попали. Старт — первый клип с мягким
-        // входом; GRAPHON_ANIM_CLIP / GRAPHON_ANIM переопределяют в new().
+        // Аниматоры скин-объектов (этап 13d, слои — этап 30a): после спавна
+        // префабов, чтобы инстансы из префабов тоже попали. Старт — первый
+        // клип базового слоя с мягким входом; GRAPHON_ANIM_CLIP /
+        // GRAPHON_ANIM переопределяют в new().
         world.animators = world
             .instances
             .iter()
             .enumerate()
             .filter_map(|(i, o)| {
                 let skin = world.meshes.skin_of(o.instance.mesh)?;
-                let mut controller = AnimationController::new(skin.skeleton.rest_local.clone());
+                let mut controller = LayeredAnimator::new(skin.skeleton.rest_local.clone());
                 if !skin.clips.is_empty() {
-                    controller.play(0, 0.5);
+                    controller.play_on(0, 0, 0.5);
                 }
                 Some(Animator { instance: i, mesh: o.instance.mesh, controller })
             })

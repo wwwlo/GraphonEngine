@@ -1,10 +1,13 @@
-//! Скелетная анимация (этап 13): скелет, клипы glTF, сэмплер и контроллер
-//! с fadeIn/fadeOut/crossFadeTo.
+//! Скелетная анимация (этап 13, слои — этап 30): скелет, клипы glTF,
+//! сэмплер, контроллер с fadeIn/fadeOut/crossFadeTo и слои аниматора.
 //!
 //! Чистая CPU-логика без GPU — тестируется без wgpu (конвенция проекта).
-//! Модель — «плоский стек кроссфейдов» (как легаси-Animation Unity и
-//! three.js AnimationMixer): список активных клипов с весами, вход/выход —
-//! анимация веса по кривой, смешивание — нормированная сумма поз.
+//! Модель — «плоский стек кроссфейдов» на слой (как легаси-Animation Unity
+//! и three.js AnimationMixer): список активных клипов с весами, вход/выход —
+//! анимация веса по кривой, смешивание — нормированная сумма поз. Слои
+//! ([`LayeredAnimator`], аналог CryAnimation) сливаются снизу вверх:
+//! верхний слой перезаписывает каналы нижних по своим джойнтам либо
+//! прибавляется аддитивно.
 //!
 //! Стык с рендером — палитра joint-матриц `skin = model · inverse_bind`
 //! (этап 13c): её считает [`AnimationController::evaluate`], мир кладёт в
@@ -392,7 +395,14 @@ impl AnimationController {
     /// скиннинга. Без клипов с весом — бинд-поза (при rest-инверсах даёт
     /// единичную палитру: меш выглядит как авторский).
     pub fn evaluate(&self, clips: &[Clip], skeleton: &Skeleton, out_skin: &mut Vec<Mat4>) {
-        let n = skeleton.num_joints();
+        let local = self.evaluate_local(clips, skeleton.num_joints());
+        *out_skin = skeleton.skin_matrices(&local);
+    }
+
+    /// Локальная поза стека (без палитры): rest + нормированная сумма
+    /// активных клипов, длина = `num_joints`. Её сливает [`LayeredAnimator`].
+    pub fn evaluate_local(&self, clips: &[Clip], num_joints: usize) -> Vec<LocalTransform> {
+        let n = num_joints;
         let mut local = self.rest.clone();
         local.resize(n, LocalTransform::default());
 
@@ -437,8 +447,315 @@ impl AnimationController {
                 };
             }
         }
-        *out_skin = skeleton.skin_matrices(&local);
+        local
     }
+}
+
+// ── Слои (этап 30a) ─────────────────────────────────────────────────────
+//
+// Аналог CryAnimation: у инстанса N слоёв, каждый — независимая очередь
+// кроссфейдов (`AnimationController`); верхний слой перезаписывает каналы
+// нижних только по своим джойнтам (семантика allowMultilayerAnim из
+// CryCharAnimationParams: «higher layers overwrite the channels on lower
+// layers»). Джойнты слоя = объединение каналов его играющих клипов.
+
+/// Кап слоёв на аниматор (0 = база, полнотелая локомоция; 1+ = верх
+/// тела/оверлеи). Больше четырёх редактор не даёт создать.
+pub const MAX_ANIM_LAYERS: usize = 4;
+
+/// Как слой сочетается с результатом нижних.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerMode {
+    /// Перезапись: по своим джойнтам слой заменяет позу нижних
+    /// (`lerp` по весу слоя). Режим базы.
+    Overwrite,
+    /// Аддитив: прибавка смещения от rest-позы (позиция/масштаб — линейно,
+    /// поворот — дельта-кватернион поверх текущего).
+    Additive,
+}
+
+/// Слой аниматора: очередь клипов + вес и режим слияния.
+#[derive(Clone, Debug)]
+pub struct AnimLayer {
+    pub controller: AnimationController,
+    pub weight: f32,
+    pub mode: LayerMode,
+}
+
+/// Отложенный старт: ждать, пока активный клип слоя пройдёт нормированную
+/// фазу (упрощённый CryEngine CA_START_AT_KEYTIME — переходы локомоции
+/// «шаг в шаг»).
+#[derive(Clone, Copy, Debug)]
+struct PendingStart {
+    layer: usize,
+    clip: usize,
+    phase: f32,
+    fade: f32,
+}
+
+/// Аниматор инстанса: слои снизу вверх. Слой 0 — база (создаётся всегда,
+/// не удаляется). Один слой с весом 1 в режиме Overwrite = прежний плоский
+/// стек бит-в-бит.
+#[derive(Clone, Debug)]
+pub struct LayeredAnimator {
+    layers: Vec<AnimLayer>,
+    rest: Vec<LocalTransform>,
+    pending: Vec<PendingStart>,
+}
+
+impl LayeredAnimator {
+    pub fn new(rest: Vec<LocalTransform>) -> Self {
+        let base = AnimLayer {
+            controller: AnimationController::new(rest.clone()),
+            weight: 1.0,
+            mode: LayerMode::Overwrite,
+        };
+        LayeredAnimator { layers: vec![base], rest, pending: Vec::new() }
+    }
+
+    pub fn layers(&self) -> &[AnimLayer] {
+        &self.layers
+    }
+
+    pub fn layer(&self, i: usize) -> Option<&AnimLayer> {
+        self.layers.get(i)
+    }
+
+    pub fn layer_mut(&mut self, i: usize) -> Option<&mut AnimLayer> {
+        self.layers.get_mut(i)
+    }
+
+    /// Новый слой сверху; `Some(индекс)` или None при капе
+    /// [`MAX_ANIM_LAYERS`].
+    pub fn add_layer(&mut self, mode: LayerMode, weight: f32) -> Option<usize> {
+        if self.layers.len() >= MAX_ANIM_LAYERS {
+            return None;
+        }
+        let controller = AnimationController::new(self.rest.clone());
+        self.layers.push(AnimLayer { controller, weight: weight.clamp(0.0, 1.0), mode });
+        Some(self.layers.len() - 1)
+    }
+
+    /// Удаляет слой; слой 0 (база) удалить нельзя — no-op.
+    pub fn remove_layer(&mut self, i: usize) {
+        if i > 0 && i < self.layers.len() {
+            self.pending.retain(|p| p.layer != i);
+            self.layers.remove(i);
+        }
+    }
+
+    /// Играет клип на слое (индексы вне диапазона игнорируются).
+    pub fn play_on(&mut self, layer: usize, clip: usize, fade_in: f32) {
+        if let Some(l) = self.layers.get_mut(layer) {
+            l.controller.play(clip, fade_in);
+        }
+    }
+
+    /// Гасит клип на слое.
+    pub fn stop_on(&mut self, layer: usize, clip: usize, fade_out: f32) {
+        if let Some(l) = self.layers.get_mut(layer) {
+            l.controller.stop(clip, fade_out);
+        }
+    }
+
+    /// Гасит всю очередь слоя.
+    pub fn stop_layer(&mut self, layer: usize, fade_out: f32) {
+        if let Some(l) = self.layers.get_mut(layer) {
+            l.controller.stop_all(fade_out);
+        }
+    }
+
+    /// Гасит все слои (сброс, GRAPHON_ANIM=0).
+    pub fn stop_all(&mut self, fade_out: f32) {
+        for l in &mut self.layers {
+            l.controller.stop_all(fade_out);
+        }
+        self.pending.clear();
+    }
+
+    /// Гасит клип везде, где он играет (поиск по всем слоям).
+    pub fn stop_clip_everywhere(&mut self, clip: usize, fade_out: f32) {
+        for l in &mut self.layers {
+            l.controller.stop(clip, fade_out);
+        }
+        self.pending.retain(|p| p.clip != clip);
+    }
+
+    pub fn set_layer_weight(&mut self, layer: usize, weight: f32) {
+        if let Some(l) = self.layers.get_mut(layer) {
+            l.weight = weight.clamp(0.0, 1.0);
+        }
+    }
+
+    pub fn set_layer_mode(&mut self, layer: usize, mode: LayerMode) {
+        if let Some(l) = self.layers.get_mut(layer) {
+            l.mode = mode;
+        }
+    }
+
+    /// Отложенный старт клипа на слое: как только верхний активный клип
+    /// слоя проходит нормированную фазу `phase` (0..1), клип входит с
+    /// фейдом. Активных клипов нет — старт немедленный.
+    pub fn start_at_phase(&mut self, layer: usize, clip: usize, phase: f32, fade: f32) {
+        if layer >= self.layers.len() {
+            return;
+        }
+        self.pending.push(PendingStart { layer, clip, phase: phase.clamp(0.0, 1.0), fade });
+    }
+
+    /// Детерминированная поза (фототесты): время всех активных клипов всех
+    /// слоёв = t.
+    pub fn seek(&mut self, t: f32) {
+        for l in &mut self.layers {
+            let indices: Vec<usize> =
+                l.controller.active_clips().iter().map(|c| c.clip).collect();
+            for idx in indices {
+                l.controller.set_time(idx, t);
+            }
+        }
+        self.pending.clear();
+    }
+
+    /// Шаг всех слоёв + сработка отложенных стартов.
+    pub fn update(&mut self, clips: &[Clip], dt: f32) {
+        // Опорные клипы отложенных стартов: верхний активный клип слоя,
+        // время до шага (нормированное) — для детекта пересечения фазы.
+        let refs: Vec<(usize, Option<(usize, f32, f32)>)> = self
+            .pending
+            .iter()
+            .map(|p| {
+                let r = self.layers.get(p.layer).and_then(|l| {
+                    l.controller
+                        .active_clips()
+                        .last()
+                        .and_then(|a| {
+                            clips.get(a.clip).map(|c| (a.clip, a.time, c.duration))
+                        })
+                });
+                (p.layer, r)
+            })
+            .collect();
+
+        for l in &mut self.layers {
+            l.controller.update(clips, dt);
+        }
+
+        let mut fire: Vec<PendingStart> = Vec::new();
+        self.pending.retain(|p| {
+            let Some((ref_clip, pre_t, dur)) = refs
+                .iter()
+                .find(|(l, _)| *l == p.layer)
+                .and_then(|(_, r)| *r)
+            else {
+                fire.push(*p); // опоры нет — старт немедленно
+                return false;
+            };
+            if dur <= 0.0 {
+                fire.push(*p);
+                return false;
+            }
+            let Some(l) = self.layers.get(p.layer) else {
+                return false; // слой удалён — старт отменён
+            };
+            let post_t = l
+                .controller
+                .active_clips()
+                .iter()
+                .find(|a| a.clip == ref_clip)
+                .map(|a| a.time);
+            let Some(post_t) = post_t else {
+                fire.push(*p); // опорный клип закончился — старт
+                return false;
+            };
+            let (pre_n, post_n) = (pre_t / dur, post_t / dur);
+            let crossed = if post_n < pre_n {
+                // wrap лупа: фаза между pre и 1 или между 0 и post
+                p.phase > pre_n || p.phase <= post_n
+            } else {
+                pre_n < p.phase && post_n >= p.phase
+            };
+            if crossed {
+                fire.push(*p);
+                return false;
+            }
+            true
+        });
+        for p in fire {
+            self.play_on(p.layer, p.clip, p.fade);
+        }
+    }
+
+    /// Полный расчёт кадра: слои снизу вверх — очередь слоя даёт локальную
+    /// позу (нормированный бленд своих клипов), слияние по покрытию слоя
+    /// (объединение джойнтов его играющих клипов).
+    pub fn evaluate(&self, clips: &[Clip], skeleton: &Skeleton, out_skin: &mut Vec<Mat4>) {
+        let n = skeleton.num_joints();
+        let mut merged = self.rest.clone();
+        merged.resize(n, LocalTransform::default());
+        // Аддитивные смещения считаются от rest, дополненного до n.
+        let mut rest_n = self.rest.clone();
+        rest_n.resize(n, LocalTransform::default());
+
+        for layer in &self.layers {
+            if layer.weight <= 1e-4 {
+                continue;
+            }
+            let pose = layer.controller.evaluate_local(clips, n);
+            let coverage = layer_coverage(layer.controller.active_clips(), clips, n);
+            let w = layer.weight;
+            for j in 0..n {
+                if !coverage[j] {
+                    continue;
+                }
+                match layer.mode {
+                    LayerMode::Overwrite => {
+                        merged[j] = lerp_local(merged[j], pose[j], w);
+                    }
+                    LayerMode::Additive => {
+                        merged[j] = add_local(merged[j], rest_n[j], pose[j], w);
+                    }
+                }
+            }
+        }
+        *out_skin = skeleton.skin_matrices(&merged);
+    }
+}
+
+/// Джойнты, которые слой реально анимирует: объединение каналов его
+/// клипов с ненулевым весом. Не покрытые джойнты слоя проваливаются к
+/// нижним.
+fn layer_coverage(active: &[ActiveClip], clips: &[Clip], n: usize) -> Vec<bool> {
+    let mut cov = vec![false; n];
+    for a in active.iter().filter(|a| a.weight > 1e-4) {
+        if let Some(clip) = clips.get(a.clip) {
+            for ch in &clip.channels {
+                let j = ch.joint as usize;
+                if j < n {
+                    cov[j] = true;
+                }
+            }
+        }
+    }
+    cov
+}
+
+/// Линейная интерполяция TRS (поворот — slerp по кратчайшей дуге).
+fn lerp_local(a: LocalTransform, b: LocalTransform, t: f32) -> LocalTransform {
+    LocalTransform { t: a.t.lerp(b.t, t), r: a.r.slerp(b.r, t), s: a.s.lerp(b.s, t) }
+}
+
+/// Аддитивная прибавка слоя: смещение от rest, умноженное на вес слоя
+/// (поворот — дельта-кватернион `pose · rest⁻¹`, подтянутый к identity
+/// при w < 1, поверх текущего результата).
+fn add_local(base: LocalTransform, rest: LocalTransform, pose: LocalTransform, w: f32) -> LocalTransform {
+    let mut out = base;
+    out.t += (pose.t - rest.t) * w;
+    let safe_rest_s = rest.s.max(Vec3::splat(1e-6));
+    let scale_mul = Vec3::ONE.lerp(pose.s / safe_rest_s, w);
+    out.s *= scale_mul;
+    let delta = Quat::IDENTITY.slerp(pose.r * rest.r.conjugate(), w);
+    out.r = (delta * out.r).normalize();
+    out
 }
 
 #[cfg(test)]
@@ -740,5 +1057,179 @@ mod tests {
         assert!((ctrl.active_clips()[0].time - 0.25).abs() < TOL);
         ctrl.stop_all(0.0);
         assert!(ctrl.active_clips().is_empty(), "мгновенный стоп удаляет клип");
+    }
+
+    // ── Слои (этап 30a) ─────────────────────────────────────────────────
+
+    /// Клип «подъём корня по Y от 0 до 2» за 1 сек (канал джойнта 0).
+    fn root_lift_clip() -> Clip {
+        Clip {
+            name: "lift".into(),
+            duration: 1.0,
+            channels: vec![Channel {
+                joint: 0,
+                target: ChannelTarget::Translation,
+                interp: Interpolation::Linear,
+                times: vec![0.0, 1.0],
+                values: ChannelValues::Vec3(vec![Vec3::ZERO, vec3(0.0, 2.0, 0.0)]),
+            }],
+        }
+    }
+
+    /// Один слой с весом 1 в Overwrite = прежний плоский стек: палитры
+    /// совпадают на каждом шаге (миграция мира бит-в-бит).
+    #[test]
+    fn layered_single_layer_matches_flat_controller() {
+        let clips = [root_lift_clip(), tip_wave_clip()];
+        let skel = two_joint_skeleton();
+        let mut flat = AnimationController::new(vec![LocalTransform::default(); 2]);
+        let mut layered = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
+        flat.play(0, 0.5);
+        layered.layer_mut(0).unwrap().controller.play(0, 0.5);
+
+        let mut fs = Vec::new();
+        let mut ls = Vec::new();
+        for step in 0..6 {
+            flat.update(&clips, 0.1);
+            layered.update(&clips, 0.1);
+            if step == 2 {
+                flat.fade_to(1, 0.5, 0.4);
+                layered.layer_mut(0).unwrap().controller.fade_to(1, 0.5, 0.4);
+            }
+            flat.evaluate(&clips, &skel, &mut fs);
+            layered.evaluate(&clips, &skel, &mut ls);
+            assert_eq!(fs.len(), ls.len());
+            assert!(
+                fs.iter().zip(&ls).all(|(a, b)| a.abs_diff_eq(*b, 1e-4)),
+                "шаг {step}: палитры разошлись"
+            );
+        }
+    }
+
+    /// Верхний слой перезаписывает ТОЛЬКО свои джойнты: корень остаётся от
+    /// базы, кончик = lerp(rest, wave, вес слоя).
+    #[test]
+    fn layer_overwrite_covers_only_animated_joints() {
+        let clips = [root_lift_clip(), tip_wave_clip()];
+        let skel = two_joint_skeleton();
+        let mut anim = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
+        anim.layer_mut(0).unwrap().controller.play(0, 0.0);
+        anim.layer_mut(0).unwrap().controller.set_time(0, 0.5); // корень +1 по Y
+
+        assert_eq!(anim.add_layer(LayerMode::Overwrite, 0.6), Some(1));
+        anim.layer_mut(1).unwrap().controller.play(1, 0.0);
+        anim.layer_mut(1).unwrap().controller.set_time(1, 1.0); // кончик 90°
+
+        let mut skin = Vec::new();
+        anim.evaluate(&clips, &skel, &mut skin);
+        // Корень — от базы без изменений (свой канал слоя 0).
+        let root = skin[0].transform_point3(Vec3::ZERO);
+        assert!(root.abs_diff_eq(vec3(0.0, 1.0, 0.0), 1e-3), "{root:?}");
+        // Кончик — перезапись с весом 0.6: lerp(rest, 90°, 0.6) = 54°.
+        let tip = skin[1].transform_point3(vec3(1.0, 0.0, 0.0));
+        let a = 0.6 * FRAC_PI_2;
+        let expected = vec3(a.cos(), 1.0 + a.sin(), 0.0);
+        assert!(tip.abs_diff_eq(expected, 1e-3), "{tip:?} vs {expected:?}");
+    }
+
+    /// Аддитивный слой прибавляет смещение от rest поверх базы.
+    #[test]
+    fn additive_layer_offsets_base() {
+        let clips = [root_lift_clip()];
+        let skel = two_joint_skeleton();
+        let mut anim = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
+        anim.layer_mut(0).unwrap().controller.play(0, 0.0);
+        anim.layer_mut(0).unwrap().controller.set_time(0, 0.5); // +1 по Y
+
+        anim.add_layer(LayerMode::Additive, 1.0);
+        anim.layer_mut(1).unwrap().controller.play(0, 0.0);
+        anim.layer_mut(1).unwrap().controller.set_time(0, 1.0); // +2 от rest
+
+        let mut skin = Vec::new();
+        anim.evaluate(&clips, &skel, &mut skin);
+        let root = skin[0].transform_point3(Vec3::ZERO);
+        assert!(root.abs_diff_eq(vec3(0.0, 3.0, 0.0), 1e-3), "{root:?}");
+
+        // Вес 0.5 — половина смещения: 1 + 1 = 2.
+        anim.set_layer_weight(1, 0.5);
+        anim.evaluate(&clips, &skel, &mut skin);
+        let root = skin[0].transform_point3(Vec3::ZERO);
+        assert!(root.abs_diff_eq(vec3(0.0, 2.0, 0.0), 1e-3), "{root:?}");
+    }
+
+    /// Слой с нулевым весом не влияет на позу.
+    #[test]
+    fn layer_weight_zero_ignores_layer() {
+        let clips = [root_lift_clip()];
+        let skel = two_joint_skeleton();
+        let mut anim = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
+        anim.layer_mut(0).unwrap().controller.play(0, 0.0);
+        anim.layer_mut(0).unwrap().controller.set_time(0, 0.5);
+
+        anim.add_layer(LayerMode::Overwrite, 0.0);
+        anim.layer_mut(1).unwrap().controller.play(0, 0.0);
+        anim.layer_mut(1).unwrap().controller.set_time(0, 1.0); // перезапись на 2
+
+        let mut with_layer = Vec::new();
+        anim.evaluate(&clips, &skel, &mut with_layer);
+        let mut flat_only = Vec::new();
+        anim.layers()[0]
+            .controller
+            .evaluate(&clips, &skel, &mut flat_only);
+        assert!(
+            with_layer.iter().zip(&flat_only).all(|(a, b)| a.abs_diff_eq(*b, 1e-4)),
+            "нулевой слой не должен менять палитру"
+        );
+    }
+
+    /// start_at_phase ждёт пересечения фазы опорным клипом; без опоры —
+    /// немедленный старт.
+    #[test]
+    fn start_at_phase_waits_for_phase_crossing() {
+        let clips = [tip_wave_clip(), Clip { name: "b".into(), ..tip_wave_clip() }];
+        let mut anim = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
+        anim.layer_mut(0).unwrap().controller.play(0, 0.0); // луп, 1 с
+        anim.start_at_phase(0, 1, 0.5, 0.0);
+
+        anim.update(&clips, 0.3);
+        let active: Vec<usize> =
+            anim.layer(0).unwrap().controller.active_clips().iter().map(|a| a.clip).collect();
+        assert_eq!(active, vec![0], "до фазы второй клип не входит");
+
+        anim.update(&clips, 0.3); // 0.3 → 0.6: фаза 0.5 пройдена
+        let active: Vec<usize> =
+            anim.layer(0).unwrap().controller.active_clips().iter().map(|a| a.clip).collect();
+        assert!(active.contains(&1), "после фазы клип играет: {active:?}");
+
+        // Без активных клипов на слое — немедленный старт.
+        let mut anim2 = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
+        anim2.add_layer(LayerMode::Overwrite, 1.0);
+        anim2.start_at_phase(1, 0, 0.5, 0.0);
+        anim2.update(&clips, 0.016);
+        let active: Vec<usize> =
+            anim2.layer(1).unwrap().controller.active_clips().iter().map(|a| a.clip).collect();
+        assert_eq!(active, vec![0], "пустой слой — старт сразу");
+    }
+
+    /// Кап слоёв; база неудаляема; удаление слоя снимает его отложенные
+    /// старты.
+    #[test]
+    fn add_remove_layers_caps_and_base_protected() {
+        let mut anim = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
+        assert_eq!(anim.layers().len(), 1, "база создана");
+        assert_eq!(anim.add_layer(LayerMode::Overwrite, 1.0), Some(1));
+        assert_eq!(anim.add_layer(LayerMode::Additive, 0.5), Some(2));
+        assert_eq!(anim.add_layer(LayerMode::Overwrite, 1.0), Some(3));
+        assert_eq!(anim.add_layer(LayerMode::Overwrite, 1.0), None, "кап 4 слоёв");
+
+        anim.remove_layer(0);
+        assert_eq!(anim.layers().len(), 4, "база неудаляема");
+        anim.remove_layer(1);
+        assert_eq!(anim.layers().len(), 3);
+
+        // Отложенный старт в несуществующий слой игнорируется молча.
+        anim.start_at_phase(9, 0, 0.5, 0.0);
+        let clips = [tip_wave_clip()];
+        anim.update(&clips, 0.1); // не паникует
     }
 }

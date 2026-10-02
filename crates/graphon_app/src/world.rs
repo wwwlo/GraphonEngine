@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3, vec3};
 
-use graphon_render::anim::AnimationController;
+use graphon_render::anim::{AnimationController, LayeredAnimator};
 use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
@@ -342,16 +342,16 @@ pub struct ParticlesNode {
     pub params: crate::particles::ParticleParams,
 }
 
-/// Аниматор скин-объекта (этап 13d): контроллер клипов для одного
-/// инстанса. Плейбек — состояние времени, не авторские данные: в undo и
-/// сохранение сцены не входит (как pulse у огней).
+/// Аниматор скин-объекта (этап 13d, слои — этап 30a): слоёный контроллер
+/// клипов для одного инстанса. Плейбек — состояние времени, не авторские
+/// данные: в undo и сохранение сцены не входит (как pulse у огней).
 #[derive(Clone)]
 pub struct Animator {
     /// Индекс инстанса в `instances` (порядок стабилен в кадре).
     pub instance: usize,
     /// Меш со скином: скелет и клипы — из ассета библиотеки.
     pub mesh: MeshId,
-    pub controller: AnimationController,
+    pub controller: LayeredAnimator,
 }
 
 /// Игровой мир: симуляция.
