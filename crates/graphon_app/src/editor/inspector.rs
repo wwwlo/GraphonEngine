@@ -48,11 +48,19 @@ pub(crate) fn inspect_group(
     type_id_rows_ui(ui, type_label_of(EntitySlot::Group(gi)), before.id);
     ui.add_space(4.0);
 
+    let mut paste = false;
     section_ui(ui, "grp_transform", "Трансформ", |ui| {
-        dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-        dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
-        dirty_transform |= drag_vec3(ui, "Масштаб", &mut scale, 0.05);
+        paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, Some(scale));
+        dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
+        dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
+        dirty_transform |= drag_vec3_reset(ui, "Масштаб", &mut scale, 0.05, Vec3::ONE);
     });
+    if paste {
+        if let Some(cb) = session.transform_clipboard {
+            cb.paste_into(&mut pos, &mut rot_deg, Some(&mut scale));
+            dirty_transform = true;
+        }
+    }
 
     if !dirty_name && !dirty_transform {
         return;
@@ -312,10 +320,19 @@ pub(crate) fn inspect_camera(
     type_id_rows_ui(ui, type_label_of(EntitySlot::Camera(ci)), before.id);
     ui.add_space(4.0);
 
+    let mut paste = false;
     section_ui(ui, "cam_transform", "Трансформ", |ui| {
-        dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-        dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
+        // У камеры нет масштаба — копировать/вставлять нечего.
+        paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, None);
+        dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
+        dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
     });
+    if paste {
+        if let Some(cb) = session.transform_clipboard {
+            cb.paste_into(&mut pos, &mut rot_deg, None);
+            dirty_transform = true;
+        }
+    }
 
     section_ui(ui, "cam_projection", "Проекция", |ui| {
         dirty_proj |= ui
@@ -458,6 +475,77 @@ pub(crate) fn section_ui(
         .id_salt(id_salt)
         .default_open(true)
         .show(ui, body);
+}
+
+/// drag_vec3 с кнопкой сброса ⟳ к значению по умолчанию (PM2, как у
+/// Unigine reset-to-default у полей трансформа). true — изменено.
+pub(crate) fn drag_vec3_reset(
+    ui: &mut egui::Ui,
+    label: &str,
+    v: &mut Vec3,
+    speed: f32,
+    default: Vec3,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        changed |= ui.add(egui::DragValue::new(&mut v.x).speed(speed)).changed();
+        changed |= ui.add(egui::DragValue::new(&mut v.y).speed(speed)).changed();
+        changed |= ui.add(egui::DragValue::new(&mut v.z).speed(speed)).changed();
+        if ui.small_button("⟳").on_hover_text("Сбросить").clicked() {
+            *v = default;
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// Меню копипаста трансформа (PM2, образец — Unigine copy/paste
+/// transformation): «Копировать ⋯» (всё / по полям, с донором — текущий
+/// клип) + «Вставить всё». scale None — источник без масштаба (камера).
+/// true — пользователь запросил вставку.
+fn transform_clip_menu_ui(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    pos: Vec3,
+    rot_deg: Vec3,
+    scale: Option<Vec3>,
+) -> bool {
+    let mut paste = false;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        if ui
+            .add_enabled(
+                session.transform_clipboard.is_some(),
+                egui::Button::new("Вставить").small(),
+            )
+            .clicked()
+        {
+            paste = true;
+        }
+        ui.menu_button("Копировать ⋯", |ui| {
+            if ui.button("Всё").clicked() {
+                session.transform_clipboard =
+                    Some(TransformClipboard { pos, rot_deg, scale });
+                ui.close();
+            }
+            if ui.button("Позицию").clicked() {
+                let old = session.transform_clipboard.unwrap_or_default();
+                session.transform_clipboard = Some(TransformClipboard { pos, ..old });
+                ui.close();
+            }
+            if ui.button("Поворот").clicked() {
+                let old = session.transform_clipboard.unwrap_or_default();
+                session.transform_clipboard = Some(TransformClipboard { rot_deg, ..old });
+                ui.close();
+            }
+            if scale.is_some() && ui.button("Масштаб").clicked() {
+                let old = session.transform_clipboard.unwrap_or_default();
+                session.transform_clipboard = Some(TransformClipboard { scale, ..old });
+                ui.close();
+            }
+        });
+    });
+    paste
 }
 
 /// Три DragValue в строке (поля Vec3). Возвращает true, если что-то менялось.
@@ -605,9 +693,17 @@ pub(crate) fn inspect_object(
     }
     // Общая секция ноды (как у Unigine): имя + видимость, тип, id.
     common_object_section(ui, world, session, idx, &mut edits);
+    let mut paste = false;
     section_ui(ui, "obj_transform", "Трансформ", |ui| {
+        paste |= transform_clip_menu_ui(ui, session, edits.pos, edits.rot_deg, Some(edits.scale));
         transform_rows(ui, &mut edits);
     });
+    if paste {
+        if let Some(cb) = session.transform_clipboard {
+            cb.paste_into(&mut edits.pos, &mut edits.rot_deg, Some(&mut edits.scale));
+            edits.dirty_transform = true;
+        }
+    }
     section_ui(ui, "obj_material", "Материал", |ui| {
         material_section(ui, world, session, idx, &mut edits);
     });
@@ -683,11 +779,11 @@ fn common_object_section(ui: &mut egui::Ui, world: &mut World, session: &mut Edi
 }
 
 /// Трансформ: позиция, поворот X/Y/Z (в градусах — авторская единица
-/// сцены), масштаб. Заголовок-секция рисует вызывающий.
+/// сцены), масштаб — со сбросами ⟳. Заголовок-секция рисует вызывающий.
 fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
-    edits.dirty_transform |= drag_vec3(ui, "Позиция", &mut edits.pos, 0.05);
-    edits.dirty_transform |= drag_vec3(ui, "Поворот°", &mut edits.rot_deg, 1.0);
-    edits.dirty_transform |= drag_vec3(ui, "Масштаб", &mut edits.scale, 0.05);
+    edits.dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut edits.pos, 0.05, Vec3::ZERO);
+    edits.dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut edits.rot_deg, 1.0, Vec3::ZERO);
+    edits.dirty_transform |= drag_vec3_reset(ui, "Масштаб", &mut edits.scale, 0.05, Vec3::ONE);
 }
 
 /// Материал: albedo через sRGB-пикер (в мире — линейный), остальное —

@@ -68,6 +68,7 @@ impl EditorUi {
                 icon_hits: Vec::new(),
                 extra_selected: Vec::new(),
                 copied: Vec::new(),
+                transform_clipboard: None,
                 box_select: None,
                 pending_context_menu: None,
                 ui_rects: Vec::new(),

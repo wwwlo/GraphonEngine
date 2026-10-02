@@ -5,6 +5,29 @@
 
 use super::*;
 
+/// Буфер трансформа (PM2, образец — Unigine copy/paste transformation):
+/// снимок позиции, поворота (в градусах) и масштаба для копипаста между
+/// сущностями через секцию «Трансформ». Масштаб None — источник без
+/// масштаба (камера): вставка его не трогает.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TransformClipboard {
+    pub pos: Vec3,
+    pub rot_deg: Vec3,
+    pub scale: Option<Vec3>,
+}
+
+impl TransformClipboard {
+    /// Вставка в локальные значения трансформа; масштаб перезаписывается,
+    /// только если он есть в клипе и передан получателем.
+    pub fn paste_into(&self, pos: &mut Vec3, rot_deg: &mut Vec3, scale: Option<&mut Vec3>) {
+        *pos = self.pos;
+        *rot_deg = self.rot_deg;
+        if let (Some(s), Some(out)) = (self.scale, scale) {
+            *out = s;
+        }
+    }
+}
+
 /// Состояние сессии редактирования (этап 5): выделение, история, файл.
 pub struct EditorSession {
     /// Панель показана (F1 или крестик окна скрывают; Context жив всегда).
@@ -44,6 +67,9 @@ pub struct EditorSession {
     /// (объекты/пустышки/камеры — этап 25a); id при вставке новые, parent
     /// сбрасывается в корень.
     pub(crate) copied: Vec<CopiedEntity>,
+    /// Буфер трансформа (PM2): копия секции «Трансформ» (позиция/поворот/
+    /// масштаб); вставляется тем же инспектором в любую сущность.
+    pub transform_clipboard: Option<TransformClipboard>,
     /// Рамка box-select (этап 25b): углы прямоугольника в физических
     /// пикселях окна. Заполняет App в жесте ЛКМ, рисует editor,
     /// завершает finish_box_select на отпускании кнопки.

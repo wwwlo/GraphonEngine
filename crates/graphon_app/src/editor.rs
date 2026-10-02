@@ -94,6 +94,7 @@ pub(crate) fn test_session() -> EditorSession {
         show_icon_labels: false,
         extra_selected: Vec::new(),
         copied: Vec::new(),
+        transform_clipboard: None,
         box_select: None,
         pending_context_menu: None,
         ui_rects: Vec::new(),
@@ -188,7 +189,7 @@ mod tests {
         EditorSession, GizmoHandle, GizmoNode, UiFrame, axis_delta, decompose_trs, lin2srgb,
         multi_drag_peers, plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform,
         snap, snap_angle, srgb2lin, test_session, to_screen, trs, type_label_of, wrap_pi,
-        GIZMO_ROT_SNAP_DEG,
+        GIZMO_ROT_SNAP_DEG, TransformClipboard,
     };
     use crate::scene::SceneData;
     use crate::world::{EntitySlot, FAR, FOV_DEG, NEAR, World};
@@ -1660,6 +1661,33 @@ mod tests {
         assert_eq!(type_label_of(EntitySlot::Particles(0)), "Частицы");
         assert_eq!(type_label_of(EntitySlot::Decal(0)), "Декаль");
         assert_eq!(type_label_of(EntitySlot::Camera(0)), "Камера");
+    }
+
+    /// Буфер трансформа (PM2): круг копия→вставка; источник без масштаба
+    /// (камера) не трогает масштаб получателя.
+    #[test]
+    fn transform_clipboard_paste() {
+        let cb = TransformClipboard {
+            pos: vec3(1.0, 2.0, 3.0),
+            rot_deg: vec3(0.0, 90.0, 0.0),
+            scale: Some(Vec3::ONE * 2.0),
+        };
+        let (mut p, mut r, mut s) = (Vec3::ZERO, Vec3::ZERO, Vec3::ONE);
+        cb.paste_into(&mut p, &mut r, Some(&mut s));
+        assert_eq!(p, vec3(1.0, 2.0, 3.0));
+        assert_eq!(r, vec3(0.0, 90.0, 0.0));
+        assert_eq!(s, Vec3::ONE * 2.0);
+
+        // Камера-источник: масштаб получателя сохраняется.
+        let cam = TransformClipboard {
+            pos: vec3(5.0, 0.0, 0.0),
+            rot_deg: Vec3::ZERO,
+            scale: None,
+        };
+        let mut s2 = vec3(7.0, 7.0, 7.0);
+        cam.paste_into(&mut p, &mut r, Some(&mut s2));
+        assert_eq!(p, vec3(5.0, 0.0, 0.0));
+        assert_eq!(s2, vec3(7.0, 7.0, 7.0));
     }
 
     /// Move-only типы гизмо: трансформ — чистый перенос, attach-сущности
