@@ -587,10 +587,75 @@ pub(crate) fn multi_edit_of(
     }
 }
 
+/// Общие поля однотипного мультиселекта (PM5): Some — поле тронуто за кадр
+/// и пишется во все сущности типа (как у Unigine: только общие параметры).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MultiCommon {
+    /// Материал целиком (меш-выделение).
+    pub material: Option<graphon_render::snapshot::MaterialSnapshot>,
+    pub transparent: Option<bool>,
+    /// Физика: Some(значение) — тело/коллайдер/масса; Some(None) — снять.
+    pub physics: Option<Option<graphon_physics::BodyParams>>,
+    /// Свет: (цвет, интенсивность, радиус) — огни.
+    pub light: Option<(Vec3, f32, f32)>,
+}
+
+/// Сбор правок мультиселекта за кадр: трансформ ([`multi_edit_of`]) плюс
+/// общие поля однотипного выделения, подмешанные в «стало» тех же правок.
+pub(crate) fn multi_edits_of(
+    world: &World,
+    slots: &[EntitySlot],
+    t: &MultiTransform,
+    common: &MultiCommon,
+) -> Vec<(EntitySlot, EntityValue, EntityValue)> {
+    let mut edits = Vec::new();
+    for slot in slots {
+        let Some((before, mut after)) = multi_edit_of(world, *slot, t) else {
+            // Трансформ-правки нет (векторная сущность без переноса) —
+            // но общие поля типа могут быть: свет без переноса.
+            if let (EntitySlot::Light(i), Some((color, intensity, radius))) =
+                (slot, common.light)
+            {
+                let Some(l) = world.lights.get(*i) else { continue };
+                let mut after = l.clone();
+                after.color = color;
+                after.intensity = intensity;
+                after.radius = radius;
+                edits.push((*slot, EntityValue::Light(l.clone()), EntityValue::Light(after)));
+            }
+            continue;
+        };
+        match (&mut after, common) {
+            (EntityValue::Object(a), c) if matches!(slot, EntitySlot::Object(_)) => {
+                if let Some(m) = c.material {
+                    a.instance.material = m;
+                }
+                if let Some(tr) = c.transparent {
+                    a.instance.transparent = tr;
+                }
+                if let Some(p) = c.physics {
+                    a.physics = p;
+                }
+            }
+            (EntityValue::Light(a), c) if matches!(slot, EntitySlot::Light(_)) => {
+                if let Some((color, intensity, radius)) = c.light {
+                    a.color = color;
+                    a.intensity = intensity;
+                    a.radius = radius;
+                }
+            }
+            _ => {}
+        }
+        edits.push((*slot, before, after));
+    }
+    edits
+}
+
 /// Мультиселект (PM5, образец — Unigine): общие поля пишутся во все
-/// выделенные. Смешанное выделение показывает только трансформ —
-/// позиция дельтой (все сдвигаются вместе), поворот/масштаб только
-/// матричным сущностям. Undo — один Batch за кадр (push_multi_edit).
+/// выделенные. Позиция дельтой (все сдвигаются вместе), поворот/масштаб
+/// только матричным сущностям; у однотипного выделения — ещё материал/
+/// физика (меши) или свет (огни). Undo — один Batch за кадр
+/// (push_multi_edit).
 pub(crate) fn inspect_multi(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let slots = session.selected_entity_slots(world);
     ui.label(format!("Выбрано: {}", slots.len()));
@@ -605,14 +670,62 @@ pub(crate) fn inspect_multi(ui: &mut egui::Ui, world: &mut World, session: &mut 
         t.rescale |= drag_vec3(ui, "Масштаб", &mut t.scale, 0.05);
         dirty = t.move_pos || t.rot || t.rescale;
     });
+    t.rot_deg = rot_deg;
+
+    // Однотипные секции (контекстные, как у Unigine): общий донор — якорь.
+    let all_objects = slots.iter().all(|s| matches!(s, EntitySlot::Object(_)));
+    let all_lights = slots.iter().all(|s| matches!(s, EntitySlot::Light(_)));
+    let mut common = MultiCommon::default();
+    if all_objects {
+        let anchor = world
+            .instances
+            .get(match slots[0] { EntitySlot::Object(i) => i, _ => 0 });
+        if let Some(obj) = anchor {
+            let mut mat = obj.instance.material;
+            let mut transparent = obj.instance.transparent;
+            let mut physics = obj.physics;
+            section_ui(ui, "multi_material", "Материал", |ui| {
+                if material_pbr_rows_ui(ui, &mut mat, &mut transparent) {
+                    common.material = Some(mat);
+                    common.transparent = Some(transparent);
+                    dirty = true;
+                }
+            });
+            section_ui(ui, "multi_physics", "Физика", |ui| {
+                if physics_rows_ui(ui, world, &mut physics) {
+                    common.physics = Some(physics);
+                    dirty = true;
+                }
+            });
+        }
+    } else if all_lights {
+        let anchor = world
+            .lights
+            .get(match slots[0] { EntitySlot::Light(i) => i, _ => 0 });
+        if let Some(l) = anchor {
+            let mut color = srgb_of(l.color);
+            let mut intensity = l.intensity;
+            let mut radius = l.radius;
+            section_ui(ui, "multi_light", "Свет", |ui| {
+                let mut d = false;
+                ui.horizontal(|ui| {
+                    ui.label("Цвет");
+                    d |= ui.color_edit_button_srgb(&mut color).changed();
+                });
+                d |= drag_f32(ui, "Интенсивность", &mut intensity, 0.1);
+                d |= drag_f32(ui, "Радиус", &mut radius, 0.1);
+                if d {
+                    common.light = Some((lin_of(color), intensity, radius));
+                    dirty = true;
+                }
+            });
+        }
+    }
+
     if !dirty {
         return;
     }
-    t.rot_deg = rot_deg;
-    let edits: Vec<_> = slots
-        .iter()
-        .filter_map(|slot| multi_edit_of(world, *slot, &t).map(|(b, a)| (*slot, b, a)))
-        .collect();
+    let edits = multi_edits_of(world, &slots, &t, &common);
     for (slot, _, after) in &edits {
         world.set_entity(*slot, after.clone());
     }
@@ -996,27 +1109,38 @@ fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
     edits.dirty_transform |= drag_vec3_reset(ui, "Масштаб", &mut edits.scale, 0.05, Vec3::ONE);
 }
 
+/// PBR-строки материала (общие для секции «Материал» и мультиселекта
+/// PM5): albedo-пикер, шероховатость, металличность, emissive,
+/// пропускание, IOR, шахматка. true — что-то изменено.
+fn material_pbr_rows_ui(
+    ui: &mut egui::Ui,
+    mat: &mut graphon_render::snapshot::MaterialSnapshot,
+    transparent: &mut bool,
+) -> bool {
+    let mut dirty = false;
+    let mut albedo_srgb = srgb_of(mat.albedo);
+    ui.horizontal(|ui| {
+        ui.label("Albedo");
+        if ui.color_edit_button_srgb(&mut albedo_srgb).changed() {
+            dirty = true;
+            mat.albedo = lin_of(albedo_srgb);
+        }
+    });
+    dirty |= drag_f32(ui, "Шероховатость", &mut mat.roughness, 0.01);
+    dirty |= drag_f32(ui, "Металличность", &mut mat.metalness, 0.01);
+    dirty |= drag_f32(ui, "Emissive", &mut mat.emissive_intensity, 0.1);
+    dirty |= drag_f32(ui, "Пропускание", &mut mat.transmission, 0.01);
+    dirty |= drag_f32(ui, "IOR", &mut mat.ior, 0.01);
+    dirty |= ui.checkbox(&mut mat.checker, "Шахматка").changed();
+    dirty |= ui.checkbox(transparent, "Прозрачный (стекло)").changed();
+    dirty
+}
+
 /// Материал: albedo через sRGB-пикер (в мире — линейный), остальное —
 /// числовые поля; статус назначенного шейдер-графа (SG5). Заголовок-секция
 /// рисует вызывающий.
 fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
-    let mut albedo_srgb = srgb_of(edits.mat.albedo);
-    ui.horizontal(|ui| {
-        ui.label("Albedo");
-        if ui.color_edit_button_srgb(&mut albedo_srgb).changed() {
-            edits.dirty_material = true;
-            edits.mat.albedo = lin_of(albedo_srgb);
-        }
-    });
-    edits.dirty_material |= drag_f32(ui, "Шероховатость", &mut edits.mat.roughness, 0.01);
-    edits.dirty_material |= drag_f32(ui, "Металличность", &mut edits.mat.metalness, 0.01);
-    edits.dirty_material |= drag_f32(ui, "Emissive", &mut edits.mat.emissive_intensity, 0.1);
-    edits.dirty_material |= drag_f32(ui, "Пропускание", &mut edits.mat.transmission, 0.01);
-    edits.dirty_material |= drag_f32(ui, "IOR", &mut edits.mat.ior, 0.01);
-    if ui.checkbox(&mut edits.mat.checker, "Шахматка").changed() {
-        edits.dirty_material = true;
-    }
-    if ui.checkbox(&mut edits.transparent, "Прозрачный (стекло)").changed() {
+    if material_pbr_rows_ui(ui, &mut edits.mat, &mut edits.transparent) {
         edits.dirty_material = true;
     }
     // Текстура пока только для чтения (путь задаётся в файле сцены).
@@ -1199,11 +1323,14 @@ fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut 
     }
 }
 
-/// Физика (этап 22): вид тела, коллайдер, масса; добавление/снятие —
-/// те же undo-команды, что у прочих полей (push_entity_edit).
-/// Заголовок-секция рисует вызывающий.
-fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits) {
-    let mut physics = edits.physics;
+/// Строки физики (общие для вкладки «Физика» и мультиселекта PM5):
+/// вид тела, коллайдер, масса; добавление/снятие. true — изменено.
+fn physics_rows_ui(
+    ui: &mut egui::Ui,
+    world: &World,
+    physics: &mut Option<graphon_physics::BodyParams>,
+) -> bool {
+    let mut dirty = false;
     match physics.as_mut() {
         Some(params) => {
             use graphon_physics::{BodyKind, ColliderKind};
@@ -1225,7 +1352,7 @@ fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits
                             ui.selectable_value(&mut params.kind, k, t);
                         }
                     });
-                edits.dirty_physics |= body_combo.response.changed();
+                dirty |= body_combo.response.changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Коллайдер");
@@ -1245,12 +1372,12 @@ fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits
                             ui.selectable_value(&mut params.collider, k, t);
                         }
                     });
-                edits.dirty_physics |= shape_combo.response.changed();
+                dirty |= shape_combo.response.changed();
             });
-            edits.dirty_physics |= drag_f32(ui, "Масса", &mut params.mass, 0.1);
+            dirty |= drag_f32(ui, "Масса", &mut params.mass, 0.1);
             if ui.button("Убрать физику").clicked() {
-                physics = None;
-                edits.dirty_physics = true;
+                *physics = None;
+                dirty = true;
             }
             ui.small(if world.playing {
                 "симуляция идёт (Play) — тела в play_physics"
@@ -1261,10 +1388,21 @@ fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits
         None => {
             ui.small("сущность вне симуляции");
             if ui.button("＋ Физика (static box)").clicked() {
-                physics = Some(graphon_physics::BodyParams::default());
-                edits.dirty_physics = true;
+                *physics = Some(graphon_physics::BodyParams::default());
+                dirty = true;
             }
         }
+    }
+    dirty
+}
+
+/// Физика (этап 22): вид тела, коллайдер, масса; добавление/снятие —
+/// те же undo-команды, что у прочих полей (push_entity_edit).
+/// Заголовок-секция рисует вызывающий.
+fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits) {
+    let mut physics = edits.physics;
+    if physics_rows_ui(ui, world, &mut physics) {
+        edits.dirty_physics = true;
     }
     edits.physics = physics;
 }

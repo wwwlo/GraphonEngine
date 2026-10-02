@@ -186,11 +186,11 @@ mod tests {
     }
 
     use super::{
-        Command, EditorSession, GizmoHandle, GizmoNode, MultiTransform, UiFrame, axis_delta,
-        clamp_audio_distances, decompose_trs, lin2srgb, multi_drag_peers, multi_edit_of,
-        plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform, snap, snap_angle,
-        srgb2lin, test_session, to_screen, trs, type_label_of, wrap_pi, GIZMO_ROT_SNAP_DEG,
-        TransformClipboard,
+        Command, EditorSession, GizmoHandle, GizmoNode, MultiCommon, MultiTransform, UiFrame,
+        axis_delta, clamp_audio_distances, decompose_trs, lin2srgb, multi_drag_peers,
+        multi_edits_of, multi_edit_of, plane_angle, plane_basis, plane_xz_delta, scale_axis,
+        scale_uniform, snap, snap_angle, srgb2lin, test_session, to_screen, trs, type_label_of,
+        wrap_pi, GIZMO_ROT_SNAP_DEG, TransformClipboard,
     };
     use crate::scene::SceneData;
     use crate::world::{EntitySlot, FAR, FOV_DEG, NEAR, World};
@@ -1741,6 +1741,48 @@ mod tests {
         session.undo(&mut world);
         let x = decompose_trs(world.instances[0].instance.transform).0;
         assert!((x.x - x0.x).abs() < 1e-4, "undo вернул исходное");
+    }
+
+    /// Общие поля однотипного мультиселекта (PM5): материал пишется во все
+    /// меши; огень без переноса получает цвет/интенсивность/радиус.
+    #[test]
+    fn multi_common_fields_merge() {
+        let world = World::from_scene(&SceneData::demo());
+        // Меши: материал целиком в «стало» обеих правок.
+        let slots = vec![EntitySlot::Object(0), EntitySlot::Object(1)];
+        let mut mat = world.instances[0].instance.material;
+        mat.albedo = vec3(0.123, 0.456, 0.789);
+        let common = MultiCommon {
+            material: Some(mat),
+            transparent: Some(true),
+            ..Default::default()
+        };
+        let edits = multi_edits_of(&world, &slots, &MultiTransform::default(), &common);
+        assert_eq!(edits.len(), 2, "оба меша в правках");
+        for (_, _, after) in &edits {
+            if let EntityValue::Object(a) = after {
+                assert!(a.instance.transparent, "прозрачность записана");
+                assert!(a.instance.material.albedo.abs_diff_eq(vec3(0.123, 0.456, 0.789), 1e-6));
+            } else {
+                panic!("слот объекта дал не объект");
+            }
+        }
+
+        // Огень: без трансформ-флагов правка синтезируется под общие поля.
+        let slots = vec![EntitySlot::Light(0)];
+        let common = MultiCommon {
+            light: Some((vec3(1.0, 0.0, 0.0), 5.0, 3.0)),
+            ..Default::default()
+        };
+        let edits = multi_edits_of(&world, &slots, &MultiTransform::default(), &common);
+        assert_eq!(edits.len(), 1);
+        match &edits[0] {
+            (_, EntityValue::Light(b), EntityValue::Light(a)) => {
+                assert_eq!(a.color, vec3(1.0, 0.0, 0.0));
+                assert_eq!(b.color, world.lights[0].color, "«было» — прежний цвет");
+            }
+            _ => panic!("слот света дал не свет"),
+        }
     }
 
     /// Векторные сущности в мультиселекте (PM5): поворот/масштаб им не
