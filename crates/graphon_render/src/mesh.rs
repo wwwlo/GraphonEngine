@@ -219,6 +219,15 @@ impl MeshLibrary {
         self.asset(id).skin.as_ref()
     }
 
+    /// Мутабельные клипы скин-ассета (панель «Анимация» правит события,
+    /// этап 30d); Arc::make_mut — клоны библиотеки не расходятся. None —
+    /// у меша нет скина.
+    pub fn skin_clips_mut(&mut self, id: MeshId) -> Option<&mut Vec<Clip>> {
+        let asset = self.assets.get_mut(id.0 as usize)?;
+        let skin = asset.skin.as_mut()?;
+        Some(std::sync::Arc::make_mut(&mut skin.clips))
+    }
+
     pub fn len(&self) -> usize {
         self.assets.len()
     }

@@ -865,31 +865,224 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             }
         });
     }
+    // ── Слои (этап 30d): вес/режим/очередь на слой, старт клипа на слое ──
     ui.separator();
-    ui.label("Играют");
-    if let Some(animator) = world.animator_mut(obj) {
-        // Копии полей до мутаций: active_clips() и set_speed
-        // конфликтуют по заимствованию.
-        let actives: Vec<(usize, f32, f32, f32)> = animator
-            .active_clips()
-            .iter()
-            .map(|c| (c.clip, c.weight, c.time, c.speed))
-            .collect();
-        if actives.is_empty() {
-            ui.label("— (бинд-поза)");
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Слои").strong());
+        let count = world.anim_layers(obj).map(|l| l.len()).unwrap_or(0);
+        if count < graphon_render::anim::MAX_ANIM_LAYERS
+            && ui
+                .button("＋ слой")
+                .on_hover_text("Новый слой сверху (вес 1, перезапись)")
+                .clicked()
+        {
+            world.add_anim_layer(obj, graphon_render::anim::LayerMode::Overwrite);
         }
-        for (clip, weight, time, speed) in actives {
-            let name =
-                clips_info.get(clip).map(|(n, _)| n.as_str()).unwrap_or("?");
-            ui.label(format!("{name}: вес {weight:.2}, t {time:.2} с"));
-            let mut s = speed;
-            if ui
-                .add(egui::Slider::new(&mut s, 0.0..=3.0).text("скорость"))
-                .changed()
-            {
-                animator.set_speed(clip, s);
+    });
+    let layer_count = world.anim_layers(obj).map(|l| l.len()).unwrap_or(0);
+    for li in 0..layer_count {
+        // Снимок слоя до мутабельных вызовов (заёмы не пересекаются).
+        let snapshot = world.anim_layers(obj).and_then(|ls| ls.get(li)).map(|l| {
+            (
+                l.weight,
+                l.mode,
+                l.controller
+                    .active_clips()
+                    .iter()
+                    .map(|c| (c.clip, c.weight, c.time, c.speed))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let Some((weight, mode, active)) = snapshot else { break };
+        use graphon_render::anim::LayerMode;
+        let mode_label = |m: LayerMode| match m {
+            LayerMode::Overwrite => "перезапись",
+            LayerMode::Additive => "аддитив",
+        };
+        ui.collapsing(
+            format!("Слой {li} — {:.2}, {}", weight, mode_label(mode)),
+            |ui| {
+                ui.horizontal(|ui| {
+                    let mut w = weight;
+                    if ui.add(egui::Slider::new(&mut w, 0.0..=1.0).text("вес")).changed() {
+                        if let Some(l) = world.anim_layer_mut(obj, li) {
+                            l.weight = w;
+                        }
+                    }
+                    let mut m = mode;
+                    let combo = egui::ComboBox::from_id_salt(("anim_mode", li))
+                        .selected_text(mode_label(m))
+                        .width(96.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut m, LayerMode::Overwrite, "перезапись");
+                            ui.selectable_value(&mut m, LayerMode::Additive, "аддитив");
+                        });
+                    if combo.response.changed() {
+                        if let Some(l) = world.anim_layer_mut(obj, li) {
+                            l.mode = m;
+                        }
+                    }
+                    if li > 0 && ui.button("✕").on_hover_text("Удалить слой").clicked() {
+                        world.remove_anim_layer(obj, li);
+                    }
+                });
+                if active.is_empty() {
+                    ui.label("— пусто");
+                }
+                for (clip, weight, time, speed) in active {
+                    ui.horizontal(|ui| {
+                        let name =
+                            clips_info.get(clip).map(|(n, _)| n.as_str()).unwrap_or("?");
+                        ui.monospace(format!("{name}: вес {weight:.2}, t {time:.2} с"));
+                        let mut s = speed;
+                        if ui
+                            .add(egui::Slider::new(&mut s, 0.0..=3.0).text("скорость"))
+                            .changed()
+                        {
+                            if let Some(l) = world.anim_layer_mut(obj, li) {
+                                l.controller.set_speed(clip, s);
+                            }
+                        }
+                        if ui.button("■").on_hover_text("Погасить на этом слое").clicked() {
+                            if let Some(l) = world.anim_layer_mut(obj, li) {
+                                l.controller.stop(clip, session.anim_fade);
+                            }
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label("играть:");
+                    let mut pick = 0usize;
+                    ui.add(
+                        egui::DragValue::new(&mut pick)
+                            .range(0..=clips_info.len().saturating_sub(1))
+                            .prefix("#"),
+                    );
+                    if ui.button("▶").on_hover_text("Играть на этом слое").clicked() {
+                        world.play_clip_on(obj, li, pick, session.anim_fade);
+                    }
+                });
+            },
+        );
+    }
+
+    // ── Таймлайн верхнего клипа базы: playhead + метки событий ──
+    let timeline = world.anim_layers(obj).and_then(|ls| ls.first()).and_then(|l| {
+        let top = l.controller.active_clips().last()?;
+        let skin = world.meshes.skin_of(*mesh)?;
+        let clip = skin.clips.get(top.clip)?;
+        Some((
+            clip.name.clone(),
+            top.time,
+            clip.duration,
+            clip.events.iter().map(|e| e.t).collect::<Vec<_>>(),
+        ))
+    });
+    if let Some((name, time, duration, events)) = timeline {
+        ui.separator();
+        ui.label(format!("Таймлайн: {name}"));
+        let (rect, _) = ui
+            .allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 3.0, egui::Color32::from_rgb(24, 32, 44));
+        let at = |t: f32| {
+            rect.left() + rect.width() * (t / duration.max(1e-6)).clamp(0.0, 1.0)
+        };
+        for t in &events {
+            ui.painter().line_segment(
+                [egui::pos2(at(*t), rect.top() + 2.0), egui::pos2(at(*t), rect.bottom() - 2.0)],
+                egui::Stroke::new(2.0, egui::Color32::from_rgb(240, 200, 80)),
+            );
+        }
+        ui.painter().line_segment(
+            [egui::pos2(at(time), rect.top()), egui::pos2(at(time), rect.bottom())],
+            egui::Stroke::new(2.0, egui::Color32::from_rgb(120, 190, 255)),
+        );
+    }
+
+    // ── События клипа: правка in-memory + сохранение sidecar ──
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("События клипа").strong());
+        if ui
+            .button("💾 sidecar")
+            .on_hover_text("Сохранить события в <меш>.anim.yaml рядом с источником (реимпорт применит их к .gesk)")
+            .clicked()
+        {
+            match world.save_anim_sidecar(obj) {
+                Ok(path) => log::info!("sidecar событий: {path}"),
+                Err(e) => log::warn!("{e}"),
             }
         }
+    });
+    let clip_names: Vec<String> = clips_info.iter().map(|(n, _)| n.clone()).collect();
+    let mut chosen = session.anim_events_clip.unwrap_or(0).min(clip_names.len().saturating_sub(1));
+    egui::ComboBox::from_id_salt("anim_events_clip")
+        .selected_text(clip_names.get(chosen).map(String::as_str).unwrap_or("?"))
+        .show_ui(ui, |ui| {
+            for (i, n) in clip_names.iter().enumerate() {
+                ui.selectable_value(&mut chosen, i, n);
+            }
+        });
+    session.anim_events_clip = Some(chosen);
+    let events_snapshot: Vec<graphon_render::anim::AnimEvent> = world
+        .meshes
+        .skin_of(*mesh)
+        .and_then(|s| s.clips.get(chosen))
+        .map(|c| c.events.clone())
+        .unwrap_or_default();
+    for (ei, ev) in events_snapshot.iter().enumerate() {
+        let mut name = ev.name.clone();
+        let mut t = ev.t;
+        let mut t_end = ev.t_end;
+        let mut custom = ev.custom.clone();
+        ui.horizontal(|ui| {
+            ui.label(format!("{ei}."));
+            ui.add(egui::TextEdit::singleline(&mut name).desired_width(70.0));
+            ui.add(egui::DragValue::new(&mut t).speed(0.05).prefix("t "));
+            ui.add(egui::DragValue::new(&mut t_end).speed(0.05).prefix("…"));
+            ui.add(egui::TextEdit::singleline(&mut custom).desired_width(90.0));
+            if ui.button("✕").clicked() {
+                if let Some(events) = world.clip_events_mut(obj, chosen) {
+                    events.remove(ei);
+                }
+            }
+            if name != ev.name || t != ev.t || t_end != ev.t_end || custom != ev.custom {
+                if let Some(events) = world.clip_events_mut(obj, chosen) {
+                    if let Some(slot) = events.get_mut(ei) {
+                        slot.name = name;
+                        slot.t = t;
+                        slot.t_end = t_end.max(t);
+                        slot.custom = custom;
+                    }
+                }
+            }
+        });
+    }
+    if ui.button("＋ событие").clicked() {
+        if let Some(events) = world.clip_events_mut(obj, chosen) {
+            events.push(graphon_render::anim::AnimEvent {
+                name: "событие".into(),
+                t: 0.0,
+                t_end: 0.0,
+                custom: String::new(),
+            });
+        }
+    }
+
+    // ── Журнал сработавших (последние 8) ──
+    ui.separator();
+    ui.label(egui::RichText::new("Журнал событий").strong());
+    let journal: Vec<String> = world
+        .anim_event_log
+        .iter()
+        .take(8)
+        .map(|(t, e)| format!("[{t:.2} с] слой {}: {}", e.layer, e.event.name))
+        .collect();
+    if journal.is_empty() {
+        ui.label("— пусто");
+    }
+    for line in journal {
+        ui.monospace(line);
     }
 }
 

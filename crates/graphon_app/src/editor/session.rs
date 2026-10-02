@@ -148,6 +148,8 @@ pub struct EditorSession {
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,
     pub anim_fade: f32,
+    /// Панель «Анимация» (этап 30d): клип, чьи события редактируются.
+    pub anim_events_clip: Option<usize>,
     /// Плавающее окно «Частицы» (этап 17) и выбранная система (индекс).
     pub particles_open: bool,
     pub particles_sel: Option<usize>,

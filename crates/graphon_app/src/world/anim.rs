@@ -115,4 +115,106 @@ impl World {
         }
         (!layers.is_empty()).then_some(crate::scene::GesAnim { layers })
     }
+
+    // ── Панель «Анимация» (этап 30d): слои, события ─────────────────────
+
+    /// Слои аниматора инстанса.
+    pub fn anim_layers(&self, instance: usize) -> Option<&[graphon_render::anim::AnimLayer]> {
+        let a = self.animators.iter().find(|a| a.instance == instance)?;
+        Some(a.controller.layers())
+    }
+
+    /// Слой аниматора (вес/режим/очередь).
+    pub fn anim_layer_mut(
+        &mut self,
+        instance: usize,
+        layer: usize,
+    ) -> Option<&mut graphon_render::anim::AnimLayer> {
+        let a = self.animators.iter_mut().find(|a| a.instance == instance)?;
+        a.controller.layer_mut(layer)
+    }
+
+    /// Играть клип на указанном слое.
+    pub fn play_clip_on(&mut self, instance: usize, layer: usize, clip: usize, fade: f32) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        a.controller.play_on(layer, clip, fade);
+    }
+
+    /// Новый слой (вес 1); false — кап [`graphon_render::anim::MAX_ANIM_LAYERS`].
+    pub fn add_anim_layer(&mut self, instance: usize, mode: graphon_render::anim::LayerMode) -> bool {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return false;
+        };
+        a.controller.add_layer(mode, 1.0).is_some()
+    }
+
+    /// Удалить слой (база неудаляема — no-op).
+    pub fn remove_anim_layer(&mut self, instance: usize, layer: usize) {
+        if let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) {
+            a.controller.remove_layer(layer);
+        }
+    }
+
+    /// События клипа скин-ассета: правка in-memory (таймлайн и шина видят
+    /// сразу); «💾 sidecar» сохраняет для будущих реимпортов. make_mut
+    /// библиотеки: рендер-поток держит свой Arc-снапшот до конца кадра.
+    pub fn clip_events_mut(
+        &mut self,
+        instance: usize,
+        clip: usize,
+    ) -> Option<&mut Vec<graphon_render::anim::AnimEvent>> {
+        let o = self.instances.get(instance)?;
+        let mesh = o.instance.mesh;
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        let clips = library.skin_clips_mut(mesh)?;
+        Some(&mut clips.get_mut(clip)?.events)
+    }
+
+    /// Выгрузить события всех клипов меша в sidecar `<stem>.anim.yaml`
+    /// рядом с источником (только file:-меши). Ok — путь записанного.
+    pub fn save_anim_sidecar(&self, instance: usize) -> Result<String, String> {
+        use serde::Serialize;
+
+        #[derive(Serialize)]
+        struct SidecarEvent<'a> {
+            name: &'a str,
+            t: f32,
+            t_end: f32,
+            #[serde(skip_serializing_if = "str::is_empty", default)]
+            custom: &'a str,
+        }
+        #[derive(Serialize)]
+        struct Sidecar<'a> {
+            clips: std::collections::BTreeMap<&'a str, Vec<SidecarEvent<'a>>>,
+        }
+
+        let o = self.instances.get(instance).ok_or("нет инстанса")?;
+        let key = self.meshes.name_of(o.instance.mesh);
+        let rel = key
+            .strip_prefix("file:")
+            .and_then(|s| s.split('#').next())
+            .ok_or("процедурный меш — sidecar некуда писать")?;
+        let skin = self.meshes.skin_of(o.instance.mesh).ok_or("у меша нет скина")?;
+        let mut clips = std::collections::BTreeMap::new();
+        for clip in skin.clips.iter() {
+            if clip.events.is_empty() {
+                continue;
+            }
+            clips.insert(
+                clip.name.as_str(),
+                clip.events
+                    .iter()
+                    .map(|e| SidecarEvent { name: &e.name, t: e.t, t_end: e.t_end, custom: &e.custom })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let yaml = serde_yaml_ng::to_string(&Sidecar { clips }).map_err(|e| e.to_string())?;
+        let path = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
+        let sidecar = path.with_extension("anim.yaml");
+        std::fs::write(&sidecar, &yaml)
+            .map_err(|e| format!("{}: {e}", sidecar.display()))?;
+        Ok(sidecar.display().to_string())
+    }
 }

@@ -132,6 +132,7 @@ impl EditorUi {
                 show_icon_labels: false,
                 anim_object: None,
                 anim_fade: 0.4,
+                anim_events_clip: None,
                 // GRAPHON_PANEL=particles — смоук-хук: панель открыта со
                 // старта (форграунд-синтетика недоступна на залоченном
                 // рабочем столе).

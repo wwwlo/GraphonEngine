@@ -138,6 +138,7 @@ pub(crate) fn test_session() -> EditorSession {
         grid_step: 1.0,
         anim_object: None,
         anim_fade: 0.4,
+        anim_events_clip: None,
         particles_open: false,
         particles_sel: None,
         refs: crate::refs_index::RefsIndex::default(),
