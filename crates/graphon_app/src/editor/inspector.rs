@@ -129,8 +129,10 @@ pub(crate) fn inspect_light(
     session.push_entity_edit(world, slot, before_v, EntityValue::Light(after));
 }
 
-/// Инспектор эмиттера звука (этап 26): имя/позиция/гейн/питч/луп;
-/// привязанный эмиттер позицию наследует. Полная настройка — панель «Звук».
+/// Инспектор эмиттера звука (этап 26, PM4 — полное покрытие): буфер,
+/// позиция, голос (громкость/питч/луп), слышимость (затухание/дальность),
+/// эффекты (реверб/эхо/окклюзия). Привязанный эмиттер позицию наследует;
+/// смена буфера — панель «Звук».
 pub(crate) fn inspect_emitter(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -147,6 +149,11 @@ pub(crate) fn inspect_emitter(
     let mut gain = before.gain;
     let mut pitch = before.pitch;
     let mut looping = before.looping;
+    let mut reference = before.reference_distance;
+    let mut max_dist = before.max_distance;
+    let mut reverb = before.send_reverb;
+    let mut echo = before.send_echo;
+    let mut occlusion = before.occlusion;
 
     let mut dirty = name_edit_ui(ui, &mut name_edit);
     type_id_rows_ui(ui, type_label_of(EntitySlot::Emitter(ei)), before.id);
@@ -156,6 +163,7 @@ pub(crate) fn inspect_emitter(
             ui.label("Буфер");
             ui.small(&before.buffer);
         });
+        ui.small("смена буфера — панель «Звук»");
         if let Some(host) = attach_host_name(world, before.attach) {
             ui.small(format!("привязан к «{host}» — едет с хозяином"));
         } else {
@@ -166,7 +174,19 @@ pub(crate) fn inspect_emitter(
         dirty |= drag_f32(ui, "Питч", &mut pitch, 0.02);
         dirty |= ui.checkbox(&mut looping, "Зациклен").changed();
         ui.add_space(4.0);
-        ui.small("тонкая настройка — панель «Звук»");
+        ui.label("Слышимость");
+        dirty |= drag_f32(ui, "Начало затухания", &mut reference, 0.1);
+        dirty |= drag_f32(ui, "Дальность", &mut max_dist, 0.1);
+        ui.label("Эффекты");
+        dirty |= ui
+            .add(egui::Slider::new(&mut reverb, 0.0..=1.0).text("Реверб"))
+            .changed();
+        dirty |= ui
+            .add(egui::Slider::new(&mut echo, 0.0..=1.0).text("Эхо"))
+            .changed();
+        dirty |= ui
+            .add(egui::Slider::new(&mut occlusion, 0.0..=1.0).text("Окклюзия"))
+            .changed();
     });
 
     if !dirty {
@@ -178,11 +198,22 @@ pub(crate) fn inspect_emitter(
     after.gain = gain;
     after.pitch = pitch;
     after.looping = looping;
+    after.reference_distance = reference;
+    after.max_distance = clamp_audio_distances(reference, max_dist);
+    after.send_reverb = reverb;
+    after.send_echo = echo;
+    after.occlusion = occlusion;
     let slot = EntitySlot::Emitter(ei);
     let Some(before_v) = world.get_entity(slot) else { return };
     world.set_entity(slot, EntityValue::Emitter(after.clone()));
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Emitter(after));
+}
+
+/// Дистанции слышимости звука: дальность полной тишины не бывает раньше
+/// начала затухания (PM4).
+pub(crate) fn clamp_audio_distances(reference: f32, max: f32) -> f32 {
+    max.max(reference)
 }
 
 /// Инспектор партикл-системы (этап 26): имя и позиция; поведение системы
@@ -226,7 +257,8 @@ pub(crate) fn inspect_particles(
     session.push_entity_edit(world, slot, before_v, EntityValue::Particles(after));
 }
 
-/// Инспектор декали (этап 26): позиция/масштаб пятна/цвет/непрозрачность.
+/// Инспектор декали (этап 26, PM4: + поворот): позиция/поворот/масштаб
+/// пятна (со сбросами ⟳), цвет/непрозрачность/шероховатость.
 pub(crate) fn inspect_decal(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -239,6 +271,7 @@ pub(crate) fn inspect_decal(
     }
     let before = world.decals[di];
     let (mut pos, rot, mut scale) = decompose_trs(before.model);
+    let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
     let mut color = srgb_of(before.color);
     let mut alpha = before.alpha;
     let mut roughness = before.roughness;
@@ -253,8 +286,9 @@ pub(crate) fn inspect_decal(
 
     let mut dirty = false;
     section_ui(ui, "decal_spot", "Пятно", |ui| {
-        dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-        dirty |= drag_vec3(ui, "Диаметр", &mut scale, 0.05);
+        dirty |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
+        dirty |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
+        dirty |= drag_vec3_reset(ui, "Диаметр", &mut scale, 0.05, Vec3::ONE);
         ui.horizontal(|ui| {
             ui.label("Цвет");
             dirty |= ui.color_edit_button_srgb(&mut color).changed();
@@ -262,13 +296,17 @@ pub(crate) fn inspect_decal(
         dirty |= drag_f32(ui, "Плотность", &mut alpha, 0.02);
         dirty |= drag_f32(ui, "Шероховатость", &mut roughness, 0.02);
     });
-    let _ = rot;
 
     if !dirty {
         return;
     }
     let mut after = before;
-    after.model = trs(pos, rot, scale);
+    let rot_rad = vec3(
+        rot_deg.x.to_radians(),
+        rot_deg.y.to_radians(),
+        rot_deg.z.to_radians(),
+    );
+    after.model = trs(pos, rot_rad, scale);
     after.inv_model = after.model.inverse();
     after.color = lin_of(color);
     after.alpha = alpha;

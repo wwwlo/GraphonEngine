@@ -186,10 +186,10 @@ mod tests {
     }
 
     use super::{
-        EditorSession, GizmoHandle, GizmoNode, UiFrame, axis_delta, decompose_trs, lin2srgb,
-        multi_drag_peers, plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform,
-        snap, snap_angle, srgb2lin, test_session, to_screen, trs, type_label_of, wrap_pi,
-        GIZMO_ROT_SNAP_DEG, TransformClipboard,
+        EditorSession, GizmoHandle, GizmoNode, UiFrame, axis_delta, clamp_audio_distances,
+        decompose_trs, lin2srgb, multi_drag_peers, plane_angle, plane_basis, plane_xz_delta,
+        scale_axis, scale_uniform, snap, snap_angle, srgb2lin, test_session, to_screen, trs,
+        type_label_of, wrap_pi, GIZMO_ROT_SNAP_DEG, TransformClipboard,
     };
     use crate::scene::SceneData;
     use crate::world::{EntitySlot, FAR, FOV_DEG, NEAR, World};
@@ -1661,6 +1661,15 @@ mod tests {
         assert_eq!(type_label_of(EntitySlot::Particles(0)), "Частицы");
         assert_eq!(type_label_of(EntitySlot::Decal(0)), "Декаль");
         assert_eq!(type_label_of(EntitySlot::Camera(0)), "Камера");
+    }
+
+    /// Слышимость звука (PM4): дальность тишины не бывает раньше начала
+    /// затухания.
+    #[test]
+    fn audio_distances_clamped() {
+        assert_eq!(clamp_audio_distances(1.0, 10.0), 10.0);
+        assert_eq!(clamp_audio_distances(5.0, 3.0), 5.0, "максимум поднят до начала");
+        assert_eq!(clamp_audio_distances(0.0, 0.0), 0.0);
     }
 
     /// Вкладки «Параметров» (PM3): ключи для UiPrefs туда-обратно,
