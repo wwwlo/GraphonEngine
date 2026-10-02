@@ -105,12 +105,18 @@ pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
 // ─── Типы портов ─────────────────────────────────────────────────────────
 
 /// Тип значения на порту. Скаляр на векторном входе сплатится.
+/// Bool-семейство (SG13b) — результат сравнений и вход select/any/all:
+/// булевы значения НЕ сплатятся к float и наоборот (проверка строгая).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SgType {
     Scalar,
     Vec2,
     Vec3,
     Vec4,
+    Bool,
+    BoolVec2,
+    BoolVec3,
+    BoolVec4,
 }
 
 impl SgType {
@@ -120,16 +126,20 @@ impl SgType {
             SgType::Vec2 => "vec2f",
             SgType::Vec3 => "vec3f",
             SgType::Vec4 => "vec4f",
+            SgType::Bool => "bool",
+            SgType::BoolVec2 => "vec2<bool>",
+            SgType::BoolVec3 => "vec3<bool>",
+            SgType::BoolVec4 => "vec4<bool>",
         }
     }
 
     /// Число компонент (ширина) — по ней выбирается доминирующий тип.
     pub fn width(self) -> usize {
         match self {
-            SgType::Scalar => 1,
-            SgType::Vec2 => 2,
-            SgType::Vec3 => 3,
-            SgType::Vec4 => 4,
+            SgType::Scalar | SgType::Bool => 1,
+            SgType::Vec2 | SgType::BoolVec2 => 2,
+            SgType::Vec3 | SgType::BoolVec3 => 3,
+            SgType::Vec4 | SgType::BoolVec4 => 4,
         }
     }
 
@@ -140,6 +150,21 @@ impl SgType {
             3 => SgType::Vec3,
             _ => SgType::Vec4,
         }
+    }
+
+    /// Bool-тип той же ширины (результат сравнения float-значений).
+    pub fn bool_of(width: usize) -> SgType {
+        match width {
+            1 => SgType::Bool,
+            2 => SgType::BoolVec2,
+            3 => SgType::BoolVec3,
+            _ => SgType::BoolVec4,
+        }
+    }
+
+    /// Булев ли тип (сравнения/логика; со float не смешивается).
+    pub fn is_bool(self) -> bool {
+        matches!(self, SgType::Bool | SgType::BoolVec2 | SgType::BoolVec3 | SgType::BoolVec4)
     }
 }
 
@@ -184,6 +209,45 @@ impl SgFold {
             SgFold::Add => format!("({acc} + {body})"),
             SgFold::Min => format!("min({acc}, {body})"),
             SgFold::Max => format!("max({acc}, {body})"),
+        }
+    }
+}
+
+/// Операция сравнения узла [`SgNodeKind::Compare`] (SG13b).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgCmp {
+    #[default]
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    NotEqual,
+}
+
+impl SgCmp {
+    /// WGSL-оператор.
+    fn op(self) -> &'static str {
+        match self {
+            SgCmp::Less => "<",
+            SgCmp::LessEqual => "<=",
+            SgCmp::Greater => ">",
+            SgCmp::GreaterEqual => ">=",
+            SgCmp::Equal => "==",
+            SgCmp::NotEqual => "!=",
+        }
+    }
+
+    /// Подпись для редактора нод (панель).
+    pub fn op_label(self) -> &'static str {
+        match self {
+            SgCmp::Less => "<",
+            SgCmp::LessEqual => "<=",
+            SgCmp::Greater => ">",
+            SgCmp::GreaterEqual => ">=",
+            SgCmp::Equal => "=",
+            SgCmp::NotEqual => "≠",
         }
     }
 }
@@ -371,6 +435,27 @@ pub enum SgNodeKind {
     /// Расстояние между точками: distance(a, b) → скаляр (как Dot/Length).
     Distance,
 
+    // ── Логика SG13b: сравнения, select, булевы операции ──
+    /// Сравнение a и b (та же ширина либо скаляр-сплат): выход — bool той же
+    /// ширины, что доминирующий тип входов.
+    Compare {
+        op: SgCmp,
+    },
+    /// select(a, b, cond): cond — bool (скаляр или вектор ширины выхода);
+    /// a/b — float одной ширины (скаляры сплатятся).
+    Select,
+    /// Логическое И (bool-входы одной ширины, скаляр-сплат).
+    And,
+    /// Логическое ИЛИ.
+    Or,
+    /// Логическое НЕ.
+    Not,
+    /// any(x): хоть одна компонента true — вход строго bool-ВЕКТОР
+    /// (any на скаляре в WGSL не существует); выход — скалярный bool.
+    Any,
+    /// all(x): все компоненты true.
+    All,
+
     // ── Унарные (тип = тип входа, любой) ──
     OneMinus,
     Saturate,
@@ -529,6 +614,13 @@ impl SgNodeKind {
             SgNodeKind::Atan2 => "Арктангенс (y/x)",
             SgNodeKind::Asin => "Арксинус",
             SgNodeKind::Acos => "Арккосинус",
+            SgNodeKind::Compare { .. } => "Сравнить",
+            SgNodeKind::Select => "Выбрать (select)",
+            SgNodeKind::And => "И",
+            SgNodeKind::Or => "Или",
+            SgNodeKind::Not => "Не",
+            SgNodeKind::Any => "Any (хоть один)",
+            SgNodeKind::All => "All (все)",
             SgNodeKind::OneMinus => "1 − x",
             SgNodeKind::Saturate => "Saturate",
             SgNodeKind::Abs => "Модуль",
@@ -641,6 +733,24 @@ impl SgNodeKind {
                 SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
                 SgPort { name: "b", ty: SgType::Scalar, default: "0.0" },
             ],
+            SgNodeKind::Compare { .. } => &[
+                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "b", ty: SgType::Scalar, default: "0.0" },
+            ],
+            SgNodeKind::Select => &[
+                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "b", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "cond", ty: SgType::Bool, default: "false" },
+            ],
+            SgNodeKind::And | SgNodeKind::Or => &[
+                SgPort { name: "a", ty: SgType::Bool, default: "true" },
+                SgPort { name: "b", ty: SgType::Bool, default: "true" },
+            ],
+            SgNodeKind::Not | SgNodeKind::Any | SgNodeKind::All => &[SgPort {
+                name: "x",
+                ty: SgType::Bool,
+                default: "false",
+            }],
             SgNodeKind::OneMinus
             | SgNodeKind::Saturate
             | SgNodeKind::Abs
@@ -778,6 +888,14 @@ impl SgNodeKind {
             | SgNodeKind::AmbientGround
             | SgNodeKind::CameraPos => &[SgType::Vec3],
             SgNodeKind::NumPointLights | SgNodeKind::ShadowAtten => &[SgType::Scalar],
+            // Булевы (SG13b): плейсхолдер для панели — реальная ширина
+            // выводится кодогеном из входов (Codegen::out_type).
+            SgNodeKind::Compare { .. }
+            | SgNodeKind::And
+            | SgNodeKind::Or
+            | SgNodeKind::Not
+            | SgNodeKind::Any
+            | SgNodeKind::All => &[SgType::Bool],
             // (out — полиморфный, реальный тип в Codegen::out_type; index).
             SgNodeKind::Loop { .. } => &[SgType::Scalar, SgType::Scalar],
             SgNodeKind::PointLightByIndex => &[SgType::Vec3, SgType::Scalar, SgType::Vec3],
@@ -1831,6 +1949,24 @@ impl<'g> Codegen<'g> {
             // SG10a: Dot/Length — вход доминирует, выход всегда скаляр.
             // SG13a: Distance — то же (расстояние между точками любой ширины).
             SgNodeKind::Dot | SgNodeKind::Length | SgNodeKind::Distance => SgType::Scalar,
+            // SG13b: логика — ширина булевого результата = доминирующая
+            // ширина входов; Select возвращает float ширины a/b.
+            SgNodeKind::Compare { .. } | SgNodeKind::And | SgNodeKind::Or => {
+                let mut w = 1;
+                for (i, p) in node.kind.inputs().iter().enumerate() {
+                    w = w.max(self.input_type(id, i as u32, p).width());
+                }
+                SgType::bool_of(w)
+            }
+            SgNodeKind::Select => {
+                let mut w = 1;
+                for (i, p) in node.kind.inputs().iter().enumerate().take(2) {
+                    w = w.max(self.input_type(id, i as u32, p).width());
+                }
+                SgType::from_width(w)
+            }
+            SgNodeKind::Not => self.input_type(id, 0, &node.kind.inputs()[0]),
+            SgNodeKind::Any | SgNodeKind::All => SgType::Bool,
             // SG12: у Loop out = доминирующий тип init/body (index — скаляр).
             SgNodeKind::Loop { .. } => {
                 if port == 0 {
@@ -2042,6 +2178,110 @@ impl<'g> Codegen<'g> {
         if matches!(&node.kind, SgNodeKind::Loop { .. }) {
             return Ok(String::new());
         }
+        // Логика (SG13b): булевы входы нельзя сплатить к float, а float-входы
+        // сравнений/select — нужно; поэтому эмиссия вручную, вне общего
+        // полиморфного пути (тот сплатит всё до доминирующего типа подряд).
+        match &node.kind {
+            SgNodeKind::Compare { op } => {
+                let ins = node.kind.inputs();
+                let a_t = self.input_type(id, 0, &ins[0]);
+                let b_t = self.input_type(id, 1, &ins[1]);
+                if a_t.is_bool() || b_t.is_bool() {
+                    return Err(SgError::TypeMismatch {
+                        node: id,
+                        port: if a_t.is_bool() { "a" } else { "b" },
+                        want: SgType::Scalar,
+                        got: if a_t.is_bool() { a_t } else { b_t },
+                    });
+                }
+                let dom = SgType::from_width(a_t.width().max(b_t.width()));
+                let a = splat(&self.raw_input(id, 0)?, a_t, dom);
+                let b = splat(&self.raw_input(id, 1)?, b_t, dom);
+                return Ok(format!("({a} {} {b})", op.op()));
+            }
+            SgNodeKind::Select => {
+                let ins = node.kind.inputs();
+                let a_t = self.input_type(id, 0, &ins[0]);
+                let b_t = self.input_type(id, 1, &ins[1]);
+                if a_t.is_bool() || b_t.is_bool() {
+                    return Err(SgError::TypeMismatch {
+                        node: id,
+                        port: if a_t.is_bool() { "a" } else { "b" },
+                        want: SgType::Scalar,
+                        got: if a_t.is_bool() { a_t } else { b_t },
+                    });
+                }
+                let dom = SgType::from_width(a_t.width().max(b_t.width()));
+                let c_t = self.input_type(id, 2, &ins[2]);
+                // cond — скалярный bool или bool-вектор ширины выхода.
+                if !c_t.is_bool() || (c_t.width() != 1 && c_t.width() != dom.width()) {
+                    return Err(SgError::TypeMismatch {
+                        node: id,
+                        port: "cond",
+                        want: SgType::bool_of(dom.width()),
+                        got: c_t,
+                    });
+                }
+                let a = splat(&self.raw_input(id, 0)?, a_t, dom);
+                let b = splat(&self.raw_input(id, 1)?, b_t, dom);
+                return Ok(format!("select({a}, {b}, {})", self.raw_input(id, 2)?));
+            }
+            SgNodeKind::And | SgNodeKind::Or => {
+                let ins = node.kind.inputs();
+                let a_t = self.input_type(id, 0, &ins[0]);
+                let b_t = self.input_type(id, 1, &ins[1]);
+                if !a_t.is_bool() || !b_t.is_bool() {
+                    return Err(SgError::TypeMismatch {
+                        node: id,
+                        port: if a_t.is_bool() { "b" } else { "a" },
+                        want: SgType::Bool,
+                        got: if a_t.is_bool() { b_t } else { a_t },
+                    });
+                }
+                let dom_b = SgType::bool_of(a_t.width().max(b_t.width()));
+                let a = splat(&self.raw_input(id, 0)?, a_t, dom_b);
+                let b = splat(&self.raw_input(id, 1)?, b_t, dom_b);
+                let op = if matches!(&node.kind, SgNodeKind::And) { "&&" } else { "||" };
+                return Ok(format!("({a} {op} {b})"));
+            }
+            SgNodeKind::Not => {
+                let x_t = self.input_type(id, 0, &node.kind.inputs()[0]);
+                if !x_t.is_bool() {
+                    return Err(SgError::TypeMismatch {
+                        node: id,
+                        port: "x",
+                        want: SgType::Bool,
+                        got: x_t,
+                    });
+                }
+                return Ok(format!("(!{})", self.raw_input(id, 0)?));
+            }
+            SgNodeKind::Any | SgNodeKind::All => {
+                // Без ребра — константный false (any/all на скаляре в WGSL
+                // не существует, дефолт порта не годится).
+                if self.incoming.get(&(id, 0)).is_none() {
+                    return Ok("false".to_string());
+                }
+                let x_t = self.input_type(id, 0, &node.kind.inputs()[0]);
+                if !x_t.is_bool() || x_t.width() == 1 {
+                    // want — BoolVec2 как представитель «вектор bool»:
+                    // точная ширина = ширина входа сравнения.
+                    return Err(SgError::TypeMismatch {
+                        node: id,
+                        port: "x",
+                        want: SgType::BoolVec2,
+                        got: x_t,
+                    });
+                }
+                let x = self.raw_input(id, 0)?;
+                return Ok(if matches!(&node.kind, SgNodeKind::Any) {
+                    format!("any({x})")
+                } else {
+                    format!("all({x})")
+                });
+            }
+            _ => {}
+        }
         let poly = self.is_polymorphic(&node.kind);
         // Цель сплата входов — максимальная ширина входов; для Dot/Length
         // выход скалярный, сплат к нему сломал бы dot(vec3, vec3).
@@ -2072,6 +2312,16 @@ impl<'g> Codegen<'g> {
             .iter()
             .position(|p| p.name == name)
             .expect("port_index: порт есть в таблице")
+    }
+
+    /// Сырое выражение входа (литерал константы / ссылка на let / дефолт
+    /// порта) без проверки типов: логика SG13b сплатит сама по своим
+    /// правилам — общий строгий путь input_expr ей не подходит.
+    fn raw_input(&self, id: u64, port_idx: usize) -> Result<String, SgError> {
+        match self.incoming.get(&(id, port_idx as u32)) {
+            Some(e) => Ok(self.src_expr(*e)),
+            None => Ok(self.node(id).kind.inputs()[port_idx].default.to_string()),
+        }
     }
 
     /// Индекс строки uniform-страницы параметра (позиция в сортированной
@@ -2493,6 +2743,92 @@ mod tests {
         assert!(src.contains("let sg10_0 = clamp(sg7_0, 0.0, 0.8);"));
         assert!(src.contains("let sg11_0 = atan2(sg7_0, sg10_0);"));
         assert!(src.contains("let sg12_0 = (sg11_0 - 0.8 * floor(sg11_0 / 0.8));"));
+    }
+
+    /// SG13b: логика — векторное сравнение → any → select (NaN-guard
+    /// `any(p != p)`), скалярное сравнение → ИЛИ → select; булевы значения
+    /// не сплатятся к float.
+    #[test]
+    fn sg13b_logic_nodes_codegen_validates() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "sg13b".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+                n(2, 0.0, 0.0, SgNodeKind::Compare { op: SgCmp::NotEqual }),
+                n(3, 0.0, 0.0, SgNodeKind::Any),
+                n(4, 0.0, 0.0, SgNodeKind::Select),
+                n(5, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.05; 3] }),
+                n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                n(7, 0.0, 0.0, SgNodeKind::Time),
+                n(8, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.5 }),
+                n(9, 0.0, 0.0, SgNodeKind::Compare { op: SgCmp::Less }),
+                n(10, 0.0, 0.0, SgNodeKind::Compare { op: SgCmp::Greater }),
+                n(11, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.2 }),
+                n(12, 0.0, 0.0, SgNodeKind::Or),
+                n(13, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }),
+                n(14, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+                n(15, 0.0, 0.0, SgNodeKind::Select),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0), // a = albedo
+                e(1, 0, 2, 1), // b = albedo (ромб — NaN-guard x != x)
+                e(2, 0, 3, 0), // any(vec3<bool>)
+                e(1, 0, 4, 0), // a = albedo
+                e(5, 0, 4, 1), // b = константа
+                e(3, 0, 4, 2), // cond
+                e(4, 0, 6, 0), // base_color
+                e(7, 0, 9, 0),
+                e(8, 0, 9, 1),  // time < 0.5
+                e(7, 0, 10, 0),
+                e(11, 0, 10, 1), // time > 0.2
+                e(9, 0, 12, 0),
+                e(10, 0, 12, 1), // (a || b)
+                e(13, 0, 15, 0),
+                e(14, 0, 15, 1),
+                e(12, 0, 15, 2),
+                e(15, 0, 6, 1), // roughness
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg2_0 = (sg1_0 != sg1_0);"));
+        assert!(src.contains("let sg3_0 = any(sg2_0);"));
+        assert!(src.contains("let sg4_0 = select(sg1_0, vec3f(0.05, 0.05, 0.05), sg3_0);"));
+        assert!(src.contains("let sg9_0 = (sg7_0 < 0.5);"));
+        assert!(src.contains("let sg12_0 = (sg9_0 || sg10_0);"));
+        assert!(src.contains("let sg15_0 = select(0.0, 1.0, sg12_0);"));
+    }
+
+    /// SG13b: any/all на скалярном bool невозможен (WGSL требует вектор) —
+    /// ошибка типов, а не мусорный WGSL.
+    #[test]
+    fn sg13b_any_on_scalar_bool_is_error() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "any-scalar".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::Time),
+                n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.5 }),
+                n(3, 0.0, 0.0, SgNodeKind::Compare { op: SgCmp::Less }),
+                n(4, 0.0, 0.0, SgNodeKind::Any),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 3, 0),
+                e(2, 0, 3, 1),
+                e(3, 0, 4, 0), // any(scalar bool)
+                e(4, 0, 5, 1),
+            ],
+        };
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&g)),
+            Err(SgError::TypeMismatch { node: 4, port: "x", .. })
+        ));
     }
 
     /// Две выходных ноды — ошибка конфигурации.

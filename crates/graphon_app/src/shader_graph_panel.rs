@@ -10,7 +10,7 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use graphon_render::shader_graph::{
-    self, SgFold, SgKind, SgNode, SgNodeKind, SgPort, SgType, ShaderGraph,
+    self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgPort, SgType, ShaderGraph,
 };
 
 use crate::editor::EditorSession;
@@ -165,13 +165,17 @@ fn node_id(snarl: &Snarl<SgNode>, idx: egui_snarl::NodeId) -> u64 {
     snarl.get_node(idx).map(|n| n.id).unwrap_or(0)
 }
 
-/// Цвет пина по типу (скаляр — серый, векторы — теплее).
+/// Цвет пина по типу (скаляр — серый, векторы — теплее, булевы — фиолетовые).
 fn pin_color(t: SgType) -> egui::Color32 {
     match t {
         SgType::Scalar => egui::Color32::from_rgb(0xa0, 0xa6, 0xb0),
         SgType::Vec2 => egui::Color32::from_rgb(0x8a, 0xc0, 0x8a),
         SgType::Vec3 => egui::Color32::from_rgb(0xd8, 0xa8, 0x68),
         SgType::Vec4 => egui::Color32::from_rgb(0xc0, 0x78, 0x78),
+        SgType::Bool => egui::Color32::from_rgb(0x9a, 0x8e, 0xdc),
+        SgType::BoolVec2 => egui::Color32::from_rgb(0x86, 0x7c, 0xcc),
+        SgType::BoolVec3 => egui::Color32::from_rgb(0x74, 0x6a, 0xbc),
+        SgType::BoolVec4 => egui::Color32::from_rgb(0x62, 0x58, 0xac),
     }
 }
 
@@ -318,6 +322,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 | SgNodeKind::ConstantColor { .. }
                 | SgNodeKind::ConstantTexture { .. }
                 | SgNodeKind::Loop { .. }
+                | SgNodeKind::Compare { .. }
         )
     }
 
@@ -374,6 +379,23 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                         }
                     });
             }
+            SgNodeKind::Compare { op } => {
+                // Операция сравнения (SG13b).
+                egui::ComboBox::from_id_salt(("sg_cmp", node_id))
+                    .selected_text(op.op_label())
+                    .show_ui(ui, |ui| {
+                        for (o, label) in [
+                            (SgCmp::Less, "<"),
+                            (SgCmp::LessEqual, "<="),
+                            (SgCmp::Greater, ">"),
+                            (SgCmp::GreaterEqual, ">="),
+                            (SgCmp::Equal, "="),
+                            (SgCmp::NotEqual, "≠"),
+                        ] {
+                            ui.selectable_value(op, o, label);
+                        }
+                    });
+            }
             _ => {}
         }
     }
@@ -397,10 +419,13 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             .get_node(from.id.node)
             .map(|n| out_type(n, from.id.output as u32))
             .unwrap_or(SgType::Scalar);
-        let compatible = target_poly
-            || got == want
-            || got == SgType::Scalar
-            || want == SgType::Scalar;
+        // Bool со float не смешивается вовсе (SG13b): даже на полиморфный
+        // вход — иначе кодоген дал бы vecNf(bool).
+        let compatible = if got.is_bool() || want.is_bool() {
+            got == want
+        } else {
+            target_poly || got == want || got == SgType::Scalar || want == SgType::Scalar
+        };
         if !compatible {
             return;
         }
@@ -490,6 +515,23 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::Atan2,
                 SgNodeKind::Asin,
                 SgNodeKind::Acos,
+            ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        // Логика (SG13b): сравнения и select для ветвлений, any/all —
+        // сведе́ние bool-вектора к скаляру (NaN-guard `any(p != p)`).
+        ui.menu_button("Логика", |ui| {
+            for k in [
+                SgNodeKind::Compare { op: SgCmp::Less },
+                SgNodeKind::Select,
+                SgNodeKind::And,
+                SgNodeKind::Or,
+                SgNodeKind::Not,
+                SgNodeKind::Any,
+                SgNodeKind::All,
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
