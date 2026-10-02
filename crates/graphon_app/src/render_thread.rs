@@ -191,6 +191,10 @@ fn sync_size(gfx: &mut Gfx, window: &Window) {
     gfx.resize(size.width, size.height);
 }
 
+/// Пауза ожидания задания, после которой цикл «present → redraw → frame»
+/// считается оборванным (см. `run`).
+const REDRAW_WATCHDOG: Duration = Duration::from_millis(100);
+
 fn run(
     rx: std::sync::mpsc::Receiver<Job>,
     surface: wgpu::Surface<'static>,
@@ -226,9 +230,20 @@ fn run(
     // рендер-поток (vsync), а главный поток не успевает за очередью.
     window.request_redraw();
     loop {
-        let first = match rx.recv() {
+        // Ждём с таймаутом, а не вечно: request_redraw может быть молча
+        // проглочен обработчиком WM_PAINT в winit (флаг перезаписывается на
+        // входе, висящий internal-paint поглощает DefWindowProcW). Один
+        // потерянный запрос рвал цепочку кадров насмерть — на драге окна её
+        // реанимировал поток WM_SIZE, а на maximize событие одно, и окно
+        // замирало до следующего ресайза. Таймаут перезаказывает redraw;
+        // при живом цикле он не срабатывает — кадр приходит за один vsync.
+        let first = match rx.recv_timeout(REDRAW_WATCHDOG) {
             Ok(job) => job,
-            Err(_) => return, // отправитель умер
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                window.request_redraw();
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return, // отправитель умер
         };
         // Дренируем накопившееся без блокировки: при драге окна в канале
         // копятся ресайзы и устаревшие кадры — достаточно самого свежего.
@@ -253,7 +268,7 @@ fn run(
         if let Some((w, h)) = batch.resize {
             gfx.resize(w, h);
         }
-        let Some(frame_job) = batch.frame else {
+        let Some(mut frame_job) = batch.frame else {
             // Кадра нет (только ресайз): главный поток готовит следующий.
             window.request_redraw();
             continue;
@@ -284,6 +299,14 @@ fn run(
             }
         }
         let Some(frame) = frame else {
+            // Кадр не получен (например, серия Outdated на шторме
+            // maximize/restore): сцену пропускаем, но дельты текстур UI
+            // обязаны доехать до GPU — epaint паникует на Drop с
+            // необработанными дельтами, а примитивы следующего кадра ссылаются
+            // на эти текстуры. Гасим как в paint_ui, без отрисовки.
+            if let Some(mut ui) = frame_job.ui.take() {
+                paint_ui_deltas(&mut egui_renderer, &gfx, &mut ui);
+            }
             window.request_redraw();
             continue;
         };
@@ -380,17 +403,11 @@ fn run(
     }
 }
 
-/// Отрисовка примитивов панели редактора поверх кадра (этап 2). Текстуры
-/// (атлас шрифтов) обновляются через очередь сразу, вершины/индексы и
-/// render pass идут одним encoder'ом; submit выполняет вызывающий код —
-/// после submit'а сцены, до present (порядок = UI поверх картинки).
-fn paint_ui(
-    renderer: &mut egui_wgpu::Renderer,
-    gfx: &Gfx,
-    target: &wgpu::TextureView,
-    size: (u32, u32),
-    mut ui: UiFrame,
-) {
+/// Применение дельт текстур UI (upload set, free) без отрисовки. Обязано
+/// выполняться для каждого UiFrame, даже когда кадр не будет показан:
+/// epaint паникует на Drop с необработанными дельтами, а примитивы
+/// следующего кадра ссылаются на эти текстуры.
+fn paint_ui_deltas(renderer: &mut egui_wgpu::Renderer, gfx: &Gfx, ui: &mut UiFrame) {
     // Дельты текстур (первый кадр — атлас шрифтов; браузер — превью и
     // миниатюры): upload через очередь. set — SmallVec: патчи приходят
     // кусочками.
@@ -405,6 +422,20 @@ fn paint_ui(
     // egui 0.36: TexturesDelta паникует на Drop с необработанными дельтами —
     // выше они применены, помечаем как поглощённые.
     ui.textures_delta.clear();
+}
+
+/// Отрисовка примитивов панели редактора поверх кадра (этап 2). Текстуры
+/// (атлас шрифтов) обновляются через очередь сразу, вершины/индексы и
+/// render pass идут одним encoder'ом; submit выполняет вызывающий код —
+/// после submit'а сцены, до present (порядок = UI поверх картинки).
+fn paint_ui(
+    renderer: &mut egui_wgpu::Renderer,
+    gfx: &Gfx,
+    target: &wgpu::TextureView,
+    size: (u32, u32),
+    mut ui: UiFrame,
+) {
+    paint_ui_deltas(renderer, gfx, &mut ui);
     if ui.primitives.is_empty() {
         return;
     }
