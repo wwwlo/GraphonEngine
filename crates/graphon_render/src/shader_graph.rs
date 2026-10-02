@@ -528,6 +528,42 @@ pub enum SgNodeKind {
     /// тень (сглаженное shadow_vis в gbuffer-фазе ещё не существует).
     ShadowAtten,
 
+    // ── Хелперы движка (SG13e): вызовы готовых функций common.wgsl ──
+    /// Мировая позиция пикселя по экранному uv и глубине — world_pos()
+    /// (реконструкция через inv_view_proj; типовой кейс — пост-графы).
+    WorldFromDepth,
+    /// View-позиция пикселя по uv и глубине — view_pos().
+    ViewFromDepth,
+    /// Проекция view-точки в экранные uv — project_to_uv() (SSR/SSAO-марши).
+    ProjectToUv,
+    /// Затухание сэмплов к краям экрана — edge_fade(uv, k): против швов
+    /// промахов за кадром.
+    EdgeFade,
+    /// hash12 Дэйва Хоскинса — стабильный float-хэш (зерно, дизеринг,
+    /// вращение сэмплов SSAO).
+    Hash12,
+    /// Процедурное небо — sky_radiance(dir, sun_scale): градиент + диск
+    /// солнца (фолбэк SSR/GI, скайбоксы).
+    SkyRadiance,
+    /// Октаэдральная нормаль [0,1]² → vec3 — oct_decode().
+    OctDecode,
+    /// Октаэдральная нормаль сразу в мир — oct_normal_world().
+    OctNormalWorld,
+    /// Квадратичное затухание точечного огня внутри радиуса —
+    /// point_light_falloff(dist, radius).
+    PointLightFalloff,
+    /// Френель Шлика с векторным f0 — fresnel_schlick(cos_theta, f0).
+    FresnelSchlickVec,
+    /// ACES-тонмап (Stephen Hill fit) — tonemap_aces(): та же кривая, что
+    /// у композита (SG13e).
+    AcesTonemap,
+    /// Грейд пост-стека — apply_grade(): saturation/contrast/temperature из
+    /// post.grade (единые с композитом).
+    Grade,
+    /// Виньетка пост-стека — apply_vignette(color, uv): параметры
+    /// post.vignette (единые с композитом).
+    Vignette,
+
     // ── Циклы (SG12) ──
     /// Цикл-свёртка (аналог Unigine Loop): count итераций, аккумулятор
     /// стартует с init, каждый проход выполняет тело (подграф, подключённый
@@ -678,6 +714,19 @@ impl SgNodeKind {
             SgNodeKind::NumPointLights => "Число точечных огней",
             SgNodeKind::PointLightByIndex => "Точечный огонь",
             SgNodeKind::ShadowAtten => "Тень (атлас)",
+            SgNodeKind::WorldFromDepth => "Мир из глубины",
+            SgNodeKind::ViewFromDepth => "View из глубины",
+            SgNodeKind::ProjectToUv => "Точка → UV",
+            SgNodeKind::EdgeFade => "Затухание к краям",
+            SgNodeKind::Hash12 => "hash12",
+            SgNodeKind::SkyRadiance => "Небо (радианс)",
+            SgNodeKind::OctDecode => "Окта → нормаль",
+            SgNodeKind::OctNormalWorld => "Окта → нормаль (мир)",
+            SgNodeKind::PointLightFalloff => "Затухание огня",
+            SgNodeKind::FresnelSchlickVec => "Френель (vec3 f0)",
+            SgNodeKind::AcesTonemap => "ACES тонмап",
+            SgNodeKind::Grade => "Грейд (пост)",
+            SgNodeKind::Vignette => "Виньетка (пост)",
             SgNodeKind::Loop { .. } => "Цикл (свёртка)",
             SgNodeKind::SplitVec2 => "Разобрать vec2",
             SgNodeKind::SplitVec3 => "Разобрать vec3",
@@ -855,6 +904,50 @@ impl SgNodeKind {
                 ty: SgType::Vec3,
                 default: "in.world",
             }],
+            SgNodeKind::WorldFromDepth | SgNodeKind::ViewFromDepth => &[
+                SgPort { name: "uv", ty: SgType::Vec2, default: "in.uv" },
+                SgPort { name: "depth", ty: SgType::Scalar, default: "0.5" },
+            ],
+            SgNodeKind::ProjectToUv => &[SgPort {
+                name: "view_p",
+                ty: SgType::Vec3,
+                default: "vec3f(0.0)",
+            }],
+            SgNodeKind::EdgeFade => &[
+                SgPort { name: "uv", ty: SgType::Vec2, default: "in.uv" },
+                SgPort { name: "k", ty: SgType::Scalar, default: "8.0" },
+            ],
+            SgNodeKind::Hash12 => &[SgPort {
+                name: "p",
+                ty: SgType::Vec2,
+                default: "in.uv",
+            }],
+            SgNodeKind::SkyRadiance => &[
+                SgPort { name: "dir", ty: SgType::Vec3, default: "vec3f(0.0, 1.0, 0.0)" },
+                SgPort { name: "sun_scale", ty: SgType::Scalar, default: "1.0" },
+            ],
+            SgNodeKind::OctDecode | SgNodeKind::OctNormalWorld => &[SgPort {
+                name: "enc",
+                ty: SgType::Vec2,
+                default: "vec2f(0.5)",
+            }],
+            SgNodeKind::PointLightFalloff => &[
+                SgPort { name: "dist", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "radius", ty: SgType::Scalar, default: "4.0" },
+            ],
+            SgNodeKind::FresnelSchlickVec => &[
+                SgPort { name: "cos_theta", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "f0", ty: SgType::Vec3, default: "vec3f(0.04)" },
+            ],
+            SgNodeKind::AcesTonemap | SgNodeKind::Grade => &[SgPort {
+                name: "color",
+                ty: SgType::Vec3,
+                default: "vec3f(1.0)",
+            }],
+            SgNodeKind::Vignette => &[
+                SgPort { name: "color", ty: SgType::Vec3, default: "vec3f(1.0)" },
+                SgPort { name: "uv", ty: SgType::Vec2, default: "in.uv" },
+            ],
             SgNodeKind::Loop { .. } => &[
                 SgPort { name: "count", ty: SgType::Scalar, default: "1.0" },
                 SgPort { name: "init", ty: SgType::Scalar, default: "0.0" },
@@ -967,6 +1060,20 @@ impl SgNodeKind {
             | SgNodeKind::AmbientGround
             | SgNodeKind::CameraPos => &[SgType::Vec3],
             SgNodeKind::NumPointLights | SgNodeKind::ShadowAtten => &[SgType::Scalar],
+            // Хелперы движка (SG13e): типы зафиксированы сигнатурами
+            // функций common.wgsl.
+            SgNodeKind::WorldFromDepth
+            | SgNodeKind::SkyRadiance
+            | SgNodeKind::OctDecode
+            | SgNodeKind::OctNormalWorld
+            | SgNodeKind::FresnelSchlickVec
+            | SgNodeKind::AcesTonemap
+            | SgNodeKind::Grade
+            | SgNodeKind::Vignette => &[SgType::Vec3],
+            SgNodeKind::ProjectToUv => &[SgType::Vec2],
+            SgNodeKind::EdgeFade
+            | SgNodeKind::Hash12
+            | SgNodeKind::PointLightFalloff => &[SgType::Scalar],
             // Булевы (SG13b): плейсхолдер для панели — реальная ширина
             // выводится кодогеном из входов (Codegen::out_type).
             SgNodeKind::Compare { .. }
@@ -1017,6 +1124,7 @@ impl SgNodeKind {
             .or_else(|| self.expr_math(ins, dom))
             .or_else(|| self.expr_vector(ins, out))
             .or_else(|| self.expr_frame(ins, out))
+            .or_else(|| self.expr_engine(ins))
             .unwrap_or_default()
     }
 
@@ -1210,6 +1318,31 @@ impl SgNodeKind {
                     _ => format!("point_lights[{idx}].color.rgb"),
                 }
             }
+            _ => return None,
+        })
+    }
+
+    /// Хелперы движка (SG13e): вызовы готовых функций common.wgsl — ноль
+    /// нового WGSL, единая семантика с рукописными пассами.
+    fn expr_engine(&self, ins: &[String]) -> Option<String> {
+        Some(match self {
+            SgNodeKind::WorldFromDepth => format!("world_pos({}, {})", ins[0], ins[1]),
+            SgNodeKind::ViewFromDepth => format!("view_pos({}, {})", ins[0], ins[1]),
+            SgNodeKind::ProjectToUv => format!("project_to_uv({})", ins[0]),
+            SgNodeKind::EdgeFade => format!("edge_fade({}, {})", ins[0], ins[1]),
+            SgNodeKind::Hash12 => format!("hash12({})", ins[0]),
+            SgNodeKind::SkyRadiance => format!("sky_radiance({}, {})", ins[0], ins[1]),
+            SgNodeKind::OctDecode => format!("oct_decode({})", ins[0]),
+            SgNodeKind::OctNormalWorld => format!("oct_normal_world({})", ins[0]),
+            SgNodeKind::PointLightFalloff => {
+                format!("point_light_falloff({}, {})", ins[0], ins[1])
+            }
+            SgNodeKind::FresnelSchlickVec => {
+                format!("fresnel_schlick({}, {})", ins[0], ins[1])
+            }
+            SgNodeKind::AcesTonemap => format!("tonemap_aces({})", ins[0]),
+            SgNodeKind::Grade => format!("apply_grade({})", ins[0]),
+            SgNodeKind::Vignette => format!("apply_vignette({}, {})", ins[0], ins[1]),
             _ => return None,
         })
     }
@@ -3128,6 +3261,68 @@ mod tests {
         ));
         assert!(!src.contains("linear_depth"));
         assert!(src.contains("let sg7_0 = vec2f(textureDimensions(scene_color));"));
+    }
+
+    /// SG13e: хелперы движка — surface зовёт hash12/френель-Шлика, пост —
+    /// цепочку ACES → грейд → виньетка (те же функции, что у композита).
+    #[test]
+    fn sg13e_engine_helper_nodes_codegen_validates() {
+        let surface = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "sg13e-surface".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::Uv),
+                n(2, 0.0, 0.0, SgNodeKind::Hash12),
+                n(3, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+                n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.5 }),
+                n(5, 0.0, 0.0, SgNodeKind::FresnelSchlickVec),
+                n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                n(7, 0.0, 0.0, SgNodeKind::WorldFromDepth),
+                n(8, 0.0, 0.0, SgNodeKind::Length),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(2, 0, 6, 1), // roughness = hash12(uv)
+                e(3, 0, 5, 1), // f0 = albedo
+                e(4, 0, 5, 0), // cosθ = 0.5
+                e(5, 0, 6, 0), // base_color = fresnel_schlick(0.5, albedo)
+                e(7, 0, 8, 0),
+                e(8, 0, 6, 2), // metallic = length(world_pos(uv, 0.5))
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&surface)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg2_0 = hash12(sg1_0);"));
+        assert!(src.contains("let sg5_0 = fresnel_schlick(0.5, sg3_0);"));
+        assert!(src.contains("let sg7_0 = world_pos(in.uv, 0.5);"));
+
+        let post_tpl = template_for(SgKind::Post).0;
+        let post = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Post,
+            name: "sg13e-post".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::SceneColor),
+                n(2, 0.0, 0.0, SgNodeKind::AcesTonemap),
+                n(3, 0.0, 0.0, SgNodeKind::Grade),
+                n(4, 0.0, 0.0, SgNodeKind::Vignette),
+                n(5, 0.0, 0.0, SgNodeKind::PostOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(2, 0, 3, 0),
+                e(3, 0, 4, 0),
+                e(4, 0, 5, 0),
+            ],
+        };
+        let psrc = fragment_source(post_tpl, Some(&post)).unwrap();
+        validate_wgsl(&psrc).unwrap();
+        assert!(psrc.contains("let sg2_0 = tonemap_aces(sg1_0);"));
+        assert!(psrc.contains("let sg3_0 = apply_grade(sg2_0);"));
+        assert!(psrc.contains("let sg4_0 = apply_vignette(sg3_0, in.uv);"));
     }
 
     /// Две выходных ноды — ошибка конфигурации.

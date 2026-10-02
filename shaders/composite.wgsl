@@ -32,47 +32,8 @@ struct ExposureState {
 // Lens flares (¼-res): anamorphic + sun ghosts, адд в HDR до тонмапа.
 @group(1) @binding(18) var flare_tex: texture_2d<f32>;
 
-// ACES fitted (Stephen Hill, fit for RRT+ODT). Аргументы mat3x3f — столбцы
-// GLSL-листинга Hill: сумма столбцов = (1,1,1), серое остаётся серым на всех
-// уровнях. Транспонированная запись давала белый → маджента («картинка розовит»).
-const ACES_IN = mat3x3f(
-    vec3f(0.59719, 0.07600, 0.02840),
-    vec3f(0.35458, 0.90834, 0.01566),
-    vec3f(0.04823, 0.01566, 0.83777),
-);
-const ACES_OUT = mat3x3f(
-    vec3f(1.60475, -0.10208, -0.00327),
-    vec3f(-0.53108, 1.10813, -0.07276),
-    vec3f(-0.07367, -0.00605, 1.07602),
-);
-
-fn rrt_odt_fit(v: vec3f) -> vec3f {
-    let a = v * (v + 0.0245786) - 0.000090537;
-    let b = v * (0.983729 * v + 0.4329510) + 0.238081;
-    return a / b;
-}
-
-fn tonemap_aces(color: vec3f) -> vec3f {
-    var c = ACES_IN * color;
-    c = rrt_odt_fit(c);
-    return clamp(ACES_OUT * c, vec3f(0.0), vec3f(1.0));
-}
-
-// Грейд после тонмапа (нейтраль sat=1, contrast=1, temp=0 — без изменений).
-fn apply_grade(color: vec3f) -> vec3f {
-    let luma = dot(color, vec3f(0.2126, 0.7152, 0.0722));
-    var c = mix(vec3f(luma), color, post.grade.x);
-    c = clamp((c - 0.5) * post.grade.y + 0.5, vec3f(0.0), vec3f(1.0));
-    c *= vec3f(1.0 + post.grade.z * 0.1, 1.0, 1.0 - post.grade.z * 0.1);
-    return c;
-}
-
-// Виньетка (дефолты 0.22/0.85/0 = прежний хардкод 1 − 0.22·r², цвет чёрный).
-fn apply_vignette(color: vec3f, uv: vec2f) -> vec3f {
-    let r = length((uv - 0.5) * vec2f(1.0, post.vignette.y));
-    let f = clamp(1.0 - post.vignette.x * pow(r, 2.0 + post.vignette.z * 2.0), 0.0, 1.0);
-    return color * f + post.vignette_col.rgb * (1.0 - f);
-}
+// ACES/грейд/виньетка (SG13e) переехали в common.wgsl: те же функции зовут
+// шейдер-графовые ноды AcesTonemap/Grade/Vignette.
 
 // Purkinje (Beautify): при яркости ниже порога — обесцвечивание и сдвиг в
 // синий (скотопическое зрение); strength 0 — без изменений.

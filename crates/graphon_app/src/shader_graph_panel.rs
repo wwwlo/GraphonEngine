@@ -550,6 +550,30 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 }
             }
         });
+        // Хелперы движка (SG13e): вызовы функций common.wgsl — та же
+        // семантика, что у рукописных пассов (реконструкция позиций, небо,
+        // хэш, ACES/грейд/виньетка композита).
+        ui.menu_button("Движок", |ui| {
+            for k in [
+                SgNodeKind::WorldFromDepth,
+                SgNodeKind::ViewFromDepth,
+                SgNodeKind::ProjectToUv,
+                SgNodeKind::EdgeFade,
+                SgNodeKind::Hash12,
+                SgNodeKind::SkyRadiance,
+                SgNodeKind::OctDecode,
+                SgNodeKind::OctNormalWorld,
+                SgNodeKind::PointLightFalloff,
+                SgNodeKind::FresnelSchlickVec,
+                SgNodeKind::AcesTonemap,
+                SgNodeKind::Grade,
+                SgNodeKind::Vignette,
+            ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
         // Логика (SG13b): сравнения и select для ветвлений, any/all —
         // сведе́ние bool-вектора к скаляру (NaN-guard `any(p != p)`).
         ui.menu_button("Логика", |ui| {
