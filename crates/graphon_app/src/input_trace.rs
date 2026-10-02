@@ -27,7 +27,7 @@ const KNOWN_AREAS: &[(&str, &str)] = &[
     ("Освещение", "win_lights"),
     ("Звук", "win_sound"),
     ("Анимация", "win_anim"),
-    ("Сведения", "win_details"),
+    ("Параметры", "win_details"),
     ("Иерархия", "win_outliner"),
     ("Ассеты", "win_browser"),
     ("Частицы", "win_particles"),

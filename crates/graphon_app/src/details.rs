@@ -1,6 +1,8 @@
-//! Панель «Сведения» (этап 11): аналог Details из Unreal Engine — приколотый
-//! слева док со свойствами выделенного объекта (имя, трансформ, материал —
-//! прежний инспектор [`inspect_object`]), с подсказкой при пустом выделении.
+//! Панель «Параметры» (этап 11, переработка PM1 по образцу окна Parameters
+//! редактора Unigine): приколотый слева док со свойствами выделенной
+//! сущности — общая секция (имя/тип/id), сворачиваемые секции-панели
+//! ([`crate::editor::inspect_object`] и соседи), подсказка при пустом
+//! выделении.
 //!
 //! Иконка-переключатель в левом верхнем углу видна всегда (панель открыта
 //! или нет) — клик тогглит панель. Иконка рисуется ПОСЛЕ панели и потому
@@ -26,10 +28,10 @@ const DETAILS_SPEC: DockSpec = DockSpec {
     win_size: None,
     win_pos: Some([300.0, 80.0]),
     collapsible: false,
-    pin: Some(("pin_details_float", "Прикрепить «Сведения»")),
+    pin: Some(("pin_details_float", "Прикрепить «Параметры»")),
 };
 
-/// Состояние панели «Сведения» (живёт в EditorSession).
+/// Состояние панели «Параметры» (живёт в EditorSession).
 #[derive(Default)]
 pub struct Details {
     /// Панель показана (Ctrl+I / иконка в левом верхнем углу).
@@ -54,7 +56,7 @@ pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
     })
 }
 
-/// Плавающее окно «Сведения» (этап 29) — из плавающей секции, после Areas.
+/// Плавающее окно «Параметры» (этап 29) — из плавающей секции, после Areas.
 pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let out = floating_window_ui(&DETAILS_SPEC, ui, session.details.open, session.details.docked, WIN_DETAILS, |ui| {
         body_ui(ui, world, session)
@@ -76,16 +78,6 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             ui.add_space(if session.details.docked { 40.0 } else { 26.0 });
             // «Висячие» индексы (узел удалён) снимаются до диспетчера.
             session.clear_stale_selection(world);
-            match session.anchor_slot(world).and_then(|s| {
-                world.get_entity(s).map(|v| (s, v.id()))
-            }) {
-                Some((slot, id)) => {
-                    ui.small(format!("[{}] id {}", slot_index(slot), id));
-                }
-                None => {
-                    ui.small("нет выбора");
-                }
-            }
         });
     });
     ui.separator();
@@ -108,19 +100,6 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     }
 }
 
-/// Индекс сущности внутри слота — для заголовка панели.
-fn slot_index(slot: EntitySlot) -> usize {
-    match slot {
-        EntitySlot::Object(i)
-        | EntitySlot::Light(i)
-        | EntitySlot::Decal(i)
-        | EntitySlot::Emitter(i)
-        | EntitySlot::Particles(i)
-        | EntitySlot::Group(i)
-        | EntitySlot::Camera(i) => i,
-    }
-}
-
 /// Иконка-переключатель панели (левый верхний угол, видна всегда).
 pub fn toggle_ui(ctx: &egui::Context, session: &mut EditorSession) {
     egui::Area::new(Id::new("details_toggle"))
@@ -139,7 +118,7 @@ pub fn toggle_ui(ctx: &egui::Context, session: &mut EditorSession) {
             if resp.clicked() {
                 session.details.open = !session.details.open;
             }
-            resp.on_hover_text("Сведения (Ctrl+I)");
+            resp.on_hover_text("Параметры (Ctrl+I)");
         });
 }
 

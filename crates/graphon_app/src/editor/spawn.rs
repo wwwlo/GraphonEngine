@@ -221,7 +221,7 @@ impl EditorSession {
                 material,
                 transparent: source_material.is_some_and(|mi| mi.transparent),
             },
-            // Спавн без физики: включается в «Сведениях».
+            // Спавн без физики: включается в «Параметрах».
             physics: None,
             behaviors: Vec::new(),
             behavior_graph: None,

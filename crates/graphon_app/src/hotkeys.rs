@@ -128,12 +128,12 @@ impl App {
                             );
                         }
                     }
-                    // I — панель «Сведения» (этап 11): левый док.
+                    // I — панель «Параметры» (этап 11): левый док.
                     PhysicalKey::Code(KeyCode::KeyI) => {
                         if let Some(editor) = &mut self.editor {
                             editor.session.details.open = !editor.session.details.open;
                             log::info!(
-                                "сведения: {}",
+                                "параметры: {}",
                                 if editor.session.details.open { "вкл" } else { "выкл" }
                             );
                         }

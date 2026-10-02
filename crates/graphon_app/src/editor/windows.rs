@@ -264,7 +264,7 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
     ui.checkbox(&mut world.ssr_enabled, "SSR");
     ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
     ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
-    ui.checkbox(&mut session.details.open, "Сведения (Ctrl+I)");
+    ui.checkbox(&mut session.details.open, "Параметры (Ctrl+I)");
     ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
     ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
     ui.checkbox(&mut session.lights_open, WIN_LIGHTS);

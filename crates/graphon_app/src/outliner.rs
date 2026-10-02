@@ -439,7 +439,7 @@ fn draw_node(
         }
         // Глаз видимости (этап 24c, только объекты): клик — toggle
         // enabled, undo одной командой (глаз дублируется чекбоксом
-        // «Видимость» в «Сведениях»).
+        // «Видимость» в «Параметрах»).
         if let OutNode::Object(idx) = node {
             let (eye, eye_resp) = ui.allocate_exact_size(vec2(14.0, ROW_H), Sense::click());
             let visible = world.instances[idx].enabled;

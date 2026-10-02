@@ -67,7 +67,7 @@ pub const WIN_HISTORY: &str = "История";
 pub const WIN_LIGHTS: &str = "Освещение";
 pub const WIN_SOUND: &str = "Звук";
 pub const WIN_ANIM: &str = "Анимация";
-pub const WIN_DETAILS: &str = "Сведения";
+pub const WIN_DETAILS: &str = "Параметры";
 pub const WIN_OUTLINER: &str = "Иерархия";
 pub const WIN_PARTICLES: &str = "Частицы";
 pub const WIN_SHADER_GRAPH: &str = "Шейдер-граф";
@@ -187,7 +187,8 @@ mod tests {
     use super::{
         EditorSession, GizmoHandle, GizmoNode, UiFrame, axis_delta, decompose_trs, lin2srgb,
         multi_drag_peers, plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform,
-        snap, snap_angle, srgb2lin, test_session, to_screen, trs, wrap_pi, GIZMO_ROT_SNAP_DEG,
+        snap, snap_angle, srgb2lin, test_session, to_screen, trs, type_label_of, wrap_pi,
+        GIZMO_ROT_SNAP_DEG,
     };
     use crate::scene::SceneData;
     use crate::world::{EntitySlot, FAR, FOV_DEG, NEAR, World};
@@ -1646,6 +1647,19 @@ mod tests {
         session.add_camera(&mut world, (640.0, 360.0));
         assert!(session.selected_light.is_none(), "спавн камеры снял свет");
         assert_eq!(session.selected_camera, Some(world.cameras.len() - 1));
+    }
+
+    /// Общая секция «Параметров» (PM1): у каждого слота своё читаемое имя
+    /// типа — заголовки не должны слиться.
+    #[test]
+    fn type_label_distinct_per_slot() {
+        assert_eq!(type_label_of(EntitySlot::Object(0)), "Меш");
+        assert_eq!(type_label_of(EntitySlot::Group(0)), "Пустышка");
+        assert_eq!(type_label_of(EntitySlot::Light(0)), "Свет");
+        assert_eq!(type_label_of(EntitySlot::Emitter(0)), "Звук");
+        assert_eq!(type_label_of(EntitySlot::Particles(0)), "Частицы");
+        assert_eq!(type_label_of(EntitySlot::Decal(0)), "Декаль");
+        assert_eq!(type_label_of(EntitySlot::Camera(0)), "Камера");
     }
 
     /// Move-only типы гизмо: трансформ — чистый перенос, attach-сущности

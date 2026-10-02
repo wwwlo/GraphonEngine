@@ -1,4 +1,4 @@
-//! Инспектор «Сведения»: inspect_* по типам сущностей, виджеты
+//! Инспектор «Параметры»: inspect_* по типам сущностей, виджеты
 //! drag_f32/drag_vec3, конверсии цвета.
 //!
 //! (этап R2a: механический вынос из editor.rs без изменения логики)
@@ -43,18 +43,16 @@ pub(crate) fn inspect_group(
     }
 
     let mut name_edit = name.clone();
-    ui.horizontal(|ui| {
-        ui.label("Имя");
-        dirty_name |= ui
-            .add(egui::TextEdit::singleline(&mut name_edit).desired_width(150.0))
-            .changed();
-    });
+    // Общая секция ноды (как у Unigine): имя, тип, id.
+    dirty_name |= name_edit_ui(ui, &mut name_edit);
+    type_id_rows_ui(ui, type_label_of(EntitySlot::Group(gi)), before.id);
+    ui.add_space(4.0);
 
-    ui.separator();
-    ui.label("Трансформ");
-    dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-    dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
-    dirty_transform |= drag_vec3(ui, "Масштаб", &mut scale, 0.05);
+    section_ui(ui, "grp_transform", "Трансформ", |ui| {
+        dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+        dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
+        dirty_transform |= drag_vec3(ui, "Масштаб", &mut scale, 0.05);
+    });
 
     if !dirty_name && !dirty_transform {
         return;
@@ -103,11 +101,13 @@ pub(crate) fn inspect_light(
     let mut name_edit = before.name.clone();
 
     let mut dirty = name_edit_ui(ui, &mut name_edit);
-    ui.separator();
-    ui.label("Свет");
-    dirty |= light_rows(ui, &mut work);
+    type_id_rows_ui(ui, type_label_of(EntitySlot::Light(li)), before.id);
     ui.add_space(4.0);
-    ui.small("тонкая настройка — панель «Освещение»");
+    section_ui(ui, "light_settings", "Свет", |ui| {
+        dirty |= light_rows(ui, &mut work);
+        ui.add_space(4.0);
+        ui.small("тонкая настройка — панель «Освещение»");
+    });
 
     if !dirty {
         return;
@@ -141,22 +141,25 @@ pub(crate) fn inspect_emitter(
     let mut looping = before.looping;
 
     let mut dirty = name_edit_ui(ui, &mut name_edit);
-    ui.separator();
-    ui.label("Буфер");
-    ui.small(&before.buffer);
-    ui.separator();
-    ui.label("Позиция");
-    if let Some(host) = attach_host_name(world, before.attach) {
-        ui.small(format!("привязан к «{host}» — едет с хозяином"));
-    } else {
-        dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-    }
-    ui.label("Голос");
-    dirty |= drag_f32(ui, "Громкость", &mut gain, 0.02);
-    dirty |= drag_f32(ui, "Питч", &mut pitch, 0.02);
-    dirty |= ui.checkbox(&mut looping, "Зациклен").changed();
+    type_id_rows_ui(ui, type_label_of(EntitySlot::Emitter(ei)), before.id);
     ui.add_space(4.0);
-    ui.small("тонкая настройка — панель «Звук»");
+    section_ui(ui, "emitter_sound", "Звук", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Буфер");
+            ui.small(&before.buffer);
+        });
+        if let Some(host) = attach_host_name(world, before.attach) {
+            ui.small(format!("привязан к «{host}» — едет с хозяином"));
+        } else {
+            dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+        }
+        ui.label("Голос");
+        dirty |= drag_f32(ui, "Громкость", &mut gain, 0.02);
+        dirty |= drag_f32(ui, "Питч", &mut pitch, 0.02);
+        dirty |= ui.checkbox(&mut looping, "Зациклен").changed();
+        ui.add_space(4.0);
+        ui.small("тонкая настройка — панель «Звук»");
+    });
 
     if !dirty {
         return;
@@ -191,14 +194,15 @@ pub(crate) fn inspect_particles(
     let mut pos = before.pos;
 
     let mut dirty = name_edit_ui(ui, &mut name_edit);
-    ui.separator();
-    ui.label("Позиция");
-    if let Some(host) = attach_host_name(world, before.attach) {
-        ui.small(format!("привязана к «{host}» — едет с хозяином"));
-    } else {
-        dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-    }
+    type_id_rows_ui(ui, type_label_of(EntitySlot::Particles(pi)), before.id);
     ui.add_space(4.0);
+    section_ui(ui, "particles_pos", "Позиция", |ui| {
+        if let Some(host) = attach_host_name(world, before.attach) {
+            ui.small(format!("привязана к «{host}» — едет с хозяином"));
+        } else {
+            dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+        }
+    });
     ui.small("редактор системы — панель «Частицы» (Ctrl+P)");
 
     if !dirty {
@@ -231,17 +235,25 @@ pub(crate) fn inspect_decal(
     let mut alpha = before.alpha;
     let mut roughness = before.roughness;
 
-    ui.separator();
-    ui.label("Пятно");
+    // Общая секция: у декали нет имени — только тип и id.
+    type_id_rows_ui(
+        ui,
+        type_label_of(EntitySlot::Decal(di)),
+        *world.decal_ids.get(di).unwrap_or(&0),
+    );
+    ui.add_space(4.0);
+
     let mut dirty = false;
-    dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-    dirty |= drag_vec3(ui, "Диаметр", &mut scale, 0.05);
-    ui.horizontal(|ui| {
-        ui.label("Цвет");
-        dirty |= ui.color_edit_button_srgb(&mut color).changed();
+    section_ui(ui, "decal_spot", "Пятно", |ui| {
+        dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+        dirty |= drag_vec3(ui, "Диаметр", &mut scale, 0.05);
+        ui.horizontal(|ui| {
+            ui.label("Цвет");
+            dirty |= ui.color_edit_button_srgb(&mut color).changed();
+        });
+        dirty |= drag_f32(ui, "Плотность", &mut alpha, 0.02);
+        dirty |= drag_f32(ui, "Шероховатость", &mut roughness, 0.02);
     });
-    dirty |= drag_f32(ui, "Плотность", &mut alpha, 0.02);
-    dirty |= drag_f32(ui, "Шероховатость", &mut roughness, 0.02);
     let _ = rot;
 
     if !dirty {
@@ -295,43 +307,41 @@ pub(crate) fn inspect_camera(
     let mut dirty_fly = false;
 
     let mut name_edit = name.clone();
-    ui.horizontal(|ui| {
-        ui.label("Имя");
-        dirty_name |= ui
-            .add(egui::TextEdit::singleline(&mut name_edit).desired_width(150.0))
+    // Общая секция ноды (как у Unigine): имя, тип, id.
+    dirty_name |= name_edit_ui(ui, &mut name_edit);
+    type_id_rows_ui(ui, type_label_of(EntitySlot::Camera(ci)), before.id);
+    ui.add_space(4.0);
+
+    section_ui(ui, "cam_transform", "Трансформ", |ui| {
+        dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+        dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
+    });
+
+    section_ui(ui, "cam_projection", "Проекция", |ui| {
+        dirty_proj |= ui
+            .add(egui::Slider::new(&mut fov, 20.0..=120.0).text("fov°"))
+            .changed();
+        dirty_proj |= ui
+            .add(egui::Slider::new(&mut near, 0.01..=2.0).text("near"))
+            .changed();
+        dirty_proj |= ui
+            .add(egui::Slider::new(&mut far, 10.0..=500.0).text("far"))
             .changed();
     });
 
-    ui.separator();
-    ui.label("Трансформ");
-    dirty_transform |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-    dirty_transform |= drag_vec3(ui, "Поворот°", &mut rot_deg, 1.0);
-
-    ui.separator();
-    ui.label("Проекция");
-    dirty_proj |= ui
-        .add(egui::Slider::new(&mut fov, 20.0..=120.0).text("fov°"))
-        .changed();
-    dirty_proj |= ui
-        .add(egui::Slider::new(&mut near, 0.01..=2.0).text("near"))
-        .changed();
-    dirty_proj |= ui
-        .add(egui::Slider::new(&mut far, 10.0..=500.0).text("far"))
-        .changed();
-
-    ui.separator();
-    ui.label("Поведение Play");
-    dirty_fly |= ui.checkbox(&mut fly, "Летящая (WASD+мышь)").changed();
-    if fly {
-        dirty_fly |= ui
-            .add(egui::Slider::new(&mut speed, 0.5..=30.0).text("скорость"))
-            .changed();
-        dirty_fly |= ui
-            .add(egui::Slider::new(&mut sensitivity, 0.2..=8.0).text("чувств."))
-            .changed();
-    } else {
-        ui.small("статичная точка зрения (кат-сцена)");
-    }
+    section_ui(ui, "cam_play", "Поведение Play", |ui| {
+        dirty_fly |= ui.checkbox(&mut fly, "Летящая (WASD+мышь)").changed();
+        if fly {
+            dirty_fly |= ui
+                .add(egui::Slider::new(&mut speed, 0.5..=30.0).text("скорость"))
+                .changed();
+            dirty_fly |= ui
+                .add(egui::Slider::new(&mut sensitivity, 0.2..=8.0).text("чувств."))
+                .changed();
+        } else {
+            ui.small("статичная точка зрения (кат-сцена)");
+        }
+    });
 
     if !dirty_name && !dirty_transform && !dirty_proj && !dirty_fly {
         return;
@@ -407,6 +417,47 @@ pub(crate) fn sg_color_edit_ui(ui: &mut egui::Ui, c: &mut [f32; 4]) -> bool {
         return true;
     }
     false
+}
+
+// ─── Общая секция ноды и секции-панели (PM1, образец — Unigine Parameters) ──
+
+/// Название типа сущности по слоту — для общей секции «Параметров».
+pub(crate) fn type_label_of(slot: EntitySlot) -> &'static str {
+    match slot {
+        EntitySlot::Object(_) => "Меш",
+        EntitySlot::Group(_) => "Пустышка",
+        EntitySlot::Light(_) => "Свет",
+        EntitySlot::Emitter(_) => "Звук",
+        EntitySlot::Particles(_) => "Частицы",
+        EntitySlot::Decal(_) => "Декаль",
+        EntitySlot::Camera(_) => "Камера",
+    }
+}
+
+/// Строки «Тип» и «ID» (read-only) — общее описание ноды как у Unigine.
+pub(crate) fn type_id_rows_ui(ui: &mut egui::Ui, type_label: &str, id: u64) {
+    ui.horizontal(|ui| {
+        ui.label("Тип");
+        ui.label(type_label);
+    });
+    ui.horizontal(|ui| {
+        ui.label("ID");
+        ui.monospace(format!("{id}"));
+    });
+}
+
+/// Сворачиваемая секция в стиле Unigine: заголовок со стрелкой слева,
+/// развёрнута по умолчанию. Свёрнутая секция не рисует поля — правок нет.
+pub(crate) fn section_ui(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    egui::CollapsingHeader::new(egui::RichText::new(title).strong())
+        .id_salt(id_salt)
+        .default_open(true)
+        .show(ui, body);
 }
 
 /// Три DragValue в строке (поля Vec3). Возвращает true, если что-то менялось.
@@ -552,12 +603,27 @@ pub(crate) fn inspect_object(
     if !prefab_section(ui, world, session, idx) {
         return;
     }
-    name_visibility_section(ui, world, session, idx, &mut edits);
-    transform_section(ui, &mut edits);
-    material_section(ui, world, session, idx, &mut edits);
-    sg_params_section(ui, world, &mut edits);
-    script_behaviors_section(ui, world, session, idx, &mut edits);
-    physics_section(ui, world, &mut edits);
+    // Общая секция ноды (как у Unigine): имя + видимость, тип, id.
+    common_object_section(ui, world, session, idx, &mut edits);
+    section_ui(ui, "obj_transform", "Трансформ", |ui| {
+        transform_rows(ui, &mut edits);
+    });
+    section_ui(ui, "obj_material", "Материал", |ui| {
+        material_section(ui, world, session, idx, &mut edits);
+    });
+    // Параметры графа: заголовок показываем только при назначенном графе
+    // с параметрами (контекстная секция, как вкладки Unigine по выбору).
+    if !object_graph_params(world, edits.mat.shader).is_empty() {
+        section_ui(ui, "obj_sg_params", "Параметры графа", |ui| {
+            sg_params_section(ui, world, &mut edits);
+        });
+    }
+    section_ui(ui, "obj_script", "Скрипт и поведения", |ui| {
+        script_behaviors_section(ui, world, session, idx, &mut edits);
+    });
+    section_ui(ui, "obj_physics", "Физика", |ui| {
+        physics_section(ui, world, &mut edits);
+    });
 
     if animated {
         ui.separator();
@@ -592,9 +658,10 @@ fn prefab_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
     true
 }
 
-/// Имя (переименование прыгуна не страшно: анимация живёт по индексу)
-/// и видимость (этап 24c): дубль глаза из «Иерархии», та же undo.
-fn name_visibility_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
+/// Общая секция ноды у объекта: имя (переименование прыгуна не страшно:
+/// анимация живёт по индексу), видимость (этап 24c: дубль глаза из
+/// «Иерархии», та же undo), тип и id.
+fn common_object_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
     ui.horizontal(|ui| {
         ui.label("Имя");
         edits.dirty_name |= ui
@@ -611,23 +678,22 @@ fn name_visibility_section(ui: &mut egui::Ui, world: &mut World, session: &mut E
             }
         }
     });
+    type_id_rows_ui(ui, type_label_of(EntitySlot::Object(idx)), world.instances[idx].id);
+    ui.add_space(4.0);
 }
 
 /// Трансформ: позиция, поворот X/Y/Z (в градусах — авторская единица
-/// сцены), масштаб.
-fn transform_section(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
-    ui.separator();
-    ui.label("Трансформ");
+/// сцены), масштаб. Заголовок-секция рисует вызывающий.
+fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
     edits.dirty_transform |= drag_vec3(ui, "Позиция", &mut edits.pos, 0.05);
     edits.dirty_transform |= drag_vec3(ui, "Поворот°", &mut edits.rot_deg, 1.0);
     edits.dirty_transform |= drag_vec3(ui, "Масштаб", &mut edits.scale, 0.05);
 }
 
 /// Материал: albedo через sRGB-пикер (в мире — линейный), остальное —
-/// числовые поля; статус назначенного шейдер-графа (SG5).
+/// числовые поля; статус назначенного шейдер-графа (SG5). Заголовок-секция
+/// рисует вызывающий.
 fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
-    ui.separator();
-    ui.label("Материал");
     let mut albedo_srgb = srgb_of(edits.mat.albedo);
     ui.horizontal(|ui| {
         ui.label("Albedo");
@@ -681,23 +747,28 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
     });
 }
 
+/// Список параметров назначенного шейдер-графа (нет графа или uid вне
+/// реестра — пусто). Общий для гейта заголовка и самой секции.
+fn object_graph_params(world: &World, shader: u64) -> Vec<graphon_render::shader_graph::SgParam> {
+    if shader == 0 {
+        return Vec::new();
+    }
+    world
+        .shader_graphs
+        .get(&shader)
+        .map(|g| g.params.clone())
+        .unwrap_or_default()
+}
+
 /// Параметры назначенного графа (SG9): виджеты поверх дефолтов ассета.
 /// Переопределённое помечено «•», кнопка сброса убирает оверрайд.
+/// Заголовок-секция рисует вызывающий (с гейтом по object_graph_params).
 fn sg_params_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits) {
     use graphon_render::shader_graph::SgParamValue;
-    if edits.mat.shader == 0 {
-        return;
-    }
-    let graph_params: Vec<graphon_render::shader_graph::SgParam> = world
-        .shader_graphs
-        .get(&edits.mat.shader)
-        .map(|g| g.params.clone())
-        .unwrap_or_default();
+    let graph_params = object_graph_params(world, edits.mat.shader);
     if graph_params.is_empty() {
         return;
     }
-    ui.separator();
-    ui.small("Параметры графа");
     let tex_names: Vec<String> = (0..world.textures.len() as u32)
         .map(|l| world.textures.name_of(l).to_string())
         .collect();
@@ -755,8 +826,8 @@ fn sg_params_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdi
     }
 }
 
-/// Визуальный скрипт (23b): статус/снятие, открытие графа. Поведения
-/// (этап 23): список + добавление/удаление; undo как у прочих.
+/// Визуальный скрипт (23b) и поведения (этап 23) в одной секции:
+/// статус/снятие/открытие графа + список поведений с добавлением/удалением.
 fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
     ui.horizontal(|ui| {
         ui.label("Скрипт:");
@@ -783,8 +854,8 @@ fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut 
             }
         }
     });
-    ui.separator();
-    ui.label("Поведения");
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Поведения").weak());
     let mut behaviors = edits.before.behaviors.clone();
     let mut dirty_behaviors = false;
     let mut remove: Option<usize> = None;
@@ -824,9 +895,8 @@ fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut 
 
 /// Физика (этап 22): вид тела, коллайдер, масса; добавление/снятие —
 /// те же undo-команды, что у прочих полей (push_entity_edit).
+/// Заголовок-секция рисует вызывающий.
 fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits) {
-    ui.separator();
-    ui.label("Физика");
     let mut physics = edits.physics;
     match physics.as_mut() {
         Some(params) => {

@@ -74,7 +74,7 @@ pub struct UiPrefs {
     pub sound_open: bool,
     #[serde(default = "default_true")]
     pub anim_open: bool,
-    /// Док-панели: Content Browser (Ctrl+B), «Сведения» (Ctrl+I),
+    /// Док-панели: Content Browser (Ctrl+B), «Параметры» (Ctrl+I),
     /// «Иерархия» (Ctrl+H).
     #[serde(default)]
     pub browser_open: bool,

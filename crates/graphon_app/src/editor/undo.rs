@@ -486,7 +486,7 @@ impl EditorSession {
     }
 
     /// Правка декали с поглощением непрерывной цепочки (этап 26, гизмо и
-    /// «Сведения»): слияние по индексу, как у огней.
+    /// «Параметры»): слияние по индексу, как у огней.
     pub(crate) fn push_decal(&mut self, idx: usize, id: u64, before: DecalSnapshot, after: DecalSnapshot) {
         let _ = id; // id декали правками не меняется, в команду не входит
         self.merge_push(
