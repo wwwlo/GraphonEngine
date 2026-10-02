@@ -43,14 +43,12 @@ impl App {
                         if let Some(editor) = &mut self.editor {
                             editor.session.exit_play(&mut self.world);
                         }
-                        self.update_title();
                     }
                     match physical_key {
                         PhysicalKey::Code(KeyCode::F5) => {
                             if let Some(editor) = &mut self.editor {
                                 editor.session.toggle_play(&mut self.world);
                             }
-                            self.update_title();
                         }
                         PhysicalKey::Code(KeyCode::F1) => {
                             if let Some(editor) = &mut self.editor {
@@ -174,7 +172,7 @@ impl App {
         physical_key: PhysicalKey,
         key: &Key,
     ) {
-                    // C — проба координат в заголовке: точка под курсором
+                    // C — проба координат в лог: точка под курсором
                     // (при захваченной камере — в центре экрана) во всех
                     // пространствах конвейера.
                     if physical_key == PhysicalKey::Code(KeyCode::KeyC) {
@@ -184,7 +182,6 @@ impl App {
                             "coords: {} (world, absolute world, object, screen, clip)",
                             if self.show_coords { "вкл" } else { "выкл" }
                         );
-                        self.update_title();
                     }
                     // V — цикл дебагов теней light.wgsl (misc.w): физический
                     // код, чтобы работать в любой раскладке.
@@ -204,7 +201,6 @@ impl App {
                         self.world.shadow_debug = debug;
                         self.world.shadow_debug_level = next;
                         log::info!("shadow debug: {name}");
-                        self.update_title();
                         return;
                     }
                     match key {
@@ -227,7 +223,6 @@ impl App {
                             self.world.debug_view.next_in_category()
                         };
                         self.log_debug_view();
-                        self.update_title();
                     }
                     _ => {}
                 }
@@ -259,13 +254,11 @@ impl App {
                                 "тени: {}",
                                 if self.world.shadows_enabled { "вкл" } else { "выкл" }
                             );
-                            self.update_title();
                         }
                         // B — следующая группа debug-режимов (первый режим).
                         PhysicalKey::Code(KeyCode::KeyB) => {
                             self.world.debug_view = self.world.debug_view.next_category_first();
                             self.log_debug_view();
-                            self.update_title();
                         }
                         // Y — temporal-накопление webray (репроекция
                         // истории вместо сброса при движении камеры).
@@ -275,7 +268,6 @@ impl App {
                                 "temporal трассировщика: {}",
                                 if self.world.pt_temporal_enabled { "вкл" } else { "выкл" }
                             );
-                            self.update_title();
                         }
                         // R — пространственный денойз трассировщика
                         // (à-trous до накопителя, порядок Unigine).
@@ -285,7 +277,6 @@ impl App {
                                 "денойз трассировщика: {}",
                                 if self.world.pt_denoise_enabled { "вкл" } else { "выкл" }
                             );
-                            self.update_title();
                         }
                         // H — полная таблица групп/режимов в лог.
                         PhysicalKey::Code(KeyCode::KeyH) => {
@@ -295,7 +286,6 @@ impl App {
                         PhysicalKey::Code(KeyCode::KeyG) => {
                             self.world.gi_mode = self.world.gi_mode.next();
                             log::info!("непрямое освещение: {}", self.world.gi_mode.name_ru());
-                            self.update_title();
                         }
                         // Space — пауза анимаций (фото A/B сравнимы).
                         PhysicalKey::Code(KeyCode::Space) => {
@@ -304,7 +294,6 @@ impl App {
                                 "пауза анимаций: {}",
                                 if self.world.paused { "вкл" } else { "выкл" }
                             );
-                            self.update_title();
                         }
                         // P — ручное фото, T — авто-серия.
                         PhysicalKey::Code(KeyCode::KeyP) => self.manual_photo(),
@@ -324,7 +313,6 @@ impl App {
                             if let Some(editor) = &mut self.editor {
                                 editor.session.toggle_play(&mut self.world);
                             }
-                            self.update_title();
                         }
                         // Delete — удалить выделенный объект (этап 5).
                         PhysicalKey::Code(KeyCode::Delete) => {

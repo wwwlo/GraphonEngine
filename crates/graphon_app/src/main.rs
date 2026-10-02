@@ -127,9 +127,9 @@ struct App {
     pan_last: Option<(f64, f64)>,
     /// Чтобы не спамить лог на каждом кадре главного цикла.
     log_throttle: f32,
-    /// Показ координат камеры в заголовке (клавиша C).
+    /// Проба координат под курсором в лог (клавиша C).
     show_coords: bool,
-    /// Таймер обновления заголовка с координатами (10 Гц).
+    /// Таймер лога пробы координат (10 Гц).
     title_timer: f32,
     /// Счётчик ручных фото (P) для имён файлов.
     photo_counter: u32,
@@ -146,9 +146,9 @@ struct App {
     settings: graphon_app::editor_settings::EditorSettings,
     /// Таймер дифф-сохранения настроек (не чаще раза в ~2 с).
     settings_check: Instant,
-    /// Режим Play в заголовке с прошлого кадра: клик по тулбару меняет
-    /// `world.playing` мимо F5/Esc-обработчиков — титул обновляем из кадра.
-    last_title_playing: Option<bool>,
+    /// Заголовок окна с прошлого кадра: set_title зовётся только когда
+    /// строка поменялась (смена сцены), а не каждый кадр.
+    last_title: String,
 }
 
 impl App {
@@ -218,7 +218,7 @@ impl App {
             )),
             settings,
             settings_check: Instant::now(),
-            last_title_playing: None,
+            last_title: String::new(),
         }
     }
 
@@ -237,77 +237,49 @@ impl App {
         );
     }
 
-    /// Заголовок окна — сводка состояния кадра: режим отладки (группа,
-    /// позиция, mode), флаги эффектов, пауза/съёмка/координаты.
-    fn update_title(&self) {
+    /// Заголовок окна: имя текущей сцены и тип сборки (debug/release).
+    fn update_title(&mut self) {
+        let Some(window) = self.window.clone() else { return };
+        let title = Self::title_string(&self.world.scene_path);
+        if self.last_title != title {
+            self.last_title = title.clone();
+            window.set_title(&title);
+        }
+    }
+
+    fn title_string(scene_path: &str) -> String {
+        let scene = std::path::Path::new(scene_path)
+            .file_stem()
+            .map_or_else(|| "нет сцены".to_string(), |s| s.to_string_lossy().into_owned());
+        let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+        format!("GraphonEngine · {scene} · {build}")
+    }
+
+    /// Проба координат (клавиша C): точка под курсором (при захваченной
+    /// камере — центр экрана) во всех пространствах конвейера — в лог.
+    fn log_coords_probe(&self) {
         let Some(window) = &self.window else { return };
-        let v = self.world.debug_view;
-        let (cat, i, n) = v.position();
-        let cat_no = graphon_render::debug_view::DebugCategory::ALL
-            .iter()
-            .position(|c| *c == cat)
-            .unwrap_or(0)
-            + 1;
-        let groups = graphon_render::debug_view::DebugCategory::ALL.len();
-        let mut title = format!(
-            "GraphonEngine · debug [{}/{} {} {}/{}] {} mode {} · Tab/Shift+Tab режим, B группа, H таблица | тени {} · непрямое {} (G) · стекло {} · TAA PT {} (Y) · денойз {} (R)",
-            cat_no,
-            groups,
-            cat.name_ru(),
-            i + 1,
-            n,
-            v.as_str(),
-            v.mode(),
-            if self.world.shadows_enabled { "вкл" } else { "выкл" },
-            self.world.gi_mode.name_ru(),
-            if self.world.glass_enabled { "вкл" } else { "выкл" },
-            if self.world.pt_temporal_enabled { "вкл" } else { "выкл" },
-            if self.world.pt_denoise_enabled { "вкл" } else { "выкл" },
-        );
-        if self.world.paused {
-            title.push_str(" · пауза");
+        // Прицел пробы: свободный курсор, а при захваченной камере
+        // (курсор спрятан) — центр экрана.
+        let size = window.inner_size();
+        let (w, h) = (size.width.max(1), size.height.max(1));
+        let pixel = self
+            .cursor_pos
+            .map_or((w as f32 * 0.5, h as f32 * 0.5), |(x, y)| (x as f32, y as f32));
+        let probe = self.world.probe(pixel, (w, h), FOV_DEG, NEAR, FAR);
+        if probe.hit {
+            log::info!(
+                "проба → [{}] world({:.2}, {:.2}, {:.2}) abs({:.2}, {:.2}, {:.2}) obj({:.2}, {:.2}, {:.2}) px({}, {}) clip({:.3}, {:.3}, {:.3})",
+                probe.object_index,
+                probe.world.x, probe.world.y, probe.world.z,
+                probe.absolute_world.x, probe.absolute_world.y, probe.absolute_world.z,
+                probe.object.x, probe.object.y, probe.object.z,
+                probe.screen.0.round() as i32, probe.screen.1.round() as i32,
+                probe.clip.x, probe.clip.y, probe.clip.z,
+            );
+        } else {
+            log::info!("проба: мимо (px {}, {})", pixel.0 as i32, pixel.1 as i32);
         }
-        if self.world.playing {
-            title.push_str(" · ИГРА (Esc — в редактор)");
-        }
-        if self.photo_seq.is_some() {
-            title.push_str(" · съёмка…");
-        }
-        if self.world.shadow_debug {
-            title.push_str(&format!(
-                " · V: shadow debug {:.1}",
-                self.world.shadow_debug_level
-            ));
-        }
-        if self.show_coords {
-            let p = self.world.camera_position();
-            title.push_str(&format!(" · C: cam ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z));
-            // Прицел пробы: свободный курсор, а при захваченной камере
-            // (курсор спрятан) — центр экрана.
-            let size = window.inner_size();
-            let (w, h) = (size.width.max(1), size.height.max(1));
-            let pixel = self
-                .cursor_pos
-                .map_or((w as f32 * 0.5, h as f32 * 0.5), |(x, y)| (x as f32, y as f32));
-            let probe = self.world.probe(pixel, (w, h), FOV_DEG, NEAR, FAR);
-            if probe.hit {
-                title.push_str(&format!(
-                    " → [{}] world({:.2}, {:.2}, {:.2}) abs({:.2}, {:.2}, {:.2}) obj({:.2}, {:.2}, {:.2}) px({}, {}) clip({:.3}, {:.3}, {:.3})",
-                    probe.object_index,
-                    probe.world.x, probe.world.y, probe.world.z,
-                    probe.absolute_world.x, probe.absolute_world.y, probe.absolute_world.z,
-                    probe.object.x, probe.object.y, probe.object.z,
-                    probe.screen.0.round() as i32, probe.screen.1.round() as i32,
-                    probe.clip.x, probe.clip.y, probe.clip.z,
-                ));
-            } else {
-                title.push_str(&format!(
-                    " → мимо (px {}, {})",
-                    pixel.0 as i32, pixel.1 as i32
-                ));
-            }
-        }
-        window.set_title(&title);
     }
 
     /// Кадр главного потока: симуляция → extract → задание рендер-потоку.
@@ -378,12 +350,9 @@ impl App {
         }
         self.world.update(dt);
 
-        // Титул отражает вход/выход из Play и при клике по кнопке тулбара
-        // (не только по F5/Esc): сверяем с прошлым кадром.
-        if self.last_title_playing != Some(self.world.playing) {
-            self.last_title_playing = Some(self.world.playing);
-            self.update_title();
-        }
+        // Заголовок (сцена · тип сборки) переставляется сам при смене
+        // строки — в том числе когда Play переключают кликом по тулбару.
+        self.update_title();
 
         // Авто-серия фототеста: тик по кадрам главного цикла.
         let (seq_photo, seq_done) = self.photo_seq_tick();
@@ -391,16 +360,15 @@ impl App {
             self.photo_seq = None;
             self.world.paused = false;
             log::info!("фотосерия готова: artifacts/photo_1_shadow_on … photo_6_right.png");
-            self.update_title();
         }
         let photo = self.pending_photo.take().or(seq_photo);
 
-        // Координаты в заголовке — обновление 10 раз в секунду (живой полёт).
+        // Проба координат — в лог 10 раз в секунду (живой полёт).
         if self.show_coords {
             self.title_timer -= dt;
             if self.title_timer <= 0.0 {
                 self.title_timer = 0.1;
-                self.update_title();
+                self.log_coords_probe();
             }
         }
 
@@ -656,7 +624,6 @@ impl App {
         log::info!(
             "что смотреть: пара 1/2 различается только тенью; на 3–6 тень прижата к кубу — не плывёт, не мигает, не пропадает"
         );
-        self.update_title();
     }
 
     fn release_cursor(window: &Window, app: &mut Self) {
@@ -732,9 +699,7 @@ impl ApplicationHandler for App {
         // при первом запуске — дефолт 1280×720 и позиция на усмотрение ОС.
         let win_size = self.settings.window.size;
         let mut attrs = Window::default_attributes()
-            .with_title(
-                "GraphonEngine — редактор · ПКМ (удерживать): камера, ПКМ-клик: меню, ЛКМ: выбор, ЛКМ-рамка: мульти-выделение, колесо: зум, СКМ: панорама, F: фокус, WASD: полёт, Esc: выход",
-            )
+            .with_title(Self::title_string(&self.world.scene_path))
             .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]));
         if let Some([x, y]) = self.settings.window.pos {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
@@ -794,7 +759,6 @@ impl ApplicationHandler for App {
         }
         self.window = Some(window);
         self.render = Some(render);
-        self.update_title();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
