@@ -245,11 +245,11 @@ mod tests {
             );
             (proj * view, (proj * view).inverse())
         };
-        let (vp1, inv1) = make_cam(vec3(0.0, 5.0, 10.0), Vec3::ZERO);
+        let (_vp1, inv1) = make_cam(vec3(0.0, 5.0, 10.0), Vec3::ZERO);
         // Та же ориентация, смещённая камера: геометрия слайса переносится
         // жёстко, диаметры равны — сдвиг в light-space обязан быть целотексельным.
         let delta = vec3(2.3, 4.1, 12.7);
-        let (vp2, inv2) = make_cam(vec3(0.0, 5.0, 10.0) + delta, Vec3::ZERO + delta);
+        let (_vp2, inv2) = make_cam(vec3(0.0, 5.0, 10.0) + delta, Vec3::ZERO + delta);
         let a = &fit_cascades(inv1, sun, 0.1, 80.0)[1];
         let b = &fit_cascades(inv2, sun, 0.1, 80.0)[1];
 

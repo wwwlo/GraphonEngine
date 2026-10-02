@@ -201,6 +201,23 @@ fn is_polymorphic(kind: &SgNodeKind) -> bool {
             | SgNodeKind::Lerp
             | SgNodeKind::SmoothStep
             | SgNodeKind::Remap
+            | SgNodeKind::Clamp
+            | SgNodeKind::Sqrt
+            | SgNodeKind::Exp
+            | SgNodeKind::Exp2
+            | SgNodeKind::Log
+            | SgNodeKind::Log2
+            | SgNodeKind::InverseSqrt
+            | SgNodeKind::Sign
+            | SgNodeKind::Ceil
+            | SgNodeKind::Round
+            | SgNodeKind::Trunc
+            | SgNodeKind::Mod
+            | SgNodeKind::Atan
+            | SgNodeKind::Atan2
+            | SgNodeKind::Asin
+            | SgNodeKind::Acos
+            | SgNodeKind::Distance
             | SgNodeKind::OneMinus
             | SgNodeKind::Saturate
             | SgNodeKind::Abs
@@ -449,13 +466,30 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::Lerp,
                 SgNodeKind::SmoothStep,
                 SgNodeKind::Remap,
+                SgNodeKind::Clamp,
                 SgNodeKind::Step,
                 SgNodeKind::Dot,
+                SgNodeKind::Distance,
                 SgNodeKind::Cross,
                 SgNodeKind::Normalize,
                 SgNodeKind::Length,
                 SgNodeKind::Reflect,
                 SgNodeKind::Fresnel,
+                SgNodeKind::Sqrt,
+                SgNodeKind::InverseSqrt,
+                SgNodeKind::Exp,
+                SgNodeKind::Exp2,
+                SgNodeKind::Log,
+                SgNodeKind::Log2,
+                SgNodeKind::Mod,
+                SgNodeKind::Sign,
+                SgNodeKind::Ceil,
+                SgNodeKind::Round,
+                SgNodeKind::Trunc,
+                SgNodeKind::Atan,
+                SgNodeKind::Atan2,
+                SgNodeKind::Asin,
+                SgNodeKind::Acos,
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);

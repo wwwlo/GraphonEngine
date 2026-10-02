@@ -334,6 +334,43 @@ pub enum SgNodeKind {
     /// remap: x, in_min, in_max, out_min, out_max.
     Remap,
 
+    // ── Математика SG13a: ядро встроенных функций ──
+    /// clamp(x, min, max).
+    Clamp,
+    /// sqrt(x).
+    Sqrt,
+    /// exp(x) = eˣ.
+    Exp,
+    /// exp2(x) = 2ˣ.
+    Exp2,
+    /// log(x) — натуральный.
+    Log,
+    /// log2(x).
+    Log2,
+    /// inverseSqrt(x) = 1/√x.
+    InverseSqrt,
+    /// sign(x): −1/0/+1.
+    Sign,
+    /// ceil(x).
+    Ceil,
+    /// round(x) — к ближайшему.
+    Round,
+    /// trunc(x) — целая часть.
+    Trunc,
+    /// GLSL-mod: a − b·floor(a/b). Не WGSL `%` (тот trunc-базный, у
+    /// отрицательных знак делителя — эффекты переносятся с GLSL-семантикой).
+    Mod,
+    /// atan(x).
+    Atan,
+    /// atan2(y, x) — угол точки (x, y).
+    Atan2,
+    /// asin(x).
+    Asin,
+    /// acos(x).
+    Acos,
+    /// Расстояние между точками: distance(a, b) → скаляр (как Dot/Length).
+    Distance,
+
     // ── Унарные (тип = тип входа, любой) ──
     OneMinus,
     Saturate,
@@ -475,6 +512,23 @@ impl SgNodeKind {
             SgNodeKind::Lerp => "Смешать",
             SgNodeKind::SmoothStep => "SmoothStep",
             SgNodeKind::Remap => "Перевести диапазон",
+            SgNodeKind::Clamp => "Ограничить",
+            SgNodeKind::Sqrt => "Корень",
+            SgNodeKind::Exp => "Экспонента (eˣ)",
+            SgNodeKind::Exp2 => "Экспонента (2ˣ)",
+            SgNodeKind::Log => "Логарифм (ln)",
+            SgNodeKind::Log2 => "Логарифм (2)",
+            SgNodeKind::InverseSqrt => "Обратный корень",
+            SgNodeKind::Sign => "Знак",
+            SgNodeKind::Ceil => "Потолок",
+            SgNodeKind::Round => "Округление",
+            SgNodeKind::Trunc => "Целая часть",
+            SgNodeKind::Mod => "Остаток (mod)",
+            SgNodeKind::Distance => "Расстояние",
+            SgNodeKind::Atan => "Арктангенс",
+            SgNodeKind::Atan2 => "Арктангенс (y/x)",
+            SgNodeKind::Asin => "Арксинус",
+            SgNodeKind::Acos => "Арккосинус",
             SgNodeKind::OneMinus => "1 − x",
             SgNodeKind::Saturate => "Saturate",
             SgNodeKind::Abs => "Модуль",
@@ -570,6 +624,23 @@ impl SgNodeKind {
                 SgPort { name: "out_min", ty: SgType::Scalar, default: "0.0" },
                 SgPort { name: "out_max", ty: SgType::Scalar, default: "1.0" },
             ],
+            SgNodeKind::Clamp => &[
+                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "min", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "max", ty: SgType::Scalar, default: "1.0" },
+            ],
+            SgNodeKind::Mod => &[
+                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "b", ty: SgType::Scalar, default: "1.0" },
+            ],
+            SgNodeKind::Atan2 => &[
+                SgPort { name: "y", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
+            ],
+            SgNodeKind::Distance => &[
+                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "b", ty: SgType::Scalar, default: "0.0" },
+            ],
             SgNodeKind::OneMinus
             | SgNodeKind::Saturate
             | SgNodeKind::Abs
@@ -578,6 +649,19 @@ impl SgNodeKind {
             | SgNodeKind::Sin
             | SgNodeKind::Cos
             | SgNodeKind::Tan
+            | SgNodeKind::Sqrt
+            | SgNodeKind::Exp
+            | SgNodeKind::Exp2
+            | SgNodeKind::Log
+            | SgNodeKind::Log2
+            | SgNodeKind::InverseSqrt
+            | SgNodeKind::Sign
+            | SgNodeKind::Ceil
+            | SgNodeKind::Round
+            | SgNodeKind::Trunc
+            | SgNodeKind::Atan
+            | SgNodeKind::Asin
+            | SgNodeKind::Acos
             | SgNodeKind::Normalize
             | SgNodeKind::Length => SCALAR_IN,
             SgNodeKind::Step => &[
@@ -846,6 +930,25 @@ impl SgNodeKind {
                 ins[0],
                 splat("5.0", SgType::Scalar, dom)
             ),
+            SgNodeKind::Clamp => format!("clamp({}, {}, {})", ins[0], ins[1], ins[2]),
+            SgNodeKind::Sqrt => format!("sqrt({})", ins[0]),
+            SgNodeKind::Exp => format!("exp({})", ins[0]),
+            SgNodeKind::Exp2 => format!("exp2({})", ins[0]),
+            SgNodeKind::Log => format!("log({})", ins[0]),
+            SgNodeKind::Log2 => format!("log2({})", ins[0]),
+            SgNodeKind::InverseSqrt => format!("inverseSqrt({})", ins[0]),
+            SgNodeKind::Sign => format!("sign({})", ins[0]),
+            SgNodeKind::Ceil => format!("ceil({})", ins[0]),
+            SgNodeKind::Round => format!("round({})", ins[0]),
+            SgNodeKind::Trunc => format!("trunc({})", ins[0]),
+            SgNodeKind::Mod => {
+                format!("({} - {} * floor({} / {}))", ins[0], ins[1], ins[0], ins[1])
+            }
+            SgNodeKind::Atan => format!("atan({})", ins[0]),
+            SgNodeKind::Atan2 => format!("atan2({}, {})", ins[0], ins[1]),
+            SgNodeKind::Asin => format!("asin({})", ins[0]),
+            SgNodeKind::Acos => format!("acos({})", ins[0]),
+            SgNodeKind::Distance => format!("distance({}, {})", ins[0], ins[1]),
             _ => return None,
         })
     }
@@ -1726,7 +1829,8 @@ impl<'g> Codegen<'g> {
                 self.input_type(id, port as u32, &p)
             }
             // SG10a: Dot/Length — вход доминирует, выход всегда скаляр.
-            SgNodeKind::Dot | SgNodeKind::Length => SgType::Scalar,
+            // SG13a: Distance — то же (расстояние между точками любой ширины).
+            SgNodeKind::Dot | SgNodeKind::Length | SgNodeKind::Distance => SgType::Scalar,
             // SG12: у Loop out = доминирующий тип init/body (index — скаляр).
             SgNodeKind::Loop { .. } => {
                 if port == 0 {
@@ -1749,6 +1853,22 @@ impl<'g> Codegen<'g> {
             | SgNodeKind::Lerp
             | SgNodeKind::SmoothStep
             | SgNodeKind::Remap
+            | SgNodeKind::Clamp
+            | SgNodeKind::Sqrt
+            | SgNodeKind::Exp
+            | SgNodeKind::Exp2
+            | SgNodeKind::Log
+            | SgNodeKind::Log2
+            | SgNodeKind::InverseSqrt
+            | SgNodeKind::Sign
+            | SgNodeKind::Ceil
+            | SgNodeKind::Round
+            | SgNodeKind::Trunc
+            | SgNodeKind::Mod
+            | SgNodeKind::Atan
+            | SgNodeKind::Atan2
+            | SgNodeKind::Asin
+            | SgNodeKind::Acos
             | SgNodeKind::OneMinus
             | SgNodeKind::Saturate
             | SgNodeKind::Abs
@@ -1849,6 +1969,23 @@ impl<'g> Codegen<'g> {
                 | SgNodeKind::Lerp
                 | SgNodeKind::SmoothStep
                 | SgNodeKind::Remap
+                | SgNodeKind::Clamp
+                | SgNodeKind::Sqrt
+                | SgNodeKind::Exp
+                | SgNodeKind::Exp2
+                | SgNodeKind::Log
+                | SgNodeKind::Log2
+                | SgNodeKind::InverseSqrt
+                | SgNodeKind::Sign
+                | SgNodeKind::Ceil
+                | SgNodeKind::Round
+                | SgNodeKind::Trunc
+                | SgNodeKind::Mod
+                | SgNodeKind::Atan
+                | SgNodeKind::Atan2
+                | SgNodeKind::Asin
+                | SgNodeKind::Acos
+                | SgNodeKind::Distance
                 | SgNodeKind::OneMinus
                 | SgNodeKind::Saturate
                 | SgNodeKind::Abs
@@ -2307,6 +2444,57 @@ mod tests {
         assert_eq!(err, SgError::Cycle { node: 1 });
     }
 
+    /// SG13a: арифметическое ядро — clamp/sqrt/mod/distance/atan2 эмитятся
+    /// встроенными функциями; полиморфные унары наследуют ширину входа
+    /// (sqrt(vec3) → vec3), Distance даёт скаляр из vec2-входов.
+    #[test]
+    fn sg13a_math_nodes_codegen_validates() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "sg13a".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+                n(2, 0.0, 0.0, SgNodeKind::Sqrt),
+                n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                n(4, 0.0, 0.0, SgNodeKind::Uv),
+                n(5, 0.0, 0.0, SgNodeKind::SplitVec2),
+                n(6, 0.0, 0.0, SgNodeKind::Distance),
+                n(7, 0.0, 0.0, SgNodeKind::Time),
+                n(8, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }),
+                n(9, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.8 }),
+                n(10, 0.0, 0.0, SgNodeKind::Clamp),
+                n(11, 0.0, 0.0, SgNodeKind::Atan2),
+                n(12, 0.0, 0.0, SgNodeKind::Mod),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(2, 0, 3, 0), // base_color = sqrt(albedo)
+                e(4, 0, 5, 0),
+                e(5, 0, 6, 0), // a = uv.x
+                e(5, 1, 6, 1), // b = uv.y
+                e(6, 0, 3, 1), // roughness = distance(uv.x, uv.y)
+                e(7, 0, 10, 0),
+                e(8, 0, 10, 1),
+                e(9, 0, 10, 2),
+                e(10, 0, 3, 2), // metallic = clamp(time, 0, 0.8)
+                e(7, 0, 11, 0),
+                e(10, 0, 11, 1),
+                e(11, 0, 12, 0),
+                e(9, 0, 12, 1),
+                e(12, 0, 3, 5), // custom_lighting = mod(atan2(t, c), 0.8)
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg2_0 = sqrt(sg1_0);"));
+        assert!(src.contains("let sg6_0 = distance(sg5_0, sg5_1);"));
+        assert!(src.contains("let sg10_0 = clamp(sg7_0, 0.0, 0.8);"));
+        assert!(src.contains("let sg11_0 = atan2(sg7_0, sg10_0);"));
+        assert!(src.contains("let sg12_0 = (sg11_0 - 0.8 * floor(sg11_0 / 0.8));"));
+    }
+
     /// Две выходных ноды — ошибка конфигурации.
     #[test]
     fn multiple_outputs_rejected() {
@@ -2618,7 +2806,7 @@ mod tests {
     /// выхода поверхности; эпилог TBN попадает в блок.
     #[test]
     fn sample_normal_feeds_tbn_epilogue() {
-        let mut g = ShaderGraph {
+        let g = ShaderGraph {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "рельеф".into(),
@@ -2655,7 +2843,7 @@ mod tests {
     /// на уровень модуля; без параметров декларации нет.
     #[test]
     fn param_nodes_codegen_reads_uniform_page() {
-        let mut g = ShaderGraph {
+        let g = ShaderGraph {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "параметры".into(),
