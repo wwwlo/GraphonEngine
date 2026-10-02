@@ -882,7 +882,7 @@ nodes:
         assert_eq!(scene.decals[0].roughness, 0.5);
     }
 
-    /// Стартовые слои анимации (этап 30c): round-trip через .ges; дефолты
+    /// Стартовые слои анимации (этап 31c): round-trip через .ges; дефолты
     /// слоя (speed 1, looping true, fade 0.5) не пишутся.
     #[test]
     fn animation_layers_round_trip_through_ges() {

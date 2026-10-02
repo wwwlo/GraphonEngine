@@ -102,7 +102,7 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
 }
 
 /// События клипов из sidecar `<stem>.anim.yaml` рядом с ИСТОЧНИКОМ
-/// (этап 30b). Формат:
+/// (этап 31b). Формат:
 ///
 /// ```yaml
 /// clips:
@@ -212,7 +212,7 @@ fn convert_all(
             }
         };
         let Some((cpu, mut skin, morphs)) = loaded else { continue };
-        // Sidecar-события (30b): вшиваются в клипы до записи .gesk и до
+        // Sidecar-события (31b): вшиваются в клипы до записи .gesk и до
         // возврата in-memory меша.
         if let Some(s) = skin.as_mut() {
             let mut clips = (*s.clips).clone();
@@ -359,7 +359,7 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                 .map(|(cpu, morphs)| (cpu, None, morphs)),
         };
         let Some((mut cpu, mut skin, morphs)) = loaded else { continue };
-        // Sidecar-события (30b) — и в .gesk, и в экспортируемый скин.
+        // Sidecar-события (31b) — и в .gesk, и в экспортируемый скин.
         if let Some(s) = skin.as_mut() {
             let mut clips = (*s.clips).clone();
             apply_event_sidecar(source, &mut clips);
@@ -437,7 +437,7 @@ mod tests {
 
     /// Конверсия + повторная загрузка: первый проход пишет .gem/.gesk и
     /// отпечаток, второй читает из .gem (Blender/gltf-парс не нужен).
-    /// Sidecar `.anim.yaml` вшивает события в клипы по имени (этап 30b).
+    /// Sidecar `.anim.yaml` вшивает события в клипы по имени (этап 31b).
     #[test]
     fn sidecar_events_merge_into_clips() {
         let dir = std::env::temp_dir().join(format!("ge_sidecar_{}", std::process::id()));

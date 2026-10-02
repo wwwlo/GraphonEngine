@@ -854,7 +854,7 @@ pub fn load_gltf_skin(
         }
         if !channels.is_empty() {
             // События glTF не содержит — их добавляет gem_convert из
-            // sidecar `.anim.yaml` (этап 30b) при записи .gesk.
+            // sidecar `.anim.yaml` (этап 31b) при записи .gesk.
             clips.push(Clip { name: anim_name, duration, channels, events: Vec::new() });
         }
     }

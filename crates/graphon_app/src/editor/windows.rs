@@ -865,7 +865,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             }
         });
     }
-    // ── Слои (этап 30d): вес/режим/очередь на слой, старт клипа на слое ──
+    // ── Слои (этап 31d): вес/режим/очередь на слой, старт клипа на слое ──
     ui.separator();
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Слои").strong());

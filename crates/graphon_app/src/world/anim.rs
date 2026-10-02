@@ -52,7 +52,7 @@ impl World {
             .collect()
     }
 
-    /// Контроллер базового слоя инстанса (панель «Анимация», этап 30a).
+    /// Контроллер базового слоя инстанса (панель «Анимация», этап 31a).
     pub fn animator_mut(&mut self, instance: usize) -> Option<&mut AnimationController> {
         let animator = self
             .animators
@@ -88,7 +88,7 @@ impl World {
         }
     }
 
-    /// Текущий плейбек как стартовые слои сцены (Ctrl+S, этап 30c): на
+    /// Текущий плейбек как стартовые слои сцены (Ctrl+S, этап 31c): на
     /// каждом слое с играющими клипами — верхний по весу. Нет аниматора
     /// или ничего не играет — None (при загрузке сработает автоплей).
     pub fn animation_snapshot(&self, instance: usize) -> Option<crate::scene::GesAnim> {
@@ -116,7 +116,7 @@ impl World {
         (!layers.is_empty()).then_some(crate::scene::GesAnim { layers })
     }
 
-    // ── Панель «Анимация» (этап 30d): слои, события ─────────────────────
+    // ── Панель «Анимация» (этап 31d): слои, события ─────────────────────
 
     /// Слои аниматора инстанса.
     pub fn anim_layers(&self, instance: usize) -> Option<&[graphon_render::anim::AnimLayer]> {

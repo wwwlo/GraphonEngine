@@ -56,7 +56,7 @@
 //!   CLIP × clip_count — str name, f32 duration, u32 channel_count,
 //!     каналы: u16 joint, u8 target (0=T,1=R,2=S), u8 interp (0=Step,1=Linear),
 //!             u32 count, f32 times[count], f32 values[count·3] или [count·4]
-//!   EVNT (опционален, этап 30b) — u32 count, × (u32 clip_index, str name,
+//!   EVNT (опционален, этап 31b) — u32 count, × (u32 clip_index, str name,
 //!     f32 t, f32 t_end, str custom) — события клипов
 //! ```
 //!
@@ -101,7 +101,7 @@ const BLOCK_IBND: u32 = fourcc(b"IBND");
 const BLOCK_CLIP: u32 = fourcc(b"CLIP");
 const BLOCK_TRIS: u32 = fourcc(b"TRIS");
 const BLOCK_MRPH: u32 = fourcc(b"MRPH");
-/// События клипов (этап 30b): u32 count, × (u32 clip_index, str name,
+/// События клипов (этап 31b): u32 count, × (u32 clip_index, str name,
 /// f32 t, f32 t_end, str custom). Опциональный блок; старые файлы без
 /// него читаются как раньше.
 const BLOCK_EVENT: u32 = fourcc(b"EVNT");
@@ -520,7 +520,7 @@ pub fn write_skeleton_bytes(skel: &Skeleton, clips: &[Clip]) -> Result<Vec<u8>, 
         let payload = clip_payload(clip);
         blocks.push(prepare_block(BLOCK_CLIP, &payload));
     }
-    // События всех клипов одним опциональным блоком (этап 30b).
+    // События всех клипов одним опциональным блоком (этап 31b).
     if clips.iter().any(|c| !c.events.is_empty()) {
         blocks.push(prepare_block(BLOCK_EVENT, &events_payload(clips)));
     }
@@ -1086,7 +1086,7 @@ pub fn read_skeleton_bytes(data: &[u8]) -> Result<(Skeleton, Vec<Clip>), String>
     for e in clip_entries {
         clips.push(parse_clip(&block_bytes(data, e)?, joint_count)?);
     }
-    // События (этап 30b): опциональный блок, прикрепляется к клипам по
+    // События (этап 31b): опциональный блок, прикрепляется к клипам по
     // индексу. Может встретиться один раз (наш писатель) — но читаем все.
     for e in table.iter().filter(|e| e.fourcc == BLOCK_EVENT) {
         for (clip_index, ev) in parse_events(&block_bytes(data, e)?, clip_count)? {
