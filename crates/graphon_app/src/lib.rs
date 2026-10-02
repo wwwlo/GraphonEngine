@@ -23,6 +23,7 @@ pub mod probe;
 pub mod refs_index;
 pub mod render_thread;
 pub mod scene;
+pub mod sg_details;
 pub mod shader_graph_panel;
 pub mod theme;
 pub mod toolbar;

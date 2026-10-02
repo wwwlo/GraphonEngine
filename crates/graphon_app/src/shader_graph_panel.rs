@@ -30,7 +30,6 @@ const SHADER_SPEC: DockSpec = DockSpec {
 };
 
 /// Состояние панели (живёт в EditorSession — переживает кадры).
-#[derive(Default)]
 pub struct PanelState {
     /// Живой граф редактора (копия нод + позиции).
     pub snarl: Snarl<SgNode>,
@@ -45,6 +44,26 @@ pub struct PanelState {
     pub params: Vec<shader_graph::SgParam>,
     /// Показать сгенерированный WGSL.
     pub wgsl_open: bool,
+    /// Показать колонку «Детали» (аналог Details в UE Material Editor).
+    pub details_open: bool,
+    /// Выделение snarl прошлого кадра (индексы NodeId; пишет [`snarl_ui`],
+    /// читает [`details_ui`] — отставание на кадр незаметно).
+    pub selected: Vec<usize>,
+}
+
+impl Default for PanelState {
+    fn default() -> Self {
+        PanelState {
+            snarl: Snarl::new(),
+            loaded: None,
+            name: String::new(),
+            kind: SgKind::Surface,
+            params: Vec::new(),
+            wgsl_open: false,
+            details_open: true,
+            selected: Vec::new(),
+        }
+    }
 }
 
 impl PanelState {
@@ -985,6 +1004,8 @@ fn params_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, chang
 }
 
 /// Тело редактора — общее для дока и плавающего окна (этап 29).
+/// Раскладка как в UE Material Editor: колонка «Детали» слева, холст —
+/// справа (тоггл в тулбаре).
 fn body_ui(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1001,6 +1022,8 @@ fn body_ui(
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
         }
+        ui.toggle_value(&mut panel.details_open, "Детали")
+            .on_hover_text("Панель свойств выделенной ноды (как Details в Unreal)");
         ui.toggle_value(&mut panel.wgsl_open, "WGSL");
         if ui
             .button("Экспорт в .wgsl")
@@ -1023,7 +1046,33 @@ fn body_ui(
         }
         ui.separator();
     }
-    params_ui(ui, world, panel, changed);
+    if panel.details_open {
+        let width = crate::sg_details::DETAILS_WIDTH;
+        ui.horizontal_top(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("sg_details")
+                .min_scrolled_width(width)
+                .max_width(width)
+                .show(ui, |ui| {
+                    ui.set_min_width(width - 8.0);
+                    crate::sg_details::details_ui(ui, world, panel, changed);
+                });
+            ui.separator();
+            ui.vertical(|ui| {
+                params_ui(ui, world, panel, changed);
+                snarl_ui(ui, world, panel, changed);
+            });
+        });
+    } else {
+        params_ui(ui, world, panel, changed);
+        snarl_ui(ui, world, panel, changed);
+    }
+}
+
+/// Холст snarl (общий для раскладок): рендер + снимок выделения в
+/// `panel.selected` для колонки «Детали» (читает egui temp data снarla
+/// по тому же persistent id — выражение повторяет вызов `Snarl::show`).
+fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, changed: &mut bool) {
     let style = SnarlStyle::default();
     let mut events = Events::default();
     let tex_names: Vec<String> = (0..world.textures.len() as u32)
@@ -1036,6 +1085,13 @@ fn body_ui(
         params: &panel.params,
     };
     panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
+    panel.selected = egui_snarl::ui::get_selected_nodes(
+        ui.make_persistent_id("shader_graph"),
+        ui.ctx(),
+    )
+    .into_iter()
+    .map(|n| n.0)
+    .collect();
     if events.changed {
         *changed = true;
     }
