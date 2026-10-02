@@ -161,6 +161,28 @@ impl PanelState {
     }
 }
 
+/// Экспорт сгенерированного WGSL (SG14c): рядом с .gsg появляется
+/// <stem>.wgsl — его можно править текстом и импортировать обратно
+/// («Импорт как граф»). Для несохранённого графа — ошибка.
+fn export_wgsl(panel: &PanelState) -> Result<String, String> {
+    let rel = panel
+        .loaded
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| "экспорт: сначала сохрани .gsg (Ctrl+S)".to_string())?;
+    let (src, err) = panel.generated();
+    if let Some(e) = err {
+        return Err(format!("экспорт: граф не генерируется — {e}"));
+    }
+    let path = crate::gltf::resolve_asset_path(rel).with_extension("wgsl");
+    std::fs::write(&path, &src).map_err(|e| format!("экспорт: {e}"))?;
+    let wgsl_rel = path
+        .strip_prefix(crate::asset_ids::ASSETS_ROOT)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| rel.replace(".gsg", ".wgsl"));
+    Ok(wgsl_rel)
+}
+
 fn node_id(snarl: &Snarl<SgNode>, idx: egui_snarl::NodeId) -> u64 {
     snarl.get_node(idx).map(|n| n.id).unwrap_or(0)
 }
@@ -980,6 +1002,16 @@ fn body_ui(
             *save_requested = true;
         }
         ui.toggle_value(&mut panel.wgsl_open, "WGSL");
+        if ui
+            .button("Экспорт в .wgsl")
+            .on_hover_text("Сохранить сгенерированный WGSL рядом с .gsg (SG14: цикл граф ↔ код)")
+            .clicked()
+        {
+            match export_wgsl(panel) {
+                Ok(rel) => log::info!("экспорт: {rel}"),
+                Err(e) => log::warn!("{e}"),
+            }
+        }
     });
     if panel.wgsl_open {
         let (src, err) = panel.generated();
