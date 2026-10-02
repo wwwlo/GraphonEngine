@@ -63,6 +63,33 @@ impl fmt::Display for SgImportError {
 
 impl std::error::Error for SgImportError {}
 
+/// Sidecar переопределённых дефолтов пинов: строки «// graphon-default:
+/// id порт = выражение» вынимаются из блока до разбора (иначе парсер
+/// споткнётся о комментарий) и применяются к нодам после него. Выражение
+/// — дословный хвост строки (может содержать пробелы и «=»).
+fn extract_defaults_sidecar(block: &str) -> (String, BTreeMap<(u64, String), String>) {
+    const PREFIX: &str = "// graphon-default: ";
+    let mut side = BTreeMap::new();
+    let mut kept: Vec<&str> = Vec::new();
+    for l in block.lines() {
+        let Some(rest) = l.trim_start().strip_prefix(PREFIX) else {
+            kept.push(l);
+            continue;
+        };
+        let rest = rest.trim();
+        let Some((id_str, tail)) = rest.split_once(' ') else {
+            continue;
+        };
+        let (Ok(id), Some((port, expr))) = (id_str.parse::<u64>(), tail.split_once(" = "))
+        else {
+            continue;
+        };
+        side.insert((id, port.trim().to_string()), expr.trim().to_string());
+    }
+    (kept.join("
+"), side)
+}
+
 /// Публичная точка входа: WGSL, порождённый кодогеном, → граф.
 pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
     let src = src.replace("\r\n", "\n");
@@ -75,8 +102,10 @@ pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
     } else {
         block
     };
+    let (block, defaults_side) = extract_defaults_sidecar(block);
     let mut bp = BlockParse::new();
-    let name = bp.parse_block(kind, block)?;
+    bp.defaults_side = defaults_side;
+    let name = bp.parse_block(kind, &block)?;
     let mut g = bp.assemble(kind)?;
     verify(kind, &g, &src)?;
     g.name = name;
@@ -501,6 +530,9 @@ enum PortVal {
     ConstColor([f32; 3]),
     /// Не подключён — регенерация возьмёт дефолт порта.
     Free,
+    /// Не подключён, но выражение отличается от статического дефолта —
+    /// переопределение ноды («Детали»), уезжает в SgNode.defaults.
+    Override(String),
 }
 
 /// Результат узнавания одной строки-let.
@@ -525,6 +557,10 @@ struct BlockParse {
     param_slots: BTreeMap<usize, SgParamValue>,
     /// Финальные let'ы: rhs по порядку портов выхода.
     finals: Vec<Rhs>,
+    /// Sidecar переопределённых дефолтов пинов: (узел, порт) → выражение.
+    /// Применяется после разбора — sidecar авторитетнее словаря (литерал
+    /// в коде неотличим от константы-ноды, комментарий однозначен).
+    defaults_side: BTreeMap<(u64, String), String>,
     line: usize,
 }
 
@@ -536,6 +572,7 @@ impl BlockParse {
             nodes: Vec::new(),
             param_slots: BTreeMap::new(),
             finals: Vec::new(),
+            defaults_side: BTreeMap::new(),
             line: 0,
         }
     }
@@ -594,7 +631,8 @@ impl BlockParse {
     }
 
     /// Привязка слота: совпадение с дефолтом порта → Free, ссылка → ребро,
-    /// литерал → константа (сплат-обёртка снимается рекурсивно).
+    /// литерал → константа (сплат-обёртка снимается рекурсивно), прочее
+    /// выражение → переопределение дефолта пина.
     fn bind_slot(&self, r: &Rhs, default: &str, is_bool: bool) -> Result<PortVal, SgImportError> {
         // Нормализация без пробелов и скобок: дефолты вида
         // «sg_albedo * object.params.z» приходят деревом с лишними скобками.
@@ -628,7 +666,9 @@ impl BlockParse {
                     text: format!("неканонический литерал «{s}»"),
                 })?;
                 if fmt_f32(v) != *s {
-                    return self.err(format!("неканонический литерал «{s}»"));
+                    // Неканоническая форма (0.50, 1e-3) — переопределение
+                    // дефолта: регенерация пишет его дословно.
+                    return Ok(PortVal::Override(s.clone()));
                 }
                 Ok(PortVal::ConstScalar(v))
             }
@@ -648,7 +688,9 @@ impl BlockParse {
                 }
                 Ok(PortVal::ConstColor(c))
             }
-            other => self.err(format!("вход «{}» вне словаря", other.render())),
+            // Не ссылка, не литерал, не дефолт — выражение, которым нода
+            // переопределила дефолт пина («Детали»): уезжает дословно.
+            other => Ok(PortVal::Override(other.render())),
         }
     }
 
@@ -899,6 +941,14 @@ impl BlockParse {
         };
         let mut nodes = std::mem::take(&mut self.nodes);
         let output_id = nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1;
+        // Sidecar приоритетен: заменяет то, что решил словарь (Free/константа).
+        for (id, kind, ports) in nodes.iter_mut() {
+            for (pi, port) in kind.inputs().iter().enumerate() {
+                if let Some(expr) = self.defaults_side.get(&(*id, port.name.to_string())) {
+                    ports[pi] = PortVal::Override(expr.clone());
+                }
+            }
+        }
         // Финальные let'ы — входы выходной ноды.
         let out_ports = out_kind.inputs();
         if self.finals.len() != out_ports.len() {
@@ -914,12 +964,19 @@ impl BlockParse {
         for (rhs, p) in self.finals.iter().zip(out_ports) {
             out_vals.push(self.bind_slot(rhs, p.default, p.ty.is_bool())?);
         }
+        for (pi, p) in out_ports.iter().enumerate() {
+            if let Some(expr) = self.defaults_side.get(&(output_id, p.name.to_string())) {
+                out_vals[pi] = PortVal::Override(expr.clone());
+            }
+        }
         nodes.push((output_id, out_kind, out_vals));
-        // Константные ноды под инлайн-литералы + рёбра.
+        // Константные ноды под инлайн-литералы + рёбра; переопределения
+        // дефолтов — дословно в SgNode.defaults («Детали»).
         let mut edges: Vec<SgEdge> = Vec::new();
         let mut next_id = output_id + 1;
         let mut consts: Vec<(u64, SgNodeKind, Vec<PortVal>)> = Vec::new();
-        for (id, _, ports) in nodes.iter_mut() {
+        let mut node_defaults: BTreeMap<u64, BTreeMap<String, String>> = BTreeMap::new();
+        for (id, kind, ports) in nodes.iter_mut() {
             for (pi, pv) in ports.iter_mut().enumerate() {
                 let (ckind, val): (SgNodeKind, u32) = match &*pv {
                     PortVal::Edge(n, p) => {
@@ -933,6 +990,15 @@ impl BlockParse {
                     }
                     PortVal::ConstScalar(v) => (SgNodeKind::ConstantScalar { value: *v }, 0),
                     PortVal::ConstColor(c) => (SgNodeKind::ConstantColor { value: *c }, 0),
+                    PortVal::Override(expr) => {
+                        if let Some(port) = kind.inputs().get(pi) {
+                            node_defaults
+                                .entry(*id)
+                                .or_default()
+                                .insert(port.name.to_string(), expr.clone());
+                        }
+                        continue;
+                    }
                     PortVal::Free => continue,
                 };
                 let cid = next_id;
@@ -965,7 +1031,13 @@ impl BlockParse {
             params,
             nodes: nodes
                 .iter()
-                .map(|(id, kind, _)| SgNode::new(*id, [0.0, 0.0], kind.clone()))
+                .map(|(id, kind, _)| {
+                    let mut n = SgNode::new(*id, [0.0, 0.0], kind.clone());
+                    if let Some(d) = node_defaults.remove(id) {
+                        n.defaults = d;
+                    }
+                    n
+                })
                 .collect(),
             edges,
         };
@@ -1811,6 +1883,9 @@ fn is_alias_line(l: &str) -> bool {
 fn normalize(s: &str) -> String {
     s.lines()
         .filter(|l| !is_alias_line(l))
+        // Sidecar дефолтов пинов: у экспорта и регенерации он одинаков;
+        // протухшие строки (узел удалён руками) не должны ронять импорт.
+        .filter(|l| !l.trim_start().starts_with("// graphon-default:"))
         .map(|l| if l.trim_start().starts_with("// Шейдер-граф") { "// SG" } else { l })
         .collect::<Vec<_>>()
         .join("\n")
@@ -2042,5 +2117,47 @@ mod tests {
     }
     fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
         SgEdge { from_node, from_port, to_node, to_port }
+    }
+
+    /// Цикл граф↔код сохраняет переопределения дефолтов пинов («Детали»):
+    /// sidecar-комментарии восстанавливают их дословно — литералы, векторы
+    /// и семантику; регенерация байт-в-байт равна первому экспорту.
+    #[test]
+    fn defaults_survive_wgsl_roundtrip() {
+        let mut g = crate::shader_graph::ShaderGraph::new_surface("цикл дефолтов");
+        let mut out = g.nodes.remove(0);
+        out.defaults.insert("roughness".into(), "0.75".into());
+        out.defaults
+            .insert("normal".into(), "vec3f(0.0, 1.0, 0.0)".into());
+        out.defaults.insert("custom_lighting".into(), "2.0".into());
+        g.nodes.push(out);
+
+        let (tpl, _) = crate::shader_graph::template_for(g.kind);
+        let src = fragment_source(tpl, Some(&g)).unwrap();
+        assert!(src.contains("// graphon-default: 1 roughness = 0.75"));
+
+        let back = wgsl_to_graph(&src).unwrap();
+        let out2 = back
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::SurfaceOutput))
+            .expect("выход восстановлен");
+        assert_eq!(
+            out2.defaults.get("roughness").map(String::as_str),
+            Some("0.75")
+        );
+        assert_eq!(
+            out2.defaults.get("normal").map(String::as_str),
+            Some("vec3f(0.0, 1.0, 0.0)")
+        );
+        assert_eq!(
+            out2.defaults.get("custom_lighting").map(String::as_str),
+            Some("2.0")
+        );
+        assert_eq!(out2.defaults.len(), 3);
+
+        // Регенерация из восстановленного графа — байт-в-байт.
+        let src2 = fragment_source(tpl, Some(&back)).unwrap();
+        assert_eq!(src2, src);
     }
 }

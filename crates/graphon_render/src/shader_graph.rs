@@ -1734,6 +1734,23 @@ pub(crate) fn sg_params_decls(kind: SgKind) -> String {
     )
 }
 
+/// Sidecar переопределённых дефолтов пинов: (id, порт, выражение) в
+/// каноническом порядке — детерминированный экспорт при любом порядке
+/// нод в модели.
+fn defaults_sidecar(graph: &ShaderGraph) -> Vec<(u64, String, String)> {
+    let mut out: Vec<(u64, String, String)> = graph
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            n.defaults
+                .iter()
+                .map(move |(port, expr)| (n.id, port.clone(), expr.clone()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 /// Тело блока поверхности: под ним fs_gbuffer ждёт sg_albedo/sg_rough/
 /// sg_metal/sg_emissive. Отступ — как у кода fs_gbuffer (4 пробела).
 fn surface_block(
@@ -1748,6 +1765,12 @@ fn surface_block(
         ctx.reachable.len(),
         graph.edges.len()
     ));
+    // Sidecar переопределённых дефолтов пинов («Детали»): реверс-парсер
+    // восстанавливает по ним точные значения, включая литералы, — в коде
+    // литерал неотличим от константы-ноды, а комментарий однозначен.
+    for (id, port, expr) in defaults_sidecar(graph) {
+        lines.push(format!("    // graphon-default: {id} {port} = {expr}"));
+    }
     // Топологический порядок — готовое множество выбирается по минимальному
     // id: генерация детерминирована при любом порядке узлов в файле.
     let mut emitted = BTreeSet::new();
