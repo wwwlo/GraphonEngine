@@ -104,7 +104,7 @@ impl KindFilters {
             AssetKind::Prefab => self.prefab,
             AssetKind::Sound => self.sound,
             AssetKind::Skeleton => self.skeleton,
-            AssetKind::ShaderGraph => self.shader,
+            AssetKind::ShaderGraph | AssetKind::ShaderCode => self.shader,
             AssetKind::BehaviorGraph => self.behavior,
         }
     }
@@ -171,6 +171,8 @@ pub enum AssetKind {
     /// Визуальный скрипт .geb (этап 23b): двойной клик — редактор скрипта,
     /// драг на выделенный объект — назначить сущности.
     BehaviorGraph,
+    /// Исходник шейдера .wgsl (SG14b): «Импорт как граф» → соседний .gsg.
+    ShaderCode,
 }
 
 /// Запись листинга: имя, путь относительно корня (с «/»), тип.
@@ -196,6 +198,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gesk" => Some(AssetKind::Skeleton),
         "gsg" => Some(AssetKind::ShaderGraph),
         "geb" => Some(AssetKind::BehaviorGraph),
+        "wgsl" => Some(AssetKind::ShaderCode),
         _ => None,
     }
 }
@@ -208,7 +211,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::Scene => "scenes",
         AssetKind::Prefab => "prefabs",
         AssetKind::Sound => "sounds",
-        AssetKind::ShaderGraph => "shader_graphs",
+        AssetKind::ShaderGraph | AssetKind::ShaderCode => "shader_graphs",
         AssetKind::BehaviorGraph => "behaviors",
         AssetKind::Folder => "",
     }
@@ -1237,6 +1240,17 @@ fn entry_tiles(
     e: &AssetEntry,
 ) {
     match e.kind {
+        // Исходник шейдера (SG14b): двойной клик — «Импорт как граф».
+        AssetKind::ShaderCode => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(ui, session, &rel, &e.name, e.rel.clone(), |p, r| {
+                paint_graph_big(p, r);
+            });
+            if resp.double_clicked() {
+                import_wgsl_as_graph(world, session, &rel);
+                ui.ctx().request_repaint();
+            }
+        }
         AssetKind::Folder => {
             let rel = e.rel.clone();
             let resp = tile_frame(ui, session, &rel, &e.name, e.rel.clone(), |p, r| {
@@ -1791,7 +1805,7 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
         .add_filter(
             "Ассеты (glTF, blend, GEM, PNG, GES, WAV)",
-            &["gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav", "gsg", "geb"],
+            &["gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav", "gsg", "geb", "wgsl"],
         )
         .set_title("Импорт ассетов")
         .pick_files()
@@ -1868,6 +1882,8 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
     match kind {
         // Шейдер-граф (SG5): компиляция ленивая, при назначении материалу.
         AssetKind::ShaderGraph => {}
+        // Исходник шейдера (SG14b): данные без загрузки — «Импорт как граф».
+        AssetKind::ShaderCode => {}
         // Визуальный скрипт (23b): компиляция ленивая, в start_play.
         AssetKind::BehaviorGraph => {}
         AssetKind::Mesh => {
@@ -2216,6 +2232,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Skeleton => "Скелет",
         AssetKind::ShaderGraph => "Шейдер-граф",
         AssetKind::BehaviorGraph => "Визуальный скрипт",
+        AssetKind::ShaderCode => "Шейдер (wgsl)",
         AssetKind::Folder => "Папка",
     }
 }
@@ -2351,6 +2368,23 @@ fn import_scene_as_prefab(world: &mut World, session: &mut EditorSession, rel: &
     }
 }
 
+/// «Импорт как граф» (SG14b): .wgsl кодогена → соседний .gsg, открытие
+/// в панели шейдер-графа. Ошибка разбора — статус с диагностикой строки.
+fn import_wgsl_as_graph(world: &mut World, session: &mut EditorSession, rel: &str) {
+    match crate::importer::import_wgsl_as_graph(rel) {
+        Ok(gsg_rel) => {
+            world.rescan_assets();
+            session.refs_dirty = true;
+            session.browser.invalidate_asset(&gsg_rel);
+            session.browser.selected = Some(gsg_rel.clone());
+            session.shader_editing = Some(gsg_rel);
+            session.shader_editor_open = true;
+            log::info!("импорт графа: {rel} → готово");
+        }
+        Err(e) => log::warn!("{e}"),
+    }
+}
+
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
 fn asset_context_menu(
     resp: &egui::Response,
@@ -2407,6 +2441,17 @@ fn asset_context_menu(
                 .clicked()
         {
             import_scene_as_prefab(world, session, rel);
+            ui.close();
+        }
+        // Импорт как граф (SG14b): .wgsl из кодогена → соседний .gsg и
+        // сразу в редактор графа.
+        if kind == AssetKind::ShaderCode
+            && ui
+                .button("Импорт как граф (.gsg)")
+                .on_hover_text("Обратный разбор WGSL кодогена в узловой граф (SG14)")
+                .clicked()
+        {
+            import_wgsl_as_graph(world, session, rel);
             ui.close();
         }
         if ui.button("🔗 Используется в…").clicked() {
@@ -2750,6 +2795,12 @@ mod tests {
         assert_eq!(classify("FOX.GEM"), Some(AssetKind::Mesh));
         assert_eq!(classify("fox.gesk"), Some(AssetKind::Skeleton), "скелет — свой тип (16c)");
         assert_eq!(subdir_of(AssetKind::Skeleton), "meshes", ".gesk живёт рядом с мешами");
+        assert_eq!(
+            classify("my.wgsl"),
+            Some(AssetKind::ShaderCode),
+            "исходник шейдера — «Импорт как граф» (SG14b)"
+        );
+        assert_eq!(subdir_of(AssetKind::ShaderCode), "shader_graphs");
         assert_eq!(classify("demo.ron"), None, "формат RON выведен (14a)");
         assert_eq!(classify("box.ges.meta"), None, "sidecar реестра скрыт");
         assert_eq!(classify("crystal.bin"), None);

@@ -52,6 +52,9 @@ pub enum MetaKind {
     ShaderGraph,
     /// Визуальный скрипт (.geb, этап 23b): узловой граф поведения.
     BehaviorGraph,
+    /// Исходник шейдера (.wgsl, SG14b): источник «Импорта как граф»;
+    /// вотчер перегенерирует соседний .gsg при правке.
+    ShaderCode,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -70,6 +73,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "wav" => Some(MetaKind::Sound),
         "gsg" => Some(MetaKind::ShaderGraph),
         "geb" => Some(MetaKind::BehaviorGraph),
+        "wgsl" => Some(MetaKind::ShaderCode),
         _ => None,
     }
 }

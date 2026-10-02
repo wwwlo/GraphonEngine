@@ -535,7 +535,7 @@ mod tests {
             );
         let t = TempAssets::new("tex", "textured.gltf", body.as_bytes());
         with_cwd(&t.0, || {
-            let mats = crate::gltf::mesh_materials(Path::new("assets/meshes/textured.gltf"), "tex");
+            let _mats = crate::gltf::mesh_materials(Path::new("assets/meshes/textured.gltf"), "tex");
             let reg = AssetRegistry::scan(Path::new("assets"));
             import_as_prefab("meshes/textured.gltf", &reg).expect("импорт");
             let png = t.0.join("assets/textures/textured/texture_0.png");
@@ -591,5 +591,96 @@ mod tests {
             assert_eq!(scene.objects.len(), 1);
             assert_eq!(scene.objects[0].mesh, "file:meshes/crystal.gltf#Crystal");
         });
+    }
+    /// SG14b: «Импорт как граф» — .wgsl кодогена → соседний .gsg с .meta;
+    /// вотчер перегенерирует только уже импортированные (чужие .wgsl
+    /// графов не плодят).
+    #[test]
+    fn wgsl_import_creates_sibling_gsg() {
+        // Эталонный WGSL — генерация из минимального графа (SG14a).
+        let g = graphon_render::shader_graph::ShaderGraph::new_surface("тест");
+        let (tpl, _) = graphon_render::shader_graph::template_for(
+            graphon_render::shader_graph::SgKind::Surface,
+        );
+        let src = graphon_render::shader_graph::fragment_source(tpl, Some(&g)).unwrap();
+
+        let root =
+            std::env::temp_dir().join(format!("ge_import_wgsl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets").join("shader_graphs")).unwrap();
+        std::fs::write(
+            root.join("assets").join("shader_graphs").join("gen.wgsl"),
+            &src,
+        )
+        .unwrap();
+        struct T(PathBuf);
+        impl Drop for T {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let t = T(root);
+        with_cwd(&t.0, || {
+            let gsg_rel = import_wgsl_as_graph("shader_graphs/gen.wgsl").expect("импорт");
+            assert_eq!(gsg_rel, "shader_graphs/gen.gsg");
+            let text =
+                std::fs::read_to_string(Path::new("assets").join(&gsg_rel)).unwrap();
+            let back = graphon_render::shader_graph::ShaderGraph::from_gsg_str(&text)
+                .expect("канонический .gsg");
+            assert_eq!(
+                back.kind,
+                graphon_render::shader_graph::SgKind::Surface
+            );
+            assert!(Path::new("assets/shader_graphs/gen.gsg.meta").is_file(), ".meta записан");
+            // Вотчер: существующий — перегенерируется.
+            assert!(regen_wgsl_graph_if_exists("shader_graphs/gen.wgsl").is_some());
+            // Неимпортированный — графов не плодит.
+            std::fs::write(
+                Path::new("assets").join("shader_graphs").join("raw.wgsl"),
+                &src,
+            )
+            .unwrap();
+            assert!(regen_wgsl_graph_if_exists("shader_graphs/raw.wgsl").is_none());
+            assert!(!Path::new("assets/shader_graphs/raw.gsg").exists());
+        });
+    }
+
+}
+
+/// «Импорт как граф» (SG14a/b): .wgsl, порождённый кодогеном шейдер-графов,
+/// → соседний .gsg (тот же stem). Чистая функция над файлами — мир не трогается.
+/// `only_existing` — режим вотчера: перегенерировать только если .gsg уже есть.
+pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
+    let source = Path::new(asset_ids::ASSETS_ROOT).join(rel);
+    if !source.is_file() {
+        return Err(format!("импорт графа {rel}: файла нет"));
+    }
+    let text = std::fs::read_to_string(&source)
+        .map_err(|e| format!("импорт графа {rel}: {e}"))?;
+    let graph = graphon_render::shader_graph_import::wgsl_to_graph(&text)
+        .map_err(|e| format!("импорт графа {rel}: {e}"))?;
+    let canonical = graph
+        .to_gsg_string()
+        .map_err(|e| format!("импорт графа {rel}: {e}"))?;
+    let gsg = source.with_extension("gsg");
+    std::fs::write(&gsg, canonical).map_err(|e| format!("импорт графа {rel}: {e}"))?;
+    if asset_ids::ensure_uid(&gsg, MetaKind::ShaderGraph).is_none() {
+        log::warn!("импорт графа {rel}: .meta не записан");
+    }
+    let gsg_rel = gsg
+        .strip_prefix(asset_ids::ASSETS_ROOT)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| rel.replace(".wgsl", ".gsg"));
+    Ok(gsg_rel)
+}
+
+/// Вотчер (SG14b): правка .wgsl перегенерирует соседний .gsg — но только
+/// если импорт уже делался (иначе чужие .wgsl в assets/ не плодят графы).
+pub fn regen_wgsl_graph_if_exists(rel: &str) -> Option<String> {
+    let gsg = Path::new(asset_ids::ASSETS_ROOT).join(rel).with_extension("gsg");
+    if gsg.is_file() {
+        import_wgsl_as_graph(rel).ok()
+    } else {
+        None
     }
 }

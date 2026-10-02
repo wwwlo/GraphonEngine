@@ -131,6 +131,19 @@ impl World {
                 .load_shader_graph(rel)
                 .map(|_| ())
                 .map_err(|e| format!("реимпорт {rel}: {e}")),
+            // Исходник шейдера (SG14b): правка .wgsl перегенерирует
+            // соседний .gsg (если импорт уже делался) — тот перезагрузится
+            // вотчером отдельным событием.
+            Some(crate::content_browser::AssetKind::ShaderCode) => {
+                if let Some(gsg_rel) = crate::importer::regen_wgsl_graph_if_exists(rel) {
+                    self.load_shader_graph(&gsg_rel)
+                        .map(|_| ())
+                        .map_err(|e| format!("реимпорт {rel}: {e}"))?;
+                }
+                self.refresh_asset_record_in(root, rel)
+                    .map(|_| ())
+                    .ok_or_else(|| format!("реимпорт {rel}: файл не читается"))
+            }
             // Сцены/префабы — только данные: контент читается при загрузке.
             Some(_) => self
                 .refresh_asset_record_in(root, rel)
