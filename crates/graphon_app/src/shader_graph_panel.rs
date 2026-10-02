@@ -226,6 +226,9 @@ fn is_polymorphic(kind: &SgNodeKind) -> bool {
             | SgNodeKind::Atan2
             | SgNodeKind::Asin
             | SgNodeKind::Acos
+            | SgNodeKind::Dpdx
+            | SgNodeKind::Dpdy
+            | SgNodeKind::Fwidth
             | SgNodeKind::Distance
             | SgNodeKind::OneMinus
             | SgNodeKind::Saturate
@@ -609,6 +612,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::CombineVec3,
                 SgNodeKind::CombineVec4,
                 SgNodeKind::Swizzle { mask: "xyz".to_string() },
+                SgNodeKind::Dpdx,
+                SgNodeKind::Dpdy,
+                SgNodeKind::Fwidth,
+                SgNodeKind::Luminance,
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);

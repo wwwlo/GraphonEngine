@@ -451,6 +451,17 @@ pub enum SgNodeKind {
     /// Расстояние между точками: distance(a, b) → скаляр (как Dot/Length).
     Distance,
 
+    // ── Производные и удобство (SG13f) ──
+    /// dpdx(x) — производная по экранному X (валидно во фрагменте;
+    /// uniform control flow — как в эпилоге TBN).
+    Dpdx,
+    /// dpdy(x) — производная по экранному Y.
+    Dpdy,
+    /// fwidth(x) = |dpdx| + |dpdy| — ширина пикселя в единицах значения.
+    Fwidth,
+    /// Яркость по Rec.709: dot(c, vec3(0.2126, 0.7152, 0.0722)) → скаляр.
+    Luminance,
+
     // ── Логика SG13b: сравнения, select, булевы операции ──
     /// Сравнение a и b (та же ширина либо скаляр-сплат): выход — bool той же
     /// ширины, что доминирующий тип входов.
@@ -689,6 +700,10 @@ impl SgNodeKind {
             SgNodeKind::Not => "Не",
             SgNodeKind::Any => "Any (хоть один)",
             SgNodeKind::All => "All (все)",
+            SgNodeKind::Dpdx => "dpdx",
+            SgNodeKind::Dpdy => "dpdy",
+            SgNodeKind::Fwidth => "fwidth",
+            SgNodeKind::Luminance => "Яркость (luma)",
             SgNodeKind::OneMinus => "1 − x",
             SgNodeKind::Saturate => "Saturate",
             SgNodeKind::Abs => "Модуль",
@@ -867,6 +882,9 @@ impl SgNodeKind {
             | SgNodeKind::Atan
             | SgNodeKind::Asin
             | SgNodeKind::Acos
+            | SgNodeKind::Dpdx
+            | SgNodeKind::Dpdy
+            | SgNodeKind::Fwidth
             | SgNodeKind::Normalize
             | SgNodeKind::Length => SCALAR_IN,
             SgNodeKind::Step => &[
@@ -877,6 +895,11 @@ impl SgNodeKind {
                 SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
                 SgPort { name: "b", ty: SgType::Scalar, default: "0.0" },
             ],
+            SgNodeKind::Luminance => &[SgPort {
+                name: "c",
+                ty: SgType::Vec3,
+                default: "vec3f(0.0)",
+            }],
             SgNodeKind::Cross | SgNodeKind::Reflect => &[
                 SgPort { name: "a", ty: SgType::Vec3, default: "vec3f(0.0)" },
                 SgPort { name: "b", ty: SgType::Vec3, default: "vec3f(0.0, 0.0, 1.0)" },
@@ -1271,6 +1294,9 @@ impl SgNodeKind {
             SgNodeKind::Asin => format!("asin({})", ins[0]),
             SgNodeKind::Acos => format!("acos({})", ins[0]),
             SgNodeKind::Distance => format!("distance({}, {})", ins[0], ins[1]),
+            SgNodeKind::Dpdx => format!("dpdx({})", ins[0]),
+            SgNodeKind::Dpdy => format!("dpdy({})", ins[0]),
+            SgNodeKind::Fwidth => format!("fwidth({})", ins[0]),
             _ => return None,
         })
     }
@@ -1291,6 +1317,9 @@ impl SgNodeKind {
             SgNodeKind::SplitVec4 => format!("{}.{}", ins[0], ["x", "y", "z", "w"][out]),
             SgNodeKind::CombineVec2 => format!("vec2f({}, {})", ins[0], ins[1]),
             SgNodeKind::CombineVec3 => format!("vec3f({}, {}, {})", ins[0], ins[1], ins[2]),
+            SgNodeKind::Luminance => {
+                format!("dot({}, vec3f(0.2126, 0.7152, 0.0722))", ins[0])
+            }
             SgNodeKind::CombineVec4 => {
                 format!("vec4f({}, {}, {}, {})", ins[0], ins[1], ins[2], ins[3])
             }
@@ -2254,6 +2283,9 @@ impl<'g> Codegen<'g> {
             | SgNodeKind::Atan2
             | SgNodeKind::Asin
             | SgNodeKind::Acos
+            | SgNodeKind::Dpdx
+            | SgNodeKind::Dpdy
+            | SgNodeKind::Fwidth
             | SgNodeKind::OneMinus
             | SgNodeKind::Saturate
             | SgNodeKind::Abs
@@ -2373,6 +2405,9 @@ impl<'g> Codegen<'g> {
                 | SgNodeKind::Atan2
                 | SgNodeKind::Asin
                 | SgNodeKind::Acos
+                | SgNodeKind::Dpdx
+                | SgNodeKind::Dpdy
+                | SgNodeKind::Fwidth
                 | SgNodeKind::Distance
                 | SgNodeKind::OneMinus
                 | SgNodeKind::Saturate
@@ -3323,6 +3358,42 @@ mod tests {
         assert!(psrc.contains("let sg2_0 = tonemap_aces(sg1_0);"));
         assert!(psrc.contains("let sg3_0 = apply_grade(sg2_0);"));
         assert!(psrc.contains("let sg4_0 = apply_vignette(sg3_0, in.uv);"));
+    }
+
+    /// SG13f: производные и яркость — dpdx/fwidth полиморфны, luma —
+    /// dot по Rec.709.
+    #[test]
+    fn sg13f_derivative_and_luminance_codegen_validates() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "sg13f".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+                n(2, 0.0, 0.0, SgNodeKind::Dpdx),
+                n(3, 0.0, 0.0, SgNodeKind::Luminance),
+                n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                n(5, 0.0, 0.0, SgNodeKind::Uv),
+                n(6, 0.0, 0.0, SgNodeKind::Fwidth),
+                n(7, 0.0, 0.0, SgNodeKind::Abs),
+                n(8, 0.0, 0.0, SgNodeKind::SplitVec2),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(2, 0, 3, 0),
+                e(3, 0, 4, 1), // roughness = luma(dpdx(albedo))
+                e(5, 0, 8, 0),
+                e(8, 0, 6, 0),
+                e(6, 0, 7, 0),
+                e(7, 0, 4, 2), // metallic = abs(fwidth(uv.x))
+            ],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg2_0 = dpdx(sg1_0);"));
+        assert!(src.contains("let sg3_0 = dot(sg2_0, vec3f(0.2126, 0.7152, 0.0722));"));
+        assert!(src.contains("let sg6_0 = fwidth(sg8_0);"));
     }
 
     /// Две выходных ноды — ошибка конфигурации.
