@@ -118,20 +118,25 @@ fn convert_all(
     let mut written_skeletons: Vec<String> = Vec::new();
     let mut result: Option<LoadedMesh> = None;
     for name in &names {
-        // Скин-путь с фолбэком на статичный; морфы несут оба (16g).
+        // Скин-путь с фолбэком на статичный; морфы несут оба (16g). Фолбэк
+        // не молчит: причина провала скина пишется в лог (иначе битый скин
+        // выглядит как «просто статичный меш»).
         let loaded = match crate::gltf::load_gltf_skin_s(
             gltf_path.to_str().unwrap_or_default(),
             Some(name),
             &settings,
         ) {
             Ok((cpu, skin, morphs)) => Some((cpu, Some(skin), morphs)),
-            Err(_) => crate::gltf::load_gltf_mesh_s(
-                gltf_path.to_str().unwrap_or_default(),
-                Some(name),
-                &settings,
-            )
-            .ok()
-            .map(|(cpu, morphs)| (cpu, None, morphs)),
+            Err(e) => {
+                log::warn!("gem: {name}: скин не прочитан ({e}) — меш поедет статичным");
+                crate::gltf::load_gltf_mesh_s(
+                    gltf_path.to_str().unwrap_or_default(),
+                    Some(name),
+                    &settings,
+                )
+                .ok()
+                .map(|(cpu, morphs)| (cpu, None, morphs))
+            }
         };
         let Some((cpu, skin, morphs)) = loaded else { continue };
         let mut skeleton_path = String::new();

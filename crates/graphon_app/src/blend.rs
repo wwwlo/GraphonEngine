@@ -15,11 +15,11 @@
 //! runtime коммитится вместе с ассетом). Ссылки всегда указывают на
 //! source — разрешение в runtime идёт по uid, GUID-своп Unigine не нужен.
 //!
-//! Ограничения: экспортируется АКТИВНАЯ сцена файла статичной геометрией —
-//! трансформы объектов запекаются в вершины (движок читает только меши),
-//! материалы/текстуры не переносятся (как и у glTF-пути), арматура и
-//! анимации не поддерживаются. Модификаторы применяет экспортёр glTF
-//! (`export_apply`); Geometry Nodes зависят от версии Blender.
+//! Ограничения: экспортируется АКТИВНАЯ сцена файла. Скинned-меши едут со
+//! скелетом и клипами (BL1: явные опции анимаций, запекание трансформов —
+//! только статике); материалы/текстуры не переносятся (как и у glTF-пути).
+//! Модификаторы применяет экспортёр glTF (`export_apply`); Geometry Nodes
+//! зависят от версии Blender.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -216,9 +216,10 @@ fn runtime_glb_path(blend: &Path, uid: u64) -> PathBuf {
 
 /// Свежий runtime-GLB, если он есть (только чтение — вызов из UI: сетка
 /// браузера раскрывает .blend по мешам без запуска Blender и без записи).
-/// Свежесть: mtime/размер source совпадают с записанными в .meta И хэш
-/// source совпадает с отпечатком конверсии; расхождение mtime — файл
-/// менялся со последнего скана, доверия записанным хэшам нет.
+/// Свежесть: mtime/размер source совпадают с записанными в .meta, хэш
+/// source совпадает с отпечатком конверсии И версия конвертера — текущая
+/// (BL1); расхождение mtime — файл менялся со последнего скана, доверия
+/// записанным хэшам нет.
 pub fn fresh_runtime_glb(blend: &Path) -> Option<PathBuf> {
     let meta = asset_ids::read_meta(blend)?;
     let glb = runtime_glb_path(blend, meta.uid);
@@ -227,7 +228,10 @@ pub fn fresh_runtime_glb(blend: &Path) -> Option<PathBuf> {
     if cur_size != size || cur_mtime != mtime {
         return None;
     }
-    (glb.is_file() && meta.runtime_hash == Some(hash)).then_some(glb)
+    (glb.is_file()
+        && meta.runtime_hash == Some(hash)
+        && meta.runtime_conv == Some(asset_ids::CONV_VERSION))
+    .then_some(glb)
 }
 
 /// Runtime-GLB по необходимости: свежий — берётся как есть (Blender не
@@ -242,7 +246,12 @@ pub fn ensure_glb(blend: &Path) -> Result<PathBuf, String> {
     let uid = refreshed.record.uid;
     let source_hash = refreshed.record.hash.unwrap_or_default();
     let glb = runtime_glb_path(blend, uid);
-    if glb.is_file() && refreshed.record.runtime_hash == Some(source_hash) {
+    // Свежесть: хэш source + версия конвертера (BL1: правка скрипта
+    // экспорта устаревает старые GLB без правки source).
+    if glb.is_file()
+        && refreshed.record.runtime_hash == Some(source_hash)
+        && refreshed.record.runtime_conv == Some(asset_ids::CONV_VERSION)
+    {
         return Ok(glb);
     }
     let blender = find_blender()?;
@@ -371,9 +380,13 @@ fn output_tail(stdout: &[u8], stderr: &[u8]) -> String {
     format!("…{}", &text[cut..])
 }
 
-/// Python-скрипт экспорта: запекание мировых трансформов в геометрию +
-/// экспорт GLB. Параметры экспортёра спрашиваются у самого оператора
-/// (интроспекция RNA) — имена опций плавают между версиями Blender.
+/// Python-скрипт экспорта: запекание мировых трансформов СТАТИКИ + экспорт
+/// GLB со скинами и анимациями (BL1). Скинned-меши (арматурный модификатор
+/// или арматура-родитель) не трогаются — их вершины живут в пространстве
+/// арматуры, запекание сломало бы скиннинг. Опции экспортёра спрашиваются
+/// у самого оператора (интроспекция RNA) — имена опций плавают между
+/// версиями Blender; анимационные фиксируются явно: дефолты не гарантированы,
+/// а CUBICSPLINE движок пропускает — сэмплируем в LINEAR на экспорте.
 /// `@OUT@` заменяется путём результата.
 pub fn export_script(out: &Path) -> String {
     format!(
@@ -386,16 +399,29 @@ try:
     if not meshes:
         print("GRAPHON_EXPORT_ERROR: в сцене нет меш-объектов")
         sys.exit(1)
-    bpy.ops.object.select_all(action='DESELECT')
+    def skinned(o):
+        if any(m.type == 'ARMATURE' for m in o.modifiers):
+            return True
+        p = o.parent
+        while p is not None:
+            if p.type == 'ARMATURE':
+                return True
+            p = p.parent
+        return False
+    static = [o for o in meshes if not skinned(o)]
     for o in meshes:
         if o.data.users > 1:
             o.data = o.data.copy()
         # Имя меша = имя объекта: ссылка "file:x.blend#ИмяОбъекта" резолвится.
         o.data.name = o.name
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = meshes[0]
-    # Мировые трансформы в вершины: движок трансформы нод glTF не читает.
-    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    if static:
+        bpy.ops.object.select_all(action='DESELECT')
+        for o in static:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = static[0]
+        # Мировые трансформы в вершины у статики: движок трансформы нод
+        # glTF одиночных мешей не читает (skin'ы — никогда).
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     kw = {{'filepath': out, 'export_format': 'GLB'}}
     props = set(bpy.ops.export_scene.gltf.get_rna_type().properties.keys())
     if 'export_apply' in props:
@@ -406,6 +432,17 @@ try:
         kw['export_materials'] = 'PLACEHOLDER'
     if 'export_yup' in props:
         kw['export_yup'] = True
+    # Анимации и скины (BL1): дефолты экспортёра плавают между версиями.
+    if 'export_animations' in props:
+        kw['export_animations'] = True
+    if 'export_skins' in props:
+        kw['export_skins'] = True
+    if 'export_animation_mode' in props:
+        kw['export_animation_mode'] = 'ACTIONS'
+    if 'export_sampling' in props:
+        kw['export_sampling'] = True
+    if 'export_sampling_interpolation_function' in props:
+        kw['export_sampling_interpolation_function'] = 'LINEAR'
     bpy.ops.export_scene.gltf(**kw)
 except Exception as e:
     print("GRAPHON_EXPORT_ERROR:", e)
@@ -491,6 +528,16 @@ mod tests {
         assert!(s.contains("transform_apply"));
         assert!(s.contains("export_scene.gltf"));
         assert!(s.contains("GRAPHON_EXPORT_ERROR"));
+        // BL1: скины/анимации — явно, запекание — до применения скина.
+        assert!(s.contains("'ARMATURE'"), "разделение skinned/статика");
+        assert!(s.contains("export_animations"));
+        assert!(s.contains("export_skins"));
+        assert!(s.contains("'ACTIONS'"));
+        assert!(s.contains("'LINEAR'"), "сэмпл в LINEAR (CUBICSPLINE движок пропускает)");
+        assert!(
+            s.find("transform_apply").unwrap() < s.find("export_scene.gltf").unwrap(),
+            "запекание статики до экспорта"
+        );
     }
 
     /// Ошибки понятны и без Blender: несуществующий файл, не-file-ссылка.
@@ -578,6 +625,127 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(&blend, b"not a blend, but content differs").unwrap();
         assert_eq!(fresh_runtime_glb(&blend), None, "изменившийся source устарил runtime");
+
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// Интеграция скинned-рига (BL1; требует Blender, без него — пропуск):
+    /// файл с арматурой (2 кости, keyframe поворота кости 2) и мешем с
+    /// vertex-группой конвертируется вместе со скином и клипом. Регрессия
+    /// IBM-ремапа (BL1): в бинд-позе палитра единична — вершины на месте
+    /// (с перепутанными инверсами bind «плывёт» молча); в середине клипа
+    /// кость поворачивается — вершины уезжают.
+    #[test]
+    fn blend_skinned_rig_converts_with_animation() {
+        let Ok(blender) = find_blender() else {
+            eprintln!("пропуск: Blender не найден");
+            return;
+        };
+        let t = std::env::temp_dir().join(format!("graphon_blend_skin_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(&t).unwrap();
+        let blend = t.join("риг.blend");
+        let make = format!(
+            r#"import bpy, math
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.object.armature_add(location=(0, 0, 0))
+arm = bpy.context.object
+arm.name = "Рука"
+bpy.context.view_layer.objects.active = arm
+bpy.ops.object.mode_set(mode='EDIT')
+eb = arm.data.edit_bones
+b1 = eb.new("Кость1")
+b1.head = (0, 0, 0); b1.tail = (0, 0, 1)
+b2 = eb.new("Кость2")
+b2.head = (0, 0, 1); b2.tail = (0, 0, 2); b2.parent = b1
+bpy.ops.object.mode_set(mode='OBJECT')
+bpy.ops.mesh.primitive_plane_add(size=1, location=(0, 0, 1))
+obj = bpy.context.object
+obj.name = "Лоскут"
+obj.parent = arm
+vg = obj.vertex_groups.new(name="Кость2")
+vg.add(list(range(len(obj.data.vertices))), 1.0, 'REPLACE')
+mod = obj.modifiers.new("Рука", 'ARMATURE')
+mod.object = arm
+arm.animation_data_create()
+sc = bpy.context.scene
+sc.frame_start = 1
+sc.frame_end = 10
+pb = arm.pose.bones["Кость2"]
+pb.rotation_mode = 'XYZ'
+pb.rotation_euler = (0.0, 0.0, 0.0)
+pb.keyframe_insert(data_path="rotation_euler", frame=1)
+pb.rotation_euler = (math.pi / 2.0, 0.0, 0.0)
+pb.keyframe_insert(data_path="rotation_euler", frame=10)
+bpy.ops.wm.save_as_mainfile(filepath=r"{}")
+"#,
+            blend.display()
+        );
+        let out = Command::new(&blender)
+            .args(["-b", "--python-expr", &make])
+            .output()
+            .expect("запуск blender для фикстуры");
+        assert!(
+            out.status.success(),
+            "фикстура не создалась: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // Полный тракт: конверсия + диспетчер по обычной ссылке.
+        let r#ref = format!("file:{}#Лоскут", blend.display());
+        let (name, loaded) = crate::world::load_file_mesh_full(&r#ref).expect("диспетчер");
+        assert_eq!(name, r#ref);
+        let skin = loaded.skin.expect("скин из .blend");
+        // Риг из ТРЁХ костей с двумя корнями (авто-кость Bone без родителя и
+        // цепочка Кость1→Кость2): лес обязан собраться целиком (BL1 — раньше
+        // DFS падал «иерархия не связная» и меш молча ехал статичным).
+        assert_eq!(skin.skeleton.num_joints(), 3, "все кости");
+        assert_eq!(skin.skeleton.parents, vec![-1, -1, 1], "лес: два корня");
+        assert!(
+            skin.clips.iter().any(|c| !c.channels.is_empty()),
+            "клип с каналами экспортирован"
+        );
+
+        // Бинд-поза = единичная палитра: все вершины на своих местах.
+        // Регрессия чтения IBM по топо-индексу вместо позиции в skin.joints.
+        use graphon_render::anim::AnimationController;
+        let clip_ix = 0;
+        let mut ctrl = AnimationController::new(skin.skeleton.rest_local.clone());
+        ctrl.play(clip_ix, 0.0);
+        let mut palette = Vec::new();
+        ctrl.set_time(clip_ix, 0.0);
+        ctrl.evaluate(&skin.clips, &skin.skeleton, &mut palette);
+        assert_eq!(palette.len(), 3);
+        for (j, m) in palette.iter().enumerate() {
+            assert!(
+                m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-4),
+                "бинд-поза: палитра джойнта {j} не единичная: {m:?}"
+            );
+        }
+
+        // Меш движется: скин-позиция вершины 0 (веса как в вершинном
+        // шейдере — Σ wᵢ·palette[jointᵢ]) в середине клипа уходит от бинда.
+        let skinned = |palette: &[glam::Mat4], vi: usize| -> [f32; 3] {
+            let (j, w) = (skin.joints[vi], skin.weights[vi]);
+            let v = glam::Vec4::new(
+                loaded.cpu.vertices[vi][0],
+                loaded.cpu.vertices[vi][1],
+                loaded.cpu.vertices[vi][2],
+                1.0,
+            );
+            let mut acc = glam::Vec3::ZERO;
+            for k in 0..4 {
+                acc += (palette[j[k] as usize] * v).truncate() * w[k];
+            }
+            acc.to_array()
+        };
+        let bind = skinned(&palette, 0);
+        let duration = skin.clips[clip_ix].duration;
+        ctrl.set_time(clip_ix, duration * 0.5);
+        ctrl.evaluate(&skin.clips, &skin.skeleton, &mut palette);
+        let mid = skinned(&palette, 0);
+        let moved = glam::Vec3::from_array(bind).distance(glam::Vec3::from_array(mid));
+        assert!(moved > 0.3, "в середине клипа вершина уехала на {moved}");
 
         let _ = std::fs::remove_dir_all(&t);
     }

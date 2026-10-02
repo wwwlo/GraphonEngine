@@ -356,9 +356,10 @@ pub fn load_gltf_skin(
             joint_nodes.len()
         ));
     }
-    let joint_set: std::collections::HashSet<usize> = joint_nodes.iter().copied().collect();
-
-    // DFS от корня скина (или первого джойнта без джойнт-родителя).
+    // DFS от корня скина. Корень может быть не один (BL1: в .blend кости
+    // запросто несвязны, а поле skin.skeleton в glTF опционально): обходим
+    // ЛЕС — все джойнты, чей родитель вне скина, в порядке skin.joints.
+    // Скелет движка — лес по модели (parents[i] = −1 у любого корня).
     let parent_of: Vec<usize> = nodes
         .iter()
         .flat_map(|n| n.children().map(|c| c.index()).map(|c| (c, n.index())))
@@ -368,24 +369,33 @@ pub fn load_gltf_skin(
             acc[child] = parent;
             acc
         });
-    let children_of = |node: usize| -> Vec<usize> { nodes[node].children().map(|c| c.index()).collect() };
-    let skin_skeleton_root = skin.skeleton().map(|n| n.index()).or_else(|| {
-        joint_nodes
-            .iter()
-            .copied()
-            .find(|n| !joint_set.contains(&parent_of[*n]))
-    });
-    let root = skin_skeleton_root.ok_or_else(|| format!("glTF {path}: корень скина не найден"))?;
-
+    let joint_set: std::collections::HashSet<usize> = joint_nodes.iter().copied().collect();
+    let skin_skeleton_root = skin.skeleton().map(|n| n.index());
     let mut order: Vec<usize> = Vec::new();
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        if joint_set.contains(&n) {
-            order.push(n);
+    let mut stack = Vec::new();
+    let push_subtree = |start: usize, order: &mut Vec<usize>, stack: &mut Vec<usize>| {
+        stack.clear();
+        stack.push(start);
+        while let Some(n) = stack.pop() {
+            if joint_set.contains(&n) {
+                order.push(n);
+            }
+            // Ходим по всему поддереву: джойнты могут лежать ниже не-джойнтов.
+            for child in nodes[n].children().map(|c| c.index()).collect::<Vec<_>>().into_iter().rev() {
+                stack.push(child);
+            }
         }
-        // Ходим по всему поддереву: джойнты могут лежать ниже не-джойнтов.
-        for child in children_of(n).into_iter().rev() {
-            stack.push(child);
+    };
+    if let Some(root) = skin_skeleton_root {
+        push_subtree(root, &mut order, &mut stack);
+    }
+    if order.len() < joint_nodes.len() {
+        // Поддерево skin.skeleton не накрыло все джойнты (поля нет или риг
+        // распадается на несколько корней) — достраиваем из прочих корней.
+        for &j in joint_nodes.iter() {
+            if !joint_set.contains(&parent_of[j]) && !order.contains(&j) {
+                push_subtree(j, &mut order, &mut stack);
+            }
         }
     }
     if order.len() != joint_nodes.len() {
@@ -400,10 +410,7 @@ pub fn load_gltf_skin(
 
     let parents: Vec<i32> = order
         .iter()
-        .map(|&n| match topo.get(&parent_of[n]) {
-            Some(&p) if (p as usize) != n => p as i32,
-            _ => -1,
-        })
+        .map(|&n| topo.get(&parent_of[n]).map(|&p| p as i32).unwrap_or(-1))
         .collect();
     let names: Vec<String> = order
         .iter()
@@ -424,14 +431,16 @@ pub fn load_gltf_skin(
 
     // Обратные бинд-матрицы: glTF хранит их ПОЗИЦИЯМИ в skin.joints —
     // переставляем в топо-порядок. glTF-матрица столбцовая, как glam.
+    // Смещение чтения — позиция в skin.joints (BL1: не топо-индекс — у
+    // файлов с joints не в топо-порядке инверсы перепутывались молча).
     let mut inverse_binds = vec![Mat4::IDENTITY; order.len()];
     if let Some(acc) = skin.inverse_bind_matrices() {
         let view = acc.view().ok_or_else(|| format!("glTF {path}: IBM без bufferView"))?;
         let data = read_buffer(view.buffer());
         let base = view.offset() + acc.offset();
-        for (_pos, &node) in joint_nodes.iter().enumerate() {
+        for (pos, &node) in joint_nodes.iter().enumerate() {
             let topo_i = topo[&node] as usize;
-            let off = base + topo_i * 64;
+            let off = base + pos * 64;
             if off + 64 > data.len() {
                 return Err(format!("glTF {path}: IBM обрезан"));
             }
