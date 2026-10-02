@@ -42,6 +42,7 @@ pub mod passes {
 }
 pub mod resources;
 pub mod shader_graph;
+pub mod shader_graph_import;
 pub mod snapshot;
 pub mod stage;
 pub mod textures;

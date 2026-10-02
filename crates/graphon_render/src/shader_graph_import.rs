@@ -1,0 +1,2042 @@
+//! Обратный импорт .wgsl в шейдер-граф (SG14a): «Импорт как граф».
+//!
+//! Работает ТОЛЬКО для WGSL, порождённого кодогеном
+//! ([`crate::shader_graph::fragment_source`]): файл обязан быть одним из
+//! трёх шаблонов с заменённым блоком (возможны вставки sg_params-декларации
+//! и [`SG_SHADOW_DECLS`]). Каждая строка `let sg{id}_{порт} = …;`
+//! разворачивается в ноду; вид узнaётся по структуре выражения — тем же
+//! формам, что эмитят expr-ветки кодогена. Нода с несколькими выходами
+//! (Split*/SampleTexture/PointLightByIndex/Loop) приходит несколькими
+//! строками с одним id — мержится по нему. Константы инлайнятся кодогеном
+//! в точке использования — узлы под них создаются, только если литерал не
+//! совпал с дефолтом порта.
+//!
+//! Честные потери (код восстанавливается байт-в-байт после нормализации):
+//! • StaticSwitch свёрнут кодогеном в прямое ребро — переключатель не
+//!   восстанавливается, строка-алиас `let sgA_0 = sgB_C;` выбрасывается;
+//! • имена параметров не живут в WGSL — слоты страницы становятся `p00…`;
+//! • дефолты параметров обнуляются;
+//! • позиции нод не хранятся в коде — авто-раскладка слоями.
+//!
+//! Самопроверка: импортированный граф регенерируется и сравнивается с
+//! исходником после нормализации (маскируется строка-комментарий со
+//! счётчиком нод, выбрасываются строки-алиасы).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::shader_graph::{
+    self, fmt_f32, sg_params_decls, SgCmp, SgEdge, SgFold, SgKind, SgNode, SgNodeKind, SgParam,
+    SgParamValue, ShaderGraph, SG_BEGIN, SG_END, SG_SHADOW_DECLS, SG_VERSION, SURFACE_EPILOGUE,
+};
+
+// ─── Ошибки ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SgImportError {
+    /// Файл не совпал ни с одним из трёх шаблонов (чужой/рукописный .wgsl).
+    NotTemplate,
+    /// Конструкция вне словаря нод — с номером строки блока.
+    UnsupportedConstruct { line: usize, text: String },
+    /// Файл похож на шаблонный, но регенерация разошлась (баг импортёра).
+    Inconsistent { reason: String },
+}
+
+impl fmt::Display for SgImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SgImportError::NotTemplate => write!(
+                f,
+                "файл не порождён кодогеном шейдер-графов (не совпал ни с \
+                 surface-, ни с glass-, ни с post-шаблоном)"
+            ),
+            SgImportError::UnsupportedConstruct { line, text } => write!(
+                f,
+                "строка {line}: конструкция не выражается нодами графа: {text}"
+            ),
+            SgImportError::Inconsistent { reason } => {
+                write!(f, "импорт не сошёлся с кодогеном: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SgImportError {}
+
+/// Публичная точка входа: WGSL, порождённый кодогеном, → граф.
+pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
+    let src = src.replace("\r\n", "\n");
+    let (kind, block) = strip_template(&src)?;
+    // Эпилог TBN дописывается кодогеном в конец surface-блока — снимаем.
+    let block = if kind == SgKind::Surface {
+        block.strip_suffix(SURFACE_EPILOGUE).ok_or(SgImportError::Inconsistent {
+            reason: "нет эпилога TBN в surface-блоке".into(),
+        })?
+    } else {
+        block
+    };
+    let mut bp = BlockParse::new();
+    let name = bp.parse_block(kind, block)?;
+    let mut g = bp.assemble(kind)?;
+    verify(kind, &g, &src)?;
+    g.name = name;
+    Ok(g)
+}
+
+// ─── Определение шаблона и снятие обёртки ────────────────────────────────
+
+/// Суффикс с шадов-декларациями, вставленными после последнего #import —
+/// та же логика, что в generate_fragment.
+fn prefix_with_shadow(prefix: &str) -> String {
+    let at = prefix
+        .rfind("\n#import")
+        .map(|i| prefix[i..].find('\n').map_or(prefix.len(), |j| i + j + 1))
+        .unwrap_or(0);
+    format!("{}{}{}", &prefix[..at], SG_SHADOW_DECLS, &prefix[at..])
+}
+
+fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
+    for kind in [SgKind::Surface, SgKind::Glass, SgKind::Post] {
+        let (tpl, _) = shader_graph::template_for(kind);
+        let tpl = tpl.replace("\r\n", "\n");
+        let (Some(b), Some(e)) = (tpl.find(SG_BEGIN), tpl.find(SG_END)) else {
+            continue;
+        };
+        let prefix = &tpl[..b];
+        let suffix = &tpl[e + SG_END.len()..];
+        let shadowed = prefix_with_shadow(prefix);
+        let decls = sg_params_decls(kind);
+        for pre in [
+            prefix.to_string(),
+            shadowed.clone(),
+            format!("{decls}{prefix}"),
+            format!("{decls}{shadowed}"),
+        ] {
+            if let Some(rest) = src.strip_prefix(pre.as_str()) {
+                if let Some(block) = rest.strip_suffix(suffix) {
+                    return Ok((kind, block));
+                }
+            }
+        }
+    }
+    Err(SgImportError::NotTemplate)
+}
+
+// ─── Дерево выражения ────────────────────────────────────────────────────
+
+/// Подмножество WGSL, порождаемое expr-ветками.
+#[derive(Clone, Debug)]
+enum Rhs {
+    /// sg{id}_{порт}.
+    Ref(u64, u32),
+    /// Канонический литерал (формат fmt_f32).
+    Lit(String),
+    BoolLit(bool),
+    Call(String, Vec<Rhs>),
+    Bin(String, Box<Rhs>, Box<Rhs>),
+    /// (!x)
+    Not(Box<Rhs>),
+    /// e.rgb / e.x.
+    Comp(Box<Rhs>, String),
+    /// vec3f(a, b, c), vecNf(x), vec3<bool>(x).
+    Ctor(String, Vec<Rhs>),
+    /// Атрибут/внешнее имя: in.uv, frame.params.x, sg21_acc.
+    Raw(String),
+}
+
+impl Rhs {
+    fn render(&self) -> String {
+        match self {
+            Rhs::Ref(n, p) => format!("sg{n}_{p}"),
+            Rhs::Lit(s) => s.clone(),
+            Rhs::BoolLit(b) => format!("{b}"),
+            Rhs::Call(name, args) => fmt_call(name, args),
+            Rhs::Bin(op, a, b) => format!("({} {op} {})", a.render(), b.render()),
+            Rhs::Not(x) => format!("(!{})", x.render()),
+            Rhs::Comp(e, c) => format!("{}.{}", e.render(), c),
+            Rhs::Ctor(name, args) => fmt_call(name, args),
+            Rhs::Raw(s) => s.clone(),
+        }
+    }
+}
+
+/// Сборка сырого пути из цепочки комп-доступов: Comp(Raw("frame"),…).
+fn flatten_raw(r: &Rhs) -> Option<String> {
+    match r {
+        Rhs::Raw(s) => Some(s.clone()),
+        Rhs::Comp(e, c) => flatten_raw(e).map(|s| format!("{s}.{c}")),
+        _ => None,
+    }
+}
+
+fn fmt_call(name: &str, args: &[Rhs]) -> String {
+    format!(
+        "{name}({})",
+        args.iter().map(Rhs::render).collect::<Vec<_>>().join(", ")
+    )
+}
+
+// ─── Лексер ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Id(String),
+    Num(String),
+    P(String),
+}
+
+fn lex(s: &str) -> Result<Vec<Tok>, String> {
+    let b: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < b.len() {
+        let c = b[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == '_') {
+                i += 1;
+            }
+            out.push(Tok::Id(b[start..i].iter().collect()));
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == '.') {
+                if (b[i] == 'e' || b[i] == 'E') && i + 1 < b.len() && b[i + 1] == '-' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            out.push(Tok::Num(b[start..i].iter().collect()));
+            continue;
+        }
+        let rest: String = b[i..].iter().take(2).collect();
+        if ["<=", ">=", "==", "!=", "&&", "||"].contains(&rest.as_str()) {
+            out.push(Tok::P(rest));
+            i += 2;
+            continue;
+        }
+        if "()[]{},;+-*/<>!.".contains(c) {
+            out.push(Tok::P(c.to_string()));
+            i += 1;
+            continue;
+        }
+        return Err(format!("неожиданный символ «{c}»"));
+    }
+    Ok(out)
+}
+
+// ─── Парсер ──────────────────────────────────────────────────────────────
+
+struct P<'t> {
+    toks: &'t [Tok],
+    pos: usize,
+}
+
+impl<'t> P<'t> {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+    fn eat(&mut self, p: &str) -> bool {
+        if matches!(self.peek(), Some(Tok::P(x)) if x == p) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn expect(&mut self, p: &str) -> Result<(), String> {
+        if self.eat(p) {
+            Ok(())
+        } else {
+            Err(format!("ожидалось «{p}»"))
+        }
+    }
+    fn expect_id(&mut self, name: &str) -> Result<(), String> {
+        if matches!(self.peek(), Some(Tok::Id(x)) if x == name) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(format!("ожидался идентификатор «{name}»"))
+        }
+    }
+    fn expect_num(&mut self, name: &str) -> Result<(), String> {
+        if matches!(self.peek(), Some(Tok::Num(x)) if x == name) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(format!("ожидалось число «{name}»"))
+        }
+    }
+
+    fn expr(&mut self) -> Result<Rhs, String> {
+        let mut a = self.and_level()?;
+        while self.eat("||") {
+            let b = self.and_level()?;
+            a = Rhs::Bin("||".into(), Box::new(a), Box::new(b));
+        }
+        Ok(a)
+    }
+    fn and_level(&mut self) -> Result<Rhs, String> {
+        let mut a = self.cmp_level()?;
+        while self.eat("&&") {
+            let b = self.cmp_level()?;
+            a = Rhs::Bin("&&".into(), Box::new(a), Box::new(b));
+        }
+        Ok(a)
+    }
+    fn cmp_level(&mut self) -> Result<Rhs, String> {
+        let a = self.add_level()?;
+        for op in ["<=", ">=", "==", "!=", "<", ">"] {
+            if matches!(self.peek(), Some(Tok::P(x)) if x == op) {
+                self.pos += 1;
+                let b = self.add_level()?;
+                return Ok(Rhs::Bin(op.into(), Box::new(a), Box::new(b)));
+            }
+        }
+        Ok(a)
+    }
+    fn add_level(&mut self) -> Result<Rhs, String> {
+        let mut a = self.mul_level()?;
+        loop {
+            let op = if self.eat("+") {
+                "+"
+            } else if self.eat("-") {
+                "-"
+            } else {
+                break;
+            };
+            let b = self.mul_level()?;
+            a = Rhs::Bin(op.into(), Box::new(a), Box::new(b));
+        }
+        Ok(a)
+    }
+    fn mul_level(&mut self) -> Result<Rhs, String> {
+        let mut a = self.unary()?;
+        loop {
+            let op = if self.eat("*") {
+                "*"
+            } else if self.eat("/") {
+                "/"
+            } else {
+                break;
+            };
+            let b = self.unary()?;
+            a = Rhs::Bin(op.into(), Box::new(a), Box::new(b));
+        }
+        Ok(a)
+    }
+    fn unary(&mut self) -> Result<Rhs, String> {
+        if self.eat("!") {
+            return Ok(Rhs::Not(Box::new(self.unary()?)));
+        }
+        if self.eat("-") {
+            let Some(Tok::Num(n)) = self.peek() else {
+                return Err("«-» без числа".into());
+            };
+            let n = format!("-{n}");
+            self.pos += 1;
+            return Ok(Rhs::Lit(n));
+        }
+        self.postfix()
+    }
+    fn postfix(&mut self) -> Result<Rhs, String> {
+        let mut e = self.primary()?;
+        while self.eat(".") {
+            let Some(Tok::Id(c)) = self.peek() else {
+                return Err("ожидалось имя компоненты после «.»".into());
+            };
+            let c = c.clone();
+            self.pos += 1;
+            e = Rhs::Comp(Box::new(e), c);
+        }
+        Ok(e)
+    }
+    fn call_args(&mut self) -> Result<Vec<Rhs>, String> {
+        let mut args = Vec::new();
+        if self.eat(")") {
+            return Ok(args);
+        }
+        loop {
+            args.push(self.expr()?);
+            if self.eat(")") {
+                break;
+            }
+            self.expect(",")?;
+        }
+        Ok(args)
+    }
+    fn primary(&mut self) -> Result<Rhs, String> {
+        match self.peek().cloned() {
+            Some(Tok::Num(n)) => {
+                self.pos += 1;
+                Ok(Rhs::Lit(n))
+            }
+            Some(Tok::P(p)) if p == "(" => {
+                self.pos += 1;
+                let e = self.expr()?;
+                self.expect(")")?;
+                Ok(e)
+            }
+            Some(Tok::Id(id)) => {
+                self.pos += 1;
+                if self.eat("(") {
+                    let args = self.call_args()?;
+                    // vecNf/vecNi/vecN<bool>(…) — конструкторы, остальное —
+                    // вызовы функций.
+                    if id.starts_with("vec") {
+                        return Ok(Rhs::Ctor(id, args));
+                    }
+                    return Ok(Rhs::Call(id, args));
+                }
+                if id.starts_with("vec") && self.eat("<") {
+                    // vec3<bool>(…)
+                    let Some(Tok::Id(t)) = self.peek().cloned() else {
+                        return Err("ожидался тип в <…>".into());
+                    };
+                    self.pos += 1;
+                    self.expect(">")?;
+                    self.expect("(")?;
+                    return Ok(Rhs::Ctor(format!("{id}<{t}>"), self.call_args()?));
+                }
+                // Точечный огонь: point_lights[u32(max(E, 0.0))].поле
+                if id == "point_lights" && self.eat("[") {
+                    self.expect_id("u32")?;
+                    self.expect("(")?;
+                    self.expect_id("max")?;
+                    self.expect("(")?;
+                    let idx = self.expr()?;
+                    self.expect(",")?;
+                    self.expect_num("0.0")?;
+                    self.expect(")")?;
+                    self.expect(")")?;
+                    self.expect("]")?;
+                    self.expect(".")?;
+                    let Some(Tok::Id(field)) = self.peek().cloned() else {
+                        return Err("ожидалось поле point_lights".into());
+                    };
+                    self.pos += 1;
+                    let name = match field.as_str() {
+                        "pos_radius" => {
+                            self.expect(".")?;
+                            let Some(Tok::Id(c)) = self.peek().cloned() else {
+                                return Err("ожидалась компонента".into());
+                            };
+                            self.pos += 1;
+                            match c.as_str() {
+                                "xyz" => "pl_pos",
+                                "w" => "pl_radius",
+                                _ => return Err(format!("поле point_lights «{c}»")),
+                            }
+                        }
+                        "color" => {
+                            self.expect(".")?;
+                            self.expect_id("rgb")?;
+                            "pl_color"
+                        }
+                        _ => return Err(format!("поле point_lights «{field}»")),
+                    };
+                    return Ok(Rhs::Call(name.into(), vec![idx]));
+                }
+                // Страница параметров: sg_params.data[i].x / .rgb
+                if id == "sg_params" {
+                    self.expect(".")?;
+                    self.expect_id("data")?;
+                    self.expect("[")?;
+                    let Some(Tok::Num(n)) = self.peek().cloned() else {
+                        return Err("ожидался индекс строки sg_params".into());
+                    };
+                    self.pos += 1;
+                    self.expect("]")?;
+                    self.expect(".")?;
+                    let Some(Tok::Id(c)) = self.peek().cloned() else {
+                        return Err("ожидалась компонента sg_params".into());
+                    };
+                    self.pos += 1;
+                    return Ok(match c.as_str() {
+                        "x" => Rhs::Call("sg_param_x".into(), vec![Rhs::Lit(n)]),
+                        "rgb" => Rhs::Call("sg_param_rgb".into(), vec![Rhs::Lit(n)]),
+                        _ => return Err(format!("компонента sg_params «{c}»")),
+                    });
+                }
+                // Ссылка на let или булев литерал — иначе сырой путь.
+                if let Some((n, p)) = parse_sg_ref(&id) {
+                    return Ok(Rhs::Ref(n, p));
+                }
+                if id == "true" || id == "false" {
+                    return Ok(Rhs::BoolLit(id == "true"));
+                }
+                Ok(Rhs::Raw(id))
+            }
+            other => Err(format!("неожиданный токен {other:?}")),
+        }
+    }
+}
+
+fn parse_rhs(s: &str) -> Result<Rhs, String> {
+    let toks = lex(s)?;
+    let mut p = P { toks: &toks, pos: 0 };
+    let e = p.expr()?;
+    if p.pos != toks.len() {
+        return Err("лишний текст после выражения".into());
+    }
+    Ok(e)
+}
+
+// ─── Контекст разбора блока ──────────────────────────────────────────────
+
+/// Тип значения: (булев?, ширина). Мини-реплика Codegen::out_type —
+/// достаточно для сплатов/свизлов; промах ловится верификацией.
+type Ty = (bool, u8);
+
+/// Значение входного порта ноды.
+#[derive(Clone, Debug)]
+enum PortVal {
+    Edge(u64, u32),
+    ConstScalar(f32),
+    ConstColor([f32; 3]),
+    /// Не подключён — регенерация возьмёт дефолт порта.
+    Free,
+}
+
+/// Результат узнавания одной строки-let.
+struct Matched {
+    kind: SgNodeKind,
+    /// Значения ВСЕХ входов ноды (по порядку портов).
+    in_ports: Vec<PortVal>,
+    /// Какой выходной порт порождена эта строка.
+    out_port: u32,
+    /// Тип этого выхода.
+    out_ty: Ty,
+}
+
+struct BlockParse {
+    /// Типы уже разобранных выходов: (узел, порт) → тип.
+    outs: BTreeMap<(u64, u32), Ty>,
+    /// Алиасы (свёрнутый StaticSwitch): (id, порт) → цель.
+    alias: BTreeMap<(u64, u32), (u64, u32)>,
+    /// Ноды: id → (вид, входы).
+    nodes: Vec<(u64, SgNodeKind, Vec<PortVal>)>,
+    /// Слоты uniform-страницы параметров: индекс → нулевое значение.
+    param_slots: BTreeMap<usize, SgParamValue>,
+    /// Финальные let'ы: rhs по порядку портов выхода.
+    finals: Vec<Rhs>,
+    line: usize,
+}
+
+impl BlockParse {
+    fn new() -> Self {
+        BlockParse {
+            outs: BTreeMap::new(),
+            alias: BTreeMap::new(),
+            nodes: Vec::new(),
+            param_slots: BTreeMap::new(),
+            finals: Vec::new(),
+            line: 0,
+        }
+    }
+
+    fn err<T>(&self, text: impl Into<String>) -> Result<T, SgImportError> {
+        Err(SgImportError::UnsupportedConstruct {
+            line: self.line,
+            text: text.into(),
+        })
+    }
+
+    fn resolve(&self, n: u64, p: u32) -> (u64, u32) {
+        let mut cur = (n, p);
+        while let Some(&next) = self.alias.get(&cur) {
+            cur = next;
+        }
+        cur
+    }
+
+    fn ty_of(&self, n: u64, p: u32) -> Ty {
+        self.outs.get(&(n, p)).copied().unwrap_or((false, 1))
+    }
+
+    /// Ширина операнда-слота (сплат-обёртка и литерал → скаляр).
+    fn slot_ty(&self, r: &Rhs) -> Ty {
+        match r {
+            Rhs::Ctor(name, args) if args.len() == 1 => (name.contains("bool"), 1),
+            Rhs::Ref(n, p) => {
+                let (n, p) = self.resolve(*n, *p);
+                self.ty_of(n, p)
+            }
+            Rhs::Call(name, args) if name == "f32" && args.len() == 1 => {
+                match &args[0] {
+                    Rhs::Raw(s) if parse_loop_index(s).is_some() => (false, 1),
+                    Rhs::Ref(n, 1) => {
+                        let (rn, _) = self.resolve(*n, 1);
+                        self.ty_of(rn, 1)
+                    }
+                    _ => (false, 1),
+                }
+            }
+            Rhs::Lit(_) => (false, 1),
+            Rhs::BoolLit(_) => (true, 1),
+            Rhs::Raw(s) => (false, raw_width(s)),
+            Rhs::Comp(_, c) => (false, c.len() as u8),
+            Rhs::Ctor(name, _) => (
+                name.contains("bool"),
+                match name.as_str() {
+                    "vec2f" | "vec2i" | "vec2<bool>" => 2,
+                    "vec3f" | "vec3<bool>" => 3,
+                    _ => 4,
+                },
+            ),
+            _ => (false, 1),
+        }
+    }
+
+    /// Привязка слота: совпадение с дефолтом порта → Free, ссылка → ребро,
+    /// литерал → константа (сплат-обёртка снимается рекурсивно).
+    fn bind_slot(&self, r: &Rhs, default: &str, is_bool: bool) -> Result<PortVal, SgImportError> {
+        let norm = |s: &str| s.replace(' ', "");
+        if norm(&r.render()) == norm(default) {
+            return Ok(PortVal::Free);
+        }
+        match r {
+            Rhs::Ref(n, p) => {
+                let (n, p) = self.resolve(*n, *p);
+                Ok(PortVal::Edge(n, p))
+            }
+            // f32(sgX_i) — чтение индекса цикла (SG12): ребро на порт index.
+            Rhs::Call(name, args) if name == "f32" && args.len() == 1 => {
+                let target = match &args[0] {
+                    Rhs::Raw(s) => parse_loop_index(s).map(|n| (n, 1)),
+                    Rhs::Ref(n, 1) => Some(self.resolve(*n, 1)),
+                    _ => None,
+                };
+                match target {
+                    Some((n, 1)) => Ok(PortVal::Edge(n, 1)),
+                    _ => self.err(format!("f32(…) над «{}»", args[0].render())),
+                }
+            }
+            Rhs::Ctor(_, args) if args.len() == 1 => self.bind_slot(&args[0], default, is_bool),
+            Rhs::Lit(s) => {
+                let v: f32 = s.parse().map_err(|_| SgImportError::UnsupportedConstruct {
+                    line: self.line,
+                    text: format!("неканонический литерал «{s}»"),
+                })?;
+                if fmt_f32(v) != *s {
+                    return self.err(format!("неканонический литерал «{s}»"));
+                }
+                Ok(PortVal::ConstScalar(v))
+            }
+            Rhs::Ctor(name, args) if name == "vec3f" && args.len() == 3 => {
+                let mut c = [0.0f32; 3];
+                for (i, a) in args.iter().enumerate() {
+                    let Rhs::Lit(s) = a else {
+                        return self.err(format!(
+                            "вектор из не-литералов «{}» — собери нодой",
+                            r.render()
+                        ));
+                    };
+                    c[i] = s.parse().unwrap_or(0.0);
+                    if fmt_f32(c[i]) != *s {
+                        return self.err(format!("неканонический литерал «{s}»"));
+                    }
+                }
+                Ok(PortVal::ConstColor(c))
+            }
+            other => self.err(format!("вход «{}» вне словаря", other.render())),
+        }
+    }
+
+    /// Разбор блока: комментарий с именем, let'ы нод, блоки Loop, финальные
+    /// let'ы (по именам шаблона). Возвращает имя графа из комментария.
+    fn parse_block(&mut self, kind: SgKind, block: &str) -> Result<String, SgImportError> {
+        let lines: Vec<&str> = block.lines().collect();
+        let mut i = 0;
+        let mut name = "импорт".to_string();
+        if let Some(l) = lines.first() {
+            // Имя из «Шейдер-граф «NAME»: N нод…» — регенерация сверяется
+            // нормализацией, так что неточность имени не критична.
+            if let (Some(a), Some(b)) = (l.find('«'), l.find("»: ")) {
+                if a < b {
+                    name = l[a + '«'.len_utf8()..b].to_string();
+                }
+            }
+            i = 1;
+        }
+        let (_, final_names) = shader_graph::template_for(kind);
+        let mut final_idx = 0usize;
+        let mut in_finals = false;
+        while i < lines.len() {
+            let t = lines[i].trim_start();
+            self.line = i + 1;
+            if t.is_empty() {
+                i += 1;
+                continue;
+            }
+            if t.starts_with("var sg") && t.contains("_acc = ") {
+                i = self.parse_loop(&lines, i)?;
+                continue;
+            }
+            if let Some(rest) = t.strip_prefix("let ") {
+                let Some((lhs, rhs_src)) = rest.split_once(" = ") else {
+                    return self.err(t.to_string());
+                };
+                let Some(rhs_src) = rhs_src.strip_suffix(';') else {
+                    return self.err(t.to_string());
+                };
+                // Финальный let (sg_albedo и т.п.) — не sg{id}_{порт}.
+                if parse_sg_ref(lhs).is_none() {
+                    let want = final_names
+                        .get(final_idx)
+                        .copied()
+                        .unwrap_or("<лишний>");
+                    if lhs != want {
+                        return self.err(t.to_string());
+                    }
+                    let rhs = parse_rhs(rhs_src).map_err(|e| {
+                        SgImportError::UnsupportedConstruct {
+                            line: self.line,
+                            text: format!("{rhs_src} — {e}"),
+                        }
+                    })?;
+                    self.finals.push(rhs);
+                    final_idx += 1;
+                    in_finals = true;
+                    i += 1;
+                    continue;
+                }
+                if in_finals {
+                    return self.err(t.to_string());
+                }
+                self.parse_let(lhs, rhs_src)?;
+                i += 1;
+                continue;
+            }
+            return self.err(t.to_string());
+        }
+        if final_idx != final_names.len() {
+            return Err(SgImportError::Inconsistent {
+                reason: format!("финальных let'ов {final_idx} из {}", final_names.len()),
+            });
+        }
+        Ok(name)
+    }
+
+    /// let sg{id}_{порт} = rhs; — мерж нод с несколькими выходами по id.
+    fn parse_let(&mut self, lhs: &str, rhs_src: &str) -> Result<(), SgImportError> {
+        let (id, port) =
+            parse_sg_ref(lhs).ok_or(SgImportError::Inconsistent { reason: format!("lhs «{lhs}»") })?;
+        let rhs = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
+            line: self.line,
+            text: format!("{rhs_src} — {e}"),
+        })?;
+        // Ссылка целиком — алиас свёрнутого StaticSwitch: узел не создаётся.
+        if let Rhs::Ref(n, p) = &rhs {
+            let target = self.resolve(*n, *p);
+            let ty = self.ty_of(target.0, target.1);
+            self.alias.insert((id, port), target);
+            self.outs.insert((id, port), ty);
+            return Ok(());
+        }
+        let m = match_let(self, &rhs)?;
+        self.outs.insert((id, m.out_port), m.out_ty);
+        match &m.kind {
+            SgNodeKind::ParamScalar { name } => {
+                let slot = param_slot(name).unwrap_or(0);
+                self.param_slots.insert(slot, SgParamValue::Scalar(0.0));
+            }
+            SgNodeKind::ParamColor { name } => {
+                let slot = param_slot(name).unwrap_or(0);
+                self.param_slots.insert(slot, SgParamValue::Color([0.0; 4]));
+            }
+            SgNodeKind::ParamTexture { name } => {
+                let slot = param_slot(name).unwrap_or(0);
+                self.param_slots
+                    .insert(slot, SgParamValue::Texture(String::new()));
+            }
+            _ => {}
+        }
+        if let Some(node) = self.nodes.iter_mut().find(|(nid, _, _)| *nid == id) {
+            // Уже есть (второй выход той же ноды): вид обязан совпасть.
+            if std::mem::discriminant(&node.1) != std::mem::discriminant(&m.kind) {
+                return Err(SgImportError::Inconsistent {
+                    reason: format!("узел {id} уже разобран другим видом"),
+                });
+            }
+        } else {
+            self.nodes.push((id, m.kind, m.in_ports));
+        }
+        Ok(())
+    }
+
+    /// Блок цикла (SG12). Возвращает индекс строки ПОСЛЕ закрывающего let.
+    fn parse_loop(&mut self, lines: &[&str], start: usize) -> Result<usize, SgImportError> {
+        // var sg{id}_acc = INIT;
+        let t = lines[start].trim_start();
+        let Some((lhs, init_src)) = t.split_once(" = ") else {
+            return self.err(t.to_string());
+        };
+        let Some(init_src) = init_src.strip_suffix(';') else {
+            return self.err(t.to_string());
+        };
+        let Some(id_str) = lhs.strip_prefix("var sg").and_then(|s| s.strip_suffix("_acc")) else {
+            return self.err(t.to_string());
+        };
+        let id: u64 = id_str.parse().map_err(|_| SgImportError::Inconsistent {
+            reason: format!("var «{lhs}»"),
+        })?;
+        let init_rhs = parse_rhs(init_src).map_err(|e| SgImportError::UnsupportedConstruct {
+            line: self.line,
+            text: format!("{init_src} — {e}"),
+        })?;
+        // for (var sg{id}_i = 0u; sg{id}_i < u32(max(C, 0.0)); sg{id}_i++) {
+        let fl = lines.get(start + 1).ok_or(SgImportError::Inconsistent {
+            reason: "обрыв блока цикла".into(),
+        })?;
+        let fl = fl.trim_start();
+        self.line = start + 2;
+        let Some(p) = fl.find("u32(max(") else {
+            return self.err(fl.to_string());
+        };
+        let rest = &fl[p + "u32(max(".len()..];
+        let Some(q) = rest.rfind(", 0.0))") else {
+            return self.err(fl.to_string());
+        };
+        let count_rhs = parse_rhs(&rest[..q]).map_err(|e| {
+            SgImportError::UnsupportedConstruct {
+                line: self.line,
+                text: format!("{} — {e}", &rest[..q]),
+            }
+        })?;
+        // Индекс цикла доступен телу: (id, 1) — скаляр.
+        self.outs.insert((id, 1), (false, 1));
+        // Тело: 8-пробельные let'ы до строки свёртки.
+        let mut i = start + 2;
+        let fold_line;
+        loop {
+            let Some(l) = lines.get(i) else {
+                return Err(SgImportError::Inconsistent { reason: "обрыв тела цикла".into() });
+            };
+            let t = l.trim_start();
+            self.line = i + 1;
+            if t.starts_with("let ") {
+                let Some((lhs, rhs_src)) = t.strip_prefix("let ").unwrap().split_once(" = ")
+                else {
+                    return self.err(t.to_string());
+                };
+                let Some(rhs_src) = rhs_src.strip_suffix(';') else {
+                    return self.err(t.to_string());
+                };
+                self.parse_let(lhs, rhs_src)?;
+                i += 1;
+                continue;
+            }
+            if t.starts_with(&format!("sg{id}_acc")) {
+                fold_line = t.to_string();
+                i += 1;
+                break;
+            }
+            return self.err(t.to_string());
+        }
+        let Some(close) = lines.get(i) else {
+            return Err(SgImportError::Inconsistent { reason: "нет закрытия цикла".into() });
+        };
+        if close.trim() != "}" {
+            return self.err(close.to_string());
+        }
+        let Some(final_line) = lines.get(i + 1) else {
+            return Err(SgImportError::Inconsistent { reason: "нет let цикла".into() });
+        };
+        if final_line.trim() != format!("let sg{id}_0 = sg{id}_acc;") {
+            return self.err(final_line.to_string());
+        }
+        // Свёртка: (acc + body) | min(acc, body) | max(acc, body).
+        let Some((_, fold_src)) = fold_line.split_once(" = ") else {
+            return Err(SgImportError::Inconsistent { reason: "строка свёртки".into() });
+        };
+        let Some(fold_src) = fold_src.strip_suffix(';') else {
+            return Err(SgImportError::Inconsistent { reason: "строка свёртки".into() });
+        };
+        let fr = parse_rhs(fold_src).map_err(|e| SgImportError::UnsupportedConstruct {
+            line: self.line,
+            text: format!("{fold_src} — {e}"),
+        })?;
+        let acc_name = format!("sg{id}_acc");
+        let (fold, body_rhs) = match fr {
+            Rhs::Bin(op, acc, body) if op == "+" && acc.render() == acc_name => (SgFold::Add, *body),
+            Rhs::Call(op, args)
+                if args.len() == 2 && args[0].render() == acc_name && (op == "min" || op == "max") =>
+            {
+                (
+                    if op == "min" { SgFold::Min } else { SgFold::Max },
+                    args[1].clone(),
+                )
+            }
+            other => return self.err(other.render()),
+        };
+        let init_ty = self.slot_ty(&init_rhs);
+        let body_ty = self.slot_ty(&body_rhs);
+        let dom = (false, init_ty.1.max(body_ty.1));
+        self.outs.insert((id, 0), dom);
+        let count = self.bind_slot(&count_rhs, "1.0", false)?;
+        let init = self.bind_slot(&init_rhs, "0.0", false)?;
+        let body = self.bind_slot(&body_rhs, "0.0", false)?;
+        self.nodes.push((id, SgNodeKind::Loop { fold }, vec![count, init, body]));
+        Ok(i + 2)
+    }
+
+    /// Сборка графа: выход, рёбра, константные ноды, параметры, раскладка.
+    fn assemble(&mut self, kind: SgKind) -> Result<ShaderGraph, SgImportError> {
+        let out_kind = match kind {
+            SgKind::Surface => SgNodeKind::SurfaceOutput,
+            SgKind::Glass => SgNodeKind::GlassOutput,
+            SgKind::Post => SgNodeKind::PostOutput,
+        };
+        let mut nodes = std::mem::take(&mut self.nodes);
+        let output_id = nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1;
+        // Финальные let'ы — входы выходной ноды.
+        let out_ports = out_kind.inputs();
+        if self.finals.len() != out_ports.len() {
+            return Err(SgImportError::Inconsistent {
+                reason: format!(
+                    "финальных let'ов {}, портов выхода {}",
+                    self.finals.len(),
+                    out_ports.len()
+                ),
+            });
+        }
+        let mut out_vals: Vec<PortVal> = Vec::new();
+        for (rhs, p) in self.finals.iter().zip(out_ports) {
+            out_vals.push(self.bind_slot(rhs, p.default, p.ty.is_bool())?);
+        }
+        nodes.push((output_id, out_kind, out_vals));
+        // Константные ноды под инлайн-литералы + рёбра.
+        let mut edges: Vec<SgEdge> = Vec::new();
+        let mut next_id = output_id + 1;
+        let mut consts: Vec<(u64, SgNodeKind, Vec<PortVal>)> = Vec::new();
+        for (id, _, ports) in nodes.iter_mut() {
+            for (pi, pv) in ports.iter_mut().enumerate() {
+                let (ckind, val): (SgNodeKind, u32) = match &*pv {
+                    PortVal::Edge(n, p) => {
+                        edges.push(SgEdge {
+                            from_node: *n,
+                            from_port: *p,
+                            to_node: *id,
+                            to_port: pi as u32,
+                        });
+                        continue;
+                    }
+                    PortVal::ConstScalar(v) => (SgNodeKind::ConstantScalar { value: *v }, 0),
+                    PortVal::ConstColor(c) => (SgNodeKind::ConstantColor { value: *c }, 0),
+                    PortVal::Free => continue,
+                };
+                let cid = next_id;
+                next_id += 1;
+                consts.push((cid, ckind, Vec::new()));
+                edges.push(SgEdge {
+                    from_node: cid,
+                    from_port: val,
+                    to_node: *id,
+                    to_port: pi as u32,
+                });
+                *pv = PortVal::Edge(cid, 0);
+            }
+        }
+        nodes.extend(consts);
+        // Параметры: p00… по слотам (pad нулём: лексико-сортировка = слотам).
+        let params: Vec<SgParam> = self
+            .param_slots
+            .iter()
+            .map(|(i, default)| SgParam {
+                name: format!("p{i:02}"),
+                default: default.clone(),
+                is_static: false,
+            })
+            .collect();
+        let mut g = ShaderGraph {
+            version: SG_VERSION,
+            kind,
+            name: String::new(),
+            params,
+            nodes: nodes
+                .iter()
+                .map(|(id, kind, _)| SgNode { id: *id, pos: [0.0, 0.0], kind: kind.clone() })
+                .collect(),
+            edges,
+        };
+        // Имя графа — восстанавливается снаружи (из комментария блока).
+        layout(&mut g);
+        g.canonicalize();
+        Ok(g)
+    }
+}
+
+/// sg{id}_{порт} → (id, порт).
+fn parse_sg_ref(s: &str) -> Option<(u64, u32)> {
+    let idx = s.strip_prefix("sg")?;
+    let (a, b) = idx.split_once('_')?;
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    if !a.chars().all(|c| c.is_ascii_digit()) || !b.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+/// sg{id}_i — переменная индекса цикла (SG12) → id цикла.
+fn parse_loop_index(s: &str) -> Option<u64> {
+    let inner = s.strip_prefix("sg")?;
+    let (a, b) = inner.split_once('_')?;
+    if b != "i" || a.is_empty() || !a.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    a.parse().ok()
+}
+
+fn param_slot(name: &str) -> Option<usize> {
+    name.strip_prefix('p')?.parse().ok()
+}
+
+fn param_name(slot: &str) -> String {
+    let i: usize = slot.parse().unwrap_or(0);
+    format!("p{i:02}")
+}
+
+fn raw_width(raw: &str) -> u8 {
+    match raw {
+        "in.uv" => 2,
+        "in.world" | "in.normal" | "object.albedo.rgb" | "frame.sun_dir.xyz"
+        | "frame.sun_color.rgb" | "frame.ambient_sky.rgb" | "frame.ambient_ground.rgb"
+        | "frame.camera_pos.xyz" => 3,
+        _ => 1,
+    }
+}
+
+fn same(a: &Rhs, b: &Rhs) -> bool {
+    a.render() == b.render()
+}
+
+fn cmp_kind(op: &str) -> Option<SgCmp> {
+    Some(match op {
+        "<" => SgCmp::Less,
+        "<=" => SgCmp::LessEqual,
+        ">" => SgCmp::Greater,
+        ">=" => SgCmp::GreaterEqual,
+        "==" => SgCmp::Equal,
+        "!=" => SgCmp::NotEqual,
+        _ => return None,
+    })
+}
+
+/// Полиморфные виды — сплат до доминирующей ширины (список как у кодогена).
+fn is_poly(k: &SgNodeKind) -> bool {
+    matches!(
+        k,
+        SgNodeKind::Add
+            | SgNodeKind::Subtract
+            | SgNodeKind::Multiply
+            | SgNodeKind::Divide
+            | SgNodeKind::Min
+            | SgNodeKind::Max
+            | SgNodeKind::Power
+            | SgNodeKind::Lerp
+            | SgNodeKind::SmoothStep
+            | SgNodeKind::Remap
+            | SgNodeKind::Clamp
+            | SgNodeKind::Sqrt
+            | SgNodeKind::Exp
+            | SgNodeKind::Exp2
+            | SgNodeKind::Log
+            | SgNodeKind::Log2
+            | SgNodeKind::InverseSqrt
+            | SgNodeKind::Sign
+            | SgNodeKind::Ceil
+            | SgNodeKind::Round
+            | SgNodeKind::Trunc
+            | SgNodeKind::Mod
+            | SgNodeKind::Atan
+            | SgNodeKind::Atan2
+            | SgNodeKind::Asin
+            | SgNodeKind::Acos
+            | SgNodeKind::Distance
+            | SgNodeKind::Dpdx
+            | SgNodeKind::Dpdy
+            | SgNodeKind::Fwidth
+            | SgNodeKind::OneMinus
+            | SgNodeKind::Saturate
+            | SgNodeKind::Abs
+            | SgNodeKind::Fract
+            | SgNodeKind::Floor
+            | SgNodeKind::Sin
+            | SgNodeKind::Cos
+            | SgNodeKind::Tan
+            | SgNodeKind::Normalize
+            | SgNodeKind::Length
+            | SgNodeKind::Step
+            | SgNodeKind::Dot
+            | SgNodeKind::Reflect
+            | SgNodeKind::Fresnel
+    )
+}
+
+/// Снять сплат-обёртку до целевой ширины.
+fn unwrap_to<'a>(r: &'a Rhs, width: u8, is_bool: bool) -> &'a Rhs {
+    if let Rhs::Ctor(name, args) = r {
+        if args.len() == 1 {
+            let expect = if is_bool {
+                format!("vec{width}<bool>")
+            } else {
+                format!("vec{width}f")
+            };
+            if name == &expect {
+                return &args[0];
+            }
+        }
+    }
+    r
+}
+
+fn dom_of(im: &BlockParse, ops: &[&Rhs]) -> Ty {
+    let (mut b, mut w) = (false, 1u8);
+    for op in ops {
+        let (ob, ow) = im.slot_ty(op);
+        b &= ob;
+        w = w.max(ow);
+    }
+    (b, w)
+}
+
+// ─── Узнавание вида выражения ────────────────────────────────────────────
+
+fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
+    // false/true — any/all либо and/or с несвязанными входами: регенерация
+    // любого варианта даст тот же литерал.
+    if let Rhs::BoolLit(b) = r {
+        // true — And/Or с несвязанными входами, false — Any/All: регенерация
+        // любого варианта даст тот же литерал.
+        let (kind, in_ports) = if *b {
+            (SgNodeKind::And, vec![PortVal::Free, PortVal::Free])
+        } else {
+            (SgNodeKind::Any, vec![PortVal::Free])
+        };
+        return Ok(Matched { kind, in_ports, out_port: 0, out_ty: (true, 1) });
+    }
+    // Сырые атрибуты (путь парсер собирает через Comp) — входные ноды.
+    if let Some(s) = flatten_raw(r) {
+        let (kind, w) = match s.as_str() {
+            "in.uv" => (SgNodeKind::Uv, 2),
+            "in.world" => (SgNodeKind::WorldPos, 3),
+            "in.normal" => (SgNodeKind::Normal, 3),
+            "frame.params.x" => (SgNodeKind::Time, 1),
+            "object.albedo.rgb" => (SgNodeKind::ObjectAlbedo, 3),
+            "object.params.x" => (SgNodeKind::ObjectRoughness, 1),
+            "object.params.y" => (SgNodeKind::ObjectMetalness, 1),
+            "object.params.z" => (SgNodeKind::ObjectEmissive, 1),
+            "frame.sun_dir.xyz" => (SgNodeKind::SunDirection, 3),
+            "frame.ambient_sky.rgb" => (SgNodeKind::AmbientSky, 3),
+            "frame.ambient_ground.rgb" => (SgNodeKind::AmbientGround, 3),
+            "frame.camera_pos.xyz" => (SgNodeKind::CameraPos, 3),
+            "frame.params.w" => (SgNodeKind::NumPointLights, 1),
+            _ => return im.err(s.clone()),
+        };
+        return Ok(Matched { kind, in_ports: Vec::new(), out_port: 0, out_ty: (false, w) });
+    }
+    // Цвет солнца: (frame.sun_color.rgb * frame.sun_dir.w) — пути парсер
+    // собирает как цепочки Comp, сплющиваем.
+    if let Rhs::Bin(op, a, b) = r {
+        if op == "*" {
+            if let (Some(x), Some(y)) = (flatten_raw(a), flatten_raw(b)) {
+                if x == "frame.sun_color.rgb" && y == "frame.sun_dir.w" {
+                    return Ok(Matched {
+                        kind: SgNodeKind::SunColor,
+                        in_ports: Vec::new(),
+                        out_port: 0,
+                        out_ty: (false, 3),
+                    });
+                }
+            }
+        }
+    }
+    // Свизлы поверх вызовов/ссылок.
+    if let Rhs::Comp(e, mask) = r {
+        if let Rhs::Call(name, args) = &**e {
+            if name == "textureSample" && args.len() == 4 {
+                let out_port = match mask.as_str() {
+                    "rgb" => 0u32,
+                    "a" => 1,
+                    _ => return im.err(format!("свизл «{mask}» у сэмпла")),
+                };
+                return texture_family(im, args, out_port);
+            }
+            if name == "textureSampleLevel" && args.len() == 4 && mask == "rgb" {
+                let uv = im.bind_slot(&args[2], "in.uv", false)?;
+                let (kind, in_ports) = if args[3].render() == "0.0" {
+                    (SgNodeKind::SceneColor, vec![uv])
+                } else {
+                    let lvl = im.bind_slot(&args[3], "0.0", false)?;
+                    (SgNodeKind::SampleTextureLevel, vec![uv, lvl])
+                };
+                return Ok(Matched {
+                    kind,
+                    in_ports,
+                    out_port: 0,
+                    out_ty: (false, 3),
+                });
+            }
+        }
+        if let Rhs::Ref(n, p) = &**e {
+            let (rn, rp) = im.resolve(*n, *p);
+            let (_, w) = im.ty_of(rn, rp);
+            let in_ports = vec![PortVal::Edge(rn, rp)];
+            if mask.len() == 1 {
+                let kind = match w {
+                    2 => SgNodeKind::SplitVec2,
+                    3 => SgNodeKind::SplitVec3,
+                    _ => SgNodeKind::SplitVec4,
+                };
+                let out_port = "xyzw".find(mask).unwrap_or(0) as u32;
+                return Ok(Matched { kind, in_ports, out_port, out_ty: (false, 1) });
+            }
+            return Ok(Matched {
+                kind: SgNodeKind::Swizzle { mask: mask.clone() },
+                in_ports,
+                out_port: 0,
+                out_ty: (false, mask.len() as u8),
+            });
+        }
+    }
+    // Глубина и её сырая загрузка.
+    if let Rhs::Call(name, args) = r {
+        if name == "linear_depth" && args.len() == 1 {
+            if let Some(uv) = depth_load_uv(&args[0]) {
+                let uvv = im.bind_slot(&uv, "in.uv", false)?;
+                return Ok(Matched {
+                    kind: SgNodeKind::SceneDepth,
+                    in_ports: vec![uvv],
+                    out_port: 0,
+                    out_ty: (false, 1),
+                });
+            }
+        }
+        if name == "textureLoad" && args.len() == 3 {
+            if let Some(uv) = depth_load_uv(r) {
+                let uvv = im.bind_slot(&uv, "in.uv", false)?;
+                return Ok(Matched {
+                    kind: SgNodeKind::TextureLoad,
+                    in_ports: vec![uvv],
+                    out_port: 0,
+                    out_ty: (false, 1),
+                });
+            }
+        }
+    }
+    // Размер кадра и сборка векторов.
+    if let Rhs::Ctor(name, args) = r {
+        if name == "vec2f" && args.len() == 1 {
+            if let Rhs::Call(c, ca) = &args[0] {
+                if c == "textureDimensions" && ca.len() == 1 && ca[0].render() == "scene_color" {
+                    return Ok(Matched {
+                        kind: SgNodeKind::TextureDimensions,
+                        in_ports: Vec::new(),
+                        out_port: 0,
+                        out_ty: (false, 2),
+                    });
+                }
+            }
+            return im.err(r.render());
+        }
+        let (kind, names, w) = match (name.as_str(), args.len()) {
+            ("vec2f", 2) => (SgNodeKind::CombineVec2, vec!["x", "y"], 2u8),
+            ("vec3f", 3) => (SgNodeKind::CombineVec3, vec!["x", "y", "z"], 3),
+            ("vec4f", 4) => (SgNodeKind::CombineVec4, vec!["x", "y", "z", "w"], 4),
+            _ => return im.err(r.render()),
+        };
+        let mut in_ports = Vec::new();
+        for a in args {
+            in_ports.push(im.bind_slot(a, "0.0", false)?);
+        }
+        let _ = names;
+        return Ok(Matched { kind, in_ports, out_port: 0, out_ty: (false, w) });
+    }
+    // SampleNormal (точная форма).
+    if let Rhs::Call(name, args) = r {
+        if name == "normalize" && args.len() == 1 {
+            if let Some(m) = match_sample_normal(im, &args[0])? {
+                return Ok(m);
+            }
+        }
+        if name == "select" && args.len() == 3 {
+            let dom = dom_of(im, &[&args[0], &args[1]]);
+            if dom.0 {
+                return im.err::<Matched>("select над булевыми");
+            }
+            let a = im.bind_slot(unwrap_to(&args[0], dom.1, false), "0.0", false)?;
+            let b = im.bind_slot(unwrap_to(&args[1], dom.1, false), "1.0", false)?;
+            let cond = im.bind_slot(&args[2], "false", true)?;
+            return Ok(Matched {
+                kind: SgNodeKind::Select,
+                in_ports: vec![a, b, cond],
+                out_port: 0,
+                out_ty: dom,
+            });
+        }
+        if (name == "any" || name == "all") && args.len() == 1 {
+            let (b, w) = im.slot_ty(&args[0]);
+            if !b || w == 1 {
+                return im.err::<Matched>(format!("{name} над скаляром"));
+            }
+            let x = im.bind_slot(&args[0], "false", true)?;
+            return Ok(Matched {
+                kind: if name == "any" { SgNodeKind::Any } else { SgNodeKind::All },
+                in_ports: vec![x],
+                out_port: 0,
+                out_ty: (true, 1),
+            });
+        }
+        // Ноды-параметры (SG8): чтение uniform-страницы. Имена не живут
+        // в коде — слот → p00… (сортировка p00…p15 совпадает со слотами).
+        if name == "sg_param_x" && args.len() == 1 {
+            if let Rhs::Lit(slot) = &args[0] {
+                return Ok(Matched {
+                    kind: SgNodeKind::ParamScalar { name: param_name(slot) },
+                    in_ports: Vec::new(),
+                    out_port: 0,
+                    out_ty: (false, 1),
+                });
+            }
+        }
+        if name == "sg_param_rgb" && args.len() == 1 {
+            if let Rhs::Lit(slot) = &args[0] {
+                return Ok(Matched {
+                    kind: SgNodeKind::ParamColor { name: param_name(slot) },
+                    in_ports: Vec::new(),
+                    out_port: 0,
+                    out_ty: (false, 3),
+                });
+            }
+        }
+        // Унарные полиморфные (доминирующая ширина).
+        const UNARY_POLY: &[(&str, SgNodeKind)] = &[
+            ("sqrt", SgNodeKind::Sqrt),
+            ("exp", SgNodeKind::Exp),
+            ("exp2", SgNodeKind::Exp2),
+            ("log", SgNodeKind::Log),
+            ("log2", SgNodeKind::Log2),
+            ("inverseSqrt", SgNodeKind::InverseSqrt),
+            ("sign", SgNodeKind::Sign),
+            ("ceil", SgNodeKind::Ceil),
+            ("round", SgNodeKind::Round),
+            ("trunc", SgNodeKind::Trunc),
+            ("atan", SgNodeKind::Atan),
+            ("asin", SgNodeKind::Asin),
+            ("acos", SgNodeKind::Acos),
+            ("abs", SgNodeKind::Abs),
+            ("fract", SgNodeKind::Fract),
+            ("floor", SgNodeKind::Floor),
+            ("sin", SgNodeKind::Sin),
+            ("cos", SgNodeKind::Cos),
+            ("tan", SgNodeKind::Tan),
+            ("normalize", SgNodeKind::Normalize),
+            ("saturate", SgNodeKind::Saturate),
+            ("dpdx", SgNodeKind::Dpdx),
+            ("dpdy", SgNodeKind::Dpdy),
+            ("fwidth", SgNodeKind::Fwidth),
+        ];
+        for (n, k) in UNARY_POLY {
+            if name == *n && args.len() == 1 {
+                let dom = dom_of(im, &[&args[0]]);
+                let x = im.bind_slot(unwrap_to(&args[0], dom.1, false), "0.0", false)?;
+                return Ok(Matched {
+                    kind: k.clone(),
+                    in_ports: vec![x],
+                    out_port: 0,
+                    out_ty: dom,
+                });
+            }
+        }
+        // Унарные типизированные.
+        const UNARY_TYPED: &[(&str, SgNodeKind, Ty)] = &[
+            ("length", SgNodeKind::Length, (false, 1)),
+            ("sg_custom_shadow", SgNodeKind::ShadowAtten, (false, 1)),
+            ("hash12", SgNodeKind::Hash12, (false, 1)),
+            ("oct_decode", SgNodeKind::OctDecode, (false, 3)),
+            ("oct_normal_world", SgNodeKind::OctNormalWorld, (false, 3)),
+            ("tonemap_aces", SgNodeKind::AcesTonemap, (false, 3)),
+            ("apply_grade", SgNodeKind::Grade, (false, 3)),
+            ("project_to_uv", SgNodeKind::ProjectToUv, (false, 2)),
+        ];
+        for (n, k, ty) in UNARY_TYPED {
+            if name == *n && args.len() == 1 {
+                let port = k.inputs()[0];
+                let x = im.bind_slot(
+                    unwrap_to(&args[0], port.ty.width() as u8, false),
+                    port.default,
+                    false,
+                )?;
+                return Ok(Matched {
+                    kind: k.clone(),
+                    in_ports: vec![x],
+                    out_port: 0,
+                    out_ty: *ty,
+                });
+            }
+        }
+        // Бинарные/тернарные — по собственным таблицам портов.
+        const NARY: &[(&str, SgNodeKind)] = &[
+            ("min", SgNodeKind::Min),
+            ("max", SgNodeKind::Max),
+            ("pow", SgNodeKind::Power),
+            ("step", SgNodeKind::Step),
+            ("dot", SgNodeKind::Dot),
+            ("distance", SgNodeKind::Distance),
+            ("atan2", SgNodeKind::Atan2),
+            ("cross", SgNodeKind::Cross),
+            ("reflect", SgNodeKind::Reflect),
+            ("edge_fade", SgNodeKind::EdgeFade),
+            ("point_light_falloff", SgNodeKind::PointLightFalloff),
+            ("world_pos", SgNodeKind::WorldFromDepth),
+            ("view_pos", SgNodeKind::ViewFromDepth),
+            ("sky_radiance", SgNodeKind::SkyRadiance),
+            ("fresnel_schlick", SgNodeKind::FresnelSchlickVec),
+            ("apply_vignette", SgNodeKind::Vignette),
+            ("mix", SgNodeKind::Lerp),
+            ("smoothstep", SgNodeKind::SmoothStep),
+            ("clamp", SgNodeKind::Clamp),
+        ];
+        for (n, k) in NARY {
+            if name == *n && args.len() == k.inputs().len() {
+                let poly = is_poly(k);
+                let dom = dom_of(im, &args.iter().collect::<Vec<_>>());
+                let mut in_ports = Vec::new();
+                for (a, p) in args.iter().zip(k.inputs()) {
+                    let bound = if poly && !p.ty.is_bool() {
+                        im.bind_slot(unwrap_to(a, dom.1, false), p.default, false)?
+                    } else {
+                        im.bind_slot(a, p.default, p.ty.is_bool())?
+                    };
+                    in_ports.push(bound);
+                }
+                let out_ty = if poly {
+                    if matches!(k, SgNodeKind::Dot | SgNodeKind::Distance | SgNodeKind::Length) {
+                        (false, 1)
+                    } else {
+                        dom
+                    }
+                } else {
+                    fixed_out(k)
+                };
+                return Ok(Matched {
+                    kind: k.clone(),
+                    in_ports,
+                    out_port: 0,
+                    out_ty,
+                });
+            }
+        }
+        // Точечный огонь — плоское имя из special-case парсера; три строки
+        // с одним id мержатся в parse_let.
+        if args.len() == 1 {
+            if let Some((port, out_ty)) = match name.as_str() {
+                "pl_pos" => Some((0u32, (false, 3u8))),
+                "pl_radius" => Some((1, (false, 1))),
+                "pl_color" => Some((2, (false, 3))),
+                _ => None,
+            } {
+                let idx = im.bind_slot(&args[0], "0.0", false)?;
+                return Ok(Matched {
+                    kind: SgNodeKind::PointLightByIndex,
+                    in_ports: vec![idx],
+                    out_port: port,
+                    out_ty,
+                });
+            }
+        }
+        return im.err(r.render());
+    }
+    // Биномы: 1−x, mod, Френель, Remap, сравнения, логика, арифметика.
+    if let Rhs::Bin(op, a, b) = r {
+        if op == "-" && a.render() == "1.0" {
+            let x = im.bind_slot(b, "0.0", false)?;
+            return Ok(Matched {
+                kind: SgNodeKind::OneMinus,
+                in_ports: vec![x],
+                out_port: 0,
+                out_ty: im.slot_ty(b),
+            });
+        }
+        if op == "-" {
+            if let Rhs::Bin(op2, bb, f) = &**b {
+                if op2 == "*" {
+                    if let Rhs::Call(fname, fa) = &**f {
+                        if fname == "floor" && fa.len() == 1 {
+                            if let Rhs::Bin(op3, aa, ab) = &fa[0] {
+                                if op3 == "/" && same(a, aa) && same(bb, ab) {
+                                    let dom = dom_of(im, &[a, bb]);
+                                    let pa =
+                                        im.bind_slot(unwrap_to(a, dom.1, false), "0.0", false)?;
+                                    let pb =
+                                        im.bind_slot(unwrap_to(bb, dom.1, false), "1.0", false)?;
+                                    return Ok(Matched {
+                                        kind: SgNodeKind::Mod,
+                                        in_ports: vec![pa, pb],
+                                        out_port: 0,
+                                        out_ty: dom,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if op == "+" {
+            if let Some(m) = match_fresnel(im, a, b)? {
+                return Ok(m);
+            }
+        }
+        if let Some(m) = match_remap(im, r)? {
+            return Ok(m);
+        }
+        if let Some(c) = cmp_kind(op) {
+            let dom = dom_of(im, &[a, b]);
+            if dom.0 {
+                return im.err::<Matched>("сравнение булевых");
+            }
+            let pa = im.bind_slot(unwrap_to(a, dom.1, false), "0.0", false)?;
+            let pb = im.bind_slot(unwrap_to(b, dom.1, false), "0.0", false)?;
+            return Ok(Matched {
+                kind: SgNodeKind::Compare { op: c },
+                in_ports: vec![pa, pb],
+                out_port: 0,
+                out_ty: (true, dom.1),
+            });
+        }
+        if op == "&&" || op == "||" {
+            let dom = dom_of(im, &[a, b]);
+            if !dom.0 {
+                return im.err::<Matched>(format!("«{op}» над не-булевыми"));
+            }
+            let pa = im.bind_slot(unwrap_to(a, dom.1, true), "true", true)?;
+            let pb = im.bind_slot(unwrap_to(b, dom.1, true), "true", true)?;
+            return Ok(Matched {
+                kind: if op == "&&" { SgNodeKind::And } else { SgNodeKind::Or },
+                in_ports: vec![pa, pb],
+                out_port: 0,
+                out_ty: dom,
+            });
+        }
+        let kind = match op.as_str() {
+            "+" => SgNodeKind::Add,
+            "-" => SgNodeKind::Subtract,
+            "*" => SgNodeKind::Multiply,
+            "/" => SgNodeKind::Divide,
+            _ => return im.err(r.render()),
+        };
+        let dom = dom_of(im, &[a, b]);
+        let pa = im.bind_slot(unwrap_to(a, dom.1, false), "0.0", false)?;
+        let pb = im.bind_slot(unwrap_to(b, dom.1, false), "0.0", false)?;
+        return Ok(Matched { kind, in_ports: vec![pa, pb], out_port: 0, out_ty: dom });
+    }
+    if let Rhs::Not(x) = r {
+        let t = im.slot_ty(x);
+        let px = im.bind_slot(x, "false", true)?;
+        return Ok(Matched {
+            kind: SgNodeKind::Not,
+            in_ports: vec![px],
+            out_port: 0,
+            out_ty: t,
+        });
+    }
+    im.err(r.render())
+}
+
+/// SampleNormal: normalize(pow(sample.rgb, vec3f(0.4545…)) * 2.0 − vec3f(1.0)).
+fn match_sample_normal(im: &mut BlockParse, arg: &Rhs) -> Result<Option<Matched>, SgImportError> {
+    let Rhs::Bin(op, a, b) = arg else { return Ok(None) };
+    if op != "*" {
+        return Ok(None);
+    }
+    let Rhs::Bin(op2, c, d) = &**b else { return Ok(None) };
+    if op2 != "-" || c.render() != "2.0" || d.render() != "vec3f(1.0)" {
+        return Ok(None);
+    }
+    let Rhs::Call(p, pa) = &**a else { return Ok(None) };
+    if p != "pow" || pa.len() != 2 || pa[1].render() != "vec3f(0.4545454545454545)" {
+        return Ok(None);
+    }
+    let Rhs::Comp(s, m) = &pa[0] else { return Ok(None) };
+    if m != "rgb" {
+        return Ok(None);
+    }
+    let Rhs::Call(ts, ta) = &**s else { return Ok(None) };
+    if ts != "textureSample" || ta.len() != 4 {
+        return Ok(None);
+    }
+    let uv = im.bind_slot(&ta[2], "in.uv", false)?;
+    Ok(Some(Matched {
+        kind: SgNodeKind::SampleNormal,
+        in_ports: vec![uv],
+        out_port: 0,
+        out_ty: (false, 3),
+    }))
+}
+
+/// Френель: (f0 + (1.0 − f0) · pow(1.0 − saturate(cos), 5.0|vecNf(5.0)));
+/// ширина фиксируется обёрткой пятёрки. None — не френель (обычный Add).
+fn match_fresnel(im: &mut BlockParse, a: &Rhs, b: &Rhs) -> Result<Option<Matched>, SgImportError> {
+    let Rhs::Bin(op, m1, m2) = b else {
+        return Ok(None);
+    };
+    if op != "*" {
+        return Ok(None);
+    }
+    let Rhs::Bin(op2, one, f0b) = &**m1 else {
+        return Ok(None);
+    };
+    if op2 != "-" || one.render() != "1.0" || !same(a, f0b) {
+        return Ok(None);
+    }
+    let Rhs::Call(pw, pargs) = &**m2 else {
+        return Ok(None);
+    };
+    if pw != "pow" || pargs.len() != 2 {
+        return Ok(None);
+    }
+    let Rhs::Bin(op3, one2, sat) = &pargs[0] else {
+        return Ok(None);
+    };
+    if op3 != "-" || one2.render() != "1.0" {
+        return Ok(None);
+    }
+    if one2.render() != "1.0" {
+        return Ok(None);
+    }
+    let Rhs::Call(sname, sargs) = &**sat else {
+        return Ok(None);
+    };
+    if sname != "saturate" || sargs.len() != 1 {
+        return Ok(None);
+    }
+    let dom_w: u8 = match &pargs[1] {
+        Rhs::Lit(s) if s == "5.0" => 1,
+        Rhs::Ctor(cname, ca)
+            if ca.len() == 1 && ca[0].render() == "5.0" && cname.starts_with("vec") =>
+        {
+            cname
+                .trim_start_matches("vec")
+                .trim_end_matches('f')
+                .parse()
+                .unwrap_or(1)
+        }
+        _ => return Ok(None),
+    };
+    let cos = im.bind_slot(unwrap_to(&sargs[0], dom_w, false), "1.0", false)?;
+    let f0 = im.bind_slot(unwrap_to(a, dom_w, false), "0.04", false)?;
+    Ok(Some(Matched {
+        kind: SgNodeKind::Fresnel,
+        in_ports: vec![cos, f0],
+        out_port: 0,
+        out_ty: (false, dom_w),
+    }))
+}
+
+/// Remap: ((x − in_min) / max(in_max − in_min, 1e-5)) · (out_max − out_min) + out_min
+fn match_remap(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>, SgImportError> {
+    let Rhs::Bin(op0, add_a, add_b) = r else {
+        return Ok(None);
+    };
+    if op0 != "+" {
+        return Ok(None);
+    }
+    let Rhs::Bin(op1, mul_a, mul_b) = &**add_a else {
+        return Ok(None);
+    };
+    if op1 != "*" {
+        return Ok(None);
+    }
+    let Rhs::Bin(op2, div_a, div_b) = &**mul_a else {
+        return Ok(None);
+    };
+    if op2 != "/" {
+        return Ok(None);
+    }
+    let Rhs::Bin(op3, x, in_min) = &**div_a else {
+        return Ok(None);
+    };
+    if op3 != "-" {
+        return Ok(None);
+    }
+    let Rhs::Call(mx, margs) = &**div_b else {
+        return Ok(None);
+    };
+    if mx != "max" || margs.len() != 2 || margs[1].render() != "1e-5" {
+        return Ok(None);
+    }
+    let Rhs::Bin(op4, in_max, in_min2) = &margs[0] else {
+        return Ok(None);
+    };
+    if op4 != "-" || !same(in_min, in_min2) {
+        return Ok(None);
+    }
+    let Rhs::Bin(op5, out_max, out_min) = &**mul_b else {
+        return Ok(None);
+    };
+    if op5 != "-" {
+        return Ok(None);
+    }
+    if !same(add_b, out_min) {
+        return Ok(None);
+    }
+    let dom = dom_of(im, &[x, in_min, in_max, out_max, out_min]);
+    let px = im.bind_slot(unwrap_to(x, dom.1, false), "0.0", false)?;
+    let pimin = im.bind_slot(unwrap_to(in_min, dom.1, false), "0.0", false)?;
+    let pimax = im.bind_slot(unwrap_to(in_max, dom.1, false), "1.0", false)?;
+    let pomax = im.bind_slot(unwrap_to(out_max, dom.1, false), "1.0", false)?;
+    let pomin = im.bind_slot(unwrap_to(out_min, dom.1, false), "0.0", false)?;
+    Ok(Some(Matched {
+        kind: SgNodeKind::Remap,
+        in_ports: vec![px, pimin, pimax, pomax, pomin],
+        out_port: 0,
+        out_ty: dom,
+    }))
+}
+
+/// textureSample(material_tex, {sampler}, U, СЛОЙ) — вид по аргументу слоя.
+fn texture_family(
+    im: &mut BlockParse,
+    args: &[Rhs],
+    out_port: u32,
+) -> Result<Matched, SgImportError> {
+    let uv = im.bind_slot(&args[2], "in.uv", false)?;
+    let layer = &args[3];
+    let kind = if layer.render() == "i32((object.info.w + 0.5))" {
+        SgNodeKind::SampleTexture
+    } else if let Rhs::Call(n, a) = layer {
+        // i32(sg_params.data[i].x + 0.5) — текстурный параметр.
+        if n == "i32" && a.len() == 1 {
+            if let Rhs::Bin(op, p, half) = &a[0] {
+                if op == "+" && half.render() == "0.5" {
+                    if let Rhs::Call(pn, pa) = &**p {
+                        if pn == "sg_param_x" && pa.len() == 1 {
+                            if let Rhs::Lit(slot) = &pa[0] {
+                                let kind =
+                                    SgNodeKind::ParamTexture { name: param_name(slot) };
+                                return Ok(Matched {
+                                    kind,
+                                    in_ports: vec![uv],
+                                    out_port,
+                                    out_ty: if out_port == 0 { (false, 3) } else { (false, 1) },
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return im.err(layer.render());
+    } else if let Rhs::Lit(l) = layer {
+        let layer_num: u32 = l.parse().unwrap_or(0);
+        if layer_num == 0 {
+            // Незапечённая ConstantTexture (белый слой 0) и BakedTexture{0}
+            // дают один и тот же код — восстанавливаем сериализуемую.
+            SgNodeKind::ConstantTexture { path: String::new() }
+        } else {
+            SgNodeKind::BakedTexture { layer: layer_num }
+        }
+    } else {
+        return im.err(layer.render());
+    };
+    Ok(Matched {
+        kind,
+        in_ports: vec![uv],
+        out_port,
+        out_ty: if out_port == 0 { (false, 3) } else { (false, 1) },
+    })
+}
+
+/// textureLoad(g_depth, vec2i(U · vec2f(textureDimensions(g_depth))), 0) → U.
+fn depth_load_uv(r: &Rhs) -> Option<Rhs> {
+    let Rhs::Call(n, load) = r else { return None };
+    let load = match (n.as_str(), load.len()) {
+        ("textureLoad", 3) => load,
+        ("linear_depth", 1) => match &load[0] {
+            Rhs::Call(n2, a2) if n2 == "textureLoad" && a2.len() == 3 => a2,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let Rhs::Ctor(ct, ca) = &load[1] else { return None };
+    if ct != "vec2i" || ca.len() != 1 {
+        return None;
+    }
+    let Rhs::Bin(mop, uv, dims) = &ca[0] else { return None };
+    if mop != "*" {
+        return None;
+    }
+    let Rhs::Ctor(dt, da) = &**dims else { return None };
+    if dt != "vec2f" || da.len() != 1 || da[0].render() != "textureDimensions(g_depth)" {
+        return None;
+    }
+    if load[2].render() != "0" {
+        return None;
+    }
+    Some((**uv).clone())
+}
+
+fn fixed_out(k: &SgNodeKind) -> Ty {
+    match k {
+        SgNodeKind::Cross | SgNodeKind::Reflect => (false, 3),
+        SgNodeKind::WorldFromDepth | SgNodeKind::ViewFromDepth | SgNodeKind::SkyRadiance
+        | SgNodeKind::FresnelSchlickVec | SgNodeKind::Vignette => (false, 3),
+        _ => (false, 1),
+    }
+}
+
+// ─── Верификация ─────────────────────────────────────────────────────────
+
+/// Строка-алиас свёрнутого StaticSwitch: `let sgA_0 = sgB_C;`.
+fn is_alias_line(l: &str) -> bool {
+    let Some(rest) = l.trim().strip_prefix("let ") else { return false };
+    let Some((lhs, rhs)) = rest.split_once(" = ") else { return false };
+    let Some(rhs) = rhs.strip_suffix(';') else { return false };
+    parse_sg_ref(lhs).is_some() && parse_sg_ref(rhs).is_some()
+}
+
+fn normalize(s: &str) -> String {
+    s.lines()
+        .filter(|l| !is_alias_line(l))
+        .map(|l| if l.trim_start().starts_with("// Шейдер-граф") { "// SG" } else { l })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn verify(kind: SgKind, g: &ShaderGraph, src: &str) -> Result<(), SgImportError> {
+    let (tpl, _) = shader_graph::template_for(kind);
+    let regenerated =
+        shader_graph::fragment_source(tpl, Some(g)).map_err(|e| SgImportError::Inconsistent {
+            reason: format!("регенерация: {e}"),
+        })?;
+    // Строки сверяются КАК МНОЖЕСТВО: порядок эмиссии задаётся Кана по id,
+    // а константные ноды (инлайнятся без let) в коде ids не оставляют —
+    // их восстановленные id сдвигают порядок, не содержимое.
+    let mut a: Vec<String> = normalize(src).lines().map(str::to_string).collect();
+    let mut b: Vec<String> = normalize(&regenerated).lines().map(str::to_string).collect();
+    a.sort();
+    b.sort();
+    if a != b {
+        let diff = a
+            .iter()
+            .zip(b.iter())
+            .find(|(x, y)| x != y)
+            .map_or(
+                format!("строк: {} ↔ {}", a.len(), b.len()),
+                |(x, y)| format!("«{x}» ↔ «{y}»"),
+            );
+        return Err(SgImportError::Inconsistent { reason: diff });
+    }
+    Ok(())
+}
+
+// ─── Авто-раскладка ──────────────────────────────────────────────────────
+
+/// Слои по длиннейшему пути от источников: x = глубина, y = порядок в слое.
+fn layout(g: &mut ShaderGraph) {
+    let mut incoming: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for e in &g.edges {
+        if e.from_node != e.to_node {
+            incoming.entry(e.to_node).or_default().push(e.from_node);
+        }
+    }
+    fn depth_of(
+        n: u64,
+        inc: &BTreeMap<u64, Vec<u64>>,
+        memo: &mut BTreeMap<u64, usize>,
+        visiting: &mut BTreeSet<u64>,
+    ) -> usize {
+        if let Some(v) = memo.get(&n) {
+            return *v;
+        }
+        // Граф с циклом легален (индекс Loop кормит тело) — обратное ребро
+        // в глубину не вносит вклад.
+        if !visiting.insert(n) {
+            return 0;
+        }
+        let v = inc
+            .get(&n)
+            .map(|srcs| {
+                srcs.iter()
+                    .map(|&s| depth_of(s, inc, memo, visiting))
+                    .max()
+                    .unwrap_or(0)
+                    + 1
+            })
+            .unwrap_or(0);
+        visiting.remove(&n);
+        memo.insert(n, v);
+        v
+    }
+    let mut memo = BTreeMap::new();
+    let mut visiting = BTreeSet::new();
+    let mut per_layer: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+    let ids: Vec<u64> = g.nodes.iter().map(|n| n.id).collect();
+    for id in ids {
+        per_layer
+            .entry(depth_of(id, &incoming, &mut memo, &mut visiting))
+            .or_default()
+            .push(id);
+    }
+    for (layer, mut ids) in per_layer {
+        ids.sort_unstable();
+        for (row, id) in ids.into_iter().enumerate() {
+            if let Some(n) = g.nodes.iter_mut().find(|n| n.id == id) {
+                n.pos = [40.0 + layer as f32 * 200.0, 40.0 + row as f32 * 120.0];
+            }
+        }
+    }
+}
+
+// ─── Тесты ───────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shader_graph::fragment_source;
+
+    /// Та же нормализация, что в verify (множество строк).
+    fn sorted_norm(s: &str) -> Vec<String> {
+        let mut v: Vec<String> = normalize(s).lines().map(str::to_string).collect();
+        v.sort();
+        v
+    }
+
+    /// ГЛАВНЫЙ: round-trip всех ассетов репозитория — generate → import →
+    /// regenerate → байт-в-байт после нормализации (алиасы StaticSwitch и
+    /// комментарий-счётчик).
+    #[test]
+    fn round_trip_all_repo_gsg_assets() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("assets/shader_graphs");
+        let Ok(read) = std::fs::read_dir(&root) else {
+            panic!("нет {} — прогони: cargo run --bin gsgdump", root.display());
+        };
+        let mut checked = 0;
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("gsg") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let g = ShaderGraph::from_gsg_str(&text).unwrap();
+            let (tpl, _) = shader_graph::template_for(g.kind);
+            let src = fragment_source(tpl, Some(&g)).unwrap();
+            let imported = match wgsl_to_graph(&src) {
+                Ok(g) => g,
+                Err(e) => panic!("{}: {e}
+--- wgsl ---
+{src}", path.display()),
+            };
+            let back = fragment_source(tpl, Some(&imported)).unwrap();
+            assert_eq!(
+                sorted_norm(&src),
+                sorted_norm(&back),
+                "{}: регенерация импортированного разошлась",
+                path.display()
+            );
+            checked += 1;
+        }
+        assert!(checked >= 5, "ожидались демо-ассеты, найдено {checked}");
+    }
+
+    /// Синтетический пост-граф с узлами SG13b/c (логика, свизлы, параметры)
+    /// — то, чего нет в демо-ассетах.
+    #[test]
+    fn round_trip_synthetic_post_with_logic_and_vectors() {
+        use crate::shader_graph::SgType;
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Post,
+            name: "синтетика".into(),
+            params: vec![SgParam {
+                name: "amt".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+            }],
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::Uv),
+                n(2, 0.0, 0.0, SgNodeKind::SceneColor),
+                n(3, 0.0, 0.0, SgNodeKind::Swizzle { mask: "zyx".into() }),
+                n(4, 0.0, 0.0, SgNodeKind::ParamScalar { name: "amt".into() }),
+                n(5, 0.0, 0.0, SgNodeKind::Multiply),
+                n(6, 0.0, 0.0, SgNodeKind::Saturate),
+                n(7, 0.0, 0.0, SgNodeKind::Compare { op: SgCmp::Less }),
+                n(8, 0.0, 0.0, SgNodeKind::Select),
+                n(9, 0.0, 0.0, SgNodeKind::AcesTonemap),
+                n(10, 0.0, 0.0, SgNodeKind::PostOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(2, 0, 3, 0),
+                e(4, 0, 5, 0),
+                e(2, 0, 5, 1),
+                e(5, 0, 6, 0),
+                e(6, 0, 7, 0),
+                e(2, 0, 8, 0),
+                e(3, 0, 8, 1),
+                e(7, 0, 8, 2),
+                e(8, 0, 9, 0),
+                e(9, 0, 10, 0),
+            ],
+        };
+        let (tpl, _) = shader_graph::template_for(SgKind::Post);
+        let src = fragment_source(tpl, Some(&g)).unwrap();
+        let imported = match wgsl_to_graph(&src) {
+            Ok(g) => g,
+            Err(e) => panic!("{e}
+--- wgsl ---
+{src}"),
+        };
+        let back = fragment_source(tpl, Some(&imported)).unwrap();
+        assert_eq!(sorted_norm(&src), sorted_norm(&back));
+        let _ = SgType::Scalar;
+    }
+
+    /// Рукописный композит — не шаблон: NotTemplate.
+    #[test]
+    fn handwritten_composite_is_not_template() {
+        let src = include_str!("../../../shaders/composite.wgsl");
+        assert_eq!(wgsl_to_graph(src).unwrap_err(), SgImportError::NotTemplate);
+    }
+
+    /// Шаблонная обёртка с чужой строкой внутри — UnsupportedConstruct
+    /// с номером строки блока.
+    #[test]
+    fn alien_line_is_unsupported_with_line_number() {
+        let (tpl, _) = shader_graph::template_for(SgKind::Post);
+        let block = "    // Шейдер-граф «x»: 1 нод, 0 связей (сгенерировано).
+    let sg_color = if (x > 0.5) { a } else { b };
+";
+        let src = tpl.replacen(
+            crate::shader_graph::SG_BEGIN,
+            &format!("{}
+{}", crate::shader_graph::SG_BEGIN, block),
+            1,
+        );
+        let err = wgsl_to_graph(&src).unwrap_err();
+        assert!(matches!(
+            err,
+            SgImportError::UnsupportedConstruct { line: 2, .. }
+        ));
+    }
+
+    fn n(id: u64, x: f32, y: f32, kind: SgNodeKind) -> SgNode {
+        SgNode { id, pos: [x, y], kind }
+    }
+    fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
+        SgEdge { from_node, from_port, to_node, to_port }
+    }
+}

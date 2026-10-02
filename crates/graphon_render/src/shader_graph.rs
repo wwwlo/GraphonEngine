@@ -1632,7 +1632,7 @@ impl std::error::Error for SgError {}
 // ─── Кодогенерация ───────────────────────────────────────────────────────
 
 /// Человекочитаемое имя f32 для WGSL-литерала («3» → «3.0»).
-fn fmt_f32(v: f32) -> String {
+pub(crate) fn fmt_f32(v: f32) -> String {
     if !v.is_finite() {
         return format!("{v:?}");
     }
@@ -1712,7 +1712,7 @@ fn generate_fragment(
 /// Декларация страницы параметров (SG8). Биндинг зависит от класса графа:
 /// Surface — b3 свободный слот bgl_geometry_sg, Glass — b5 bgl_glass_sg,
 /// Post — b4 bgl_sg_post.
-fn sg_params_decls(kind: SgKind) -> String {
+pub(crate) fn sg_params_decls(kind: SgKind) -> String {
     let binding = match kind {
         SgKind::Surface => 3,
         SgKind::Glass => 5,
