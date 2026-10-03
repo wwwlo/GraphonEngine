@@ -163,6 +163,13 @@ pub enum BgNodeKind {
     /// Поставить игровую камеру «смотреть из точки на цель» (34b; та же
     /// математика, что у FollowCamera).
     CameraLookAt,
+    /// Сдвиг персонажа физикой (34c): капсула (radius, half-height —
+    /// параметры ноды) скользит по геометрии; grounded читает IsGrounded.
+    /// Сдвиг применяется только своей сущности.
+    MoveCharacter { radius: f32, half_height: f32 },
+    /// Стоит ли персонаж на земле (результат последнего MoveCharacter;
+    /// вне него — ложь).
+    IsGrounded,
     /// Заспавнить простой объект (процедурный меш; позиция без входа —
     /// позиция сущности).
     SpawnObject { mesh: String },
@@ -274,6 +281,8 @@ impl BgNodeKind {
             BgNodeKind::SetEnabled => "Включить/выключить",
             BgNodeKind::SetPosition => "Позиция ←",
             BgNodeKind::CameraLookAt => "Камера: смотреть на",
+            BgNodeKind::MoveCharacter { .. } => "Сдвиг персонажа",
+            BgNodeKind::IsGrounded => "На земле",
             BgNodeKind::SpawnObject { .. } => "Заспавнить объект",
             BgNodeKind::Destroy => "Удалить",
             BgNodeKind::SetVar { .. } => "Переменной ←",
@@ -346,6 +355,7 @@ impl BgNodeKind {
             data_in("откуда", BgValue::Vec3([0.0; 3])),
             data_in("на что", BgValue::Vec3([0.0; 3])),
         ];
+        const MOVE_CHAR: &[BgPort] = &[EXEC_IN, data_in("сдвиг", BgValue::Vec3([0.0; 3]))];
         const SPAWN: &[BgPort] = &[EXEC_IN, data_in("позиция", BgValue::Vec3([0.0; 3]))];
         const DESTROY: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
         const SET_VAR: &[BgPort] = &[EXEC_IN, data_in("значение", BgValue::F32(0.0))];
@@ -441,6 +451,7 @@ impl BgNodeKind {
             BgNodeKind::SetEnabled => SET_ENABLED,
             BgNodeKind::SetPosition => SET_POS,
             BgNodeKind::CameraLookAt => LOOK_AT,
+            BgNodeKind::MoveCharacter { .. } => MOVE_CHAR,
             BgNodeKind::SpawnObject { .. } => SPAWN,
             BgNodeKind::Destroy => DESTROY,
             BgNodeKind::SetVar { .. } => SET_VAR,
@@ -457,7 +468,7 @@ impl BgNodeKind {
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
             | BgNodeKind::ConstantVec3 { .. } | BgNodeKind::GetVar { .. }
             | BgNodeKind::GetVarVec3 { .. } | BgNodeKind::GetCameraYaw
-            | BgNodeKind::GetGravityY | BgNodeKind::LookInput => NONE,
+            | BgNodeKind::GetGravityY | BgNodeKind::LookInput | BgNodeKind::IsGrounded => NONE,
             BgNodeKind::GetPosition => WHO,
             BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
             | BgNodeKind::DeltaTime | BgNodeKind::Time | BgNodeKind::MoveInput => NONE,
@@ -505,6 +516,7 @@ impl BgNodeKind {
             BgNodeKind::Delay { .. } => DELAY,
             BgNodeKind::Translate | BgNodeKind::Rotate | BgNodeKind::SetEnabled
             | BgNodeKind::SetPosition | BgNodeKind::CameraLookAt
+            | BgNodeKind::MoveCharacter { .. }
             | BgNodeKind::SpawnObject { .. } | BgNodeKind::Destroy
             | BgNodeKind::SetVar { .. } | BgNodeKind::SetVarVec3 { .. } | BgNodeKind::Log { .. }
             | BgNodeKind::PlayAnim | BgNodeKind::StopAnim
@@ -521,6 +533,7 @@ impl BgNodeKind {
             BgNodeKind::GetVarVec3 { .. } => VEC3_VAL,
             BgNodeKind::GetPosition => VEC3_VAL,
             BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY => F32_VAL,
+            BgNodeKind::IsGrounded => BOOL_VAL,
             BgNodeKind::LookInput => LOOK,
             BgNodeKind::SelfEntity | BgNodeKind::OtherEntity => ENTITY_VAL,
             BgNodeKind::Add | BgNodeKind::Subtract | BgNodeKind::Multiply
@@ -847,6 +860,9 @@ pub struct BgRuntime {
     pub pending: Vec<(f32, u64)>,
     /// OnStart отработал.
     pub started: bool,
+    /// grounded последнего MoveCharacter сущности (IsGrounded читает;
+    /// один контроллер на сущность — паритет, 34c).
+    pub(crate) last_grounded: bool,
     /// Шаги текущего тика (лимит [`BG_STEP_LIMIT`]).
     pub(crate) steps: u32,
     /// Раз предупреждённые сообщения (лимит шагов, нет переменной).
@@ -1064,6 +1080,7 @@ fn exec_node(
         | BgNodeKind::GetCameraYaw
         | BgNodeKind::GetGravityY
         | BgNodeKind::LookInput
+        | BgNodeKind::IsGrounded
         | BgNodeKind::SelfEntity
         | BgNodeKind::OtherEntity
         | BgNodeKind::DeltaTime
@@ -1130,6 +1147,18 @@ fn exec_node(
                 glam::vec3(eye[0], eye[1], eye[2]),
                 glam::vec3(at[0], at[1], at[2]),
             );
+            next!();
+        }
+        BgNodeKind::MoveCharacter { radius, half_height } => {
+            let desired = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let grounded = world.bg_move_character(
+                self_id,
+                glam::vec3(desired[0], desired[1], desired[2]),
+                *radius,
+                *half_height,
+                ctx.dt,
+            );
+            rt.last_grounded = grounded.unwrap_or(false);
             next!();
         }
         BgNodeKind::SpawnObject { mesh } => {
@@ -1294,6 +1323,7 @@ fn eval_out(
                 }
             }
         }
+        BgNodeKind::IsGrounded => BgValue::Bool(rt.last_grounded),
         BgNodeKind::GetCameraYaw => BgValue::F32(world.play_cam.yaw),
         BgNodeKind::GetGravityY => BgValue::F32(world.physics_gravity.y),
         BgNodeKind::LookInput => {
@@ -1711,6 +1741,8 @@ mod tests {
             BgNodeKind::SetEnabled,
             BgNodeKind::SetPosition,
             BgNodeKind::CameraLookAt,
+            BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 },
+            BgNodeKind::IsGrounded,
             BgNodeKind::SpawnObject { mesh: "cube:1".into() },
             BgNodeKind::Destroy,
             BgNodeKind::SetVar { var: "x".into() },
@@ -1945,6 +1977,143 @@ mod tests {
         // Одноразовость OnStart: второй тик ничего не меняет.
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
         assert_eq!(world.bg_self_pos(id).unwrap(), glam::vec3(1.0, 2.0, 3.0));
+    }
+
+    /// Мир с полом-статикой (верх y=0) и персонажем без тела на высоте 3;
+    /// play запущен (физика заведена полом).
+    fn world_with_floor_and_character() -> (World, u64) {
+        let mut world = World::new();
+        let floor_m =
+            crate::world::trs(glam::vec3(0.0, -0.5, 0.0), glam::Vec3::ZERO, glam::vec3(40.0, 1.0, 40.0));
+        world.instances.push(crate::world::WorldObject {
+            id: 100,
+            name: "Пол".into(),
+            parent: None,
+            local: floor_m,
+            physics: Some(graphon_physics::BodyParams::default()),
+            behaviors: vec![],
+            behavior_graph: None,
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: floor_m,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+            },
+        });
+        let char_m = crate::world::trs(glam::vec3(0.0, 3.0, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
+        world.instances.push(crate::world::WorldObject {
+            id: 4242,
+            name: "персонаж".into(),
+            parent: None,
+            local: char_m,
+            physics: None,
+            behaviors: vec![],
+            behavior_graph: None,
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: char_m,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+            },
+        });
+        world.start_play();
+        (world, 4242)
+    }
+
+    /// Контроллер нодами (34c): падение → посадка (vel_y копится из
+    /// GetGravityY, IsGrounded сбрасывает), ходьба, прыжок по OnKey.
+    #[test]
+    fn move_character_walks_and_jumps() {
+        let (mut world, id) = world_with_floor_and_character();
+        let mut g = BehaviorGraph::new("контроллер");
+        g.vars = vec![BgVar { name: "vel_y".into(), value: BgValue::F32(0.0) }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(3, 360.0, 0.0, BgNodeKind::Add),
+            n(4, 360.0, 160.0, BgNodeKind::GetVar { var: "vel_y".into() }),
+            n(5, 560.0, 160.0, BgNodeKind::Multiply),
+            n(6, 560.0, 300.0, BgNodeKind::GetGravityY),
+            n(7, 560.0, 420.0, BgNodeKind::DeltaTime),
+            n(8, 160.0, 200.0, BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 }),
+            n(9, 400.0, 220.0, BgNodeKind::MakeVec3),
+            n(10, 620.0, 220.0, BgNodeKind::Multiply),
+            n(11, 620.0, 340.0, BgNodeKind::ConstantScalar { value: 2.0 }),
+            n(12, 620.0, 80.0, BgNodeKind::Multiply),
+            n(13, 620.0, -40.0, BgNodeKind::ConstantScalar { value: 0.0 }),
+            n(15, 400.0, 400.0, BgNodeKind::IsGrounded),
+            n(16, 160.0, 540.0, BgNodeKind::Branch),
+            n(17, 400.0, 540.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(18, 620.0, 540.0, BgNodeKind::ConstantScalar { value: 0.0 }),
+            n(19, 0.0, 700.0, BgNodeKind::OnKey { action: GameAction::Jump }),
+            n(20, 400.0, 700.0, BgNodeKind::Branch),
+            n(21, 620.0, 700.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(22, 820.0, 700.0, BgNodeKind::ConstantScalar { value: 4.5 }),
+        ];
+        g.edges = vec![
+            // Exec: кадр → vel_y += g·dt → MoveCharacter → Branch: на
+            // земле — сброс vel_y. Отдельно: OnKey(Jump) → Branch по
+            // IsGrounded — прыжок.
+            e(1, 0, 2, 0),
+            e(2, 0, 8, 0),
+            e(8, 0, 16, 0),
+            e(16, 0, 17, 0),
+            e(19, 0, 20, 0),
+            e(20, 0, 21, 0),
+            // Data: vel_y += g·dt
+            e(4, 0, 3, 0),
+            e(6, 0, 5, 0),
+            e(7, 0, 5, 1),
+            e(5, 0, 3, 1),
+            e(3, 0, 2, 1),
+            // Data: сдвиг = (dt·2; vel_y·dt; 0)
+            e(7, 0, 10, 0),
+            e(11, 0, 10, 1),
+            e(10, 0, 9, 0),
+            e(4, 0, 12, 0),
+            e(7, 0, 12, 1),
+            e(12, 0, 9, 1),
+            e(13, 0, 9, 2),
+            e(9, 0, 8, 1),
+            // Data: g и условия ветвей
+            e(15, 0, 16, 1),
+            e(18, 0, 17, 1),
+            e(15, 0, 20, 1),
+            e(22, 0, 21, 1),
+        ];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        // 2 с: падение с высоты 3 и посадка на пол (верх y=0, капсула 0.9).
+        for i in 1..=120 {
+            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+        }
+        let y0 = world.bg_self_pos(id).unwrap().y;
+        assert!(y0 < 1.5 && y0 > 0.7, "стоит на полу: {y0}");
+        assert!(rt.last_grounded, "IsGrounded после посадки");
+        // Ходьба 0.5 с вдоль X (2 юнита/с в графе).
+        let x0 = world.bg_self_pos(id).unwrap().x;
+        for i in 121..=150 {
+            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+        }
+        let x1 = world.bg_self_pos(id).unwrap().x;
+        assert!((x1 - x0 - 1.0).abs() < 0.3, "ходьба 2 юн/с: dx={}", x1 - x0);
+        // Прыжок по грани клавиши.
+        let mut jump = InputState::default();
+        jump.set_action(GameAction::Jump, true);
+        run(&mut world, id, &plan, &mut rt, &jump, &[], 1.0 / 60.0, 2.55);
+        let mut y_peak = world.bg_self_pos(id).unwrap().y;
+        for i in 154..=210 {
+            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+            y_peak = y_peak.max(world.bg_self_pos(id).unwrap().y);
+        }
+        assert!(y_peak > y0 + 0.4, "прыжок поднял: пик {y_peak} против {y0}");
     }
 
     /// Delay откладывает продолжение на игровое время.

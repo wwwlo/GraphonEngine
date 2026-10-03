@@ -607,6 +607,25 @@ impl World {
         };
     }
 
+    /// Сдвиг «персонажа» физикой (MoveCharacter, 34c): капсула в позе
+    /// сущности скользит по геометрии; дельта применяется на месте,
+    /// возвращает grounded (None — нет физики или сущности). Тело сущности
+    /// не требуется (контроллер — кинематический запрос).
+    pub(crate) fn bg_move_character(
+        &mut self,
+        id: u64,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+    ) -> Option<bool> {
+        let pos = self.bg_self_pos(id)?;
+        let phys = self.play_physics.as_mut()?;
+        let (d, grounded) = phys.move_character(pos, desired, radius, half_height, dt);
+        self.bg_translate(id, d);
+        Some(grounded)
+    }
+
     // ─── API анимации из скриптов (этап 31c): клип — индекс в списке
     // окна «Анимация», слой — 0 (база)..3; без аниматора — no-op ────
 
