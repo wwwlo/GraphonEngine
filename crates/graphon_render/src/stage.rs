@@ -1398,33 +1398,40 @@ impl Renderer {
         };
 
         for stage in &self.stages {
-            // Debug-гейтинг (этап 34b): light_complexity показывает сырой
-            // счёт источников из deferred_light — стадиям, пишущим в
-            // LightBuffer и его наследников (вплоть до TAA), делать нечего;
-            // композит читает light_buffer напрямую (bgl_composite b20).
-            if snapshot.debug_view == DebugView::LightComplexity
-                && matches!(
-                    stage.name,
-                    "indirect_apply"
-                        | "sky"
-                        | "ssr"
-                        | "gi_trace"
-                        | "gi_apply"
-                        | "particles"
-                        | "volumetric_fog"
-                        | "forward_transparent"
-                        | "editor_grid"
-                        | "editor_outline"
-                        | "taa"
-                        | "path_trace"
-                        | "shader_post"
-                        | "dof"
-                        | "bloom_down"
-                        | "bloom_up"
-                        | "exposure"
-                        | "lens_flares"
-                )
-            {
+            // Debug-гейтинг (этапы 34b/34c): light_complexity показывает
+            // сырой счёт источников из deferred_light, материал-оверрайды
+            // (27–30) — атрибут, записанный gbuffer-пассом прямо в
+            // LightBuffer. Стадиям, пишущим в LightBuffer и его наследников
+            // (вплоть до TAA), делать нечего; композит читает light_buffer
+            // напрямую (bgl_composite b20).
+            if matches!(
+                snapshot.debug_view,
+                DebugView::LightComplexity
+                    | DebugView::NormalWorld
+                    | DebugView::NormalTangent
+                    | DebugView::Texcoord0
+                    | DebugView::Emission
+            ) && matches!(
+                stage.name,
+                "indirect_apply"
+                    | "sky"
+                    | "ssr"
+                    | "gi_trace"
+                    | "gi_apply"
+                    | "particles"
+                    | "volumetric_fog"
+                    | "forward_transparent"
+                    | "editor_grid"
+                    | "editor_outline"
+                    | "taa"
+                    | "path_trace"
+                    | "shader_post"
+                    | "dof"
+                    | "bloom_down"
+                    | "bloom_up"
+                    | "exposure"
+                    | "lens_flares"
+            ) {
                 continue;
             }
             let started = Instant::now();

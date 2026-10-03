@@ -795,6 +795,9 @@ pub struct FrameResources {
     /// Скин-варианты (этап 13c): вторая vertex-запись + палитра joint-матриц.
     pub shadow_skinned_pipeline: RenderPipeline,
     pub gbuffer_skinned_pipeline: RenderPipeline,
+    /// Material override (этап 34c): та же геометрия, атрибут в LightBuffer.
+    pub debug_override_pipeline: RenderPipeline,
+    pub debug_override_skinned_pipeline: RenderPipeline,
     /// Оверлей редактора (этап 3): инвертированный хулл выделенного.
     pub outline_pipeline: RenderPipeline,
     /// Сетка земли редактора (этап 24a): CPU-линии, read-only глубина.
@@ -1052,6 +1055,8 @@ struct FramePipelines {
     shadow_skinned_pipeline: RenderPipeline,
     gbuffer_pipeline: RenderPipeline,
     gbuffer_skinned_pipeline: RenderPipeline,
+    debug_override_pipeline: RenderPipeline,
+    debug_override_skinned_pipeline: RenderPipeline,
     outline_pipeline: RenderPipeline,
     grid_pipeline: RenderPipeline,
     light_pipeline: RenderPipeline,
@@ -1206,7 +1211,8 @@ impl FrameResources {
             ..
         } = layouts;
         let FramePipelines {shadow_pipeline, shadow_skinned_pipeline, gbuffer_pipeline,
-            gbuffer_skinned_pipeline, outline_pipeline, grid_pipeline, light_pipeline,
+            gbuffer_skinned_pipeline, debug_override_pipeline, debug_override_skinned_pipeline,
+            outline_pipeline, grid_pipeline, light_pipeline,
             sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline, ssao_pipeline,
             taa_pipeline, bloom_down0_pipeline, bloom_down_pipeline, bloom_up_pipeline,
             dof_pipeline, flares_pipeline, decal_pipeline, fog_apply_pipeline, ssr_pipeline,
@@ -1274,6 +1280,8 @@ impl FrameResources {
             shadow_skinned_pipeline,
             gbuffer_pipeline,
             gbuffer_skinned_pipeline,
+            debug_override_pipeline,
+            debug_override_skinned_pipeline,
             outline_pipeline,
             grid_pipeline,
             grid_vertex_buffer,
@@ -1819,6 +1827,69 @@ impl FrameResources {
             multiview_mask: None,
             cache: None,
         });
+
+        // Material override (этап 34c): та же геометрия, что у gbuffer, но
+        // атрибут режима пишется прямо в LightBuffer (свет-стадии скипнуты).
+        let debug_override_shader = shader(
+            device,
+            "debug_override.wgsl",
+            include_str!("../../../shaders/debug_override.wgsl"),
+        );
+        let debug_override_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("debug override"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_geometry)])),
+            vertex: VertexState {
+                module: &debug_override_shader,
+                entry_point: Some("vs_override"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &debug_override_shader,
+                entry_point: Some("fs_override"),
+                targets: &gbuffer_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let debug_override_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("debug override skinned"),
+                layout: Some(&pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_geometry)])),
+                vertex: VertexState {
+                    module: &debug_override_shader,
+                    entry_point: Some("vs_override_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &debug_override_shader,
+                    entry_point: Some("fs_override"),
+                    targets: &gbuffer_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
 
         // Оверлей редактора (этап 3): инвертированный хулл выделенного
         // инстанса. Depth read-only (тест по готовой глубине, запись —
@@ -2712,7 +2783,8 @@ impl FrameResources {
         });
         FramePipelines {
             shadow_pipeline, shadow_skinned_pipeline, gbuffer_pipeline,
-            gbuffer_skinned_pipeline, outline_pipeline, grid_pipeline, light_pipeline,
+            gbuffer_skinned_pipeline, debug_override_pipeline, debug_override_skinned_pipeline,
+            outline_pipeline, grid_pipeline, light_pipeline,
             sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline, ssao_pipeline,
             taa_pipeline, bloom_down0_pipeline, bloom_down_pipeline, bloom_up_pipeline,
             dof_pipeline, flares_pipeline, decal_pipeline, fog_apply_pipeline, ssr_pipeline,

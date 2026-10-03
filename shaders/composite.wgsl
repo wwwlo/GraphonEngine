@@ -265,6 +265,12 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         let dims = textureDimensions(light_raw);
         let pix = vec2i(in.uv * vec2f(dims));
         color = vec3f(textureLoad(light_raw, pix, 0).r);
+    } else if (mode >= 27 && mode <= 30) {
+        // Материал (этап 34c): override-пайплайн gbuffer-пасса записал
+        // атрибут режима прямо в LightBuffer — показываем как есть.
+        let dims = textureDimensions(light_raw);
+        let pix = vec2i(in.uv * vec2f(dims));
+        color = textureLoad(light_raw, pix, 0).rgb;
     } else if (mode == 9) {
         // shadow_vis (Тени): накопленное теневое поле. 0 = тень, 1 = свет.
         color = vec3f(textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r);

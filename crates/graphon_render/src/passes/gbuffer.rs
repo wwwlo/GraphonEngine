@@ -27,9 +27,16 @@ pub fn run_depth_prepass(_ctx: &mut FrameContext) {
     // Фаза 2: когда появятся alpha-test материалы.
 }
 
+/// Material override (этап 34c): режимы, в которых gbuffer рисуется
+/// debug-пайплайном (атрибут в MRT0), а не материалом.
+fn override_mode(mode: u32) -> bool {
+    (27..=30).contains(&mode)
+}
+
 /// Заполнение GBuffer списком `Opaque`.
 pub fn run(ctx: &mut FrameContext) {
     let rt = &ctx.resources.rt;
+    let overriding = override_mode(ctx.snapshot.debug_view.mode());
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("gbuffer"),
         color_attachments: &[
@@ -86,6 +93,8 @@ pub fn run(ctx: &mut FrameContext) {
     // видимых подготовила стадия gpu_cull. Динамический offset ведёт биндинг
     // на регион списка своего меша. Число мешей — из библиотеки, капа нет.
     // Скин-меши (этап 13c) идут skinned-пайплайном со второй записью.
+    // Material override (34c): вместо материалов — debug-пайплайн (атрибут
+    // в MRT0), SG-варианты тоже рисуются им же (см. цикл ниже).
     for m in 0..ctx.snapshot.meshes.len() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
         let (geometry, list_offset) = ctx.resources.geometry(m);
@@ -93,12 +102,20 @@ pub fn run(ctx: &mut FrameContext) {
         // (JOINTS/WEIGHTS); палитра кадра в geometry-биндгруппе (b2).
         match &gpu.skin_buffer {
             Some(skin) => {
-                pass.set_pipeline(&ctx.resources.gbuffer_skinned_pipeline);
+                pass.set_pipeline(if overriding {
+                    &ctx.resources.debug_override_skinned_pipeline
+                } else {
+                    &ctx.resources.gbuffer_skinned_pipeline
+                });
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                 pass.set_vertex_buffer(1, skin.slice(..));
             }
             None => {
-                pass.set_pipeline(&ctx.resources.gbuffer_pipeline);
+                pass.set_pipeline(if overriding {
+                    &ctx.resources.debug_override_pipeline
+                } else {
+                    &ctx.resources.gbuffer_pipeline
+                });
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
             }
         }
@@ -113,23 +130,33 @@ pub fn run(ctx: &mut FrameContext) {
     // Шейдер-графы (SG2): инстансы с кастомной поверхностью кулл пропустил —
     // рисуем их здесь, по CPU-спискам в хвосте cull-буфера, вариантом
     // пайплайна своего графа (ошибка компиляции — дефолтный пайплайн).
+    // Material override (34c): SG-вариант не важен — рисуем debug-пайплайном
+    // на дефолтной geometry-группе (данные инстанса в cull-списке те же,
+    // страница sg_params override-шейдеру не нужна).
     for gd in ctx.resources.graph_draws() {
         let variant = ctx.resources.surface_variant(gd.variant);
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let (geometry, _) = ctx.resources.geometry(gd.mesh as usize);
         let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
-            match variant.error {
-                Some(_) => (
-                    &ctx.resources.gbuffer_pipeline,
-                    &ctx.resources.gbuffer_skinned_pipeline,
-                ),
-                None => match (&variant.gbuffer, &variant.gbuffer_skinned) {
-                    (Some(p), Some(ps)) => (p, ps),
-                    _ => (
+            if overriding {
+                (
+                    &ctx.resources.debug_override_pipeline,
+                    &ctx.resources.debug_override_skinned_pipeline,
+                )
+            } else {
+                match variant.error {
+                    Some(_) => (
                         &ctx.resources.gbuffer_pipeline,
                         &ctx.resources.gbuffer_skinned_pipeline,
                     ),
-                },
+                    None => match (&variant.gbuffer, &variant.gbuffer_skinned) {
+                        (Some(p), Some(ps)) => (p, ps),
+                        _ => (
+                            &ctx.resources.gbuffer_pipeline,
+                            &ctx.resources.gbuffer_skinned_pipeline,
+                        ),
+                    },
+                }
             };
         match &gpu.skin_buffer {
             Some(skin) => {
@@ -146,7 +173,8 @@ pub fn run(ctx: &mut FrameContext) {
         // SG8: живой вариант собран на bgl_geometry_sg (+ страница параметров
         // вторым динамическим offset'ом); фолбэк на дефолтный пайплайн —
         // дефолтная группа (лейауты разные, группы не взаимозаменяемы).
-        if variant.error.is_none() && variant.gbuffer.is_some() {
+        // Override-пайплайн собран на дефолтном лейауте — всегда она.
+        if !overriding && variant.error.is_none() && variant.gbuffer.is_some() {
             pass.set_bind_group(
                 1,
                 ctx.resources.geometry_sg(),
