@@ -92,6 +92,8 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "decals", run: crate::passes::decals::run },
         // Пирамида глубины (этап 34b, debug DepthPyramid): сид + max-даунсемпл.
         Stage { name: "depth_pyramid", run: crate::passes::depth_pyramid::run },
+        // Wireframe (этап 34d, debug Wireframe): линии по глубине gbuffer.
+        Stage { name: "debug_wireframe", run: crate::passes::wireframe::run },
         Stage { name: "ssao", run: crate::passes::ssao::run },
         Stage { name: "shadow_taa", run: crate::passes::shadow_taa::run },
         Stage { name: "deferred_light", run: crate::passes::light::run },
@@ -1411,6 +1413,7 @@ impl Renderer {
                     | DebugView::NormalTangent
                     | DebugView::Texcoord0
                     | DebugView::Emission
+                    | DebugView::Wireframe
             ) && matches!(
                 stage.name,
                 "indirect_apply"
@@ -1432,6 +1435,17 @@ impl Renderer {
                     | "exposure"
                     | "lens_flares"
             ) {
+                continue;
+            }
+            // Wireframe (34d): LightBuffer уже нарисован линиями — и
+            // подготовительные стадии (глубина готова после gbuffer), и
+            // свет ему не нужны.
+            if snapshot.debug_view == DebugView::Wireframe
+                && matches!(
+                    stage.name,
+                    "decals" | "ssao" | "shadow_taa" | "deferred_light"
+                )
+            {
                 continue;
             }
             let started = Instant::now();

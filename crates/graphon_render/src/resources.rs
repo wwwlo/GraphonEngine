@@ -11,7 +11,7 @@ use wgpu::{
     BindingResource, BlendComponent, BlendState, Buffer,
     BufferBinding, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState,
     ColorWrites, CompareFunction, DepthStencilState, Device, Extent3d, FilterMode, FragmentState,
-    ComputePipeline, ComputePipelineDescriptor, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
+    ComputePipeline, ComputePipelineDescriptor, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, RenderPipeline,
     RenderPipelineDescriptor, Sampler, SamplerDescriptor, Queue,
     ShaderModuleDescriptor, ShaderSource, Texture, TextureDescriptor, TextureDimension,
     TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
@@ -798,6 +798,9 @@ pub struct FrameResources {
     /// Material override (этап 34c): та же геометрия, атрибут в LightBuffer.
     pub debug_override_pipeline: RenderPipeline,
     pub debug_override_skinned_pipeline: RenderPipeline,
+    /// Wireframe (этап 34d): LineList по edge-индексам, read-only глубина.
+    pub debug_wireframe_pipeline: RenderPipeline,
+    pub debug_wireframe_skinned_pipeline: RenderPipeline,
     /// Оверлей редактора (этап 3): инвертированный хулл выделенного.
     pub outline_pipeline: RenderPipeline,
     /// Сетка земли редактора (этап 24a): CPU-линии, read-only глубина.
@@ -1057,6 +1060,8 @@ struct FramePipelines {
     gbuffer_skinned_pipeline: RenderPipeline,
     debug_override_pipeline: RenderPipeline,
     debug_override_skinned_pipeline: RenderPipeline,
+    debug_wireframe_pipeline: RenderPipeline,
+    debug_wireframe_skinned_pipeline: RenderPipeline,
     outline_pipeline: RenderPipeline,
     grid_pipeline: RenderPipeline,
     light_pipeline: RenderPipeline,
@@ -1212,6 +1217,7 @@ impl FrameResources {
         } = layouts;
         let FramePipelines {shadow_pipeline, shadow_skinned_pipeline, gbuffer_pipeline,
             gbuffer_skinned_pipeline, debug_override_pipeline, debug_override_skinned_pipeline,
+            debug_wireframe_pipeline, debug_wireframe_skinned_pipeline,
             outline_pipeline, grid_pipeline, light_pipeline,
             sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline, ssao_pipeline,
             taa_pipeline, bloom_down0_pipeline, bloom_down_pipeline, bloom_up_pipeline,
@@ -1282,6 +1288,8 @@ impl FrameResources {
             gbuffer_skinned_pipeline,
             debug_override_pipeline,
             debug_override_skinned_pipeline,
+            debug_wireframe_pipeline,
+            debug_wireframe_skinned_pipeline,
             outline_pipeline,
             grid_pipeline,
             grid_vertex_buffer,
@@ -1886,6 +1894,81 @@ impl FrameResources {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        // Wireframe (этап 34d): LineList по edge-индексам меша, один таргет
+        // (LightBuffer), глубина read-only с pull-байсом — линии лежат на
+        // поверхностях и без него мерцают z-файтингом.
+        let debug_wireframe_shader = shader(
+            device,
+            "debug_wireframe.wgsl",
+            include_str!("../../../shaders/debug_wireframe.wgsl"),
+        );
+        // Без depth bias: WebGPU запрещает bias для не-triangle топологий;
+        // LessEqual хватает — глубина рёбер совпадает с глубиной поверхности.
+        let wireframe_depth = || DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let debug_wireframe_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("debug wireframe"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_geometry)])),
+            vertex: VertexState {
+                module: &debug_wireframe_shader,
+                entry_point: Some("vs_wireframe"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &debug_wireframe_shader,
+                entry_point: Some("fs_wireframe"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: Some(wireframe_depth()),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let debug_wireframe_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("debug wireframe skinned"),
+                layout: Some(&pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_geometry)])),
+                vertex: VertexState {
+                    module: &debug_wireframe_shader,
+                    entry_point: Some("vs_wireframe_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &debug_wireframe_shader,
+                    entry_point: Some("fs_wireframe"),
+                    targets: &[Some(ColorTargetState {
+                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState {
+                    topology: PrimitiveTopology::LineList,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wireframe_depth()),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -2784,6 +2867,7 @@ impl FrameResources {
         FramePipelines {
             shadow_pipeline, shadow_skinned_pipeline, gbuffer_pipeline,
             gbuffer_skinned_pipeline, debug_override_pipeline, debug_override_skinned_pipeline,
+            debug_wireframe_pipeline, debug_wireframe_skinned_pipeline,
             outline_pipeline, grid_pipeline, light_pipeline,
             sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline, ssao_pipeline,
             taa_pipeline, bloom_down0_pipeline, bloom_down_pipeline, bloom_up_pipeline,

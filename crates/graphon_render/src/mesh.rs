@@ -8,6 +8,7 @@
 //! Библиотека живёт в мире, в снапшот уходит Arc'ом — рендер-поток лениво
 //! загружает GPU-буферы по мере появления.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use wgpu::{Buffer, BufferUsages, Device, VertexBufferLayout, VertexAttribute, VertexFormat, VertexStepMode};
@@ -304,6 +305,11 @@ impl CpuMesh {
                 usage: BufferUsages::INDEX,
             }),
             index_count: self.indices.len() as u32,
+            edge_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("{label} edges")),
+                contents: bytemuck_view(&edge_indices(&self.indices)),
+                usage: BufferUsages::INDEX,
+            }),
             skin_buffer: None,
         }
     }
@@ -344,8 +350,31 @@ pub struct GpuMesh {
     pub vertex_buffer: Buffer,
     pub index_buffer: Buffer,
     pub index_count: u32,
+    /// Уникальные рёбра для wireframe (этап 34d): пары индексов, паддинг
+    /// нулями до длины index_buffer — indirect-args ссылаются на
+    /// треугольный indexCount, лишние пары (0,0) дают вырожденные линии.
+    pub edge_buffer: Buffer,
     /// Вторая vertex-запись со скин-данными (skinned-пайплайны, этап 13c).
     pub skin_buffer: Option<Buffer>,
+}
+
+/// Уникальные рёбра треугольного списка (пары индексов LineList, ключ
+/// (min,max) гасит дубли из смежных треугольников), паддинг до длины
+/// треугольного буфера — см. [`GpuMesh::edge_buffer`].
+fn edge_indices(indices: &[u32]) -> Vec<u32> {
+    let mut seen = HashSet::with_capacity(indices.len());
+    let mut out = Vec::with_capacity(indices.len());
+    for tri in indices.chunks_exact(3) {
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            let key = (a.min(b), a.max(b));
+            if seen.insert(key) {
+                out.push(key.0);
+                out.push(key.1);
+            }
+        }
+    }
+    out.resize(indices.len(), 0);
+    out
 }
 
 /// Vertex-буферный лейаут: pos (loc0), normal (loc1), uv (loc2, этап 7b).

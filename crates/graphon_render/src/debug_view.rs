@@ -10,7 +10,8 @@
 //!
 //! Нумерация — append-only контракт с ветками композита: Кадр 0–5, Геометрия
 //! 6–8, Тени 9–10, GI 11–16, Трассировка 17–18; этап 34 добавил Геометрию
-//! 20–22 и Кадр 23–24, этап 34b — Производительность 25–26, этап 34c — Материал 27–30. Группы задают порядок обхода Tab/B и с номерами
+//! 20–22 и Кадр 23–24, этап 34b — Производительность 25–26, этап 34c — Материал 27–30, этап 34d —
+//! Wireframe 32. Группы задают порядок обхода Tab/B и с номерами
 //! могут не совпадать. Дубли `GBuffer0`/`GBuffer1` (дословно повторяли
 //! `Unlit`/`Normals`) удалены; `GBuffer2` переименован в `MetalF0`.
 
@@ -109,7 +110,9 @@ impl DebugCategory {
             ],
             DebugCategory::Tracing => &[DebugView::Indirect, DebugView::PathTrace],
             DebugCategory::Post => &[DebugView::Bloom],
-            DebugCategory::Perf => &[DebugView::DepthPyramid, DebugView::LightComplexity],
+            DebugCategory::Perf => {
+                &[DebugView::DepthPyramid, DebugView::LightComplexity, DebugView::Wireframe]
+            }
             DebugCategory::Material => &[
                 DebugView::NormalWorld,
                 DebugView::NormalTangent,
@@ -193,11 +196,15 @@ pub enum DebugView {
     Texcoord0,
     /// Emission: альбедо × emissive-фактор материала.
     Emission,
+    // --- Производительность, этап 34d ---
+    /// Wireframe-каркас по edge-индексам мешей (LineList, скрытые линии
+    /// отсечены глубиной).
+    Wireframe,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 31] = [
+    pub const ALL: [DebugView; 32] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -232,6 +239,7 @@ impl DebugView {
         // Производительность
         DebugView::DepthPyramid,
         DebugView::LightComplexity,
+        DebugView::Wireframe,
         // Материал
         DebugView::NormalWorld,
         DebugView::NormalTangent,
@@ -270,6 +278,7 @@ impl DebugView {
             | DebugView::NormalTangent
             | DebugView::Texcoord0
             | DebugView::Emission => DebugCategory::Material,
+            DebugView::Wireframe => DebugCategory::Perf,
         }
     }
 
@@ -308,6 +317,7 @@ impl DebugView {
             DebugView::NormalTangent => 28,
             DebugView::Texcoord0 => 29,
             DebugView::Emission => 30,
+            DebugView::Wireframe => 31,
         }
     }
 
@@ -334,6 +344,7 @@ impl DebugView {
             DebugView::NormalTangent => "касательный базис (производные)",
             DebugView::Texcoord0 => "UV-развёртка (шахматка 8×8)",
             DebugView::Emission => "emission (альбедо × фактор)",
+            DebugView::Wireframe => "wireframe (рёбра мешей)",
             DebugView::ShadowVis => "накопленное поле теней",
             DebugView::ShadowCascades => "каскадные полосы × тень",
             DebugView::Gi => "SSRTGI иррадианс (¼)",
@@ -424,6 +435,7 @@ impl DebugView {
             DebugView::NormalTangent => "normal_tangent",
             DebugView::Texcoord0 => "texcoord0",
             DebugView::Emission => "emission",
+            DebugView::Wireframe => "wireframe",
             DebugView::ShadowVis => "shadow_vis",
             DebugView::ShadowCascades => "shadow_cascades",
             DebugView::Gi => "gi",
@@ -455,7 +467,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 31);
+        assert_eq!(DebugView::ALL.len(), 32);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок
