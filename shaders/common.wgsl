@@ -125,17 +125,31 @@ fn linear_depth(d: f32) -> f32 {
         / max(frame.misc.y - d * (frame.misc.y - frame.misc.x), 1e-5);
 }
 
-// Мировая позиция пикселя по текстурному uv и глубине.
-// NDC xy = (2u−1, 1−2v); z уже [0,1].
-fn world_pos(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth);
-    let p = frame.inv_view_proj * vec4f(ndc, 1.0);
-    return p.xyz / p.w;
+// Луч пикселя в пространстве камеры (приём CryEngine). НЕ нормализован:
+// z-компонента равна −1, поэтому умножение на линейную вью-глубину даёт
+// позицию напрямую. Зависит только от uv и констант проекции
+// (tanY = frame.fog.z, aspect = frame.misc.z) — от буфера глубины не
+// зависит, точен на любом расстоянии. fog_scatter считает луч так же.
+fn frustum_ray_view(uv: vec2f) -> vec3f {
+    return vec3f(
+        (uv.x * 2.0 - 1.0) * frame.fog.z * frame.misc.z,
+        (1.0 - uv.y * 2.0) * frame.fog.z,
+        -1.0,
+    );
 }
 
-// View-позиция пикселя (−Z вперёд).
+// View-позиция пикселя (−Z вперёд): луч × линейная вью-глубина.
+// Раньше — inv_view_proj·ndc/w: матрица тащила квантование Depth32Float
+// и суб-пиксельный TAA-джиттер (вшит в inv_view_proj) с делением на w.
 fn view_pos(uv: vec2f, depth: f32) -> vec3f {
-    return (frame.view * vec4f(world_pos(uv, depth), 1.0)).xyz;
+    return frustum_ray_view(uv) * linear_depth(depth);
+}
+
+// Мировая позиция пикселя по текстурному uv и глубине:
+// камера + мировой луч × линейная вью-глубина (inv_view — чистый поворот).
+fn world_pos(uv: vec2f, depth: f32) -> vec3f {
+    let ray_world = (frame.inv_view * vec4f(frustum_ray_view(uv), 0.0)).xyz;
+    return frame.camera_pos.xyz + ray_world * linear_depth(depth);
 }
 
 // Проекция view-точки в текстурные uv (обратна view_pos).
