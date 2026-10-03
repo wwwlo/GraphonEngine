@@ -1,4 +1,5 @@
-//! Поз-модификаторы (этап 32a): процедурный пост-пасс поверх бленда слоёв.
+//! Поз-модификаторы (этапы 32a–32b): процедурный пост-пасс поверх бленда
+//! слоёв.
 //!
 //! Аналог PoseModifier CryAnimation (PoseBlenderAim/Look, LimbIk, FeetLock):
 //! применяется в [`crate::anim::LayeredAnimator::evaluate`] ПОСЛЕ слияния
@@ -7,33 +8,54 @@
 //! (как IKAim в ozz) с фейдами и лимитом угловой скорости — аналог
 //! `IAnimationPoseBlenderDir` (SetFadeInSpeed / SetPolarCoordinatesMaxRadiansPerSecond).
 //!
-//! Математика доворота цепочки: полный свинг Q (кратчайшая дуга от текущего
-//! направления «взгляда» последнего джойнта к цели) делится поровну между
-//! n джойнтами цепочки — `slerp(I, Q, 1/n)` даёт точную долю дуги (кватер-
-//! нионная степень на той же геодезической). Инъекция мирового дельта-поворота
-//! в джойнт: `local = P⁻¹ · dq · P · local` (P — мировой поворот родителя).
-//! Цепочка обрабатывается от базы к концу с обновлением мировых поворотов —
-//! потомки (в том числе вне цепочки) наследуют доворот.
+//! Aim/Look (32a): полный свинг Q (кратчайшая дуга от текущего направления
+//! «взгляда» последнего джойнта к цели) делится поровну между n джойнтами
+//! цепочки — `slerp(I, Q, 1/n)` даёт точную долю дуги (кватернионная степень
+//! на той же геодезической). Инъекция мирового дельта-поворота в джойнт:
+//! `local = P⁻¹ · dq · P · local` (P — мировой поворот родителя). Цепочка
+//! обрабатывается от базы к концу с обновлением мировых поворотов — потомки
+//! (в том числе вне цепочки) наследуют доворот.
 //!
-//! Разделение конфиг/состояние: [`PoseModifier`] — только конфигурация
-//! (цепочка, ось, фейды), лежит в скин-ассете и уезжает в рендер-поток
+//! TwoBoneIk (32b): аналитический IK двух костей (Дж. Лоуренс) — кламп
+//! дистанции до достижимой, положение колена по теореме косинусов + полюс
+//! (точка, к которой выгибается сустав; None — текущее положение, плоскость
+//! изгиба не меняется). Коррекция — те же инъекции мировых дельта-поворотов.
+//!
+//! FeetLock (32b): окна опоры — ГОТОВЫЕ события клипа [t..t_end] из sidecar
+//! (событие «шаг» = фаза контакта). В начале контакта стопа пинится к миру
+//! (X/Z — как стоит, Y — пол под ней от CPU-рейкаста по TriBvh, который
+//! подаёт мир), до конца окна нога дожимается two-bone IK к пину. MVP: одна
+//! опора на ногу, наклоны пола не учитываются.
+//!
+//! Разделение конфиг/состояние: модификаторы — только конфигурация
+//! (цепочки, оси, фейды), лежат в скин-ассете и уезжают в рендер-поток
 //! вместе с [`crate::mesh::MeshLibrary`] — поэтому `Sync`, без interior
-//! mutability. Сглаживание ([`AimState`]: цель в пространстве скелета,
-//! вес) живёт в аниматоре инстанса (`RefCell` рядом с конфигами) — мир на
-//! главном потоке, а `evaluate` остаётся `&self` (extract — чистый снапшот,
-//! конвенция этапа 13/R4).
+//! mutability. Сглаживание ([`PoseState`]: цель/пин в пространстве скелета,
+//! вес, контакт) живёт в аниматоре инстанса (`RefCell` рядом с конфигами) —
+//! мир на главном потоке, а `evaluate` остаётся `&self` (extract — чистый
+//! снапшот, конвенция этапа 13/R4).
 
 use glam::{Quat, Vec3};
 
 use crate::anim::{LocalTransform, Skeleton};
 
-/// Рантайм-состояние aim/look-модификатора (см. модульную доку).
+/// Рантайм-состояние поз-модификатора (см. модульную доку).
 #[derive(Clone, Debug, Default)]
-pub struct AimState {
+pub struct PoseState {
     /// Цель в пространстве скелета — конвертирует мир (resolve_target).
+    /// У FeetLock — запиненная точка, у aim/look/ik — цель доворота.
     pub target_local: Option<Vec3>,
+    /// Полюс сустава в пространстве скелета (ik); None — текущий изгиб.
+    pub pole_local: Option<Vec3>,
     /// Сглаженный вес (0..1).
     pub weight: f32,
+    /// FeetLock: фаза контакта на этом кадре (ставит update по событию).
+    pub contact: bool,
+    /// FeetLock: запиненная точка стопы в мире (захват в начале контакта).
+    pub pin_world: Option<Vec3>,
+    /// FeetLock: кэш позиции концевого джойнта в пространстве скелета
+    /// (evaluate, поза ПОСЛЕ пост-пасса) — берётся для захвата пина.
+    pub end_skel: Option<Vec3>,
 }
 
 /// Пост-пасс-модификатор позы. Живёт на скин-ассете (авторские цепочки из
@@ -44,13 +66,18 @@ pub enum PoseModifier {
     Aim(AimModifier),
     /// Доворот головы/шеи к цели (аналог PoseBlenderLook).
     Look(AimModifier),
+    /// Two-bone IK цепочки из трёх джойнтов (аналог LimbIk, 32b).
+    TwoBoneIk(TwoBoneIkModifier),
+    /// Приклейка стопы на фазе контакта (аналог FeetLock, 32b).
+    FeetLock(FeetLockModifier),
 }
 
 impl PoseModifier {
-    /// Фейд веса + доворот цепочки; `state` — сглаживание этого модификатора.
+    /// Фейд веса + коррекция цепочки; `state` — сглаживание этого
+    /// модификатора.
     pub fn apply(
         &self,
-        state: &mut AimState,
+        state: &mut PoseState,
         local: &mut [LocalTransform],
         skeleton: &Skeleton,
         dt: f32,
@@ -59,6 +86,8 @@ impl PoseModifier {
             PoseModifier::Aim(m) | PoseModifier::Look(m) => {
                 m.apply(state, local, skeleton, dt)
             }
+            PoseModifier::TwoBoneIk(m) => m.apply(state, local, skeleton, dt),
+            PoseModifier::FeetLock(m) => m.apply(state, local, skeleton, dt),
         }
     }
 
@@ -66,6 +95,8 @@ impl PoseModifier {
     pub fn set_target_world(&mut self, target: Option<Vec3>) {
         match self {
             PoseModifier::Aim(m) | PoseModifier::Look(m) => m.target_world = target,
+            PoseModifier::TwoBoneIk(m) => m.target_world = target,
+            PoseModifier::FeetLock(_) => {} // пин ставит мир, цели нет
         }
     }
 
@@ -74,36 +105,51 @@ impl PoseModifier {
     pub fn set_target_entity(&mut self, entity: Option<u64>) {
         match self {
             PoseModifier::Aim(m) | PoseModifier::Look(m) => m.target_entity = entity,
+            PoseModifier::TwoBoneIk(m) => m.target_entity = entity,
+            PoseModifier::FeetLock(_) => {}
         }
     }
 
-    /// Конверсия цели в пространство скелета + резолв цели-сущности.
-    /// Вызывается миром каждый кадр из update.
+    /// Конверсия целей в пространство скелета: aim/look/ik — цель (и полюс
+    /// у ik), feetlock — захват/освежение пина. Вызывается миром каждый
+    /// кадр из update; `floor_below` — высота пола под точкой (рейкаст мира).
     pub fn resolve_target(
         &self,
-        state: &mut AimState,
+        state: &mut PoseState,
         world_inv: &glam::Mat4,
         entity_pos: impl Fn(u64) -> Option<Vec3>,
+        floor_below: impl Fn(Vec3) -> Option<f32>,
     ) {
-        let m = match self {
-            PoseModifier::Aim(m) | PoseModifier::Look(m) => m,
-        };
-        let target = match (m.target_entity, m.target_world) {
-            (Some(e), _) => entity_pos(e).map(|p| world_inv.transform_point3(p)),
-            (None, t) => t.map(|p| world_inv.transform_point3(p)),
-        };
-        state.target_local = target;
+        match self {
+            PoseModifier::Aim(m) | PoseModifier::Look(m) => {
+                let target = match (m.target_entity, m.target_world) {
+                    (Some(e), _) => entity_pos(e).map(|p| world_inv.transform_point3(p)),
+                    (None, t) => t.map(|p| world_inv.transform_point3(p)),
+                };
+                state.target_local = target;
+            }
+            PoseModifier::TwoBoneIk(m) => {
+                state.target_local = match (m.target_entity, m.target_world) {
+                    (Some(e), _) => entity_pos(e).map(|p| world_inv.transform_point3(p)),
+                    (None, t) => t.map(|p| world_inv.transform_point3(p)),
+                };
+                state.pole_local = m.pole_world.map(|p| world_inv.transform_point3(p));
+            }
+            PoseModifier::FeetLock(m) => m.resolve(state, world_inv, floor_below),
+        }
     }
 
     /// Цепочка модификатора (панель/дебаг).
     pub fn chain(&self) -> &[u16] {
         match self {
             PoseModifier::Aim(m) | PoseModifier::Look(m) => &m.chain,
+            PoseModifier::TwoBoneIk(m) => &m.chain,
+            PoseModifier::FeetLock(m) => &m.chain,
         }
     }
 }
 
-/// Доворот цепочки джойнтов к цели (конфиг; сглаживание — в [`AimState`]).
+/// Доворот цепочки джойнтов к цели (конфиг; сглаживание — в [`PoseState`]).
 #[derive(Clone, Debug)]
 pub struct AimModifier {
     /// Цепочка (индексы джойнтов, база → конец).
@@ -139,32 +185,18 @@ impl AimModifier {
     /// детерминированных фотопоз — коррекция не применяется).
     pub(crate) fn apply(
         &self,
-        state: &mut AimState,
+        state: &mut PoseState,
         local: &mut [LocalTransform],
         skeleton: &Skeleton,
         dt: f32,
     ) {
-        // Фейд веса к наличию цели.
-        let has_target = state.target_local.is_some();
-        let speed = if has_target { self.fade_in_speed } else { self.fade_out_speed };
-        let wanted = if has_target { 1.0 } else { 0.0 };
-        let w = state.weight;
-        state.weight = if wanted > w {
-            (w + speed * dt).min(wanted)
-        } else {
-            (w - speed * dt).max(wanted)
-        };
-        let weight = state.weight;
+        let weight = fade_weight(state, state.target_local.is_some(), self, dt);
         let Some(target) = state.target_local else { return };
         if weight <= 1e-3 || self.chain.is_empty() || dt <= 0.0 {
             return;
         }
         let n = self.chain.len();
-        if self
-            .chain
-            .iter()
-            .any(|&j| j as usize >= skeleton.num_joints())
-        {
+        if !chain_valid(&self.chain, skeleton) {
             return;
         }
 
@@ -208,29 +240,348 @@ impl AimModifier {
     }
 }
 
+/// Two-bone IK (32b, аналог LimbIk): тянет концевой джойнт цепочки
+/// [верх, сустав, конец] к цели. Конфиг: цель — скрипты/сущность, полюс —
+/// sidecar (точка, к которой выгибается сустав; сущностные координаты).
+#[derive(Clone, Debug)]
+pub struct TwoBoneIkModifier {
+    /// Ровно три индекса: бедро/плечо, колено/локоть, стопа/кисть.
+    pub chain: Vec<u16>,
+    /// Полюс сустава в координатах сущности; None — текущий изгиб.
+    pub pole_world: Option<Vec3>,
+    /// Статическая цель в координатах сущности.
+    pub target_world: Option<Vec3>,
+    /// Цель-сущность (позиция подставляется миром каждый кадр).
+    pub target_entity: Option<u64>,
+    /// Скорость входа веса (1/сек).
+    pub fade_in_speed: f32,
+    /// Скорость отвода веса (1/сек).
+    pub fade_out_speed: f32,
+}
+
+impl TwoBoneIkModifier {
+    pub fn new(chain: Vec<u16>) -> Self {
+        TwoBoneIkModifier {
+            chain,
+            pole_world: None,
+            target_world: None,
+            target_entity: None,
+            fade_in_speed: 4.0,
+            fade_out_speed: 6.0,
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        state: &mut PoseState,
+        local: &mut [LocalTransform],
+        skeleton: &Skeleton,
+        dt: f32,
+    ) {
+        let weight = fade_weight(state, state.target_local.is_some(), self, dt);
+        let Some(target) = state.target_local else { return };
+        if weight <= 1e-3 || dt <= 0.0 {
+            return;
+        }
+        two_bone_ik(local, skeleton, &self.chain, target, state.pole_local, weight);
+    }
+}
+
+/// FeetLock (32b, аналог FeetLock): окна опоры — события клипа. На фазе
+/// контакта ([t..t_end] события `contact_event`) стопа пинится к миру и
+/// дожимается two-bone IK; вне окна — плавный отвод.
+#[derive(Clone, Debug)]
+pub struct FeetLockModifier {
+    /// Ровно три индекса: бедро, колено, стопа.
+    pub chain: Vec<u16>,
+    /// Имя события-контакта: окно [t..t_end] = фаза опоры.
+    pub contact_event: String,
+    /// Высота стопы (концевого джойнта) над полом в пине.
+    pub floor_offset: f32,
+    /// Скорость входа веса (1/сек).
+    pub fade_in_speed: f32,
+    /// Скорость отвода веса (1/сек).
+    pub fade_out_speed: f32,
+}
+
+impl FeetLockModifier {
+    pub fn new(chain: Vec<u16>, contact_event: String) -> Self {
+        FeetLockModifier {
+            chain,
+            contact_event,
+            floor_offset: 0.0,
+            fade_in_speed: 12.0,
+            fade_out_speed: 8.0,
+        }
+    }
+
+    /// Захват/освежение пина (мир зовёт каждый кадр). Пин — мировая точка:
+    /// X/Z стопы на момент контакта, Y — пол под ней + смещение. Пока
+    /// контакт длится, цель каждый кадр — тот же мировой пин (стопа клеится
+    /// к полу, даже когда тело уехало).
+    pub(crate) fn resolve(
+        &self,
+        state: &mut PoseState,
+        world_inv: &glam::Mat4,
+        floor_below: impl Fn(Vec3) -> Option<f32>,
+    ) {
+        if !state.contact {
+            state.pin_world = None;
+            state.target_local = None;
+            return;
+        }
+        if state.pin_world.is_none() {
+            let Some(end) = state.end_skel else { return };
+            let foot = world_inv.inverse().transform_point3(end);
+            let floor = floor_below(foot).unwrap_or(foot.y);
+            state.pin_world = Some(Vec3::new(foot.x, floor + self.floor_offset, foot.z));
+        }
+        state.target_local = state.pin_world.map(|p| world_inv.transform_point3(p));
+    }
+
+    pub(crate) fn apply(
+        &self,
+        state: &mut PoseState,
+        local: &mut [LocalTransform],
+        skeleton: &Skeleton,
+        dt: f32,
+    ) {
+        let weight = fade_weight(state, state.target_local.is_some(), self, dt);
+        let Some(target) = state.target_local else { return };
+        if weight <= 1e-3 || dt <= 0.0 {
+            return;
+        }
+        // Полюс не задаём: изгиб колена не меняется — дожим в текущей
+        // плоскости ноги.
+        two_bone_ik(local, skeleton, &self.chain, target, None, weight);
+    }
+}
+
+/// Фейд веса к наличию цели (общий для всех модификаторов; `speeds` —
+/// поля fade_in_speed/fade_out_speed).
+fn fade_weight<S: FadeSpeeds>(state: &mut PoseState, has_target: bool, s: &S, dt: f32) -> f32 {
+    let speed = if has_target { s.fade_in_speed() } else { s.fade_out_speed() };
+    let wanted = if has_target { 1.0 } else { 0.0 };
+    let w = state.weight;
+    state.weight = if wanted > w {
+        (w + speed * dt).min(wanted)
+    } else {
+        (w - speed * dt).max(wanted)
+    };
+    state.weight
+}
+
+trait FadeSpeeds {
+    fn fade_in_speed(&self) -> f32;
+    fn fade_out_speed(&self) -> f32;
+}
+
+impl FadeSpeeds for AimModifier {
+    fn fade_in_speed(&self) -> f32 {
+        self.fade_in_speed
+    }
+    fn fade_out_speed(&self) -> f32 {
+        self.fade_out_speed
+    }
+}
+
+impl FadeSpeeds for TwoBoneIkModifier {
+    fn fade_in_speed(&self) -> f32 {
+        self.fade_in_speed
+    }
+    fn fade_out_speed(&self) -> f32 {
+        self.fade_out_speed
+    }
+}
+
+impl FadeSpeeds for FeetLockModifier {
+    fn fade_in_speed(&self) -> f32 {
+        self.fade_in_speed
+    }
+    fn fade_out_speed(&self) -> f32 {
+        self.fade_out_speed
+    }
+}
+
+/// Все индексы цепочки внутри скелета.
+fn chain_valid(chain: &[u16], skeleton: &Skeleton) -> bool {
+    chain.iter().all(|&j| (j as usize) < skeleton.num_joints())
+}
+
+/// Аналитический two-bone IK (Дж. Лоуренс): цепочка из ТРЁХ джойнтов
+/// [верх, сустав, конец]; дистанция до цели клампится в достижимую,
+/// сустав ставится по теореме косинусов в плоскости «верх→цель + полюс»
+/// (None — текущий изгиб). `weight` — доля коррекции (фейд).
+pub(crate) fn two_bone_ik(
+    local: &mut [LocalTransform],
+    skeleton: &Skeleton,
+    chain: &[u16],
+    target: Vec3,
+    pole: Option<Vec3>,
+    weight: f32,
+) {
+    let [hip, knee, end] = match chain {
+        [h, k, e] => [*h as usize, *k as usize, *e as usize],
+        _ => return,
+    };
+    if end >= skeleton.num_joints() || knee >= end || hip >= knee {
+        return;
+    }
+    let models = skeleton.model_pose(local);
+    let mut world: Vec<Quat> = models.iter().map(Quat::from_mat4).collect();
+
+    let hp = models[hip].w_axis.truncate();
+    let kn = models[knee].w_axis.truncate();
+    let en = models[end].w_axis.truncate();
+    let l1 = (kn - hp).length();
+    let l2 = (en - kn).length();
+    if l1 < 1e-5 || l2 < 1e-5 {
+        return;
+    }
+    let to_target = target - hp;
+    let mut d = to_target.length();
+    if d < 1e-5 {
+        return;
+    }
+    let dir = to_target / d;
+    // Кламп достижимой дистанции: |l1−l2| ≤ d ≤ l1+l2.
+    d = d.clamp((l1 - l2).abs() + 1e-4, l1 + l2 - 1e-4);
+    let ankle = hp + dir * d;
+
+    // Сустав: вдоль «верх→цель» на l1·cos(a), перпендикулярно на l1·sin(a).
+    let cos_hip = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
+    let sin_hip = (1.0 - cos_hip * cos_hip).sqrt();
+    let pole_vec = pole.unwrap_or(kn) - hp;
+    let mut perp = pole_vec - dir * pole_vec.dot(dir);
+    perp = if perp.length_squared() > 1e-8 {
+        perp.normalize()
+    } else {
+        orthogonal(dir) // полюс вдоль кости — любой перпендикуляр
+    };
+    let knee_dst = hp + dir * (l1 * cos_hip) + perp * (l1 * sin_hip);
+
+    // Коррекция с весом: доля обоих дельта-поворотов от тождественного.
+    let q1 = Quat::IDENTITY
+        .slerp(Quat::from_rotation_arc((kn - hp) / l1, (knee_dst - hp).normalize()), weight);
+    inject_world_delta(local, &mut world, skeleton, hip, q1);
+    // Бедро довернулось — колено точно в knee_dst (длина костей сохранена).
+    // Голень: текущее направление (уже с q1) → на цель.
+    let shin_cur = (q1 * ((en - kn) / l2)).normalize();
+    let shin_dst = (ankle - knee_dst).normalize();
+    let q2 = Quat::IDENTITY.slerp(Quat::from_rotation_arc(shin_cur, shin_dst), weight);
+    inject_world_delta(local, &mut world, skeleton, knee, q2);
+}
+
+/// Инъекция мирового дельта-поворота `dq` в джойнт `j` (конъюгация поворотом
+/// родителя) с обновлением его мирового поворота — потомки наследуют.
+fn inject_world_delta(
+    local: &mut [LocalTransform],
+    world: &mut [Quat],
+    skeleton: &Skeleton,
+    j: usize,
+    dq: Quat,
+) {
+    let p = skeleton.parents[j];
+    let pw = if p >= 0 { world[p as usize] } else { Quat::IDENTITY };
+    local[j].r = (pw.inverse() * dq * pw) * local[j].r;
+    world[j] = pw * local[j].r;
+}
+
+/// Любой перпендикуляр к `v` (вырожденные случаи битых данных — ZERO).
+fn orthogonal(v: Vec3) -> Vec3 {
+    let axis = if v.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    v.cross(axis).normalize_or_zero()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use glam::Mat4;
 
-    /// Прямой скелет из n джойнтов без бинд-смещений.
-    fn line_skeleton(n: usize) -> Skeleton {
+    /// Цепочка из трёх джойнтов: бедро в нуле, кости по 1 вниз (-Y).
+    fn leg_skeleton() -> Skeleton {
+        let t = |v: [f32; 3]| LocalTransform { s: Vec3::ONE, r: Quat::IDENTITY, t: Vec3::from(v) };
         Skeleton {
-            name: "line".into(),
-            parents: (0..n).map(|i| i as i32 - 1).collect(),
-            names: (0..n).map(|i| format!("j{i}")).collect(),
-            rest_local: vec![LocalTransform::default(); n],
-            inverse_binds: vec![Mat4::IDENTITY; n],
+            name: "leg".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["hip".into(), "knee".into(), "foot".into()],
+            rest_local: vec![t([0.0; 3]), t([0.0, -1.0, 0.0]), t([0.0, -1.0, 0.0])],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
         }
     }
 
-    fn rest(n: usize) -> Vec<LocalTransform> {
-        let mut v = vec![LocalTransform::default(); n];
-        for l in &mut v {
-            l.s = Vec3::ONE;
-            l.r = Quat::IDENTITY;
-        }
-        v
+    fn straight_leg() -> Vec<LocalTransform> {
+        leg_skeleton().rest_local.clone()
+    }
+
+    fn end_pos(skeleton: &Skeleton, local: &[LocalTransform]) -> Vec3 {
+        let models = skeleton.model_pose(local);
+        models[2].w_axis.truncate()
+    }
+
+    /// Цель достижима: конец точно на цели, колено выгнуто к полюсу (+X).
+    #[test]
+    fn two_bone_reaches_target_bends_to_pole() {
+        let skel = leg_skeleton();
+        let mut local = straight_leg();
+        // Плечо 2, цель на √2 — кламп не срабатывает.
+        two_bone_ik(&mut local, &skel, &[0, 1, 2], Vec3::new(0.0, -1.0, 1.0), Some(Vec3::new(10.0, -1.0, 0.0)), 1.0);
+        let end = end_pos(&skel, &local);
+        assert!(end.distance(Vec3::new(0.0, -1.0, 1.0)) < 1e-2, "конец {end:?}");
+        let knee = skel.model_pose(&local)[1].w_axis.truncate();
+        assert!(knee.x > 0.3, "колено {knee:?} не выгнулось к полюсу +X");
+    }
+
+    /// Цель недостижима: нога вытягивается по направлению на цель.
+    #[test]
+    fn two_bone_unreachable_clamps_extended() {
+        let skel = leg_skeleton();
+        let mut local = straight_leg();
+        two_bone_ik(&mut local, &skel, &[0, 1, 2], Vec3::new(0.0, -10.0, 0.0), None, 1.0);
+        let end = end_pos(&skel, &local);
+        assert!(end.distance(Vec3::new(0.0, -2.0, 0.0)) < 1e-2, "конец {end:?}");
+        // Клапм d = l1+l2−ε даёт лёгкий изгиб: колено в пределах ~ε по
+        // перпендикуляру.
+        let knee = skel.model_pose(&local)[1].w_axis.truncate();
+        assert!(knee.distance(Vec3::new(0.0, -1.0, 0.0)) < 2e-2, "колено {knee:?}");
+    }
+
+    /// Вес 0 — поза не тронута (начало фейда; сами фейды — в тесте ниже).
+    #[test]
+    fn two_bone_zero_weight_keeps_pose() {
+        let skel = leg_skeleton();
+        let mut local = straight_leg();
+        let before = end_pos(&skel, &local);
+        two_bone_ik(&mut local, &skel, &[0, 1, 2], Vec3::new(2.0, 0.0, 0.0), None, 0.0);
+        assert!(end_pos(&skel, &local).distance(before) < 1e-5);
+    }
+
+    /// FeetLock: resolve на контакте пинит стопу к полу+offset и держит
+    /// пин, вне контакта — сбрасывает (мир ниже = Y 0, offset 0.1).
+    #[test]
+    fn feet_lock_pins_during_contact_only() {
+        let mut m2 = FeetLockModifier::new(vec![0, 1, 2], "шаг".into());
+        m2.floor_offset = 0.1;
+        let id = Mat4::IDENTITY;
+        let floor = |_p: Vec3| Some(0.0f32);
+
+        // Контакт: захват пина (end_skel — кэш evaluate).
+        let mut st = PoseState { contact: true, end_skel: Some(Vec3::new(0.3, -1.8, -0.2)), ..Default::default() };
+        m2.resolve(&mut st, &id, floor);
+        let pin = st.pin_world.unwrap();
+        assert!((pin.y - 0.1).abs() < 1e-5, "пин {pin:?}");
+        assert!((pin.x - 0.3).abs() < 1e-5 && (pin.z + 0.2).abs() < 1e-5);
+        // Пин держится, цель = пин в скелете (identity — совпадают).
+        st.end_skel = None;
+        m2.resolve(&mut st, &id, floor);
+        assert_eq!(st.pin_world, Some(pin));
+        assert_eq!(st.target_local, Some(pin));
+
+        // Контакт кончился — сброс.
+        st.contact = false;
+        m2.resolve(&mut st, &id, floor);
+        assert_eq!(st.pin_world, None);
+        assert_eq!(st.target_local, None);
     }
 
     /// Свинг делится поровну: цепочка из n звеньев, взгляд последнего
@@ -239,15 +590,21 @@ mod tests {
     #[test]
     fn swing_splits_evenly_across_chain() {
         let n = 3;
-        let skel = line_skeleton(n);
-        let mut local = rest(n);
+        let skeleton = Skeleton {
+            name: "line".into(),
+            parents: (0..n).map(|i| i as i32 - 1).collect(),
+            names: (0..n).map(|i| format!("j{i}")).collect(),
+            rest_local: vec![LocalTransform::default(); n],
+            inverse_binds: vec![Mat4::IDENTITY; n],
+        };
+        let mut local = vec![LocalTransform { s: Vec3::ONE, r: Quat::IDENTITY, t: Vec3::ZERO }; n];
         let mut m = AimModifier::new(vec![0, 1, 2], Vec3::X);
         m.fade_in_speed = 1e9; // мгновенный вход — чистая математика
-        let mut state = AimState { target_local: Some(Vec3::new(3.0, 3.0, 0.0)), weight: 0.0 };
-        m.apply(&mut state, &mut local, &skel, 1.0);
+        let mut state = PoseState { target_local: Some(Vec3::new(3.0, 3.0, 0.0)), ..Default::default() };
+        m.apply(&mut state, &mut local, &skeleton, 1.0);
         assert!((state.weight - 1.0).abs() < 1e-4);
 
-        let world = skel.model_pose(&local);
+        let world = skeleton.model_pose(&local);
         let end = world[n - 1].transform_point3(Vec3::X);
         // Конец цепочки лежит на направлении к цели (45°).
         let dir = end.normalize();
@@ -273,37 +630,49 @@ mod tests {
     /// по 1/сек).
     #[test]
     fn weight_fades_in_and_out() {
-        let skel = line_skeleton(1);
-        let mut local = rest(1);
+        let skeleton = Skeleton {
+            name: "line".into(),
+            parents: vec![-1],
+            names: vec!["j0".into()],
+            rest_local: vec![LocalTransform::default()],
+            inverse_binds: vec![Mat4::IDENTITY],
+        };
+        let mut local = vec![LocalTransform { s: Vec3::ONE, r: Quat::IDENTITY, t: Vec3::ZERO }];
         let mut m = AimModifier::new(vec![0], Vec3::X);
         m.fade_in_speed = 1.0;
         m.fade_out_speed = 1.0;
-        let mut state = AimState::default();
+        let mut state = PoseState::default();
 
         state.target_local = Some(Vec3::Y);
-        m.apply(&mut state, &mut local, &skel, 0.5);
+        m.apply(&mut state, &mut local, &skeleton, 0.5);
         assert!((state.weight - 0.5).abs() < 1e-5);
-        m.apply(&mut state, &mut local, &skel, 0.5);
+        m.apply(&mut state, &mut local, &skeleton, 0.5);
         assert!((state.weight - 1.0).abs() < 1e-5);
 
         state.target_local = None;
-        m.apply(&mut state, &mut local, &skel, 0.25);
+        m.apply(&mut state, &mut local, &skeleton, 0.25);
         assert!((state.weight - 0.75).abs() < 1e-5);
     }
 
     /// Лимит угловой скорости: коррекция кадра не длиннее max·dt.
     #[test]
     fn angular_speed_is_capped() {
-        let skel = line_skeleton(1);
-        let mut local = rest(1);
+        let skeleton = Skeleton {
+            name: "line".into(),
+            parents: vec![-1],
+            names: vec!["j0".into()],
+            rest_local: vec![LocalTransform::default()],
+            inverse_binds: vec![Mat4::IDENTITY],
+        };
+        let mut local = vec![LocalTransform { s: Vec3::ONE, r: Quat::IDENTITY, t: Vec3::ZERO }];
         let m = AimModifier::new(vec![0], Vec3::X); // max 10 рад/сек
-        let mut state = AimState { target_local: Some(Vec3::Y), weight: 1.0 };
+        let mut state = PoseState { target_local: Some(Vec3::Y), weight: 1.0, ..Default::default() };
         // Цель +Y, взгляд +X — свинг 90° = 1.5708 рад; лимит кадра 10·0.01
         // = 0.1 рад — доворот обрезан им.
-        m.apply(&mut state, &mut local, &skel, 0.01);
-        let world = skel.model_pose(&local);
+        m.apply(&mut state, &mut local, &skeleton, 0.01);
+        let world = skeleton.model_pose(&local);
         let axis_x = world[0].transform_point3(Vec3::X);
-        let ang = (axis_x.y).atan2(axis_x.x);
+        let ang = axis_x.y.atan2(axis_x.x);
         assert!((ang - 0.1).abs() < 1e-3, "угол {ang} вместо лимита 0.1");
     }
 }

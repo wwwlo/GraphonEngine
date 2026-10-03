@@ -51,11 +51,42 @@ impl World {
             // цели-сущности — по позиции на этот кадр.
             if !animator.controller.modifiers.is_empty() {
                 let inv = self.instances[animator.instance].instance.transform.inverse();
+                let own = animator.instance;
                 animator.controller.resolve_targets(&inv, |id| {
                     self.instances
                         .iter()
                         .find(|o| o.id == id)
                         .map(|o| o.instance.transform.w_axis.truncate())
+                }, |p| {
+                    // Пол под стопой (32b): CPU-рейкаст вниз по запечённым
+                    // TriBvh инстансов; выше всех — ближайшая поверхность.
+                    // Свой меш исключён — персонаж сам себе не пол.
+                    let mut best: Option<f32> = None;
+                    for (i, o) in self.instances.iter().enumerate() {
+                        if i == own {
+                            continue;
+                        }
+                        let Some(asset) = self.meshes.try_asset(o.instance.mesh) else {
+                            continue;
+                        };
+                        let Some(bvh) = &asset.bvh else { continue };
+                        let t = &o.instance.transform;
+                        let inv_i = t.inverse();
+                        let o_local = inv_i.transform_point3(p);
+                        let d_local = inv_i.transform_vector3(glam::Vec3::NEG_Y);
+                        if d_local.length_squared() < 1e-8 {
+                            continue;
+                        }
+                        if let Some(hit) = bvh.raycast(&asset.cpu, o_local, d_local) {
+                            let y = t
+                                .transform_point3(o_local + d_local * hit.t)
+                                .y;
+                            if y <= p.y + 1e-3 {
+                                best = Some(best.map_or(y, |b: f32| b.max(y)));
+                            }
+                        }
+                    }
+                    best
                 });
             }
             if let Some(skin) = self.meshes.skin_of(animator.mesh) {
@@ -563,6 +594,17 @@ impl World {
         let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
         for m in &mut a.controller.modifiers {
             if matches!(m, graphon_render::pose_mod::PoseModifier::Look(_)) {
+                m.set_target_entity(at);
+            }
+        }
+    }
+
+    /// Цель-сущность для two-bone IK аниматора сущности (32b).
+    pub(crate) fn bg_set_ik_target_entity(&mut self, id: u64, at: Option<u64>) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        for m in &mut a.controller.modifiers {
+            if matches!(m, graphon_render::pose_mod::PoseModifier::TwoBoneIk(_)) {
                 m.set_target_entity(at);
             }
         }

@@ -402,6 +402,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetLayerWeight,
                 BgNodeKind::SetAimTarget,
                 BgNodeKind::SetLookTarget,
+                BgNodeKind::SetIkTarget,
                 BgNodeKind::SetVar { var: String::new() },
                 BgNodeKind::Log { text: String::new() },
             ] {

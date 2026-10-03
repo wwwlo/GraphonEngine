@@ -552,12 +552,13 @@ pub struct LayeredAnimator {
     pending: Vec<PendingStart>,
     /// События последнего шага `update` (шина мира).
     frame_events: Vec<AnimEventFired>,
-    /// Поз-модификаторы (этап 32a): aim/look/IK — пост-пасс в evaluate.
+    /// Поз-модификаторы (этапы 32a–32b): aim/look/IK/feetlock — пост-пасс
+    /// в evaluate.
     pub modifiers: Vec<crate::pose_mod::PoseModifier>,
     /// Состояния модификаторов, параллельно `modifiers` (сглаживание —
-    /// [`crate::pose_mod::AimState`]). RefCell — evaluate остаётся `&self`
+    /// [`crate::pose_mod::PoseState`]). RefCell — evaluate остаётся `&self`
     /// (extract — чистый снапшот); аниматор живёт в мире на главном потоке.
-    mod_states: std::cell::RefCell<Vec<crate::pose_mod::AimState>>,
+    mod_states: std::cell::RefCell<Vec<crate::pose_mod::PoseState>>,
     /// Шаг кадра из последнего `update` (модификаторам нужен dt в evaluate).
     last_dt: f32,
 }
@@ -584,18 +585,25 @@ impl LayeredAnimator {
     /// чистые состояния сглаживания.
     pub fn set_modifiers(&mut self, mods: Vec<crate::pose_mod::PoseModifier>) {
         self.mod_states = std::cell::RefCell::new(vec![
-            crate::pose_mod::AimState::default();
+            crate::pose_mod::PoseState::default();
             mods.len()
         ]);
         self.modifiers = mods;
     }
 
-    /// Конверсия целей модификаторов в пространство скелета + резолв
-    /// целей-сущностей. Мир зовёт каждый кадр из update.
-    pub fn resolve_targets(&self, world_inv: &Mat4, entity_pos: impl Fn(u64) -> Option<Vec3>) {
+    /// Конверсия целей модификаторов в пространство скелета: резолв
+    /// целей-сущностей, захват/освежение пинов FeetLock. Мир зовёт каждый
+    /// кадр из update; `floor_below` — высота пола под точкой мира
+    /// (CPU-рейкаст по TriBvh инстансов, 32b).
+    pub fn resolve_targets(
+        &self,
+        world_inv: &Mat4,
+        entity_pos: impl Fn(u64) -> Option<Vec3>,
+        floor_below: impl Fn(Vec3) -> Option<f32>,
+    ) {
         let mut states = self.mod_states.borrow_mut();
         for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
-            m.resolve_target(s, world_inv, &entity_pos);
+            m.resolve_target(s, world_inv, &entity_pos, &floor_below);
         }
     }
 
@@ -791,6 +799,30 @@ impl LayeredAnimator {
         for p in fire {
             self.play_on(p.layer, p.clip, p.fade);
         }
+        // FeetLock (32b): фаза контакта — окно события `contact_event` на
+        // верхнем клипе базового слоя; выход из окна гасит пин (отрыв).
+        if self.modifiers.iter().any(|m| matches!(m, crate::pose_mod::PoseModifier::FeetLock(_))) {
+            let mut states = self.mod_states.borrow_mut();
+            for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
+                if let crate::pose_mod::PoseModifier::FeetLock(fm) = m {
+                    s.contact = self.feet_contact(fm, clips);
+                    if !s.contact {
+                        s.pin_world = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// FeetLock: верхний активный клип базового слоя внутри окна события
+    /// контакта (сек; wrap лупа — окно, переходящее через конец клипа).
+    fn feet_contact(&self, m: &crate::pose_mod::FeetLockModifier, clips: &[Clip]) -> bool {
+        let Some(l) = self.layers.first() else { return false };
+        let Some(a) = l.controller.active_clips().last() else { return false };
+        let Some(c) = clips.get(a.clip) else { return false };
+        c.events
+            .iter()
+            .any(|e| e.name == m.contact_event && in_contact_window(e.t, e.t_end, a.time))
     }
 
     /// Полный расчёт кадра: слои снизу вверх — очередь слоя даёт локальную
@@ -833,8 +865,32 @@ impl LayeredAnimator {
             for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
                 m.apply(s, &mut merged, skeleton, dt);
             }
+            // Кэш стоп для FeetLock (32b): позиция концевых джойнтов ПОСЛЕ
+            // пост-пасса — берётся resolve_target-ом для захвата пина.
+            if self.modifiers.iter().any(|m| matches!(m, crate::pose_mod::PoseModifier::FeetLock(_))) {
+                let models = skeleton.model_pose(&merged);
+                for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
+                    if let crate::pose_mod::PoseModifier::FeetLock(fm) = m {
+                        s.end_skel = fm
+                            .chain
+                            .last()
+                            .and_then(|&j| models.get(j as usize))
+                            .map(|mm| mm.w_axis.truncate());
+                    }
+                }
+            }
         }
         *out_skin = skeleton.skin_matrices(&merged);
+    }
+}
+
+/// Окно контакта FeetLock: обычный случай t ≤ time ≤ t_end; окно,
+/// переходящее через конец лупа (t_end < t) — time ≥ t или time ≤ t_end.
+fn in_contact_window(t: f32, t_end: f32, time: f32) -> bool {
+    if t <= t_end {
+        time >= t && time <= t_end
+    } else {
+        time >= t || time <= t_end
     }
 }
 
@@ -925,6 +981,56 @@ mod tests {
 
     fn quat_angle_z(q: Quat) -> f32 {
         q.to_euler(glam::EulerRot::ZYX).0
+    }
+
+    /// FeetLock (32b): контакт по окну события на верхнем клипе базы —
+    /// пин захватывается resolve-ом, вне окна сбрасывается.
+    #[test]
+    fn feet_lock_contacts_window_and_pins() {
+        let clip = Clip {
+            name: "walk".into(),
+            duration: 2.0,
+            channels: vec![],
+            events: vec![AnimEvent {
+                name: "шаг".into(),
+                t: 0.5,
+                t_end: 1.0,
+                custom: String::new(),
+            }],
+        };
+        let skel = Skeleton {
+            name: "leg".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["hip".into(), "knee".into(), "foot".into()],
+            rest_local: vec![LocalTransform::default(); 3],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        };
+        let mut anim = LayeredAnimator::new(skel.rest_local.clone());
+        anim.set_modifiers(vec![crate::pose_mod::PoseModifier::FeetLock(
+            crate::pose_mod::FeetLockModifier::new(vec![0, 1, 2], "шаг".into()),
+        )]);
+        anim.play_on(0, 0, 0.0);
+        // Кэш стопы (end_skel) пишет evaluate — как в кадре (extract).
+        let mut skin = Vec::new();
+        anim.evaluate(&[clip.clone()], &skel, &mut skin);
+        // 0.6 сек — внутри окна [0.5..1.0]: пин захвачен (пол Y = 0).
+        anim.update(&[clip.clone()], 0.6);
+        anim.resolve_targets(&Mat4::IDENTITY, |_: u64| None::<Vec3>, |_: Vec3| Some(0.0));
+        assert!(anim.mod_states.borrow()[0].pin_world.is_some(), "пин в контакте");
+        // 1.3 сек — окно кончилось: пин сброшен.
+        anim.update(&[clip.clone()], 0.7);
+        anim.resolve_targets(&Mat4::IDENTITY, |_: u64| None::<Vec3>, |_: Vec3| Some(0.0));
+        assert!(anim.mod_states.borrow()[0].pin_world.is_none(), "пин вне контакта");
+    }
+
+    /// Окно контакта, переходящее через конец лупа (t_end < t).
+    #[test]
+    fn contact_window_wraps_loop() {
+        assert!(in_contact_window(0.5, 1.0, 0.7));
+        assert!(!in_contact_window(0.5, 1.0, 1.3));
+        assert!(in_contact_window(1.8, 0.2, 1.9));
+        assert!(in_contact_window(1.8, 0.2, 0.1));
+        assert!(!in_contact_window(1.8, 0.2, 1.0));
     }
 
     /// Rest-трансформ — единичный (конвенция Default).

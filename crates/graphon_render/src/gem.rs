@@ -105,9 +105,14 @@ const BLOCK_MRPH: u32 = fourcc(b"MRPH");
 /// f32 t, f32 t_end, str custom). Опциональный блок; старые файлы без
 /// него читаются как раньше.
 const BLOCK_EVENT: u32 = fourcc(b"EVNT");
-/// Поз-модификаторы (этап 32a): u32 count, × (u8 kind (0=aim, 1=look),
-/// u32 n, u16 joints[n], f32 forward[3], f32 fade_in, f32 fade_out,
-/// f32 max_rad_s). Цели — runtime, не сериализуются.
+/// Поз-модификаторы (этапы 32a–32b): u32 count, далее по kind:
+/// 0=aim/1=look — u32 n, u16 chain[n], f32 forward[3], f32 fade_in,
+/// f32 fade_out, f32 max_rad_s;
+/// 2=ik — u32 n, u16 chain[3], u8 has_pole, [f32 pole[3]], f32 fade_in,
+/// f32 fade_out;
+/// 3=feet_lock — u32 n, u16 chain[3], str contact_event, f32 floor_offset,
+/// f32 fade_in, f32 fade_out.
+/// Цели/пины — runtime, не сериализуются.
 const BLOCK_MODS: u32 = fourcc(b"MODS");
 
 const ALGO_RAW: u8 = 0;
@@ -1007,9 +1012,9 @@ fn parse_clip(payload: &[u8], joint_count: u32) -> Result<Clip, String> {
     Ok(Clip { name, duration, channels, events: Vec::new() })
 }
 
-/// Разбирает payload блока MODS: поз-модификаторы (этап 32a).
+/// Разбирает payload блока MODS: поз-модификаторы (этапы 32a–32b).
 fn parse_mods(payload: &[u8], joint_count: u32) -> Result<Vec<crate::pose_mod::PoseModifier>, String> {
-    use crate::pose_mod::{AimModifier, PoseModifier};
+    use crate::pose_mod::{AimModifier, FeetLockModifier, PoseModifier, TwoBoneIkModifier};
     let mut r = BinReader::new(payload);
     let count = r.u32()?;
     let mut out = Vec::with_capacity(count as usize);
@@ -1024,44 +1029,89 @@ fn parse_mods(payload: &[u8], joint_count: u32) -> Result<Vec<crate::pose_mod::P
             }
             chain.push(j);
         }
-        let f = r.f32_vec(3)?;
-        let mut m = AimModifier::new(
-            chain,
-            Vec3::from_array(f.try_into().unwrap()),
-        );
-        m.fade_in_speed = r.f32()?;
-        m.fade_out_speed = r.f32()?;
-        m.max_radians_per_sec = r.f32()?;
-        out.push(match kind {
-            0 => PoseModifier::Aim(m),
-            1 => PoseModifier::Look(m),
+        let m = match kind {
+            0 | 1 => {
+                let f = r.f32_vec(3)?;
+                let mut m = AimModifier::new(
+                    chain,
+                    Vec3::from_array(f.try_into().unwrap()),
+                );
+                m.fade_in_speed = r.f32()?;
+                m.fade_out_speed = r.f32()?;
+                m.max_radians_per_sec = r.f32()?;
+                if kind == 0 { PoseModifier::Aim(m) } else { PoseModifier::Look(m) }
+            }
+            2 => {
+                let mut m = TwoBoneIkModifier::new(chain);
+                if r.u8()? != 0 {
+                    m.pole_world = Some(Vec3::from_array(
+                        r.f32_vec(3)?.try_into().unwrap(),
+                    ));
+                }
+                m.fade_in_speed = r.f32()?;
+                m.fade_out_speed = r.f32()?;
+                PoseModifier::TwoBoneIk(m)
+            }
+            3 => {
+                let mut m = FeetLockModifier::new(chain, r.str()?);
+                m.floor_offset = r.f32()?;
+                m.fade_in_speed = r.f32()?;
+                m.fade_out_speed = r.f32()?;
+                PoseModifier::FeetLock(m)
+            }
             _ => return Err(format!("gem: модификатор — неизвестный тип {kind}")),
-        });
+        };
+        out.push(m);
     }
     Ok(out)
 }
 
-/// Payload блока MODS (писатель, этап 32a).
+/// Payload блока MODS (писатель, этапы 32a–32b).
 fn mods_payload(mods: &[crate::pose_mod::PoseModifier]) -> Vec<u8> {
     use crate::pose_mod::PoseModifier;
     let mut w = BinWriter::new();
     w.u32(mods.len() as u32);
     for m in mods {
-        let (kind, aim) = match m {
-            PoseModifier::Aim(a) => (0u8, a),
-            PoseModifier::Look(a) => (1u8, a),
-        };
-        w.u8(kind);
-        w.u32(aim.chain.len() as u32);
-        for &j in &aim.chain {
-            w.u16(j);
+        match m {
+            PoseModifier::Aim(a) => write_aim_mods(&mut w, 0, a),
+            PoseModifier::Look(a) => write_aim_mods(&mut w, 1, a),
+            PoseModifier::TwoBoneIk(k) => {
+                w.u8(2);
+                write_chain(&mut w, &k.chain);
+                w.u8(u8::from(k.pole_world.is_some()));
+                if let Some(p) = k.pole_world {
+                    w.f32s(&p.to_array());
+                }
+                w.f32(k.fade_in_speed);
+                w.f32(k.fade_out_speed);
+            }
+            PoseModifier::FeetLock(f) => {
+                w.u8(3);
+                write_chain(&mut w, &f.chain);
+                w.str(&f.contact_event);
+                w.f32(f.floor_offset);
+                w.f32(f.fade_in_speed);
+                w.f32(f.fade_out_speed);
+            }
         }
-        w.f32s(&aim.forward.to_array());
-        w.f32(aim.fade_in_speed);
-        w.f32(aim.fade_out_speed);
-        w.f32(aim.max_radians_per_sec);
     }
     w.out
+}
+
+fn write_aim_mods(w: &mut BinWriter, kind: u8, aim: &crate::pose_mod::AimModifier) {
+    w.u8(kind);
+    write_chain(w, &aim.chain);
+    w.f32s(&aim.forward.to_array());
+    w.f32(aim.fade_in_speed);
+    w.f32(aim.fade_out_speed);
+    w.f32(aim.max_radians_per_sec);
+}
+
+fn write_chain(w: &mut BinWriter, chain: &[u16]) {
+    w.u32(chain.len() as u32);
+    for &j in chain {
+        w.u16(j);
+    }
 }
 
 /// Разбирает payload блока EVNT: пары (индекс клипа, событие).
@@ -1253,6 +1303,48 @@ mod tests {
             let dot = v[3] * w[3] + v[4] * w[4] + v[5] * w[5];
             assert!(dot > 1.0 - 1e-5, "нормаль {v:?} vs {w:?}, dot={dot}");
         }
+    }
+
+    /// Модификаторы всех четырёх видов проходят .gesk (этапы 32a–32b).
+    #[test]
+    fn skeleton_mods_round_trip() {
+        use crate::pose_mod::{AimModifier, FeetLockModifier, PoseModifier, TwoBoneIkModifier};
+        let skel = Skeleton {
+            name: "sk".into(),
+            parents: vec![-1, 0, 1, 2],
+            names: vec!["a".into(), "b".into(), "c".into(), "d".into()],
+            rest_local: vec![LocalTransform::default(); 4],
+            inverse_binds: vec![Mat4::IDENTITY; 4],
+        };
+        let mut aim = AimModifier::new(vec![0, 1], Vec3::NEG_Z);
+        aim.max_radians_per_sec = 3.5;
+        let mut ik = TwoBoneIkModifier::new(vec![0, 1, 2]);
+        ik.pole_world = Some(Vec3::new(0.0, 1.0, 0.0));
+        let mut feet = FeetLockModifier::new(vec![1, 2, 3], "шаг".into());
+        feet.floor_offset = 0.07;
+        let mods = vec![
+            PoseModifier::Aim(aim),
+            PoseModifier::Look(AimModifier::new(vec![2, 3], Vec3::X)),
+            PoseModifier::TwoBoneIk(ik),
+            PoseModifier::FeetLock(feet),
+        ];
+        let bytes = write_skeleton_bytes_full(&skel, &[], &mods).unwrap();
+        let (skel2, clips2, mods2) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert_eq!(skel2.num_joints(), 4);
+        assert!(clips2.is_empty());
+        assert_eq!(mods2.len(), 4);
+        assert_eq!(mods2[0].chain(), &[0u16, 1][..]);
+        let PoseModifier::Aim(a) = &mods2[0] else { panic!("не aim") };
+        assert_eq!(a.forward, Vec3::NEG_Z);
+        assert!((a.max_radians_per_sec - 3.5).abs() < 1e-6);
+        let PoseModifier::Look(l) = &mods2[1] else { panic!("не look") };
+        assert_eq!(l.forward, Vec3::X);
+        let PoseModifier::TwoBoneIk(k) = &mods2[2] else { panic!("не ik") };
+        assert_eq!(k.chain, vec![0, 1, 2]);
+        assert_eq!(k.pole_world, Some(Vec3::new(0.0, 1.0, 0.0)));
+        let PoseModifier::FeetLock(f) = &mods2[3] else { panic!("не feet_lock") };
+        assert_eq!(f.contact_event, "шаг");
+        assert!((f.floor_offset - 0.07).abs() < 1e-6);
     }
 
     #[test]

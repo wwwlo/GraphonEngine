@@ -166,6 +166,8 @@ pub enum BgNodeKind {
     SetAimTarget,
     /// Цель взгляда аниматора своей сущности (look-цепочка, этап 32a).
     SetLookTarget,
+    /// Цель two-bone IK своей сущности (цепочки из sidecar `ik:`, 32b).
+    SetIkTarget,
 
     // ── Данные ──
     ConstantScalar { value: f32 },
@@ -219,6 +221,7 @@ impl BgNodeKind {
             BgNodeKind::SetLayerWeight => "Вес слоя",
             BgNodeKind::SetAimTarget => "Цель прицела",
             BgNodeKind::SetLookTarget => "Цель взгляда",
+            BgNodeKind::SetIkTarget => "Цель IK",
             BgNodeKind::ConstantScalar { .. } => "Число",
             BgNodeKind::ConstantBool { .. } => "Истина/ложь",
             BgNodeKind::ConstantVec3 { .. } => "Вектор",
@@ -274,7 +277,7 @@ impl BgNodeKind {
             data_in("вес", BgValue::F32(1.0)),
             data_in("цель", BgValue::Entity(0)),
         ];
-        const AIM_TARGET: &[BgPort] = &[
+        const TARGET_PORTS: &[BgPort] = &[
             EXEC_IN,
             data_in("вкл", BgValue::Bool(true)),
             data_in("на кого", BgValue::Entity(0)),
@@ -304,7 +307,8 @@ impl BgNodeKind {
             BgNodeKind::PlayAnim => PLAY_ANIM,
             BgNodeKind::StopAnim => STOP_ANIM,
             BgNodeKind::SetLayerWeight => LAYER_WEIGHT,
-            BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget => AIM_TARGET,
+            BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
+            | BgNodeKind::SetIkTarget => TARGET_PORTS,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
             | BgNodeKind::ConstantVec3 { .. } | BgNodeKind::GetVar { .. }
             | BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
@@ -347,7 +351,8 @@ impl BgNodeKind {
             | BgNodeKind::SetVar { .. } | BgNodeKind::Log { .. }
             | BgNodeKind::PlayAnim | BgNodeKind::StopAnim
             | BgNodeKind::SetLayerWeight
-            | BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget => NEXT,
+            | BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
+            | BgNodeKind::SetIkTarget => NEXT,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::GetVar { .. }
             | BgNodeKind::DeltaTime | BgNodeKind::Time => F32_VAL,
             BgNodeKind::ConstantBool { .. } => BOOL_VAL,
@@ -926,6 +931,13 @@ fn exec_node(
             let at = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
             world
                 .bg_set_look_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
+            next!();
+        }
+        BgNodeKind::SetIkTarget => {
+            let on = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
+            let at = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            world
+                .bg_set_ik_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
             next!();
         }
     }

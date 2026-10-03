@@ -145,6 +145,21 @@ pub(crate) fn apply_event_sidecar(
         max_rad_s: Option<f32>,
     }
     #[derive(Deserialize)]
+    struct SidecarIk {
+        chain: Vec<String>,
+        pole: Option<[f32; 3]>,
+        fade_in: Option<f32>,
+        fade_out: Option<f32>,
+    }
+    #[derive(Deserialize)]
+    struct SidecarFeet {
+        chain: Vec<String>,
+        contact: String,
+        floor_offset: Option<f32>,
+        fade_in: Option<f32>,
+        fade_out: Option<f32>,
+    }
+    #[derive(Deserialize)]
     struct Sidecar {
         #[serde(default)]
         clips: std::collections::BTreeMap<String, Vec<SidecarEvent>>,
@@ -152,6 +167,10 @@ pub(crate) fn apply_event_sidecar(
         aim: Option<SidecarAim>,
         #[serde(default)]
         look: Option<SidecarAim>,
+        #[serde(default)]
+        ik: Vec<SidecarIk>,
+        #[serde(default)]
+        feet_lock: Vec<SidecarFeet>,
     }
 
     let sidecar_path = source.with_extension("anim.yaml");
@@ -184,21 +203,27 @@ pub(crate) fn apply_event_sidecar(
         log::info!("gem: {} — {applied} событий в клипы", sidecar_path.display());
     }
 
-    // Цепочки aim/look: имена → индексы джойнтов скелета.
+    // Цепочки aim/look/ik/feet_lock: имена → индексы джойнтов скелета.
+    let resolve_chain = |names: &[String]| -> Vec<u16> {
+        names
+            .iter()
+            .filter_map(|name| match skeleton.joint_index_of(name) {
+                Some(i) => Some(i as u16),
+                None => {
+                    log::warn!(
+                        "gem: {} — джойнт «{name}» не найден в скелете «{}»",
+                        sidecar_path.display(),
+                        skeleton.name
+                    );
+                    None
+                }
+            })
+            .collect()
+    };
     let mut modifiers = Vec::new();
     for (section, aim) in [("aim", parsed.aim), ("look", parsed.look)] {
         let Some(aim) = aim else { continue };
-        let mut chain = Vec::with_capacity(aim.chain.len());
-        for name in &aim.chain {
-            match skeleton.joint_index_of(name) {
-                Some(i) => chain.push(i as u16),
-                None => log::warn!(
-                    "gem: {} — джойнт «{name}» ({section}) не найден в скелете «{}»",
-                    sidecar_path.display(),
-                    skeleton.name
-                ),
-            }
-        }
+        let chain = resolve_chain(&aim.chain);
         if chain.is_empty() {
             continue;
         }
@@ -222,6 +247,43 @@ pub(crate) fn apply_event_sidecar(
             graphon_render::pose_mod::PoseModifier::Look(m)
         };
         modifiers.push(kind);
+    }
+    // Two-bone IK (32b): цель — скрипты (SetIkTarget), полюс — авторский.
+    for ik in &parsed.ik {
+        let chain = resolve_chain(&ik.chain);
+        if chain.is_empty() {
+            continue;
+        }
+        let mut m = graphon_render::pose_mod::TwoBoneIkModifier::new(chain);
+        if let Some(p) = ik.pole {
+            m.pole_world = Some(glam::Vec3::from_array(p));
+        }
+        if let Some(v) = ik.fade_in {
+            m.fade_in_speed = v;
+        }
+        if let Some(v) = ik.fade_out {
+            m.fade_out_speed = v;
+        }
+        modifiers.push(graphon_render::pose_mod::PoseModifier::TwoBoneIk(m));
+    }
+    // FeetLock (32b): окно контакта — событие `contact` клипа.
+    for feet in &parsed.feet_lock {
+        let chain = resolve_chain(&feet.chain);
+        if chain.is_empty() {
+            continue;
+        }
+        let mut m =
+            graphon_render::pose_mod::FeetLockModifier::new(chain, feet.contact.clone());
+        if let Some(v) = feet.floor_offset {
+            m.floor_offset = v;
+        }
+        if let Some(v) = feet.fade_in {
+            m.fade_in_speed = v;
+        }
+        if let Some(v) = feet.fade_out {
+            m.fade_out_speed = v;
+        }
+        modifiers.push(graphon_render::pose_mod::PoseModifier::FeetLock(m));
     }
     modifiers
 }
@@ -571,6 +633,50 @@ mod tests {
         assert_eq!(mods.len(), 1);
         assert_eq!(mods[0].chain(), &[0u16, 1][..]); // «nope» отброшен
         assert!(matches!(mods[0], graphon_render::pose_mod::PoseModifier::Aim(_)));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Секции ik/feet_lock: цепочки резолвятся по скелету, поля читаются
+    /// (32b).
+    #[test]
+    fn sidecar_ik_and_feet_lock_parse() {
+        let dir = std::env::temp_dir().join(format!("ge_ik_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("walker.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        std::fs::write(
+            dir.join("walker.anim.yaml"),
+            "ik:\n  - chain: [hand_a, hand_b, nope]\n    pole: [0, 1, 0]\nfeet_lock:\n  - chain: [leg_a, leg_b]\n    contact: \"шаг\"\n    floor_offset: 0.09\n",
+        )
+        .unwrap();
+        let skel = graphon_render::anim::Skeleton {
+            name: "walker".into(),
+            parents: vec![-1, 0, 1, 2],
+            names: vec![
+                "hand_a".into(),
+                "hand_b".into(),
+                "leg_a".into(),
+                "leg_b".into(),
+            ],
+            rest_local: vec![Default::default(); 4],
+            inverse_binds: vec![glam::Mat4::IDENTITY; 4],
+        };
+        let mut clips = vec![];
+        let mods = apply_event_sidecar(&source, &skel, &mut clips);
+        assert_eq!(mods.len(), 2);
+        assert!(matches!(
+            &mods[0],
+            graphon_render::pose_mod::PoseModifier::TwoBoneIk(k)
+                if k.chain == vec![0, 1] && k.pole_world == Some(glam::Vec3::Y)
+        ));
+        assert!(matches!(
+            &mods[1],
+            graphon_render::pose_mod::PoseModifier::FeetLock(f)
+                if f.chain == vec![2, 3]
+                    && f.contact_event == "шаг"
+                    && (f.floor_offset - 0.09).abs() < 1e-6
+        ));
 
         std::fs::remove_dir_all(&dir).ok();
     }

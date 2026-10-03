@@ -244,6 +244,12 @@ impl MeshLibrary {
             .unwrap_or_else(|| panic!("mesh {id:?} вне библиотеки ({} мешей)", self.assets.len()))
     }
 
+    /// Тихий вариант `asset`: None вместо паники (рейкасты мира ходят по
+    /// всем инстансам — битый/удалённый хэндл не должен ронять кадр).
+    pub fn try_asset(&self, id: MeshId) -> Option<&MeshAsset> {
+        self.assets.get(id.0 as usize)
+    }
+
     /// Имя по хэндлу (для сохранения сцены и панелей).
     pub fn name_of(&self, id: MeshId) -> &str {
         &self.asset(id).name

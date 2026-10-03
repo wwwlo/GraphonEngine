@@ -138,6 +138,32 @@ impl World {
         }
     }
 
+    /// Цель two-bone IK инстанса — точка в координатах мира; None —
+    /// плавный отвод. Применяется всем IK-модификаторам. (32b)
+    pub fn set_ik_target(&mut self, instance: usize, target: Option<Vec3>) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        for m in &mut a.controller.modifiers {
+            if matches!(m, graphon_render::pose_mod::PoseModifier::TwoBoneIk(_)) {
+                m.set_target_world(target);
+            }
+        }
+    }
+
+    /// Цель-сущность для two-bone IK (движущиеся цели — оружие, поручень).
+    /// None — сброс. (32b)
+    pub fn set_ik_target_entity(&mut self, instance: usize, entity: Option<u64>) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        for m in &mut a.controller.modifiers {
+            if matches!(m, graphon_render::pose_mod::PoseModifier::TwoBoneIk(_)) {
+                m.set_target_entity(entity);
+            }
+        }
+    }
+
     /// Текущий плейбек как стартовые слои сцены (Ctrl+S, этап 31c): на
     /// каждом слое с играющими клипами — верхний по весу. Нет аниматора
     /// или ничего не играет — None (при загрузке сработает автоплей).
