@@ -585,6 +585,28 @@ impl World {
         }
     }
 
+    /// Телепорт сущности в точку (SetPosition; масштаб — 1: trs-пересборка).
+    pub(crate) fn bg_set_position(&mut self, id: u64, pos: Vec3) {
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
+        let rot = decompose_trs_of(&o.instance.transform);
+        let m = trs(pos, rot, Vec3::ONE);
+        o.instance.prev_transform = o.instance.transform;
+        o.local = m;
+        o.instance.transform = m;
+    }
+
+    /// Поза игровой камеры «смотреть из точки на цель» (CameraLookAt; та же
+    /// математика, что у FollowCamera). Пишет play_cam немедленно — тик
+    /// скриптов идёт после fly-обновления камеры и до extract.
+    pub(crate) fn bg_camera_look_at(&mut self, eye: Vec3, target: Vec3) {
+        let dir = (target - eye).normalize_or_zero();
+        self.play_cam = PlayCamera {
+            pos: eye,
+            yaw: dir.z.atan2(dir.x),
+            pitch: dir.y.clamp(-1.0, 1.0).asin(),
+        };
+    }
+
     // ─── API анимации из скриптов (этап 31c): клип — индекс в списке
     // окна «Анимация», слой — 0 (база)..3; без аниматора — no-op ────
 

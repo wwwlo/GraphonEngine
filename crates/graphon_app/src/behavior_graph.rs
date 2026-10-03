@@ -158,6 +158,11 @@ pub enum BgNodeKind {
     Rotate,
     /// Включить/выключить сущность (глаз «Иерархии»; скрытая не тикается).
     SetEnabled,
+    /// Телепорт сущности в точку (34b; масштаб — 1, поворот сохраняется).
+    SetPosition,
+    /// Поставить игровую камеру «смотреть из точки на цель» (34b; та же
+    /// математика, что у FollowCamera).
+    CameraLookAt,
     /// Заспавнить простой объект (процедурный меш; позиция без входа —
     /// позиция сущности).
     SpawnObject { mesh: String },
@@ -267,6 +272,8 @@ impl BgNodeKind {
             BgNodeKind::Translate => "Сдвиг",
             BgNodeKind::Rotate => "Поворот",
             BgNodeKind::SetEnabled => "Включить/выключить",
+            BgNodeKind::SetPosition => "Позиция ←",
+            BgNodeKind::CameraLookAt => "Камера: смотреть на",
             BgNodeKind::SpawnObject { .. } => "Заспавнить объект",
             BgNodeKind::Destroy => "Удалить",
             BgNodeKind::SetVar { .. } => "Переменной ←",
@@ -328,6 +335,16 @@ impl BgNodeKind {
             EXEC_IN,
             data_in("включить", BgValue::Bool(true)),
             data_in("цель", BgValue::Entity(0)),
+        ];
+        const SET_POS: &[BgPort] = &[
+            EXEC_IN,
+            data_in("куда", BgValue::Vec3([0.0; 3])),
+            data_in("цель", BgValue::Entity(0)),
+        ];
+        const LOOK_AT: &[BgPort] = &[
+            EXEC_IN,
+            data_in("откуда", BgValue::Vec3([0.0; 3])),
+            data_in("на что", BgValue::Vec3([0.0; 3])),
         ];
         const SPAWN: &[BgPort] = &[EXEC_IN, data_in("позиция", BgValue::Vec3([0.0; 3]))];
         const DESTROY: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
@@ -422,6 +439,8 @@ impl BgNodeKind {
             BgNodeKind::Translate => TRANSLATE,
             BgNodeKind::Rotate => ROTATE,
             BgNodeKind::SetEnabled => SET_ENABLED,
+            BgNodeKind::SetPosition => SET_POS,
+            BgNodeKind::CameraLookAt => LOOK_AT,
             BgNodeKind::SpawnObject { .. } => SPAWN,
             BgNodeKind::Destroy => DESTROY,
             BgNodeKind::SetVar { .. } => SET_VAR,
@@ -485,6 +504,7 @@ impl BgNodeKind {
             BgNodeKind::Sequence => SEQ,
             BgNodeKind::Delay { .. } => DELAY,
             BgNodeKind::Translate | BgNodeKind::Rotate | BgNodeKind::SetEnabled
+            | BgNodeKind::SetPosition | BgNodeKind::CameraLookAt
             | BgNodeKind::SpawnObject { .. } | BgNodeKind::Destroy
             | BgNodeKind::SetVar { .. } | BgNodeKind::SetVarVec3 { .. } | BgNodeKind::Log { .. }
             | BgNodeKind::PlayAnim | BgNodeKind::StopAnim
@@ -1094,6 +1114,24 @@ fn exec_node(
             world.bg_set_enabled(if target == 0 { self_id } else { target }, value);
             next!();
         }
+        BgNodeKind::SetPosition => {
+            let pos = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
+            world.bg_set_position(
+                if target == 0 { self_id } else { target },
+                glam::vec3(pos[0], pos[1], pos[2]),
+            );
+            next!();
+        }
+        BgNodeKind::CameraLookAt => {
+            let eye = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let at = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 2);
+            world.bg_camera_look_at(
+                glam::vec3(eye[0], eye[1], eye[2]),
+                glam::vec3(at[0], at[1], at[2]),
+            );
+            next!();
+        }
         BgNodeKind::SpawnObject { mesh } => {
             // Позиция без входа — позиция сущности.
             let pos = if plan.incoming_data.contains_key(&(node_id, 1)) {
@@ -1671,6 +1709,8 @@ mod tests {
             BgNodeKind::Translate,
             BgNodeKind::Rotate,
             BgNodeKind::SetEnabled,
+            BgNodeKind::SetPosition,
+            BgNodeKind::CameraLookAt,
             BgNodeKind::SpawnObject { mesh: "cube:1".into() },
             BgNodeKind::Destroy,
             BgNodeKind::SetVar { var: "x".into() },
@@ -1866,6 +1906,45 @@ mod tests {
     /// Трансформ подопытного (он в хвосте instances — демо-сцена впереди).
     fn obj_transform(world: &World, id: u64) -> glam::Mat4 {
         world.instances.iter().find(|o| o.id == id).unwrap().instance.transform
+    }
+
+    /// SetPosition телепортирует сущность; CameraLookAt ставит позу
+    /// игровой камеры (34b).
+    #[test]
+    fn set_position_and_camera_look_at() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("телепорт");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::SetPosition),
+            n(3, 160.0, 160.0, BgNodeKind::ConstantVec3 { value: [1.0, 2.0, 3.0] }),
+            n(4, 360.0, 0.0, BgNodeKind::CameraLookAt),
+            n(5, 360.0, 160.0, BgNodeKind::ConstantVec3 { value: [0.0, 3.0, -5.0] }),
+            n(6, 360.0, 300.0, BgNodeKind::ConstantVec3 { value: [0.0, 0.0, 0.0] }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0),
+            e(3, 0, 2, 1),
+            e(2, 0, 4, 0),
+            e(5, 0, 4, 1), // откуда
+            e(6, 0, 4, 2), // на что
+        ];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        assert_eq!(world.bg_self_pos(id).unwrap(), glam::vec3(1.0, 2.0, 3.0));
+        // Камера из (0,3,-5) смотрит в начало координат.
+        assert_eq!(world.play_cam.pos, glam::vec3(0.0, 3.0, -5.0));
+        let dir = (glam::Vec3::ZERO - glam::vec3(0.0, 3.0, -5.0)).normalize_or_zero();
+        assert!((world.play_cam.yaw - dir.z.atan2(dir.x)).abs() < 1e-5, "yaw");
+        assert!(
+            (world.play_cam.pitch - dir.y.clamp(-1.0, 1.0).asin()).abs() < 1e-5,
+            "pitch"
+        );
+        // Одноразовость OnStart: второй тик ничего не меняет.
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        assert_eq!(world.bg_self_pos(id).unwrap(), glam::vec3(1.0, 2.0, 3.0));
     }
 
     /// Delay откладывает продолжение на игровое время.

@@ -396,6 +396,8 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::Translate,
                 BgNodeKind::Rotate,
                 BgNodeKind::SetEnabled,
+                BgNodeKind::SetPosition,
+                BgNodeKind::CameraLookAt,
                 BgNodeKind::SpawnObject { mesh: "procedural:cube".to_string() },
                 BgNodeKind::Destroy,
                 BgNodeKind::PlayAnim,
