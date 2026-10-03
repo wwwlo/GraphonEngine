@@ -552,6 +552,14 @@ pub struct LayeredAnimator {
     pending: Vec<PendingStart>,
     /// События последнего шага `update` (шина мира).
     frame_events: Vec<AnimEventFired>,
+    /// Поз-модификаторы (этап 32a): aim/look/IK — пост-пасс в evaluate.
+    pub modifiers: Vec<crate::pose_mod::PoseModifier>,
+    /// Состояния модификаторов, параллельно `modifiers` (сглаживание —
+    /// [`crate::pose_mod::AimState`]). RefCell — evaluate остаётся `&self`
+    /// (extract — чистый снапшот); аниматор живёт в мире на главном потоке.
+    mod_states: std::cell::RefCell<Vec<crate::pose_mod::AimState>>,
+    /// Шаг кадра из последнего `update` (модификаторам нужен dt в evaluate).
+    last_dt: f32,
 }
 
 impl LayeredAnimator {
@@ -566,6 +574,28 @@ impl LayeredAnimator {
             rest,
             pending: Vec::new(),
             frame_events: Vec::new(),
+            modifiers: Vec::new(),
+            mod_states: std::cell::RefCell::new(Vec::new()),
+            last_dt: 0.0,
+        }
+    }
+
+    /// Заменяет набор модификаторов (загрузка скин-ассета) и заводит им
+    /// чистые состояния сглаживания.
+    pub fn set_modifiers(&mut self, mods: Vec<crate::pose_mod::PoseModifier>) {
+        self.mod_states = std::cell::RefCell::new(vec![
+            crate::pose_mod::AimState::default();
+            mods.len()
+        ]);
+        self.modifiers = mods;
+    }
+
+    /// Конверсия целей модификаторов в пространство скелета + резолв
+    /// целей-сущностей. Мир зовёт каждый кадр из update.
+    pub fn resolve_targets(&self, world_inv: &Mat4, entity_pos: impl Fn(u64) -> Option<Vec3>) {
+        let mut states = self.mod_states.borrow_mut();
+        for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
+            m.resolve_target(s, world_inv, &entity_pos);
         }
     }
 
@@ -680,6 +710,7 @@ impl LayeredAnimator {
 
     /// Шаг всех слоёв + сработка отложенных стартов.
     pub fn update(&mut self, clips: &[Clip], dt: f32) {
+        self.last_dt = dt;
         // Опорные клипы отложенных стартов: верхний активный клип слоя,
         // время до шага (нормированное) — для детекта пересечения фазы.
         let refs: Vec<(usize, Option<(usize, f32, f32)>)> = self
@@ -764,7 +795,8 @@ impl LayeredAnimator {
 
     /// Полный расчёт кадра: слои снизу вверх — очередь слоя даёт локальную
     /// позу (нормированный бленд своих клипов), слияние по покрытию слоя
-    /// (объединение джойнтов его играющих клипов).
+    /// (объединение джойнтов его играющих клипов), затем поз-модификаторы
+    /// (aim/look — этап 32a) и палитра.
     pub fn evaluate(&self, clips: &[Clip], skeleton: &Skeleton, out_skin: &mut Vec<Mat4>) {
         let n = skeleton.num_joints();
         let mut merged = self.rest.clone();
@@ -792,6 +824,14 @@ impl LayeredAnimator {
                         merged[j] = add_local(merged[j], rest_n[j], pose[j], w);
                     }
                 }
+            }
+        }
+        // Пост-пасс поз-модификаторов (32a): после бленда, до палитры.
+        if !self.modifiers.is_empty() {
+            let dt = self.last_dt;
+            let mut states = self.mod_states.borrow_mut();
+            for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
+                m.apply(s, &mut merged, skeleton, dt);
             }
         }
         *out_skin = skeleton.skin_matrices(&merged);

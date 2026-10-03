@@ -105,6 +105,10 @@ const BLOCK_MRPH: u32 = fourcc(b"MRPH");
 /// f32 t, f32 t_end, str custom). Опциональный блок; старые файлы без
 /// него читаются как раньше.
 const BLOCK_EVENT: u32 = fourcc(b"EVNT");
+/// Поз-модификаторы (этап 32a): u32 count, × (u8 kind (0=aim, 1=look),
+/// u32 n, u16 joints[n], f32 forward[3], f32 fade_in, f32 fade_out,
+/// f32 max_rad_s). Цели — runtime, не сериализуются.
+const BLOCK_MODS: u32 = fourcc(b"MODS");
 
 const ALGO_RAW: u8 = 0;
 const ALGO_LZ4: u8 = 1;
@@ -479,7 +483,17 @@ fn clip_payload(clip: &Clip) -> Vec<u8> {
 }
 
 /// Пишет `.gesk` (скелет + клипы) в байты.
+/// Пишет `.gesk` (скелет + клипы, без модификаторов) в байты.
 pub fn write_skeleton_bytes(skel: &Skeleton, clips: &[Clip]) -> Result<Vec<u8>, String> {
+    write_skeleton_bytes_full(skel, clips, &[])
+}
+
+/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a).
+pub fn write_skeleton_bytes_full(
+    skel: &Skeleton,
+    clips: &[Clip],
+    mods: &[crate::pose_mod::PoseModifier],
+) -> Result<Vec<u8>, String> {
     let n = skel.num_joints();
     if n > MAX_JOINTS {
         return Err(format!(
@@ -524,6 +538,10 @@ pub fn write_skeleton_bytes(skel: &Skeleton, clips: &[Clip]) -> Result<Vec<u8>, 
     if clips.iter().any(|c| !c.events.is_empty()) {
         blocks.push(prepare_block(BLOCK_EVENT, &events_payload(clips)));
     }
+    // Поз-модификаторы одним опциональным блоком (этап 32a).
+    if !mods.is_empty() {
+        blocks.push(prepare_block(BLOCK_MODS, &mods_payload(mods)));
+    }
 
     let mut w = BinWriter::new();
     w.u32(GESK_MAGIC);
@@ -547,7 +565,17 @@ pub fn write_skeleton_bytes(skel: &Skeleton, clips: &[Clip]) -> Result<Vec<u8>, 
 
 /// Пишет `.gesk` на диск.
 pub fn write_skeleton(path: &Path, skel: &Skeleton, clips: &[Clip]) -> Result<(), String> {
-    let bytes = write_skeleton_bytes(skel, clips)?;
+    write_skeleton_full(path, skel, clips, &[])
+}
+
+/// Полный вариант на диск: + поз-модификаторы (этап 32a).
+pub fn write_skeleton_full(
+    path: &Path,
+    skel: &Skeleton,
+    clips: &[Clip],
+    mods: &[crate::pose_mod::PoseModifier],
+) -> Result<(), String> {
+    let bytes = write_skeleton_bytes_full(skel, clips, mods)?;
     std::fs::write(path, bytes)
         .map_err(|e| format!("gem: не удалось записать {}: {e}", path.display()))
 }
@@ -979,6 +1007,63 @@ fn parse_clip(payload: &[u8], joint_count: u32) -> Result<Clip, String> {
     Ok(Clip { name, duration, channels, events: Vec::new() })
 }
 
+/// Разбирает payload блока MODS: поз-модификаторы (этап 32a).
+fn parse_mods(payload: &[u8], joint_count: u32) -> Result<Vec<crate::pose_mod::PoseModifier>, String> {
+    use crate::pose_mod::{AimModifier, PoseModifier};
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let kind = r.u8()?;
+        let n = r.u32()? as usize;
+        let mut chain = Vec::with_capacity(n);
+        for _ in 0..n {
+            let j = r.u16()?;
+            if j as u32 >= joint_count {
+                return Err(format!("gem: модификатор — джойнт {j} из {joint_count}"));
+            }
+            chain.push(j);
+        }
+        let f = r.f32_vec(3)?;
+        let mut m = AimModifier::new(
+            chain,
+            Vec3::from_array(f.try_into().unwrap()),
+        );
+        m.fade_in_speed = r.f32()?;
+        m.fade_out_speed = r.f32()?;
+        m.max_radians_per_sec = r.f32()?;
+        out.push(match kind {
+            0 => PoseModifier::Aim(m),
+            1 => PoseModifier::Look(m),
+            _ => return Err(format!("gem: модификатор — неизвестный тип {kind}")),
+        });
+    }
+    Ok(out)
+}
+
+/// Payload блока MODS (писатель, этап 32a).
+fn mods_payload(mods: &[crate::pose_mod::PoseModifier]) -> Vec<u8> {
+    use crate::pose_mod::PoseModifier;
+    let mut w = BinWriter::new();
+    w.u32(mods.len() as u32);
+    for m in mods {
+        let (kind, aim) = match m {
+            PoseModifier::Aim(a) => (0u8, a),
+            PoseModifier::Look(a) => (1u8, a),
+        };
+        w.u8(kind);
+        w.u32(aim.chain.len() as u32);
+        for &j in &aim.chain {
+            w.u16(j);
+        }
+        w.f32s(&aim.forward.to_array());
+        w.f32(aim.fade_in_speed);
+        w.f32(aim.fade_out_speed);
+        w.f32(aim.max_radians_per_sec);
+    }
+    w.out
+}
+
 /// Разбирает payload блока EVNT: пары (индекс клипа, событие).
 fn parse_events(payload: &[u8], clip_count: u32) -> Result<Vec<(u32, AnimEvent)>, String> {
     let mut r = BinReader::new(payload);
@@ -1018,8 +1103,16 @@ fn events_payload(clips: &[Clip]) -> Vec<u8> {
     w.out
 }
 
-/// Читает `.gesk` из байтов: скелет + клипы.
+/// Читает `.gesk` из байтов: скелет + клипы (без модификаторов).
 pub fn read_skeleton_bytes(data: &[u8]) -> Result<(Skeleton, Vec<Clip>), String> {
+    let (skeleton, clips, _) = read_skeleton_bytes_full(data)?;
+    Ok((skeleton, clips))
+}
+
+/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a).
+pub fn read_skeleton_bytes_full(
+    data: &[u8],
+) -> Result<(Skeleton, Vec<Clip>, Vec<crate::pose_mod::PoseModifier>), String> {
     let mut r = BinReader::new(data);
     read_magic_and_version(&mut r, GESK_MAGIC, "gesk")?;
     let flags = r.u32()?;
@@ -1093,15 +1186,32 @@ pub fn read_skeleton_bytes(data: &[u8]) -> Result<(Skeleton, Vec<Clip>), String>
             clips[clip_index as usize].events.push(ev);
         }
     }
+    // Поз-модификаторы (32a): опциональный блок.
+    let mut modifiers = Vec::new();
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_MODS) {
+        modifiers.extend(parse_mods(&block_bytes(data, e)?, joint_count)?);
+    }
 
-    Ok((Skeleton { name, parents, names, rest_local, inverse_binds }, clips))
+    Ok((
+        Skeleton { name, parents, names, rest_local, inverse_binds },
+        clips,
+        modifiers,
+    ))
 }
 
 /// Читает `.gesk` с диска.
 pub fn read_skeleton(path: &Path) -> Result<(Skeleton, Vec<Clip>), String> {
+    let (skeleton, clips, _) = read_skeleton_full(path)?;
+    Ok((skeleton, clips))
+}
+
+/// Полный вариант с диска: + поз-модификаторы (этап 32a).
+pub fn read_skeleton_full(
+    path: &Path,
+) -> Result<(Skeleton, Vec<Clip>, Vec<crate::pose_mod::PoseModifier>), String> {
     let data = std::fs::read(path)
         .map_err(|e| format!("gem: не удалось прочитать {}: {e}", path.display()))?;
-    read_skeleton_bytes(&data).map_err(|e| format!("{}: {e}", path.display()))
+    read_skeleton_bytes_full(&data).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]

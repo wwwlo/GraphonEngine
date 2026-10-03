@@ -82,14 +82,16 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
                     .unwrap_or(Path::new("."))
                     .join(&parts.skeleton_path)
             };
-            let (skeleton, clips) = graphon_render::gem::read_skeleton(&gesk).map_err(|e| {
-                format!(".gem {}: скелет {}: {e}", path.display(), gesk.display())
-            })?;
+            let (skeleton, clips, modifiers) =
+                graphon_render::gem::read_skeleton_full(&gesk).map_err(|e| {
+                    format!(".gem {}: скелет {}: {e}", path.display(), gesk.display())
+                })?;
             Some(SkinAsset {
                 joints: parts.joints,
                 weights: parts.weights,
                 skeleton: std::sync::Arc::new(skeleton),
                 clips: std::sync::Arc::new(clips),
+                modifiers,
             })
         }
     };
@@ -101,19 +103,29 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
     })
 }
 
-/// События клипов из sidecar `<stem>.anim.yaml` рядом с ИСТОЧНИКОМ
-/// (этап 31b). Формат:
+/// События и поз-модификаторы из sidecar `<stem>.anim.yaml` рядом с
+/// ИСТОЧНИКОМ (этапы 31b/32a). Формат:
 ///
 /// ```yaml
 /// clips:
 ///   Run:
 ///     - { name: шаг, t: 0.25, t_end: 0.4, custom: footstep.wav }
+/// aim:
+///   chain: [Spine2, Spine1]
+///   forward: [1, 0, 0]        # ось «взгляда» последнего джойнта (дефолт -Z)
+/// look:
+///   chain: [Neck, Head]
 /// ```
 ///
-/// Sidecar переживает реимпорты (конверсия его не трогает) и вшивается в
-/// .gesk блоком EVNT. Файла нет — no-op; битый yaml — warn и no-op
-/// (конверсия не срывается).
-pub(crate) fn apply_event_sidecar(source: &Path, clips: &mut [graphon_render::anim::Clip]) {
+/// Sidecar переживает реимпорты (конверсия его не трогает); события вшиваются
+/// в .gesk блоком EVNT, модификаторы — блоком MODS. Имена джойнтов цепочек
+/// резолвятся по скелету (не найдено — warn, модификатор пропущен). Файла
+/// нет — no-op; битый yaml — warn и no-op (конверсия не срывается).
+pub(crate) fn apply_event_sidecar(
+    source: &Path,
+    skeleton: &graphon_render::anim::Skeleton,
+    clips: &mut [graphon_render::anim::Clip],
+) -> Vec<graphon_render::pose_mod::PoseModifier> {
     use serde::Deserialize;
 
     #[derive(Deserialize)]
@@ -125,20 +137,32 @@ pub(crate) fn apply_event_sidecar(source: &Path, clips: &mut [graphon_render::an
         custom: String,
     }
     #[derive(Deserialize)]
+    struct SidecarAim {
+        chain: Vec<String>,
+        forward: Option<[f32; 3]>,
+        fade_in: Option<f32>,
+        fade_out: Option<f32>,
+        max_rad_s: Option<f32>,
+    }
+    #[derive(Deserialize)]
     struct Sidecar {
         #[serde(default)]
         clips: std::collections::BTreeMap<String, Vec<SidecarEvent>>,
+        #[serde(default)]
+        aim: Option<SidecarAim>,
+        #[serde(default)]
+        look: Option<SidecarAim>,
     }
 
     let sidecar_path = source.with_extension("anim.yaml");
     let Ok(text) = std::fs::read_to_string(&sidecar_path) else {
-        return;
+        return Vec::new();
     };
     let parsed: Sidecar = match serde_yaml_ng::from_str(&text) {
         Ok(p) => p,
         Err(e) => {
             log::warn!("gem: {} — sidecar событий не прочитан: {e}", sidecar_path.display());
-            return;
+            return Vec::new();
         }
     };
     let mut applied = 0usize;
@@ -159,6 +183,47 @@ pub(crate) fn apply_event_sidecar(source: &Path, clips: &mut [graphon_render::an
     if applied > 0 {
         log::info!("gem: {} — {applied} событий в клипы", sidecar_path.display());
     }
+
+    // Цепочки aim/look: имена → индексы джойнтов скелета.
+    let mut modifiers = Vec::new();
+    for (section, aim) in [("aim", parsed.aim), ("look", parsed.look)] {
+        let Some(aim) = aim else { continue };
+        let mut chain = Vec::with_capacity(aim.chain.len());
+        for name in &aim.chain {
+            match skeleton.joint_index_of(name) {
+                Some(i) => chain.push(i as u16),
+                None => log::warn!(
+                    "gem: {} — джойнт «{name}» ({section}) не найден в скелете «{}»",
+                    sidecar_path.display(),
+                    skeleton.name
+                ),
+            }
+        }
+        if chain.is_empty() {
+            continue;
+        }
+        let forward = aim
+            .forward
+            .map(glam::Vec3::from_array)
+            .unwrap_or(glam::Vec3::NEG_Z);
+        let mut m = graphon_render::pose_mod::AimModifier::new(chain, forward);
+        if let Some(v) = aim.fade_in {
+            m.fade_in_speed = v;
+        }
+        if let Some(v) = aim.fade_out {
+            m.fade_out_speed = v;
+        }
+        if let Some(v) = aim.max_rad_s {
+            m.max_radians_per_sec = v;
+        }
+        let kind = if section == "aim" {
+            graphon_render::pose_mod::PoseModifier::Aim(m)
+        } else {
+            graphon_render::pose_mod::PoseModifier::Look(m)
+        };
+        modifiers.push(kind);
+    }
+    modifiers
 }
 
 /// Конвертирует ВСЕ меши glTF-файла в `.gem` (+ `.gesk` на скелет) и
@@ -212,12 +277,13 @@ fn convert_all(
             }
         };
         let Some((cpu, mut skin, morphs)) = loaded else { continue };
-        // Sidecar-события (31b): вшиваются в клипы до записи .gesk и до
-        // возврата in-memory меша.
+        // Sidecar-события и модификаторы (31b/32a): вшиваются в клипы/скин
+        // до записи .gesk и до возврата in-memory меша.
         if let Some(s) = skin.as_mut() {
             let mut clips = (*s.clips).clone();
-            apply_event_sidecar(meta_source, &mut clips);
+            let mods = apply_event_sidecar(meta_source, &s.skeleton, &mut clips);
             s.clips = std::sync::Arc::new(clips);
+            s.modifiers = mods;
         }
         let mut skeleton_path = String::new();
         if let Some(skin) = &skin {
@@ -228,10 +294,11 @@ fn convert_all(
             };
             // Один скелет (по имени) — один файл: меши рига шарят .gesk.
             if !written_skeletons.contains(&skel_name) {
-                gem::write_skeleton(
+                gem::write_skeleton_full(
                     &runtime_gesk_path(meta_source, uid, &skel_name),
                     &skin.skeleton,
                     &skin.clips,
+                    &skin.modifiers,
                 )?;
                 written_skeletons.push(skel_name.clone());
             }
@@ -359,11 +426,13 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                 .map(|(cpu, morphs)| (cpu, None, morphs)),
         };
         let Some((mut cpu, mut skin, morphs)) = loaded else { continue };
-        // Sidecar-события (31b) — и в .gesk, и в экспортируемый скин.
+        // Sidecar-события и модификаторы (31b/32a) — и в .gesk, и в
+        // экспортируемый скин.
         if let Some(s) = skin.as_mut() {
             let mut clips = (*s.clips).clone();
-            apply_event_sidecar(source, &mut clips);
+            let mods = apply_event_sidecar(source, &s.skeleton, &mut clips);
             s.clips = std::sync::Arc::new(clips);
+            s.modifiers = mods;
         }
         // Первоклассный .gem (BL2): у статики авторская расстановка
         // запекается в вершины экспорта (ассет самодостаточен), у скина
@@ -395,10 +464,11 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                     } else {
                         format!("{stem}_{}.gesk", sanitize_file_part(&skel_name))
                     };
-                    graphon_render::gem::write_skeleton(
+                    graphon_render::gem::write_skeleton_full(
                         &dir.join(&gesk_file),
                         &skin.skeleton,
                         &skin.clips,
+                        &skin.modifiers,
                     )?;
                     written_skeletons.push((skel_name, gesk_file.clone()));
                     gesk_file
@@ -457,7 +527,15 @@ mod tests {
             events: vec![],
         };
         let mut clips = vec![mk("Run", 3.0), mk("Idle", 2.0)];
-        apply_event_sidecar(&source, &mut clips);
+        let empty_skeleton = graphon_render::anim::Skeleton {
+            name: "hero".into(),
+            parents: vec![],
+            names: vec![],
+            rest_local: vec![],
+            inverse_binds: vec![],
+        };
+        let mods = apply_event_sidecar(&source, &empty_skeleton, &mut clips);
+        assert!(mods.is_empty());
         assert_eq!(clips[0].events.len(), 2);
         assert_eq!(clips[0].events[0].name, "шаг");
         assert_eq!(clips[0].events[0].custom, "foot.wav");
@@ -469,8 +547,30 @@ mod tests {
         let other = dir.join("other.glb");
         std::fs::write(&other, b"stub").unwrap();
         let mut bare = vec![mk("Run", 3.0)];
-        apply_event_sidecar(&other, &mut bare);
+        apply_event_sidecar(&other, &empty_skeleton, &mut bare);
         assert!(bare[0].events.is_empty());
+
+        // Секция aim: имена джойнтов резолвятся по скелету; неизвестные
+        // warned-ом пропускаются.
+        let with_aim = dir.join("aimer.glb");
+        std::fs::write(&with_aim, b"stub").unwrap();
+        std::fs::write(
+            dir.join("aimer.anim.yaml"),
+            "aim:\n  chain: [spine, head, nope]\n  forward: [0, 0, -1]\n  fade_in: 2.5\n",
+        )
+        .unwrap();
+        let skel = graphon_render::anim::Skeleton {
+            name: "hero".into(),
+            parents: vec![-1, 0],
+            names: vec!["spine".into(), "head".into()],
+            rest_local: vec![Default::default(); 2],
+            inverse_binds: vec![glam::Mat4::IDENTITY; 2],
+        };
+        let mut c = vec![mk("Run", 3.0)];
+        let mods = apply_event_sidecar(&with_aim, &skel, &mut c);
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].chain(), &[0u16, 1][..]); // «nope» отброшен
+        assert!(matches!(mods[0], graphon_render::pose_mod::PoseModifier::Aim(_)));
 
         std::fs::remove_dir_all(&dir).ok();
     }

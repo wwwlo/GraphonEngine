@@ -37,13 +37,15 @@ pub struct CpuMesh {
 /// Скин-данные меша (этап 13a): индексы/веса джойнтов по вершинам
 /// (JOINTS_0/WEIGHTS_0, выровнены с vertices) + скелет и клипы glTF-файла.
 /// Arc у скелета/клипов: клоны библиотеки (импорт, Arc::make_mut) не
-/// копируют анимационные данные.
+/// копируют анимационные данные. Модификаторы (32a) — авторские цепочки
+/// aim/look из sidecar, приходят блоком MODS в .gesk.
 #[derive(Clone, Debug)]
 pub struct SkinAsset {
     pub joints: Vec<[u32; 4]>,
     pub weights: Vec<[f32; 4]>,
     pub skeleton: Arc<Skeleton>,
     pub clips: Arc<Vec<Clip>>,
+    pub modifiers: Vec<crate::pose_mod::PoseModifier>,
 }
 
 /// Морф-таргеты (этап 16g): разреженные дельты позиций по вершинам меша

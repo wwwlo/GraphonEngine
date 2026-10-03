@@ -47,6 +47,17 @@ impl World {
         // тики поведений ниже по кадру их видят.
         let mut frame_anim_events: Vec<AnimEventFired> = Vec::new();
         for animator in &mut self.animators {
+            // Цели поз-модификаторов (32a): мир → пространство скелета,
+            // цели-сущности — по позиции на этот кадр.
+            if !animator.controller.modifiers.is_empty() {
+                let inv = self.instances[animator.instance].instance.transform.inverse();
+                animator.controller.resolve_targets(&inv, |id| {
+                    self.instances
+                        .iter()
+                        .find(|o| o.id == id)
+                        .map(|o| o.instance.transform.w_axis.truncate())
+                });
+            }
             if let Some(skin) = self.meshes.skin_of(animator.mesh) {
                 animator.controller.update(&skin.clips, dt);
                 let events = animator.controller.take_events();
@@ -532,6 +543,29 @@ impl World {
         let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
         let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
         a.controller.set_layer_weight(layer, weight);
+    }
+
+    /// Цель-сущность для aim-модификаторов аниматора сущности (32a):
+    /// аниматор поворачивает цепочку за позицией цели. None — сброс.
+    pub(crate) fn bg_set_aim_target_entity(&mut self, id: u64, at: Option<u64>) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        for m in &mut a.controller.modifiers {
+            if matches!(m, graphon_render::pose_mod::PoseModifier::Aim(_)) {
+                m.set_target_entity(at);
+            }
+        }
+    }
+
+    /// Цель-сущность для look-модификаторов аниматора сущности (32a).
+    pub(crate) fn bg_set_look_target_entity(&mut self, id: u64, at: Option<u64>) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        for m in &mut a.controller.modifiers {
+            if matches!(m, graphon_render::pose_mod::PoseModifier::Look(_)) {
+                m.set_target_entity(at);
+            }
+        }
     }
 
     /// Удаление объекта из геймплея (этап 23b, симметрично

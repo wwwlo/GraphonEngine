@@ -297,6 +297,9 @@ impl World {
             .filter_map(|(i, o)| {
                 let skin = world.meshes.skin_of(o.instance.mesh)?;
                 let mut controller = LayeredAnimator::new(skin.skeleton.rest_local.clone());
+                // Поз-модификаторы (32a): авторские цепочки aim/look из
+                // sidecar через блок MODS в .gesk (+ их состояния).
+                controller.set_modifiers(skin.modifiers.clone());
                 if !skin.clips.is_empty() {
                     controller.play_on(0, 0, 0.5);
                 }

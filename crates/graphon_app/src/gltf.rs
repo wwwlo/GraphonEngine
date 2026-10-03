@@ -859,7 +859,15 @@ pub fn load_gltf_skin(
         }
     }
 
-    let skin = SkinAsset { joints, weights, skeleton: std::sync::Arc::new(skeleton), clips: std::sync::Arc::new(clips) };
+    // Модификаторы (32a) приходят из sidecar через gem_convert — прямой
+    // glTF-путь их не имеет.
+    let skin = SkinAsset {
+        joints,
+        weights,
+        skeleton: std::sync::Arc::new(skeleton),
+        clips: std::sync::Arc::new(clips),
+        modifiers: Vec::new(),
+    };
     Ok((cpu, skin, morphs))
 }
 

@@ -161,6 +161,11 @@ pub enum BgNodeKind {
     StopAnim,
     /// Вес слоя аниматора цели (0..1; перезапись/аддитив — режим слоя).
     SetLayerWeight,
+    /// Цель прицела аниматора своей сущности (aim-цепочка доворачивается
+    /// за сущностью; сброс — плавный отвод, этап 32a).
+    SetAimTarget,
+    /// Цель взгляда аниматора своей сущности (look-цепочка, этап 32a).
+    SetLookTarget,
 
     // ── Данные ──
     ConstantScalar { value: f32 },
@@ -212,6 +217,8 @@ impl BgNodeKind {
             BgNodeKind::PlayAnim => "Играть клип",
             BgNodeKind::StopAnim => "Остановить клип",
             BgNodeKind::SetLayerWeight => "Вес слоя",
+            BgNodeKind::SetAimTarget => "Цель прицела",
+            BgNodeKind::SetLookTarget => "Цель взгляда",
             BgNodeKind::ConstantScalar { .. } => "Число",
             BgNodeKind::ConstantBool { .. } => "Истина/ложь",
             BgNodeKind::ConstantVec3 { .. } => "Вектор",
@@ -267,6 +274,11 @@ impl BgNodeKind {
             data_in("вес", BgValue::F32(1.0)),
             data_in("цель", BgValue::Entity(0)),
         ];
+        const AIM_TARGET: &[BgPort] = &[
+            EXEC_IN,
+            data_in("вкл", BgValue::Bool(true)),
+            data_in("на кого", BgValue::Entity(0)),
+        ];
         const AB_F32: &[BgPort] = &[ZERO, data_in("b", BgValue::F32(0.0))];
         const LERP: &[BgPort] = &[
             data_in("a", BgValue::F32(0.0)),
@@ -292,6 +304,7 @@ impl BgNodeKind {
             BgNodeKind::PlayAnim => PLAY_ANIM,
             BgNodeKind::StopAnim => STOP_ANIM,
             BgNodeKind::SetLayerWeight => LAYER_WEIGHT,
+            BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget => AIM_TARGET,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
             | BgNodeKind::ConstantVec3 { .. } | BgNodeKind::GetVar { .. }
             | BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
@@ -333,7 +346,8 @@ impl BgNodeKind {
             | BgNodeKind::SpawnObject { .. } | BgNodeKind::Destroy
             | BgNodeKind::SetVar { .. } | BgNodeKind::Log { .. }
             | BgNodeKind::PlayAnim | BgNodeKind::StopAnim
-            | BgNodeKind::SetLayerWeight => NEXT,
+            | BgNodeKind::SetLayerWeight
+            | BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget => NEXT,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::GetVar { .. }
             | BgNodeKind::DeltaTime | BgNodeKind::Time => F32_VAL,
             BgNodeKind::ConstantBool { .. } => BOOL_VAL,
@@ -897,6 +911,21 @@ fn exec_node(
                 layer,
                 weight,
             );
+            next!();
+        }
+        // Цель — у своей сущности; 0 или «вкл»=false — сброс (плавный отвод).
+        BgNodeKind::SetAimTarget => {
+            let on = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
+            let at = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            world
+                .bg_set_aim_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
+            next!();
+        }
+        BgNodeKind::SetLookTarget => {
+            let on = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
+            let at = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            world
+                .bg_set_look_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
             next!();
         }
     }

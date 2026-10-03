@@ -88,6 +88,56 @@ impl World {
         }
     }
 
+    /// Цель aim-модификаторам инстанса — точка в координатах мира;
+    /// None — плавный отвод. (32a)
+    pub fn set_aim_target(&mut self, instance: usize, target: Option<Vec3>) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        for m in &mut a.controller.modifiers {
+            if matches!(m, graphon_render::pose_mod::PoseModifier::Aim(_)) {
+                m.set_target_world(target);
+            }
+        }
+    }
+
+    /// Цель look-модификаторам (голова/шея); None — плавный отвод. (32a)
+    pub fn set_look_target(&mut self, instance: usize, target: Option<Vec3>) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        for m in &mut a.controller.modifiers {
+            if matches!(m, graphon_render::pose_mod::PoseModifier::Look(_)) {
+                m.set_target_world(target);
+            }
+        }
+    }
+
+    /// Цель-сущность: аниматор следит за её позицией каждый кадр
+    /// (движущиеся цели). None — сброс. (32a)
+    pub fn set_aim_target_entity(&mut self, instance: usize, entity: Option<u64>) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        for m in &mut a.controller.modifiers {
+            if matches!(m, graphon_render::pose_mod::PoseModifier::Aim(_)) {
+                m.set_target_entity(entity);
+            }
+        }
+    }
+
+    /// Цель-сущность для look-модификаторов. (32a)
+    pub fn set_look_target_entity(&mut self, instance: usize, entity: Option<u64>) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        for m in &mut a.controller.modifiers {
+            if matches!(m, graphon_render::pose_mod::PoseModifier::Look(_)) {
+                m.set_target_entity(entity);
+            }
+        }
+    }
+
     /// Текущий плейбек как стартовые слои сцены (Ctrl+S, этап 31c): на
     /// каждом слое с играющими клипами — верхний по весу. Нет аниматора
     /// или ничего не играет — None (при загрузке сработает автоплей).
