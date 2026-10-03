@@ -37,7 +37,7 @@ impl World {
     pub fn seek_anim(&mut self, t: f32) {
         for animator in &mut self.animators {
             let Some(skin) = self.meshes.skin_of(animator.mesh) else { continue };
-            animator.controller.seek(t);
+            animator.controller.seek(t, &skin.clips, &skin.blend_spaces);
             animator.controller.update(&skin.clips, &skin.blend_spaces, 0.0);
         }
     }

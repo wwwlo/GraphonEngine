@@ -1042,13 +1042,19 @@ impl LayeredAnimator {
     }
 
     /// Детерминированная поза (фототесты): время всех активных клипов всех
-    /// слоёв = t (фаза спейсов = t / длительность).
-    pub fn seek(&mut self, t: f32) {
+    /// слоёв = t, фаза всех активных спейсов = t / длительность спейса
+    /// (33a; длительность считается по `clips` + `spaces`).
+    pub fn seek(&mut self, t: f32, clips: &[Clip], spaces: &[BlendSpace]) {
         for l in &mut self.layers {
             let indices: Vec<usize> =
                 l.controller.active_clips().iter().map(|c| c.clip).collect();
             for idx in indices {
                 l.controller.set_time(idx, t);
+            }
+            let space_indices: Vec<usize> =
+                l.controller.active_spaces().iter().map(|s| s.space).collect();
+            for idx in space_indices {
+                l.controller.set_space_time(idx, t, spaces, clips);
             }
         }
         self.pending.clear();
@@ -1559,6 +1565,30 @@ mod tests {
         assert_eq!(clip.resampled(0.0).channels[0].times, clip.channels[0].times);
     }
 
+    /// Seek (33a): фаза спейса = t/длительность; поза после seek +
+    /// update(0) детерминирована (как в фотопозах GRAPHON_ANIM_TIME).
+    #[test]
+    fn seek_sets_space_phase() {
+        let clips = space_clips();
+        let spaces = [space_1d()];
+        let skel = two_joint_skeleton();
+        let mut anim = LayeredAnimator::new(skel.rest_local.clone());
+        anim.play_space(0, 0, 0.0);
+        anim.seek(0.5, &clips, &spaces);
+        anim.update(&clips, &spaces, 0.0); // solve весов, как в seek_anim
+        assert!((anim.layers[0].controller.active_spaces()[0].phase - 0.5).abs() < TOL);
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        anim.evaluate(&clips, &spaces, &skel, &mut a);
+        anim.evaluate(&clips, &spaces, &skel, &mut b);
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(
+                x.to_cols_array().map(|v| v.to_bits()),
+                y.to_cols_array().map(|v| v.to_bits())
+            );
+        }
+    }
+
     /// FeetLock (32b): контакт по окну события на верхнем клипе базы —
     /// пин захватывается resolve-ом, вне окна сбрасывается.
     #[test]
@@ -1712,7 +1742,7 @@ mod tests {
         };
         let mut anim = LayeredAnimator::new(skel.rest_local.clone());
         anim.play_on(0, 0, 0.0);
-        anim.seek(2.0);
+        anim.seek(2.0, std::slice::from_ref(&clip), &[]);
         let mut skin = Vec::new();
         anim.evaluate(&[clip], &[], &skel, &mut skin);
         let expected_local = [LocalTransform { t: vec3(0.0, 2.0, 0.0), ..Default::default() }];
