@@ -1,9 +1,10 @@
-// Material override (этап 34c, режимы 27–30, категория «Материал»): вся
-// геометрия gbuffer-пасса рисуется этим пайплайном, атрибут пишется прямо
-// в MRT0 (LightBuffer); свет-стадии скипнуты гейтом в encode_stages,
-// композит показывает light_raw. Vertex-логика — зеркало mesh.wgsl
-// (статик + скин), у GE нет COLOR_0/тангентов — тангент-базис считается
-// экранными производными (тот же приём, что эпилог SG7b).
+// Material override (этапы 34c/34f, режимы 27–30 и 35/38, категории
+// «Материал»/«Пространства»): вся геометрия gbuffer-пасса рисуется этим
+// пайплайном, атрибут пишется прямо в MRT0 (LightBuffer); свет-стадии
+// скипнуты гейтом в encode_stages, композит показывает light_raw.
+// Vertex-логика — зеркало mesh.wgsl (статик + скин), у GE нет COLOR_0/
+// тангентов — тангент-базис считается экранными производными (тот же
+// приём, что эпилог SG7b).
 
 #import "common.wgsl"
 #import "objects.wgsl"
@@ -42,6 +43,9 @@ struct OverrideVertex {
     @location(1) normal: vec3f,
     @location(2) @interpolate(flat) obj: u32,
     @location(3) uv: vec2f,
+    // Локальная позиция вершины (сырой атрибут) для режима pos_object (35);
+    // у скиннеда — локаль bind-позы, до скиннинга.
+    @location(4) local: vec3f,
 };
 
 @vertex
@@ -55,6 +59,7 @@ fn vs_override(in: VsIn, @builtin(instance_index) ii: u32) -> OverrideVertex {
     out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
     out.obj = oi;
     out.uv = in.uv;
+    out.local = in.pos;
     return out;
 }
 
@@ -72,6 +77,7 @@ fn vs_override_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> Overri
     out.normal = normalize((object.normal_mat * (skin * vec4f(in.normal, 0.0))).xyz);
     out.obj = oi;
     out.uv = in.uv;
+    out.local = in.pos;
     return out;
 }
 
@@ -125,6 +131,36 @@ fn fs_override(in: OverrideVertex) -> OverrideOut {
             albedo = albedo * textureSample(material_tex, material_sampler, in.uv, layer).rgb;
         }
         color = albedo * object.params.z;
+    } else if (mode == 22 || mode == 37) {
+        // world_pos (22) / pos_abs_world (37, 34f): fract мировой позиции.
+        // Считается из интерполированного вариинга, а НЕ реконструкцией из
+        // глубины: у нелинейного Depth32Float ошибка растёт ~z², и fract()
+        // превращает её в полосы-швы, ползущие при движении камеры; вариинг
+        // от буфера глубины не зависит.
+        color = fract(in.world);
+    } else if (mode == 34) {
+        // pos_cam_world (Пространства, 34f): то же относительно камеры.
+        color = fract(in.world - frame.camera_pos.xyz);
+    } else if (mode == 36) {
+        // pos_view (Пространства, 34f): позиция в пространстве камеры.
+        color = fract((frame.view * vec4f(in.world, 1.0)).xyz);
+    } else if (mode == 35) {
+        // pos_object (Пространства, 34f): локальная позиция вершины
+        // (сырой атрибут), fract — метровая сетка как у world_pos (22).
+        color = fract(in.local);
+    } else if (mode == 38) {
+        // tangent_basis (Пространства, 34f): полный котангент-базис SG7b.
+        // Три оси-вектора в RGB не влезают, поэтому канал показывает
+        // выравнивание по мировой диагонали: R = X тангента, G = Y
+        // битангента, B = Z нормали (зеркала/перекосы дают сдвиг цвета).
+        let t1 = dpdx(in.world);
+        let t2 = dpdy(in.world);
+        let u1 = dpdx(in.uv);
+        let u2 = dpdy(in.uv);
+        let tan = normalize(t1 * u2.y - t2 * u1.y);
+        let bit = normalize(t2 * u1.x - t1 * u2.x);
+        let n = normalize(in.normal);
+        color = vec3f(0.5 + 0.5 * tan.x, 0.5 + 0.5 * bit.y, 0.5 + 0.5 * n.z);
     }
     return OverrideOut(
         vec4f(color, 1.0),

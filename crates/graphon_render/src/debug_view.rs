@@ -11,7 +11,12 @@
 //! Нумерация — append-only контракт с ветками композита: Кадр 0–5, Геометрия
 //! 6–8, Тени 9–10, GI 11–16, Трассировка 17–18; этап 34 добавил Геометрию
 //! 20–22 и Кадр 23–24, этап 34b — Производительность 25–26, этап 34c — Материал 27–30, этапы
-//! 34d–34e — Wireframe 31 и overdraw 32–33. Группы задают порядок обхода Tab/B и с номерами
+//! 34d–34e — Wireframe 31 и overdraw 32–33, этап 34f — Пространства 34–38
+//! (позиции в Camera World/Object/View/Absolute World + тангент-базис).
+//! Override-режимы (gbuffer-пасс пишет атрибут в MRT0, свет-стадии скипнуты):
+//! 27–30, тангент-базис 38 и все позиционные 22/34–38 — позиция берётся из
+//! интерполированного вариинга, глубинная реконструкция давала швы, ползущие
+//! при движении камеры. Группы задают порядок обхода Tab/B и с номерами
 //! могут не совпадать. Дубли `GBuffer0`/`GBuffer1` (дословно повторяли
 //! `Unlit`/`Normals`) удалены; `GBuffer2` переименован в `MetalF0`.
 
@@ -35,11 +40,14 @@ pub enum DebugCategory {
     /// Материал (этап 34c, аналог Material Override Unity): атрибуты
     /// поверхности вместо освещения.
     Material,
+    /// Пространства (этап 34f, аналог Transform Space UNIGINE): позиция
+    /// в разных системах координат + тангент-базис.
+    Spaces,
 }
 
 impl DebugCategory {
     /// Порядок обхода клавишей `B`.
-    pub const ALL: [DebugCategory; 8] = [
+    pub const ALL: [DebugCategory; 9] = [
         DebugCategory::Frame,
         DebugCategory::Geometry,
         DebugCategory::Shadows,
@@ -48,6 +56,7 @@ impl DebugCategory {
         DebugCategory::Post,
         DebugCategory::Perf,
         DebugCategory::Material,
+        DebugCategory::Spaces,
     ];
 
     /// Короткое русское имя для заголовка окна.
@@ -61,6 +70,7 @@ impl DebugCategory {
             DebugCategory::Post => "Пост",
             DebugCategory::Perf => "Производительность",
             DebugCategory::Material => "Материал",
+            DebugCategory::Spaces => "Пространства",
         }
     }
 
@@ -75,6 +85,7 @@ impl DebugCategory {
             DebugCategory::Post => "post",
             DebugCategory::Perf => "perf",
             DebugCategory::Material => "material",
+            DebugCategory::Spaces => "spaces",
         }
     }
 
@@ -123,6 +134,13 @@ impl DebugCategory {
                 DebugView::Texcoord0,
                 DebugView::Emission,
             ],
+            DebugCategory::Spaces => &[
+                DebugView::PosCameraWorld,
+                DebugView::PosObject,
+                DebugView::PosView,
+                DebugView::PosAbsWorld,
+                DebugView::TangentBasis,
+            ],
         }
     }
 
@@ -157,7 +175,8 @@ pub enum DebugView {
     Roughness,
     /// F0 зеркальности: mix(0.04, albedo, metal) метал-воркфлоу — этап 34.
     SpecularF0,
-    /// Мировые координаты поверхности, fract для читаемости — этап 34.
+    /// Мировые координаты поверхности (override: интерполированный вариинг,
+    /// без швов глубинной реконструкции), fract для читаемости — этап 34.
     WorldPos,
     // --- Тени (mode 9–10) ---
     /// Накопленное теневое поле (выход shadow_taa): 0 = тень, 1 = свет.
@@ -208,11 +227,23 @@ pub enum DebugView {
     OverdrawOpaque,
     /// Overdraw прозрачных: все слои forward-списков.
     OverdrawTransparent,
+    // --- Пространства (mode 34–38, этап 34f) ---
+    /// Позиция в мире относительно камеры: fract(world − camera_pos), override.
+    PosCameraWorld,
+    /// Локальная позиция вершины объекта (override, fract).
+    PosObject,
+    /// Позиция в видовом пространстве камеры: fract(view_pos), override.
+    PosView,
+    /// Абсолютная мировая позиция: fract(world_pos), override (дубль 22).
+    PosAbsWorld,
+    /// Тангент-базис целиком: канал = выравнивание оси по мировой
+    /// диагонали (экранный котангент-базис SG7b, override).
+    TangentBasis,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 34] = [
+    pub const ALL: [DebugView; 39] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -255,6 +286,12 @@ impl DebugView {
         DebugView::NormalTangent,
         DebugView::Texcoord0,
         DebugView::Emission,
+        // Пространства
+        DebugView::PosCameraWorld,
+        DebugView::PosObject,
+        DebugView::PosView,
+        DebugView::PosAbsWorld,
+        DebugView::TangentBasis,
     ];
 
     /// Группа режима.
@@ -291,6 +328,11 @@ impl DebugView {
             DebugView::Wireframe
             | DebugView::OverdrawOpaque
             | DebugView::OverdrawTransparent => DebugCategory::Perf,
+            DebugView::PosCameraWorld
+            | DebugView::PosObject
+            | DebugView::PosView
+            | DebugView::PosAbsWorld
+            | DebugView::TangentBasis => DebugCategory::Spaces,
         }
     }
 
@@ -332,6 +374,11 @@ impl DebugView {
             DebugView::Wireframe => 31,
             DebugView::OverdrawOpaque => 32,
             DebugView::OverdrawTransparent => 33,
+            DebugView::PosCameraWorld => 34,
+            DebugView::PosObject => 35,
+            DebugView::PosView => 36,
+            DebugView::PosAbsWorld => 37,
+            DebugView::TangentBasis => 38,
         }
     }
 
@@ -372,6 +419,11 @@ impl DebugView {
             DebugView::Indirect => "webray-непрямое (MC-накопление)",
             DebugView::PathTrace => "path tracer (эталон)",
             DebugView::Bloom => "bloom-пирамида (up0)",
+            DebugView::PosCameraWorld => "позиция (Camera World, fract)",
+            DebugView::PosObject => "позиция (Object, fract)",
+            DebugView::PosView => "позиция (View, fract)",
+            DebugView::PosAbsWorld => "позиция (Absolute World, fract)",
+            DebugView::TangentBasis => "тангент-базис (TBN)",
         }
     }
 
@@ -464,6 +516,11 @@ impl DebugView {
             DebugView::GiRaw => "gi_raw",
             DebugView::Indirect => "indirect",
             DebugView::PathTrace => "path_trace",
+            DebugView::PosCameraWorld => "pos_cam_world",
+            DebugView::PosObject => "pos_object",
+            DebugView::PosView => "pos_view",
+            DebugView::PosAbsWorld => "pos_abs_world",
+            DebugView::TangentBasis => "tangent_basis",
         }
     }
 }
@@ -485,7 +542,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 34);
+        assert_eq!(DebugView::ALL.len(), 39);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

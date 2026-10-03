@@ -1402,19 +1402,27 @@ impl Renderer {
         };
 
         for stage in &self.stages {
-            // Debug-гейтинг (этапы 34b/34c): light_complexity показывает
-            // сырой счёт источников из deferred_light, материал-оверрайды
-            // (27–30) — атрибут, записанный gbuffer-пассом прямо в
-            // LightBuffer. Стадиям, пишущим в LightBuffer и его наследников
+            // Debug-гейтинг (этапы 34b/34c/34f): light_complexity показывает
+            // сырой счёт источников из deferred_light, override-режимы
+            // (материал 27–30 и позиции 22/34–38) — атрибут, записанный
+            // gbuffer-пассом прямо в LightBuffer (позиции — из
+            // интерполированного вариинга: глубинная реконструкция
+            // давала швы). Стадиям, пишущим в LightBuffer и его наследников
             // (вплоть до TAA), делать нечего; композит читает light_buffer
             // напрямую (bgl_composite b20).
             if matches!(
                 snapshot.debug_view,
                 DebugView::LightComplexity
+                    | DebugView::WorldPos
                     | DebugView::NormalWorld
                     | DebugView::NormalTangent
                     | DebugView::Texcoord0
                     | DebugView::Emission
+                    | DebugView::PosCameraWorld
+                    | DebugView::PosObject
+                    | DebugView::PosView
+                    | DebugView::PosAbsWorld
+                    | DebugView::TangentBasis
                     | DebugView::Wireframe
                     | DebugView::OverdrawOpaque
                     | DebugView::OverdrawTransparent
