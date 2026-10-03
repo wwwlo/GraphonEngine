@@ -861,6 +861,9 @@ pub struct LayeredAnimator {
     /// Дельта корня последнего `update` в локале клипа (метры). Мир
     /// поворачивает её на yaw сущности и прибавляет к трансформу.
     pub root_delta: Vec3,
+    /// Дельта yaw корня последнего `update` (рад, 33c): мир прибавляет её
+    /// к ориентации сущности (клипы с зашитыми разворотами).
+    pub root_yaw_delta: f32,
     /// Параметры бленд-спейсов в единицах осей (32d): ось 0/1. Ставится
     /// скриптами/панелью; ось 0 спейсов с auto_speed перекрывается.
     pub anim_params: [f32; 2],
@@ -886,6 +889,7 @@ impl LayeredAnimator {
             last_dt: 0.0,
             root_motion: true,
             root_delta: Vec3::ZERO,
+            root_yaw_delta: 0.0,
             anim_params: [0.0; 2],
             auto_speed: 0.0,
         }
@@ -1091,6 +1095,8 @@ impl LayeredAnimator {
         // Root motion (32c): дельта корня движущего клипа базы за этот шаг
         // (до отложенных стартов — новый клип ещё с нулевым весом).
         self.root_delta = self.root_motion_delta(clips, spaces, dt);
+        // Поворотная часть (33c): зашитые в клип развороты корня.
+        self.root_yaw_delta = self.root_motion_yaw_delta(clips, spaces, dt);
         // События слоёв → шина аниматора (с индексом слоя).
         self.frame_events = self
             .layers
@@ -1246,6 +1252,49 @@ impl LayeredAnimator {
         delta
     }
 
+    /// Дельта yaw корня за шаг (33c): для клипа — разность yaw канала
+    /// ротации джойнта 0 (сегменты как у транляции, углы нормированы в
+    /// (−π, π]); для спейса — угловое среднее по сэмплам (сменяемое
+    /// решение: корректно для близких клипов). Нет канала — ноль.
+    fn root_motion_yaw_delta(&self, clips: &[Clip], spaces: &[BlendSpace], dt: f32) -> f32 {
+        if dt <= 0.0 {
+            return 0.0;
+        }
+        // Сегмент [from..to] одного клипа.
+        let seg = |c: &Clip, from: f32, to: f32| -> f32 {
+            wrap_pi(yaw_of(root_rotation_at(c, to)) - yaw_of(root_rotation_at(c, from)))
+        };
+        // Полная дельта одного клипа с wrap-обработкой.
+        let clip_dyaw = |c: &Clip, now: f32, prev: f32| -> f32 {
+            let mut d = seg(c, prev.max(0.0), now);
+            if prev < 0.0 && c.duration > 0.0 {
+                d += seg(c, c.duration + prev, c.duration);
+            }
+            d
+        };
+        if let Some(s) = self.root_motion_space(spaces) {
+            let bs = spaces.get(s.space).unwrap();
+            let dur = bs.duration(clips);
+            let prev_phase = s.phase - s.speed * dt / dur.max(1e-6);
+            let mut sum = 0.0f32;
+            for (i, w) in s.sample_weights.iter().enumerate() {
+                if *w <= 1e-4 {
+                    continue;
+                }
+                let Some(sample) = bs.samples.get(i) else { continue };
+                let Some(c) = clips.get(sample.clip) else { continue };
+                let now = s.phase * c.duration;
+                let prev = prev_phase * c.duration;
+                sum += *w * clip_dyaw(c, now, prev);
+            }
+            return sum;
+        }
+        let Some(c) = self.root_motion_clip(clips) else { return 0.0 };
+        let l = self.layers.first().unwrap();
+        let a = l.controller.active_clips().last().unwrap();
+        clip_dyaw(c, a.time, a.time - a.speed * dt)
+    }
+
     /// Полный расчёт кадра: слои снизу вверх — очередь слоя даёт локальную
     /// позу (нормированный бленд своих клипов), слияние по покрытию слоя
     /// (объединение джойнтов его играющих клипов), затем поз-модификаторы
@@ -1350,6 +1399,30 @@ fn root_translation_at(clip: &Clip, t: f32) -> Vec3 {
             _ => None,
         })
         .unwrap_or(Vec3::ZERO)
+}
+
+/// Поворот корня (джойнт 0) клипа в момент t (33c); нет канала — identity.
+fn root_rotation_at(clip: &Clip, t: f32) -> Quat {
+    let time = t.clamp(0.0, clip.duration);
+    clip.channels
+        .iter()
+        .find(|ch| ch.joint == 0 && ch.target == ChannelTarget::Rotation)
+        .and_then(|ch| match &ch.values {
+            ChannelValues::Quat(q) if !ch.times.is_empty() => {
+                Some(sample_quat(q, &ch.times, time, ch.interp))
+            }
+            _ => None,
+        })
+        .unwrap_or(Quat::IDENTITY)
+}
+
+fn yaw_of(q: Quat) -> f32 {
+    q.to_euler(glam::EulerRot::YXZ).0
+}
+
+/// Угол в (−π, π].
+fn wrap_pi(a: f32) -> f32 {
+    a.sin().atan2(a.cos())
 }
 
 /// Джойнты, которые слой реально анимирует: объединение каналов его
@@ -1700,6 +1773,70 @@ mod tests {
         // то что сэмплы за 0.25 с уехали бы на x ≈ 1.
         let rest = skel.rest_local.clone();
         assert!(skin[0].abs_diff_eq(skel.skin_matrices(&rest)[0], TOL));
+    }
+
+    /// Поворотная часть root motion (33c): дельта yaw по каналу ротации
+    /// корня; клип без ротации — ноль.
+    #[test]
+    fn root_yaw_delta_tracks_rotation_channel() {
+        let mut turn = root_strafe_clip(); // duration 2.0
+        turn.channels.push(Channel {
+            joint: 0,
+            target: ChannelTarget::Rotation,
+            interp: Interpolation::Linear,
+            times: vec![0.0, 2.0],
+            // 90°, не 180°: slerp к противоположному кватерниону вырожден
+            // (обе дуги равны) — ось может уйти в минус.
+            values: ChannelValues::Quat(vec![
+                Quat::IDENTITY,
+                Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            ]),
+        });
+        let skel = two_joint_skeleton();
+        let mut anim = LayeredAnimator::new(skel.rest_local.clone());
+        anim.play_on(0, 0, 0.0);
+        anim.update(&[turn], &[], 0.5); // четверть из 90° за 2 с → 22.5°
+        assert!(
+            (anim.root_yaw_delta - std::f32::consts::FRAC_PI_8).abs() < TOL,
+            "{}",
+            anim.root_yaw_delta
+        );
+        // Клип без канала ротации — ноль.
+        let mut anim = LayeredAnimator::new(skel.rest_local.clone());
+        anim.play_on(0, 0, 0.0);
+        anim.update(&[root_strafe_clip()], &[], 0.5);
+        assert!(anim.root_yaw_delta.abs() < 1e-5);
+    }
+
+    /// Root motion спейса: угловое среднее по сэмплам (33c).
+    #[test]
+    fn root_yaw_delta_space_weighted_average() {
+        let mk = |yaw_speed: f32| Clip {
+            name: "turn".into(),
+            duration: 1.0,
+            root_motion: true,
+            events: Vec::new(),
+            channels: vec![Channel {
+                joint: 0,
+                target: ChannelTarget::Rotation,
+                interp: Interpolation::Linear,
+                times: vec![0.0, 1.0],
+                values: ChannelValues::Quat(vec![
+                    Quat::IDENTITY,
+                    Quat::from_rotation_y(yaw_speed),
+                ]),
+            }],
+        };
+        // Влево +90°/с, вправо −90°/с; веса (0.75, 0.25) → +45°/с.
+        let clips = [mk(std::f32::consts::FRAC_PI_2), mk(-std::f32::consts::FRAC_PI_2)];
+        let spaces = [space_1d()];
+        let skel = two_joint_skeleton();
+        let mut anim = LayeredAnimator::new(skel.rest_local.clone());
+        anim.play_space(0, 0, 0.0);
+        anim.set_anim_param(0, 0.25);
+        anim.update(&clips, &spaces, 0.5);
+        let want = 0.5 * std::f32::consts::FRAC_PI_4; // (0.75−0.25)·90°·0.5
+        assert!((anim.root_yaw_delta - want).abs() < TOL, "{}", anim.root_yaw_delta);
     }
 
     /// FeetLock (32b): контакт по окну события на верхнем клипе базы —

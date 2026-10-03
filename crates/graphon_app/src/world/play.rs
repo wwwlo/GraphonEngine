@@ -102,16 +102,24 @@ impl World {
                 };
                 animator.controller.auto_speed = speed;
                 animator.controller.update(&skin.clips, &skin.blend_spaces, dt);
-                // Root motion (32c): дельта корня клипа × yaw сущности →
-                // трансформ. Только Play (редактор аниматоры не тикает —
-                // сущность не уезжает из-под гизмо). Масштаб сохраняется,
-                // velocity честный через prev_transform (как bg_translate).
-                if animator.controller.root_delta != Vec3::ZERO {
+                // Root motion (32c/33c): дельта корня клипа × yaw сущности →
+                // трансформ. Поворот применяем до транляции (сменяемое
+                // решение): зашитая траектория «повернул и пошёл» — дельта
+                // едет по новому yaw. Только Play (редактор аниматоры не
+                // тикает — сущность не уезжает из-под гизмо). Масштаб
+                // сохраняется, velocity честный через prev_transform
+                // (как bg_translate).
+                if animator.controller.root_delta != Vec3::ZERO
+                    || animator.controller.root_yaw_delta.abs() > 1e-6
+                {
                     let o = &mut self.instances[animator.instance];
                     let (s, r, t) = o.instance.transform.to_scale_rotation_translation();
                     let yaw = r.to_euler(glam::EulerRot::YXZ).0;
-                    let delta = glam::Quat::from_rotation_y(yaw) * animator.controller.root_delta;
-                    let m = glam::Mat4::from_scale_rotation_translation(s, r, t + delta);
+                    let dyaw = animator.controller.root_yaw_delta;
+                    let r_new = glam::Quat::from_rotation_y(dyaw) * r;
+                    let delta =
+                        glam::Quat::from_rotation_y(yaw + dyaw) * animator.controller.root_delta;
+                    let m = glam::Mat4::from_scale_rotation_translation(s, r_new, t + delta);
                     o.instance.prev_transform = o.instance.transform;
                     o.local = m;
                     o.instance.transform = m;
