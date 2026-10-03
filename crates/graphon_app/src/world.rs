@@ -130,6 +130,8 @@ pub struct WorldObject {
     /// Визуальный скрипт (этап 23b): uid загруженного .geb. Авторская
     /// ссылка {uid, path} живёт в .ges (scene.rs), здесь — резолв uid.
     pub behavior_graph: Option<u64>,
+    /// Оверрайд стартовых значений переменных скрипта (34d) на инстансе.
+    pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
     /// Видимость (этап 24c): false — не рендерится (extract фильтрует),
     /// без физики в Play и без тика поведений. Глаз в «Иерархии».
     pub enabled: bool,
@@ -875,6 +877,7 @@ mod tests {
             mesh: "cube".into(),
             pos: [0.0, 3.0, 0.0],
             behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             animation: None,
@@ -1135,6 +1138,31 @@ mod tests {
         assert!(hit, "OnCollision сработал от шины событий");
         world.stop_play();
         assert!(world.drain_game_events().is_empty(), "вне Play шина пуста");
+    }
+
+    /// Параметры скрипта (34d): оверрайд стартовых значений переменных
+    /// с инстанса попадает в рантайм при start_play.
+    #[test]
+    fn start_play_applies_script_params() {
+        use crate::behavior_graph::{BgValue, BehaviorGraph, BgVar};
+        let mut world = World::from_scene(&scene_with_physics());
+        let mut g = BehaviorGraph::new("маятник");
+        g.vars = vec![
+            BgVar { name: "distance".into(), value: BgValue::F32(1.0) },
+            BgVar { name: "axis".into(), value: BgValue::Vec3([0.0, 1.0, 0.0]) },
+        ];
+        world.behavior_graphs.insert(9, g);
+        let idx = world.instances.iter().position(|o| o.id == 200).expect("падающий куб");
+        world.instances[idx].behavior_graph = Some(9);
+        world.instances[idx].script_params.insert("distance".into(), BgValue::F32(3.5));
+        world.instances[idx]
+            .script_params
+            .insert("axis".into(), BgValue::Vec3([1.0, 0.0, 0.0]));
+        world.start_play();
+        let entry = world.play_bg.iter().find(|p| p.entity == 200).expect("скрипт в Play");
+        assert_eq!(entry.rt.vars[0], BgValue::F32(3.5), "f32-оверрайд применён");
+        assert_eq!(entry.rt.vars[1], BgValue::Vec3([1.0, 0.0, 0.0]), "vec3-оверрайд применён");
+        world.stop_play();
     }
 
     /// Spawn-API геймплея: объект появляется (в Play — с физическим
@@ -1888,6 +1916,7 @@ mod tests {
                 mesh: "cube".into(),
                 physics: None,
                 behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
                 animation: None,

@@ -232,6 +232,7 @@ impl EditorSession {
                         physics: obj.physics.map(crate::scene::physics_to_body),
                         behaviors: obj.behaviors.clone(),
                         behavior_graph: None,
+                        script_params: obj.script_params.clone(),
                         enabled: obj.enabled,
                         instance: MeshInstance {
                             sg_params: BTreeMap::new(),

@@ -518,6 +518,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
             sg_params: o.instance.sg_params.clone(),
         },
         transparent: o.instance.transparent,
+        script_params: o.script_params.clone(),
         physics: o.physics.map(body_to_physics),
         behaviors: o.behaviors.clone(),
         behavior_graph: None,

@@ -901,6 +901,9 @@ struct ObjectEdits {
     dirty_physics: bool,
     /// Some — новый список поведений (добавление/удаление за кадр).
     behaviors_override: Option<Vec<crate::scene::GesBehavior>>,
+    /// Рабочая копия оверрайда переменных скрипта (34d).
+    script_params: BTreeMap<String, crate::behavior_graph::BgValue>,
+    dirty_script_params: bool,
 }
 
 impl ObjectEdits {
@@ -923,6 +926,8 @@ impl ObjectEdits {
             physics: obj.physics,
             dirty_physics: false,
             behaviors_override: None,
+            script_params: obj.script_params.clone(),
+            dirty_script_params: false,
         }
     }
 
@@ -934,6 +939,7 @@ impl ObjectEdits {
             || self.dirty_material
             || self.dirty_sg_params
             || self.dirty_physics
+            || self.dirty_script_params
             || self.behaviors_override.is_some())
         {
             return;
@@ -945,6 +951,9 @@ impl ObjectEdits {
         }
         if self.dirty_sg_params && world.instances[idx].instance.sg_params != self.sg_params {
             world.instances[idx].instance.sg_params = self.sg_params.clone();
+        }
+        if self.dirty_script_params && world.instances[idx].script_params != self.script_params {
+            world.instances[idx].script_params = self.script_params.clone();
         }
         {
             let obj = &mut world.instances[idx];
@@ -1284,6 +1293,55 @@ fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut 
             }
         }
     });
+    // Параметры скрипта (34d): переменные назначенного графа; оверрайд —
+    // только отличия от стартовых значений .geb, как sg_params у материалов.
+    if let Some(uid) = world.instances.get(idx).and_then(|o| o.behavior_graph) {
+        if let Some(g) = world.behavior_graphs.get(&uid) {
+            if !g.vars.is_empty() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Параметры скрипта").weak());
+                let mut dirty = false;
+                for v in &g.vars {
+                    let current = edits
+                        .script_params
+                        .get(&v.name)
+                        .copied()
+                        .unwrap_or(v.value);
+                    let mut value = current;
+                    ui.horizontal(|ui| {
+                        ui.label(&v.name);
+                        match &mut value {
+                            crate::behavior_graph::BgValue::F32(x) => {
+                                ui.add(egui::DragValue::new(x).speed(0.05));
+                            }
+                            crate::behavior_graph::BgValue::Vec3(arr) => {
+                                for c in arr {
+                                    ui.add_sized([64.0, 18.0], egui::DragValue::new(c).speed(0.05));
+                                }
+                            }
+                            crate::behavior_graph::BgValue::Bool(b) => {
+                                ui.checkbox(b, "");
+                            }
+                            crate::behavior_graph::BgValue::Entity(_) => {
+                                ui.label("(сущность)");
+                            }
+                        }
+                    });
+                    if value != current {
+                        if value == v.value {
+                            edits.script_params.remove(&v.name);
+                        } else {
+                            edits.script_params.insert(v.name.clone(), value);
+                        }
+                        dirty = true;
+                    }
+                }
+                if dirty {
+                    edits.dirty_script_params = true;
+                }
+            }
+        }
+    }
     ui.add_space(4.0);
     ui.label(egui::RichText::new("Поведения").weak());
     let mut behaviors = edits.before.behaviors.clone();

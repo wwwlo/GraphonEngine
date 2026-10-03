@@ -336,6 +336,7 @@ impl SceneData {
                 },
                 physics: None,
                 behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
                 animation: None,
@@ -435,6 +436,7 @@ impl SceneData {
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
                 animation: None,
@@ -622,6 +624,7 @@ pub(crate) fn tree_node(
                 instance: None,
                 physics: o.physics,
                 behaviors: o.behaviors.clone(),
+                script_params: o.script_params.clone(),
                 behavior_graph: o.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: o.enabled,
                 animation: o.animation.clone(),
@@ -688,6 +691,7 @@ pub(crate) fn tree_node(
                 camera: None,
                 physics: None,
                 behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
                 animation: None,
@@ -826,6 +830,7 @@ pub(crate) fn walk_nodes(
                     transparent: mesh.transparent,
                     physics: n.physics,
                     behaviors: n.behaviors.clone(),
+                    script_params: n.script_params.clone(),
                     behavior_graph: n
                         .behavior_graph
                         .as_ref()
@@ -1111,6 +1116,20 @@ impl SceneData {
                             }
                         }
                     };
+                }
+                // Оверрайд переменных скрипта (34d): мапа имя→значение;
+                // Null снимает оверрайд целиком.
+                "script_params" => {
+                    if value.is_null() {
+                        o.script_params.clear();
+                    } else {
+                        match serde_yaml_ng::from_value::<
+                            std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+                        >(value.clone()) {
+                            Ok(p) => o.script_params = p,
+                            Err(e) => log::warn!("патч script_params: {e}"),
+                        }
+                    }
                 }
                 _ => log::warn!("патч: неизвестное свойство объекта «{prop}» (id {id})"),
             }

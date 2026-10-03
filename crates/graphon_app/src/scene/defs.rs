@@ -108,6 +108,9 @@ pub struct SceneObject {
     /// Визуальный скрипт (этап 23b): путь .geb относительно корня ассетов;
     /// None — скрипта нет. В файле — uid-ссылка (GesRef).
     pub behavior_graph: Option<String>,
+    /// Оверрайд стартовых значений переменных скрипта (этап 34d): имя
+    /// переменной → значение. Пишутся только отличия от ассета .geb.
+    pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
     /// Видимость (этап 24c): false — не рендерится и без физики в Play
     /// (глаз в «Иерархии»).
     pub enabled: bool,
@@ -433,6 +436,10 @@ pub struct GesNode {
     /// Визуальный скрипт (этап 23b): uid-ссылка на .geb (меш-ноды).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior_graph: Option<GesRef>,
+    /// Оверрайд переменных скрипта на ноде (34d): пишутся только отличия
+    /// от стартовых значений ассета.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
     /// Видимость ноды (этап 24c): false пишется, true (дефолт) — нет —
     /// сцены без скрытых нод остаются без нового ключа.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -464,6 +471,7 @@ impl GesNode {
             camera: None,
             physics: None,
             behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             animation: None,

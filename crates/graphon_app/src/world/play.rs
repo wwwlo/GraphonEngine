@@ -329,6 +329,7 @@ impl World {
             local: transform,
             physics,
             behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
@@ -418,12 +419,17 @@ impl World {
         // Визуальные скрипты (этап 23b): компиляция назначенных .geb.
         self.play_bg.clear();
         self.play_time_s = 0.0;
-        let assigned: Vec<(u64, bool, Option<u64>)> = self
+        let assigned: Vec<(
+            u64,
+            bool,
+            Option<u64>,
+            std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+        )> = self
             .instances
             .iter()
-            .map(|o| (o.id, o.enabled, o.behavior_graph))
+            .map(|o| (o.id, o.enabled, o.behavior_graph, o.script_params.clone()))
             .collect();
-        for (id, enabled, uid) in assigned {
+        for (id, enabled, uid, params) in assigned {
             let Some(uid) = uid else { continue };
             if !enabled {
                 continue;
@@ -435,7 +441,7 @@ impl World {
             match g.compile() {
                 Ok(plan) => self.play_bg.push(PlayBg {
                     entity: id,
-                    rt: crate::behavior_graph::BgRuntime::from_graph(g),
+                    rt: crate::behavior_graph::BgRuntime::from_graph_with(g, &params),
                     plan,
                 }),
                 Err(e) => log::warn!("play: скрипт «{}»: {e}", g.name),

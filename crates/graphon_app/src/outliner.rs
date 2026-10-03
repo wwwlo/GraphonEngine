@@ -821,6 +821,7 @@ mod tests {
             local: t,
             physics: None,
             behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {

@@ -182,6 +182,7 @@ impl SceneData {
                 transparent,
                 physics: None,
                 behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
                 animation: None,
@@ -572,6 +573,51 @@ mod tests {
             &AssetRegistry::empty(),
         );
         assert!(s.objects[1].behavior_graph.is_none());
+    }
+
+    /// Параметры скрипта (34d): оверрайд переменных переживает round-trip,
+    /// пустой не пишется; патч ставит мапу и снимает Null'ом.
+    #[test]
+    fn script_params_round_trip_and_patch() {
+        use crate::behavior_graph::BgValue;
+        let mut s = scene_with_camera();
+        s.objects[1].behavior_graph = Some("behaviors/pingpong.geb".into());
+        s.objects[1].script_params.insert("distance".into(), BgValue::F32(3.5));
+        s.objects[1]
+            .script_params
+            .insert("axis".into(), BgValue::Vec3([1.0, 0.0, 0.0]));
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("script_params:"), "параметры не записаны");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[1].script_params.get("distance"), Some(&BgValue::F32(3.5)));
+        assert_eq!(
+            back.objects[1].script_params.get("axis"),
+            Some(&BgValue::Vec3([1.0, 0.0, 0.0]))
+        );
+        assert_eq!(text, back.to_ges_string(None).unwrap());
+        // Без параметров ключ не пишется (даже со скриптом).
+        let mut s2 = scene_with_camera();
+        s2.objects[1].behavior_graph = Some("behaviors/demo.geb".into());
+        let plain = s2.to_ges_string(None).unwrap();
+        assert!(!plain.contains("script_params:"), "пустой script_params пишется");
+
+        // Патч: мапа ставится, Null снимает.
+        let value: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str("{speed: 2.0}").expect("yaml params");
+        s.apply_patch(
+            &GesPatch::Set { node: s.objects[1].id, prop: "script_params".into(), value },
+            &AssetRegistry::empty(),
+        );
+        assert_eq!(s.objects[1].script_params.get("speed"), Some(&BgValue::F32(2.0)));
+        s.apply_patch(
+            &GesPatch::Set {
+                node: s.objects[1].id,
+                prop: "script_params".into(),
+                value: Value::Null,
+            },
+            &AssetRegistry::empty(),
+        );
+        assert!(s.objects[1].script_params.is_empty(), "Null снял оверрайд");
     }
 
     /// Видимость (этап 24c): enabled: false переживает файл; патч
@@ -1090,6 +1136,7 @@ nodes:
                 mesh: "cube".to_string(),
                 physics: None,
                 behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
                 animation: None,
@@ -1466,6 +1513,7 @@ nodes:
                 mesh: "cube".into(),
                 physics: None,
                 behaviors: Vec::new(),
+                script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
                 animation: None,

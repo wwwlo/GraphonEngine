@@ -19,10 +19,8 @@
 //! `.gsg`): узел несёт `kind` (внутренний тег enum) + собственные параметры,
 //! рёбра — ссылки (узел, порт). Порты нумеруются с 0.
 
-#[cfg(test)]
-use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::world::World;
@@ -876,6 +874,34 @@ impl BgRuntime {
             vars: g.vars.iter().map(|v| v.value).collect(),
             ..Default::default()
         }
+    }
+
+    /// То же с per-instance оверрайдом стартовых значений (script_params
+    /// в .ges, 34d). Неизвестное имя или чужой тип — warn, переменная
+    /// остаётся со стартовым значением.
+    pub fn from_graph_with(g: &BehaviorGraph, params: &BTreeMap<String, BgValue>) -> Self {
+        let mut rt = Self::from_graph(g);
+        for (name, value) in params {
+            match g.vars.iter().position(|v| &v.name == name) {
+                None => log::warn!(
+                    "скрипт «{}»: параметр «{name}» — такой переменной нет",
+                    g.name
+                ),
+                Some(i) => {
+                    if rt.vars[i].ty() == value.ty() {
+                        rt.vars[i] = *value;
+                    } else {
+                        log::warn!(
+                            "скрипт «{}»: параметр «{name}»: {:?} вместо {}",
+                            g.name,
+                            value,
+                            rt.vars[i].ty()
+                        );
+                    }
+                }
+            }
+        }
+        rt
     }
 
     /// Индекс переменной по имени (порядок vars = порядок графа).
@@ -1810,6 +1836,7 @@ mod tests {
             physics: None,
             behaviors: vec![],
             behavior_graph: None,
+            script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
@@ -1993,6 +2020,7 @@ mod tests {
             physics: Some(graphon_physics::BodyParams::default()),
             behaviors: vec![],
             behavior_graph: None,
+            script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
@@ -2012,6 +2040,7 @@ mod tests {
             physics: None,
             behaviors: vec![],
             behavior_graph: None,
+            script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
@@ -2337,6 +2366,29 @@ mod tests {
         }
     }
 
+    /// from_graph_with (34d): оверрайд стартовых значений по имени;
+    /// неизвестное имя или чужой тип (warn) оставляют стартовое.
+    #[test]
+    fn from_graph_with_overrides_vars() {
+        let mut g = BehaviorGraph::new("маятник");
+        g.vars = vec![
+            BgVar { name: "distance".into(), value: BgValue::F32(1.0) },
+            BgVar { name: "axis".into(), value: BgValue::Vec3([0.0, 1.0, 0.0]) },
+        ];
+        let mut params = BTreeMap::new();
+        params.insert("distance".to_string(), BgValue::F32(3.5));
+        params.insert("axis".to_string(), BgValue::Vec3([1.0, 0.0, 0.0]));
+        params.insert("нет".to_string(), BgValue::F32(9.0));
+        let rt = BgRuntime::from_graph_with(&g, &params);
+        assert_eq!(rt.vars[0], BgValue::F32(3.5), "f32-оверрайд");
+        assert_eq!(rt.vars[1], BgValue::Vec3([1.0, 0.0, 0.0]), "vec3-оверрайд");
+        // Чужой тип: axis объявлен vec3, приходит f32 — стартовое живо.
+        let mut wrong = BTreeMap::new();
+        wrong.insert("axis".to_string(), BgValue::F32(1.0));
+        let rt = BgRuntime::from_graph_with(&g, &wrong);
+        assert_eq!(rt.vars[1], BgValue::Vec3([0.0, 1.0, 0.0]), "чужой тип отклонён");
+    }
+
     /// OnCollision: активация по событию шины, OtherEntity — второй участник.
     #[test]
     fn collision_destroys_other() {
@@ -2349,6 +2401,7 @@ mod tests {
             physics: None,
             behaviors: vec![],
             behavior_graph: None,
+            script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),

@@ -131,6 +131,12 @@ impl World {
                         .iter()
                         .find(|(oid, _, _, _)| *oid == id)
                         .map(|(_, uid, _, _)| *uid),
+                    script_params: scene
+                        .objects
+                        .iter()
+                        .find(|o| o.id == id)
+                        .map(|o| o.script_params.clone())
+                        .unwrap_or_default(),
                     enabled,
                 },
             )
