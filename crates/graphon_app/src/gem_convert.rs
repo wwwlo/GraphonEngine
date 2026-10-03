@@ -298,6 +298,30 @@ pub(crate) fn apply_event_sidecar(
     modifiers
 }
 
+/// Редукция ключей записи (32e): GRAPHON_GESK_RESAMPLE=<Гц> переразмечает
+/// каналы клипов на равномерную сетку (ротации затем октэдрально SNORM16).
+/// Не задана — клипы как есть.
+fn gesk_resample_hz() -> Option<f32> {
+    std::env::var("GRAPHON_GESK_RESAMPLE")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|hz| *hz > 0.0)
+}
+
+/// Клипы для записи .gesk: с редукцией, если задана env-опция.
+fn clips_for_write(clips: &[graphon_render::anim::Clip]) -> Vec<graphon_render::anim::Clip> {
+    match gesk_resample_hz() {
+        Some(hz) => {
+            let reduced: Vec<_> = clips.iter().map(|c| c.resampled(hz)).collect();
+            let before: usize = clips.iter().map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>()).sum();
+            let after: usize = reduced.iter().map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>()).sum();
+            log::info!("gem: редукция ключей {hz} Гц — {before} → {after} ключей");
+            reduced
+        }
+        None => clips.to_vec(),
+    }
+}
+
 /// Бленд-спейс из sidecar `<stem>.bspace.yaml` рядом с ИСТОЧНИКОМ (32d).
 /// Формат:
 ///
@@ -479,10 +503,11 @@ fn convert_all(
             };
             // Один скелет (по имени) — один файл: меши рига шарят .gesk.
             if !written_skeletons.contains(&skel_name) {
+                let reduced = clips_for_write(&skin.clips);
                 gem::write_skeleton_full(
                     &runtime_gesk_path(meta_source, uid, &skel_name),
                     &skin.skeleton,
-                    &skin.clips,
+                    &reduced,
                     &skin.modifiers,
                     &skin.blend_spaces,
                 )?;
@@ -651,10 +676,11 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                     } else {
                         format!("{stem}_{}.gesk", sanitize_file_part(&skel_name))
                     };
+                    let reduced = clips_for_write(&skin.clips);
                     graphon_render::gem::write_skeleton_full(
                         &dir.join(&gesk_file),
                         &skin.skeleton,
-                        &skin.clips,
+                        &reduced,
                         &skin.modifiers,
                         &skin.blend_spaces,
                     )?;
@@ -882,6 +908,36 @@ mod tests {
         assert!(load_bspace_sidecar(&dir.join("other.glb"), &clips).is_none());
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Метрика 32e: fox .gesk — квантование ротаций (и +30 Гц) против f32.
+    #[test]
+    fn gesk_quantization_shrinks_fox() {
+        let source = repo_path("assets/meshes/fox.glb");
+        if !source.is_file() {
+            return;
+        }
+        let (_, skin, _) =
+            crate::gltf::load_gltf_skin(source.to_str().unwrap(), Some("fox1")).unwrap();
+        if skin.clips.is_empty() {
+            return;
+        }
+        let raw =
+            graphon_render::gem::write_skeleton_bytes_raw(&skin.skeleton, &skin.clips).unwrap();
+        let quant = graphon_render::gem::write_skeleton_bytes(&skin.skeleton, &skin.clips).unwrap();
+        let reduced: Vec<_> = skin.clips.iter().map(|c| c.resampled(30.0)).collect();
+        let both = graphon_render::gem::write_skeleton_bytes(&skin.skeleton, &reduced).unwrap();
+        let (pq, pb) = (quant.len() as f64 / raw.len() as f64, both.len() as f64 / raw.len() as f64);
+        eprintln!(
+            "метрика 32e fox .gesk: f32 {} Б → окт16 {} Б ({:.1}%), +30 Гц {} Б ({:.1}%)",
+            raw.len(),
+            quant.len(),
+            pq * 100.0,
+            both.len(),
+            pb * 100.0
+        );
+        assert!(pq < 0.70, "квантование дало {pq:.2} — ждали хотя бы −30 %");
+        assert!(pb < 0.75, "квантование+редукция дали {pb:.2}");
     }
 
     #[test]

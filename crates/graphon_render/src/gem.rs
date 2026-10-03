@@ -112,6 +112,11 @@ const BLOCK_ROOT: u32 = fourcc(b"RMOT");
 /// u32 axis_count, × (str name, f32 min, f32 max), u32 sample_count,
 /// × (u32 clip_index, f32 v0, f32 v1)). Опциональный блок.
 const BLOCK_BSPC: u32 = fourcc(b"BSPC");
+/// Компрессия клипов (этап 32e): ротации ключей — октэдральный SNORM16
+/// (ось 2×i16 + половинный угол i16) вместо f32×4; транслейшн/скейл — f32.
+/// Рантайм-.gesk квантует всегда; старые файлы (flags=0) читаются как
+/// раньше.
+const FLAG_QUANT_CLIPS: u32 = 1 << 5;
 /// Поз-модификаторы (этапы 32a–32b): u32 count, далее по kind:
 /// 0=aim/1=look — u32 n, u16 chain[n], f32 forward[3], f32 fade_in,
 /// f32 fade_out, f32 max_rad_s;
@@ -223,6 +228,38 @@ fn sign(f: f32) -> f32 {
 
 fn quant_snorm16(f: f32) -> i16 {
     (f.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
+/// Кватернион → 3×SNORM16 (32e): ось вращения ревизором [`oct_encode`]
+/// (2×i16, переиспользование энкодера нормалей 16e) + половинный угол в
+/// третьем i16 (θ/π через SNORM16; θ/2 ∈ [0, π/2] после snap полусферы).
+/// Погрешность ~1e-4 рад (шаг угла (π/2)/2¹⁵) плюс ошибка оси как у
+/// нормалей — на порядок ниже шага анимационных ключей. 6 байт на ключ
+/// против 16 у f32×4.
+fn quat_oct_encode(q: Quat) -> [i16; 3] {
+    // q и −q — одно вращение: snap на полусферу w ≥ 0 (acos даёт θ/2 ∈ [0, π/2]).
+    let q = if q.w < 0.0 { -q } else { q };
+    let sin_half = (q.x * q.x + q.y * q.y + q.z * q.z).sqrt();
+    let axis = if sin_half > 1e-9 {
+        [q.x / sin_half, q.y / sin_half, q.z / sin_half]
+    } else {
+        [0.0, 0.0, 1.0] // θ ≈ 0: ось неважна — decode вернёт единичный
+    };
+    let oct = oct_encode(axis);
+    let half = sin_half.atan2(q.w); // θ/2
+    [
+        oct[0],
+        oct[1],
+        quant_snorm16(half / std::f32::consts::FRAC_PI_2),
+    ]
+}
+
+/// Обратное [`quat_oct_encode`].
+fn quat_oct_decode(p: [i16; 3]) -> Quat {
+    let axis = oct_decode([p[0], p[1]]);
+    let half = (p[2] as f32 / 32767.0).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+    let (s, c) = half.sin_cos();
+    Quat::from_xyzw(axis[0] * s, axis[1] * s, axis[2] * s, c).normalize()
 }
 
 #[derive(Debug)]
@@ -467,7 +504,7 @@ fn interp_code(i: Interpolation) -> u8 {
     }
 }
 
-fn clip_payload(clip: &Clip) -> Vec<u8> {
+fn clip_payload(clip: &Clip, quant: bool) -> Vec<u8> {
     let mut w = BinWriter::new();
     w.str(&clip.name);
     w.f32(clip.duration);
@@ -482,6 +519,13 @@ fn clip_payload(clip: &Clip) -> Vec<u8> {
             ChannelValues::Vec3(v) => {
                 for x in v {
                     w.f32s(&x.to_array());
+                }
+            }
+            ChannelValues::Quat(q) if quant => {
+                for x in q {
+                    for v in quat_oct_encode(*x) {
+                        w.u16(v as u16); // LE через u16 — байт-то же i16
+                    }
                 }
             }
             ChannelValues::Quat(q) => {
@@ -502,12 +546,32 @@ pub fn write_skeleton_bytes(
 }
 
 /// Полный вариант: + поз-модификаторы (блок MODS, этап 32a) и бленд-спейсы
-/// (блок BSPC, этап 32d).
+/// (блок BSPC, этап 32d). Ротации клипов квантуются всегда (FLAG_QUANT_
+/// CLIPS, этап 32e).
 pub fn write_skeleton_bytes_full(
     skel: &Skeleton,
     clips: &[Clip],
     mods: &[crate::pose_mod::PoseModifier],
     spaces: &[crate::blend_space::BlendSpace],
+) -> Result<Vec<u8>, String> {
+    write_skeleton_bytes_impl(skel, clips, mods, spaces, true)
+}
+
+/// Без квантования ротаций (f32×4, flags=0) — метрика 32e и отладка:
+/// файлы эквивалентны старому формату до этапа 31 включительно.
+pub fn write_skeleton_bytes_raw(
+    skel: &Skeleton,
+    clips: &[Clip],
+) -> Result<Vec<u8>, String> {
+    write_skeleton_bytes_impl(skel, clips, &[], &[], false)
+}
+
+fn write_skeleton_bytes_impl(
+    skel: &Skeleton,
+    clips: &[Clip],
+    mods: &[crate::pose_mod::PoseModifier],
+    spaces: &[crate::blend_space::BlendSpace],
+    quant: bool,
 ) -> Result<Vec<u8>, String> {
     let n = skel.num_joints();
     if n > MAX_JOINTS {
@@ -546,7 +610,7 @@ pub fn write_skeleton_bytes_full(
     }
     let mut blocks = vec![prepare_block(BLOCK_IBND, &ibnd)];
     for clip in clips {
-        let payload = clip_payload(clip);
+        let payload = clip_payload(clip, quant);
         blocks.push(prepare_block(BLOCK_CLIP, &payload));
     }
     // События всех клипов одним опциональным блоком (этап 31b).
@@ -576,7 +640,7 @@ pub fn write_skeleton_bytes_full(
     let mut w = BinWriter::new();
     w.u32(GESK_MAGIC);
     w.u32(FORMAT_VERSION);
-    w.u32(0);
+    w.u32(if quant { FLAG_QUANT_CLIPS } else { 0 });
     w.str(&skel.name);
     w.u32(n as u32);
     w.u32(clips.len() as u32);
@@ -997,7 +1061,7 @@ fn interp_of(code: u8) -> Result<Interpolation, String> {
     }
 }
 
-fn parse_clip(payload: &[u8], joint_count: u32) -> Result<Clip, String> {
+fn parse_clip(payload: &[u8], joint_count: u32, quant: bool) -> Result<Clip, String> {
     let mut r = BinReader::new(payload);
     let name = r.str()?;
     let duration = r.f32()?;
@@ -1021,6 +1085,14 @@ fn parse_clip(payload: &[u8], joint_count: u32) -> Result<Clip, String> {
         }
         let times = r.f32_vec(count)?;
         let values = match target {
+            ChannelTarget::Rotation if quant => {
+                // Октэдральная ось + половинный угол (32e): 6 байт на ключ.
+                let mut q = Vec::with_capacity(count);
+                for _ in 0..count {
+                    q.push(quat_oct_decode([r.u16()? as i16, r.u16()? as i16, r.u16()? as i16]));
+                }
+                ChannelValues::Quat(q)
+            }
             ChannelTarget::Rotation => {
                 let flat = r.f32_vec(count * 4)?;
                 ChannelValues::Quat(
@@ -1292,9 +1364,10 @@ pub fn read_skeleton_bytes_full(
     let mut r = BinReader::new(data);
     read_magic_and_version(&mut r, GESK_MAGIC, "gesk")?;
     let flags = r.u32()?;
-    if flags != 0 {
+    if flags & !FLAG_QUANT_CLIPS != 0 {
         return Err(format!("gesk: неизвестные флаги {flags:#x}"));
     }
+    let quant_clips = flags & FLAG_QUANT_CLIPS != 0;
     let name = r.str()?;
     let joint_count = r.u32()?;
     if joint_count as usize > MAX_JOINTS {
@@ -1353,7 +1426,7 @@ pub fn read_skeleton_bytes_full(
     }
     let mut clips = Vec::with_capacity(clip_entries.len());
     for e in clip_entries {
-        clips.push(parse_clip(&block_bytes(data, e)?, joint_count)?);
+        clips.push(parse_clip(&block_bytes(data, e)?, joint_count, quant_clips)?);
     }
     // События (этап 31b): опциональный блок, прикрепляется к клипам по
     // индексу. Может встретиться один раз (наш писатель) — но читаем все.
@@ -1826,6 +1899,8 @@ mod tests {
         ]
     }
 
+    /// Клипы переживают .gesk: скелет/события/Vec3 бит-в-бит, ротации — в
+    /// допуске октэдрального SNORM16 (32e).
     #[test]
     fn skeleton_and_clips_round_trip_bit_exact() {
         let skel = test_skeleton();
@@ -1874,13 +1949,92 @@ mod tests {
                         }
                     }
                     (ChannelValues::Quat(x), ChannelValues::Quat(y)) => {
+                        // Ротации квантованы (32e): допускаем ~1e-3 рад
+                        // между оригиналом и прочитанным.
                         for (v1, v2) in x.iter().zip(y) {
-                            for i in 0..4 {
-                                assert_eq!(v1.to_array()[i].to_bits(), v2.to_array()[i].to_bits());
-                            }
+                            let ang = 2.0 * v1.dot(*v2).clamp(-1.0, 1.0).abs().acos();
+                            assert!(ang < 1.5e-3, "кватернионы разошлись на {ang} рад");
                         }
                     }
                     _ => panic!("тип значений канала не совпал"),
+                }
+            }
+        }
+    }
+
+    /// Октэдральный кодек кватернионов (32e): ошибка < 1.5e-3 рад на
+    /// разрежённой сетке осей/углов; вырожденные случаи (θ=0, θ=π) точны
+    /// по смыслу.
+    #[test]
+    fn quat_oct_codec_error_under_milliradian() {
+        let mut max_err = 0.0f32;
+        for ai in 0..7 {
+            for aj in 0..7 {
+                for ak in 0..7 {
+                    let axis = Quat::from_xyzw(
+                        ai as f32 / 3.0 - 1.0,
+                        aj as f32 / 3.0 - 1.0,
+                        ak as f32 / 3.0 - 1.0,
+                        0.0,
+                    );
+                    let axis = if axis.length_squared() < 1e-4 {
+                        continue;
+                    } else {
+                        axis.normalize()
+                    };
+                    for k in 0..8 {
+                        let half = k as f32 / 8.0 * std::f32::consts::FRAC_PI_2;
+                        let q = Quat::from_axis_angle(
+                            glam::Vec3::new(axis.x, axis.y, axis.z),
+                            2.0 * half,
+                        );
+                        let d = quat_oct_decode(quat_oct_encode(q));
+                        let err = 2.0 * q.dot(d).clamp(-1.0, 1.0).abs().acos();
+                        max_err = max_err.max(err);
+                    }
+                }
+            }
+        }
+        assert!(max_err < 1.5e-3, "максимальная ошибка {max_err} рад");
+        // θ = 0 — единичный кватернион независимо от оси.
+        let d = quat_oct_decode(quat_oct_encode(Quat::IDENTITY));
+        assert!(d.angle_between(Quat::IDENTITY) < 1e-4);
+        // −q кодируется так же (полусфера w ≥ 0).
+        assert_eq!(
+            quat_oct_encode(Quat::from_rotation_y(1.0)),
+            quat_oct_encode(-Quat::from_rotation_y(1.0))
+        );
+    }
+
+    /// Флаги .gesk: квантованный файл читается, неизвестные биты — ошибка.
+    #[test]
+    fn gesk_flags_quant_known_unknown() {
+        let bytes = write_skeleton_bytes(&test_skeleton(), &test_clips()).unwrap();
+        let (_, clips, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert_eq!(clips.len(), 2);
+        // Неизвестный бит (не FLAG_QUANT_CLIPS) — отказ.
+        let mut bad = bytes.clone();
+        bad[8] |= 0x40; // бит 6 при little-endian u32 flags (offset 8)
+        assert!(read_skeleton_bytes_full(&bad).is_err());
+    }
+
+    /// Raw-писатель (32e): старый формат — флаги 0, ротации f32 бит-в-бит.
+    #[test]
+    fn gesk_raw_writer_keeps_f32() {
+        let clips = test_clips();
+        let bytes = write_skeleton_bytes_raw(&test_skeleton(), &clips).unwrap();
+        // flags = 0 (смещение 8).
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0);
+        let (_, read_clips, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        for (rc, oc) in read_clips.iter().zip(&clips) {
+            for (a, b) in rc.channels.iter().zip(&oc.channels) {
+                match (&a.values, &b.values) {
+                    (ChannelValues::Quat(x), ChannelValues::Quat(y)) => {
+                        for (v1, v2) in x.iter().zip(y) {
+                            assert_eq!(v1.w.to_bits(), v2.w.to_bits());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

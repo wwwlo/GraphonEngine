@@ -162,6 +162,51 @@ pub struct AnimEventFired {
 }
 
 impl Clip {
+    /// Редукция ключей (32e, опция записи .gesk): равномерная
+    /// переразметка всех каналов на `hz` Гц — собственный сэмплер клипа,
+    /// t = 0 и t = duration сохраняются точно (концевые позы не уплывают).
+    /// hz ≤ 0 или нулевая длительность — копия без изменений.
+    pub fn resampled(&self, hz: f32) -> Clip {
+        if hz <= 0.0 || self.duration <= 0.0 {
+            return self.clone();
+        }
+        let n = ((self.duration * hz).round() as usize).max(1);
+        let times: Vec<f32> = (0..=n)
+            .map(|k| k as f32 * self.duration / n as f32)
+            .collect();
+        let channels = self
+            .channels
+            .iter()
+            .map(|ch| Channel {
+                joint: ch.joint,
+                target: ch.target,
+                interp: ch.interp,
+                times: times.clone(),
+                values: match &ch.values {
+                    ChannelValues::Vec3(v) => ChannelValues::Vec3(
+                        times
+                            .iter()
+                            .map(|&t| sample_vec3(v, &ch.times, t, ch.interp))
+                            .collect(),
+                    ),
+                    ChannelValues::Quat(q) => ChannelValues::Quat(
+                        times
+                            .iter()
+                            .map(|&t| sample_quat(q, &ch.times, t, ch.interp))
+                            .collect(),
+                    ),
+                },
+            })
+            .collect();
+        Clip {
+            name: self.name.clone(),
+            duration: self.duration,
+            channels,
+            events: self.events.clone(),
+            root_motion: self.root_motion,
+        }
+    }
+
     /// Сэмплирует клип в `out` (заполненный rest-позой): каналы
     /// перезаписывают свои свойства, неанимированные джойнты остаются в rest.
     /// Время клампится на [0, duration].
@@ -1473,6 +1518,45 @@ mod tests {
             names.iter().any(|n| n == "верх") && !names.iter().any(|n| n == "низ"),
             "{names:?}"
         );
+    }
+
+    /// Редукция ключей (32e): сетка hz, концы точны, середина — сэмплер.
+    #[test]
+    fn resampled_reduces_keys_and_keeps_ends() {
+        let mut clip = root_strafe_clip(); // корень (0,0,0)→(2,0,2) за 2 с
+        clip.channels[0].times = vec![0.0, 0.3, 1.7, 2.0];
+        clip.channels[0].values = ChannelValues::Vec3(vec![
+            Vec3::ZERO,
+            vec3(0.3, 0.0, 0.3),
+            vec3(1.7, 0.0, 1.7),
+            vec3(2.0, 0.0, 2.0),
+        ]);
+        let r = clip.resampled(2.0); // точки каждые 0.5 с
+        assert_eq!(r.channels[0].times, vec![0.0, 0.5, 1.0, 1.5, 2.0]);
+        // Концы сохранены, середина — линейный сэмпл.
+        let vals = match &r.channels[0].values {
+            ChannelValues::Vec3(v) => v.clone(),
+            _ => panic!("vec3"),
+        };
+        assert!(vals[0].abs_diff_eq(Vec3::ZERO, TOL));
+        assert!(vals[4].abs_diff_eq(vec3(2.0, 0.0, 2.0), TOL));
+        let mid = vals[2];
+        assert!(mid.abs_diff_eq(vec3(1.0, 0.0, 1.0), TOL), "{mid:?}");
+    }
+
+    /// Редукция не трогает флаги/события и деградирует в копию при hz ≤ 0.
+    #[test]
+    fn resampled_preserves_metadata() {
+        let mut clip = root_strafe_clip();
+        clip.events = vec![AnimEvent {
+            name: "шаг".into(),
+            t: 0.5,
+            t_end: 1.0,
+            custom: String::new(),
+        }];
+        assert_eq!(clip.resampled(30.0).events, clip.events);
+        assert!(clip.resampled(30.0).root_motion);
+        assert_eq!(clip.resampled(0.0).channels[0].times, clip.channels[0].times);
     }
 
     /// FeetLock (32b): контакт по окну события на верхнем клипе базы —
