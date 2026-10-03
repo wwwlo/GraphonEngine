@@ -173,15 +173,20 @@ crates/graphon_render/src/debug_view.rs). Навигация в приложен
 разбирает композит; он задан РЯДОМ с вариантами enum (раньше таблица
 «вариант → номер» дублировалась в stage.rs и могла разойтись — теперь это
 закрыто тестами `modes_are_unique_and_dense` и
-`frame_uniform_params_y_is_debug_mode`). Нумерация групповая и непрерывная:
+`frame_uniform_params_y_is_debug_mode`). Нумерация — append-only (номер =
+id ветки композита, группы задают порядок Tab/B): выбор — дропдаун в верхней
+панели (этап 34a) или Tab/Shift+Tab внутри группы, B — группа, H — таблица.
 
 | Группа | Режимы (mode) |
 |---|---|
-| Кадр | `final` (0), `unlit` (1), `light_buffer` (2), `ssao` (3), `velocity` (4), `material_mask` (5) |
-| Геометрия | `depth` (6), `normals` (7), `metal_f0` (8) |
+| Кадр | `final` (0), `unlit` (1), `light_buffer` (2), `ssao` (3), `velocity` (4), `material_mask` (5), `pixel_validation` (23) — NaN/Inf красный, <0 зелёный; `false_color` (24) — люминанс → jet |
+| Геометрия | `depth` (6), `normals` (7), `metal_f0` (8), `roughness` (20) — gbuffer1.b; `specular_f0` (21) — mix(0.04, albedo, metal); `world_pos` (22) — fract(реконструкция) |
 | Тени | `shadow_vis` (9) — накопленное поле (0 = тень, 1 = свет); `shadow_cascades` (10) — k→цвет × затенённость |
 | GI (SSRTGI) | `gi` (11) — тонмап ¼-иррадианса; `gi_hits` (12) — класс попадания (зелёный = экран, синий = прокси-BVH, красный = небо), тепловой оттенок = дистанция; `gi_rays` (13) — направления косинус-лучей как нормали; `gi_scene` (14) — сырой радианс попадания (Рейнхард), светлячки и экранность; `gi_indirect` (15) — изолированный вклад GI после фильтра апсемпла (×2); `gi_raw` (16) — без 3×3-фильтра (A/B «что даёт фильтр») |
 | Трассировка (webray) | `indirect` (17) — изолированное непрямое (MC-накопление); `path_trace` (18) — эталон светопередачи |
+| Пост | `bloom` (19) — пирамида up0 |
+| Производительность | `depth_pyramid` (25) — мип 3 пирамиды (стадия `depth_pyramid` после decals, только в этом режиме); `light_complexity` (26) — счёт источников с вкладом (/8), свет-стадии скипнуты; `wireframe` (31) — рёбра мешей (edge-буферы, скрытые линии отсечены глубиной); `overdraw_opaque` (32) / `overdraw_transparent` (33) — счёт растровых слоёв 1/32 аддитивно, jet-шкала |
+| Материал (34c, аналог Material Override Unity) | `normal_world` (27), `normal_tangent` (28) — TBN из экранных производных; `texcoord0` (29) — шахматка UV; `emission` (30) — альбедо × фактор; геометрию рисует debug_override-пайплайн gbuffer-пасса, атрибут прямо в LightBuffer |
 
 `gi_hits/gi_rays/gi_scene` пишут визуализацию прямо в ¼-буфер gi_trace,
 `gi_indirect/gi_raw` — в gi_applied (полное разрешение, gi_apply); композит
