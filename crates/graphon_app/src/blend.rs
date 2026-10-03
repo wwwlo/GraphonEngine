@@ -756,7 +756,7 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         ctrl.play(clip_ix, 0.0);
         let mut palette = Vec::new();
         ctrl.set_time(clip_ix, 0.0);
-        ctrl.evaluate(&skin.clips, &skin.skeleton, &mut palette);
+        ctrl.evaluate(&skin.clips, &[], &skin.skeleton, &mut palette);
         assert_eq!(palette.len(), 3);
         for (j, m) in palette.iter().enumerate() {
             assert!(
@@ -784,7 +784,7 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         let bind = skinned(&palette, 0);
         let duration = skin.clips[clip_ix].duration;
         ctrl.set_time(clip_ix, duration * 0.5);
-        ctrl.evaluate(&skin.clips, &skin.skeleton, &mut palette);
+        ctrl.evaluate(&skin.clips, &[], &skin.skeleton, &mut palette);
         let mid = skinned(&palette, 0);
         let moved = glam::Vec3::from_array(bind).distance(glam::Vec3::from_array(mid));
         assert!(moved > 0.3, "в середине клипа вершина уехала на {moved}");

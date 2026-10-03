@@ -12,20 +12,20 @@ nodes:
   - 200.0
   - 0.0
   kind: delay
-  seconds: 0.5
+  seconds: 0.01
 - id: 3
   pos:
-  - 400.0
-  - 0.0
+  - 224.30194
+  - 65.8113
   kind: rotate
 - id: 4
   pos:
-  - 400.0
-  - 160.0
+  - -50.41509
+  - 157.5849
   kind: constant-vec3
   value:
   - 0.0
-  - 90.0
+  - 1.0
   - 0.0
 edges:
 - from_node: 1
