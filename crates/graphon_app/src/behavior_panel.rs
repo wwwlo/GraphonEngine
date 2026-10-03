@@ -425,6 +425,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::ConstantScalar { value: 0.0 },
                 BgNodeKind::ConstantBool { value: true },
                 BgNodeKind::ConstantVec3 { value: [0.0; 3] },
+                BgNodeKind::ConstantEntity { value: 0 },
                 BgNodeKind::GetVar { var: String::new() },
                 BgNodeKind::GetVarVec3 { var: String::new() },
                 BgNodeKind::GetPosition,

@@ -248,22 +248,3 @@ pub(crate) fn attach_host_name(world: &World, attach: Option<u64>) -> Option<Str
 }
 
 
-/// Короткая подпись поведения для списка «Сведений» (этап 23).
-pub(crate) fn behavior_label(b: &crate::scene::GesBehavior) -> String {
-    use crate::scene::GesBehavior as G;
-    match *b {
-        G::Rotate { speed } => format!(
-            "rotate [{:.0} {:.0} {:.0}]°/с",
-            speed[0], speed[1], speed[2]
-        ),
-        G::PingPong { distance, speed, .. } => {
-            format!("pingpong d={distance:.1} w={speed:.1}")
-        }
-        G::FpsController { speed, jump_speed } => {
-            format!("fps_controller v={speed:.1} jump={jump_speed:.1}")
-        }
-        G::FollowCamera { target, .. } => format!("follow_camera → {target}"),
-        G::Health { hp } => format!("health {hp:.0}"),
-    }
-}
-

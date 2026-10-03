@@ -40,9 +40,8 @@ nodes:
       material:
         albedo: [0.78, 0.36, 0.2]
         roughness: 0.5
-    behaviors:
-      - type: rotate
-        speed: [0.0, 67.5, 0.0]
+    behavior_graph: { path: "behaviors/rotate.geb" }
+    script_params: { speed: [0.0, 67.5, 0.0] }
   - id: 3
     name: Маятник
     transform:
@@ -54,11 +53,8 @@ nodes:
       material:
         albedo: [0.2, 0.5, 0.9]
         roughness: 0.6
-    behaviors:
-      - type: pingpong
-        axis: [1.0, 0.0, 0.0]
-        distance: 2.0
-        speed: 2.0
+    behavior_graph: { path: "behaviors/pingpong.geb" }
+    script_params: { distance: 2.0, speed: 2.0 }
   - id: 4
     name: Скрипт-вертушка
     transform:

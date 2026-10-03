@@ -1,0 +1,52 @@
+version: 1
+name: rotate
+vars:
+- name: speed
+  value:
+  - 0.0
+  - 90.0
+  - 0.0
+nodes:
+- id: 1
+  pos:
+  - 0.0
+  - 0.0
+  kind: on-update
+- id: 2
+  pos:
+  - 220.0
+  - 0.0
+  kind: rotate
+- id: 3
+  pos:
+  - 220.0
+  - 160.0
+  kind: vec3-scale
+- id: 4
+  pos:
+  - 440.0
+  - 160.0
+  kind: get-var-vec3
+  var: speed
+- id: 5
+  pos:
+  - 440.0
+  - 320.0
+  kind: delta-time
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 2
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 3
+  to_port: 1

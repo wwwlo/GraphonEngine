@@ -739,10 +739,28 @@ mod tests {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let idx = 0;
         let id = world.instances[idx].id;
-        // Поведение на объект, чтобы проверить skip тика.
-        world.instances[idx].behaviors = vec![crate::scene::GesBehavior::Rotate {
-            speed: [0.0, 360.0, 0.0],
-        }];
+        // Скрипт-вращение на объект (34e): проверяет skip тика.
+        {
+            use crate::behavior_graph::{BgNode, BgNodeKind, BehaviorGraph};
+            let mut g = BehaviorGraph::new("spin");
+            g.nodes = vec![
+                BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
+                BgNode { id: 2, pos: [200.0, 0.0], kind: BgNodeKind::Rotate },
+                BgNode {
+                    id: 3,
+                    pos: [400.0, 0.0],
+                    kind: BgNodeKind::ConstantVec3 { value: [0.0, 360.0, 0.0] },
+                },
+            ];
+            g.edges = vec![crate::behavior_graph::BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            }];
+            world.behavior_graphs.insert(5, g);
+        }
+        world.instances[idx].behavior_graph = Some(5);
         world.instances[idx].physics = Some(graphon_physics::BodyParams::default());
 
         world.start_play();
@@ -1024,7 +1042,6 @@ mod tests {
             mesh: "cube".into(),
             pos: [0.0, 0.5, 0.0],
             physics: None,
-            behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
@@ -1053,7 +1070,6 @@ mod tests {
             name: "Голова".into(),
             mesh: "sphere".into(),
             physics: None,
-            behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
@@ -1170,7 +1186,6 @@ mod tests {
             transform: Default::default(),
             camera: None,
             physics: None,
-            behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,

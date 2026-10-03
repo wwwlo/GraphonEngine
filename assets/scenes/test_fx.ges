@@ -233,11 +233,8 @@ nodes:
     mesh:
       source: { path: "procedural:cube" }
       material: { albedo: [0.3, 0.8, 0.9], roughness: 0.4, emissive: 1.2 }
-    behaviors:
-      - type: pingpong
-        axis: [1.0, 0.0, 0.0]
-        distance: 3.0
-        speed: 1.5
+    behavior_graph: { path: "behaviors/pingpong.geb" }
+    script_params: { distance: 3.0, speed: 1.5 }
     children:
       - id: 21
         name: "Радар"

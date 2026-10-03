@@ -156,8 +156,6 @@ impl World {
         } else {
             Default::default()
         };
-        // Поведения Play (этап 23): вращение/маятник/камера/персонаж.
-        self.play_behaviors_tick(dt);
         // Визуальные скрипты Play (этап 23b): события кадра → exec-проход.
         self.play_bg_tick(dt);
         // Физика Play (этап 22): фиксированный шаг 1/60 аккумулятором,
@@ -191,118 +189,10 @@ impl World {
                 o.instance.transform = m;
             }
         }
-    }
-
-    /// Тик поведений Play (этап 23): Rotate/PingPong двигают объект,
-    /// FollowCamera ведёт игровую камеру за целью, FpsController ходит по
-    /// физической сцене (капсула через move_character), Health пассивен.
-    /// Столкновения физики за кадр — в play_events (EventBus).
-    pub(crate) fn play_behaviors_tick(&mut self, dt: f32) {
-        if !self.playing {
-            return;
-        }
-        // Столкновения физики этого кадра — в шину событий.
-        if let Some(phys) = self.play_physics.as_mut() {
-            for (a, b) in phys.take_collision_starts() {
-                self.play_events.push(GameEvent::CollisionStart { a, b });
-            }
-        }
-        let input = self.play_input_state;
-        // Собираем приказы (id → новая поза/камера), применяем после —
-        // borrow: play_behaviors и instances — разные поля self.
-        let mut cam_pose: Option<(Vec3, Vec3)> = None;
-        let ids: Vec<u64> = self.play_behaviors.iter().map(|(id, _)| *id).collect();
-        for id in ids {
-            let Some(obj_idx) = self.instances.iter().position(|o| o.id == id) else {
-                continue;
-            };
-            // Скрытые объекты (этап 24c) поведений не тикают.
-            if !self.instances[obj_idx].enabled {
-                continue;
-            }
-            let base_pos = self.instances[obj_idx].instance.transform.w_axis.truncate();
-            let base_rot = decompose_trs_of(&self.instances[obj_idx].instance.transform);
-            let mut pos = base_pos;
-            let mut rot = base_rot;
-            let Some(states) = self.play_behaviors.iter_mut().find(|(i, _)| *i == id) else {
-                continue;
-            };
-            for state in &mut states.1 {
-                match state {
-                    BehaviorState::Rotate { speed } => {
-                        // Вращение вокруг своего origin: добавка к локальному
-                        // Эйлеру YXZ (параметры — ГРАДУСЫ/с, модель — радианы).
-                        rot += vec3(
-                            speed[0].to_radians() * dt,
-                            speed[1].to_radians() * dt,
-                            speed[2].to_radians() * dt,
-                        );
-                    }
-                    BehaviorState::PingPong { axis, distance, speed, phase, base } => {
-                        *phase += *speed * dt;
-                        let a = Vec3::new(axis[0], axis[1], axis[2]).normalize_or_zero();
-                        pos = *base + a * (*phase).sin() * *distance;
-                    }
-                    BehaviorState::FpsController { speed, jump_speed, vel_y, grounded } => {
-                        // Взгляд — игровая камера (yaw); WASD — по горизонтали.
-                        let yaw = self.play_cam.yaw;
-                        let fwd = vec3(yaw.cos(), 0.0, yaw.sin());
-                        let right = vec3(-fwd.z, 0.0, fwd.x);
-                        let move_dir = fwd * input.move_forward + right * input.move_strafe;
-                        let mut desired =
-                            move_dir * *speed * dt + Vec3::Y * (*vel_y * dt);
-                        // Гравитация: копится в воздухе, сбрасывается на земле.
-                        if input.action(crate::input::GameAction::Jump) && *grounded {
-                            *vel_y = *jump_speed;
-                        }
-                        *vel_y += self.physics_gravity.y * dt;
-                        desired.y = (move_dir.y) + *vel_y * dt;
-                        if let Some(phys) = self.play_physics.as_mut() {
-                            let (d, g) = phys.move_character(
-                                pos,
-                                desired,
-                                0.4,
-                                0.5,
-                                dt,
-                            );
-                            pos += d;
-                            *grounded = g;
-                            if g && *vel_y < 0.0 {
-                                *vel_y = 0.0;
-                            }
-                        }
-                    }
-                    BehaviorState::FollowCamera { target, offset } => {
-                        if let Some(t) = self
-                            .instances
-                            .iter()
-                            .find(|o| o.id == *target)
-                            .map(|o| o.instance.transform.w_axis.truncate())
-                        {
-                            let eye = t + Vec3::new(offset[0], offset[1], offset[2]);
-                            cam_pose = Some((eye, t));
-                        }
-                    }
-                    BehaviorState::Health { .. } => {}
-                }
-            }
-            // Применение позы: объекты двигаем (behavior-цели могут быть
-            // и не корневыми — двигаем прямую мировую матрицу).
-            let new_m = trs(pos, rot, Vec3::ONE);
-            let obj = &mut self.instances[obj_idx];
-            obj.instance.prev_transform = obj.instance.transform;
-            obj.local = new_m;
-            obj.instance.transform = new_m;
-            let _ = base_pos;
-        }
-        // FollowCamera: поза Play-камеры из поведения (перебивает fly).
-        if let Some((eye, target)) = cam_pose {
-            let dir = (target - eye).normalize_or_zero();
-            self.play_cam = PlayCamera {
-                pos: eye,
-                yaw: dir.z.atan2(dir.x),
-                pitch: dir.y.clamp(-1.0, 1.0).asin(),
-            };
+        // Начатые столкновения → шина геймплея (этап 23): OnCollision
+        // скриптов читает её на СЛЕДУЮЩЕМ тике (шкип идёт до физики).
+        for (a, b) in phys.take_collision_starts() {
+            self.play_events.push(GameEvent::CollisionStart { a, b });
         }
     }
 
@@ -328,7 +218,6 @@ impl World {
             parent: None,
             local: transform,
             physics,
-            behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
@@ -396,26 +285,6 @@ impl World {
             self.play_physics = Some(phys);
         }
         self.physics_accum = 0.0;
-        // Поведения (этап 23): рантайм-состояния из авторских параметров.
-        self.play_behaviors = self
-            .instances
-            .iter()
-            .filter(|o| !o.behaviors.is_empty())
-            .map(|o| {
-                let base = o.instance.transform.w_axis.truncate();
-                (
-                    o.id,
-                    o.behaviors
-                        .iter()
-                        .map(|g| BehaviorState::from_ges(g, base))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        self.play_events.clear();
-        if !self.play_behaviors.is_empty() {
-            log::info!("play: поведений у {} сущностей", self.play_behaviors.len());
-        }
         // Визуальные скрипты (этап 23b): компиляция назначенных .geb.
         self.play_bg.clear();
         self.play_time_s = 0.0;
@@ -497,7 +366,6 @@ impl World {
         // делает World::restore из снимка редактора.
         self.play_physics = None;
         self.physics_accum = 0.0;
-        self.play_behaviors.clear();
         self.play_bg.clear();
         self.play_events.clear();
         log::info!("play: стоп (восстановление из снимка — редактор)");
@@ -567,8 +435,8 @@ impl World {
         o.instance.transform = m;
     }
 
-    /// Поворот сущности (дельта Эйлера YXZ, ГРАДУСЫ — как у BehaviorState
-    /// Rotate).
+    /// Поворот сущности (дельта Эйлера YXZ, ГРАДУСЫ/с × dt — единицы
+    /// шаблона rotate.geb).
     pub(crate) fn bg_rotate(&mut self, id: u64, degrees: Vec3) {
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
         let pos = o.instance.transform.w_axis.truncate();

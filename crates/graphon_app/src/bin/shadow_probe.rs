@@ -117,7 +117,6 @@ fn main() {
                     parent: None,
                     local: m,
                     physics: None,
-                    behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
                     behavior_graph: None,
                     enabled: true,

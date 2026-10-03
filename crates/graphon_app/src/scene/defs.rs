@@ -103,8 +103,6 @@ pub struct SceneObject {
     pub transparent: bool,
     /// Физика ноды (этап 22): None — сущность вне симуляции.
     pub physics: Option<GesPhysics>,
-    /// Поведения геймплея (этап 23): тикаются в Play.
-    pub behaviors: Vec<GesBehavior>,
     /// Визуальный скрипт (этап 23b): путь .geb относительно корня ассетов;
     /// None — скрипта нет. В файле — uid-ссылка (GesRef).
     pub behavior_graph: Option<String>,
@@ -431,8 +429,6 @@ pub struct GesNode {
     pub camera: Option<GesCamera>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<GesPhysics>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub behaviors: Vec<GesBehavior>,
     /// Визуальный скрипт (этап 23b): uid-ссылка на .geb (меш-ноды).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior_graph: Option<GesRef>,
@@ -470,7 +466,6 @@ impl GesNode {
             particles: None,
             camera: None,
             physics: None,
-            behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
@@ -812,33 +807,6 @@ pub(crate) fn default_mass() -> f32 {
 
 pub(crate) fn is_one_f(v: &f32) -> bool {
     *v == 1.0
-}
-
-/// Поведение ноды (этап 23): библиотека встроенных компонентов геймплея.
-/// Параметры — авторские данные (.ges), состояние (фаза, hp, скорость) —
-/// runtime Play и не сериализуется. Список `behaviors:` — композируемый.
-// Внутренний тег `type:` — чистый YAML без тегов (!rotate): читается
-// любым парсером, автор пишет его без сюрпризов.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum GesBehavior {
-    /// Вращение вокруг локального origin, градусов/сек по осям.
-    Rotate { speed: [f32; 3] },
-    /// Маятник вдоль оси: pos = base + axis * sin(phase) * distance.
-    #[serde(rename = "pingpong")]
-    PingPong { axis: [f32; 3], distance: f32, speed: f32 },
-    /// Персонаж (капсула + физика): WASD от InputState, прыжок.
-    FpsController { speed: f32, jump_speed: f32 },
-    /// Камера следует за нодой: eye = target.pos + offset, взгляд на цель.
-    FollowCamera { target: u64, offset: [f32; 3] },
-    /// Здоровье (события урона — этап позже).
-    Health { hp: f32 },
-}
-
-impl Default for GesBehavior {
-    fn default() -> Self {
-        GesBehavior::Rotate { speed: [0.0, 45.0, 0.0] }
-    }
 }
 
 /// Настройки физики сцены: гравитация (м/с²). Дефолт не пишется —

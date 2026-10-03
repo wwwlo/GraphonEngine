@@ -22,7 +22,6 @@ impl SceneData {
         Option<u64>,
         MeshInstance,
         Option<graphon_physics::BodyParams>,
-        Vec<GesBehavior>,
         bool,
     )> {
         self.objects
@@ -46,7 +45,6 @@ impl SceneData {
                         transparent: o.transparent,
                     },
                     o.physics.map(physics_to_body),
-                    o.behaviors.clone(),
                     o.enabled,
                 )
             })
@@ -520,7 +518,6 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         transparent: o.instance.transparent,
         script_params: o.script_params.clone(),
         physics: o.physics.map(body_to_physics),
-        behaviors: o.behaviors.clone(),
         behavior_graph: None,
         enabled: o.enabled,
         // Стартовые слои = текущий плейбек (этап 31c): Ctrl+S сохраняет то,

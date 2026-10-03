@@ -335,7 +335,6 @@ impl SceneData {
                     scale: [1.0; 3],
                 },
                 physics: None,
-                behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
@@ -435,7 +434,6 @@ impl SceneData {
                 instance: None,
                 camera: None,
                 physics: None,
-                behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
@@ -623,7 +621,6 @@ pub(crate) fn tree_node(
                 },
                 instance: None,
                 physics: o.physics,
-                behaviors: o.behaviors.clone(),
                 script_params: o.script_params.clone(),
                 behavior_graph: o.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: o.enabled,
@@ -690,7 +687,6 @@ pub(crate) fn tree_node(
                 particles: None,
                 camera: None,
                 physics: None,
-                behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
@@ -829,7 +825,6 @@ pub(crate) fn walk_nodes(
                     material: scene_material(&mesh.material, reg),
                     transparent: mesh.transparent,
                     physics: n.physics,
-                    behaviors: n.behaviors.clone(),
                     script_params: n.script_params.clone(),
                     behavior_graph: n
                         .behavior_graph
@@ -1088,17 +1083,6 @@ impl SceneData {
                         match serde_yaml_ng::from_value::<GesPhysics>(value.clone()) {
                             Ok(p) => o.physics = Some(p),
                             Err(e) => log::warn!("патч physics: {e}"),
-                        }
-                    }
-                }
-                // Поведения — атомарный список (этап 23); Null снимает.
-                "behaviors" => {
-                    if value.is_null() {
-                        o.behaviors = Vec::new();
-                    } else {
-                        match serde_yaml_ng::from_value::<Vec<GesBehavior>>(value.clone()) {
-                            Ok(b) => o.behaviors = b,
-                            Err(e) => log::warn!("патч behaviors: {e}"),
                         }
                     }
                 }

@@ -124,9 +124,6 @@ pub struct WorldObject {
     /// Параметры физики (этап 22): None — сущность вне симуляции. Clone
     /// едет в undo-снимках и префаб-шаблонах вместе с объектом.
     pub physics: Option<graphon_physics::BodyParams>,
-    /// Поведения геймплея (этап 23): авторские параметры (.ges), тикаются
-    /// в Play. Состояние (фаза/hp) — в play_behaviors.
-    pub behaviors: Vec<crate::scene::GesBehavior>,
     /// Визуальный скрипт (этап 23b): uid загруженного .geb. Авторская
     /// ссылка {uid, path} живёт в .ges (scene.rs), здесь — резолв uid.
     pub behavior_graph: Option<u64>,
@@ -414,7 +411,6 @@ pub struct World {
     physics_accum: f32,
     /// Поведения Play (этап 23): id сущности → рантайм-состояния. Заводится
     /// в start_play, тикается в update (только в Play).
-    play_behaviors: Vec<(u64, Vec<BehaviorState>)>,
     /// Визуальные скрипты Play (этап 23b): скомпилированные планы + их
     /// состояние, по одной записи на сущность с назначенным .geb.
     play_bg: Vec<PlayBg>,
@@ -527,41 +523,6 @@ pub struct World {
     pub prefab_instances: Vec<PrefabInstance>,
     /// Карта scene-id → связь с шаблоном (общая для всех типов сущностей).
     pub prefab_links: std::collections::HashMap<u64, PrefabLink>,
-}
-
-/// Рантайм-состояние поведения (этап 23): параметры — у объекта (авторские),
-/// здесь — фаза/скорость/hp. Заводится в start_play, не сериализуется.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum BehaviorState {
-    Rotate { speed: [f32; 3] },
-    PingPong { axis: [f32; 3], distance: f32, speed: f32, phase: f32, base: Vec3 },
-    FpsController { speed: f32, jump_speed: f32, vel_y: f32, grounded: bool },
-    FollowCamera { target: u64, offset: [f32; 3] },
-    Health { hp: f32 },
-}
-
-impl BehaviorState {
-    /// Из авторского зеркала (фаза 0, база — текущая позиция объекта).
-    fn from_ges(g: &crate::scene::GesBehavior, base: Vec3) -> Self {
-        use crate::scene::GesBehavior as G;
-        match *g {
-            G::Rotate { speed } => BehaviorState::Rotate { speed },
-            G::PingPong { axis, distance, speed } => BehaviorState::PingPong {
-                axis,
-                distance,
-                speed,
-                phase: 0.0,
-                base,
-            },
-            G::FpsController { speed, jump_speed } => {
-                BehaviorState::FpsController { speed, jump_speed, vel_y: 0.0, grounded: false }
-            }
-            G::FollowCamera { target, offset } => {
-                BehaviorState::FollowCamera { target, offset }
-            }
-            G::Health { hp } => BehaviorState::Health { hp },
-        }
-    }
 }
 
 /// Событие геймплея (этап 23, EventBus): шина живёт ОДИН кадр — её читает
@@ -876,7 +837,6 @@ mod tests {
             name: "Падающий".into(),
             mesh: "cube".into(),
             pos: [0.0, 3.0, 0.0],
-            behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
@@ -952,38 +912,36 @@ mod tests {
         let _ = (cube_before, floor_before);
     }
 
-    /// Сцена с behaviors (этап 23): вращающийся куб + маятник + персонаж
-    /// на полу + камера-слежение.
-    fn scene_with_behaviors() -> SceneData {
-        use crate::scene::GesBehavior;
+    /// Сцена с полом-физикой; скрипты-поведения тест вешает сам (34e).
+    fn scene_with_floor() -> SceneData {
         let mut s = SceneData::demo();
-        // Пол — статичный бокс (персонажу нужен пол).
         s.objects[0].physics = Some(crate::scene::GesPhysics {
             collider: crate::scene::GesColliderKind::Box,
             ..Default::default()
         });
-        // Вращающийся куб (id 2 «Глиняный куб»): 90°/с вокруг Y.
-        s.objects[1].behaviors = vec![GesBehavior::Rotate { speed: [0.0, 90.0, 0.0] }];
-        // Маятник по Y (сфера id 3): амплитуда 1, период 2π.
-        s.objects[2].behaviors = vec![GesBehavior::PingPong {
-            axis: [0.0, 1.0, 0.0],
-            distance: 1.0,
-            speed: 1.0,
-        }];
-        // Персонаж (куб «Дальний куб (запад)», id 7): FPS на полу.
-        s.objects[6].behaviors = vec![GesBehavior::FpsController {
-            speed: 4.0,
-            jump_speed: 4.5,
-        }];
         s
     }
 
-    /// Rotate: объект крутится в Play (yaw растёт на 90°/с) и стоит в
+    /// Шаблон .geb из репо (граф-эквивалент бывшего встроенного behavior).
+    fn template_graph(name: &str) -> crate::behavior_graph::BehaviorGraph {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors/");
+        let text = std::fs::read_to_string(format!("{path}{name}.geb")).expect(name);
+        crate::behavior_graph::BehaviorGraph::from_geb_str(&text).expect(name)
+    }
+
+    /// Назначить скрипт объекту по индексу (uid 9 — локальный для теста).
+    fn assign_script(world: &mut World, idx: usize, g: crate::behavior_graph::BehaviorGraph) {
+        world.behavior_graphs.insert(9, g);
+        world.instances[idx].behavior_graph = Some(9);
+    }
+
+    /// rotate.geb: объект крутится в Play (yaw растёт на 90°/с) и стоит в
     /// редакторе; Stop + restore возвращает исходную ориентацию.
     #[test]
     fn behavior_rotate_spins_in_play_only() {
-        let mut world = World::from_scene(&scene_with_behaviors());
+        let mut world = World::from_scene(&scene_with_floor());
         let cube_idx = world.index_of_name("Глиняный куб").unwrap();
+        assign_script(&mut world, cube_idx, template_graph("rotate"));
         let yaw0 = decompose_trs(world.instances[cube_idx].instance.transform).1.y;
 
         // Вне Play тик не крутит.
@@ -1009,13 +967,18 @@ mod tests {
         assert!((yaw2 - yaw0).abs() < 1e-4, "restore вернул ориентацию");
     }
 
-    /// PingPong: сфера колеблется вдоль оси вокруг базы, амплитуда —
-    /// distance.
+    /// pingpong.geb: сфера колеблется вдоль оси вокруг базы, амплитуда —
+    /// distance (параметры через script_params).
     #[test]
     fn behavior_pingpong_oscillates() {
-        let mut world = World::from_scene(&scene_with_behaviors());
-        world.start_play();
+        use crate::behavior_graph::BgValue;
+        let mut world = World::from_scene(&scene_with_floor());
         let sphere_idx = world.index_of_name("Синяя сфера").unwrap();
+        assign_script(&mut world, sphere_idx, template_graph("pingpong"));
+        world.instances[sphere_idx]
+            .script_params
+            .insert("axis".into(), BgValue::Vec3([0.0, 1.0, 0.0]));
+        world.start_play();
         let base_y = 1.0f32; // демо-позиция сферы
         let mut min_y = f32::MAX;
         let mut max_y = f32::MIN;
@@ -1030,12 +993,12 @@ mod tests {
         assert!((max_y - (base_y + 1.0)).abs() < 0.15, "верх качания: {max_y}");
     }
 
-    /// FpsController: персонаж падает на пол, ходит по WASD, прыгает.
+    /// fps_controller.geb: персонаж падает на пол, ходит по WASD, прыгает.
     #[test]
     fn behavior_fps_controller_walks_and_jumps() {
-        let mut world = World::from_scene(&scene_with_behaviors());
+        let mut world = World::from_scene(&scene_with_floor());
+        assign_script(&mut world, 6, template_graph("fps_controller"));
         world.start_play();
-        let char_id = world.instances[6].id;
         // 2 секунды — падение на пол.
         for _ in 0..120 {
             world.update(1.0 / 60.0);
@@ -1052,7 +1015,7 @@ mod tests {
         }
         let x1 = world.instances[6].instance.transform.w_axis.x;
         assert!((x1 - x0).abs() > 2.0, "ходьба: dx = {}", x1 - x0);
-        // Прыжок: вертикальная скорость поднимает персонажа.
+        // Прыжок по грани клавиши: вертикальная скорость поднимает.
         let mut jump = crate::input::InputState::default();
         jump.set_action(crate::input::GameAction::Jump, true);
         world.play_update(&jump, 1.0 / 60.0);
@@ -1062,16 +1025,15 @@ mod tests {
             y_peak = y_peak.max(world.instances[6].instance.transform.w_axis.y);
         }
         assert!(y_peak > y0 + 0.5, "прыжок поднял: пик {y_peak} против {y0}");
-        let _ = char_id;
     }
 
-    /// FollowCamera: play_cam встаёт за целью (offset), взгляд на цель.
+    /// follow-граф: play_cam встаёт за целью (offset), взгляд на цель.
+    /// Цель — ConstantEntity (id вшит в ноду), offset — script_params.
     #[test]
     fn behavior_follow_camera_drives_play_cam() {
-        use crate::scene::GesBehavior;
-        let mut s = scene_with_behaviors();
-        // Камера-сущность с follow за глиняным кубом (id 2).
-        s.cameras.clear();
+        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BgValue, BehaviorGraph, BgVar};
+        let mut s = scene_with_floor();
+        // Камера-сущность (fly) — как в сцене test_play.
         s.cameras.push(crate::scene::SceneCameraNode {
             id: 300,
             name: "Слежение".into(),
@@ -1086,15 +1048,38 @@ mod tests {
             speed: 6.0,
             sensitivity: 2.2,
         });
-        s.objects[1].behaviors = vec![
-            GesBehavior::Rotate { speed: [0.0, 45.0, 0.0] },
-            // Слежение: цель — сам куб (id 2), offset (0, 2, 4).
-            GesBehavior::FollowCamera { target: 2, offset: [0.0, 2.0, 4.0] },
-        ];
         let mut world = World::from_scene(&s);
+        // follow-граф за глиняным кубом (id 2).
+        let mut g = BehaviorGraph::new("follow");
+        g.vars = vec![BgVar { name: "offset".into(), value: BgValue::Vec3([0.0, 3.0, 6.0]) }];
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
+            BgNode { id: 2, pos: [220.0, 0.0], kind: BgNodeKind::CameraLookAt },
+            BgNode { id: 3, pos: [440.0, 0.0], kind: BgNodeKind::Vec3Add },
+            BgNode { id: 4, pos: [640.0, 0.0], kind: BgNodeKind::GetPosition },
+            BgNode { id: 5, pos: [640.0, 160.0], kind: BgNodeKind::ConstantEntity { value: 2 } },
+            BgNode {
+                id: 6,
+                pos: [440.0, 160.0],
+                kind: BgNodeKind::GetVarVec3 { var: "offset".into() },
+            },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 5, from_port: 0, to_node: 4, to_port: 0 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
+            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 1 },
+            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 2, to_port: 2 },
+        ];
+        let cube_idx = world.index_of_name("Глиняный куб").unwrap();
+        assign_script(&mut world, cube_idx, g);
+        world.instances[cube_idx]
+            .script_params
+            .insert("offset".into(), BgValue::Vec3([0.0, 2.0, 4.0]));
         world.start_play();
         world.update(1.0 / 60.0);
-        let target = world.instances[1].instance.transform.w_axis.truncate();
+        let target = world.instances[cube_idx].instance.transform.w_axis.truncate();
         let eye = world.play_cam.pos;
         // Eye = target + (0, 2, 4).
         assert!((eye.x - target.x).abs() < 1e-3, "eye.x = target.x");
@@ -1915,7 +1900,6 @@ mod tests {
                 name: "Груз".into(),
                 mesh: "cube".into(),
                 physics: None,
-                behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,

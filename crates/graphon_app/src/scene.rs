@@ -181,7 +181,6 @@ impl SceneData {
                 material: material.clone(),
                 transparent,
                 physics: None,
-                behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
@@ -495,43 +494,6 @@ mod tests {
         assert_eq!(back.physics.gravity, [0.0, -3.0, 0.0]);
         // Повторная запись — бит-в-бит.
         assert_eq!(text, back.to_ges_string(None).unwrap());
-    }
-
-    /// Поведения (этап 23): round-trip списка бит-в-бит, патч set/Null.
-    #[test]
-    fn behaviors_round_trip_and_patch() {
-        use crate::scene::GesBehavior;
-        let mut s = scene_with_camera();
-        s.objects[1].behaviors = vec![
-            GesBehavior::Rotate { speed: [10.0, 45.0, 0.0] },
-            GesBehavior::PingPong { axis: [0.0, 1.0, 0.0], distance: 2.0, speed: 1.5 },
-        ];
-        let text = s.to_ges_string(None).unwrap();
-        assert!(text.contains("behaviors:"), "список пишется");
-        assert!(text.contains("rotate") && text.contains("pingpong"));
-        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.objects[1].behaviors, s.objects[1].behaviors);
-        assert_eq!(text, back.to_ges_string(None).unwrap());
-
-        // Патч: список меняется атомарно (внутренний тег type:), Null снимает.
-        let yaml = "- type: rotate\n  speed: [0.0, 90.0, 0.0]\n- type: health\n  hp: 50.0";
-        let value: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(&yaml).expect("yaml behaviors");
-        s.apply_patch(
-            &GesPatch::Set { node: s.objects[1].id, prop: "behaviors".into(), value },
-            &AssetRegistry::empty(),
-        );
-        assert_eq!(s.objects[1].behaviors.len(), 2);
-        assert!(matches!(s.objects[1].behaviors[1], GesBehavior::Health { hp: 50.0 }));
-        s.apply_patch(
-            &GesPatch::Set {
-                node: s.objects[1].id,
-                prop: "behaviors".into(),
-                value: Value::Null,
-            },
-            &AssetRegistry::empty(),
-        );
-        assert!(s.objects[1].behaviors.is_empty());
     }
 
     /// Визуальный скрипт (23b): ссылка переживает .ges round-trip, патч
@@ -1135,7 +1097,6 @@ nodes:
                 name: format!("Камень {i}"),
                 mesh: "cube".to_string(),
                 physics: None,
-                behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
@@ -1512,7 +1473,6 @@ nodes:
                 name: "Столб".into(),
                 mesh: "cube".into(),
                 physics: None,
-                behaviors: Vec::new(),
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,

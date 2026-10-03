@@ -207,8 +207,5 @@ nodes:
     mesh:
       source: { path: "procedural:cube" }
       material: { albedo: [1.0, 0.8, 0.3], emissive: 8.0, roughness: 0.5 }
-    behaviors:
-      - type: pingpong
-        axis: [1.0, 0.0, 0.0]
-        distance: 6.0
-        speed: 1.2
+    behavior_graph: { path: "behaviors/pingpong.geb" }
+    script_params: { distance: 6.0, speed: 1.2 }

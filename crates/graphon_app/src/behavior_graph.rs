@@ -11,9 +11,11 @@
 //! [`BgNodeKind::GetGravityY`]) — те читают мир в момент вычисления;
 //! мутирует мир по-прежнему только ноды-действия.
 //!
-//! Графы живут РЯДОМ с авторскими поведениями (`GesBehavior`, этап 23):
-//! те же сущности, тот же play-слой, тот же ввод. Состояние исполнения
-//! (переменные, отложенные Delay) — [`BgRuntime`], не сериализуется.
+//! Графы — единственная система поведения (этап 34 перенёс сюда бывшие
+//! встроенные behaviors: rotate/pingpong/fps_controller/follow_camera —
+//! шаблоны в assets/behaviors/*.geb). Те же сущности, тот же play-слой,
+//! тот же ввод. Состояние исполнения (переменные, отложенные Delay) —
+//! [`BgRuntime`], не сериализуется.
 //!
 //! Файл `.geb` — YAML (serde_yaml_ng, канонический писатель как у `.ges`/
 //! `.gsg`): узел несёт `kind` (внутренний тег enum) + собственные параметры,
@@ -208,6 +210,9 @@ pub enum BgNodeKind {
     ConstantScalar { value: f32 },
     ConstantBool { value: bool },
     ConstantVec3 { value: [f32; 3] },
+    /// Константа-сущность: id вшит в ноду (34e — цели follow-камер).
+    /// Параметр ноды, а не BgValue: число в файле читалось бы как f32.
+    ConstantEntity { value: u64 },
     /// Чтение переменной графа (необъявленная — ошибка компиляции).
     GetVar { var: String },
     /// Чтение Vec3-переменной графа (тип переменной — Vec3, 34a).
@@ -299,6 +304,7 @@ impl BgNodeKind {
             BgNodeKind::ConstantScalar { .. } => "Число",
             BgNodeKind::ConstantBool { .. } => "Истина/ложь",
             BgNodeKind::ConstantVec3 { .. } => "Вектор",
+            BgNodeKind::ConstantEntity { .. } => "Сущность (id)",
             BgNodeKind::GetVar { .. } => "Переменная",
             BgNodeKind::GetVarVec3 { .. } => "Вектор-переменная",
             BgNodeKind::GetPosition => "Позиция",
@@ -464,9 +470,10 @@ impl BgNodeKind {
             BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
             | BgNodeKind::SetIkTarget => TARGET_PORTS,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
-            | BgNodeKind::ConstantVec3 { .. } | BgNodeKind::GetVar { .. }
-            | BgNodeKind::GetVarVec3 { .. } | BgNodeKind::GetCameraYaw
-            | BgNodeKind::GetGravityY | BgNodeKind::LookInput | BgNodeKind::IsGrounded => NONE,
+            | BgNodeKind::ConstantVec3 { .. } | BgNodeKind::ConstantEntity { .. }
+            | BgNodeKind::GetVar { .. } | BgNodeKind::GetVarVec3 { .. }
+            | BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY
+            | BgNodeKind::LookInput | BgNodeKind::IsGrounded => NONE,
             BgNodeKind::GetPosition => WHO,
             BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
             | BgNodeKind::DeltaTime | BgNodeKind::Time | BgNodeKind::MoveInput => NONE,
@@ -533,7 +540,8 @@ impl BgNodeKind {
             BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY => F32_VAL,
             BgNodeKind::IsGrounded => BOOL_VAL,
             BgNodeKind::LookInput => LOOK,
-            BgNodeKind::SelfEntity | BgNodeKind::OtherEntity => ENTITY_VAL,
+            BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
+            | BgNodeKind::ConstantEntity { .. } => ENTITY_VAL,
             BgNodeKind::Add | BgNodeKind::Subtract | BgNodeKind::Multiply
             | BgNodeKind::Divide | BgNodeKind::Lerp => F32_RES,
             BgNodeKind::Compare { .. } | BgNodeKind::Not | BgNodeKind::And => BOOL_RES,
@@ -1100,6 +1108,7 @@ fn exec_node(
         | BgNodeKind::ConstantScalar { .. }
         | BgNodeKind::ConstantBool { .. }
         | BgNodeKind::ConstantVec3 { .. }
+        | BgNodeKind::ConstantEntity { .. }
         | BgNodeKind::GetVar { .. }
         | BgNodeKind::GetVarVec3 { .. }
         | BgNodeKind::GetPosition
@@ -1326,6 +1335,7 @@ fn eval_out(
         BgNodeKind::ConstantScalar { value } => BgValue::F32(*value),
         BgNodeKind::ConstantBool { value } => BgValue::Bool(*value),
         BgNodeKind::ConstantVec3 { value } => BgValue::Vec3(*value),
+        BgNodeKind::ConstantEntity { value } => BgValue::Entity(*value),
         BgNodeKind::GetVar { var } => BgValue::F32(rt.get_var(plan, var)),
         BgNodeKind::GetVarVec3 { var } => BgValue::Vec3(rt.get_var_vec3(plan, var)),
         BgNodeKind::SelfEntity => BgValue::Entity(self_id),
@@ -1750,6 +1760,224 @@ mod tests {
         g.compile().expect("компиляция");
     }
 
+    /// Шаблоны поведений (34e) в репо каноничны и компилируются. Это
+    /// «библиотека встроенных behaviors»: rotate/pingpong/fps_controller —
+    /// с переменными под per-instance оверрайд (script_params в .ges);
+    /// follow_player — камера за игроком test_play (id 40 вшит нодой).
+    #[test]
+    fn repo_template_gebs_are_canonical_and_compile() {
+        for name in ["rotate", "pingpong", "fps_controller", "follow_player"] {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors/")
+                .to_string()
+                + name
+                + ".geb";
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let g = BehaviorGraph::from_geb_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(g.to_geb_string().unwrap(), text, "{name}: не канон");
+            g.compile().unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+
+    /// Генератор шаблонов (запуск вручную: `cargo test -p graphon_app
+    /// generate_template_gebs -- --ignored --nocapture`): пишет канонические
+    /// .geb в assets/behaviors/. Графы-эквиваленты встроенных behaviors.
+    #[test]
+    #[ignore]
+    fn generate_template_gebs() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
+
+        // rotate.geb: каждый кадр поворот на speed·dt (градусы/сек).
+        let mut rotate = BehaviorGraph::new("rotate");
+        rotate.vars = vec![BgVar {
+            name: "speed".into(),
+            value: BgValue::Vec3([0.0, 90.0, 0.0]),
+        }];
+        rotate.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 220.0, 0.0, BgNodeKind::Rotate),
+            n(3, 220.0, 160.0, BgNodeKind::Vec3Scale),
+            n(4, 440.0, 160.0, BgNodeKind::GetVarVec3 { var: "speed".into() }),
+            n(5, 440.0, 320.0, BgNodeKind::DeltaTime),
+        ];
+        rotate.edges = vec![e(1, 0, 2, 0), e(4, 0, 3, 0), e(5, 0, 3, 1), e(3, 0, 2, 1)];
+
+        // pingpong.geb: pos = base + normalize(axis)·sin(phase)·distance;
+        // base ловится при старте, phase копится со скоростью speed.
+        let mut pingpong = BehaviorGraph::new("pingpong");
+        pingpong.vars = vec![
+            BgVar { name: "axis".into(), value: BgValue::Vec3([1.0, 0.0, 0.0]) },
+            BgVar { name: "distance".into(), value: BgValue::F32(1.0) },
+            BgVar { name: "speed".into(), value: BgValue::F32(1.0) },
+            BgVar { name: "phase".into(), value: BgValue::F32(0.0) },
+            BgVar { name: "base".into(), value: BgValue::Vec3([0.0; 3]) },
+        ];
+        pingpong.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 220.0, 0.0, BgNodeKind::SetVarVec3 { var: "base".into() }),
+            n(3, 220.0, 160.0, BgNodeKind::GetPosition),
+            n(4, 0.0, 340.0, BgNodeKind::OnUpdate),
+            n(5, 220.0, 340.0, BgNodeKind::SetVar { var: "phase".into() }),
+            n(6, 440.0, 340.0, BgNodeKind::Add),
+            n(7, 640.0, 420.0, BgNodeKind::Multiply),
+            n(8, 840.0, 480.0, BgNodeKind::DeltaTime),
+            n(9, 220.0, 540.0, BgNodeKind::SetPosition),
+            n(10, 440.0, 560.0, BgNodeKind::Vec3Add),
+            n(11, 640.0, 620.0, BgNodeKind::Vec3Scale),
+            n(12, 640.0, 780.0, BgNodeKind::Vec3Scale),
+            n(13, 840.0, 840.0, BgNodeKind::NormalizeVec3),
+            n(14, 840.0, 700.0, BgNodeKind::Sin),
+            n(15, 440.0, 260.0, BgNodeKind::GetVar { var: "phase".into() }),
+            n(16, 1040.0, 440.0, BgNodeKind::GetVar { var: "speed".into() }),
+            n(17, 440.0, 480.0, BgNodeKind::GetVarVec3 { var: "base".into() }),
+            n(18, 1040.0, 860.0, BgNodeKind::GetVarVec3 { var: "axis".into() }),
+            n(19, 840.0, 560.0, BgNodeKind::GetVar { var: "distance".into() }),
+        ];
+        pingpong.edges = vec![
+            e(1, 0, 2, 0),
+            e(4, 0, 5, 0),
+            e(5, 0, 9, 0),
+            e(3, 0, 2, 1),
+            e(15, 0, 6, 0),
+            e(15, 0, 14, 0),
+            e(16, 0, 7, 0),
+            e(8, 0, 7, 1),
+            e(7, 0, 6, 1),
+            e(6, 0, 5, 1),
+            e(17, 0, 10, 0),
+            e(18, 0, 13, 0),
+            e(13, 0, 12, 0),
+            e(14, 0, 12, 1),
+            e(12, 0, 11, 0),
+            e(19, 0, 11, 1),
+            e(11, 0, 10, 1),
+            e(10, 0, 9, 1),
+        ];
+
+        // fps_controller.geb: ходьба по MoveInput и yaw камеры, гравитация,
+        // прыжок по грани клавиши; посадка сбрасывает vel_y.
+        let mut fps = BehaviorGraph::new("fps_controller");
+        fps.vars = vec![
+            BgVar { name: "speed".into(), value: BgValue::F32(4.0) },
+            BgVar { name: "jump_speed".into(), value: BgValue::F32(6.0) },
+            BgVar { name: "vel_y".into(), value: BgValue::F32(0.0) },
+        ];
+        fps.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 220.0, 0.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(3, 440.0, 0.0, BgNodeKind::Add),
+            n(4, 440.0, 160.0, BgNodeKind::GetVar { var: "vel_y".into() }),
+            n(5, 640.0, 160.0, BgNodeKind::Multiply),
+            n(6, 840.0, 120.0, BgNodeKind::GetGravityY),
+            n(7, 840.0, 260.0, BgNodeKind::DeltaTime),
+            n(8, 220.0, 260.0, BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 }),
+            n(9, 440.0, 340.0, BgNodeKind::MakeVec3),
+            n(10, 640.0, 400.0, BgNodeKind::Multiply),
+            n(11, 1620.0, 240.0, BgNodeKind::GetCameraYaw),
+            n(12, 1020.0, 480.0, BgNodeKind::Sin),
+            n(13, 1020.0, 380.0, BgNodeKind::Cos),
+            n(14, 1020.0, 580.0, BgNodeKind::MoveInput),
+            n(15, 1220.0, 580.0, BgNodeKind::BreakVec3),
+            n(16, 1220.0, 360.0, BgNodeKind::Multiply),
+            n(17, 1220.0, 480.0, BgNodeKind::Multiply),
+            n(18, 1420.0, 420.0, BgNodeKind::Subtract),
+            n(19, 640.0, 300.0, BgNodeKind::Multiply),
+            n(20, 1620.0, 120.0, BgNodeKind::Multiply),
+            n(21, 1820.0, 120.0, BgNodeKind::GetVar { var: "speed".into() }),
+            n(22, 640.0, 540.0, BgNodeKind::Multiply),
+            n(23, 1420.0, 560.0, BgNodeKind::Add),
+            n(24, 1220.0, 200.0, BgNodeKind::Multiply),
+            n(25, 1220.0, 700.0, BgNodeKind::Multiply),
+            n(27, 440.0, 500.0, BgNodeKind::Multiply),
+            n(29, 440.0, 660.0, BgNodeKind::IsGrounded),
+            n(30, 220.0, 500.0, BgNodeKind::Branch),
+            n(31, 440.0, 760.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(32, 640.0, 760.0, BgNodeKind::ConstantScalar { value: 0.0 }),
+            n(33, 0.0, 900.0, BgNodeKind::OnKey { action: GameAction::Jump }),
+            n(34, 220.0, 900.0, BgNodeKind::Branch),
+            n(35, 440.0, 900.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(36, 640.0, 900.0, BgNodeKind::GetVar { var: "jump_speed".into() }),
+        ];
+        fps.edges = vec![
+            e(1, 0, 2, 0),
+            e(2, 0, 8, 0),
+            e(8, 0, 30, 0),
+            e(30, 0, 31, 0),
+            e(33, 0, 34, 0),
+            e(34, 0, 35, 0),
+            e(4, 0, 3, 0),
+            e(6, 0, 5, 0),
+            e(7, 0, 5, 1),
+            e(5, 0, 3, 1),
+            e(3, 0, 2, 1),
+            e(11, 0, 12, 0),
+            e(11, 0, 13, 0),
+            e(14, 0, 15, 0),
+            e(13, 0, 16, 0),
+            e(15, 0, 16, 1),
+            e(12, 0, 17, 0),
+            e(15, 1, 17, 1),
+            e(16, 0, 18, 0),
+            e(17, 0, 18, 1),
+            e(21, 0, 20, 0),
+            e(7, 0, 20, 1),
+            e(18, 0, 19, 0),
+            e(20, 0, 19, 1),
+            e(12, 0, 24, 0),
+            e(15, 0, 24, 1),
+            e(13, 0, 25, 0),
+            e(15, 1, 25, 1),
+            e(24, 0, 23, 0),
+            e(25, 0, 23, 1),
+            e(23, 0, 22, 0),
+            e(20, 0, 22, 1),
+            e(4, 0, 27, 0),
+            e(7, 0, 27, 1),
+            e(19, 0, 9, 0),
+            e(27, 0, 9, 1),
+            e(22, 0, 9, 2),
+            e(9, 0, 8, 1),
+            e(29, 0, 30, 1),
+            e(29, 0, 34, 1),
+            e(32, 0, 31, 1),
+            e(36, 0, 35, 1),
+        ];
+
+        // follow_player.geb: камера за игроком (id 40 — test_play), взгляд
+        // на него; offset — переменная под оверрайд.
+        let mut follow = BehaviorGraph::new("follow_player");
+        follow.vars = vec![BgVar {
+            name: "offset".into(),
+            value: BgValue::Vec3([0.0, 3.0, 6.0]),
+        }];
+        follow.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 220.0, 0.0, BgNodeKind::CameraLookAt),
+            n(3, 440.0, 0.0, BgNodeKind::Vec3Add),
+            n(4, 640.0, 0.0, BgNodeKind::GetPosition),
+            n(5, 640.0, 160.0, BgNodeKind::ConstantEntity { value: 40 }),
+            n(6, 440.0, 160.0, BgNodeKind::GetVarVec3 { var: "offset".into() }),
+        ];
+        follow.edges = vec![
+            e(1, 0, 2, 0),
+            e(5, 0, 4, 0),
+            e(4, 0, 3, 0),
+            e(6, 0, 3, 1),
+            e(3, 0, 2, 1),
+            e(4, 0, 2, 2),
+        ];
+
+        for (name, g) in [
+            ("rotate", rotate),
+            ("pingpong", pingpong),
+            ("fps_controller", fps),
+            ("follow_player", follow),
+        ] {
+            let text = g.to_geb_string().expect(name);
+            std::fs::write(format!("{dir}/{name}.geb"), &text).expect(name);
+            println!("записан {name}.geb ({} байт)", text.len());
+        }
+    }
+
     /// Портовые таблицы согласованы: exec-вход первый у не-событий,
     /// дефолты совпадают по типу с портом.
     #[test]
@@ -1777,6 +2005,7 @@ mod tests {
             BgNodeKind::ConstantScalar { value: 0.0 },
             BgNodeKind::ConstantBool { value: true },
             BgNodeKind::ConstantVec3 { value: [0.0; 3] },
+            BgNodeKind::ConstantEntity { value: 0 },
             BgNodeKind::GetVar { var: "x".into() },
             BgNodeKind::GetVarVec3 { var: "x".into() },
             BgNodeKind::GetPosition,
@@ -1834,7 +2063,6 @@ mod tests {
             parent: None,
             local: glam::Mat4::IDENTITY,
             physics: None,
-            behaviors: vec![],
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -2018,7 +2246,6 @@ mod tests {
             parent: None,
             local: floor_m,
             physics: Some(graphon_physics::BodyParams::default()),
-            behaviors: vec![],
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -2038,7 +2265,6 @@ mod tests {
             parent: None,
             local: char_m,
             physics: None,
-            behaviors: vec![],
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -2399,7 +2625,6 @@ mod tests {
             parent: None,
             local: glam::Mat4::IDENTITY,
             physics: None,
-            behaviors: vec![],
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,

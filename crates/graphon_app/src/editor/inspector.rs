@@ -899,8 +899,6 @@ struct ObjectEdits {
     dirty_sg_params: bool,
     physics: Option<graphon_physics::BodyParams>,
     dirty_physics: bool,
-    /// Some — новый список поведений (добавление/удаление за кадр).
-    behaviors_override: Option<Vec<crate::scene::GesBehavior>>,
     /// Рабочая копия оверрайда переменных скрипта (34d).
     script_params: BTreeMap<String, crate::behavior_graph::BgValue>,
     dirty_script_params: bool,
@@ -925,7 +923,6 @@ impl ObjectEdits {
             dirty_sg_params: false,
             physics: obj.physics,
             dirty_physics: false,
-            behaviors_override: None,
             script_params: obj.script_params.clone(),
             dirty_script_params: false,
         }
@@ -939,8 +936,7 @@ impl ObjectEdits {
             || self.dirty_material
             || self.dirty_sg_params
             || self.dirty_physics
-            || self.dirty_script_params
-            || self.behaviors_override.is_some())
+            || self.dirty_script_params)
         {
             return;
         }
@@ -963,9 +959,6 @@ impl ObjectEdits {
             }
             if self.dirty_physics {
                 obj.physics = self.physics;
-            }
-            if let Some(b) = self.behaviors_override {
-                obj.behaviors = b;
             }
         }
         if self.dirty_transform {
@@ -1343,42 +1336,7 @@ fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut 
         }
     }
     ui.add_space(4.0);
-    ui.label(egui::RichText::new("Поведения").weak());
-    let mut behaviors = edits.before.behaviors.clone();
-    let mut dirty_behaviors = false;
-    let mut remove: Option<usize> = None;
-    for (bi, b) in behaviors.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.small(behavior_label(b));
-            if ui.small_button("✕").on_hover_text("Убрать поведение").clicked() {
-                remove = Some(bi);
-            }
-        });
-    }
-    if let Some(bi) = remove.take() {
-        behaviors.remove(bi);
-        dirty_behaviors = true;
-    }
-    egui::ComboBox::from_id_salt("add_behavior")
-        .selected_text("＋ Добавить…")
-        .show_ui(ui, |ui| {
-            use crate::scene::GesBehavior as G;
-            for (label, b) in [
-                ("Вращение (rotate)", G::Rotate { speed: [0.0, 45.0, 0.0] }),
-                ("Маятник (pingpong)", G::PingPong { axis: [0.0, 1.0, 0.0], distance: 1.0, speed: 1.0 }),
-                ("Персонаж (fps_controller)", G::FpsController { speed: 4.0, jump_speed: 4.5 }),
-                ("Здоровье (health)", G::Health { hp: 100.0 }),
-            ] {
-                if ui.selectable_label(true, label).clicked() {
-                    behaviors.push(b);
-                    dirty_behaviors = true;
-                }
-            }
-        });
-    if dirty_behaviors {
-        // Параметры существующих не мутились — добавление/удаление точечно.
-        edits.behaviors_override = Some(behaviors);
-    }
+
 }
 
 /// Строки физики (общие для вкладки «Физика» и мультиселекта PM5):

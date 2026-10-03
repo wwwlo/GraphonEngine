@@ -1,0 +1,195 @@
+version: 1
+name: pingpong
+vars:
+- name: axis
+  value:
+  - 1.0
+  - 0.0
+  - 0.0
+- name: distance
+  value: 1.0
+- name: speed
+  value: 1.0
+- name: phase
+  value: 0.0
+- name: base
+  value:
+  - 0.0
+  - 0.0
+  - 0.0
+nodes:
+- id: 1
+  pos:
+  - 0.0
+  - 0.0
+  kind: on-start
+- id: 2
+  pos:
+  - 220.0
+  - 0.0
+  kind: set-var-vec3
+  var: base
+- id: 3
+  pos:
+  - 220.0
+  - 160.0
+  kind: get-position
+- id: 4
+  pos:
+  - 0.0
+  - 340.0
+  kind: on-update
+- id: 5
+  pos:
+  - 220.0
+  - 340.0
+  kind: set-var
+  var: phase
+- id: 6
+  pos:
+  - 440.0
+  - 340.0
+  kind: add
+- id: 7
+  pos:
+  - 640.0
+  - 420.0
+  kind: multiply
+- id: 8
+  pos:
+  - 840.0
+  - 480.0
+  kind: delta-time
+- id: 9
+  pos:
+  - 220.0
+  - 540.0
+  kind: set-position
+- id: 10
+  pos:
+  - 440.0
+  - 560.0
+  kind: vec3-add
+- id: 11
+  pos:
+  - 640.0
+  - 620.0
+  kind: vec3-scale
+- id: 12
+  pos:
+  - 640.0
+  - 780.0
+  kind: vec3-scale
+- id: 13
+  pos:
+  - 840.0
+  - 840.0
+  kind: normalize-vec3
+- id: 14
+  pos:
+  - 840.0
+  - 700.0
+  kind: sin
+- id: 15
+  pos:
+  - 440.0
+  - 260.0
+  kind: get-var
+  var: phase
+- id: 16
+  pos:
+  - 1040.0
+  - 440.0
+  kind: get-var
+  var: speed
+- id: 17
+  pos:
+  - 440.0
+  - 480.0
+  kind: get-var-vec3
+  var: base
+- id: 18
+  pos:
+  - 1040.0
+  - 860.0
+  kind: get-var-vec3
+  var: axis
+- id: 19
+  pos:
+  - 840.0
+  - 560.0
+  kind: get-var
+  var: distance
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 2
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 5
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 5
+  to_port: 1
+- from_node: 15
+  from_port: 0
+  to_node: 6
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 6
+  to_port: 1
+- from_node: 16
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 9
+  to_port: 0
+- from_node: 10
+  from_port: 0
+  to_node: 9
+  to_port: 1
+- from_node: 17
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 12
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 11
+  to_port: 1
+- from_node: 13
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 18
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 14
+  to_port: 0

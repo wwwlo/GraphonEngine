@@ -230,7 +230,6 @@ impl EditorSession {
                         parent: None,
                         local: transform,
                         physics: obj.physics.map(crate::scene::physics_to_body),
-                        behaviors: obj.behaviors.clone(),
                         behavior_graph: None,
                         script_params: obj.script_params.clone(),
                         enabled: obj.enabled,

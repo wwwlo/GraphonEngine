@@ -1,0 +1,66 @@
+version: 1
+name: follow_player
+vars:
+- name: offset
+  value:
+  - 0.0
+  - 3.0
+  - 6.0
+nodes:
+- id: 1
+  pos:
+  - 0.0
+  - 0.0
+  kind: on-update
+- id: 2
+  pos:
+  - 220.0
+  - 0.0
+  kind: camera-look-at
+- id: 3
+  pos:
+  - 440.0
+  - 0.0
+  kind: vec3-add
+- id: 4
+  pos:
+  - 640.0
+  - 0.0
+  kind: get-position
+- id: 5
+  pos:
+  - 640.0
+  - 160.0
+  kind: constant-entity
+  value: 40
+- id: 6
+  pos:
+  - 440.0
+  - 160.0
+  kind: get-var-vec3
+  var: offset
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 2
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 2
+  to_port: 2
+- from_node: 4
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 3
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 4
+  to_port: 0

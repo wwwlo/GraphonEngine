@@ -116,7 +116,7 @@ impl World {
         let instances: Vec<WorldObject> = instance_tuples
             .into_iter()
             .map(
-                |(id, name, parent, instance, physics, behaviors, enabled)| WorldObject {
+                |(id, name, parent, instance, physics, enabled)| WorldObject {
                     id,
                     name,
                     parent,
@@ -126,7 +126,6 @@ impl World {
                     local: instance.transform,
                     instance,
                     physics,
-                    behaviors,
                     behavior_graph: bg_loaded
                         .iter()
                         .find(|(oid, _, _, _)| *oid == id)
@@ -221,7 +220,6 @@ impl World {
             ],
             play_physics: None,
             physics_accum: 0.0,
-            play_behaviors: Vec::new(),
             play_input_state: crate::input::InputState::default(),
             play_events: Vec::new(),
             play_cam: PlayCamera { pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
