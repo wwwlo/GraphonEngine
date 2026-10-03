@@ -90,6 +90,8 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "depth_prepass", run: crate::passes::gbuffer::run_depth_prepass },
         Stage { name: "gbuffer", run: crate::passes::gbuffer::run },
         Stage { name: "decals", run: crate::passes::decals::run },
+        // Пирамида глубины (этап 34b, debug DepthPyramid): сид + max-даунсемпл.
+        Stage { name: "depth_pyramid", run: crate::passes::depth_pyramid::run },
         Stage { name: "ssao", run: crate::passes::ssao::run },
         Stage { name: "shadow_taa", run: crate::passes::shadow_taa::run },
         Stage { name: "deferred_light", run: crate::passes::light::run },
@@ -1396,6 +1398,35 @@ impl Renderer {
         };
 
         for stage in &self.stages {
+            // Debug-гейтинг (этап 34b): light_complexity показывает сырой
+            // счёт источников из deferred_light — стадиям, пишущим в
+            // LightBuffer и его наследников (вплоть до TAA), делать нечего;
+            // композит читает light_buffer напрямую (bgl_composite b20).
+            if snapshot.debug_view == DebugView::LightComplexity
+                && matches!(
+                    stage.name,
+                    "indirect_apply"
+                        | "sky"
+                        | "ssr"
+                        | "gi_trace"
+                        | "gi_apply"
+                        | "particles"
+                        | "volumetric_fog"
+                        | "forward_transparent"
+                        | "editor_grid"
+                        | "editor_outline"
+                        | "taa"
+                        | "path_trace"
+                        | "shader_post"
+                        | "dof"
+                        | "bloom_down"
+                        | "bloom_up"
+                        | "exposure"
+                        | "lens_flares"
+                )
+            {
+                continue;
+            }
             let started = Instant::now();
             (stage.run)(&mut ctx);
             if self.frame_index < LOG_FIRST_FRAMES {

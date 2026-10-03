@@ -10,7 +10,7 @@
 //!
 //! Нумерация — append-only контракт с ветками композита: Кадр 0–5, Геометрия
 //! 6–8, Тени 9–10, GI 11–16, Трассировка 17–18; этап 34 добавил Геометрию
-//! 20–22 и Кадр 23–24. Группы задают порядок обхода Tab/B и с номерами
+//! 20–22 и Кадр 23–24, этап 34b — Производительность 25–26. Группы задают порядок обхода Tab/B и с номерами
 //! могут не совпадать. Дубли `GBuffer0`/`GBuffer1` (дословно повторяли
 //! `Unlit`/`Normals`) удалены; `GBuffer2` переименован в `MetalF0`.
 
@@ -29,17 +29,20 @@ pub enum DebugCategory {
     Tracing,
     /// Пост-стек (Beautify): bloom и будущие буферы эффектов.
     Post,
+    /// Производительность (этап 34b): пирамида глубины, счёт источников.
+    Perf,
 }
 
 impl DebugCategory {
     /// Порядок обхода клавишей `B`.
-    pub const ALL: [DebugCategory; 6] = [
+    pub const ALL: [DebugCategory; 7] = [
         DebugCategory::Frame,
         DebugCategory::Geometry,
         DebugCategory::Shadows,
         DebugCategory::Gi,
         DebugCategory::Tracing,
         DebugCategory::Post,
+        DebugCategory::Perf,
     ];
 
     /// Короткое русское имя для заголовка окна.
@@ -51,6 +54,7 @@ impl DebugCategory {
             DebugCategory::Gi => "GI",
             DebugCategory::Tracing => "Трассировка",
             DebugCategory::Post => "Пост",
+            DebugCategory::Perf => "Производительность",
         }
     }
 
@@ -63,6 +67,7 @@ impl DebugCategory {
             DebugCategory::Gi => "gi",
             DebugCategory::Tracing => "tracing",
             DebugCategory::Post => "post",
+            DebugCategory::Perf => "perf",
         }
     }
 
@@ -98,6 +103,7 @@ impl DebugCategory {
             ],
             DebugCategory::Tracing => &[DebugView::Indirect, DebugView::PathTrace],
             DebugCategory::Post => &[DebugView::Bloom],
+            DebugCategory::Perf => &[DebugView::DepthPyramid, DebugView::LightComplexity],
         }
     }
 
@@ -161,11 +167,16 @@ pub enum DebugView {
     // --- Пост-стек (mode 19) ---
     /// Bloom-пирамида (выход up0) — GPU-дебаг порога/цепочки пост-стека.
     Bloom,
+    // --- Производительность (mode 25–26, этап 34b) ---
+    /// Пирамида глубины (мип 3): окклюдеры низкого разрешения.
+    DepthPyramid,
+    /// Число источников света с вкладом в пиксель (солнце + точечные), /8.
+    LightComplexity,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 25] = [
+    pub const ALL: [DebugView; 27] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -197,6 +208,9 @@ impl DebugView {
         DebugView::PathTrace,
         // Пост-стек
         DebugView::Bloom,
+        // Производительность
+        DebugView::DepthPyramid,
+        DebugView::LightComplexity,
     ];
 
     /// Группа режима.
@@ -225,6 +239,7 @@ impl DebugView {
             | DebugView::GiRaw => DebugCategory::Gi,
             DebugView::Indirect | DebugView::PathTrace => DebugCategory::Tracing,
             DebugView::Bloom => DebugCategory::Post,
+            DebugView::DepthPyramid | DebugView::LightComplexity => DebugCategory::Perf,
         }
     }
 
@@ -257,6 +272,8 @@ impl DebugView {
             DebugView::WorldPos => 22,
             DebugView::PixelValidation => 23,
             DebugView::FalseColor => 24,
+            DebugView::DepthPyramid => 25,
+            DebugView::LightComplexity => 26,
         }
     }
 
@@ -277,6 +294,8 @@ impl DebugView {
             DebugView::Roughness => "шероховатость (gbuffer1.b)",
             DebugView::SpecularF0 => "F0 = mix(0.04, albedo, metal)",
             DebugView::WorldPos => "мировые координаты (fract)",
+            DebugView::DepthPyramid => "пирамида глубины (мип 3)",
+            DebugView::LightComplexity => "счёт источников света (/8)",
             DebugView::ShadowVis => "накопленное поле теней",
             DebugView::ShadowCascades => "каскадные полосы × тень",
             DebugView::Gi => "SSRTGI иррадианс (¼)",
@@ -361,6 +380,8 @@ impl DebugView {
             DebugView::Roughness => "roughness",
             DebugView::SpecularF0 => "specular_f0",
             DebugView::WorldPos => "world_pos",
+            DebugView::DepthPyramid => "depth_pyramid",
+            DebugView::LightComplexity => "light_complexity",
             DebugView::ShadowVis => "shadow_vis",
             DebugView::ShadowCascades => "shadow_cascades",
             DebugView::Gi => "gi",
@@ -392,7 +413,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 25);
+        assert_eq!(DebugView::ALL.len(), 27);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

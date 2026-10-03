@@ -336,6 +336,15 @@ pub struct RenderTargets {
     pub bloom_u3: TextureView,
     /// Lens flares (Beautify): ¼-res аддитивный пасс (anamorphic + sun).
     pub flares: TextureView,
+    /// Пирамида глубины (этап 34b, debug DepthPyramid): R32Float mip-цепочка
+    /// (r16float — не storage-формат), сид из главной глубины + max 2×2.
+    pub depth_pyramid: TextureView,
+    /// Пер-уровневые view пирамиды: reads[i] — чтение уровня i (даунсемпл и
+    /// композит), writes[i] — storage-запись уровня i.
+    pub depth_pyramid_reads: Vec<TextureView>,
+    pub depth_pyramid_writes: Vec<TextureView>,
+    /// Число уровней пирамиды, включая сид (минимум 4 — композит читает мип 3).
+    pub depth_pyramid_levels: u32,
     #[allow(dead_code)]
     keep_alive: Vec<Texture>,
 }
@@ -485,7 +494,50 @@ impl RenderTargets {
             keep_alive.push(ap_tex);
             (gi_view, ap_view)
         };
-        Self {
+        // Пирамида глубины (этап 34b): уровней floor(log2(min)) + 1, но не
+        // меньше 4 — композит читает мип 3 без проверки размера окна.
+        let depth_pyramid_levels =
+            (u32::BITS - (internal.0.min(internal.1).max(1) - 1).leading_zeros()).max(4);
+        let (depth_pyramid, depth_pyramid_reads, depth_pyramid_writes) = {
+            let tex = device.create_texture(&TextureDescriptor {
+                label: Some("depth pyramid"),
+                size: Extent3d {
+                    width: internal.0.max(1),
+                    height: internal.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: depth_pyramid_levels,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::R32Float,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let mip_view = |level: u32, usage: TextureUsages| {
+                tex.create_view(&TextureViewDescriptor {
+                    label: Some("depth pyramid mip"),
+                    format: Some(TextureFormat::R32Float),
+                    dimension: Some(TextureViewDimension::D2),
+                    usage: Some(usage),
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    base_array_layer: 0,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            };
+            let views = (
+                tex.create_view(&TextureViewDescriptor::default()),
+                (0..depth_pyramid_levels)
+                    .map(|l| mip_view(l, TextureUsages::TEXTURE_BINDING))
+                    .collect(),
+                (0..depth_pyramid_levels)
+                    .map(|l| mip_view(l, TextureUsages::STORAGE_BINDING))
+                    .collect(),
+            );
+            keep_alive.push(tex);
+            views
+        };        Self {
             size: internal,
             full_size: full,
             light_buffer,
@@ -518,6 +570,10 @@ impl RenderTargets {
             bloom_u2,
             bloom_u3,
             flares,
+            depth_pyramid,
+            depth_pyramid_reads,
+            depth_pyramid_writes,
+            depth_pyramid_levels,
             sharpened,
             upscaled,
             ssr_miss,
@@ -596,6 +652,10 @@ struct RtGroups {
     dof: [BindGroup; 2],
     /// Lens flares: [0] пари 0, [1] пари 1.
     flares: [BindGroup; 2],
+    /// Пирамида глубины (этап 34b): сид g_depth → уровень 0.
+    depth_pyramid_seed: BindGroup,
+    /// Даунсемпл: [i] читает уровень i-1, пишет уровень i.
+    depth_pyramid_down: Vec<BindGroup>,
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -627,6 +687,8 @@ struct RtLayouts<'a> {
     exposure: &'a BindGroupLayout,
     dof: &'a BindGroupLayout,
     flares: &'a BindGroupLayout,
+    depth_pyramid_seed: &'a BindGroupLayout,
+    depth_pyramid_down: &'a BindGroupLayout,
 }
 
 /// Скомпилированный surface-вариант шейдер-графа (SG2). Ошибка валидации
@@ -692,6 +754,8 @@ pub struct FrameResources {
     bgl_composite: BindGroupLayout,
     bgl_bloom: BindGroupLayout,
     bgl_exposure: BindGroupLayout,
+    bgl_depth_pyramid_seed: BindGroupLayout,
+    bgl_depth_pyramid_down: BindGroupLayout,
     bgl_dof: BindGroupLayout,
     bgl_flares: BindGroupLayout,
     bgl_blit: BindGroupLayout,
@@ -751,6 +815,9 @@ pub struct FrameResources {
     pub bloom_down_pipeline: RenderPipeline,
     pub bloom_up_pipeline: RenderPipeline,
     pub exposure_pipeline: ComputePipeline,
+    /// Пирамида глубины (этап 34b): сид и max-даунсемпл.
+    pub depth_pyramid_seed_pipeline: ComputePipeline,
+    pub depth_pyramid_down_pipeline: ComputePipeline,
     pub dof_pipeline: RenderPipeline,
     pub flares_pipeline: RenderPipeline,
     pub decal_pipeline: RenderPipeline,
@@ -920,6 +987,8 @@ struct FrameLayouts {
     bgl_taa: BindGroupLayout,
     bgl_bloom: BindGroupLayout,
     bgl_exposure: BindGroupLayout,
+    bgl_depth_pyramid_seed: BindGroupLayout,
+    bgl_depth_pyramid_down: BindGroupLayout,
     bgl_dof: BindGroupLayout,
     bgl_flares: BindGroupLayout,
     bgl_decal: BindGroupLayout,
@@ -1014,6 +1083,8 @@ struct FramePipelines {
     gi_apply_pipeline: RenderPipeline,
     cull_pipeline: ComputePipeline,
     exposure_pipeline: ComputePipeline,
+    depth_pyramid_seed_pipeline: ComputePipeline,
+    depth_pyramid_down_pipeline: ComputePipeline,
     fog_scatter_pipeline: ComputePipeline,
     ssr_compact_pipeline: ComputePipeline,
     ssr_zero_pipeline: ComputePipeline,
@@ -1126,7 +1197,8 @@ impl FrameResources {
         // FrameResources.
         let FrameLayouts {bgl_frame, bgl_geometry, bgl_geometry_sg, bgl_cull_compute,
             bgl_shadow_vp, bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_sg_post, bgl_ssao,
-            bgl_taa, bgl_bloom, bgl_exposure, bgl_dof, bgl_flares, bgl_decal, bgl_fog_scatter,
+            bgl_taa, bgl_bloom, bgl_exposure, bgl_depth_pyramid_seed, bgl_depth_pyramid_down,
+            bgl_dof, bgl_flares, bgl_decal, bgl_fog_scatter,
             bgl_fog_apply, bgl_ssr, bgl_cas, bgl_easu, bgl_rcas, bgl_shadow_march,
             bgl_shadow_taa, bgl_gi_trace, bgl_ssr_fallback, bgl_gi_apply, bgl_pt,
             bgl_pt_filter, bgl_pt_post, bgl_indirect_apply, bgl_glass, bgl_glass_sg,
@@ -1141,7 +1213,8 @@ impl FrameResources {
             cas_pipeline, shadow_march_pipeline, shadow_taa_pipeline, indirect_apply_pipeline,
             scene_color_copy_pipeline, glass_pipeline, particle_pipeline_additive,
             particle_pipeline_alpha, easu_pipeline, rcas_pipeline, gi_trace_pipeline,
-            gi_apply_pipeline, cull_pipeline, exposure_pipeline, fog_scatter_pipeline,
+            gi_apply_pipeline, cull_pipeline, exposure_pipeline, depth_pyramid_seed_pipeline,
+            depth_pyramid_down_pipeline, fog_scatter_pipeline,
             ssr_compact_pipeline, ssr_zero_pipeline, ssr_fallback_pipeline, pt_trace_pipeline,
             pt_resolve_pipeline, pt_filter_pipeline, pt_post_pipeline, grid_vertex_buffer,
             grid_vertex_capacity
@@ -1170,6 +1243,8 @@ impl FrameResources {
             bgl_composite,
             bgl_bloom,
             bgl_exposure,
+            bgl_depth_pyramid_seed,
+            bgl_depth_pyramid_down,
             bgl_dof,
             bgl_flares,
             bgl_blit,
@@ -1211,6 +1286,8 @@ impl FrameResources {
             bloom_down_pipeline,
             bloom_up_pipeline,
             exposure_pipeline,
+            depth_pyramid_seed_pipeline,
+            depth_pyramid_down_pipeline,
             dof_pipeline,
             flares_pipeline,
             blit_pipeline,
@@ -1400,6 +1477,19 @@ impl FrameResources {
             entries: &bgl_exposure_entries(),
         });
 
+        // Пирамида глубины (этап 34b): сид (глубина → storage) и даунсемпл
+        // (мип → мип). Биндинги 0/1 и 2/3 — два разных типа источника.
+        let bgl_depth_pyramid_seed =
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("bgl depth pyramid seed"),
+                entries: &bgl_depth_pyramid_seed_entries(),
+            });
+        let bgl_depth_pyramid_down =
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("bgl depth pyramid down"),
+                entries: &bgl_depth_pyramid_down_entries(),
+            });
+
         // DoF v1: выход TAA + главная глубина + сэмплер.
         let bgl_dof = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl dof"),
@@ -1526,7 +1616,8 @@ impl FrameResources {
         FrameLayouts {
             bgl_frame, bgl_frame_compute, bgl_geometry, bgl_geometry_sg, bgl_cull_compute,
             bgl_shadow_vp, bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_sg_post, bgl_ssao,
-            bgl_taa, bgl_bloom, bgl_exposure, bgl_dof, bgl_flares, bgl_decal, bgl_fog_scatter,
+            bgl_taa, bgl_bloom, bgl_exposure, bgl_depth_pyramid_seed, bgl_depth_pyramid_down,
+            bgl_dof, bgl_flares, bgl_decal, bgl_fog_scatter,
             bgl_fog_apply, bgl_ssr, bgl_cas, bgl_easu, bgl_rcas, bgl_shadow_march,
             bgl_shadow_taa, bgl_gi_trace, bgl_ssr_fallback, bgl_gi_apply, bgl_pt,
             bgl_pt_filter, bgl_pt_post, bgl_indirect_apply, bgl_glass, bgl_glass_sg,
@@ -1608,7 +1699,8 @@ impl FrameResources {
     ) -> FramePipelines {
         let FrameLayouts {bgl_frame, bgl_frame_compute, bgl_geometry, bgl_cull_compute, bgl_shadow_vp,
             bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_ssao, bgl_taa, bgl_bloom,
-            bgl_exposure, bgl_dof, bgl_flares, bgl_decal, bgl_fog_scatter, bgl_fog_apply,
+            bgl_exposure, bgl_depth_pyramid_seed, bgl_depth_pyramid_down,
+            bgl_dof, bgl_flares, bgl_decal, bgl_fog_scatter, bgl_fog_apply,
             bgl_ssr, bgl_cas, bgl_easu, bgl_rcas, bgl_shadow_march, bgl_shadow_taa,
             bgl_gi_trace, bgl_ssr_fallback, bgl_gi_apply, bgl_pt, bgl_pt_filter, bgl_pt_post,
             bgl_indirect_apply, bgl_glass, bgl_particles,
@@ -2033,6 +2125,29 @@ impl FrameResources {
             compilation_options: Default::default(),
             cache: None,
         });
+
+        // Пирамида глубины (этап 34b): сид и max-даунсемпл 2×2; модуль общий,
+        // лейауты разные (texture_depth_2d vs texture_2d<f32>).
+        let depth_pyramid_shader =
+            shader(device, "depth_pyramid.wgsl", include_str!("../../../shaders/depth_pyramid.wgsl"));
+        let depth_pyramid_seed_pipeline =
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("depth pyramid seed"),
+                layout: Some(&pipeline_layout(device, &[Some(&bgl_depth_pyramid_seed)])),
+                module: &depth_pyramid_shader,
+                entry_point: Some("cs_seed"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        let depth_pyramid_down_pipeline =
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("depth pyramid downsample"),
+                layout: Some(&pipeline_layout(device, &[Some(&bgl_depth_pyramid_down)])),
+                module: &depth_pyramid_shader,
+                entry_point: Some("cs_downsample"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
 
         // DoF v1 (Beautify «Blur»): CoC-размытие выхода TAA.
         let dof_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -2604,7 +2719,8 @@ impl FrameResources {
             cas_pipeline, shadow_march_pipeline, shadow_taa_pipeline, indirect_apply_pipeline,
             scene_color_copy_pipeline, glass_pipeline, particle_pipeline_additive,
             particle_pipeline_alpha, easu_pipeline, rcas_pipeline, gi_trace_pipeline,
-            gi_apply_pipeline, cull_pipeline, exposure_pipeline, fog_scatter_pipeline,
+            gi_apply_pipeline, cull_pipeline, exposure_pipeline, depth_pyramid_seed_pipeline,
+            depth_pyramid_down_pipeline, fog_scatter_pipeline,
             ssr_compact_pipeline, ssr_zero_pipeline, ssr_fallback_pipeline, pt_trace_pipeline,
             pt_resolve_pipeline, pt_filter_pipeline, pt_post_pipeline, grid_vertex_buffer,
             grid_vertex_capacity
@@ -2915,7 +3031,8 @@ impl FrameResources {
         full: (u32, u32),
     ) -> FrameGroups {
         let FrameLayouts {bgl_geometry_sg, bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_sg_post,
-            bgl_ssao, bgl_taa, bgl_bloom, bgl_exposure, bgl_dof, bgl_flares, bgl_fog_scatter,
+            bgl_ssao, bgl_taa, bgl_bloom, bgl_exposure, bgl_depth_pyramid_seed,
+            bgl_depth_pyramid_down, bgl_dof, bgl_flares, bgl_fog_scatter,
             bgl_fog_apply, bgl_ssr, bgl_cas, bgl_easu, bgl_rcas, bgl_shadow_march,
             bgl_shadow_taa, bgl_gi_trace, bgl_ssr_fallback, bgl_gi_apply, bgl_pt,
             bgl_pt_filter, bgl_pt_post, bgl_indirect_apply, bgl_glass, bgl_glass_sg,
@@ -3017,6 +3134,8 @@ impl FrameResources {
                 exposure: &bgl_exposure,
                 dof: &bgl_dof,
                 flares: &bgl_flares,
+                depth_pyramid_seed: &bgl_depth_pyramid_seed,
+                depth_pyramid_down: &bgl_depth_pyramid_down,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -3106,11 +3225,36 @@ impl FrameResources {
             exposure,
             dof,
             flares,
+            depth_pyramid_seed,
+            depth_pyramid_down,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
             BindingResource::TextureView(view)
         }
+
+        // Пирамида глубины (этап 34b): сид читает главную глубину и пишет
+        // уровень 0; каждый down-уровень читает предыдущий мип, пишет свой.
+        let depth_pyramid_seed = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("depth pyramid seed"),
+            layout: depth_pyramid_seed,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 1, resource: tex(&rt.depth_pyramid_writes[0]) },
+            ],
+        });
+        let depth_pyramid_down = (1..rt.depth_pyramid_levels)
+            .map(|level| {
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("depth pyramid downsample"),
+                    layout: depth_pyramid_down,
+                    entries: &[
+                        BindGroupEntry { binding: 2, resource: tex(&rt.depth_pyramid_reads[(level - 1) as usize]) },
+                        BindGroupEntry { binding: 3, resource: tex(&rt.depth_pyramid_writes[level as usize]) },
+                    ],
+                })
+            })
+            .collect();
 
         #[allow(clippy::too_many_arguments)]
         fn light_entries<'a>(
@@ -3280,6 +3424,8 @@ impl FrameResources {
             pt_display_pol: &'a TextureView,
             bloom: &'a TextureView,
             flares: &'a TextureView,
+            depth_pyramid: &'a TextureView,
+            light_raw: &'a TextureView,
             linear: &'a Sampler,
             exposure_state: &'a Buffer,
         ) -> Vec<BindGroupEntry<'a>> {
@@ -3300,6 +3446,8 @@ impl FrameResources {
                 BindGroupEntry { binding: 14, resource: tex(pt_display_pol) },
                 BindGroupEntry { binding: 16, resource: tex(bloom) },
                 BindGroupEntry { binding: 18, resource: tex(flares) },
+                BindGroupEntry { binding: 19, resource: tex(depth_pyramid) },
+                BindGroupEntry { binding: 20, resource: tex(light_raw) },
                 BindGroupEntry { binding: 17, resource: exposure_state.as_entire_binding() },
             ]
         }
@@ -3324,6 +3472,8 @@ impl FrameResources {
                 &rt.pt_display_pol_b,
                 &rt.bloom_u0,
                 &rt.flares,
+                &rt.depth_pyramid,
+                &rt.light_buffer,
                 linear,
                 exposure_buffer,
             ),
@@ -3347,6 +3497,8 @@ impl FrameResources {
                 &rt.pt_display_pol_b,
                 &rt.bloom_u0,
                 &rt.flares,
+                &rt.depth_pyramid,
+                &rt.light_buffer,
                 linear,
                 exposure_buffer,
             ),
@@ -3573,6 +3725,8 @@ impl FrameResources {
             exposure: exposure_groups,
             dof: dof_groups,
             flares: flares_groups,
+            depth_pyramid_seed,
+            depth_pyramid_down,
         }
     }
 
@@ -4273,6 +4427,8 @@ impl FrameResources {
                     exposure: &self.bgl_exposure,
                     dof: &self.bgl_dof,
                     flares: &self.bgl_flares,
+                    depth_pyramid_seed: &self.bgl_depth_pyramid_seed,
+                    depth_pyramid_down: &self.bgl_depth_pyramid_down,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -4995,6 +5151,20 @@ impl FrameResources {
     /// Автоэкспозиция: группа по паритету (источник — выход TAA).
     pub fn exposure_group(&self, parity: u32) -> &BindGroup {
         &self.groups.exposure[parity as usize]
+    }
+
+    /// Пирамида глубины (этап 34b): сид-группа и down-группы по уровням.
+    pub fn depth_pyramid_seed_group(&self) -> &BindGroup {
+        &self.groups.depth_pyramid_seed
+    }
+
+    pub fn depth_pyramid_down_groups(&self) -> &[BindGroup] {
+        &self.groups.depth_pyramid_down
+    }
+
+    /// Число уровней пирамиды глубины (включая сид).
+    pub fn depth_pyramid_levels(&self) -> u32 {
+        self.rt.depth_pyramid_levels
     }
 
     /// DoF: группа по паритету (источник — выход TAA + глубина).

@@ -24,6 +24,7 @@ pub mod passes {
     pub mod flares;
     pub mod cull;
     pub mod decals;
+    pub mod depth_pyramid;
     pub mod forward;
     pub mod gbuffer;
     pub mod gi;
@@ -71,6 +72,7 @@ mod tests {
                 "depth_prepass",
                 "gbuffer",
                 "decals",
+                "depth_pyramid",
                 "ssao",
                 "shadow_taa",
                 "deferred_light",

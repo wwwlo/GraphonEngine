@@ -359,6 +359,56 @@ pub(super) fn bgl_sky_entries() -> Vec<BindGroupLayoutEntry> {
         depth_tex_entry(0),
     ]
 }
+/// `bgl depth pyramid (seed)` — сид уровня 0: главная глубина → storage.
+pub(super) fn bgl_depth_pyramid_seed_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Depth,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: TextureFormat::R32Float,
+                view_dimension: TextureViewDimension::D2,
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl depth pyramid (down)` — max-даунсемпл: предыдущий мип → следующий.
+pub(super) fn bgl_depth_pyramid_down_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: false },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: TextureFormat::R32Float,
+                view_dimension: TextureViewDimension::D2,
+            },
+            count: None,
+        },
+    ]
+}
 /// `bgl composite` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_composite_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
@@ -382,6 +432,18 @@ pub(super) fn bgl_composite_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(14, true), // pt_display_pol_b (пост-полировка, флаг shadows.w)
         color_tex_entry(16, true), // bloom up0 (½-res, пост-стек Beautify)
         color_tex_entry(18, true), // lens flares (¼-res, адд до тонмапа)
+        // Этап 34b: пирамида глубины — R32Float, нефильтруемая (textureLoad).
+        BindGroupLayoutEntry {
+            binding: 19,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: false },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        color_tex_entry(20, true), // light_buffer raw (light_complexity, 34c–34e)
         BindGroupLayoutEntry {
             binding: 17,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1132,6 +1194,8 @@ mod tests {
             "bgl_light" => bgl_light_entries(),
             "bgl_sky" => bgl_sky_entries(),
             "bgl_composite" => bgl_composite_entries(),
+            "bgl_depth_pyramid_seed" => bgl_depth_pyramid_seed_entries(),
+            "bgl_depth_pyramid_down" => bgl_depth_pyramid_down_entries(),
             "bgl_blit" => bgl_blit_entries(),
             "bgl_sg_post" => bgl_sg_post_entries(),
             "bgl_ssao" => bgl_ssao_entries(),
@@ -1174,7 +1238,9 @@ mod tests {
         ("bgl_shadow_vp", 2),
         ("bgl_light", 8),
         ("bgl_sky", 1),
-        ("bgl_composite", 17),
+        ("bgl_composite", 19),
+        ("bgl_depth_pyramid_seed", 2),
+        ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 2),
         ("bgl_sg_post", 5),
         ("bgl_ssao", 3),

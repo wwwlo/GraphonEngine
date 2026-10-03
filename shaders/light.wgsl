@@ -79,6 +79,35 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
     let v = normalize(frame.camera_pos.xyz - world);
     let view_dist = -(frame.view * vec4f(world, 1.0)).z;
 
+    // light_complexity (этап 34b, mode 26): число источников с вкладом в
+    // пиксель — солнце при n·l>0 и точечные кластера в радиусе при n·l>0.
+    // Шкала /8: 8 огней = белый. Остальные стадии пропущены гейтом в
+    // encode_stages, композит показывает light_buffer напрямую.
+    if (i32(frame.params.y + 0.5) == 26) {
+        var count = 0.0;
+        if (frame.sun_dir.w > 0.0 && dot(n, normalize(frame.sun_dir.xyz)) > 0.0) {
+            count += 1.0;
+        }
+        let dist_frag = linear_depth(depth);
+        let nd = clamp((dist_frag - frame.misc.x) / (frame.misc.y - frame.misc.x), 0.0, 0.9999);
+        let slice = i32(nd * 16.0);
+        let cx = min(i32(in.uv.x * 16.0), 15);
+        let cy = min(i32(in.uv.y * 16.0), 15);
+        let bits = light_clusters[(slice * 16 + cy) * 16 + cx];
+        for (var j = 0u; j < 32u; j++) {
+            if ((bits & (1u << j)) == 0u) {
+                continue;
+            }
+            let pl = point_lights[j];
+            let to_light = pl.pos_radius.xyz - world;
+            let dist = length(to_light);
+            if (dist < pl.pos_radius.w && dot(n, to_light / max(dist, 1e-5)) > 0.0) {
+                count += 1.0;
+            }
+        }
+        return vec4f(vec3f(count / 8.0), 1.0);
+    }
+
     var result = vec3f(0.0);
 
     // Кастомное освещение (SG12): shading model из gbuffer2.b, код ×0.5

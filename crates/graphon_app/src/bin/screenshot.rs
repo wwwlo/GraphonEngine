@@ -24,10 +24,8 @@ fn main() {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("screenshot device"),
         // 5-MRT GBuffer — см. комментарий в graphon_gfx::Gfx::new.
-        required_limits: wgpu::Limits {
-            max_color_attachment_bytes_per_sample: 64,
-            ..Default::default()
-        },
+        // Лимиты — desktop_limits() (5-MRT GBuffer + текстуры композита).
+        required_limits: graphon_gfx::desktop_limits(),
         ..Default::default()
     }))
     .expect("нет устройства");

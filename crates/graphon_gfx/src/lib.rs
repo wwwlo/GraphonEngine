@@ -18,6 +18,22 @@ pub struct Gfx {
     pub adapter_info: AdapterInfo,
 }
 
+/// Лимиты устройства GraphonEngine (десктоп). Единая точка для Gfx::new и
+/// смок-бинов: расхождение роняет смоки на валидации лейаутов.
+/// - `max_color_attachment_bytes_per_sample = 64`: 5-MRT GBuffer (HDR +
+///   3×RGBA8 + RG16F) — валидатор считает RGBA8 за 8 байт/сэмпл, дефолт 32
+///   кончается.
+/// - `max_sampled_textures_per_shader_stage = 32`: композит (этап 34b)
+///   сэмплит 17 текстур во фрагменте, дефолт 16. Десктопные DX12/Vulkan
+///   держат сотни; для WebGPU-портов оба лимита придётся пересматривать.
+pub fn desktop_limits() -> wgpu::Limits {
+    wgpu::Limits {
+        max_color_attachment_bytes_per_sample: 64,
+        max_sampled_textures_per_shader_stage: 32,
+        ..Default::default()
+    }
+}
+
 impl Gfx {
     /// Шаг 1 (только главный поток): surface требует raw-хендлов окна,
     /// которых winit 0.30 вне главного потока не отдаёт. Готовый Surface
@@ -50,16 +66,11 @@ impl Gfx {
         .expect("не найден подходящий GPU-адаптер");
 
         let adapter_info = adapter.get_info();
-        // GBuffer занимает 5 MRT (HDR + 3×RGBA8 + RG16F): валидатор wgpu считает
-        // RGBA8 за 8 байт/сэмпл, дефолтный лимит 32 кончается. Десктопные GPU
-        // держат 5 MRT свободно; для WebGPU-портов лимит придётся пересматривать.
-        let limits = wgpu::Limits {
-            max_color_attachment_bytes_per_sample: 64,
-            ..Default::default()
-        };
+        // Лимиты — desktop_limits(): 5-MRT GBuffer и 17 сэмпловых текстур
+        // композита (см. док-комментарий функции).
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("graphon device"),
-            required_limits: limits,
+            required_limits: desktop_limits(),
             ..Default::default()
         }))
         .expect("не удалось создать логическое устройство");

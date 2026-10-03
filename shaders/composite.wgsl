@@ -31,6 +31,10 @@ struct ExposureState {
 @group(1) @binding(17) var<storage, read> exposure_state: ExposureState;
 // Lens flares (¼-res): anamorphic + sun ghosts, адд в HDR до тонмапа.
 @group(1) @binding(18) var flare_tex: texture_2d<f32>;
+// Пирамида глубины (этап 34b, R32Float — только textureLoad).
+@group(1) @binding(19) var depth_pyramid_tex: texture_2d<f32>;
+// Сырой LightBuffer мимо TAA (этап 34b): light_complexity и оверрайды 34c–34e.
+@group(1) @binding(20) var light_raw: texture_2d<f32>;
 
 // ACES/грейд/виньетка (SG13e) переехали в common.wgsl: те же функции зовут
 // шейдер-графовые ноды AcesTonemap/Grade/Vignette.
@@ -247,6 +251,20 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         // середина шкалы на «полутора солнцах», тени синие, свет красный.
         let l = dot(hdr, vec3f(0.2126, 0.7152, 0.0722)) * exposure / 2.0;
         color = false_color_ramp(l);
+    } else if (mode == 25) {
+        // depth_pyramid (Производительность, этап 34b): мип 3 пирамиды —
+        // окклюдеры 1/8 разрешения, та же шкала, что у depth.
+        let dims = textureDimensions(depth_pyramid_tex, 3u);
+        let pix = vec2i(in.uv * vec2f(dims));
+        let d = textureLoad(depth_pyramid_tex, pix, 3).x;
+        let v = clamp(1.0 - linear_depth(d) / frame.misc.y, 0.0, 1.0);
+        color = vec3f(v);
+    } else if (mode == 26) {
+        // light_complexity (Производительность, этап 34b): сырой счёт
+        // источников (light-пасс пишет count/8; TAA и свет-стадии скипнуты).
+        let dims = textureDimensions(light_raw);
+        let pix = vec2i(in.uv * vec2f(dims));
+        color = vec3f(textureLoad(light_raw, pix, 0).r);
     } else if (mode == 9) {
         // shadow_vis (Тени): накопленное теневое поле. 0 = тень, 1 = свет.
         color = vec3f(textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r);
