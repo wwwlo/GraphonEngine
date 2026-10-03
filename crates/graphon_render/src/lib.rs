@@ -42,6 +42,7 @@ pub mod passes {
     pub mod ssr;
     pub mod taa;
     pub mod volumetric_fog;
+    pub mod overdraw;
     pub mod wireframe;
 }
 pub mod resources;
@@ -75,6 +76,7 @@ mod tests {
                 "decals",
                 "depth_pyramid",
                 "debug_wireframe",
+                "debug_overdraw",
                 "ssao",
                 "shadow_taa",
                 "deferred_light",

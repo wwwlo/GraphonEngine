@@ -135,3 +135,11 @@ fn fs_override(in: OverrideVertex) -> OverrideOut {
         vec4u(0u),
     );
 }
+
+// Overdraw-хитмапа (этап 34e, режимы 32/33): каждый растровый слой добавляет
+// 1/32 (аддитивный блендинг One/One в LightBuffer, depth test off) —
+// композит прогоняет счёт через jet-шкалу false_color_ramp.
+@fragment
+fn fs_overdraw(in: OverrideVertex) -> @location(0) vec4f {
+    return vec4f(1.0 / 32.0, 0.0, 0.0, 0.0);
+}

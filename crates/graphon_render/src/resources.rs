@@ -801,6 +801,9 @@ pub struct FrameResources {
     /// Wireframe (этап 34d): LineList по edge-индексам, read-only глубина.
     pub debug_wireframe_pipeline: RenderPipeline,
     pub debug_wireframe_skinned_pipeline: RenderPipeline,
+    /// Overdraw-хитмапы (этап 34e): аддитивный счёт слоёв в LightBuffer.
+    pub debug_overdraw_pipeline: RenderPipeline,
+    pub debug_overdraw_skinned_pipeline: RenderPipeline,
     /// Оверлей редактора (этап 3): инвертированный хулл выделенного.
     pub outline_pipeline: RenderPipeline,
     /// Сетка земли редактора (этап 24a): CPU-линии, read-only глубина.
@@ -1062,6 +1065,8 @@ struct FramePipelines {
     debug_override_skinned_pipeline: RenderPipeline,
     debug_wireframe_pipeline: RenderPipeline,
     debug_wireframe_skinned_pipeline: RenderPipeline,
+    debug_overdraw_pipeline: RenderPipeline,
+    debug_overdraw_skinned_pipeline: RenderPipeline,
     outline_pipeline: RenderPipeline,
     grid_pipeline: RenderPipeline,
     light_pipeline: RenderPipeline,
@@ -1218,6 +1223,7 @@ impl FrameResources {
         let FramePipelines {shadow_pipeline, shadow_skinned_pipeline, gbuffer_pipeline,
             gbuffer_skinned_pipeline, debug_override_pipeline, debug_override_skinned_pipeline,
             debug_wireframe_pipeline, debug_wireframe_skinned_pipeline,
+            debug_overdraw_pipeline, debug_overdraw_skinned_pipeline,
             outline_pipeline, grid_pipeline, light_pipeline,
             sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline, ssao_pipeline,
             taa_pipeline, bloom_down0_pipeline, bloom_down_pipeline, bloom_up_pipeline,
@@ -1290,6 +1296,8 @@ impl FrameResources {
             debug_override_skinned_pipeline,
             debug_wireframe_pipeline,
             debug_wireframe_skinned_pipeline,
+            debug_overdraw_pipeline,
+            debug_overdraw_skinned_pipeline,
             outline_pipeline,
             grid_pipeline,
             grid_vertex_buffer,
@@ -1944,6 +1952,61 @@ impl FrameResources {
             multiview_mask: None,
             cache: None,
         });
+        // Overdraw-хитмапы (этап 34e): те же дро, аддитивный блендинг 1/32
+        // на слой, depth test off — счёт слоёв читает композит (jet-шкала).
+        let overdraw_blend = Some(BlendState {
+            color: BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            alpha: BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        });
+        let overdraw_targets = &[Some(ColorTargetState {
+            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            blend: overdraw_blend,
+            write_mask: ColorWrites::ALL,
+        })];
+        let debug_overdraw_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("debug overdraw"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_geometry)])),
+            vertex: VertexState {
+                module: &debug_override_shader,
+                entry_point: Some("vs_override"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &debug_override_shader,
+                entry_point: Some("fs_overdraw"),
+                targets: overdraw_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let debug_overdraw_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("debug overdraw skinned"),
+                layout: Some(&pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_geometry)])),
+                vertex: VertexState {
+                    module: &debug_override_shader,
+                    entry_point: Some("vs_override_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &debug_override_shader,
+                    entry_point: Some("fs_overdraw"),
+                    targets: overdraw_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
         let debug_wireframe_skinned_pipeline =
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some("debug wireframe skinned"),
@@ -2868,6 +2931,7 @@ impl FrameResources {
             shadow_pipeline, shadow_skinned_pipeline, gbuffer_pipeline,
             gbuffer_skinned_pipeline, debug_override_pipeline, debug_override_skinned_pipeline,
             debug_wireframe_pipeline, debug_wireframe_skinned_pipeline,
+            debug_overdraw_pipeline, debug_overdraw_skinned_pipeline,
             outline_pipeline, grid_pipeline, light_pipeline,
             sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline, ssao_pipeline,
             taa_pipeline, bloom_down0_pipeline, bloom_down_pipeline, bloom_up_pipeline,

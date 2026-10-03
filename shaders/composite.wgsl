@@ -277,6 +277,12 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         let dims = textureDimensions(light_raw);
         let pix = vec2i(in.uv * vec2f(dims));
         color = textureLoad(light_raw, pix, 0).rgb;
+    } else if (mode == 32 || mode == 33) {
+        // overdraw (Производительность, этап 34e): счёт растровых слоёв
+        // (1/32 за слой, аддитивно) через jet-шкалу false color.
+        let dims = textureDimensions(light_raw);
+        let pix = vec2i(in.uv * vec2f(dims));
+        color = false_color_ramp(textureLoad(light_raw, pix, 0).r);
     } else if (mode == 9) {
         // shadow_vis (Тени): накопленное теневое поле. 0 = тень, 1 = свет.
         color = vec3f(textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r);

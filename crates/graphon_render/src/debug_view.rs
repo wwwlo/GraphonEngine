@@ -10,8 +10,8 @@
 //!
 //! Нумерация — append-only контракт с ветками композита: Кадр 0–5, Геометрия
 //! 6–8, Тени 9–10, GI 11–16, Трассировка 17–18; этап 34 добавил Геометрию
-//! 20–22 и Кадр 23–24, этап 34b — Производительность 25–26, этап 34c — Материал 27–30, этап 34d —
-//! Wireframe 32. Группы задают порядок обхода Tab/B и с номерами
+//! 20–22 и Кадр 23–24, этап 34b — Производительность 25–26, этап 34c — Материал 27–30, этапы
+//! 34d–34e — Wireframe 31 и overdraw 32–33. Группы задают порядок обхода Tab/B и с номерами
 //! могут не совпадать. Дубли `GBuffer0`/`GBuffer1` (дословно повторяли
 //! `Unlit`/`Normals`) удалены; `GBuffer2` переименован в `MetalF0`.
 
@@ -110,9 +110,13 @@ impl DebugCategory {
             ],
             DebugCategory::Tracing => &[DebugView::Indirect, DebugView::PathTrace],
             DebugCategory::Post => &[DebugView::Bloom],
-            DebugCategory::Perf => {
-                &[DebugView::DepthPyramid, DebugView::LightComplexity, DebugView::Wireframe]
-            }
+            DebugCategory::Perf => &[
+                DebugView::DepthPyramid,
+                DebugView::LightComplexity,
+                DebugView::Wireframe,
+                DebugView::OverdrawOpaque,
+                DebugView::OverdrawTransparent,
+            ],
             DebugCategory::Material => &[
                 DebugView::NormalWorld,
                 DebugView::NormalTangent,
@@ -196,15 +200,19 @@ pub enum DebugView {
     Texcoord0,
     /// Emission: альбедо × emissive-фактор материала.
     Emission,
-    // --- Производительность, этап 34d ---
+    // --- Производительность, этапы 34d–34e ---
     /// Wireframe-каркас по edge-индексам мешей (LineList, скрытые линии
     /// отсечены глубиной).
     Wireframe,
+    /// Overdraw непрозрачных: счёт растровых слоёв (jet-шкала, 32 = зашкал).
+    OverdrawOpaque,
+    /// Overdraw прозрачных: все слои forward-списков.
+    OverdrawTransparent,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 32] = [
+    pub const ALL: [DebugView; 34] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -240,6 +248,8 @@ impl DebugView {
         DebugView::DepthPyramid,
         DebugView::LightComplexity,
         DebugView::Wireframe,
+        DebugView::OverdrawOpaque,
+        DebugView::OverdrawTransparent,
         // Материал
         DebugView::NormalWorld,
         DebugView::NormalTangent,
@@ -278,7 +288,9 @@ impl DebugView {
             | DebugView::NormalTangent
             | DebugView::Texcoord0
             | DebugView::Emission => DebugCategory::Material,
-            DebugView::Wireframe => DebugCategory::Perf,
+            DebugView::Wireframe
+            | DebugView::OverdrawOpaque
+            | DebugView::OverdrawTransparent => DebugCategory::Perf,
         }
     }
 
@@ -318,6 +330,8 @@ impl DebugView {
             DebugView::Texcoord0 => 29,
             DebugView::Emission => 30,
             DebugView::Wireframe => 31,
+            DebugView::OverdrawOpaque => 32,
+            DebugView::OverdrawTransparent => 33,
         }
     }
 
@@ -345,6 +359,8 @@ impl DebugView {
             DebugView::Texcoord0 => "UV-развёртка (шахматка 8×8)",
             DebugView::Emission => "emission (альбедо × фактор)",
             DebugView::Wireframe => "wireframe (рёбра мешей)",
+            DebugView::OverdrawOpaque => "overdraw непрозрачных (jet)",
+            DebugView::OverdrawTransparent => "overdraw прозрачных (jet)",
             DebugView::ShadowVis => "накопленное поле теней",
             DebugView::ShadowCascades => "каскадные полосы × тень",
             DebugView::Gi => "SSRTGI иррадианс (¼)",
@@ -436,6 +452,8 @@ impl DebugView {
             DebugView::Texcoord0 => "texcoord0",
             DebugView::Emission => "emission",
             DebugView::Wireframe => "wireframe",
+            DebugView::OverdrawOpaque => "overdraw_opaque",
+            DebugView::OverdrawTransparent => "overdraw_transparent",
             DebugView::ShadowVis => "shadow_vis",
             DebugView::ShadowCascades => "shadow_cascades",
             DebugView::Gi => "gi",
@@ -467,7 +485,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 32);
+        assert_eq!(DebugView::ALL.len(), 34);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

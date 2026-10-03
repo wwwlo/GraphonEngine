@@ -1,0 +1,66 @@
+//! `debug_overdraw` — overdraw-хитмапы (этап 34e, режимы 32/33).
+//!
+//! Приём Unity/Unigine: те же indirect-дро, что у gbuffer/forward-пассов,
+//! но с аддитивным блендингом (One/One) и без depth test — каждый
+//! растровый слой добавляет 1/32 в LightBuffer (R16F блендится честно).
+//! Композит прогоняет счёт через jet-шкалу (false_color_ramp). Opaque
+//! рисует Opaque-списки кулла, transparent — Transparent-списки (все
+//! слои, как quad-overdraw у UE).
+
+use crate::debug_view::DebugView;
+use crate::resources::CullRegion;
+use crate::stage::{FrameContext, CLEAR_BLACK};
+
+pub fn run(ctx: &mut FrameContext) {
+    let (region, opaque_pipeline, skinned_pipeline) = match ctx.snapshot.debug_view {
+        DebugView::OverdrawOpaque => (
+            CullRegion::Opaque,
+            &ctx.resources.debug_overdraw_pipeline,
+            &ctx.resources.debug_overdraw_skinned_pipeline,
+        ),
+        DebugView::OverdrawTransparent => (
+            CullRegion::Transparent,
+            &ctx.resources.debug_overdraw_pipeline,
+            &ctx.resources.debug_overdraw_skinned_pipeline,
+        ),
+        _ => return,
+    };
+
+    let rt = &ctx.resources.rt;
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("debug overdraw"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &rt.light_buffer,
+            resolve_target: None,
+            ops: wgpu::Operations { load: CLEAR_BLACK, store: wgpu::StoreOp::Store },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    for m in 0..ctx.snapshot.meshes.len() {
+        let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
+        let (geometry, list_offset) = ctx.resources.geometry(m);
+        match &gpu.skin_buffer {
+            Some(skin) => {
+                pass.set_pipeline(skinned_pipeline);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
+            }
+            None => {
+                pass.set_pipeline(opaque_pipeline);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+            }
+        }
+        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_bind_group(1, geometry, &[list_offset]);
+        pass.draw_indexed_indirect(
+            ctx.resources.cull_buffer(),
+            ctx.resources.indirect_args_offset(m, region),
+        );
+    }
+}
