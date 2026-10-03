@@ -6,7 +6,10 @@
 //! [`BgNodeKind::OnCollision`]); от его exec-выхода интерпретатор идёт по
 //! exec-рёбрам, исполняя ноды-действия; data-входы вычисляются в
 //! топопорядке (data-подграф ацикличен — проверяет [`BehaviorGraph::compile`],
-//! циклы потока легальны — их ограничивает лимит шагов).
+//! циклы потока легальны — их ограничивает лимит шагов). Data-ноды чистые,
+//! кроме read-нод ([`BgNodeKind::GetPosition`], [`BgNodeKind::GetCameraYaw`],
+//! [`BgNodeKind::GetGravityY`]) — те читают мир в момент вычисления;
+//! мутирует мир по-прежнему только ноды-действия.
 //!
 //! Графы живут РЯДОМ с авторскими поведениями (`GesBehavior`, этап 23):
 //! те же сущности, тот же play-слой, тот же ввод. Состояние исполнения
@@ -60,12 +63,22 @@ impl fmt::Display for BgType {
 }
 
 /// Значение data-порта (вход по умолчанию / переменная / вычисление).
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// Сериализация untagged — переменные графа пишут `value` голым числом
+/// (f32), bool-литералом или тройкой; Entity в файлах не живёт (стартовое
+/// значение ссылки на сущность бессмысленно), при чтении число станет F32.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
 pub enum BgValue {
     F32(f32),
     Bool(bool),
     Vec3([f32; 3]),
     Entity(u64),
+}
+
+impl Default for BgValue {
+    fn default() -> Self {
+        BgValue::F32(0.0)
+    }
 }
 
 impl BgValue {
@@ -152,6 +165,8 @@ pub enum BgNodeKind {
     Destroy,
     /// Переменную графа ← значение.
     SetVar { var: String },
+    /// Vec3-переменную графа ← значение (тип переменной — Vec3, 34a).
+    SetVarVec3 { var: String },
     /// Сообщение в лог (раз в кадр на ноду — дебаг-вывод).
     Log { text: String },
     /// Играть клип на слое аниматора цели (этап 31c; клип — индекс в
@@ -185,6 +200,16 @@ pub enum BgNodeKind {
     ConstantVec3 { value: [f32; 3] },
     /// Чтение переменной графа (необъявленная — ошибка компиляции).
     GetVar { var: String },
+    /// Чтение Vec3-переменной графа (тип переменной — Vec3, 34a).
+    GetVarVec3 { var: String },
+    /// Позиция сущности в мире (вход 0 — своя; read-нода, 34a).
+    GetPosition,
+    /// Yaw игровой камеры Play, радианы (read-нода, 34a).
+    GetCameraYaw,
+    /// Вертикальная компонента гравитации сцены, м/с² (read-нода, 34a).
+    GetGravityY,
+    /// Дельта мыши за кадр, px: выходы dx/dy (34a).
+    LookInput,
     /// Своя сущность.
     SelfEntity,
     /// Второй участник столкновения (вне OnCollision — своя).
@@ -205,6 +230,26 @@ pub enum BgNodeKind {
     Compare { op: CompareOp },
     Not,
     And,
+
+    // ── Математика vec3 и функции (34a) ──
+    /// Вектор из трёх чисел.
+    MakeVec3,
+    /// Разбор вектора на компоненты (выходы x/y/z).
+    BreakVec3,
+    /// Поэлементное сложение векторов.
+    Vec3Add,
+    /// Поэлементная разность векторов.
+    Vec3Sub,
+    /// Вектор × число.
+    Vec3Scale,
+    /// Нормализация (нулевой вектор остаётся нулевым).
+    NormalizeVec3,
+    /// Синус (аргумент в радианах).
+    Sin,
+    /// Косинус (аргумент в радианах).
+    Cos,
+    /// Зажим в диапазон [мин, макс].
+    Clamp,
 }
 
 impl BgNodeKind {
@@ -225,6 +270,7 @@ impl BgNodeKind {
             BgNodeKind::SpawnObject { .. } => "Заспавнить объект",
             BgNodeKind::Destroy => "Удалить",
             BgNodeKind::SetVar { .. } => "Переменной ←",
+            BgNodeKind::SetVarVec3 { .. } => "Вектор-переменной ←",
             BgNodeKind::Log { .. } => "В лог",
             BgNodeKind::PlayAnim => "Играть клип",
             BgNodeKind::StopAnim => "Остановить клип",
@@ -240,6 +286,11 @@ impl BgNodeKind {
             BgNodeKind::ConstantBool { .. } => "Истина/ложь",
             BgNodeKind::ConstantVec3 { .. } => "Вектор",
             BgNodeKind::GetVar { .. } => "Переменная",
+            BgNodeKind::GetVarVec3 { .. } => "Вектор-переменная",
+            BgNodeKind::GetPosition => "Позиция",
+            BgNodeKind::GetCameraYaw => "Yaw камеры",
+            BgNodeKind::GetGravityY => "Гравитация Y",
+            BgNodeKind::LookInput => "Мышь",
             BgNodeKind::SelfEntity => "Своя сущность",
             BgNodeKind::OtherEntity => "Другая сущность",
             BgNodeKind::DeltaTime => "Дельта кадра",
@@ -253,6 +304,15 @@ impl BgNodeKind {
             BgNodeKind::Compare { .. } => "Сравнение",
             BgNodeKind::Not => "Отрицание",
             BgNodeKind::And => "И",
+            BgNodeKind::MakeVec3 => "Вектор из x,y,z",
+            BgNodeKind::BreakVec3 => "Компоненты вектора",
+            BgNodeKind::Vec3Add => "Сложение векторов",
+            BgNodeKind::Vec3Sub => "Разность векторов",
+            BgNodeKind::Vec3Scale => "Вектор × число",
+            BgNodeKind::NormalizeVec3 => "Нормализовать",
+            BgNodeKind::Sin => "Синус",
+            BgNodeKind::Cos => "Косинус",
+            BgNodeKind::Clamp => "Зажим",
         }
     }
 
@@ -331,6 +391,29 @@ impl BgNodeKind {
             data_in("a", BgValue::Bool(false)),
             data_in("b", BgValue::Bool(false)),
         ];
+        const WHO: &[BgPort] = &[data_in("у кого", BgValue::Entity(0))];
+        const SET_VEC3_VAR: &[BgPort] =
+            &[EXEC_IN, data_in("значение", BgValue::Vec3([0.0; 3]))];
+        const XYZ: &[BgPort] = &[
+            ZERO,
+            data_in("y", BgValue::F32(0.0)),
+            data_in("z", BgValue::F32(0.0)),
+        ];
+        const VEC3_IN: &[BgPort] = &[data_in("вектор", BgValue::Vec3([0.0; 3]))];
+        const AB_VEC3: &[BgPort] = &[
+            data_in("a", BgValue::Vec3([0.0; 3])),
+            data_in("b", BgValue::Vec3([0.0; 3])),
+        ];
+        const SCALE: &[BgPort] = &[
+            data_in("вектор", BgValue::Vec3([0.0; 3])),
+            data_in("множитель", BgValue::F32(1.0)),
+        ];
+        const A_F32: &[BgPort] = &[ZERO];
+        const CLAMP: &[BgPort] = &[
+            ZERO,
+            data_in("мин", BgValue::F32(0.0)),
+            data_in("макс", BgValue::F32(1.0)),
+        ];
         match self {
             BgNodeKind::OnStart | BgNodeKind::OnUpdate | BgNodeKind::OnKey { .. }
             | BgNodeKind::OnCollision | BgNodeKind::OnAnimEvent { .. } => NONE,
@@ -342,6 +425,7 @@ impl BgNodeKind {
             BgNodeKind::SpawnObject { .. } => SPAWN,
             BgNodeKind::Destroy => DESTROY,
             BgNodeKind::SetVar { .. } => SET_VAR,
+            BgNodeKind::SetVarVec3 { .. } => SET_VEC3_VAR,
             BgNodeKind::PlayAnim => PLAY_ANIM,
             BgNodeKind::StopAnim => STOP_ANIM,
             BgNodeKind::PlayBlendSpace => PLAY_SPACE,
@@ -353,13 +437,22 @@ impl BgNodeKind {
             | BgNodeKind::SetIkTarget => TARGET_PORTS,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
             | BgNodeKind::ConstantVec3 { .. } | BgNodeKind::GetVar { .. }
-            | BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
+            | BgNodeKind::GetVarVec3 { .. } | BgNodeKind::GetCameraYaw
+            | BgNodeKind::GetGravityY | BgNodeKind::LookInput => NONE,
+            BgNodeKind::GetPosition => WHO,
+            BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
             | BgNodeKind::DeltaTime | BgNodeKind::Time | BgNodeKind::MoveInput => NONE,
             BgNodeKind::Add | BgNodeKind::Subtract | BgNodeKind::Multiply
             | BgNodeKind::Divide | BgNodeKind::Compare { .. } => AB_F32,
             BgNodeKind::Lerp => LERP,
             BgNodeKind::Not => NOT,
             BgNodeKind::And => AND,
+            BgNodeKind::MakeVec3 => XYZ,
+            BgNodeKind::BreakVec3 | BgNodeKind::NormalizeVec3 => VEC3_IN,
+            BgNodeKind::Vec3Add | BgNodeKind::Vec3Sub => AB_VEC3,
+            BgNodeKind::Vec3Scale => SCALE,
+            BgNodeKind::Sin | BgNodeKind::Cos => A_F32,
+            BgNodeKind::Clamp => CLAMP,
         }
     }
 
@@ -382,6 +475,9 @@ impl BgNodeKind {
         const ENTITY_VAL: &[BgPort] = &[data_out("значение", BgType::Entity)];
         const F32_RES: &[BgPort] = &[data_out("результат", BgType::F32)];
         const BOOL_RES: &[BgPort] = &[data_out("результат", BgType::Bool)];
+        const LOOK: &[BgPort] = &[data_out("dx", BgType::F32), data_out("dy", BgType::F32)];
+        const XYZ_OUT: &[BgPort] =
+            &[data_out("x", BgType::F32), data_out("y", BgType::F32), data_out("z", BgType::F32)];
         match self {
             BgNodeKind::OnStart | BgNodeKind::OnUpdate | BgNodeKind::OnKey { .. }
             | BgNodeKind::OnCollision | BgNodeKind::OnAnimEvent { .. } => NEXT,
@@ -390,7 +486,7 @@ impl BgNodeKind {
             BgNodeKind::Delay { .. } => DELAY,
             BgNodeKind::Translate | BgNodeKind::Rotate | BgNodeKind::SetEnabled
             | BgNodeKind::SpawnObject { .. } | BgNodeKind::Destroy
-            | BgNodeKind::SetVar { .. } | BgNodeKind::Log { .. }
+            | BgNodeKind::SetVar { .. } | BgNodeKind::SetVarVec3 { .. } | BgNodeKind::Log { .. }
             | BgNodeKind::PlayAnim | BgNodeKind::StopAnim
             | BgNodeKind::PlayBlendSpace | BgNodeKind::StopBlendSpace
             | BgNodeKind::SetAnimParam
@@ -402,10 +498,18 @@ impl BgNodeKind {
             | BgNodeKind::DeltaTime | BgNodeKind::Time => F32_VAL,
             BgNodeKind::ConstantBool { .. } => BOOL_VAL,
             BgNodeKind::ConstantVec3 { .. } | BgNodeKind::MoveInput => VEC3_VAL,
+            BgNodeKind::GetVarVec3 { .. } => VEC3_VAL,
+            BgNodeKind::GetPosition => VEC3_VAL,
+            BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY => F32_VAL,
+            BgNodeKind::LookInput => LOOK,
             BgNodeKind::SelfEntity | BgNodeKind::OtherEntity => ENTITY_VAL,
             BgNodeKind::Add | BgNodeKind::Subtract | BgNodeKind::Multiply
             | BgNodeKind::Divide | BgNodeKind::Lerp => F32_RES,
             BgNodeKind::Compare { .. } | BgNodeKind::Not | BgNodeKind::And => BOOL_RES,
+            BgNodeKind::MakeVec3 | BgNodeKind::Vec3Add | BgNodeKind::Vec3Sub
+            | BgNodeKind::Vec3Scale | BgNodeKind::NormalizeVec3 => VEC3_VAL,
+            BgNodeKind::BreakVec3 => XYZ_OUT,
+            BgNodeKind::Sin | BgNodeKind::Cos | BgNodeKind::Clamp => F32_RES,
         }
     }
 
@@ -442,12 +546,13 @@ pub struct BgEdge {
     pub to_port: u32,
 }
 
-/// Переменная графа: имя + стартовое значение (f32 — весь состав v1).
+/// Переменная графа: имя + стартовое значение (тип переменной — тип
+/// стартового значения: F32/Bool/Vec3).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BgVar {
     pub name: String,
     #[serde(default)]
-    pub value: f32,
+    pub value: BgValue,
 }
 
 /// Граф поведения как ассет `.geb`.
@@ -543,18 +648,32 @@ impl BehaviorGraph {
                 incoming_data.insert((e.to_node, e.to_port), *e);
             }
         }
-        // Переменные: каждое имя объявлено ровно раз; Get/SetVar известны.
-        let mut vars: HashMap<&str, f32> = HashMap::new();
+        // Переменные: каждое имя объявлено ровно раз; доступ — по типу.
+        let mut vars: HashMap<&str, BgType> = HashMap::new();
         for v in &self.vars {
-            if vars.insert(v.name.as_str(), v.value).is_some() {
+            if vars.insert(v.name.as_str(), v.value.ty()).is_some() {
                 return Err(BgError::DuplicateVar { var: v.name.clone() });
             }
         }
         for n in &self.nodes {
-            if let BgNodeKind::GetVar { var } | BgNodeKind::SetVar { var } = &n.kind {
-                if !vars.contains_key(var.as_str()) {
-                    return Err(BgError::UnknownVar { node: n.id, var: var.clone() });
+            let (var, want) = match &n.kind {
+                BgNodeKind::GetVar { var } | BgNodeKind::SetVar { var } => (var, BgType::F32),
+                BgNodeKind::GetVarVec3 { var } | BgNodeKind::SetVarVec3 { var } => {
+                    (var, BgType::Vec3)
                 }
+                _ => continue,
+            };
+            match vars.get(var.as_str()) {
+                None => return Err(BgError::UnknownVar { node: n.id, var: var.clone() }),
+                Some(&got) if got != want => {
+                    return Err(BgError::VarTypeMismatch {
+                        node: n.id,
+                        var: var.clone(),
+                        want,
+                        got,
+                    })
+                }
+                Some(_) => {}
             }
         }
         // Топопорядок data-подграфа ( Kahn по data-рёбрам ): зависимости
@@ -629,6 +748,8 @@ pub enum BgError {
     UnknownVar { node: u64, var: String },
     /// Переменная объявлена дважды.
     DuplicateVar { var: String },
+    /// Доступ к переменной не того типа (f32-нода к vec3-переменной).
+    VarTypeMismatch { node: u64, var: String, want: BgType, got: BgType },
 }
 
 impl fmt::Display for BgError {
@@ -650,6 +771,10 @@ impl fmt::Display for BgError {
                 write!(f, "узел {node}: переменная «{var}» не объявлена в графе")
             }
             BgError::DuplicateVar { var } => write!(f, "переменная «{var}» объявлена дважды"),
+            BgError::VarTypeMismatch { node, var, want, got } => write!(
+                f,
+                "узел {node}: переменная «{var}» хранит {got}, а нода работает с {want}"
+            ),
         }
     }
 }
@@ -674,9 +799,10 @@ pub struct BgPlan {
 // ─── Интерпретатор ───────────────────────────────────────────────────────
 //
 // Исполнение — тик из world.rs (play_bg_tick): активации событий кадра,
-// возобновление созревших Delay, exec-проход от активации. Мир читает и
-// мутирует ТОЛЬКО ноды-действия через API world.rs (bg_*); data-подграф
-// чистый — вычисляется от рёбер и дефолтов, мир не трогает (v1).
+// возобновление созревших Delay, exec-проход от активации. Мир МУТИРУЕТ
+// только ноды-действия через API world.rs (bg_*); data-подграф чистый,
+// КРОМЕ read-нод (GetPosition/GetCameraYaw/GetGravityY) — они получают
+// &World в момент вычисления (34a).
 
 /// Контекст тика: то, что скрипт видит о кадре. Собирает world.rs.
 pub struct BgCtx<'a> {
@@ -694,8 +820,9 @@ pub struct BgCtx<'a> {
 /// флаг «OnStart уже активирован». Заводится в start_play, не сериализуется.
 #[derive(Clone, Debug, Default)]
 pub struct BgRuntime {
-    /// Живые значения переменных (порядок — как в графе).
-    pub vars: Vec<f32>,
+    /// Живые значения переменных (порядок — как в графе; тип каждой —
+    /// тип её стартового значения).
+    pub vars: Vec<BgValue>,
     /// Отложенные продолжения Delay: (игровое время продолжения, узел).
     pub pending: Vec<(f32, u64)>,
     /// OnStart отработал.
@@ -715,24 +842,71 @@ impl BgRuntime {
         }
     }
 
-    /// Чтение переменной (порядок vars = порядок графа). Нет — 0 + warn раз.
+    /// Индекс переменной по имени (порядок vars = порядок графа).
+    fn var_index(plan: &BgPlan, name: &str) -> Option<usize> {
+        plan.graph.vars.iter().position(|v| v.name == name)
+    }
+
+    /// Чтение f32-переменной. Нет или не тот тип — 0 + warn раз.
     fn get_var(&mut self, plan: &BgPlan, name: &str) -> f32 {
-        match plan.graph.vars.iter().position(|v| v.name == name) {
-            Some(i) => self.vars.get(i).copied().unwrap_or(0.0),
+        let i = match Self::var_index(plan, name) {
+            Some(i) => i,
             None => {
                 self.warn_once("var-read", format!("переменная «{name}» не объявлена"));
+                return 0.0;
+            }
+        };
+        match self.vars.get(i) {
+            Some(BgValue::F32(v)) => *v,
+            Some(other) => {
+                self.warn_once(
+                    "var-read",
+                    format!("переменная «{name}»: ждали f32, а она {}", other.ty()),
+                );
                 0.0
             }
+            None => 0.0,
         }
     }
 
-    fn set_var(&mut self, plan: &BgPlan, name: &str, value: f32) {
-        if let Some(i) = plan.graph.vars.iter().position(|v| v.name == name) {
-            if let Some(slot) = self.vars.get_mut(i) {
-                *slot = value;
+    /// Чтение Vec3-переменной. Нет или не тот тип — ноль + warn раз.
+    fn get_var_vec3(&mut self, plan: &BgPlan, name: &str) -> [f32; 3] {
+        let i = match Self::var_index(plan, name) {
+            Some(i) => i,
+            None => {
+                self.warn_once("var-read", format!("переменная «{name}» не объявлена"));
+                return [0.0; 3];
             }
-        } else {
-            self.warn_once("var-write", format!("переменная «{name}» не объявлена"));
+        };
+        match self.vars.get(i) {
+            Some(BgValue::Vec3(v)) => *v,
+            Some(other) => {
+                self.warn_once(
+                    "var-read",
+                    format!("переменная «{name}»: ждали vec3, а она {}", other.ty()),
+                );
+                [0.0; 3]
+            }
+            None => [0.0; 3],
+        }
+    }
+
+    /// Запись переменной (тип значения должен совпадать с объявленным).
+    fn set_var(&mut self, plan: &BgPlan, name: &str, value: BgValue) {
+        let i = match Self::var_index(plan, name) {
+            Some(i) => i,
+            None => {
+                self.warn_once("var-write", format!("переменная «{name}» не объявлена"));
+                return;
+            }
+        };
+        match self.vars.get_mut(i) {
+            Some(slot) if slot.ty() == value.ty() => *slot = value,
+            Some(_) => self.warn_once(
+                "var-write",
+                format!("переменная «{name}»: тип значения не совпал"),
+            ),
+            None => {}
         }
     }
 
@@ -865,6 +1039,11 @@ fn exec_node(
         | BgNodeKind::ConstantBool { .. }
         | BgNodeKind::ConstantVec3 { .. }
         | BgNodeKind::GetVar { .. }
+        | BgNodeKind::GetVarVec3 { .. }
+        | BgNodeKind::GetPosition
+        | BgNodeKind::GetCameraYaw
+        | BgNodeKind::GetGravityY
+        | BgNodeKind::LookInput
         | BgNodeKind::SelfEntity
         | BgNodeKind::OtherEntity
         | BgNodeKind::DeltaTime
@@ -877,9 +1056,18 @@ fn exec_node(
         | BgNodeKind::Lerp
         | BgNodeKind::Compare { .. }
         | BgNodeKind::Not
-        | BgNodeKind::And => {}
+        | BgNodeKind::And
+        | BgNodeKind::MakeVec3
+        | BgNodeKind::BreakVec3
+        | BgNodeKind::Vec3Add
+        | BgNodeKind::Vec3Sub
+        | BgNodeKind::Vec3Scale
+        | BgNodeKind::NormalizeVec3
+        | BgNodeKind::Sin
+        | BgNodeKind::Cos
+        | BgNodeKind::Clamp => {}
         BgNodeKind::Branch => {
-            let cond = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
+            let cond = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
             walk(world, self_id, plan, rt, ctx, other, node_id, if cond { 0 } else { 1 });
         }
         BgNodeKind::Sequence => {
@@ -891,25 +1079,25 @@ fn exec_node(
             rt.pending.push((ctx.play_time + seconds.max(0.0), node_id));
         }
         BgNodeKind::Translate => {
-            let d = eval_in_vec3(plan, rt, ctx, self_id, other, node_id, 1);
+            let d = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
             world.bg_translate(self_id, glam::vec3(d[0], d[1], d[2]));
             next!();
         }
         BgNodeKind::Rotate => {
-            let d = eval_in_vec3(plan, rt, ctx, self_id, other, node_id, 1);
+            let d = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
             world.bg_rotate(self_id, glam::vec3(d[0], d[1], d[2]));
             next!();
         }
         BgNodeKind::SetEnabled => {
-            let value = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
-            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            let value = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
             world.bg_set_enabled(if target == 0 { self_id } else { target }, value);
             next!();
         }
         BgNodeKind::SpawnObject { mesh } => {
             // Позиция без входа — позиция сущности.
             let pos = if plan.incoming_data.contains_key(&(node_id, 1)) {
-                let p = eval_in_vec3(plan, rt, ctx, self_id, other, node_id, 1);
+                let p = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
                 glam::vec3(p[0], p[1], p[2])
             } else {
                 world.bg_self_pos(self_id).unwrap_or(glam::Vec3::ZERO)
@@ -923,14 +1111,19 @@ fn exec_node(
             next!();
         }
         BgNodeKind::Destroy => {
-            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 1);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 1);
             world.remove_gameplay_object(if target == 0 { self_id } else { target });
             // Продолжение легально: действия по уничтоженной цели — мимо.
             next!();
         }
         BgNodeKind::SetVar { var } => {
-            let value = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1);
-            rt.set_var(plan, var, value);
+            let value = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
+            rt.set_var(plan, var, BgValue::F32(value));
+            next!();
+        }
+        BgNodeKind::SetVarVec3 { var } => {
+            let value = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
+            rt.set_var(plan, var, BgValue::Vec3(value));
             next!();
         }
         BgNodeKind::Log { text } => {
@@ -938,46 +1131,46 @@ fn exec_node(
             next!();
         }
         BgNodeKind::PlayAnim => {
-            let clip = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
-            let layer = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2).max(0.0) as usize;
-            let fade = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 3);
-            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 4);
+            let clip = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let layer = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0) as usize;
+            let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 4);
             world.bg_play_anim(if target == 0 { self_id } else { target }, clip, layer, fade);
             next!();
         }
         BgNodeKind::StopAnim => {
-            let clip = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
-            let fade = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2);
-            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 3);
+            let clip = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
             world.bg_stop_anim(if target == 0 { self_id } else { target }, clip, fade);
             next!();
         }
         BgNodeKind::PlayBlendSpace => {
-            let space = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
-            let layer = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2).max(0.0) as usize;
-            let fade = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 3);
-            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 4);
+            let space = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let layer = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0) as usize;
+            let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 4);
             world.bg_play_blend_space(if target == 0 { self_id } else { target }, space, layer, fade);
             next!();
         }
         BgNodeKind::StopBlendSpace => {
-            let space = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
-            let fade = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2);
-            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 3);
+            let space = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
             world.bg_stop_blend_space(if target == 0 { self_id } else { target }, space, fade);
             next!();
         }
         BgNodeKind::SetAnimParam => {
-            let axis = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
-            let value = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2);
-            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 3);
+            let axis = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let value = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
             world.bg_set_anim_param(if target == 0 { self_id } else { target }, axis, value);
             next!();
         }
         BgNodeKind::SetLayerWeight => {
-            let layer = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
-            let weight = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2);
-            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 3);
+            let layer = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let weight = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
             world.bg_set_anim_layer_weight(
                 if target == 0 { self_id } else { target },
                 layer,
@@ -986,29 +1179,29 @@ fn exec_node(
             next!();
         }
         BgNodeKind::SetRootMotion => {
-            let on = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
-            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
             world.bg_set_root_motion(if target == 0 { self_id } else { target }, on);
             next!();
         }
         // Цель — у своей сущности; 0 или «вкл»=false — сброс (плавный отвод).
         BgNodeKind::SetAimTarget => {
-            let on = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
-            let at = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
             world
                 .bg_set_aim_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
             next!();
         }
         BgNodeKind::SetLookTarget => {
-            let on = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
-            let at = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
             world
                 .bg_set_look_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
             next!();
         }
         BgNodeKind::SetIkTarget => {
-            let on = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
-            let at = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
             world
                 .bg_set_ik_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
             next!();
@@ -1017,23 +1210,31 @@ fn exec_node(
 }
 
 /// Значение data-ВЫХОДА ноды (рекурсия по data-подграфу — ацикличен,
-/// проверяет compile; глубина ≤ числа нод).
+/// проверяет compile; глубина ≤ числа нод). `world` — для read-нод;
+/// чистые ноды его не трогают.
 fn eval_out(
     plan: &BgPlan,
     rt: &mut BgRuntime,
     ctx: &BgCtx,
+    world: &World,
     self_id: u64,
     other: u64,
     node: u64,
-    _port: u32,
+    port: u32,
 ) -> Option<BgValue> {
     let n = plan.graph.nodes.iter().find(|n| n.id == node)?;
-    let f32_in = |p: u32, rt: &mut BgRuntime| eval_in_f32(plan, rt, ctx, self_id, other, node, p);
+    let f32_in = |p: u32, rt: &mut BgRuntime| {
+        eval_in_f32(plan, rt, ctx, world, self_id, other, node, p)
+    };
+    let vec3_in = |p: u32, rt: &mut BgRuntime| {
+        eval_in_vec3(plan, rt, ctx, world, self_id, other, node, p)
+    };
     let value = match &n.kind {
         BgNodeKind::ConstantScalar { value } => BgValue::F32(*value),
         BgNodeKind::ConstantBool { value } => BgValue::Bool(*value),
         BgNodeKind::ConstantVec3 { value } => BgValue::Vec3(*value),
         BgNodeKind::GetVar { var } => BgValue::F32(rt.get_var(plan, var)),
+        BgNodeKind::GetVarVec3 { var } => BgValue::Vec3(rt.get_var_vec3(plan, var)),
         BgNodeKind::SelfEntity => BgValue::Entity(self_id),
         BgNodeKind::OtherEntity => BgValue::Entity(if other != 0 { other } else { self_id }),
         BgNodeKind::DeltaTime => BgValue::F32(ctx.dt),
@@ -1043,6 +1244,24 @@ fn eval_out(
             ctx.input.move_strafe,
             ctx.input.move_up,
         ]),
+        // Read-ноды (34a): мир читается в момент вычисления, только тут.
+        BgNodeKind::GetPosition => {
+            let who = eval_in_entity(plan, rt, ctx, world, self_id, other, node, 0);
+            let id = if who == 0 { self_id } else { who };
+            match world.bg_self_pos(id) {
+                Some(p) => BgValue::Vec3(p.to_array()),
+                None => {
+                    rt.warn_once("pos-read", format!("позиция: сущность {id} не найдена"));
+                    BgValue::Vec3([0.0; 3])
+                }
+            }
+        }
+        BgNodeKind::GetCameraYaw => BgValue::F32(world.play_cam.yaw),
+        BgNodeKind::GetGravityY => BgValue::F32(world.physics_gravity.y),
+        BgNodeKind::LookInput => {
+            let (dx, dy) = ctx.input.look;
+            BgValue::F32(if port == 0 { dx } else { dy })
+        }
         BgNodeKind::Add => {
             let (a, b) = (f32_in(0, rt), f32_in(1, rt));
             BgValue::F32(a + b)
@@ -1071,11 +1290,44 @@ fn eval_out(
                 CompareOp::Equal => a == b,
             })
         }
-        BgNodeKind::Not => BgValue::Bool(!eval_in_bool(plan, rt, ctx, self_id, other, node, 0)),
+        BgNodeKind::Not => BgValue::Bool(!eval_in_bool(plan, rt, ctx, world, self_id, other, node, 0)),
         BgNodeKind::And => BgValue::Bool(
-            eval_in_bool(plan, rt, ctx, self_id, other, node, 0)
-                && eval_in_bool(plan, rt, ctx, self_id, other, node, 1),
+            eval_in_bool(plan, rt, ctx, world, self_id, other, node, 0)
+                && eval_in_bool(plan, rt, ctx, world, self_id, other, node, 1),
         ),
+        BgNodeKind::MakeVec3 => {
+            BgValue::Vec3([f32_in(0, rt), f32_in(1, rt), f32_in(2, rt)])
+        }
+        BgNodeKind::BreakVec3 => {
+            let [x, y, z] = vec3_in(0, rt);
+            BgValue::F32(match port {
+                0 => x,
+                1 => y,
+                _ => z,
+            })
+        }
+        BgNodeKind::Vec3Add => {
+            let (a, b) = (vec3_in(0, rt), vec3_in(1, rt));
+            BgValue::Vec3([a[0] + b[0], a[1] + b[1], a[2] + b[2]])
+        }
+        BgNodeKind::Vec3Sub => {
+            let (a, b) = (vec3_in(0, rt), vec3_in(1, rt));
+            BgValue::Vec3([a[0] - b[0], a[1] - b[1], a[2] - b[2]])
+        }
+        BgNodeKind::Vec3Scale => {
+            let (a, s) = (vec3_in(0, rt), f32_in(1, rt));
+            BgValue::Vec3([a[0] * s, a[1] * s, a[2] * s])
+        }
+        BgNodeKind::NormalizeVec3 => {
+            let v = glam::Vec3::from_array(vec3_in(0, rt));
+            BgValue::Vec3(v.normalize_or_zero().to_array())
+        }
+        BgNodeKind::Sin => BgValue::F32(f32_in(0, rt).sin()),
+        BgNodeKind::Cos => BgValue::F32(f32_in(0, rt).cos()),
+        BgNodeKind::Clamp => {
+            let (a, min, max) = (f32_in(0, rt), f32_in(1, rt), f32_in(2, rt));
+            BgValue::F32(a.clamp(min, max))
+        }
         // События/поток/действия — не data-источники (типизация это уже
         // отсекла на рёбрах; сюда попадает только битый файл мимо compile).
         _ => return None,
@@ -1088,13 +1340,14 @@ fn eval_in(
     plan: &BgPlan,
     rt: &mut BgRuntime,
     ctx: &BgCtx,
+    world: &World,
     self_id: u64,
     other: u64,
     node: u64,
     port: u32,
 ) -> BgValue {
     if let Some(e) = plan.incoming_data.get(&(node, port)) {
-        if let Some(v) = eval_out(plan, rt, ctx, self_id, other, e.from_node, e.from_port) {
+            if let Some(v) = eval_out(plan, rt, ctx, world, self_id, other, e.from_node, e.from_port) {
             return v;
         }
     }
@@ -1111,12 +1364,13 @@ fn eval_in_f32(
     plan: &BgPlan,
     rt: &mut BgRuntime,
     ctx: &BgCtx,
+    world: &World,
     self_id: u64,
     other: u64,
     node: u64,
     port: u32,
 ) -> f32 {
-    match eval_in(plan, rt, ctx, self_id, other, node, port) {
+    match eval_in(plan, rt, ctx, world, self_id, other, node, port) {
         BgValue::F32(v) => v,
         _ => 0.0,
     }
@@ -1126,12 +1380,13 @@ fn eval_in_bool(
     plan: &BgPlan,
     rt: &mut BgRuntime,
     ctx: &BgCtx,
+    world: &World,
     self_id: u64,
     other: u64,
     node: u64,
     port: u32,
 ) -> bool {
-    match eval_in(plan, rt, ctx, self_id, other, node, port) {
+    match eval_in(plan, rt, ctx, world, self_id, other, node, port) {
         BgValue::Bool(v) => v,
         _ => false,
     }
@@ -1141,12 +1396,13 @@ fn eval_in_vec3(
     plan: &BgPlan,
     rt: &mut BgRuntime,
     ctx: &BgCtx,
+    world: &World,
     self_id: u64,
     other: u64,
     node: u64,
     port: u32,
 ) -> [f32; 3] {
-    match eval_in(plan, rt, ctx, self_id, other, node, port) {
+    match eval_in(plan, rt, ctx, world, self_id, other, node, port) {
         BgValue::Vec3(v) => v,
         _ => [0.0; 3],
     }
@@ -1156,12 +1412,13 @@ fn eval_in_entity(
     plan: &BgPlan,
     rt: &mut BgRuntime,
     ctx: &BgCtx,
+    world: &World,
     self_id: u64,
     other: u64,
     node: u64,
     port: u32,
 ) -> u64 {
-    match eval_in(plan, rt, ctx, self_id, other, node, port) {
+    match eval_in(plan, rt, ctx, world, self_id, other, node, port) {
         BgValue::Entity(v) => v,
         _ => 0,
     }
@@ -1198,7 +1455,7 @@ mod tests {
     /// плюс переменная-счётчик через SetVar/Add/GetVar.
     fn demo_graph() -> BehaviorGraph {
         let mut g = BehaviorGraph::new("вертушка");
-        g.vars = vec![BgVar { name: "счётчик".into(), value: 0.0 }];
+        g.vars = vec![BgVar { name: "счётчик".into(), value: BgValue::F32(0.0) }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
             n(2, 160.0, 40.0, BgNodeKind::Branch),
@@ -1244,8 +1501,8 @@ mod tests {
     fn trap_strings_survive() {
         let mut g = BehaviorGraph::new("1.10");
         g.vars = vec![
-            BgVar { name: "on".into(), value: 1.0 },
-            BgVar { name: "да".into(), value: -0.0 },
+            BgVar { name: "on".into(), value: BgValue::F32(1.0) },
+            BgVar { name: "да".into(), value: BgValue::F32(-0.0) },
         ];
         let s = g.to_geb_string().unwrap();
         let g2 = BehaviorGraph::from_geb_str(&s).unwrap();
@@ -1332,7 +1589,7 @@ mod tests {
     #[test]
     fn data_cycle_is_rejected_but_exec_cycle_is_fine() {
         let mut g = BehaviorGraph::new("цикл");
-        g.vars = vec![BgVar { name: "x".into(), value: 0.0 }];
+        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
             n(2, 160.0, 0.0, BgNodeKind::Delay { seconds: 1.0 }),
@@ -1364,7 +1621,7 @@ mod tests {
             Err(BgError::UnknownVar { var, .. }) if var == "нет"
         ));
         let mut g = BehaviorGraph::new("на месте");
-        g.vars = vec![BgVar { name: "x".into(), value: 0.0 }];
+        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::SetVar { var: "x".into() }),
             n(2, 160.0, 0.0, BgNodeKind::GetVar { var: "x".into() }),
@@ -1377,8 +1634,8 @@ mod tests {
     fn duplicate_var_and_key_node() {
         let mut g = BehaviorGraph::new("дубль");
         g.vars = vec![
-            BgVar { name: "x".into(), value: 0.0 },
-            BgVar { name: "x".into(), value: 1.0 },
+            BgVar { name: "x".into(), value: BgValue::F32(0.0) },
+            BgVar { name: "x".into(), value: BgValue::F32(1.0) },
         ];
         assert!(matches!(g.compile(), Err(BgError::DuplicateVar { var }) if var == "x"));
         // OnKey round-trip: action = "jump".
@@ -1417,11 +1674,17 @@ mod tests {
             BgNodeKind::SpawnObject { mesh: "cube:1".into() },
             BgNodeKind::Destroy,
             BgNodeKind::SetVar { var: "x".into() },
+            BgNodeKind::SetVarVec3 { var: "x".into() },
             BgNodeKind::Log { text: "т".into() },
             BgNodeKind::ConstantScalar { value: 0.0 },
             BgNodeKind::ConstantBool { value: true },
             BgNodeKind::ConstantVec3 { value: [0.0; 3] },
             BgNodeKind::GetVar { var: "x".into() },
+            BgNodeKind::GetVarVec3 { var: "x".into() },
+            BgNodeKind::GetPosition,
+            BgNodeKind::GetCameraYaw,
+            BgNodeKind::GetGravityY,
+            BgNodeKind::LookInput,
             BgNodeKind::SelfEntity,
             BgNodeKind::OtherEntity,
             BgNodeKind::DeltaTime,
@@ -1435,6 +1698,15 @@ mod tests {
             BgNodeKind::Compare { op: CompareOp::Less },
             BgNodeKind::Not,
             BgNodeKind::And,
+            BgNodeKind::MakeVec3,
+            BgNodeKind::BreakVec3,
+            BgNodeKind::Vec3Add,
+            BgNodeKind::Vec3Sub,
+            BgNodeKind::Vec3Scale,
+            BgNodeKind::NormalizeVec3,
+            BgNodeKind::Sin,
+            BgNodeKind::Cos,
+            BgNodeKind::Clamp,
         ];
         for k in all {
             assert!(!k.title().is_empty());
@@ -1545,7 +1817,7 @@ mod tests {
     fn anim_event_activates_and_playanim_noop() {
         let (mut world, id) = world_with_object();
         let mut g = BehaviorGraph::new("анимация");
-        g.vars = vec![BgVar { name: "флаг".into(), value: 0.0 }];
+        g.vars = vec![BgVar { name: "флаг".into(), value: BgValue::F32(0.0) }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnAnimEvent { clip: u32::MAX }),
             n(2, 160.0, 0.0, BgNodeKind::PlayAnim),
@@ -1560,12 +1832,12 @@ mod tests {
         // Чужая сущность в событии — активации нет.
         let events = [GameEvent::Anim { entity: 999, layer: 0, clip: 0 }];
         run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
-        assert_eq!(rt.vars[0], 0.0, "чужое событие не активирует");
+        assert_eq!(rt.vars[0], BgValue::F32(0.0), "чужое событие не активирует");
 
         // Своё событие: PlayAnim без аниматора — no-op, но exec дошёл.
         let events = [GameEvent::Anim { entity: id, layer: 1, clip: 2 }];
         run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 2.0 / 60.0);
-        assert_eq!(rt.vars[0], 1.0, "своё событие активирует, SetVar сработал");
+        assert_eq!(rt.vars[0], BgValue::F32(1.0), "своё событие активирует, SetVar сработал");
     }
 
     /// Фильтр клипа: событие чужого клипа не активирует узкую ноду.
@@ -1573,7 +1845,7 @@ mod tests {
     fn anim_event_clip_filter() {
         let (mut world, id) = world_with_object();
         let mut g = BehaviorGraph::new("фильтр");
-        g.vars = vec![BgVar { name: "x".into(), value: 0.0 }];
+        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnAnimEvent { clip: 3 }),
             n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "x".into() }),
@@ -1585,10 +1857,10 @@ mod tests {
         let input = InputState::default();
         let events = [GameEvent::Anim { entity: id, layer: 0, clip: 4 }];
         run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
-        assert_eq!(rt.vars[0], 0.0, "клип 4 ≠ 3 — нет активации");
+        assert_eq!(rt.vars[0], BgValue::F32(0.0), "клип 4 ≠ 3 — нет активации");
         let events = [GameEvent::Anim { entity: id, layer: 0, clip: 3 }];
         run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 2.0 / 60.0);
-        assert_eq!(rt.vars[0], 1.0, "фильтр пропустил свой клип");
+        assert_eq!(rt.vars[0], BgValue::F32(1.0), "фильтр пропустил свой клип");
     }
 
     /// Трансформ подопытного (он в хвосте instances — демо-сцена впереди).
@@ -1628,7 +1900,7 @@ mod tests {
     fn variables_accumulate() {
         let (mut world, id) = world_with_object();
         let mut g = BehaviorGraph::new("счётчик");
-        g.vars = vec![BgVar { name: "x".into(), value: 0.0 }];
+        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
             n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "x".into() }),
@@ -1643,7 +1915,178 @@ mod tests {
         for i in 1..=3 {
             run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
         }
-        assert_eq!(rt.vars[0], 3.0);
+        assert_eq!(rt.vars[0], BgValue::F32(3.0));
+    }
+
+    /// Vec3-переменная: round-trip файла и накопление через SetVarVec3.
+    #[test]
+    fn vec3_var_round_trip_and_accumulate() {
+        let mut g = BehaviorGraph::new("маятник");
+        g.vars = vec![BgVar { name: "поз".into(), value: BgValue::Vec3([0.0; 3]) }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 160.0, 0.0, BgNodeKind::SetVarVec3 { var: "поз".into() }),
+            n(3, 340.0, 0.0, BgNodeKind::Vec3Add),
+            n(4, 340.0, 160.0, BgNodeKind::GetVarVec3 { var: "поз".into() }),
+            n(5, 340.0, 300.0, BgNodeKind::ConstantVec3 { value: [1.0, 0.0, 0.0] }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0), // пуск
+            e(4, 0, 3, 0), // старое значение → a
+            e(5, 0, 3, 1), // +[1,0,0] → b
+            e(3, 0, 2, 1), // сумма → значение
+        ];
+        // Vec3-переменная пишется списком и читается обратно.
+        let mut g = g;
+        g.canonicalize();
+        let s = g.to_geb_string().unwrap();
+        assert!(s.contains("- 0.0"), "vec3 value в файле списком: {s}");
+        assert_eq!(BehaviorGraph::from_geb_str(&s).unwrap(), g);
+        // Старый формат (голое число) читается как f32-переменная.
+        let legacy = "version: 1\nname: старый\nvars:\n- name: x\n  value: 2.5\nnodes: []\nedges: []\n";
+        let g2 = BehaviorGraph::from_geb_str(legacy).unwrap();
+        assert_eq!(g2.vars[0].value, BgValue::F32(2.5));
+
+        let (mut world, id) = world_with_object();
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        for i in 1..=3 {
+            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+        }
+        assert_eq!(rt.vars[0], BgValue::Vec3([3.0, 0.0, 0.0]));
+    }
+
+    /// f32-нода к vec3-переменной — ошибка компиляции с типами.
+    #[test]
+    fn var_type_mismatch_is_rejected() {
+        let mut g = BehaviorGraph::new("не тот тип");
+        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
+        g.nodes = vec![n(1, 0.0, 0.0, BgNodeKind::GetVarVec3 { var: "x".into() })];
+        assert!(matches!(
+            g.compile(),
+            Err(BgError::VarTypeMismatch { want: BgType::Vec3, got: BgType::F32, .. })
+        ));
+    }
+
+    /// Read-ноды (34a): позиция сущности, yaw камеры, гравитация — из мира.
+    #[test]
+    fn read_nodes_see_world() {
+        let (mut world, id) = world_with_object();
+        world.physics_gravity = glam::vec3(0.0, -9.81, 0.0);
+        world.play_cam.yaw = 1.25;
+        world.bg_translate(id, glam::vec3(1.0, 2.0, 3.0));
+        let mut g = BehaviorGraph::new("щупальца");
+        g.vars = vec![
+            BgVar { name: "поз".into(), value: BgValue::Vec3([0.0; 3]) },
+            BgVar { name: "yaw".into(), value: BgValue::F32(0.0) },
+            BgVar { name: "grav".into(), value: BgValue::F32(0.0) },
+        ];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::SetVarVec3 { var: "поз".into() }),
+            n(3, 160.0, 160.0, BgNodeKind::GetPosition),
+            n(4, 360.0, 0.0, BgNodeKind::SetVar { var: "yaw".into() }),
+            n(5, 360.0, 160.0, BgNodeKind::GetCameraYaw),
+            n(6, 560.0, 0.0, BgNodeKind::SetVar { var: "grav".into() }),
+            n(7, 560.0, 160.0, BgNodeKind::GetGravityY),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0),
+            e(3, 0, 2, 1),
+            e(2, 0, 4, 0),
+            e(5, 0, 4, 1),
+            e(4, 0, 6, 0),
+            e(7, 0, 6, 1),
+        ];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        assert_eq!(rt.vars[0], BgValue::Vec3([1.0, 2.0, 3.0]), "позиция из мира");
+        assert_eq!(rt.vars[1], BgValue::F32(1.25), "yaw камеры");
+        assert_eq!(rt.vars[2], BgValue::F32(-9.81), "гравитация Y");
+    }
+
+    /// LookInput (dx/dy) и math-ноды: Sin, Clamp, MakeVec3/Vec3Scale/BreakVec3.
+    #[test]
+    fn look_input_and_math_nodes() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("математика");
+        g.vars = vec![
+            BgVar { name: "mx".into(), value: BgValue::F32(0.0) },
+            BgVar { name: "my".into(), value: BgValue::F32(0.0) },
+            BgVar { name: "sin".into(), value: BgValue::F32(0.0) },
+            BgVar { name: "clamp".into(), value: BgValue::F32(0.0) },
+            BgVar { name: "масштаб".into(), value: BgValue::Vec3([0.0; 3]) },
+            BgVar { name: "bx".into(), value: BgValue::F32(0.0) },
+        ];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "mx".into() }),
+            n(3, 160.0, 160.0, BgNodeKind::LookInput),
+            n(4, 360.0, 0.0, BgNodeKind::SetVar { var: "my".into() }),
+            n(5, 560.0, 0.0, BgNodeKind::SetVar { var: "sin".into() }),
+            n(6, 560.0, 160.0, BgNodeKind::Sin),
+            n(7, 560.0, 300.0, BgNodeKind::ConstantScalar { value: std::f32::consts::FRAC_PI_2 }),
+            n(8, 760.0, 0.0, BgNodeKind::SetVar { var: "clamp".into() }),
+            n(9, 760.0, 160.0, BgNodeKind::Clamp),
+            n(10, 760.0, 300.0, BgNodeKind::ConstantScalar { value: 5.0 }),
+            n(11, 760.0, 400.0, BgNodeKind::ConstantScalar { value: 0.0 }),
+            n(12, 760.0, 500.0, BgNodeKind::ConstantScalar { value: 3.0 }),
+            n(13, 980.0, 0.0, BgNodeKind::SetVarVec3 { var: "масштаб".into() }),
+            n(14, 980.0, 160.0, BgNodeKind::MakeVec3),
+            n(15, 980.0, 340.0, BgNodeKind::Vec3Scale),
+            n(16, 980.0, 480.0, BgNodeKind::ConstantScalar { value: 2.0 }),
+            n(17, 1200.0, 0.0, BgNodeKind::SetVar { var: "bx".into() }),
+            n(18, 1200.0, 160.0, BgNodeKind::BreakVec3),
+            n(20, 1200.0, 500.0, BgNodeKind::ConstantScalar { value: 7.0 }),
+            n(21, 1200.0, 600.0, BgNodeKind::ConstantScalar { value: 8.0 }),
+            n(22, 1200.0, 700.0, BgNodeKind::ConstantScalar { value: 9.0 }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0),
+            e(3, 0, 2, 1), // LookInput.dx → mx
+            e(2, 0, 4, 0),
+            e(3, 1, 4, 1), // LookInput.dy → my
+            e(4, 0, 5, 0),
+            e(7, 0, 6, 0), // π/2 → Sin
+            e(6, 0, 5, 1), // 1.0 → sin
+            e(5, 0, 8, 0),
+            e(10, 0, 9, 0), // 5 → Clamp
+            e(11, 0, 9, 1), // мин 0
+            e(12, 0, 9, 2), // макс 3
+            e(9, 0, 8, 1),  // 3.0 → clamp
+            e(8, 0, 13, 0),
+            e(20, 0, 14, 0), // x=7
+            e(21, 0, 14, 1), // y=8
+            e(22, 0, 14, 2), // z=9
+            e(14, 0, 15, 0), // [7,8,9] → ×
+            e(16, 0, 15, 1), // множитель 2
+            e(15, 0, 13, 1), // [14,16,18] → масштаб
+            e(13, 0, 17, 0),
+            e(14, 0, 18, 0), // [7,8,9] → Break
+            e(18, 0, 17, 1), // x=7 → bx
+        ];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let mut input = InputState::default();
+        input.look = (4.0, -2.0);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        assert_eq!(rt.vars[0], BgValue::F32(4.0), "LookInput.dx");
+        assert_eq!(rt.vars[1], BgValue::F32(-2.0), "LookInput.dy");
+        assert!((1.0 - f32_of(rt.vars[2])).abs() < 1e-5, "Sin(π/2)");
+        assert_eq!(rt.vars[3], BgValue::F32(3.0), "Clamp(5; 0; 3)");
+        assert_eq!(rt.vars[4], BgValue::Vec3([14.0, 16.0, 18.0]), "Make×Scale");
+        assert_eq!(rt.vars[5], BgValue::F32(7.0), "BreakVec3.x");
+    }
+
+    /// f32-значение переменной (хелпер ассертов).
+    fn f32_of(v: BgValue) -> f32 {
+        match v {
+            BgValue::F32(x) => x,
+            _ => panic!("ожидали f32, было {v:?}"),
+        }
     }
 
     /// OnCollision: активация по событию шины, OtherEntity — второй участник.

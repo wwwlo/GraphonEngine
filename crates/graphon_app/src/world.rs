@@ -1104,10 +1104,10 @@ mod tests {
     /// визуальные скрипты, после их тика она чистится.
     #[test]
     fn play_events_collision_start() {
-        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BehaviorGraph, BgVar};
+        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BgValue, BehaviorGraph, BgVar};
         let mut world = World::from_scene(&scene_with_physics());
         let mut g = BehaviorGraph::new("толчок");
-        g.vars = vec![BgVar { name: "hit".into(), value: 0.0 }];
+        g.vars = vec![BgVar { name: "hit".into(), value: BgValue::F32(0.0) }];
         g.nodes = vec![
             BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnCollision },
             BgNode { id: 2, pos: [160.0, 0.0], kind: BgNodeKind::SetVar { var: "hit".into() } },
@@ -1126,7 +1126,7 @@ mod tests {
         for _ in 0..180 {
             world.update(1.0 / 60.0);
             if let Some(entry) = world.play_bg.iter().find(|p| p.entity == id) {
-                if entry.rt.vars[0] > 0.0 {
+                if matches!(entry.rt.vars[0], BgValue::F32(v) if v > 0.0) {
                     hit = true;
                     break;
                 }

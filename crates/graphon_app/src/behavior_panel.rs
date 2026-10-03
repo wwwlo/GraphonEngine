@@ -10,7 +10,8 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use crate::behavior_graph::{
-    BgEdge, BgNode, BgNodeKind, BgPort, BgType, BgVar, CompareOp, BehaviorGraph, BG_VERSION,
+    BgEdge, BgNode, BgNodeKind, BgPort, BgType, BgValue, BgVar, CompareOp, BehaviorGraph,
+    BG_VERSION,
 };
 use crate::editor::EditorSession;
 use crate::editor::windows::{DockSide, DockSpec};
@@ -408,6 +409,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetLookTarget,
                 BgNodeKind::SetIkTarget,
                 BgNodeKind::SetVar { var: String::new() },
+                BgNodeKind::SetVarVec3 { var: String::new() },
                 BgNodeKind::Log { text: String::new() },
             ] {
                 if let Some(k) = pick(ui, k) {
@@ -421,6 +423,11 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::ConstantBool { value: true },
                 BgNodeKind::ConstantVec3 { value: [0.0; 3] },
                 BgNodeKind::GetVar { var: String::new() },
+                BgNodeKind::GetVarVec3 { var: String::new() },
+                BgNodeKind::GetPosition,
+                BgNodeKind::GetCameraYaw,
+                BgNodeKind::GetGravityY,
+                BgNodeKind::LookInput,
                 BgNodeKind::SelfEntity,
                 BgNodeKind::OtherEntity,
                 BgNodeKind::DeltaTime,
@@ -442,6 +449,15 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::Compare { op: CompareOp::Less },
                 BgNodeKind::Not,
                 BgNodeKind::And,
+                BgNodeKind::MakeVec3,
+                BgNodeKind::BreakVec3,
+                BgNodeKind::Vec3Add,
+                BgNodeKind::Vec3Sub,
+                BgNodeKind::Vec3Scale,
+                BgNodeKind::NormalizeVec3,
+                BgNodeKind::Sin,
+                BgNodeKind::Cos,
+                BgNodeKind::Clamp,
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -599,8 +615,11 @@ fn body_ui(
     for (i, v) in panel.vars.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut v.name));
-            if ui.add(egui::DragValue::new(&mut v.value).speed(0.05)).changed() {
-                var_changed = true;
+            // Пока редактируется drag'ом только f32 (vec3/bool — в 34d).
+            if let BgValue::F32(value) = &mut v.value {
+                if ui.add(egui::DragValue::new(value).speed(0.05)).changed() {
+                    var_changed = true;
+                }
             }
             if ui.button("✕").clicked() {
                 remove = Some(i);
@@ -612,9 +631,10 @@ fn body_ui(
         var_changed = true;
     }
     if ui.button("+ Переменная").clicked() {
-        panel
-            .vars
-            .push(BgVar { name: format!("var{}", panel.vars.len()), value: 0.0 });
+        panel.vars.push(BgVar {
+            name: format!("var{}", panel.vars.len()),
+            value: BgValue::F32(0.0),
+        });
         var_changed = true;
     }
     if var_changed {
@@ -649,7 +669,7 @@ mod tests {
     #[test]
     fn panel_model_round_trip() {
         let mut g = BehaviorGraph::new("вертушка");
-        g.vars = vec![BgVar { name: "счёт".into(), value: 1.5 }];
+        g.vars = vec![BgVar { name: "счёт".into(), value: BgValue::F32(1.5) }];
         g.nodes = vec![
             BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnStart },
             BgNode { id: 2, pos: [160.0, 0.0], kind: BgNodeKind::Delay { seconds: 0.5 } },
@@ -674,7 +694,7 @@ mod tests {
     #[test]
     fn panel_diagnostics_report_errors() {
         let mut g = BehaviorGraph::new("битый");
-        g.vars = vec![BgVar { name: "x".into(), value: 0.0 }];
+        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
         g.nodes = vec![
             BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::GetVar { var: "нет".into() } },
         ];
