@@ -12,8 +12,15 @@
 //! Стык с рендером — палитра joint-матриц `skin = model · inverse_bind`
 //! (этап 13c): её считает [`AnimationController::evaluate`], мир кладёт в
 //! снапшот, вершина суммирует `Σ wᵢ · palette[jointᵢ]`.
+//!
+//! Бленд-спейсы (этап 32d): [`crate::blend_space::BlendSpace`] играют
+//! параллельно клипам стека — [`ActiveSpace`] с общей нормированной фазой
+//! (все сэмплы синхронны, как в UE); поза спейса = нормированный бленд
+//! сэмплов по параметрам, в стек входит как один «клип».
 
 use glam::{Mat4, Quat, Vec3, Vec4};
+
+use crate::blend_space::BlendSpace;
 
 /// Кап джойнтов на скелет (палитра одного инстанса — glTF-персонажи
 /// укладываются с запасом; кепка защищает от развёртки буфера).
@@ -265,6 +272,24 @@ pub struct ActiveClip {
     ease: Ease,
 }
 
+/// Играющий бленд-спейс (32d): все сэмплы синхронны по нормированной фазе
+/// (0..1 — доля длительности спейса), веса сэмплов решаются параметрами
+/// каждый кадр. В стек бленда входит как один «клип» с весом `weight`.
+#[derive(Clone, Debug)]
+pub struct ActiveSpace {
+    pub space: usize,
+    /// Нормированная фаза 0..1 (у лупа — wrap).
+    pub phase: f32,
+    pub speed: f32,
+    pub looping: bool,
+    /// Вес спейса в стеке (фейд; нормируется вместе с клипами).
+    pub weight: f32,
+    /// Веса сэмплов последнего solve (сумма = 1; панель/дебаг).
+    pub sample_weights: Vec<f32>,
+    fade: Option<Fade>,
+    ease: Ease,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Fade {
     from: f32,
@@ -283,6 +308,13 @@ struct Fade {
 #[derive(Clone, Debug)]
 pub struct AnimationController {
     active: Vec<ActiveClip>,
+    /// Играющие бленд-спейсы (32d) — параллельно стеку клипов.
+    active_spaces: Vec<ActiveSpace>,
+    /// Параметры спейсов в ЕДИНИЦАХ ОСЕЙ (м/с, градусы…); ось 0/1.
+    params: [f32; 2],
+    /// Авто-параметр: планарная скорость сущности (м/с) — мир подставляет
+    /// каждый кадр; перекрывает параметр 0 у спейсов с auto_speed.
+    auto_speed: f32,
     rest: Vec<LocalTransform>,
     /// Кривая новых фейдов.
     ease: Ease,
@@ -295,6 +327,9 @@ impl AnimationController {
     pub fn new(rest: Vec<LocalTransform>) -> Self {
         AnimationController {
             active: Vec::new(),
+            active_spaces: Vec::new(),
+            params: [0.0; 2],
+            auto_speed: 0.0,
             rest,
             ease: Ease::Smoothstep,
             frame_events: Vec::new(),
@@ -380,6 +415,78 @@ impl AnimationController {
         for clip in clips {
             self.stop(clip, fade_out);
         }
+        let spaces: Vec<usize> = self.active_spaces.iter().map(|s| s.space).collect();
+        for space in spaces {
+            self.stop_space(space, fade_out);
+        }
+    }
+
+    /// Играет бленд-спейс (32d), входя с весом 0→1 за `fade_in` (0 —
+    /// мгновенно). Уже играющий — плавно возвращается к полному весу.
+    pub fn play_space(&mut self, space: usize, fade_in: f32) {
+        if let Some(s) = self.active_spaces.iter_mut().find(|s| s.space == space) {
+            Self::start_fade_space(s, s.weight, 1.0, fade_in, self.ease);
+            return;
+        }
+        let mut entry = ActiveSpace {
+            space,
+            phase: 0.0,
+            speed: 1.0,
+            looping: true,
+            weight: if fade_in > 0.0 { 0.0 } else { 1.0 },
+            sample_weights: Vec::new(),
+            fade: None,
+            ease: self.ease,
+        };
+        if fade_in > 0.0 {
+            entry.fade = Some(Fade { from: 0.0, to: 1.0, elapsed: 0.0, dur: fade_in });
+        }
+        self.active_spaces.push(entry);
+    }
+
+    /// Гасит бленд-спейс весом →0 (0 — сразу). Не играющий — no-op.
+    pub fn stop_space(&mut self, space: usize, fade_out: f32) {
+        if let Some(s) = self.active_spaces.iter_mut().find(|s| s.space == space) {
+            Self::start_fade_space(s, s.weight, 0.0, fade_out, self.ease);
+        }
+        if fade_out <= 0.0 {
+            self.active_spaces.retain(|s| s.weight > 1e-4);
+        }
+    }
+
+    /// Параметры спейсов в единицах осей (ось 0/1).
+    pub fn set_params(&mut self, params: [f32; 2]) {
+        self.params = params;
+    }
+
+    /// Авто-параметр: планарная скорость сущности (м/с); мир зовёт каждый
+    /// кадр. Перекрывает параметр 0 у спейсов с auto_speed.
+    pub fn set_auto_speed(&mut self, speed: f32) {
+        self.auto_speed = speed.max(0.0);
+    }
+
+    /// Играющие спейсы (панель «Анимация»).
+    pub fn active_spaces(&self) -> &[ActiveSpace] {
+        &self.active_spaces
+    }
+
+    /// Принудительная фаза спейса (фототесты): `t` — секунды от начала
+    /// (фаза = t / длительность спейса, кламп 0..1).
+    pub fn set_space_time(&mut self, space: usize, t: f32, spaces: &[BlendSpace], clips: &[Clip]) {
+        if let Some(s) = self.active_spaces.iter_mut().find(|s| s.space == space) {
+            let dur = spaces.get(space).map(|b| b.duration(clips)).unwrap_or(0.0);
+            s.phase = if dur > 0.0 { (t / dur).clamp(0.0, 1.0) } else { 0.0 };
+        }
+    }
+
+    fn start_fade_space(s: &mut ActiveSpace, from: f32, to: f32, dur: f32, ease: Ease) {
+        s.ease = ease;
+        if dur <= 0.0 {
+            s.weight = to;
+            s.fade = None;
+        } else {
+            s.fade = Some(Fade { from, to, elapsed: 0.0, dur });
+        }
     }
 
     /// Играющие клипы (панель «Анимация»).
@@ -395,7 +502,9 @@ impl AnimationController {
 
     /// Шаг стека: время клипов (луп — wrap по длительности, не-луп — кламп
     /// на конце), продвижение фейдов, уборка догоревших, детект событий.
-    pub fn update(&mut self, clips: &[Clip], dt: f32) {
+    /// Спейсы (32d): фаза, solve весов параметрами, события сэмплов
+    /// с весом > 0.5.
+    pub fn update(&mut self, clips: &[Clip], spaces: &[BlendSpace], dt: f32) {
         let mut fired: Vec<(usize, AnimEvent)> = Vec::new();
         for a in &mut self.active {
             let prev = a.time;
@@ -425,12 +534,63 @@ impl AnimationController {
                 }
             }
         }
-        self.frame_events = fired;
         self.active.retain(|a| {
             if let Some(f) = &a.fade {
                 !(f.elapsed >= f.dur && f.to <= 0.0)
             } else {
                 a.weight > 1e-4 // нулевой вес без фейда — мусор в стеке
+            }
+        });
+        // Спейсы (32d): фаза (wrap/кламп по длительности спейса), фейд,
+        // веса сэмплов из параметров, события сэмплов тяжелее 0.5.
+        for i in 0..self.active_spaces.len() {
+            let s = &mut self.active_spaces[i];
+            let prev_phase = s.phase;
+            let dur = spaces.get(s.space).map(|b| b.duration(clips)).unwrap_or(0.0);
+            if dur > 0.0 {
+                s.phase += s.speed * dt / dur;
+                if s.looping {
+                    s.phase = s.phase.rem_euclid(1.0);
+                } else {
+                    s.phase = s.phase.min(1.0);
+                }
+            } else {
+                s.phase = 0.0;
+            }
+            if let Some(f) = &mut s.fade {
+                f.elapsed += dt;
+                let p = (f.elapsed / f.dur).min(1.0);
+                s.weight = f.from + (f.to - f.from) * s.ease.apply(p);
+            }
+            let (params, weight) = (self.params, s.weight);
+            let Some(bs) = spaces.get(s.space) else { continue };
+            let p = [if bs.auto_speed { self.auto_speed } else { params[0] }, params[1]];
+            s.sample_weights = bs.solve(p);
+            if weight <= 1e-4 {
+                continue;
+            }
+            // События constituent-клипов (MVP): только сэмплы с весом > 0.5
+            // — звук шага не должен играть у полусмешанного клипа.
+            for (j, w) in s.sample_weights.iter().enumerate() {
+                if *w <= 0.5 {
+                    continue;
+                }
+                let Some(sample) = bs.samples.get(j) else { continue };
+                let Some(clip) = clips.get(sample.clip) else { continue };
+                let (prev_t, now_t) = (prev_phase * clip.duration, s.phase * clip.duration);
+                for ev in &clip.events {
+                    if event_fired(prev_t, now_t, ev.t, s.looping) {
+                        fired.push((sample.clip, ev.clone()));
+                    }
+                }
+            }
+        }
+        self.frame_events = fired;
+        self.active_spaces.retain(|s| {
+            if let Some(f) = &s.fade {
+                !(f.elapsed >= f.dur && f.to <= 0.0)
+            } else {
+                s.weight > 1e-4
             }
         });
     }
@@ -445,46 +605,70 @@ impl AnimationController {
         }
     }
 
-    /// Полный расчёт кадра: сэмпл активных клипов → N-way бленд → палитра
-    /// скиннинга. Без клипов с весом — бинд-поза (при rest-инверсах даёт
-    /// единичную палитру: меш выглядит как авторский).
-    pub fn evaluate(&self, clips: &[Clip], skeleton: &Skeleton, out_skin: &mut Vec<Mat4>) {
-        let local = self.evaluate_local(clips, skeleton.num_joints());
+    /// Полный расчёт кадра: сэмпл активных клипов и спейсов → N-way бленд →
+    /// палитра скиннинга. Без клипов с весом — бинд-поза (при rest-инверсах
+    /// даёт единичную палитру: меш выглядит как авторский).
+    pub fn evaluate(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        skeleton: &Skeleton,
+        out_skin: &mut Vec<Mat4>,
+    ) {
+        let local = self.evaluate_local(clips, spaces, skeleton.num_joints());
         *out_skin = skeleton.skin_matrices(&local);
     }
 
     /// Локальная поза стека (без палитры): rest + нормированная сумма
-    /// активных клипов, длина = `num_joints`. Её сливает [`LayeredAnimator`].
-    pub fn evaluate_local(&self, clips: &[Clip], num_joints: usize) -> Vec<LocalTransform> {
+    /// активных клипов и спейсов, длина = `num_joints`. Её сливает
+    /// [`LayeredAnimator`].
+    pub fn evaluate_local(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        num_joints: usize,
+    ) -> Vec<LocalTransform> {
         let n = num_joints;
         let mut local = self.rest.clone();
         local.resize(n, LocalTransform::default());
 
-        let weighted: Vec<&ActiveClip> = self.active.iter().filter(|a| a.weight > 1e-4).collect();
-        if !weighted.is_empty() {
-            let mut scratch = vec![LocalTransform::default(); n];
+        // Источники бленда: (вес, поза). Клипы стека + активные спейсы
+        // (каждый — нормированный бленд сэмплов на общей фазе).
+        let mut sources: Vec<(f32, Vec<LocalTransform>)> = Vec::new();
+        for a in &self.active {
+            if a.weight <= 1e-4 {
+                continue;
+            }
+            let mut pose = self.rest.clone();
+            pose.resize(n, LocalTransform::default());
+            if let Some(clip) = clips.get(a.clip) {
+                clip.sample(a.time, &mut pose);
+            }
+            sources.push((a.weight, pose));
+        }
+        for s in &self.active_spaces {
+            if s.weight <= 1e-4 {
+                continue;
+            }
+            if let Some(pose) = self.space_pose(s, clips, spaces, n) {
+                sources.push((s.weight, pose));
+            }
+        }
+        if !sources.is_empty() {
             let mut blend_t = vec![Vec3::ZERO; n];
             let mut blend_s = vec![Vec3::ZERO; n];
             let mut blend_r = vec![Vec4::ZERO; n];
             // Эталон знака кватерниона: без него клип с противоположным
             // знаком (тот же поворот, −q) телепортировал бы бленд через ноль.
             let mut ref_r = vec![Quat::IDENTITY; n];
-            let total: f32 = weighted.iter().map(|a| a.weight).sum();
+            let total: f32 = sources.iter().map(|(w, _)| *w).sum();
 
-            for (k, a) in weighted.iter().enumerate() {
-                // Сэмпл каждого клипа независимо от REST: клип перезаписывает
-                // только свои каналы, остальное — rest, бленд усреднит.
-                scratch.clear();
-                scratch.extend_from_slice(&self.rest);
-                scratch.resize(n, LocalTransform::default());
-                if let Some(clip) = clips.get(a.clip) {
-                    clip.sample(a.time, &mut scratch[..]);
-                }
-                let w = a.weight / total;
+            for (k, (w, pose)) in sources.iter().enumerate() {
+                let w = w / total;
                 for j in 0..n {
-                    blend_t[j] += scratch[j].t * w;
-                    blend_s[j] += scratch[j].s * w;
-                    let mut q = scratch[j].r;
+                    blend_t[j] += pose[j].t * w;
+                    blend_s[j] += pose[j].s * w;
+                    let mut q = pose[j].r;
                     if k == 0 {
                         ref_r[j] = q;
                     } else if q.dot(ref_r[j]) < 0.0 {
@@ -502,6 +686,65 @@ impl AnimationController {
             }
         }
         local
+    }
+
+    /// Поза спейса (32d): нормированный бленд сэмплов, каждый на своей
+    /// длительности в общей фазе. Нет сэмплов/клипов — None (в бленд не
+    /// входит).
+    fn space_pose(
+        &self,
+        s: &ActiveSpace,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        n: usize,
+    ) -> Option<Vec<LocalTransform>> {
+        let bs = spaces.get(s.space)?;
+        if s.sample_weights.is_empty() {
+            return None;
+        }
+        let mut pose = self.rest.clone();
+        pose.resize(n, LocalTransform::default());
+        let mut scratch = vec![LocalTransform::default(); n];
+        let mut blend_t = vec![Vec3::ZERO; n];
+        let mut blend_s = vec![Vec3::ZERO; n];
+        let mut blend_r = vec![Vec4::ZERO; n];
+        let mut ref_r = vec![Quat::IDENTITY; n];
+        let mut k = 0usize;
+        for (i, w) in s.sample_weights.iter().enumerate() {
+            if *w <= 1e-4 {
+                continue;
+            }
+            let Some(sample) = bs.samples.get(i) else { continue };
+            let Some(clip) = clips.get(sample.clip) else { continue };
+            for (j, slot) in scratch.iter_mut().enumerate() {
+                *slot = self.rest.get(j).copied().unwrap_or_default();
+            }
+            clip.sample(s.phase * clip.duration, &mut scratch);
+            let w = *w;
+            for j in 0..n {
+                blend_t[j] += scratch[j].t * w;
+                blend_s[j] += scratch[j].s * w;
+                let mut q = scratch[j].r;
+                if k == 0 {
+                    ref_r[j] = q;
+                } else if q.dot(ref_r[j]) < 0.0 {
+                    q = -q;
+                }
+                blend_r[j] += Vec4::from(q) * w;
+            }
+            k += 1;
+        }
+        if k == 0 {
+            return None;
+        }
+        for j in 0..n {
+            pose[j] = LocalTransform {
+                t: blend_t[j],
+                r: Quat::from_vec4(blend_r[j]).normalize(),
+                s: blend_s[j],
+            };
+        }
+        Some(pose)
     }
 }
 
@@ -573,6 +816,12 @@ pub struct LayeredAnimator {
     /// Дельта корня последнего `update` в локале клипа (метры). Мир
     /// поворачивает её на yaw сущности и прибавляет к трансформу.
     pub root_delta: Vec3,
+    /// Параметры бленд-спейсов в единицах осей (32d): ось 0/1. Ставится
+    /// скриптами/панелью; ось 0 спейсов с auto_speed перекрывается.
+    pub anim_params: [f32; 2],
+    /// Авто-параметр: планарная скорость сущности (м/с) — мир подставляет
+    /// каждый кадр из фактического перемещения.
+    pub auto_speed: f32,
 }
 
 impl LayeredAnimator {
@@ -592,6 +841,8 @@ impl LayeredAnimator {
             last_dt: 0.0,
             root_motion: true,
             root_delta: Vec3::ZERO,
+            anim_params: [0.0; 2],
+            auto_speed: 0.0,
         }
     }
 
@@ -695,6 +946,34 @@ impl LayeredAnimator {
         self.pending.retain(|p| p.clip != clip);
     }
 
+    /// Играет бленд-спейс на слое (32d; индексы вне диапазона игнорируются).
+    pub fn play_space(&mut self, layer: usize, space: usize, fade_in: f32) {
+        if let Some(l) = self.layers.get_mut(layer) {
+            l.controller.play_space(space, fade_in);
+        }
+    }
+
+    /// Гасит бленд-спейс на слое (32d).
+    pub fn stop_space(&mut self, layer: usize, space: usize, fade_out: f32) {
+        if let Some(l) = self.layers.get_mut(layer) {
+            l.controller.stop_space(space, fade_out);
+        }
+    }
+
+    /// Гасит бленд-спейс во всех слоях, где он играет (32d).
+    pub fn stop_space_everywhere(&mut self, space: usize, fade_out: f32) {
+        for l in &mut self.layers {
+            l.controller.stop_space(space, fade_out);
+        }
+    }
+
+    /// Параметр бленд-спейсов в единицах осей (32d): ось 0/1.
+    pub fn set_anim_param(&mut self, idx: usize, value: f32) {
+        if idx < 2 {
+            self.anim_params[idx] = value;
+        }
+    }
+
     pub fn set_layer_weight(&mut self, layer: usize, weight: f32) {
         if let Some(l) = self.layers.get_mut(layer) {
             l.weight = weight.clamp(0.0, 1.0);
@@ -718,7 +997,7 @@ impl LayeredAnimator {
     }
 
     /// Детерминированная поза (фототесты): время всех активных клипов всех
-    /// слоёв = t.
+    /// слоёв = t (фаза спейсов = t / длительность).
     pub fn seek(&mut self, t: f32) {
         for l in &mut self.layers {
             let indices: Vec<usize> =
@@ -730,8 +1009,10 @@ impl LayeredAnimator {
         self.pending.clear();
     }
 
-    /// Шаг всех слоёв + сработка отложенных стартов.
-    pub fn update(&mut self, clips: &[Clip], dt: f32) {
+    /// Шаг всех слоёв + сработка отложенных стартов. `spaces` — бленд-
+    /// спейсы скин-ассета (32d); параметры и авто-скорость кладутся в
+    /// контроллеры перед шагом.
+    pub fn update(&mut self, clips: &[Clip], spaces: &[BlendSpace], dt: f32) {
         self.last_dt = dt;
         // Опорные клипы отложенных стартов: верхний активный клип слоя,
         // время до шага (нормированное) — для детекта пересечения фазы.
@@ -752,7 +1033,9 @@ impl LayeredAnimator {
             .collect();
 
         for l in &mut self.layers {
-            l.controller.update(clips, dt);
+            l.controller.set_params(self.anim_params);
+            l.controller.set_auto_speed(self.auto_speed);
+            l.controller.update(clips, spaces, dt);
         }
         // Root motion (32c): дельта корня движущего клипа базы за этот шаг
         // (до отложенных стартов — новый клип ещё с нулевым весом).
@@ -880,7 +1163,13 @@ impl LayeredAnimator {
     /// позу (нормированный бленд своих клипов), слияние по покрытию слоя
     /// (объединение джойнтов его играющих клипов), затем поз-модификаторы
     /// (aim/look — этап 32a) и палитра.
-    pub fn evaluate(&self, clips: &[Clip], skeleton: &Skeleton, out_skin: &mut Vec<Mat4>) {
+    pub fn evaluate(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        skeleton: &Skeleton,
+        out_skin: &mut Vec<Mat4>,
+    ) {
         let n = skeleton.num_joints();
         let mut merged = self.rest.clone();
         merged.resize(n, LocalTransform::default());
@@ -892,8 +1181,14 @@ impl LayeredAnimator {
             if layer.weight <= 1e-4 {
                 continue;
             }
-            let pose = layer.controller.evaluate_local(clips, n);
-            let coverage = layer_coverage(layer.controller.active_clips(), clips, n);
+            let pose = layer.controller.evaluate_local(clips, spaces, n);
+            let coverage = layer_coverage(
+                layer.controller.active_clips(),
+                layer.controller.active_spaces(),
+                spaces,
+                clips,
+                n,
+            );
             let w = layer.weight;
             for j in 0..n {
                 if !coverage[j] {
@@ -971,14 +1266,34 @@ fn root_translation_at(clip: &Clip, t: f32) -> Vec3 {
 /// Джойнты, которые слой реально анимирует: объединение каналов его
 /// клипов с ненулевым весом. Не покрытые джойнты слоя проваливаются к
 /// нижним.
-fn layer_coverage(active: &[ActiveClip], clips: &[Clip], n: usize) -> Vec<bool> {
+fn layer_coverage(
+    active: &[ActiveClip],
+    active_spaces: &[ActiveSpace],
+    blend_spaces: &[BlendSpace],
+    clips: &[Clip],
+    n: usize,
+) -> Vec<bool> {
     let mut cov = vec![false; n];
-    for a in active.iter().filter(|a| a.weight > 1e-4) {
-        if let Some(clip) = clips.get(a.clip) {
+    let mark = |clip: usize, cov: &mut Vec<bool>| {
+        if let Some(clip) = clips.get(clip) {
             for ch in &clip.channels {
                 let j = ch.joint as usize;
                 if j < n {
                     cov[j] = true;
+                }
+            }
+        }
+    };
+    for a in active.iter().filter(|a| a.weight > 1e-4) {
+        mark(a.clip, &mut cov);
+    }
+    // Сэмплы спейсов (32d) покрывают джойнты своих клипов.
+    for s in active_spaces.iter().filter(|s| s.weight > 1e-4) {
+        let Some(bs) = blend_spaces.get(s.space) else { continue };
+        for (i, w) in s.sample_weights.iter().enumerate() {
+            if *w > 1e-4 {
+                if let Some(sample) = bs.samples.get(i) {
+                    mark(sample.clip, &mut cov);
                 }
             }
         }
@@ -1058,6 +1373,108 @@ mod tests {
         q.to_euler(glam::EulerRot::ZYX).0
     }
 
+    /// Два клипа с корнем в разных точках (для бленда поз спейса).
+    fn space_clips() -> [Clip; 2] {
+        let mk = |name: &str, t: Vec3| Clip {
+            name: name.into(),
+            duration: 1.0,
+            root_motion: false,
+            events: Vec::new(),
+            channels: vec![Channel {
+                joint: 0,
+                target: ChannelTarget::Translation,
+                interp: Interpolation::Linear,
+                times: vec![0.0, 1.0],
+                values: ChannelValues::Vec3(vec![t, t + vec3(0.0, 1.0, 0.0)]),
+            }],
+        };
+        [mk("low", Vec3::ZERO), mk("high", vec3(10.0, 0.0, 0.0))]
+    }
+
+    fn space_1d() -> BlendSpace {
+        BlendSpace {
+            name: "lift".into(),
+            axes: vec![crate::blend_space::BlendAxis {
+                name: "h".into(),
+                min: 0.0,
+                max: 1.0,
+            }],
+            samples: vec![
+                crate::blend_space::BlendSample { clip: 0, values: [0.0, 0.0] },
+                crate::blend_space::BlendSample { clip: 1, values: [1.0, 0.0] },
+            ],
+            auto_speed: false,
+        }
+    }
+
+    /// Спейс: веса сэмплов из параметров, все сэмплы на общей фазе; поза —
+    /// нормированный бленд (p=0.5 → корень ровно посередине).
+    #[test]
+    fn space_blends_samples_by_params() {
+        let clips = space_clips();
+        let spaces = [space_1d()];
+        let skel = two_joint_skeleton();
+        let mut ctrl = AnimationController::new(skel.rest_local.clone());
+        ctrl.play_space(0, 0.0);
+        ctrl.set_params([0.5, 0.0]);
+        ctrl.update(&clips, &spaces, 0.25);
+        assert!((ctrl.active_spaces()[0].phase - 0.25).abs() < TOL);
+        let mut skin = Vec::new();
+        ctrl.evaluate(&clips, &spaces, &skel, &mut skin);
+        // Ручной расчёт: оба сэмпла на фазе 0.25 → t = (5, 0.25, 0);
+        // бленд половин = тот же корень (совпадают по фазе).
+        let expected = [LocalTransform { t: vec3(5.0, 0.25, 0.0), ..Default::default() }, two_joint_skeleton().rest_local[1]];
+        assert!(skin[0].abs_diff_eq(skel.skin_matrices(&expected)[0], TOL));
+    }
+
+    /// События constituent-клипов спейса: сэмпл тяжелее 0.5 стреляет,
+    /// легче — нет.
+    #[test]
+    fn space_events_only_above_half_weight() {
+        let mut clips = space_clips();
+        clips[0].events = vec![AnimEvent {
+            name: "низ".into(),
+            t: 0.0,
+            t_end: 0.0,
+            custom: String::new(),
+        }];
+        clips[1].events = vec![AnimEvent {
+            name: "верх".into(),
+            t: 0.0,
+            t_end: 0.0,
+            custom: String::new(),
+        }];
+        let spaces = [space_1d()];
+        let skel = two_joint_skeleton();
+        let mut ctrl = AnimationController::new(skel.rest_local.clone());
+        ctrl.play_space(0, 0.0);
+        // p = 0.25 → веса (0.75, 0.25): «низ» да, «верх» нет.
+        ctrl.set_params([0.25, 0.0]);
+        ctrl.update(&clips, &spaces, 0.1);
+        let names: Vec<String> = ctrl
+            .take_frame_events()
+            .into_iter()
+            .map(|(_, e)| e.name)
+            .collect();
+        assert!(names.iter().any(|n| n == "низ"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "верх"), "{names:?}");
+        // Свежий контроллер, p = 1.0 с первого кадра: только «верх»
+        // (событие t=0 стреляет на первом кадре — окно пересекает старт).
+        let mut ctrl = AnimationController::new(skel.rest_local.clone());
+        ctrl.play_space(0, 0.0);
+        ctrl.set_params([1.0, 0.0]);
+        ctrl.update(&clips, &spaces, 0.1);
+        let names: Vec<String> = ctrl
+            .take_frame_events()
+            .into_iter()
+            .map(|(_, e)| e.name)
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "верх") && !names.iter().any(|n| n == "низ"),
+            "{names:?}"
+        );
+    }
+
     /// FeetLock (32b): контакт по окну события на верхнем клипе базы —
     /// пин захватывается resolve-ом, вне окна сбрасывается.
     #[test]
@@ -1088,13 +1505,13 @@ mod tests {
         anim.play_on(0, 0, 0.0);
         // Кэш стопы (end_skel) пишет evaluate — как в кадре (extract).
         let mut skin = Vec::new();
-        anim.evaluate(&[clip.clone()], &skel, &mut skin);
+        anim.evaluate(&[clip.clone()], &[], &skel, &mut skin);
         // 0.6 сек — внутри окна [0.5..1.0]: пин захвачен (пол Y = 0).
-        anim.update(&[clip.clone()], 0.6);
+        anim.update(&[clip.clone()], &[], 0.6);
         anim.resolve_targets(&Mat4::IDENTITY, |_: u64| None::<Vec3>, |_: Vec3| Some(0.0));
         assert!(anim.mod_states.borrow()[0].pin_world.is_some(), "пин в контакте");
         // 1.3 сек — окно кончилось: пин сброшен.
-        anim.update(&[clip.clone()], 0.7);
+        anim.update(&[clip.clone()], &[], 0.7);
         anim.resolve_targets(&Mat4::IDENTITY, |_: u64| None::<Vec3>, |_: Vec3| Some(0.0));
         assert!(anim.mod_states.borrow()[0].pin_world.is_none(), "пин вне контакта");
     }
@@ -1148,9 +1565,9 @@ mod tests {
     fn root_delta_tracks_root_channel() {
         let clips = [root_strafe_clip()];
         let mut anim = root_motion_animator();
-        anim.update(&clips, 0.5); // t = 0.5: 0.5 м
+        anim.update(&clips, &[], 0.5); // t = 0.5: 0.5 м
         assert!(anim.root_delta.abs_diff_eq(vec3(0.5, 0.0, 0.5), TOL), "{:?}", anim.root_delta);
-        anim.update(&clips, 0.5); // t = 1.0
+        anim.update(&clips, &[], 0.5); // t = 1.0
         assert!(anim.root_delta.abs_diff_eq(vec3(0.5, 0.0, 0.5), TOL));
     }
 
@@ -1159,8 +1576,8 @@ mod tests {
     fn root_delta_wraps_loop() {
         let clips = [root_strafe_clip()];
         let mut anim = root_motion_animator();
-        anim.update(&clips, 0.75); // t = 0.75
-        anim.update(&clips, 1.75); // t = 0.5 (wrap): elapsed 1.75 сек × 1 м/с
+        anim.update(&clips, &[], 0.75); // t = 0.75
+        anim.update(&clips, &[], 1.75); // t = 0.5 (wrap): elapsed 1.75 сек × 1 м/с
         assert!(
             anim.root_delta.abs_diff_eq(vec3(1.75, 0.0, 1.75), TOL),
             "{:?}",
@@ -1174,13 +1591,13 @@ mod tests {
         let clips = [root_strafe_clip()];
         let mut anim = root_motion_animator();
         anim.root_motion = false;
-        anim.update(&clips, 0.5);
+        anim.update(&clips, &[], 0.5);
         assert_eq!(anim.root_delta, Vec3::ZERO);
 
         let mut anim = root_motion_animator();
         let mut off = root_strafe_clip();
         off.root_motion = false;
-        anim.update(&[off], 0.5);
+        anim.update(&[off], &[], 0.5);
         assert_eq!(anim.root_delta, Vec3::ZERO);
     }
 
@@ -1213,7 +1630,7 @@ mod tests {
         anim.play_on(0, 0, 0.0);
         anim.seek(2.0);
         let mut skin = Vec::new();
-        anim.evaluate(&[clip], &skel, &mut skin);
+        anim.evaluate(&[clip], &[], &skel, &mut skin);
         let expected_local = [LocalTransform { t: vec3(0.0, 2.0, 0.0), ..Default::default() }];
         assert!(skin[0].abs_diff_eq(skel.skin_matrices(&expected_local)[0], TOL));
     }
@@ -1329,10 +1746,10 @@ mod tests {
         let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
         ctrl.play(0, 1.0);
         assert_eq!(ctrl.active_clips()[0].weight, 0.0);
-        ctrl.update(&clips, 0.5);
+        ctrl.update(&clips, &[], 0.5);
         let mid = ctrl.active_clips()[0].weight;
         assert!(mid > 0.4 && mid < 0.6, "smoothstep на середине ≈ 0.5: {mid}");
-        ctrl.update(&clips, 0.5);
+        ctrl.update(&clips, &[], 0.5);
         assert!((ctrl.active_clips()[0].weight - 1.0).abs() < TOL);
     }
 
@@ -1343,7 +1760,7 @@ mod tests {
         let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
         ctrl.play(0, 0.0);
         assert!((ctrl.active_clips()[0].weight - 1.0).abs() < TOL);
-        ctrl.update(&clips, 0.016);
+        ctrl.update(&clips, &[], 0.016);
         assert_eq!(ctrl.active_clips().len(), 1);
     }
 
@@ -1363,10 +1780,10 @@ mod tests {
         let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
         ctrl.play(0, 0.0);
         ctrl.stop(0, 1.0);
-        ctrl.update(&clips, 0.5);
+        ctrl.update(&clips, &[], 0.5);
         let mid = ctrl.active_clips()[0].weight;
         assert!(mid > 0.4 && mid < 0.6, "{mid}");
-        ctrl.update(&clips, 0.5);
+        ctrl.update(&clips, &[], 0.5);
         assert!(ctrl.active_clips().is_empty(), "догоревший клип удалён");
     }
 
@@ -1379,11 +1796,11 @@ mod tests {
         ctrl.play(0, 0.0);
         ctrl.cross_fade(0, 1, 1.0);
         for _ in 0..10 {
-            ctrl.update(&clips, 0.1);
+            ctrl.update(&clips, &[], 0.1);
             let sum: f32 = ctrl.active_clips().iter().map(|a| a.weight).sum();
             assert!((sum - 1.0).abs() < 1e-3, "сумма весов {sum}");
         }
-        ctrl.update(&clips, 0.1);
+        ctrl.update(&clips, &[], 0.1);
         let clips_left: Vec<usize> = ctrl.active_clips().iter().map(|a| a.clip).collect();
         assert_eq!(clips_left, vec![1], "исходящий догорел, входящий на полном весе");
     }
@@ -1408,7 +1825,7 @@ mod tests {
         // evaluate нормирует: результат не зависит от суммы, а от долей.
         let skel = two_joint_skeleton();
         let mut skin = Vec::new();
-        ctrl.evaluate(&clips, &skel, &mut skin);
+        ctrl.evaluate(&clips, &[], &skel, &mut skin);
         assert_eq!(skin.len(), 2, "палитра на каждый джойнт");
         // Доли 1/1.75 и 0.5/1.75 — оба клипа вносят вклад (не NaN, не единица).
         assert!(skin.iter().all(|m| m.to_cols_array().iter().all(|c| c.is_finite())));
@@ -1420,13 +1837,13 @@ mod tests {
         let clips = [tip_wave_clip()];
         let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
         ctrl.play(0, 0.0);
-        ctrl.update(&clips, 1.5);
+        ctrl.update(&clips, &[], 1.5);
         assert!((ctrl.active_clips()[0].time - 0.5).abs() < TOL, "луп wrap 1.5 → 0.5");
 
         let mut ctrl2 = AnimationController::new(vec![LocalTransform::default(); 2]);
         ctrl2.play(0, 0.0);
         ctrl2.set_looping(0, false);
-        ctrl2.update(&clips, 2.5);
+        ctrl2.update(&clips, &[], 2.5);
         assert!((ctrl2.active_clips()[0].time - 1.0).abs() < TOL, "не-луп кламп");
     }
 
@@ -1437,7 +1854,7 @@ mod tests {
         let skel = two_joint_skeleton();
         let ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
         let mut skin = Vec::new();
-        ctrl.evaluate(&clips, &skel, &mut skin);
+        ctrl.evaluate(&clips, &[], &skel, &mut skin);
         for m in &skin {
             assert!(m.abs_diff_eq(Mat4::IDENTITY, TOL));
         }
@@ -1453,7 +1870,7 @@ mod tests {
         ctrl.play(0, 0.0);
         ctrl.set_time(0, 0.5);
         let mut skin = Vec::new();
-        ctrl.evaluate(&clips, &skel, &mut skin);
+        ctrl.evaluate(&clips, &[], &skel, &mut skin);
         let tip = skin[1];
         let rotated = tip.transform_point3(vec3(1.0, 0.0, 0.0));
         let expected = vec3((FRAC_PI_2 / 2.0).cos(), (FRAC_PI_2 / 2.0).sin(), 0.0);
@@ -1469,7 +1886,7 @@ mod tests {
         let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
         ctrl.set_ease(Ease::Linear);
         ctrl.play(0, 1.0);
-        ctrl.update(&clips, 0.5);
+        ctrl.update(&clips, &[], 0.5);
         assert!((ctrl.active_clips()[0].weight - 0.5).abs() < TOL);
     }
 
@@ -1517,14 +1934,14 @@ mod tests {
         let mut fs = Vec::new();
         let mut ls = Vec::new();
         for step in 0..6 {
-            flat.update(&clips, 0.1);
-            layered.update(&clips, 0.1);
+            flat.update(&clips, &[], 0.1);
+            layered.update(&clips, &[], 0.1);
             if step == 2 {
                 flat.fade_to(1, 0.5, 0.4);
                 layered.layer_mut(0).unwrap().controller.fade_to(1, 0.5, 0.4);
             }
-            flat.evaluate(&clips, &skel, &mut fs);
-            layered.evaluate(&clips, &skel, &mut ls);
+            flat.evaluate(&clips, &[], &skel, &mut fs);
+            layered.evaluate(&clips, &[], &skel, &mut ls);
             assert_eq!(fs.len(), ls.len());
             assert!(
                 fs.iter().zip(&ls).all(|(a, b)| a.abs_diff_eq(*b, 1e-4)),
@@ -1548,7 +1965,7 @@ mod tests {
         anim.layer_mut(1).unwrap().controller.set_time(1, 1.0); // кончик 90°
 
         let mut skin = Vec::new();
-        anim.evaluate(&clips, &skel, &mut skin);
+        anim.evaluate(&clips, &[], &skel, &mut skin);
         // Корень — от базы без изменений (свой канал слоя 0).
         let root = skin[0].transform_point3(Vec3::ZERO);
         assert!(root.abs_diff_eq(vec3(0.0, 1.0, 0.0), 1e-3), "{root:?}");
@@ -1573,13 +1990,13 @@ mod tests {
         anim.layer_mut(1).unwrap().controller.set_time(0, 1.0); // +2 от rest
 
         let mut skin = Vec::new();
-        anim.evaluate(&clips, &skel, &mut skin);
+        anim.evaluate(&clips, &[], &skel, &mut skin);
         let root = skin[0].transform_point3(Vec3::ZERO);
         assert!(root.abs_diff_eq(vec3(0.0, 3.0, 0.0), 1e-3), "{root:?}");
 
         // Вес 0.5 — половина смещения: 1 + 1 = 2.
         anim.set_layer_weight(1, 0.5);
-        anim.evaluate(&clips, &skel, &mut skin);
+        anim.evaluate(&clips, &[], &skel, &mut skin);
         let root = skin[0].transform_point3(Vec3::ZERO);
         assert!(root.abs_diff_eq(vec3(0.0, 2.0, 0.0), 1e-3), "{root:?}");
     }
@@ -1598,11 +2015,11 @@ mod tests {
         anim.layer_mut(1).unwrap().controller.set_time(0, 1.0); // перезапись на 2
 
         let mut with_layer = Vec::new();
-        anim.evaluate(&clips, &skel, &mut with_layer);
+        anim.evaluate(&clips, &[], &skel, &mut with_layer);
         let mut flat_only = Vec::new();
         anim.layers()[0]
             .controller
-            .evaluate(&clips, &skel, &mut flat_only);
+            .evaluate(&clips, &[], &skel, &mut flat_only);
         assert!(
             with_layer.iter().zip(&flat_only).all(|(a, b)| a.abs_diff_eq(*b, 1e-4)),
             "нулевой слой не должен менять палитру"
@@ -1618,12 +2035,12 @@ mod tests {
         anim.layer_mut(0).unwrap().controller.play(0, 0.0); // луп, 1 с
         anim.start_at_phase(0, 1, 0.5, 0.0);
 
-        anim.update(&clips, 0.3);
+        anim.update(&clips, &[], 0.3);
         let active: Vec<usize> =
             anim.layer(0).unwrap().controller.active_clips().iter().map(|a| a.clip).collect();
         assert_eq!(active, vec![0], "до фазы второй клип не входит");
 
-        anim.update(&clips, 0.3); // 0.3 → 0.6: фаза 0.5 пройдена
+        anim.update(&clips, &[], 0.3); // 0.3 → 0.6: фаза 0.5 пройдена
         let active: Vec<usize> =
             anim.layer(0).unwrap().controller.active_clips().iter().map(|a| a.clip).collect();
         assert!(active.contains(&1), "после фазы клип играет: {active:?}");
@@ -1632,7 +2049,7 @@ mod tests {
         let mut anim2 = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
         anim2.add_layer(LayerMode::Overwrite, 1.0);
         anim2.start_at_phase(1, 0, 0.5, 0.0);
-        anim2.update(&clips, 0.016);
+        anim2.update(&clips, &[], 0.016);
         let active: Vec<usize> =
             anim2.layer(1).unwrap().controller.active_clips().iter().map(|a| a.clip).collect();
         assert_eq!(active, vec![0], "пустой слой — старт сразу");
@@ -1657,7 +2074,7 @@ mod tests {
         // Отложенный старт в несуществующий слой игнорируется молча.
         anim.start_at_phase(9, 0, 0.5, 0.0);
         let clips = [tip_wave_clip()];
-        anim.update(&clips, 0.1); // не паникует
+        anim.update(&clips, &[], 0.1); // не паникует
     }
 
     // ── События (этап 31b) ──────────────────────────────────────────────
@@ -1685,9 +2102,9 @@ mod tests {
         let clips = [stepped_clip()];
         let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
         ctrl.play(0, 0.0);
-        ctrl.update(&clips, 0.3); // 0 → 0.3: не дошло
+        ctrl.update(&clips, &[], 0.3); // 0 → 0.3: не дошло
         assert!(ctrl.take_frame_events().is_empty());
-        ctrl.update(&clips, 0.3); // 0.3 → 0.6: пересекло 0.5
+        ctrl.update(&clips, &[], 0.3); // 0.3 → 0.6: пересекло 0.5
         let fired = ctrl.take_frame_events();
         assert_eq!(fired.len(), 1, "{fired:?}");
         assert_eq!(fired[0].0, 0);
@@ -1695,7 +2112,7 @@ mod tests {
         assert_eq!(fired[0].1.custom, "footstep.wav");
         assert!(ctrl.take_frame_events().is_empty(), "take опустошает");
         // Повторный проход того же окна — только на следующем витке лупа.
-        ctrl.update(&clips, 0.3);
+        ctrl.update(&clips, &[], 0.3);
         assert!(ctrl.take_frame_events().is_empty());
     }
 
@@ -1716,9 +2133,9 @@ mod tests {
         }];
         let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
         ctrl.play(0, 0.0);
-        ctrl.update(&clips, 0.9);
+        ctrl.update(&clips, &[], 0.9);
         assert!(ctrl.take_frame_events().is_empty());
-        ctrl.update(&clips, 0.2); // 0.9 → 0.1 через 1.0
+        ctrl.update(&clips, &[], 0.2); // 0.9 → 0.1 через 1.0
         let fired = ctrl.take_frame_events();
         assert_eq!(fired.len(), 1, "wrap-пересечение ловится: {fired:?}");
     }
@@ -1740,9 +2157,9 @@ mod tests {
         }];
         let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
         ctrl.play(0, 0.0);
-        ctrl.update(&clips, 0.016);
+        ctrl.update(&clips, &[], 0.016);
         assert_eq!(ctrl.take_frame_events().len(), 1, "стартовое событие");
-        ctrl.update(&clips, 0.016);
+        ctrl.update(&clips, &[], 0.016);
         assert!(ctrl.take_frame_events().is_empty(), "один раз");
     }
 
@@ -1753,7 +2170,7 @@ mod tests {
         let mut anim = LayeredAnimator::new(vec![LocalTransform::default(); 2]);
         anim.add_layer(LayerMode::Overwrite, 1.0);
         anim.layer_mut(1).unwrap().controller.play(0, 0.0);
-        anim.update(&clips, 0.6);
+        anim.update(&clips, &[], 0.6);
         let fired = anim.take_events();
         assert_eq!(fired.len(), 1, "{fired:?}");
         assert_eq!(fired[0].layer, 1);

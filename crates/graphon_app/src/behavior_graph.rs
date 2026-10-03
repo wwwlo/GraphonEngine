@@ -159,6 +159,13 @@ pub enum BgNodeKind {
     PlayAnim,
     /// Погасить клип аниматора цели (во всех слоях).
     StopAnim,
+    /// Играть бленд-спейс на слое аниматора цели (32d; индекс в списке
+    /// скин-ассета, слой 0 — база).
+    PlayBlendSpace,
+    /// Погасить бленд-спейс аниматора цели (во всех слоях).
+    StopBlendSpace,
+    /// Параметр бленд-спейсов цели в единицах осей (32d): ось 0/1.
+    SetAnimParam,
     /// Вес слоя аниматора цели (0..1; перезапись/аддитив — режим слоя).
     SetLayerWeight,
     /// Root motion цели (32c): двигает ли анимация сущность (клипы со
@@ -221,6 +228,9 @@ impl BgNodeKind {
             BgNodeKind::Log { .. } => "В лог",
             BgNodeKind::PlayAnim => "Играть клип",
             BgNodeKind::StopAnim => "Остановить клип",
+            BgNodeKind::PlayBlendSpace => "Играть спейс",
+            BgNodeKind::StopBlendSpace => "Остановить спейс",
+            BgNodeKind::SetAnimParam => "Параметр спейса",
             BgNodeKind::SetLayerWeight => "Вес слоя",
             BgNodeKind::SetRootMotion => "Root motion",
             BgNodeKind::SetAimTarget => "Цель прицела",
@@ -275,6 +285,25 @@ impl BgNodeKind {
             data_in("фейд", BgValue::F32(0.3)),
             data_in("цель", BgValue::Entity(0)),
         ];
+        const PLAY_SPACE: &[BgPort] = &[
+            EXEC_IN,
+            data_in("спейс", BgValue::F32(0.0)),
+            data_in("слой", BgValue::F32(0.0)),
+            data_in("фейд", BgValue::F32(0.3)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
+        const STOP_SPACE: &[BgPort] = &[
+            EXEC_IN,
+            data_in("спейс", BgValue::F32(0.0)),
+            data_in("фейд", BgValue::F32(0.3)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
+        const SET_PARAM: &[BgPort] = &[
+            EXEC_IN,
+            data_in("ось", BgValue::F32(0.0)),
+            data_in("значение", BgValue::F32(0.0)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
         const LAYER_WEIGHT: &[BgPort] = &[
             EXEC_IN,
             data_in("слой", BgValue::F32(0.0)),
@@ -315,6 +344,9 @@ impl BgNodeKind {
             BgNodeKind::SetVar { .. } => SET_VAR,
             BgNodeKind::PlayAnim => PLAY_ANIM,
             BgNodeKind::StopAnim => STOP_ANIM,
+            BgNodeKind::PlayBlendSpace => PLAY_SPACE,
+            BgNodeKind::StopBlendSpace => STOP_SPACE,
+            BgNodeKind::SetAnimParam => SET_PARAM,
             BgNodeKind::SetLayerWeight => LAYER_WEIGHT,
             BgNodeKind::SetRootMotion => ROOT_MOTION,
             BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
@@ -360,6 +392,8 @@ impl BgNodeKind {
             | BgNodeKind::SpawnObject { .. } | BgNodeKind::Destroy
             | BgNodeKind::SetVar { .. } | BgNodeKind::Log { .. }
             | BgNodeKind::PlayAnim | BgNodeKind::StopAnim
+            | BgNodeKind::PlayBlendSpace | BgNodeKind::StopBlendSpace
+            | BgNodeKind::SetAnimParam
             | BgNodeKind::SetLayerWeight
             | BgNodeKind::SetRootMotion
             | BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
@@ -916,6 +950,28 @@ fn exec_node(
             let fade = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2);
             let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 3);
             world.bg_stop_anim(if target == 0 { self_id } else { target }, clip, fade);
+            next!();
+        }
+        BgNodeKind::PlayBlendSpace => {
+            let space = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
+            let layer = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2).max(0.0) as usize;
+            let fade = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 3);
+            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 4);
+            world.bg_play_blend_space(if target == 0 { self_id } else { target }, space, layer, fade);
+            next!();
+        }
+        BgNodeKind::StopBlendSpace => {
+            let space = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
+            let fade = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2);
+            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 3);
+            world.bg_stop_blend_space(if target == 0 { self_id } else { target }, space, fade);
+            next!();
+        }
+        BgNodeKind::SetAnimParam => {
+            let axis = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 1).max(0.0) as usize;
+            let value = eval_in_f32(plan, rt, ctx, self_id, other, node_id, 2);
+            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 3);
+            world.bg_set_anim_param(if target == 0 { self_id } else { target }, axis, value);
             next!();
         }
         BgNodeKind::SetLayerWeight => {

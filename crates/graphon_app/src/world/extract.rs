@@ -137,7 +137,7 @@ impl World {
                 .find(|a| a.instance == i)
             {
                 Some(a) => {
-                    a.controller.evaluate(&skin.clips, &skin.skeleton, &mut block);
+                    a.controller.evaluate(&skin.clips, &skin.blend_spaces, &skin.skeleton, &mut block);
                 }
                 None => {
                     let mut rest = skin.skeleton.rest_local.clone();

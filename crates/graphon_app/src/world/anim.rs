@@ -38,7 +38,7 @@ impl World {
         for animator in &mut self.animators {
             let Some(skin) = self.meshes.skin_of(animator.mesh) else { continue };
             animator.controller.seek(t);
-            animator.controller.update(&skin.clips, 0.0);
+            animator.controller.update(&skin.clips, &skin.blend_spaces, 0.0);
         }
     }
 
@@ -171,6 +171,53 @@ impl World {
             return;
         };
         a.controller.root_motion = on;
+    }
+
+    /// Играет бленд-спейс на слое инстанса (32d).
+    pub fn play_blend_space(&mut self, instance: usize, space: usize, layer: usize, fade: f32) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        a.controller.play_space(layer, space, fade);
+    }
+
+    /// Гасит бленд-спейс инстанса (во всех слоях).
+    pub fn stop_blend_space(&mut self, instance: usize, space: usize, fade: f32) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        a.controller.stop_space_everywhere(space, fade);
+    }
+
+    /// Параметр бленд-спейсов инстанса в единицах осей (32d): ось 0/1.
+    /// Ось 0 спейсов с auto_speed перекрывается планарной скоростью.
+    pub fn set_anim_param(&mut self, instance: usize, idx: usize, value: f32) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        a.controller.set_anim_param(idx, value);
+    }
+
+    /// Снимок спейсов инстанса для панели «Анимация» (32d): параметры,
+    /// авто-скорость и играющие спейсы (индекс, вес, веса сэмплов) по всем
+    /// слоям.
+    pub fn spaces_snapshot(
+        &self,
+        instance: usize,
+    ) -> Option<([f32; 2], f32, Vec<(usize, f32, Vec<f32>)>)> {
+        let a = self.animators.iter().find(|a| a.instance == instance)?;
+        let spaces = a
+            .controller
+            .layers()
+            .iter()
+            .flat_map(|l| {
+                l.controller
+                    .active_spaces()
+                    .iter()
+                    .map(|s| (s.space, s.weight, s.sample_weights.clone()))
+            })
+            .collect();
+        Some((a.controller.anim_params, a.controller.auto_speed, spaces))
     }
 
     /// Текущий плейбек как стартовые слои сцены (Ctrl+S, этап 31c): на

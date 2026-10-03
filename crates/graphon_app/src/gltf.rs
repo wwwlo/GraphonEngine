@@ -874,6 +874,7 @@ pub fn load_gltf_skin(
         skeleton: std::sync::Arc::new(skeleton),
         clips: std::sync::Arc::new(clips),
         modifiers: Vec::new(),
+        blend_spaces: Vec::new(),
     };
     Ok((cpu, skin, morphs))
 }

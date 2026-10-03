@@ -847,6 +847,26 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         .iter()
         .map(|c| (c.name.clone(), c.duration))
         .collect();
+    // Бленд-спейсы (32d): снимок до мутабельных вызовов (имена клипов,
+    // точки сэмплов, диапазоны осей).
+    let spaces_info: Vec<(String, bool, Vec<String>, Vec<[f32; 2]>, Vec<(f32, f32)>)> = skin
+        .blend_spaces
+        .iter()
+        .map(|s| {
+            (
+                s.name.clone(),
+                s.auto_speed,
+                s.samples
+                    .iter()
+                    .map(|smp| {
+                        skin.clips.get(smp.clip).map(|c| c.name.clone()).unwrap_or_default()
+                    })
+                    .collect(),
+                s.samples.iter().map(|smp| smp.values).collect(),
+                s.axes.iter().map(|a| (a.min, a.max)).collect(),
+            )
+        })
+        .collect();
     ui.separator();
     ui.label(skeleton_info);
     ui.add(
@@ -864,6 +884,93 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 world.stop_clip(obj, ci, session.anim_fade);
             }
         });
+    }
+    // ── Бленд-спейсы (этап 32d): скаттер сэмплов + параметры ──
+    if !spaces_info.is_empty() {
+        ui.separator();
+        ui.label(egui::RichText::new("Бленд-спейсы").strong());
+        let snap = world.spaces_snapshot(obj);
+        for (si, (name, auto, clip_names, values, ranges)) in spaces_info.iter().enumerate() {
+            ui.collapsing(
+                format!("{name}{}", if *auto { " · авто-speed" } else { "" }),
+                |ui| {
+                    // Ручные параметры осям (единичные; auto_speed перекрывает 0).
+                    let (params, auto_speed, playing) =
+                        snap.clone().unwrap_or(([0.0; 2], 0.0, Vec::new()));
+                    if *auto {
+                        ui.monospace(format!("ось 0 = скорость: {auto_speed:.1}"));
+                    } else {
+                        let mut v = params[0];
+                        let (mn, mx) = ranges.first().copied().unwrap_or((0.0, 1.0));
+                        if ui
+                            .add(egui::Slider::new(&mut v, mn..=mx).text("ось 0"))
+                            .changed()
+                        {
+                            world.set_anim_param(obj, 0, v);
+                        }
+                    }
+                    if ranges.len() > 1 {
+                        let mut v = params[1];
+                        let (mn, mx) = ranges[1];
+                        if ui
+                            .add(egui::Slider::new(&mut v, mn..=mx).text("ось 1"))
+                            .changed()
+                        {
+                            world.set_anim_param(obj, 1, v);
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("▶").on_hover_text("Играть спейс").clicked() {
+                            world.play_blend_space(obj, si, 0, session.anim_fade);
+                        }
+                        if ui.button("■").on_hover_text("Погасить спейс").clicked() {
+                            world.stop_blend_space(obj, si, session.anim_fade);
+                        }
+                    });
+                    // Скаттер: нормируем точки в квадрат, сэмплы — круги
+                    // (радиус по весу играющего спейса), текущая точка — крест.
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(140.0, 110.0), egui::Sense::hover());
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(rect, 3.0, egui::Color32::from_gray(26));
+                    let norm = |p: [f32; 2]| -> egui::Pos2 {
+                        let (a0, a1) = (ranges.first().copied().unwrap_or((0.0, 1.0)), ranges.get(1).copied().unwrap_or((0.0, 0.0)));
+                        let nx = if a0.1 > a0.0 { (p[0] - a0.0) / (a0.1 - a0.0) } else { 0.0 };
+                        let ny = if a1.1 > a1.0 { (p[1] - a1.0) / (a1.1 - a1.0) } else { 0.5 };
+                        egui::pos2(rect.left() + 8.0 + nx * (rect.width() - 16.0), rect.bottom() - 8.0 - ny * (rect.height() - 16.0))
+                    };
+                    let weights = playing
+                        .iter()
+                        .find(|(s, _, _)| *s == si)
+                        .map(|(_, _, w)| w.clone());
+                    for (i, p) in values.iter().enumerate() {
+                        let at = norm(*p);
+                        let w = weights.as_ref().and_then(|w| w.get(i)).copied().unwrap_or(0.0);
+                        let r = 3.0 + w * 4.0;
+                        let color = if w > 1e-3 {
+                            egui::Color32::from_rgb(120, 200, 255)
+                        } else {
+                            egui::Color32::from_gray(150)
+                        };
+                        painter.circle_filled(at, r, color);
+                        if let Some(cname) = clip_names.get(i) {
+                            painter.text(
+                                at + egui::vec2(0.0, -r - 3.0),
+                                egui::Align2::CENTER_BOTTOM,
+                                cname,
+                                egui::FontId::proportional(9.0),
+                                egui::Color32::from_gray(180),
+                            );
+                        }
+                    }
+                    // Текущая точка параметров.
+                    let cur = norm([params[0], if *auto { auto_speed } else { params[1] }]);
+                    let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 200, 80));
+                    painter.line_segment([cur - egui::vec2(6.0, 0.0), cur + egui::vec2(6.0, 0.0)], stroke);
+                    painter.line_segment([cur - egui::vec2(0.0, 6.0), cur + egui::vec2(0.0, 6.0)], stroke);
+                },
+            );
+        }
     }
     // ── Слои (этап 31d): вес/режим/очередь на слой, старт клипа на слое ──
     ui.separator();

@@ -90,7 +90,18 @@ impl World {
                 });
             }
             if let Some(skin) = self.meshes.skin_of(animator.mesh) {
-                animator.controller.update(&skin.clips, dt);
+                // Авто-параметр speed (32d): планарная скорость сущности по
+                // факту прошлого кадра (transform − prev_transform), м/с.
+                let speed = if dt > 0.0 {
+                    let inst = &self.instances[animator.instance];
+                    let d = inst.instance.transform.w_axis.truncate()
+                        - inst.instance.prev_transform.w_axis.truncate();
+                    (d.x * d.x + d.z * d.z).sqrt()
+                } else {
+                    0.0
+                };
+                animator.controller.auto_speed = speed;
+                animator.controller.update(&skin.clips, &skin.blend_spaces, dt);
                 // Root motion (32c): дельта корня клипа × yaw сущности →
                 // трансформ. Только Play (редактор аниматоры не тикает —
                 // сущность не уезжает из-под гизмо). Масштаб сохраняется,
@@ -629,6 +640,27 @@ impl World {
         let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
         let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
         a.controller.root_motion = on;
+    }
+
+    /// Играет бленд-спейс на слое аниматора сущности (32d).
+    pub(crate) fn bg_play_blend_space(&mut self, id: u64, space: usize, layer: usize, fade: f32) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        a.controller.play_space(layer, space, fade);
+    }
+
+    /// Гасит бленд-спейс аниматора сущности (во всех слоях).
+    pub(crate) fn bg_stop_blend_space(&mut self, id: u64, space: usize, fade: f32) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        a.controller.stop_space_everywhere(space, fade);
+    }
+
+    /// Параметр бленд-спейсов сущности в единицах осей (32d).
+    pub(crate) fn bg_set_anim_param(&mut self, id: u64, axis: usize, value: f32) {
+        let Some(at) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == at) else { return };
+        a.controller.set_anim_param(axis, value);
     }
 
     /// Удаление объекта из геймплея (этап 23b, симметрично

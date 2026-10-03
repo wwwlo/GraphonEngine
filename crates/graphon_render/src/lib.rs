@@ -6,6 +6,7 @@
 //! 3. Геометрия собирается в draw-листы со своей сортировкой ([`draw_list`]).
 
 pub mod anim;
+pub mod blend_space;
 pub mod bvh;
 pub mod csm;
 pub mod debug_view;

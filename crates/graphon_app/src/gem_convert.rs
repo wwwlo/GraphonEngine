@@ -82,7 +82,7 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
                     .unwrap_or(Path::new("."))
                     .join(&parts.skeleton_path)
             };
-            let (skeleton, clips, modifiers) =
+            let (skeleton, clips, modifiers, blend_spaces) =
                 graphon_render::gem::read_skeleton_full(&gesk).map_err(|e| {
                     format!(".gem {}: скелет {}: {e}", path.display(), gesk.display())
                 })?;
@@ -92,6 +92,7 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
                 skeleton: std::sync::Arc::new(skeleton),
                 clips: std::sync::Arc::new(clips),
                 modifiers,
+                blend_spaces,
             })
         }
     };
@@ -297,6 +298,118 @@ pub(crate) fn apply_event_sidecar(
     modifiers
 }
 
+/// Бленд-спейс из sidecar `<stem>.bspace.yaml` рядом с ИСТОЧНИКОМ (32d).
+/// Формат:
+///
+/// ```yaml
+/// name: Locomotion       # не задано — имя источника (stem)
+/// auto_speed: true       # ось 0 = планарная скорость сущности (м/с)
+/// axes:
+///   - { name: Speed, min: 0, max: 600 }
+/// samples:
+///   - { clip: Idle, values: [0] }
+///   - { clip: Run, values: [400] }
+/// ```
+///
+/// Имена клипов резолвятся по скин-ассету (не найдено — warn, сэмпл
+/// пропущен). Уходит в .gesk блоком BSPC по индексам — sidecar нужен
+/// только на конверсии. Файла нет/битый/пустой — None (no-op).
+pub(crate) fn load_bspace_sidecar(
+    source: &Path,
+    clips: &[graphon_render::anim::Clip],
+) -> Option<graphon_render::blend_space::BlendSpace> {
+    use graphon_render::blend_space::{BlendAxis, BlendSample, BlendSpace};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct SidecarAxis {
+        name: Option<String>,
+        #[serde(default)]
+        min: f32,
+        #[serde(default)]
+        max: f32,
+    }
+    #[derive(Deserialize)]
+    struct SidecarSample {
+        clip: String,
+        values: Vec<f32>,
+    }
+    #[derive(Deserialize)]
+    struct Sidecar {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        auto_speed: bool,
+        axes: Vec<SidecarAxis>,
+        #[serde(default)]
+        samples: Vec<SidecarSample>,
+    }
+
+    let sidecar_path = source.with_extension("bspace.yaml");
+    let Ok(text) = std::fs::read_to_string(&sidecar_path) else {
+        return None;
+    };
+    let parsed: Sidecar = match serde_yaml_ng::from_str(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!(
+                "gem: {} — sidecar бленд-спейса не прочитан: {e}",
+                sidecar_path.display()
+            );
+            return None;
+        }
+    };
+    if parsed.axes.is_empty() || parsed.axes.len() > 2 {
+        log::warn!(
+            "gem: {} — {} осей, бленд-спейсы бывают 1D/2D",
+            sidecar_path.display(),
+            parsed.axes.len()
+        );
+        return None;
+    }
+    let mut samples = Vec::with_capacity(parsed.samples.len());
+    for s in parsed.samples {
+        match clips.iter().position(|c| c.name == s.clip) {
+            Some(clip) => samples.push(BlendSample {
+                clip,
+                values: [
+                    s.values.first().copied().unwrap_or(0.0),
+                    s.values.get(1).copied().unwrap_or(0.0),
+                ],
+            }),
+            None => log::warn!(
+                "gem: {} — клип «{}» спейса не найден",
+                sidecar_path.display(),
+                s.clip
+            ),
+        }
+    }
+    if samples.is_empty() {
+        log::warn!("gem: {} — ни один сэмпл не разрешён", sidecar_path.display());
+        return None;
+    }
+    let name = parsed.name.unwrap_or_else(|| {
+        source
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "space".into())
+    });
+    Some(BlendSpace {
+        name,
+        axes: parsed
+            .axes
+            .into_iter()
+            .map(|a| BlendAxis {
+                name: a.name.unwrap_or_else(|| "axis".into()),
+                min: a.min,
+                max: a.max,
+            })
+            .collect(),
+        samples,
+        auto_speed: parsed.auto_speed,
+    })
+}
+
 /// Конвертирует ВСЕ меши glTF-файла в `.gem` (+ `.gesk` на скелет) и
 /// возвращает `LoadedMesh` меша `want` (None — первый). Отпечаток source
 /// пишется в `.meta` после успешной записи всех файлов.
@@ -355,6 +468,7 @@ fn convert_all(
             let mods = apply_event_sidecar(meta_source, &s.skeleton, &mut clips);
             s.clips = std::sync::Arc::new(clips);
             s.modifiers = mods;
+            s.blend_spaces = load_bspace_sidecar(meta_source, &s.clips).into_iter().collect();
         }
         let mut skeleton_path = String::new();
         if let Some(skin) = &skin {
@@ -370,6 +484,7 @@ fn convert_all(
                     &skin.skeleton,
                     &skin.clips,
                     &skin.modifiers,
+                    &skin.blend_spaces,
                 )?;
                 written_skeletons.push(skel_name.clone());
             }
@@ -497,13 +612,14 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                 .map(|(cpu, morphs)| (cpu, None, morphs)),
         };
         let Some((mut cpu, mut skin, morphs)) = loaded else { continue };
-        // Sidecar-события и модификаторы (31b/32a) — и в .gesk, и в
-        // экспортируемый скин.
+        // Sidecar-события, модификаторы (31b/32a) и бленд-спейсы (32d) —
+        // и в .gesk, и в экспортируемый скин.
         if let Some(s) = skin.as_mut() {
             let mut clips = (*s.clips).clone();
             let mods = apply_event_sidecar(source, &s.skeleton, &mut clips);
             s.clips = std::sync::Arc::new(clips);
             s.modifiers = mods;
+            s.blend_spaces = load_bspace_sidecar(source, &s.clips).into_iter().collect();
         }
         // Первоклассный .gem (BL2): у статики авторская расстановка
         // запекается в вершины экспорта (ассет самодостаточен), у скина
@@ -540,6 +656,7 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                         &skin.skeleton,
                         &skin.clips,
                         &skin.modifiers,
+                        &skin.blend_spaces,
                     )?;
                     written_skeletons.push((skel_name, gesk_file.clone()));
                     gesk_file
@@ -718,6 +835,51 @@ mod tests {
         assert!(mods.is_empty());
         assert!(clips[0].root_motion);
         assert!(!clips[1].root_motion);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Sidecar `.bspace.yaml`: оси/сэмплы/имена клипов по индексам, битые
+    /// имена пропускаются (32d).
+    #[test]
+    fn sidecar_bspace_parse() {
+        let dir = std::env::temp_dir().join(format!("ge_bs_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hero.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        std::fs::write(
+            dir.join("hero.bspace.yaml"),
+            "auto_speed: true\naxes:\n  - { name: Speed, min: 0, max: 600 }\nsamples:\n  - { clip: Idle, values: [0] }\n  - { clip: НетТакого, values: [300] }\n  - { clip: Run, values: [400] }\n",
+        )
+        .unwrap();
+        let clips = vec![
+            graphon_render::anim::Clip {
+                name: "Idle".into(),
+                duration: 2.0,
+                channels: vec![],
+                events: vec![],
+                root_motion: false,
+            },
+            graphon_render::anim::Clip {
+                name: "Run".into(),
+                duration: 1.0,
+                channels: vec![],
+                events: vec![],
+                root_motion: false,
+            },
+        ];
+        let space = load_bspace_sidecar(&source, &clips).expect("спейс прочитан");
+        assert_eq!(space.name, "hero"); // имя по умолчанию — stem источника
+        assert!(space.auto_speed);
+        assert_eq!(space.axes[0].name, "Speed");
+        // «НетТакого» отброшен, индексы — по списку клипов.
+        assert_eq!(space.samples.len(), 2);
+        assert_eq!(space.samples[0].clip, 0);
+        assert_eq!(space.samples[1].clip, 1);
+        assert!((space.samples[1].values[0] - 400.0).abs() < 1e-6);
+
+        // Нет файла — None.
+        assert!(load_bspace_sidecar(&dir.join("other.glb"), &clips).is_none());
 
         std::fs::remove_dir_all(&dir).ok();
     }

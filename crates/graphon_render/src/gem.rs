@@ -108,6 +108,10 @@ const BLOCK_EVENT: u32 = fourcc(b"EVNT");
 /// Root motion (этап 32c): u32 count, × u32 clip_index — клипы со флагом
 /// `root_motion`. Опциональный блок; без него флаги ложные (старые файлы).
 const BLOCK_ROOT: u32 = fourcc(b"RMOT");
+/// Бленд-спейсы (этап 32d): u32 space_count, × (str name, u8 auto_speed,
+/// u32 axis_count, × (str name, f32 min, f32 max), u32 sample_count,
+/// × (u32 clip_index, f32 v0, f32 v1)). Опциональный блок.
+const BLOCK_BSPC: u32 = fourcc(b"BSPC");
 /// Поз-модификаторы (этапы 32a–32b): u32 count, далее по kind:
 /// 0=aim/1=look — u32 n, u16 chain[n], f32 forward[3], f32 fade_in,
 /// f32 fade_out, f32 max_rad_s;
@@ -490,17 +494,20 @@ fn clip_payload(clip: &Clip) -> Vec<u8> {
     w.out
 }
 
-/// Пишет `.gesk` (скелет + клипы) в байты.
-/// Пишет `.gesk` (скелет + клипы, без модификаторов) в байты.
-pub fn write_skeleton_bytes(skel: &Skeleton, clips: &[Clip]) -> Result<Vec<u8>, String> {
-    write_skeleton_bytes_full(skel, clips, &[])
+pub fn write_skeleton_bytes(
+    skel: &Skeleton,
+    clips: &[Clip],
+) -> Result<Vec<u8>, String> {
+    write_skeleton_bytes_full(skel, clips, &[], &[])
 }
 
-/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a).
+/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a) и бленд-спейсы
+/// (блок BSPC, этап 32d).
 pub fn write_skeleton_bytes_full(
     skel: &Skeleton,
     clips: &[Clip],
     mods: &[crate::pose_mod::PoseModifier],
+    spaces: &[crate::blend_space::BlendSpace],
 ) -> Result<Vec<u8>, String> {
     let n = skel.num_joints();
     if n > MAX_JOINTS {
@@ -561,6 +568,10 @@ pub fn write_skeleton_bytes_full(
     if !root_clips.is_empty() {
         blocks.push(prepare_block(BLOCK_ROOT, &root_motion_payload(&root_clips)));
     }
+    // Бленд-спейсы одним опциональным блоком (этап 32d).
+    if !spaces.is_empty() {
+        blocks.push(prepare_block(BLOCK_BSPC, &bspaces_payload(spaces)));
+    }
 
     let mut w = BinWriter::new();
     w.u32(GESK_MAGIC);
@@ -584,17 +595,19 @@ pub fn write_skeleton_bytes_full(
 
 /// Пишет `.gesk` на диск.
 pub fn write_skeleton(path: &Path, skel: &Skeleton, clips: &[Clip]) -> Result<(), String> {
-    write_skeleton_full(path, skel, clips, &[])
+    write_skeleton_full(path, skel, clips, &[], &[])
 }
 
-/// Полный вариант на диск: + поз-модификаторы (этап 32a).
+/// Полный вариант на диск: + поз-модификаторы (этап 32a) и бленд-спейсы
+/// (этап 32d).
 pub fn write_skeleton_full(
     path: &Path,
     skel: &Skeleton,
     clips: &[Clip],
     mods: &[crate::pose_mod::PoseModifier],
+    spaces: &[crate::blend_space::BlendSpace],
 ) -> Result<(), String> {
-    let bytes = write_skeleton_bytes_full(skel, clips, mods)?;
+    let bytes = write_skeleton_bytes_full(skel, clips, mods, spaces)?;
     std::fs::write(path, bytes)
         .map_err(|e| format!("gem: не удалось записать {}: {e}", path.display()))
 }
@@ -1153,6 +1166,71 @@ fn parse_root_motion(payload: &[u8], clip_count: u32) -> Result<Vec<u32>, String
     Ok(out)
 }
 
+/// Payload блока BSPC (писатель, 32d): бленд-спейсы, клипы по индексам.
+fn bspaces_payload(spaces: &[crate::blend_space::BlendSpace]) -> Vec<u8> {
+    use crate::blend_space::{BlendAxis, BlendSample};
+    let mut w = BinWriter::new();
+    w.u32(spaces.len() as u32);
+    for s in spaces {
+        w.str(&s.name);
+        w.u8(u8::from(s.auto_speed));
+        w.u32(s.axes.len() as u32);
+        for BlendAxis { name, min, max } in &s.axes {
+            w.str(name);
+            w.f32(*min);
+            w.f32(*max);
+        }
+        w.u32(s.samples.len() as u32);
+        for BlendSample { clip, values } in &s.samples {
+            w.u32(*clip as u32);
+            w.f32(values[0]);
+            w.f32(values[1]);
+        }
+    }
+    w.out
+}
+
+/// Разбирает payload блока BSPC (32d).
+fn parse_bspaces(
+    payload: &[u8],
+    clip_count: u32,
+) -> Result<Vec<crate::blend_space::BlendSpace>, String> {
+    use crate::blend_space::{BlendAxis, BlendSample, BlendSpace};
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let name = r.str()?;
+        let auto_speed = r.u8()? != 0;
+        let axis_count = r.u32()? as usize;
+        if axis_count == 0 || axis_count > 2 {
+            return Err(format!("gem: спейс «{name}» — {axis_count} осей (1..2)"));
+        }
+        let mut axes = Vec::with_capacity(axis_count);
+        for _ in 0..axis_count {
+            axes.push(BlendAxis {
+                name: r.str()?,
+                min: r.f32()?,
+                max: r.f32()?,
+            });
+        }
+        let sample_count = r.u32()? as usize;
+        let mut samples = Vec::with_capacity(sample_count);
+        for _ in 0..sample_count {
+            let clip = r.u32()?;
+            if clip >= clip_count {
+                return Err(format!("gem: спейс «{name}» — клип {clip} из {clip_count}"));
+            }
+            samples.push(BlendSample {
+                clip: clip as usize,
+                values: [r.f32()?, r.f32()?],
+            });
+        }
+        out.push(BlendSpace { name, axes, samples, auto_speed });
+    }
+    Ok(out)
+}
+
 /// Разбирает payload блока EVNT: пары (индекс клипа, событие).
 fn parse_events(payload: &[u8], clip_count: u32) -> Result<Vec<(u32, AnimEvent)>, String> {
     let mut r = BinReader::new(payload);
@@ -1194,14 +1272,23 @@ fn events_payload(clips: &[Clip]) -> Vec<u8> {
 
 /// Читает `.gesk` из байтов: скелет + клипы (без модификаторов).
 pub fn read_skeleton_bytes(data: &[u8]) -> Result<(Skeleton, Vec<Clip>), String> {
-    let (skeleton, clips, _) = read_skeleton_bytes_full(data)?;
+    let (skeleton, clips, _, _) = read_skeleton_bytes_full(data)?;
     Ok((skeleton, clips))
 }
 
-/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a).
+/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a) и бленд-спейсы
+/// (блок BSPC, этап 32d).
 pub fn read_skeleton_bytes_full(
     data: &[u8],
-) -> Result<(Skeleton, Vec<Clip>, Vec<crate::pose_mod::PoseModifier>), String> {
+) -> Result<
+    (
+        Skeleton,
+        Vec<Clip>,
+        Vec<crate::pose_mod::PoseModifier>,
+        Vec<crate::blend_space::BlendSpace>,
+    ),
+    String,
+> {
     let mut r = BinReader::new(data);
     read_magic_and_version(&mut r, GESK_MAGIC, "gesk")?;
     let flags = r.u32()?;
@@ -1286,24 +1373,39 @@ pub fn read_skeleton_bytes_full(
             clips[idx as usize].root_motion = true;
         }
     }
+    // Бленд-спейсы (32d): опциональный блок.
+    let mut blend_spaces = Vec::new();
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_BSPC) {
+        blend_spaces.extend(parse_bspaces(&block_bytes(data, e)?, clip_count)?);
+    }
 
     Ok((
         Skeleton { name, parents, names, rest_local, inverse_binds },
         clips,
         modifiers,
+        blend_spaces,
     ))
 }
 
 /// Читает `.gesk` с диска.
 pub fn read_skeleton(path: &Path) -> Result<(Skeleton, Vec<Clip>), String> {
-    let (skeleton, clips, _) = read_skeleton_full(path)?;
+    let (skeleton, clips, _, _) = read_skeleton_full(path)?;
     Ok((skeleton, clips))
 }
 
-/// Полный вариант с диска: + поз-модификаторы (этап 32a).
+/// Полный вариант с диска: + поз-модификаторы (этап 32a) и бленд-спейсы
+/// (этап 32d).
 pub fn read_skeleton_full(
     path: &Path,
-) -> Result<(Skeleton, Vec<Clip>, Vec<crate::pose_mod::PoseModifier>), String> {
+) -> Result<
+    (
+        Skeleton,
+        Vec<Clip>,
+        Vec<crate::pose_mod::PoseModifier>,
+        Vec<crate::blend_space::BlendSpace>,
+    ),
+    String,
+> {
     let data = std::fs::read(path)
         .map_err(|e| format!("gem: не удалось прочитать {}: {e}", path.display()))?;
     read_skeleton_bytes_full(&data).map_err(|e| format!("{}: {e}", path.display()))
@@ -1380,12 +1482,13 @@ mod tests {
             PoseModifier::TwoBoneIk(ik),
             PoseModifier::FeetLock(feet),
         ];
-        let bytes = write_skeleton_bytes_full(&skel, &[run], &mods).unwrap();
-        let (skel2, clips2, mods2) = read_skeleton_bytes_full(&bytes).unwrap();
+        let bytes = write_skeleton_bytes_full(&skel, &[run], &mods, &[]).unwrap();
+        let (skel2, clips2, mods2, spaces2) = read_skeleton_bytes_full(&bytes).unwrap();
         assert_eq!(skel2.num_joints(), 4);
         // Флаг root_motion переживает .gesk (блок RMOT, 32c).
         assert_eq!(clips2.len(), 1);
         assert!(clips2[0].root_motion);
+        assert!(spaces2.is_empty());
         assert_eq!(mods2.len(), 4);
         assert_eq!(mods2[0].chain(), &[0u16, 1][..]);
         let PoseModifier::Aim(a) = &mods2[0] else { panic!("не aim") };
@@ -1399,6 +1502,38 @@ mod tests {
         let PoseModifier::FeetLock(f) = &mods2[3] else { panic!("не feet_lock") };
         assert_eq!(f.contact_event, "шаг");
         assert!((f.floor_offset - 0.07).abs() < 1e-6);
+    }
+
+    /// Бленд-спейс проходит .gesk бит-в-бит (блок BSPC, этап 32d).
+    #[test]
+    fn skeleton_bspaces_round_trip() {
+        use crate::blend_space::{BlendAxis, BlendSample, BlendSpace};
+        let space = BlendSpace {
+            name: "loco".into(),
+            auto_speed: true,
+            axes: vec![BlendAxis { name: "Speed".into(), min: 0.0, max: 600.0 }],
+            samples: vec![
+                BlendSample { clip: 0, values: [0.0, 0.0] },
+                BlendSample { clip: 1, values: [400.0, -5.5] },
+            ],
+        };
+        let bytes =
+            write_skeleton_bytes_full(&test_skeleton(), &test_clips(), &[], &[space]).unwrap();
+        let (skel2, clips2, _, spaces2) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert_eq!(skel2.num_joints(), 4);
+        assert_eq!(clips2.len(), 2);
+        assert_eq!(spaces2.len(), 1);
+        let s = &spaces2[0];
+        assert_eq!(s.name, "loco");
+        assert!(s.auto_speed);
+        assert_eq!(s.axes.len(), 1);
+        assert_eq!(s.axes[0].name, "Speed");
+        assert!((s.axes[0].max - 600.0).abs() < 1e-6);
+        assert_eq!(s.samples.len(), 2);
+        assert_eq!(s.samples[0].clip, 0);
+        assert_eq!(s.samples[1].clip, 1);
+        assert!((s.samples[1].values[0] - 400.0).abs() < 1e-6);
+        assert!((s.samples[1].values[1] + 5.5).abs() < 1e-6);
     }
 
     #[test]

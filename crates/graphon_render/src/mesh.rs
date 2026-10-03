@@ -38,7 +38,8 @@ pub struct CpuMesh {
 /// (JOINTS_0/WEIGHTS_0, выровнены с vertices) + скелет и клипы glTF-файла.
 /// Arc у скелета/клипов: клоны библиотеки (импорт, Arc::make_mut) не
 /// копируют анимационные данные. Модификаторы (32a) — авторские цепочки
-/// aim/look из sidecar, приходят блоком MODS в .gesk.
+/// aim/look из sidecar, приходят блоком MODS в .gesk. Бленд-спейсы (32d) —
+/// из sidecar `.bspace.yaml`, блок BSPC.
 #[derive(Clone, Debug)]
 pub struct SkinAsset {
     pub joints: Vec<[u32; 4]>,
@@ -46,6 +47,7 @@ pub struct SkinAsset {
     pub skeleton: Arc<Skeleton>,
     pub clips: Arc<Vec<Clip>>,
     pub modifiers: Vec<crate::pose_mod::PoseModifier>,
+    pub blend_spaces: Vec<crate::blend_space::BlendSpace>,
 }
 
 /// Морф-таргеты (этап 16g): разреженные дельты позиций по вершинам меша
