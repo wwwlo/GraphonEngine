@@ -1090,7 +1090,7 @@ impl LayeredAnimator {
         }
         // Root motion (32c): дельта корня движущего клипа базы за этот шаг
         // (до отложенных стартов — новый клип ещё с нулевым весом).
-        self.root_delta = self.root_motion_delta(clips, dt);
+        self.root_delta = self.root_motion_delta(clips, spaces, dt);
         // События слоёв → шина аниматора (с индексом слоя).
         self.frame_events = self
             .layers
@@ -1188,12 +1188,48 @@ impl LayeredAnimator {
         c.root_motion.then_some(c)
     }
 
+    /// Root motion (33b): движущий спейс — верхний активный спейс базового
+    /// слоя при включённом тумблере. Спейс вытесняет клип (сменяемое
+    /// решение): проверять ДО [`LayeredAnimator::root_motion_clip`].
+    fn root_motion_space(&self, spaces: &[BlendSpace]) -> Option<&ActiveSpace> {
+        if !self.root_motion {
+            return None;
+        }
+        let l = self.layers.first()?;
+        let s = l.controller.active_spaces().last()?;
+        (s.weight > 1e-4 && spaces.get(s.space).is_some()).then_some(s)
+    }
+
     /// Дельта транляции корня (джойнт 0) движущего клипа за шаг `dt`,
     /// в локале клипа. Wrap лупа — суммой двух сегментов (хвост прошлого
     /// прохода + начало нового). Нет движущего клипа — ноль.
-    fn root_motion_delta(&self, clips: &[Clip], dt: f32) -> Vec3 {
+    /// Спейс (33b): взвешенная сумма дельт его сэмплов на общей фазе.
+    fn root_motion_delta(&self, clips: &[Clip], spaces: &[BlendSpace], dt: f32) -> Vec3 {
         if dt <= 0.0 {
             return Vec3::ZERO;
+        }
+        if let Some(s) = self.root_motion_space(spaces) {
+            let bs = spaces.get(s.space).unwrap();
+            let dur = bs.duration(clips);
+            let prev_phase = s.phase - s.speed * dt / dur.max(1e-6);
+            let mut sum = Vec3::ZERO;
+            for (i, w) in s.sample_weights.iter().enumerate() {
+                if *w <= 1e-4 {
+                    continue;
+                }
+                let Some(sample) = bs.samples.get(i) else { continue };
+                let Some(c) = clips.get(sample.clip) else { continue };
+                // Время сэмпла до/после шага (фаза общая, длительность своя).
+                let now = s.phase * c.duration;
+                let prev = prev_phase * c.duration;
+                let mut d = root_translation_at(c, now) - root_translation_at(c, prev.max(0.0));
+                if prev < 0.0 && c.duration > 0.0 {
+                    d += root_translation_at(c, c.duration)
+                        - root_translation_at(c, c.duration + prev);
+                }
+                sum += *w * d;
+            }
+            return sum;
         }
         let Some(c) = self.root_motion_clip(clips) else { return Vec3::ZERO };
         let l = self.layers.first().unwrap();
@@ -1255,10 +1291,12 @@ impl LayeredAnimator {
                 }
             }
         }
-        // Root motion (32c): движущий клип на базе — корень прибит по
-        // горизонтали к бинд-позе, иначе перемещение посчитается дважды
-        // (в позе и в трансформе сущности); вертикаль остаётся (боб).
-        if n > 0 && self.root_motion_clip(clips).is_some() {
+        // Root motion (32c/33b): движущий клип или спейс на базе — корень
+        // прибит по горизонтали к бинд-позе, иначе перемещение посчитается
+        // дважды (в позе и в трансформе сущности); вертикаль остаётся (боб).
+        if n > 0
+            && (self.root_motion_clip(clips).is_some() || self.root_motion_space(spaces).is_some())
+        {
             merged[0].t.x = rest_n[0].t.x;
             merged[0].t.z = rest_n[0].t.z;
         }
@@ -1587,6 +1625,81 @@ mod tests {
                 y.to_cols_array().map(|v| v.to_bits())
             );
         }
+    }
+
+    /// Root motion спейса (33b): дельта = взвешенная сумма скоростей
+    /// сэмплов; тумблер выключает.
+    #[test]
+    fn root_delta_space_weighted_sum() {
+        // Сэмплы едут по X с разными скоростями: 2 и 6 м/с, длительность 1 с.
+        let mk = |speed: f32| Clip {
+            name: "walk".into(),
+            duration: 1.0,
+            root_motion: true,
+            events: Vec::new(),
+            channels: vec![Channel {
+                joint: 0,
+                target: ChannelTarget::Translation,
+                interp: Interpolation::Linear,
+                times: vec![0.0, 1.0],
+                values: ChannelValues::Vec3(vec![Vec3::ZERO, vec3(speed, 0.0, 0.0)]),
+            }],
+        };
+        let clips = [mk(2.0), mk(6.0)];
+        let spaces = [space_1d()];
+        let skel = two_joint_skeleton();
+        let mk_anim = || {
+            let mut anim = LayeredAnimator::new(skel.rest_local.clone());
+            anim.play_space(0, 0, 0.0);
+            anim
+        };
+
+        // Веса (0.5, 0.5): (2+6)/2 = 4 м/с.
+        let mut anim = mk_anim();
+        anim.set_anim_param(0, 0.5);
+        anim.update(&clips, &spaces, 0.25);
+        assert!(anim.root_delta.abs_diff_eq(vec3(1.0, 0.0, 0.0), TOL), "{:?}", anim.root_delta);
+        // Веса (1, 0): только 2 м/с.
+        let mut anim = mk_anim();
+        anim.set_anim_param(0, 0.0);
+        anim.update(&clips, &spaces, 0.25);
+        assert!(anim.root_delta.abs_diff_eq(vec3(0.5, 0.0, 0.0), TOL));
+        // Тумблер off — марширует на месте.
+        let mut anim = mk_anim();
+        anim.root_motion = false;
+        anim.update(&clips, &spaces, 0.25);
+        assert_eq!(anim.root_delta, Vec3::ZERO);
+    }
+
+    /// Пин корня в evaluate при движущем спейсе (33b).
+    #[test]
+    fn evaluate_pins_root_for_space() {
+        let mk = |speed: f32| Clip {
+            name: "walk".into(),
+            duration: 1.0,
+            root_motion: true,
+            events: Vec::new(),
+            channels: vec![Channel {
+                joint: 0,
+                target: ChannelTarget::Translation,
+                interp: Interpolation::Linear,
+                times: vec![0.0, 1.0],
+                values: ChannelValues::Vec3(vec![Vec3::ZERO, vec3(speed, 0.0, 0.0)]),
+            }],
+        };
+        let clips = [mk(2.0), mk(6.0)];
+        let spaces = [space_1d()];
+        let skel = two_joint_skeleton();
+        let mut anim = LayeredAnimator::new(skel.rest_local.clone());
+        anim.play_space(0, 0, 0.0);
+        anim.set_anim_param(0, 0.5);
+        anim.update(&clips, &spaces, 0.25);
+        let mut skin = Vec::new();
+        anim.evaluate(&clips, &spaces, &skel, &mut skin);
+        // Корень прибит к rest (x/z = 0) — палитра бинд-позы, несмотря на
+        // то что сэмплы за 0.25 с уехали бы на x ≈ 1.
+        let rest = skel.rest_local.clone();
+        assert!(skin[0].abs_diff_eq(skel.skin_matrices(&rest)[0], TOL));
     }
 
     /// FeetLock (32b): контакт по окну события на верхнем клипе базы —
