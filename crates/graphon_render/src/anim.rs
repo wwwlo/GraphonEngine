@@ -126,6 +126,11 @@ pub struct Clip {
     /// События (этап 31b): маркеры внутри клипа (шаги, выстрелы, звуки),
     /// приходят из sidecar `.anim.yaml` через блок EVNT в .gesk.
     pub events: Vec<AnimEvent>,
+    /// Root motion (этап 32c): клип двигает сущность — дельта транляции
+    /// корня (джойнт 0) уходит в трансформ, в позе корень прибит по
+    /// горизонтали. Авторский флаг из sidecar (список `root_motion`),
+    /// в .gesk — блоком RMOT.
+    pub root_motion: bool,
 }
 
 /// Событие клипа (аналог .animevents CryEngine): окно [t, t_end] в секундах
@@ -561,6 +566,13 @@ pub struct LayeredAnimator {
     mod_states: std::cell::RefCell<Vec<crate::pose_mod::PoseState>>,
     /// Шаг кадра из последнего `update` (модификаторам нужен dt в evaluate).
     last_dt: f32,
+    /// Root motion (32c): двигает ли анимация сущность (тумблер инстанса;
+    /// клип со флагом `root_motion` на базе). Выключение — персонаж марширует
+    /// на месте.
+    pub root_motion: bool,
+    /// Дельта корня последнего `update` в локале клипа (метры). Мир
+    /// поворачивает её на yaw сущности и прибавляет к трансформу.
+    pub root_delta: Vec3,
 }
 
 impl LayeredAnimator {
@@ -578,6 +590,8 @@ impl LayeredAnimator {
             modifiers: Vec::new(),
             mod_states: std::cell::RefCell::new(Vec::new()),
             last_dt: 0.0,
+            root_motion: true,
+            root_delta: Vec3::ZERO,
         }
     }
 
@@ -740,6 +754,9 @@ impl LayeredAnimator {
         for l in &mut self.layers {
             l.controller.update(clips, dt);
         }
+        // Root motion (32c): дельта корня движущего клипа базы за этот шаг
+        // (до отложенных стартов — новый клип ещё с нулевым весом).
+        self.root_delta = self.root_motion_delta(clips, dt);
         // События слоёв → шина аниматора (с индексом слоя).
         self.frame_events = self
             .layers
@@ -825,6 +842,40 @@ impl LayeredAnimator {
             .any(|e| e.name == m.contact_event && in_contact_window(e.t, e.t_end, a.time))
     }
 
+    /// Root motion (32c): движущий клип — верхний активный клип базового
+    /// слоя со флагом `root_motion`, если тумблер инстанса включён.
+    fn root_motion_clip<'a>(&self, clips: &'a [Clip]) -> Option<&'a Clip> {
+        if !self.root_motion {
+            return None;
+        }
+        let l = self.layers.first()?;
+        let a = l.controller.active_clips().last()?;
+        let c = clips.get(a.clip)?;
+        c.root_motion.then_some(c)
+    }
+
+    /// Дельта транляции корня (джойнт 0) движущего клипа за шаг `dt`,
+    /// в локале клипа. Wrap лупа — суммой двух сегментов (хвост прошлого
+    /// прохода + начало нового). Нет движущего клипа — ноль.
+    fn root_motion_delta(&self, clips: &[Clip], dt: f32) -> Vec3 {
+        if dt <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let Some(c) = self.root_motion_clip(clips) else { return Vec3::ZERO };
+        let l = self.layers.first().unwrap();
+        let a = l.controller.active_clips().last().unwrap();
+        let root = |t: f32| root_translation_at(c, t);
+        let t_now = a.time;
+        let t_prev = t_now - a.speed * dt;
+        let mut delta = root(t_now) - root(t_prev.max(0.0));
+        if t_prev < 0.0 && c.duration > 0.0 {
+            // Wrap: [dur+t_prev..dur] прошлого прохода не учтён —
+            // прибавляем pos(dur) − pos(dur+t_prev) (pos(0) уже в delta).
+            delta += root(c.duration) - root(c.duration + t_prev);
+        }
+        delta
+    }
+
     /// Полный расчёт кадра: слои снизу вверх — очередь слоя даёт локальную
     /// позу (нормированный бленд своих клипов), слияние по покрытию слоя
     /// (объединение джойнтов его играющих клипов), затем поз-модификаторы
@@ -857,6 +908,13 @@ impl LayeredAnimator {
                     }
                 }
             }
+        }
+        // Root motion (32c): движущий клип на базе — корень прибит по
+        // горизонтали к бинд-позе, иначе перемещение посчитается дважды
+        // (в позе и в трансформе сущности); вертикаль остаётся (боб).
+        if n > 0 && self.root_motion_clip(clips).is_some() {
+            merged[0].t.x = rest_n[0].t.x;
+            merged[0].t.z = rest_n[0].t.z;
         }
         // Пост-пасс поз-модификаторов (32a): после бленда, до палитры.
         if !self.modifiers.is_empty() {
@@ -892,6 +950,22 @@ fn in_contact_window(t: f32, t_end: f32, time: f32) -> bool {
     } else {
         time >= t || time <= t_end
     }
+}
+
+/// Транляция корня (джойнт 0) клипа в момент t (кламп за края). Нет
+/// канала — ноль (флаг root_motion на таком клипе бессмыслен, но безвреден).
+fn root_translation_at(clip: &Clip, t: f32) -> Vec3 {
+    let time = t.clamp(0.0, clip.duration);
+    clip.channels
+        .iter()
+        .find(|ch| ch.joint == 0 && ch.target == ChannelTarget::Translation)
+        .and_then(|ch| match &ch.values {
+            ChannelValues::Vec3(v) if !ch.times.is_empty() => {
+                Some(sample_vec3(v, &ch.times, time, ch.interp))
+            }
+            _ => None,
+        })
+        .unwrap_or(Vec3::ZERO)
 }
 
 /// Джойнты, которые слой реально анимирует: объединение каналов его
@@ -967,6 +1041,7 @@ mod tests {
     fn tip_wave_clip() -> Clip {
         Clip {
             name: "wave".into(),
+            root_motion: false,
             duration: 1.0,
             events: Vec::new(),
             channels: vec![Channel {
@@ -989,6 +1064,7 @@ mod tests {
     fn feet_lock_contacts_window_and_pins() {
         let clip = Clip {
             name: "walk".into(),
+            root_motion: false,
             duration: 2.0,
             channels: vec![],
             events: vec![AnimEvent {
@@ -1031,6 +1107,115 @@ mod tests {
         assert!(in_contact_window(1.8, 0.2, 1.9));
         assert!(in_contact_window(1.8, 0.2, 0.1));
         assert!(!in_contact_window(1.8, 0.2, 1.0));
+    }
+
+    /// Клип «шаг по диагонали»: корень едет из (0,0,0) в (2,0,2) за 2 сек.
+    fn root_strafe_clip() -> Clip {
+        Clip {
+            name: "strafe".into(),
+            duration: 2.0,
+            root_motion: true,
+            events: Vec::new(),
+            channels: vec![Channel {
+                joint: 0,
+                target: ChannelTarget::Translation,
+                interp: Interpolation::Linear,
+                times: vec![0.0, 2.0],
+                values: ChannelValues::Vec3(vec![Vec3::ZERO, Vec3::new(2.0, 0.0, 2.0)]),
+            }],
+        }
+    }
+
+    fn root_motion_animator() -> LayeredAnimator {
+        let skel = Skeleton {
+            name: "rm".into(),
+            parents: vec![-1, 0],
+            names: vec!["root".into(), "tip".into()],
+            rest_local: vec![
+                LocalTransform { t: vec3(0.0, 1.0, 0.0), ..Default::default() },
+                LocalTransform::default(),
+            ],
+            inverse_binds: vec![Mat4::IDENTITY; 2],
+        };
+        let mut anim = LayeredAnimator::new(skel.rest_local.clone());
+        anim.play_on(0, 0, 0.0);
+        anim
+    }
+
+    /// Root motion: дельта корня за шаг — по каналу джойнта 0 (скорость
+    /// клипа 1 м/с по диагонали).
+    #[test]
+    fn root_delta_tracks_root_channel() {
+        let clips = [root_strafe_clip()];
+        let mut anim = root_motion_animator();
+        anim.update(&clips, 0.5); // t = 0.5: 0.5 м
+        assert!(anim.root_delta.abs_diff_eq(vec3(0.5, 0.0, 0.5), TOL), "{:?}", anim.root_delta);
+        anim.update(&clips, 0.5); // t = 1.0
+        assert!(anim.root_delta.abs_diff_eq(vec3(0.5, 0.0, 0.5), TOL));
+    }
+
+    /// Wrap лупа: шаг через конец клипа — сумма хвоста и начала.
+    #[test]
+    fn root_delta_wraps_loop() {
+        let clips = [root_strafe_clip()];
+        let mut anim = root_motion_animator();
+        anim.update(&clips, 0.75); // t = 0.75
+        anim.update(&clips, 1.75); // t = 0.5 (wrap): elapsed 1.75 сек × 1 м/с
+        assert!(
+            anim.root_delta.abs_diff_eq(vec3(1.75, 0.0, 1.75), TOL),
+            "{:?}",
+            anim.root_delta
+        );
+    }
+
+    /// Выключенный тумблер или флаг на клипе — дельта ноль.
+    #[test]
+    fn root_delta_needs_toggle_and_flag() {
+        let clips = [root_strafe_clip()];
+        let mut anim = root_motion_animator();
+        anim.root_motion = false;
+        anim.update(&clips, 0.5);
+        assert_eq!(anim.root_delta, Vec3::ZERO);
+
+        let mut anim = root_motion_animator();
+        let mut off = root_strafe_clip();
+        off.root_motion = false;
+        anim.update(&[off], 0.5);
+        assert_eq!(anim.root_delta, Vec3::ZERO);
+    }
+
+    /// Пока движущий клип на базе — корень позы прибит по горизонтали к
+    /// rest (X/Z), вертикаль анимируется (боб).
+    #[test]
+    fn evaluate_pins_root_horizontally() {
+        let skel = Skeleton {
+            name: "rm".into(),
+            parents: vec![-1],
+            names: vec!["root".into()],
+            rest_local: vec![LocalTransform { t: vec3(0.0, 1.0, 0.0), ..Default::default() }],
+            inverse_binds: vec![Mat4::IDENTITY],
+        };
+        // Корень уезжает в (5, 2, 5) — в палитре должен остаться (0, 2, 0).
+        let clip = Clip {
+            name: "strafe".into(),
+            duration: 2.0,
+            root_motion: true,
+            events: Vec::new(),
+            channels: vec![Channel {
+                joint: 0,
+                target: ChannelTarget::Translation,
+                interp: Interpolation::Linear,
+                times: vec![0.0, 2.0],
+                values: ChannelValues::Vec3(vec![vec3(5.0, 1.0, 5.0), vec3(5.0, 2.0, 5.0)]),
+            }],
+        };
+        let mut anim = LayeredAnimator::new(skel.rest_local.clone());
+        anim.play_on(0, 0, 0.0);
+        anim.seek(2.0);
+        let mut skin = Vec::new();
+        anim.evaluate(&[clip], &skel, &mut skin);
+        let expected_local = [LocalTransform { t: vec3(0.0, 2.0, 0.0), ..Default::default() }];
+        assert!(skin[0].abs_diff_eq(skel.skin_matrices(&expected_local)[0], TOL));
     }
 
     /// Rest-трансформ — единичный (конвенция Default).
@@ -1082,6 +1267,7 @@ mod tests {
     fn clip_sample_linear_translation() {
         let clip = Clip {
             name: "rise".into(),
+            root_motion: false,
             duration: 1.0,
             events: Vec::new(),
             channels: vec![Channel {
@@ -1104,6 +1290,7 @@ mod tests {
     fn clip_sample_step_holds_key() {
         let clip = Clip {
             name: "blink".into(),
+            root_motion: false,
             duration: 2.0,
             events: Vec::new(),
             channels: vec![Channel {
@@ -1303,6 +1490,7 @@ mod tests {
     fn root_lift_clip() -> Clip {
         Clip {
             name: "lift".into(),
+            root_motion: false,
             duration: 1.0,
             events: Vec::new(),
             channels: vec![Channel {
@@ -1478,6 +1666,7 @@ mod tests {
     fn stepped_clip() -> Clip {
         Clip {
             name: "run".into(),
+            root_motion: false,
             duration: 1.0,
             channels: Vec::new(),
             events: vec![AnimEvent {
@@ -1515,6 +1704,7 @@ mod tests {
     fn event_fires_on_loop_wrap() {
         let clips = [Clip {
             name: "loop".into(),
+            root_motion: false,
             duration: 1.0,
             channels: Vec::new(),
             events: vec![AnimEvent {
@@ -1538,6 +1728,7 @@ mod tests {
     fn event_at_zero_fires_on_first_frame() {
         let clips = [Clip {
             name: "hit".into(),
+            root_motion: false,
             duration: 1.0,
             channels: Vec::new(),
             events: vec![AnimEvent {

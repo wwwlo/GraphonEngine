@@ -164,6 +164,15 @@ impl World {
         }
     }
 
+    /// Root motion инстанса (32c): двигает ли анимация сущность.
+    /// Выключено — клипы со флагом играют на месте.
+    pub fn set_root_motion(&mut self, instance: usize, on: bool) {
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        a.controller.root_motion = on;
+    }
+
     /// Текущий плейбек как стартовые слои сцены (Ctrl+S, этап 31c): на
     /// каждом слое с играющими клипами — верхний по весу. Нет аниматора
     /// или ничего не играет — None (при загрузке сработает автоплей).

@@ -400,6 +400,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::PlayAnim,
                 BgNodeKind::StopAnim,
                 BgNodeKind::SetLayerWeight,
+                BgNodeKind::SetRootMotion,
                 BgNodeKind::SetAimTarget,
                 BgNodeKind::SetLookTarget,
                 BgNodeKind::SetIkTarget,

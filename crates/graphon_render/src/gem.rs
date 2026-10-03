@@ -105,6 +105,9 @@ const BLOCK_MRPH: u32 = fourcc(b"MRPH");
 /// f32 t, f32 t_end, str custom). Опциональный блок; старые файлы без
 /// него читаются как раньше.
 const BLOCK_EVENT: u32 = fourcc(b"EVNT");
+/// Root motion (этап 32c): u32 count, × u32 clip_index — клипы со флагом
+/// `root_motion`. Опциональный блок; без него флаги ложные (старые файлы).
+const BLOCK_ROOT: u32 = fourcc(b"RMOT");
 /// Поз-модификаторы (этапы 32a–32b): u32 count, далее по kind:
 /// 0=aim/1=look — u32 n, u16 chain[n], f32 forward[3], f32 fade_in,
 /// f32 fade_out, f32 max_rad_s;
@@ -546,6 +549,17 @@ pub fn write_skeleton_bytes_full(
     // Поз-модификаторы одним опциональным блоком (этап 32a).
     if !mods.is_empty() {
         blocks.push(prepare_block(BLOCK_MODS, &mods_payload(mods)));
+    }
+    // Root motion одним опциональным блоком (этап 32c): индексы клипов
+    // со флагом.
+    let root_clips: Vec<u32> = clips
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.root_motion)
+        .map(|(i, _)| i as u32)
+        .collect();
+    if !root_clips.is_empty() {
+        blocks.push(prepare_block(BLOCK_ROOT, &root_motion_payload(&root_clips)));
     }
 
     let mut w = BinWriter::new();
@@ -1009,7 +1023,7 @@ fn parse_clip(payload: &[u8], joint_count: u32) -> Result<Clip, String> {
         };
         channels.push(Channel { joint, target, interp, times, values });
     }
-    Ok(Clip { name, duration, channels, events: Vec::new() })
+    Ok(Clip { name, duration, channels, events: Vec::new(), root_motion: false })
 }
 
 /// Разбирает payload блока MODS: поз-модификаторы (этапы 32a–32b).
@@ -1112,6 +1126,31 @@ fn write_chain(w: &mut BinWriter, chain: &[u16]) {
     for &j in chain {
         w.u16(j);
     }
+}
+
+/// Payload блока RMOT (писатель, 32c): индексы клипов со флагом root_motion.
+fn root_motion_payload(indices: &[u32]) -> Vec<u8> {
+    let mut w = BinWriter::new();
+    w.u32(indices.len() as u32);
+    for &i in indices {
+        w.u32(i);
+    }
+    w.out
+}
+
+/// Разбирает payload блока RMOT: индексы клипов (с проверкой границ).
+fn parse_root_motion(payload: &[u8], clip_count: u32) -> Result<Vec<u32>, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let idx = r.u32()?;
+        if idx >= clip_count {
+            return Err(format!("gem: root motion — клип {idx} из {clip_count}"));
+        }
+        out.push(idx);
+    }
+    Ok(out)
 }
 
 /// Разбирает payload блока EVNT: пары (индекс клипа, событие).
@@ -1241,6 +1280,12 @@ pub fn read_skeleton_bytes_full(
     for e in table.iter().filter(|e| e.fourcc == BLOCK_MODS) {
         modifiers.extend(parse_mods(&block_bytes(data, e)?, joint_count)?);
     }
+    // Root motion (32c): опциональный блок — флаги на клипы по индексу.
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_ROOT) {
+        for idx in parse_root_motion(&block_bytes(data, e)?, clip_count)? {
+            clips[idx as usize].root_motion = true;
+        }
+    }
 
     Ok((
         Skeleton { name, parents, names, rest_local, inverse_binds },
@@ -1322,16 +1367,25 @@ mod tests {
         ik.pole_world = Some(Vec3::new(0.0, 1.0, 0.0));
         let mut feet = FeetLockModifier::new(vec![1, 2, 3], "шаг".into());
         feet.floor_offset = 0.07;
+        let run = Clip {
+            name: "run".into(),
+            duration: 1.0,
+            channels: vec![],
+            events: vec![],
+            root_motion: true,
+        };
         let mods = vec![
             PoseModifier::Aim(aim),
             PoseModifier::Look(AimModifier::new(vec![2, 3], Vec3::X)),
             PoseModifier::TwoBoneIk(ik),
             PoseModifier::FeetLock(feet),
         ];
-        let bytes = write_skeleton_bytes_full(&skel, &[], &mods).unwrap();
+        let bytes = write_skeleton_bytes_full(&skel, &[run], &mods).unwrap();
         let (skel2, clips2, mods2) = read_skeleton_bytes_full(&bytes).unwrap();
         assert_eq!(skel2.num_joints(), 4);
-        assert!(clips2.is_empty());
+        // Флаг root_motion переживает .gesk (блок RMOT, 32c).
+        assert_eq!(clips2.len(), 1);
+        assert!(clips2[0].root_motion);
         assert_eq!(mods2.len(), 4);
         assert_eq!(mods2[0].chain(), &[0u16, 1][..]);
         let PoseModifier::Aim(a) = &mods2[0] else { panic!("не aim") };
@@ -1594,6 +1648,7 @@ mod tests {
         vec![
             Clip {
                 name: "walk".into(),
+                root_motion: false,
                 duration: 1.5,
                 events: vec![AnimEvent {
                     name: "шаг".into(),
@@ -1632,7 +1687,7 @@ mod tests {
                     },
                 ],
             },
-            Clip { name: "run".into(), duration: 3.25, channels: vec![], events: Vec::new() },
+            Clip { name: "run".into(), duration: 3.25, channels: vec![], events: Vec::new(), root_motion: false },
         ]
     }
 
@@ -1739,6 +1794,7 @@ mod tests {
         let skel = test_skeleton();
         let clips = vec![Clip {
             name: "битый".into(),
+            root_motion: false,
             duration: 1.0,
             events: Vec::new(),
             channels: vec![Channel {

@@ -161,6 +161,9 @@ pub enum BgNodeKind {
     StopAnim,
     /// Вес слоя аниматора цели (0..1; перезапись/аддитив — режим слоя).
     SetLayerWeight,
+    /// Root motion цели (32c): двигает ли анимация сущность (клипы со
+    /// флагом `root_motion` из sidecar).
+    SetRootMotion,
     /// Цель прицела аниматора своей сущности (aim-цепочка доворачивается
     /// за сущностью; сброс — плавный отвод, этап 32a).
     SetAimTarget,
@@ -219,6 +222,7 @@ impl BgNodeKind {
             BgNodeKind::PlayAnim => "Играть клип",
             BgNodeKind::StopAnim => "Остановить клип",
             BgNodeKind::SetLayerWeight => "Вес слоя",
+            BgNodeKind::SetRootMotion => "Root motion",
             BgNodeKind::SetAimTarget => "Цель прицела",
             BgNodeKind::SetLookTarget => "Цель взгляда",
             BgNodeKind::SetIkTarget => "Цель IK",
@@ -277,6 +281,11 @@ impl BgNodeKind {
             data_in("вес", BgValue::F32(1.0)),
             data_in("цель", BgValue::Entity(0)),
         ];
+        const ROOT_MOTION: &[BgPort] = &[
+            EXEC_IN,
+            data_in("вкл", BgValue::Bool(true)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
         const TARGET_PORTS: &[BgPort] = &[
             EXEC_IN,
             data_in("вкл", BgValue::Bool(true)),
@@ -307,6 +316,7 @@ impl BgNodeKind {
             BgNodeKind::PlayAnim => PLAY_ANIM,
             BgNodeKind::StopAnim => STOP_ANIM,
             BgNodeKind::SetLayerWeight => LAYER_WEIGHT,
+            BgNodeKind::SetRootMotion => ROOT_MOTION,
             BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
             | BgNodeKind::SetIkTarget => TARGET_PORTS,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
@@ -351,6 +361,7 @@ impl BgNodeKind {
             | BgNodeKind::SetVar { .. } | BgNodeKind::Log { .. }
             | BgNodeKind::PlayAnim | BgNodeKind::StopAnim
             | BgNodeKind::SetLayerWeight
+            | BgNodeKind::SetRootMotion
             | BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
             | BgNodeKind::SetIkTarget => NEXT,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::GetVar { .. }
@@ -916,6 +927,12 @@ fn exec_node(
                 layer,
                 weight,
             );
+            next!();
+        }
+        BgNodeKind::SetRootMotion => {
+            let on = eval_in_bool(plan, rt, ctx, self_id, other, node_id, 1);
+            let target = eval_in_entity(plan, rt, ctx, self_id, other, node_id, 2);
+            world.bg_set_root_motion(if target == 0 { self_id } else { target }, on);
             next!();
         }
         // Цель — у своей сущности; 0 или «вкл»=false — сброс (плавный отвод).

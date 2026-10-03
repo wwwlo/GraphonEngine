@@ -91,6 +91,20 @@ impl World {
             }
             if let Some(skin) = self.meshes.skin_of(animator.mesh) {
                 animator.controller.update(&skin.clips, dt);
+                // Root motion (32c): дельта корня клипа × yaw сущности →
+                // трансформ. Только Play (редактор аниматоры не тикает —
+                // сущность не уезжает из-под гизмо). Масштаб сохраняется,
+                // velocity честный через prev_transform (как bg_translate).
+                if animator.controller.root_delta != Vec3::ZERO {
+                    let o = &mut self.instances[animator.instance];
+                    let (s, r, t) = o.instance.transform.to_scale_rotation_translation();
+                    let yaw = r.to_euler(glam::EulerRot::YXZ).0;
+                    let delta = glam::Quat::from_rotation_y(yaw) * animator.controller.root_delta;
+                    let m = glam::Mat4::from_scale_rotation_translation(s, r, t + delta);
+                    o.instance.prev_transform = o.instance.transform;
+                    o.local = m;
+                    o.instance.transform = m;
+                }
                 let events = animator.controller.take_events();
                 if events.is_empty() {
                     continue;
@@ -608,6 +622,13 @@ impl World {
                 m.set_target_entity(at);
             }
         }
+    }
+
+    /// Root motion сущности (32c): двигает ли анимация сущность.
+    pub(crate) fn bg_set_root_motion(&mut self, id: u64, on: bool) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        a.controller.root_motion = on;
     }
 
     /// Удаление объекта из геймплея (этап 23b, симметрично

@@ -118,7 +118,8 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
 /// ```
 ///
 /// Sidecar переживает реимпорты (конверсия его не трогает); события вшиваются
-/// в .gesk блоком EVNT, модификаторы — блоком MODS. Имена джойнтов цепочек
+/// в .gesk блоком EVNT, модификаторы — блоком MODS, флаги root_motion —
+/// блоком RMOT. Имена джойнтов цепочек
 /// резолвятся по скелету (не найдено — warn, модификатор пропущен). Файла
 /// нет — no-op; битый yaml — warn и no-op (конверсия не срывается).
 pub(crate) fn apply_event_sidecar(
@@ -171,6 +172,10 @@ pub(crate) fn apply_event_sidecar(
         ik: Vec<SidecarIk>,
         #[serde(default)]
         feet_lock: Vec<SidecarFeet>,
+        /// Root motion (32c): имена клипов, чья дельта корня двигает
+        /// сущность.
+        #[serde(default)]
+        root_motion: Vec<String>,
     }
 
     let sidecar_path = source.with_extension("anim.yaml");
@@ -197,6 +202,10 @@ pub(crate) fn apply_event_sidecar(
                 })
                 .collect();
             applied += clip.events.len();
+        }
+        // Root motion (32c): флаг клипа из списка имён.
+        if parsed.root_motion.iter().any(|n| n == &clip.name) {
+            clip.root_motion = true;
         }
     }
     if applied > 0 {
@@ -587,6 +596,7 @@ mod tests {
             duration,
             channels: vec![],
             events: vec![],
+            root_motion: false,
         };
         let mut clips = vec![mk("Run", 3.0), mk("Idle", 2.0)];
         let empty_skeleton = graphon_render::anim::Skeleton {
@@ -677,6 +687,37 @@ mod tests {
                     && f.contact_event == "шаг"
                     && (f.floor_offset - 0.09).abs() < 1e-6
         ));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Список root_motion: флаги ставятся только названным клипам (32c).
+    #[test]
+    fn sidecar_root_motion_flag() {
+        let dir = std::env::temp_dir().join(format!("ge_rm_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hero.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        std::fs::write(dir.join("hero.anim.yaml"), "root_motion: [Run]\n").unwrap();
+        let mk = |name: &str, duration: f32| graphon_render::anim::Clip {
+            name: name.into(),
+            duration,
+            channels: vec![],
+            events: vec![],
+            root_motion: false,
+        };
+        let skel = graphon_render::anim::Skeleton {
+            name: "hero".into(),
+            parents: vec![],
+            names: vec![],
+            rest_local: vec![],
+            inverse_binds: vec![],
+        };
+        let mut clips = vec![mk("Run", 3.0), mk("Idle", 2.0)];
+        let mods = apply_event_sidecar(&source, &skel, &mut clips);
+        assert!(mods.is_empty());
+        assert!(clips[0].root_motion);
+        assert!(!clips[1].root_motion);
 
         std::fs::remove_dir_all(&dir).ok();
     }
