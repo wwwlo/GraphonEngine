@@ -100,10 +100,32 @@ fn thermal_vision(hdr: vec3f, uv: vec2f) -> vec3f {
     return c;
 }
 
+// False color (этап 34): люминанс [0,1] → шкала jet синий→циан→зелёный→
+// жёлтый→красный (та же семантика, что False Color в Unity/UE).
+fn false_color_ramp(t0: f32) -> vec3f {
+    let t = saturate(t0) * 4.0;
+    let blue = vec3f(0.0, 0.0, 1.0);
+    let cyan = vec3f(0.0, 1.0, 1.0);
+    let green = vec3f(0.0, 1.0, 0.0);
+    let yellow = vec3f(1.0, 1.0, 0.0);
+    let red = vec3f(1.0, 0.0, 0.0);
+    if (t < 1.0) {
+        return mix(blue, cyan, t);
+    }
+    if (t < 2.0) {
+        return mix(cyan, green, t - 1.0);
+    }
+    if (t < 3.0) {
+        return mix(green, yellow, t - 2.0);
+    }
+    return mix(yellow, red, t - 3.0);
+}
+
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4f {
     // mode — frame.params.y; нумерация задана в debug_view.rs (DebugView::mode):
-    //   Кадр 0–5, Геометрия 6–8, Тени 9–10, GI 11–16, Трассировка 17–18.
+    //   Кадр 0–5, Геометрия 6–8, Тени 9–10, GI 11–16, Трассировка 17–18,
+    //   этап 34: Геометрия 20–22, Кадр 23–24.
     let mode = i32(frame.params.y + 0.5);
     // Автоэкспозиция (Beautify): адаптированное значение вместо ручного.
     let exposure = select(frame.params.z, exposure_state.adapted, post.exposure.x > 0.5);
@@ -188,6 +210,43 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     } else if (mode == 8) {
         // metal_f0 (Геометрия): metalness/f0/shading model (GBuffer2).
         color = textureSampleLevel(g_metal, linear_sampler, in.uv, 0).rgb;
+    } else if (mode == 20) {
+        // roughness (Геометрия, этап 34): шероховатость из GBuffer1.b.
+        color = vec3f(textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).b);
+    } else if (mode == 21) {
+        // specular_f0 (Геометрия, этап 34): F0 метал-воркфлоу — диэлектрик 0.04,
+        // металл = альбедо (gbuffer2.g хранит только константу 0.04).
+        let g2 = textureSampleLevel(g_metal, linear_sampler, in.uv, 0);
+        let albedo = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0).rgb;
+        color = mix(vec3f(0.04), albedo, g2.r);
+    } else if (mode == 22) {
+        // world_pos (Геометрия, этап 34): мировые координаты, fract — контраст
+        // сетки 1м без зависимости от масштаба сцены; небо — тёмный фон.
+        let dims = textureDimensions(g_depth);
+        let pix = vec2i(in.uv * vec2f(dims));
+        let depth = textureLoad(g_depth, pix, 0);
+        if (depth >= 1.0) {
+            color = vec3f(0.02);
+        } else {
+            color = fract(world_pos(in.uv, depth));
+        }
+    } else if (mode == 23) {
+        // pixel_validation (Кадр, этап 34): NaN/Inf — красный, отрицательный
+        // HDR — зелёный, валидные — затемнённый кадр (подсветка видна всегда).
+        // NaN ловится сравнением с собой (единственное значение x != x);
+        // isnan/isinf в naga нет.
+        if (any(hdr != hdr) || any(abs(hdr) > vec3f(1.0e30))) {
+            color = vec3f(1.0, 0.1, 0.1);
+        } else if (any(hdr < vec3f(0.0))) {
+            color = vec3f(0.1, 1.0, 0.1);
+        } else {
+            color = hdr * 0.25;
+        }
+    } else if (mode == 24) {
+        // false_color (Кадр, этап 34): люминанс HDR с экспозицией; масштаб /2 —
+        // середина шкалы на «полутора солнцах», тени синие, свет красный.
+        let l = dot(hdr, vec3f(0.2126, 0.7152, 0.0722)) * exposure / 2.0;
+        color = false_color_ramp(l);
     } else if (mode == 9) {
         // shadow_vis (Тени): накопленное теневое поле. 0 = тень, 1 = свет.
         color = vec3f(textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r);

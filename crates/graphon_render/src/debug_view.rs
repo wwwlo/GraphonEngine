@@ -8,9 +8,11 @@
 //! ЗДЕСЬ, рядом с вариантами enum, чтобы таблица «вариант → номер» не могла
 //! разойтись с вариантами (раньше она лежала в `stage.rs`).
 //!
-//! Нумерация — групповая и непрерывная: Кадр 0–5, Геометрия 6–8, Тени 9–10,
-//! GI 11–16, Трассировка 17–18. Дубли `GBuffer0`/`GBuffer1` (дословно
-//! повторяли `Unlit`/`Normals`) удалены; `GBuffer2` переименован в `MetalF0`.
+//! Нумерация — append-only контракт с ветками композита: Кадр 0–5, Геометрия
+//! 6–8, Тени 9–10, GI 11–16, Трассировка 17–18; этап 34 добавил Геометрию
+//! 20–22 и Кадр 23–24. Группы задают порядок обхода Tab/B и с номерами
+//! могут не совпадать. Дубли `GBuffer0`/`GBuffer1` (дословно повторяли
+//! `Unlit`/`Normals`) удалены; `GBuffer2` переименован в `MetalF0`.
 
 /// Группа debug-режимов: одна стадия/семейство конвейера.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,10 +76,17 @@ impl DebugCategory {
                 DebugView::Ssao,
                 DebugView::Velocity,
                 DebugView::MaterialMask,
+                DebugView::PixelValidation,
+                DebugView::FalseColor,
             ],
-            DebugCategory::Geometry => {
-                &[DebugView::Depth, DebugView::Normals, DebugView::MetalF0]
-            }
+            DebugCategory::Geometry => &[
+                DebugView::Depth,
+                DebugView::Normals,
+                DebugView::MetalF0,
+                DebugView::Roughness,
+                DebugView::SpecularF0,
+                DebugView::WorldPos,
+            ],
             DebugCategory::Shadows => &[DebugView::ShadowVis, DebugView::ShadowCascades],
             DebugCategory::Gi => &[
                 DebugView::Gi,
@@ -109,11 +118,22 @@ pub enum DebugView {
     Ssao,
     Velocity,
     MaterialMask,
-    // --- Геометрия (mode 6–8) ---
+    /// Валидация пикселей: NaN/Inf — красный, отрицательные — зелёный,
+    /// валидные — затемнённый кадр (этап 34).
+    PixelValidation,
+    /// False color: люминанс HDR → шкала jet (этап 34).
+    FalseColor,
+    // --- Геометрия (mode 6–8, 20–22) ---
     Depth,
     Normals,
     /// GBuffer2: металличность/f0 модели затенения.
     MetalF0,
+    /// Шероховатость (GBuffer1.b) — этап 34.
+    Roughness,
+    /// F0 зеркальности: mix(0.04, albedo, metal) метал-воркфлоу — этап 34.
+    SpecularF0,
+    /// Мировые координаты поверхности, fract для читаемости — этап 34.
+    WorldPos,
     // --- Тени (mode 9–10) ---
     /// Накопленное теневое поле (выход shadow_taa): 0 = тень, 1 = свет.
     ShadowVis,
@@ -145,7 +165,7 @@ pub enum DebugView {
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 20] = [
+    pub const ALL: [DebugView; 25] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -153,10 +173,15 @@ impl DebugView {
         DebugView::Ssao,
         DebugView::Velocity,
         DebugView::MaterialMask,
+        DebugView::PixelValidation,
+        DebugView::FalseColor,
         // Геометрия
         DebugView::Depth,
         DebugView::Normals,
         DebugView::MetalF0,
+        DebugView::Roughness,
+        DebugView::SpecularF0,
+        DebugView::WorldPos,
         // Тени
         DebugView::ShadowVis,
         DebugView::ShadowCascades,
@@ -182,8 +207,15 @@ impl DebugView {
             | DebugView::LightBuffer
             | DebugView::Ssao
             | DebugView::Velocity
-            | DebugView::MaterialMask => DebugCategory::Frame,
-            DebugView::Depth | DebugView::Normals | DebugView::MetalF0 => DebugCategory::Geometry,
+            | DebugView::MaterialMask
+            | DebugView::PixelValidation
+            | DebugView::FalseColor => DebugCategory::Frame,
+            DebugView::Depth
+            | DebugView::Normals
+            | DebugView::MetalF0
+            | DebugView::Roughness
+            | DebugView::SpecularF0
+            | DebugView::WorldPos => DebugCategory::Geometry,
             DebugView::ShadowVis | DebugView::ShadowCascades => DebugCategory::Shadows,
             DebugView::Gi
             | DebugView::GiHits
@@ -220,6 +252,11 @@ impl DebugView {
             DebugView::Indirect => 17,
             DebugView::PathTrace => 18,
             DebugView::Bloom => 19,
+            DebugView::Roughness => 20,
+            DebugView::SpecularF0 => 21,
+            DebugView::WorldPos => 22,
+            DebugView::PixelValidation => 23,
+            DebugView::FalseColor => 24,
         }
     }
 
@@ -232,9 +269,14 @@ impl DebugView {
             DebugView::Ssao => "SSAO",
             DebugView::Velocity => "velocity (|NDC-дельта|×8)",
             DebugView::MaterialMask => "Material Mask (биты)",
+            DebugView::PixelValidation => "валидация: NaN/Inf красный, <0 зелёный",
+            DebugView::FalseColor => "false color (люминанс → jet)",
             DebugView::Depth => "линейная глубина",
             DebugView::Normals => "нормали (view)",
             DebugView::MetalF0 => "metal/f0 модели затенения",
+            DebugView::Roughness => "шероховатость (gbuffer1.b)",
+            DebugView::SpecularF0 => "F0 = mix(0.04, albedo, metal)",
+            DebugView::WorldPos => "мировые координаты (fract)",
             DebugView::ShadowVis => "накопленное поле теней",
             DebugView::ShadowCascades => "каскадные полосы × тень",
             DebugView::Gi => "SSRTGI иррадианс (¼)",
@@ -310,10 +352,15 @@ impl DebugView {
             DebugView::Ssao => "ssao",
             DebugView::Velocity => "velocity",
             DebugView::MaterialMask => "material_mask",
+            DebugView::PixelValidation => "pixel_validation",
+            DebugView::FalseColor => "false_color",
             DebugView::Bloom => "bloom",
             DebugView::Depth => "depth",
             DebugView::Normals => "normals",
             DebugView::MetalF0 => "metal_f0",
+            DebugView::Roughness => "roughness",
+            DebugView::SpecularF0 => "specular_f0",
+            DebugView::WorldPos => "world_pos",
             DebugView::ShadowVis => "shadow_vis",
             DebugView::ShadowCascades => "shadow_cascades",
             DebugView::Gi => "gi",
@@ -345,7 +392,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 20);
+        assert_eq!(DebugView::ALL.len(), 25);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок
