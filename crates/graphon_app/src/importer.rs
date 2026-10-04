@@ -33,6 +33,8 @@ impl Default for GesNode {
 /// живут в сценах; значения как у house.gesp, чтобы файл был валидным .ges).
 fn template_settings() -> GesSettings {
     GesSettings {
+        compute_graphs: Vec::new(),
+        compute_params: BTreeMap::new(),
         camera: crate::scene::SceneCamera {
             orbit_radius: 9.5,
             height: 4.4,

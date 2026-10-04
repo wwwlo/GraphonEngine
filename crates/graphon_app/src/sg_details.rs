@@ -4,7 +4,7 @@
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
 use graphon_render::shader_graph::{
-    self, SgCmp, SgFold, SgKind, SgNodeKind, SgPort, SgType,
+    self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgPort, SgType,
 };
 
 use crate::shader_graph_panel::PanelState;
@@ -46,11 +46,59 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
             }
             ui.end_row();
             ui.label("Класс");
-            ui.label(match panel.kind {
-                SgKind::Surface => "поверхность",
-                SgKind::Glass => "стекло",
-                SgKind::Post => "пост-обработка",
-            });
+            let before_kind = panel.kind;
+            egui::ComboBox::from_id_salt("sg_details_class")
+                .selected_text(match panel.kind {
+                    SgKind::Surface => "поверхность",
+                    SgKind::Glass => "стекло",
+                    SgKind::Post => "пост-обработка",
+                    SgKind::Compute => "вычисления",
+                })
+                .show_ui(ui, |ui| {
+                    for (k, label) in [
+                        (SgKind::Surface, "поверхность"),
+                        (SgKind::Glass, "стекло"),
+                        (SgKind::Post, "пост-обработка"),
+                        (SgKind::Compute, "вычисления"),
+                    ] {
+                        ui.selectable_value(&mut panel.kind, k, label);
+                    }
+                });
+            // Смена класса = замена выходной ноды (у каждого свой набор
+            // входов); undo накрывает общий снимок YAML при сохранении.
+            if panel.kind != before_kind {
+                let out_kind = match panel.kind {
+                    SgKind::Surface => SgNodeKind::SurfaceOutput,
+                    SgKind::Glass => SgNodeKind::GlassOutput,
+                    SgKind::Post => SgNodeKind::PostOutput,
+                    SgKind::Compute => SgNodeKind::ComputeOutput,
+                };
+                let old: Vec<egui_snarl::NodeId> = panel
+                    .snarl
+                    .nodes()
+                    .filter(|n| {
+                        matches!(
+                            n.kind,
+                            SgNodeKind::SurfaceOutput
+                                | SgNodeKind::GlassOutput
+                                | SgNodeKind::PostOutput
+                                | SgNodeKind::ComputeOutput
+                        )
+                    })
+                    .map(|n| egui_snarl::NodeId(n.id as usize))
+                    .collect();
+                let pos = old
+                    .first()
+                    .and_then(|id| panel.snarl.get_node(*id))
+                    .map(|n| egui::Pos2::new(n.pos[0], n.pos[1]))
+                    .unwrap_or(egui::Pos2::new(360.0, 160.0));
+                for id in old {
+                    panel.snarl.remove_node(id);
+                }
+                let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+                panel.snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], out_kind));
+                *changed = true;
+            }
             ui.end_row();
             ui.label("Нод");
             ui.label(panel.snarl.nodes_pos().count().to_string());

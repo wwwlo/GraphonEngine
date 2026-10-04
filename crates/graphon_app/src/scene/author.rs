@@ -353,6 +353,22 @@ impl SceneData {
                     world.shader_graph_paths.get(uid).map(|rel| format!("assets/{rel}"))
                 })
                 .collect(),
+            compute_graphs: world
+                .compute_graph_uids
+                .iter()
+                .filter_map(|uid| {
+                    world.shader_graph_paths.get(uid).map(|rel| format!("assets/{rel}"))
+                })
+                .collect(),
+            compute_params: world
+                .compute_graph_uids
+                .iter()
+                .filter_map(|uid| {
+                    let rel = world.shader_graph_paths.get(uid)?;
+                    let v = world.compute_sg_params.get(uid)?;
+                    Some((format!("assets/{rel}"), v.clone()))
+                })
+                .collect(),
             audio_settings: SceneAudioSettings {
                 master_gain: trim_zero(world.audio.master_gain),
                 doppler_factor: trim_zero(world.audio.doppler_factor),
@@ -428,6 +444,8 @@ pub(crate) fn content_scene(
         exposure: 1.0,
         post_graphs: Vec::new(),
         post_params: BTreeMap::new(),
+        compute_graphs: Vec::new(),
+        compute_params: BTreeMap::new(),
         warnings: Vec::new(),
     }
 }

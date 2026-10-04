@@ -96,7 +96,8 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "debug_wireframe", run: crate::passes::wireframe::run },
         // Overdraw-хитмапы (этап 34e, debug OverdrawOpaque/Transparent).
         Stage { name: "debug_overdraw", run: crate::passes::overdraw::run },
-        Stage { name: "ssao", run: crate::passes::gtao::run },
+        // AO (SG15): стек compute-графов сцены, пусто — built-in GTAO.
+        Stage { name: "ssao", run: crate::passes::sg_compute::run },
         Stage { name: "shadow_taa", run: crate::passes::shadow_taa::run },
         Stage { name: "deferred_light", run: crate::passes::light::run },
         Stage { name: "indirect_apply", run: crate::passes::indirect::run },
@@ -745,6 +746,7 @@ impl Renderer {
         material.roughness = 0.5;
         material.shader = uid;
         let snapshot = RenderSnapshot {
+            compute_graphs: Vec::new(),
             time_s: 0.0,
             meshes: std::sync::Arc::new(lib),
             textures: textures.clone(),
@@ -1251,7 +1253,12 @@ impl Renderer {
             let mut seen: std::collections::HashSet<(u64, u64)> =
                 std::collections::HashSet::new();
             let mut out = Vec::new();
-            for g in snapshot.surface_graphs.iter().chain(snapshot.post_graphs.iter()) {
+            for g in snapshot
+                .surface_graphs
+                .iter()
+                .chain(snapshot.post_graphs.iter())
+                .chain(snapshot.compute_graphs.iter())
+            {
                 let sk = crate::shader_graph::ShaderGraph::static_hash_of(&g.statics);
                 if seen.insert((g.uid, sk)) {
                     out.push((g.uid, &g.statics, &g.graph));
@@ -1358,6 +1365,17 @@ impl Renderer {
         for (i, g) in snapshot.post_graphs.iter().enumerate().take(resources::SG_POST_PARAM_PAGES)
         {
             let p = resources::MAX_GRAPH_DRAWS + i;
+            pages[p * page_floats..p * page_floats + page_floats]
+                .copy_from_slice(&g.params_page);
+        }
+        // Стек compute-графов (SG15): страницы сразу за пост-цепочкой.
+        for (i, g) in snapshot
+            .compute_graphs
+            .iter()
+            .enumerate()
+            .take(resources::MAX_SG_COMPUTE_STACK)
+        {
+            let p = resources::MAX_GRAPH_DRAWS + resources::SG_POST_PARAM_PAGES + i;
             pages[p * page_floats..p * page_floats + page_floats]
                 .copy_from_slice(&g.params_page);
         }
@@ -1572,6 +1590,7 @@ mod pt_scene_tests {
         };
         RenderSnapshot {
             time_s: 0.0,
+            compute_graphs: Vec::new(),
             meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
             textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             camera: CameraSnapshot {

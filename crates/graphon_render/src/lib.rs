@@ -39,6 +39,7 @@ pub mod passes {
     pub mod shadow_taa;
     pub mod sky;
     pub mod gtao;
+    pub mod sg_compute;
     pub mod ssr;
     pub mod taa;
     pub mod volumetric_fog;

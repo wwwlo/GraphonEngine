@@ -80,6 +80,8 @@ pub const MESH_WGSL: &str = include_str!("../../../shaders/mesh.wgsl");
 pub const GLASS_WGSL: &str = include_str!("../../../shaders/glass.wgsl");
 /// Шаблон пост-пасса (графы [`SgKind::Post`], SG4).
 pub const POST_WGSL: &str = include_str!("../../../shaders/post_graph.wgsl");
+/// Шаблон compute-пасса (графы [`SgKind::Compute`], SG15).
+pub const COMPUTE_WGSL: &str = include_str!("../../../shaders/compute_graph.wgsl");
 
 /// Шаблон под класс графа: исходник + имена финальных переменных,
 /// которые блок обязан определить (их читает код после маркеров).
@@ -99,6 +101,7 @@ pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
         ),
         SgKind::Glass => (GLASS_WGSL, &["sg_glass_color"]),
         SgKind::Post => (POST_WGSL, &["sg_color"]),
+        SgKind::Compute => (COMPUTE_WGSL, &["sg_color"]),
     }
 }
 
@@ -188,6 +191,8 @@ pub enum SgKind {
     Glass,
     /// Пост-эффект на весь экран (этап SG4, резерв).
     Post,
+    /// Compute-пасс на весь экран (SG15): стек сцены, пинг-понг chain.
+    Compute,
 }
 
 /// Операция свёртки узла [`SgNodeKind::Loop`] (SG12).
@@ -529,6 +534,14 @@ pub enum SgNodeKind {
     AmbientGround,
     /// Позиция камеры (frame.camera_pos.xyz).
     CameraPos,
+    /// Тангенс половины вертикального FOV (frame.fog.z) — реконструкции
+    /// и перевод пикселя в метры (GTAO, SG15d).
+    FovTan,
+    /// Аспект кадра (frame.misc.z).
+    CameraAspect,
+    /// Линеаризация сырой глубины — linear_depth() (SG15d, compute-ноды
+    /// загружают глубину по пикселю без линеаризации).
+    LinearDepth,
     /// Число точечных огней кадра (frame.params.w) — счётчик для узла Loop.
     NumPointLights,
     /// Точечный огонь по индексу (тело Loop): выходы pos (vec3), radius,
@@ -574,6 +587,20 @@ pub enum SgNodeKind {
     /// Виньетка пост-стека — apply_vignette(color, uv): параметры
     /// post.vignette (единые с композитом).
     Vignette,
+
+    // ── Compute (SG15b): чтения фиксированных биндингов compute-шаблона ──
+    /// Пиксель вызова: vec2f(gid.xy).
+    PixelCoord,
+    /// Сырая глубина по пикселю: textureLoad(g_depth, vec2i(pix), 0).
+    DepthLoad,
+    /// GBuffer1 по пикселю: выходы — нормаль (view, vec3) и шероховатость.
+    Gbuffer1Load,
+    /// Пирамида глубин по пикселю и уровню мипа (сырое значение).
+    PyramidLoad,
+    /// Число уровней пирамиды глубин.
+    TextureLevels,
+    /// Вход цепочки стека compute-графов: textureLoad(chain_in, …) → vec4.
+    ChainLoad,
 
     // ── Циклы (SG12) ──
     /// Цикл-свёртка (аналог Unigine Loop): count итераций, аккумулятор
@@ -630,6 +657,8 @@ pub enum SgNodeKind {
     GlassOutput,
     /// Цвет кадра после эффекта (SG4).
     PostOutput,
+    /// Результат compute-графа (SG15): vec4 пишется в chain_out по gid.
+    ComputeOutput,
 }
 
 /// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
@@ -663,6 +692,15 @@ impl SgNodeKind {
             SgNodeKind::SampleTextureLevel => "Цвет кадра (LOD)",
             SgNodeKind::TextureLoad => "Глубина (сырая)",
             SgNodeKind::TextureDimensions => "Размер кадра",
+            SgNodeKind::PixelCoord => "Пиксель (gid)",
+            SgNodeKind::FovTan => "Tan FOV",
+            SgNodeKind::CameraAspect => "Аспект кадра",
+            SgNodeKind::LinearDepth => "Глубина (линеаризация)",
+            SgNodeKind::DepthLoad => "Глубина (пиксель)",
+            SgNodeKind::Gbuffer1Load => "GBuffer1 (нормаль)",
+            SgNodeKind::PyramidLoad => "Пирамида глубин",
+            SgNodeKind::TextureLevels => "Уровни пирамиды",
+            SgNodeKind::ChainLoad => "Вход цепочки",
             SgNodeKind::ConstantScalar { .. } => "Число",
             SgNodeKind::ConstantColor { .. } => "Цвет",
             SgNodeKind::ConstantVec2 { .. } => "Vec2",
@@ -756,6 +794,7 @@ impl SgNodeKind {
             SgNodeKind::SurfaceOutput => "Поверхность (выход)",
             SgNodeKind::GlassOutput => "Стекло (выход)",
             SgNodeKind::PostOutput => "Пост (выход)",
+            SgNodeKind::ComputeOutput => "Compute (выход)",
         }
     }
 
@@ -796,6 +835,20 @@ impl SgNodeKind {
                 default: "in.uv",
             }],
             // TextureDimensions — без входов (размер scene_color).
+            // Compute (SG15b): пиксельные входы — f32-vec2, конверсия vec2i
+            // внутри ноды; дефолт — пиксель вызова (валиден в cs_main).
+            SgNodeKind::DepthLoad | SgNodeKind::Gbuffer1Load | SgNodeKind::ChainLoad => &[
+                SgPort { name: "pix", ty: SgType::Vec2, default: "vec2f(gid.xy)" },
+            ],
+            SgNodeKind::PyramidLoad => &[
+                SgPort { name: "pix", ty: SgType::Vec2, default: "vec2f(gid.xy)" },
+                SgPort { name: "level", ty: SgType::Scalar, default: "0.0" },
+            ],
+            SgNodeKind::LinearDepth => &[SgPort {
+                name: "depth",
+                ty: SgType::Scalar,
+                default: "0.0",
+            }],
             SgNodeKind::Add
             | SgNodeKind::Subtract
             | SgNodeKind::Multiply
@@ -1041,6 +1094,11 @@ impl SgNodeKind {
                 ty: SgType::Vec3,
                 default: "textureSampleLevel(scene_color, linear_sampler, in.uv, 0.0).rgb",
             }],
+            SgNodeKind::ComputeOutput => &[SgPort {
+                name: "color",
+                ty: SgType::Vec4,
+                default: "vec4f(1.0)",
+            }],
             _ => &[],
         }
     }
@@ -1064,6 +1122,15 @@ impl SgNodeKind {
             SgNodeKind::SampleTextureLevel => &[SgType::Vec3],
             SgNodeKind::TextureLoad => &[SgType::Scalar],
             SgNodeKind::TextureDimensions => &[SgType::Vec2],
+            SgNodeKind::PixelCoord => &[SgType::Vec2],
+            SgNodeKind::DepthLoad => &[SgType::Scalar],
+            SgNodeKind::Gbuffer1Load => &[SgType::Vec3, SgType::Scalar],
+            SgNodeKind::PyramidLoad => &[SgType::Scalar],
+            SgNodeKind::TextureLevels => &[SgType::Scalar],
+            SgNodeKind::FovTan | SgNodeKind::CameraAspect | SgNodeKind::LinearDepth => {
+                &[SgType::Scalar]
+            }
+            SgNodeKind::ChainLoad => &[SgType::Vec4],
             SgNodeKind::SplitVec2 => &[SgType::Scalar, SgType::Scalar],
             SgNodeKind::SplitVec3 => &[SgType::Scalar, SgType::Scalar, SgType::Scalar],
             SgNodeKind::SplitVec4 => &[
@@ -1086,6 +1153,7 @@ impl SgNodeKind {
             // Хелперы движка (SG13e): типы зафиксированы сигнатурами
             // функций common.wgsl.
             SgNodeKind::WorldFromDepth
+            | SgNodeKind::ViewFromDepth
             | SgNodeKind::SkyRadiance
             | SgNodeKind::OctDecode
             | SgNodeKind::OctNormalWorld
@@ -1118,6 +1186,7 @@ impl SgNodeKind {
             SgNodeKind::SurfaceOutput => &[],
             SgNodeKind::GlassOutput => &[],
             SgNodeKind::PostOutput => &[],
+            SgNodeKind::ComputeOutput => &[],
             // Арифметика и унарные — полиморфные, тип выводится при генерации.
             _ => &[SgType::Scalar],
         }
@@ -1134,6 +1203,55 @@ impl SgNodeKind {
         }
     }
 
+    /// Нода доступна только во фрагментных классах (SG15): compute-шаблон
+    /// не биндит `in.*`/`object`/материальный массив/scene_color/огни и
+    /// не допускает производных (textureSample, dpdx — запрещены WGSL
+    /// в compute-стадии).
+    pub fn fragment_only(&self) -> bool {
+        matches!(
+            self,
+            SgNodeKind::Uv
+                | SgNodeKind::WorldPos
+                | SgNodeKind::Normal
+                | SgNodeKind::ObjectAlbedo
+                | SgNodeKind::ObjectRoughness
+                | SgNodeKind::ObjectMetalness
+                | SgNodeKind::ObjectEmissive
+                | SgNodeKind::SampleTexture
+                | SgNodeKind::ConstantTexture { .. }
+                | SgNodeKind::BakedTexture { .. }
+                | SgNodeKind::SampleNormal
+                | SgNodeKind::ParamTexture { .. }
+                | SgNodeKind::SceneColor
+                | SgNodeKind::SampleTextureLevel
+                | SgNodeKind::NumPointLights
+                | SgNodeKind::PointLightByIndex
+                | SgNodeKind::ShadowAtten
+                | SgNodeKind::TangentNormalToWorld
+                | SgNodeKind::Dpdx
+                | SgNodeKind::Dpdy
+                | SgNodeKind::Fwidth
+                | SgNodeKind::SurfaceOutput
+                | SgNodeKind::GlassOutput
+                | SgNodeKind::PostOutput
+        )
+    }
+
+    /// Нода доступна только в compute-классе (SG15): chain_out пишет
+    /// compute-шаблон, фрагментным его биндинга не достаётся.
+    pub fn compute_only(&self) -> bool {
+        matches!(
+            self,
+            SgNodeKind::ComputeOutput
+                | SgNodeKind::PixelCoord
+                | SgNodeKind::DepthLoad
+                | SgNodeKind::Gbuffer1Load
+                | SgNodeKind::PyramidLoad
+                | SgNodeKind::TextureLevels
+                | SgNodeKind::ChainLoad
+        )
+    }
+
     /// WGSL-выражение ноды с подставленными выражениями входов. `dom` —
     /// доминирующий тип входов (сплат литералов: pow требует совпадения).
     /// Категории — цепочка до первого попадания; ноды, эмитящиеся вне expr
@@ -1142,6 +1260,7 @@ impl SgNodeKind {
     /// таблица статов/params), дают пустую строку.
     fn expr(&self, ins: &[String], out: usize, dom: SgType) -> String {
         self.expr_input(ins, out)
+            .or_else(|| self.expr_compute(ins, out))
             .or_else(|| self.expr_texture(ins, out))
             .or_else(|| self.expr_constant())
             .or_else(|| self.expr_math(ins, dom))
@@ -1162,6 +1281,29 @@ impl SgNodeKind {
             SgNodeKind::ObjectRoughness => "object.params.x".into(),
             SgNodeKind::ObjectMetalness => "object.params.y".into(),
             SgNodeKind::ObjectEmissive => "object.params.z".into(),
+            _ => return None,
+        })
+    }
+
+    /// Compute-ноды (SG15b): textureLoad по фиксированным биндингам
+    /// compute_graph.wgsl. textureSample здесь невозможен (нет производных).
+    fn expr_compute(&self, ins: &[String], out: usize) -> Option<String> {
+        Some(match self {
+            SgNodeKind::PixelCoord => "vec2f(gid.xy)".into(),
+            SgNodeKind::DepthLoad => format!("textureLoad(g_depth, vec2i({}), 0)", ins[0]),
+            SgNodeKind::Gbuffer1Load => {
+                let load = format!("textureLoad(g_normal_rough, vec2i({}), 0)", ins[0]);
+                match out {
+                    0 => format!("{load}.xyz"),
+                    _ => format!("{load}.w"),
+                }
+            }
+            SgNodeKind::PyramidLoad => {
+                let mip = format!("u32(max({}, 0.0))", ins[1]);
+                format!("textureLoad(g_depth_pyramid, vec2i({}), {}).x", ins[0], mip)
+            }
+            SgNodeKind::TextureLevels => "f32(textureNumLevels(g_depth_pyramid))".into(),
+            SgNodeKind::ChainLoad => format!("textureLoad(chain_in, vec2i({}), 0)", ins[0]),
             _ => return None,
         })
     }
@@ -1209,7 +1351,6 @@ impl SgNodeKind {
                 "textureLoad(g_depth, vec2i({} * vec2f(textureDimensions(g_depth))), 0)",
                 ins[0]
             ),
-            SgNodeKind::TextureDimensions => "vec2f(textureDimensions(scene_color))".to_string(),
             SgNodeKind::SceneDepth => format!(
                 "linear_depth(textureLoad(g_depth, vec2i({} * vec2f(textureDimensions(g_depth))), 0))",
                 ins[0]
@@ -1337,6 +1478,8 @@ impl SgNodeKind {
             SgNodeKind::AmbientSky => "frame.ambient_sky.rgb".into(),
             SgNodeKind::AmbientGround => "frame.ambient_ground.rgb".into(),
             SgNodeKind::CameraPos => "frame.camera_pos.xyz".into(),
+            SgNodeKind::FovTan => "frame.fog.z".into(),
+            SgNodeKind::CameraAspect => "frame.misc.z".into(),
             SgNodeKind::NumPointLights => "frame.params.w".into(),
             SgNodeKind::ShadowAtten => format!("sg_custom_shadow({})", ins[0]),
             SgNodeKind::PointLightByIndex => {
@@ -1360,6 +1503,7 @@ impl SgNodeKind {
             SgNodeKind::ProjectToUv => format!("project_to_uv({})", ins[0]),
             SgNodeKind::EdgeFade => format!("edge_fade({}, {})", ins[0], ins[1]),
             SgNodeKind::Hash12 => format!("hash12({})", ins[0]),
+            SgNodeKind::LinearDepth => format!("linear_depth({})", ins[0]),
             SgNodeKind::SkyRadiance => format!("sky_radiance({}, {})", ins[0], ins[1]),
             SgNodeKind::OctDecode => format!("oct_decode({})", ins[0]),
             SgNodeKind::OctNormalWorld => format!("oct_normal_world({})", ins[0]),
@@ -1591,6 +1735,9 @@ pub enum SgError {
     /// Свизл (SG13c): маска не из xyzw / длиннее 4 / компонента за шириной
     /// входа.
     BadSwizzle { node: u64, mask: String, reason: String },
+    /// Нода недоступна в классе графа (SG15): compute-шаблон не биндит
+    /// фрагментные ресурсы (и наоборот), производные в compute запрещены.
+    NodeKindForbidden { node: u64, reason: String },
 }
 
 impl fmt::Display for SgError {
@@ -1630,6 +1777,9 @@ impl fmt::Display for SgError {
             }
             SgError::BadSwizzle { node, mask, reason } => {
                 write!(f, "узел {node}: свизл «{mask}»: {reason}")
+            }
+            SgError::NodeKindForbidden { node, reason } => {
+                write!(f, "узел {node}: {reason}")
             }
         }
     }
@@ -1719,12 +1869,13 @@ fn generate_fragment(
 
 /// Декларация страницы параметров (SG8). Биндинг зависит от класса графа:
 /// Surface — b3 свободный слот bgl_geometry_sg, Glass — b5 bgl_glass_sg,
-/// Post — b4 bgl_sg_post.
+/// Post — b4 bgl_sg_post, Compute — b5 bgl_sg_compute.
 pub(crate) fn sg_params_decls(kind: SgKind) -> String {
     let binding = match kind {
         SgKind::Surface => 3,
         SgKind::Glass => 5,
         SgKind::Post => 4,
+        SgKind::Compute => 5,
     };
     format!(
         "// Параметры шейдер-графа (SG8): страница uniform кадра, индекс \
@@ -1861,6 +2012,9 @@ struct Codegen<'g> {
     /// Имя сэмплера текстур в шаблоне: пост-шаблон биндит свой
     /// linear_sampler (g1b2), surface/glass — общий material_sampler (g0b4).
     sampler: &'static str,
+    /// Класс графа — Compute (SG15): часть нод эмитит по-другому
+    /// (ScreenSize читает глубину, scene_color в шаблоне нет).
+    compute: bool,
     output_id: u64,
 }
 
@@ -1877,8 +2031,13 @@ impl<'g> Codegen<'g> {
         let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
         Self::check_reachable(graph, &nodes, &reachable, &params)?;
 
+        // Сэмплер текстур в шаблоне: пост-шаблон биндит свой linear_sampler
+        // (g1b2), surface/glass — общий material_sampler (g0b4). Compute —
+        // textureSample запрещён, сэмплерных нод нет (fragment_only) — имя
+        // никогда не эмитится.
         let sampler = match graph.kind {
             SgKind::Post => "linear_sampler",
+            SgKind::Compute => "linear_sampler",
             _ => "material_sampler",
         };
         Ok(Codegen {
@@ -1890,6 +2049,7 @@ impl<'g> Codegen<'g> {
             params,
             statics,
             sampler,
+            compute: graph.kind == SgKind::Compute,
             output_id,
         })
     }
@@ -1968,6 +2128,7 @@ impl<'g> Codegen<'g> {
             SgKind::Surface => SgNodeKind::SurfaceOutput,
             SgKind::Glass => SgNodeKind::GlassOutput,
             SgKind::Post => SgNodeKind::PostOutput,
+            SgKind::Compute => SgNodeKind::ComputeOutput,
         };
         let output_id = graph
             .nodes
@@ -2128,7 +2289,21 @@ impl<'g> Codegen<'g> {
         // проверяем сканом достижимого множества. Узлы-параметры (SG8)
         // сверяются с таблицей: имя объявлено, тип совпадает.
         for &id in reachable {
-            match &nodes[&id].kind {
+            let kind = &nodes[&id].kind;
+            // Класс ноды против класса графа (SG15): фрагментные ресурсы
+            // в compute-шаблоне не биндятся и наоборот — ошибка здесь, а
+            // не невнятный текст naga на ровно том же месте.
+            let reason = if graph.kind == SgKind::Compute && kind.fragment_only() {
+                Some("нода недоступна в compute-графе".to_string())
+            } else if graph.kind != SgKind::Compute && kind.compute_only() {
+                Some("нода доступна только в compute-графе".to_string())
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(SgError::NodeKindForbidden { node: id, reason });
+            }
+            match kind {
                 SgNodeKind::ConstantScalar { value } if !value.is_finite() => {
                     return Err(SgError::BadConstant { node: id });
                 }
@@ -2504,6 +2679,15 @@ impl<'g> Codegen<'g> {
         }
         if matches!(&node.kind, SgNodeKind::Loop { .. }) {
             return Ok(String::new());
+        }
+        // Размер кадра (SG13d) — классозависим (SG15): compute-шаблон
+        // не биндит scene_color, размер берём с текстуры глубины.
+        if matches!(&node.kind, SgNodeKind::TextureDimensions) {
+            return Ok(if self.compute {
+                "vec2f(textureDimensions(g_depth))".to_string()
+            } else {
+                "vec2f(textureDimensions(scene_color))".to_string()
+            });
         }
         // Логика (SG13b): булевы входы нельзя сплатить к float, а float-входы
         // сравнений/select — нужно; поэтому эмиссия вручную, вне общего
@@ -3584,6 +3768,165 @@ mod tests {
         assert_eq!(
             norm(&fragment_source(GLASS_WGSL, Some(&gg)).unwrap()),
             norm(include_str!("../tests/golden/glass_min.wgsl"))
+        );
+        let gc = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Compute,
+            name: "golden-compute".into(),
+            params: Vec::new(),
+            nodes: vec![n(1, 0.0, 0.0, SgNodeKind::ComputeOutput)],
+            edges: vec![],
+        };
+        assert_eq!(
+            norm(&fragment_source(COMPUTE_WGSL, Some(&gc)).unwrap()),
+            norm(include_str!("../tests/golden/compute_min.wgsl"))
+        );
+    }
+
+    /// SG15a: пустой compute-граф валиден на шаблоне compute_graph.wgsl,
+    /// дефолт — vec4f(1.0); textureStore читает sg_color после блока.
+    #[test]
+    fn compute_graph_codegen_validates() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Compute,
+            name: "compute".into(),
+            params: Vec::new(),
+            nodes: vec![n(1, 0.0, 0.0, SgNodeKind::ComputeOutput)],
+            edges: vec![],
+        };
+        let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg_color = vec4f(1.0);"));
+        assert!(src.contains("textureStore(chain_out, vec2i(gid.xy), sg_color);"));
+    }
+
+    /// SG15a: фрагментные ноды в compute-графе — NodeKindForbidden
+    /// (не невнятная ошибка naga про отсутствующий in.uv).
+    #[test]
+    fn fragment_node_in_compute_is_forbidden() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Compute,
+            name: "перепутал".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::SampleTexture),
+                n(2, 0.0, 0.0, SgNodeKind::ComputeOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0)],
+        };
+        assert_eq!(
+            fragment_source(COMPUTE_WGSL, Some(&g)).unwrap_err(),
+            SgError::NodeKindForbidden {
+                node: 1,
+                reason: "нода недоступна в compute-графе".into(),
+            }
+        );
+    }
+
+    /// SG15b: compute-ноды эмитят textureLoad по фиксированным биндингам;
+    /// полный модуль валиден (naga). Одна общая нода PixelCoord кормит все
+    /// загрузки — pix-входы совпадают байт-в-байт.
+    #[test]
+    fn compute_nodes_codegen_and_validate() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Compute,
+            name: "compute-ноды".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::PixelCoord),
+                n(2, 0.0, 0.0, SgNodeKind::DepthLoad),
+                n(3, 0.0, 0.0, SgNodeKind::Gbuffer1Load),
+                n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+                n(5, 0.0, 0.0, SgNodeKind::PyramidLoad),
+                n(6, 0.0, 0.0, SgNodeKind::TextureLevels),
+                n(7, 0.0, 0.0, SgNodeKind::ChainLoad),
+                n(8, 0.0, 0.0, SgNodeKind::SplitVec3),
+                n(9, 0.0, 0.0, SgNodeKind::SplitVec4),
+                n(10, 0.0, 0.0, SgNodeKind::CombineVec4),
+                n(12, 0.0, 0.0, SgNodeKind::Multiply),
+                n(13, 0.0, 0.0, SgNodeKind::Multiply),
+                n(11, 0.0, 0.0, SgNodeKind::ComputeOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(1, 0, 3, 0),
+                e(1, 0, 5, 0),
+                e(4, 0, 5, 1), // level
+                e(1, 0, 7, 0),
+                e(3, 0, 8, 0),
+                e(8, 0, 10, 0), // normal.x
+                e(8, 1, 10, 1), // normal.y
+                e(2, 0, 12, 0), // depth × пирамида × уровни — все в достижимые
+                e(5, 0, 12, 1),
+                e(12, 0, 13, 0),
+                e(6, 0, 13, 1),
+                e(13, 0, 10, 2),
+                e(9, 3, 10, 3), // chain.w
+                e(7, 0, 9, 0),
+                e(10, 0, 11, 0),
+            ],
+        };
+        let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg1_0 = vec2f(gid.xy);"));
+        assert!(src.contains("let sg2_0 = textureLoad(g_depth, vec2i(sg1_0), 0);"));
+        assert!(src
+            .contains("let sg3_0 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).xyz;"));
+        assert!(src.contains("let sg3_1 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).w;"));
+        assert!(src.contains(
+            "let sg5_0 = textureLoad(g_depth_pyramid, vec2i(sg1_0), u32(max(1.0, 0.0))).x;"
+        ));
+        assert!(src.contains("let sg6_0 = f32(textureNumLevels(g_depth_pyramid));"));
+        assert!(src.contains("let sg7_0 = textureLoad(chain_in, vec2i(sg1_0), 0);"));
+        // ScreenSize в compute читает глубину, а не scene_color (SG15b).
+        let mut g2 = g.clone();
+        g2.nodes.push(n(14, 0.0, 0.0, SgNodeKind::TextureDimensions));
+        g2.nodes.push(n(15, 0.0, 0.0, SgNodeKind::Multiply));
+        g2.nodes.push(n(16, 0.0, 0.0, SgNodeKind::SplitVec2));
+        g2.edges.push(e(14, 0, 15, 0));
+        g2.edges.push(e(2, 0, 15, 1));
+        g2.edges.push(e(15, 0, 16, 0));
+        g2.edges.push(e(16, 0, 10, 0));
+        g2.edges.remove(e_idx(&g2, 8, 0, 10, 0));
+        let src2 = fragment_source(COMPUTE_WGSL, Some(&g2)).unwrap();
+        validate_wgsl(&src2).unwrap();
+        assert!(
+            src2.contains("let sg14_0 = vec2f(textureDimensions(g_depth));"),
+            "ScreenSize в compute должен читать g_depth"
+        );
+    }
+
+    /// Индекс ребра в тестовом графе (для правки набора рёбер на месте).
+    fn e_idx(g: &ShaderGraph, from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> usize {
+        g.edges
+            .iter()
+            .position(|ed| {
+                ed.from_node == from_node
+                    && ed.from_port == from_port
+                    && ed.to_node == to_node
+                    && ed.to_port == to_port
+            })
+            .unwrap()
+    }
+
+    /// SG15a: выход compute-графа во фрагментном классе не находится —
+    /// та же конфигурационная ошибка, что Surface-выход в post.
+    #[test]
+    fn compute_output_in_surface_is_output_count_error() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "перепутал".into(),
+            params: Vec::new(),
+            nodes: vec![n(1, 0.0, 0.0, SgNodeKind::ComputeOutput)],
+            edges: vec![],
+        };
+        assert_eq!(
+            fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+            SgError::OutputCount { found: 0 }
         );
     }
 

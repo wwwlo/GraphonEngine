@@ -4,11 +4,11 @@
 //! биндингов проходит через этот файл и ловится тестами (лимиты текстур
 //! на стадию wgpu считает по ЛЕЙАУТУ — ловушка SG12).
 
-use super::{
-    DECAL_UNIFORM_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE,
-    INSTANCE_RECORD_SIZE, LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_VP_SIZE,
-};
 use super::gbuffer_spec;
+use super::{
+    DECAL_UNIFORM_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE, INSTANCE_RECORD_SIZE,
+    LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_VP_SIZE,
+};
 use wgpu::{
     BindGroupLayoutEntry, BindingType, BufferBindingType, BufferSize, SamplerBindingType,
     TextureFormat, TextureSampleType, TextureViewDimension,
@@ -355,9 +355,7 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
 }
 /// `bgl sky` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_sky_entries() -> Vec<BindGroupLayoutEntry> {
-    vec![
-        depth_tex_entry(0),
-    ]
+    vec![depth_tex_entry(0)]
 }
 /// `bgl depth pyramid (seed)` — сид уровня 0: главная глубина → storage.
 pub(super) fn bgl_depth_pyramid_seed_entries() -> Vec<BindGroupLayoutEntry> {
@@ -562,6 +560,42 @@ pub(super) fn bgl_gtao_denoise_entries() -> Vec<BindGroupLayoutEntry> {
         },
     ]
 }
+/// `bgl sg compute` — группа(1) compute-графов (SG15): входы шаблона
+/// compute_graph.wgsl. chain_in/chain_out — пинг-понг стека сцены
+/// (пермуutation двух бинд-групп, как у post_group(0|1)); последний граф
+/// стека пишет в view rt.ssao. Все чтения textureLoad — non-filterable.
+pub(super) fn bgl_sg_compute_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        depth_tex_compute_entry(0),
+        compute_tex_entry(1, false),
+        compute_tex_entry(2, false),
+        compute_tex_entry(3, false),
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: TextureFormat::Rgba8Unorm,
+                view_dimension: TextureViewDimension::D2,
+            },
+            count: None,
+        },
+        // Страница параметров (SG8): динамический offset по номеру записи
+        // стека — общий буфер graph_params_buffer.
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(
+                    crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4,
+                ),
+            },
+            count: None,
+        },
+    ]
+}
 /// `bgl taa` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_taa_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
@@ -649,8 +683,7 @@ pub(super) fn bgl_flares_entries() -> Vec<BindGroupLayoutEntry> {
 }
 /// `bgl decal` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
-    vec![
-        BindGroupLayoutEntry {
+    vec![BindGroupLayoutEntry {
         binding: 0,
         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
         ty: BindingType::Buffer {
@@ -659,8 +692,7 @@ pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
             min_binding_size: BufferSize::new(DECAL_UNIFORM_SIZE),
         },
         count: None,
-    },
-    ]
+    }]
 }
 /// `bgl fog scatter` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
@@ -758,9 +790,7 @@ pub(super) fn bgl_easu_entries() -> Vec<BindGroupLayoutEntry> {
 }
 /// `bgl rcas` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_rcas_entries() -> Vec<BindGroupLayoutEntry> {
-    vec![
-        color_tex_entry(0, true),
-    ]
+    vec![color_tex_entry(0, true)]
 }
 /// `bgl shadow march` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_shadow_march_entries() -> Vec<BindGroupLayoutEntry> {
@@ -1233,6 +1263,7 @@ mod tests {
             "bgl_sg_post" => bgl_sg_post_entries(),
             "bgl_gtao_main" => bgl_gtao_main_entries(),
             "bgl_gtao_denoise" => bgl_gtao_denoise_entries(),
+            "bgl_sg_compute" => bgl_sg_compute_entries(),
             "bgl_taa" => bgl_taa_entries(),
             "bgl_bloom" => bgl_bloom_entries(),
             "bgl_exposure" => bgl_exposure_entries(),
@@ -1279,6 +1310,7 @@ mod tests {
         ("bgl_sg_post", 5),
         ("bgl_gtao_main", 4),
         ("bgl_gtao_denoise", 3),
+        ("bgl_sg_compute", 6),
         ("bgl_taa", 5),
         ("bgl_bloom", 3),
         ("bgl_exposure", 3),
@@ -1361,7 +1393,11 @@ mod tests {
         ] {
             let e = &bgl_frame_entries()[binding];
             match e.ty {
-                BindingType::Buffer { ty: BufferBindingType::Uniform, min_binding_size, .. } => {
+                BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    min_binding_size,
+                    ..
+                } => {
                     assert_eq!(
                         min_binding_size.unwrap().get(),
                         size,
@@ -1409,7 +1445,10 @@ mod tests {
         assert!(
             bgl_frame_entries().iter().all(|e| !matches!(
                 e.ty,
-                BindingType::Texture { sample_type: TextureSampleType::Depth, .. }
+                BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    ..
+                }
             )),
             "bgl_frame не должен декларировать depth-атлас"
         );
@@ -1421,7 +1460,11 @@ mod tests {
     fn vertex_storage_is_read_only() {
         for (name, _) in EXPECTED_COUNTS {
             for e in entries(name) {
-                if let BindingType::Buffer { ty: BufferBindingType::Storage { read_only }, .. } = e.ty {
+                if let BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only },
+                    ..
+                } = e.ty
+                {
                     if e.visibility.contains(ShaderStages::VERTEX) {
                         assert!(read_only, "{name}@{}: vertex-storage на запись", e.binding);
                     }
@@ -1434,8 +1477,12 @@ mod tests {
     #[test]
     fn frame_compute_is_compute_only() {
         for e in bgl_frame_compute_entries() {
-            assert_eq!(e.visibility, ShaderStages::COMPUTE,
-                "bgl_frame_compute@{}: лишняя стадия", e.binding);
+            assert_eq!(
+                e.visibility,
+                ShaderStages::COMPUTE,
+                "bgl_frame_compute@{}: лишняя стадия",
+                e.binding
+            );
         }
     }
 }

@@ -6,6 +6,53 @@
 use super::*;
 
 impl World {
+    /// Стек compute-графов из списка ключей (SG15): загрузка + фильтр по
+    /// классу + кап длины. Непустой стек заменяет built-in GTAO.
+    pub(crate) fn apply_compute_stack(&mut self, keys: &[String]) {
+        use graphon_render::resources::MAX_SG_COMPUTE_STACK;
+        self.compute_graph_uids.clear();
+        self.compute_sg_params.clear();
+        for key in keys {
+            if self.compute_graph_uids.len() >= MAX_SG_COMPUTE_STACK {
+                log::warn!("стек compute-графов: лимит {MAX_SG_COMPUTE_STACK}, «{key}» отброшен");
+                break;
+            }
+            match self.load_shader_graph(key) {
+                Ok(uid) => {
+                    let kind = self.shader_graphs.get(&uid).map(|g| g.kind);
+                    if kind == Some(graphon_render::SgKind::Compute) {
+                        if !self.compute_graph_uids.contains(&uid) {
+                            self.compute_graph_uids.push(uid);
+                        }
+                    } else {
+                        log::warn!("compute-граф «{key}» — не compute ({kind:?}), пропущен");
+                    }
+                }
+                Err(e) => log::warn!("compute-граф «{key}»: {e}"),
+            }
+        }
+    }
+
+    /// Смоук-хук стека (SG15): GRAPHON_COMPUTE_STACK=путь[,путь…] —
+    /// замена built-in GTAO стеком compute-графов (скриншот-сравнения).
+    pub(crate) fn apply_compute_graph_env(&mut self) {
+        let Ok(list) = std::env::var("GRAPHON_COMPUTE_STACK") else {
+            return;
+        };
+        let keys: Vec<String> = list
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| p.to_string())
+            .collect();
+        let before = self.compute_graph_uids.len();
+        self.apply_compute_stack(&keys);
+        log::info!(
+            "GRAPHON_COMPUTE_STACK: +{} compute-графов в стеке",
+            self.compute_graph_uids.len() - before
+        );
+    }
+
     /// Смоук-хук пост-графов (SG4): GRAPHON_POST_GRAPH=путь[,путь…] —
     /// цепочка fullscreen-эффектов до тонмапа. GRAPHON_POST=0 гасит.
     pub(crate) fn apply_post_graph_env(&mut self) {

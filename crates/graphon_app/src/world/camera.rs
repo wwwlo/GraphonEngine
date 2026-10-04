@@ -193,8 +193,6 @@ impl World {
         self.enable_free_camera();
         let dir = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
         self.free_cam_pos += dir * units;
-        // Под землю не ныряем (плоскость односторонняя).
-        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
     }
 
     /// Панорама: сдвиг камеры вбок/вперёд по экрану (ММД-драг, этап 8).
@@ -215,7 +213,6 @@ impl World {
         let dist = (radius * 3.0).max(2.0);
         let dir = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
         self.free_cam_pos = center - dir * dist;
-        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
     }
 
     /// Центр и радиус описывающей сферы инстанса (фокус камеры, подсказка
@@ -266,8 +263,6 @@ impl World {
         if move_dir.length_squared() > 1e-8 {
             self.free_cam_pos += move_dir.normalize() * CAMERA_SPEED * dt;
         }
-        // Под землю не ныряем (плоскость односторонняя).
-        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
     }
 
     /// Дискретный сдвиг камеры ровно на заданные юниты (стрелки фототеста):
@@ -284,7 +279,6 @@ impl World {
         // от наклонного взгляда он вышел бы длиной cos(pitch).
         let right = vec3(-fwd_h.z, 0.0, fwd_h.x);
         self.free_cam_pos += fwd_h * forward_units + right * strafe_units;
-        self.free_cam_pos.y = self.free_cam_pos.y.max(0.25);
     }
 
     /// Камера extract/пробы координат: (глаз, view, proj) — единая точка

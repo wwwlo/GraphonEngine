@@ -62,6 +62,8 @@ pub(crate) enum Command {
     /// Правка пост-цепочки (SG7c): упорядоченные uid до/после (состав и
     /// порядок fullscreen-эффектов до тонмапа).
     PostStack { before: Vec<u64>, after: Vec<u64> },
+    /// Стек compute-графов сцены (SG15): uid в порядке применения.
+    ComputeStack { before: Vec<u64>, after: Vec<u64> },
     /// Оверрайды параметров пост-графа (SG9): карта до/после.
     PostParams {
         uid: u64,
@@ -404,6 +406,10 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             world.post_sg_params.insert(uid, map);
             world.touch();
         }
+        Command::ComputeStack { ref before, ref after } => {
+            world.compute_graph_uids = if undo { before.clone() } else { after.clone() };
+            world.touch();
+        }
         Command::ShaderAssign { idx, before, after } => {
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
             slot.instance.material.shader = if undo { before } else { after };
@@ -656,6 +662,24 @@ impl EditorSession {
     /// Правка пост-цепочки (SG7c): состав и порядок fullscreen-графов.
     /// Один клик — одна команда (слитно с соседней, если это тоже стек —
     /// последовательные правки списка схлопываются в одну).
+    pub fn push_compute_stack(&mut self, world: &mut World, after: Vec<u64>) {
+        let before = world.compute_graph_uids.clone();
+        if before == after {
+            return;
+        }
+        world.compute_graph_uids = after.clone();
+        world.touch();
+        self.merge_push(
+            |c| matches!(c, Command::ComputeStack { .. }),
+            |c| {
+                if let Command::ComputeStack { after: last_after, .. } = c {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::ComputeStack { before: before.clone(), after: after.clone() },
+        );
+    }
+
     pub fn push_post(&mut self, world: &mut World, after: Vec<u64>) {
         let before = world.post_graph_uids.clone();
         if before == after {
@@ -687,6 +711,34 @@ impl EditorSession {
                     log::info!("«{rel}» добавлен в пост-цепочку");
                 } else {
                     log::info!("«{rel}» — не пост-граф ({kind:?}): нужен класс Post");
+                }
+            }
+            Err(e) => log::warn!("{e}"),
+        }
+    }
+
+    /// Добавить .gsg в конец стека compute-графов (SG15; контекст-меню
+    /// тайла). Не compute-граф — отказ с сообщением.
+    pub fn add_compute_graph(&mut self, world: &mut World, rel: &str) {
+        use graphon_render::resources::MAX_SG_COMPUTE_STACK;
+        match world.load_shader_graph(rel) {
+            Ok(uid) => {
+                let kind = world.shader_graphs.get(&uid).map(|g| g.kind);
+                if kind == Some(graphon_render::SgKind::Compute) {
+                    if world.compute_graph_uids.contains(&uid) {
+                        log::info!("«{rel}» уже в стеке compute");
+                        return;
+                    }
+                    if world.compute_graph_uids.len() >= MAX_SG_COMPUTE_STACK {
+                        log::info!("стек compute полон ({MAX_SG_COMPUTE_STACK})");
+                        return;
+                    }
+                    let mut after = world.compute_graph_uids.clone();
+                    after.push(uid);
+                    self.push_compute_stack(world, after);
+                    log::info!("«{rel}» добавлен в стек compute");
+                } else {
+                    log::info!("«{rel}» — не compute-граф ({kind:?}): нужен класс Compute");
                 }
             }
             Err(e) => log::warn!("{e}"),

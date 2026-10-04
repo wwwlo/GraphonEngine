@@ -243,6 +243,32 @@ fn demo_toon() -> ShaderGraph {
     }
 }
 
+/// Демо compute-граф (SG15): пульс серого по всему экрану — дымовая
+/// проверка стека (кадр реально пересчитывается каждый тик).
+fn demo_compute() -> ShaderGraph {
+    ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Compute,
+        name: "Демо-compute: пульс серого".into(),
+        params: Vec::new(),
+        nodes: vec![
+            n(1, 60.0, 60.0, SgNodeKind::Time),
+            n(2, 220.0, 60.0, SgNodeKind::Sin),
+            n(3, 380.0, 60.0, SgNodeKind::Abs),
+            n(4, 540.0, 60.0, SgNodeKind::Multiply),
+            n(5, 540.0, 200.0, SgNodeKind::ConstantScalar { value: 0.5 }),
+            n(6, 720.0, 60.0, SgNodeKind::ComputeOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(2, 0, 3, 0),
+            e(3, 0, 4, 0),
+            e(5, 0, 4, 1),
+            e(4, 0, 6, 0),
+        ],
+    }
+}
+
 fn main() {
     // GRAPHON_SG_WGSL=путь.gsg — напечатать сгенерированный WGSL графа
     // (отладка кодогенерации без запуска рендера) и выйти.
@@ -262,6 +288,7 @@ fn main() {
         ("demo_glass.gsg", demo_glass()),
         ("demo_post.gsg", demo_post()),
         ("demo_toon.gsg", demo_toon()),
+        ("demo_compute.gsg", demo_compute()),
     ];
     match std::env::args().nth(1) {
         None => {

@@ -54,6 +54,11 @@ pub struct SceneData {
     pub post_graphs: Vec<String>,
     /// Оверрайды параметров пост-графов (SG9): ключ .gsg → карта значений.
     pub post_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
+    /// Стек compute-графов (SG15): ключи .gsg (класс Compute) в порядке
+    /// применения; непустой стек заменяет built-in GTAO. Пустой — GTAO.
+    pub compute_graphs: Vec<String>,
+    /// Оверрайды параметров compute-графов (SG9): ключ .gsg → карта значений.
+    pub compute_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
     /// Предупреждения последнего from_ges (uid-подмены, дубли id, ноды
     /// без разделов…) — редактор показывает сводкой после загрузки.
     /// Заполняется только из файла: from_world/demo начинают с пустой.
@@ -376,6 +381,13 @@ pub struct GesSettings {
     /// Пустая не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub post_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
+    /// Стек compute-графов (SG15): упорядоченные ссылки на .gsg (класс
+    /// Compute). Пустой не пишется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compute_graphs: Vec<GesRef>,
+    /// Оверрайды параметров compute-графов (SG9): rel-путь → карта значений.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compute_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
 }
 
 /// Туман сцены: плотность у земли (высотный спад — константа рендера).

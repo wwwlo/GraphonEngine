@@ -491,6 +491,18 @@ impl SceneData {
                         (k.strip_prefix("assets/").unwrap_or(k).to_string(), v.clone())
                     })
                     .collect(),
+                compute_graphs: self
+                    .compute_graphs
+                    .iter()
+                    .map(|k| asset_ref(k, assets))
+                    .collect(),
+                compute_params: self
+                    .compute_params
+                    .iter()
+                    .map(|(k, v)| {
+                        (k.strip_prefix("assets/").unwrap_or(k).to_string(), v.clone())
+                    })
+                    .collect(),
             },
             nodes,
         }
@@ -537,11 +549,24 @@ impl SceneData {
                 .iter()
                 .map(|(k, v)| (asset_key(assets, &GesRef { uid: 0, path: k.clone() }), v.clone()))
                 .collect(),
+            compute_graphs: Vec::new(),
+            compute_params: doc
+                .settings
+                .compute_params
+                .iter()
+                .map(|(k, v)| (asset_key(assets, &GesRef { uid: 0, path: k.clone() }), v.clone()))
+                .collect(),
             warnings: version_warn.into_iter().collect(),
         };
         out.post_graphs = doc
             .settings
             .post_graphs
+            .iter()
+            .map(|r| asset_key_into(assets, r, &mut out.warnings))
+            .collect();
+        out.compute_graphs = doc
+            .settings
+            .compute_graphs
             .iter()
             .map(|r| asset_key_into(assets, r, &mut out.warnings))
             .collect();
@@ -1234,6 +1259,8 @@ impl SceneData {
             exposure: 1.0,
             post_graphs: Vec::new(),
             post_params: BTreeMap::new(),
+            compute_graphs: Vec::new(),
+            compute_params: BTreeMap::new(),
             warnings: Vec::new(),
         };
         let mut used = HashSet::new();

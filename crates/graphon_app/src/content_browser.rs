@@ -1377,7 +1377,16 @@ fn entry_tiles(
                 None => world.load_shader_graph(&rel).ok(),
             };
             let key = uid.map(|u| format!("sgpreview:{u}"));
-            let preview_id = match (uid, key.as_deref()) {
+            // Compute-графы (SG15) без материал-шара: их результат — кадр
+            // AO, шар его не представляет; тайл рисует иконку графа.
+            let previewable = uid
+                .and_then(|u| world.shader_graphs.get(&u))
+                .map(|gr| gr.kind)
+                != Some(graphon_render::SgKind::Compute);
+            let preview_id = if !previewable {
+                None
+            } else {
+                match (uid, key.as_deref()) {
                 (Some(u), Some(k)) => {
                     if let Some(handle) = session.browser.thumbs.get(k) {
                         Some((handle.id(), handle.size()[0] as f32, handle.size()[1] as f32))
@@ -1417,6 +1426,7 @@ fn entry_tiles(
                     }
                 }
                 _ => None,
+                }
             };
             let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| {
                 match preview_id {
@@ -2456,6 +2466,17 @@ fn asset_context_menu(
         }
         if ui.button("🔗 Используется в…").clicked() {
             session.browser.params_open = true;
+            ui.close();
+        }
+        // Стек compute-графов (SG15): .gsg класса Compute заменяет
+        // built-in GTAO (порядок стека — правкой .ges).
+        if kind == AssetKind::ShaderGraph
+            && ui
+                .button("В стек compute (AO)")
+                .on_hover_text("Добавить .gsg в стек compute-графов сцены (замена built-in GTAO; undo — Ctrl+Z)")
+                .clicked()
+        {
+            session.add_compute_graph(world, rel);
             ui.close();
         }
         // Пост-цепочка (SG7c): .gsg класса Post — в fullscreen-стек сцены.

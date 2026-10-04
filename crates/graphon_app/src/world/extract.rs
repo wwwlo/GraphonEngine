@@ -165,6 +165,10 @@ impl World {
         let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
             (*uid, self.post_sg_params.get(uid).cloned().unwrap_or_default())
         }));
+        // Стек compute-графов (SG15): страницы — сразу за пост-цепочкой.
+        let compute_entries = self.sg_frame_entries(self.compute_graph_uids.iter().map(|uid| {
+            (*uid, self.compute_sg_params.get(uid).cloned().unwrap_or_default())
+        }));
 
         RenderSnapshot {
             time_s: self.time_s,
@@ -269,6 +273,7 @@ impl World {
             // Пост-цепочка (SG4): страницы тоже запечены — пост-графам
             // текстуры и параметры тоже доступны.
             post_graphs: post_entries,
+            compute_graphs: compute_entries,
         }
     }
 }

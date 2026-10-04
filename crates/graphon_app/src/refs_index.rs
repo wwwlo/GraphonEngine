@@ -60,6 +60,12 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
+            // Пост-цепочка и стек compute-графов (SG15): тоже ссылки на .gsg.
+            for key in scene.post_graphs.iter().chain(scene.compute_graphs.iter()) {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
             for key in scene.audio_buffer_refs() {
                 if let Some(asset) = asset_rel_from_key(key) {
                     uses.push(asset);

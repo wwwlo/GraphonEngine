@@ -522,7 +522,18 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         ui.label(egui::RichText::new("Добавить ноду").small());
         let next_id = snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
         let mut spawn: Option<SgNodeKind> = None;
+        // Ноды чужого класса не предлагаются (SG15): compute-шаблон не
+        // биндит фрагментные ресурсы и наоборот.
+        let panel_kind = self.kind;
         let pick = |ui: &mut egui::Ui, k: SgNodeKind| -> Option<SgNodeKind> {
+            let allowed = if panel_kind == SgKind::Compute {
+                !k.fragment_only()
+            } else {
+                !k.compute_only()
+            };
+            if !allowed {
+                return None;
+            }
             ui.button(k.title()).clicked().then_some(k)
         };
         ui.menu_button("Входы", |ui| {
@@ -551,6 +562,24 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::SceneDepth,
                 SgNodeKind::TextureLoad,
                 SgNodeKind::TextureDimensions,
+                SgNodeKind::LinearDepth,
+            ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        // Compute-ноды (SG15b): чтения фиксированных биндингов
+        // compute_graph.wgsl — предлагаются только compute-графу
+        // (фильтр в pick), категория дублирует это в названии.
+        ui.menu_button("Compute", |ui| {
+            for k in [
+                SgNodeKind::PixelCoord,
+                SgNodeKind::DepthLoad,
+                SgNodeKind::Gbuffer1Load,
+                SgNodeKind::PyramidLoad,
+                SgNodeKind::TextureLevels,
+                SgNodeKind::ChainLoad,
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -689,6 +718,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::AmbientSky,
                 SgNodeKind::AmbientGround,
                 SgNodeKind::CameraPos,
+                SgNodeKind::FovTan,
+                SgNodeKind::CameraAspect,
                 SgNodeKind::NumPointLights,
                 SgNodeKind::PointLightByIndex,
                 SgNodeKind::ShadowAtten,
@@ -744,6 +775,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             SgKind::Surface => SgNodeKind::SurfaceOutput,
             SgKind::Glass => SgNodeKind::GlassOutput,
             SgKind::Post => SgNodeKind::PostOutput,
+            SgKind::Compute => SgNodeKind::ComputeOutput,
         };
         if let Some(k) = pick(ui, out_kind) {
             spawn = Some(k);

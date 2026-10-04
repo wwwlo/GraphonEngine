@@ -231,6 +231,8 @@ impl World {
             shader_graph_paths: HashMap::new(),
             post_graph_uids: Vec::new(),
             post_sg_params: HashMap::new(),
+            compute_graph_uids: Vec::new(),
+            compute_sg_params: HashMap::new(),
             warned_sg_textures: std::cell::RefCell::new(std::collections::HashSet::new()),
             sg_param_cache: std::cell::RefCell::new(HashMap::new()),
             particle_frame: crate::particles::ParticleFrame::default(),
@@ -345,6 +347,15 @@ impl World {
                 world.post_sg_params.insert(uid, params.clone());
             } else {
                 log::warn!("пост-параметры «{key}»: граф не в цепочке");
+            }
+        }
+        // Стек compute-графов (SG15) и его параметры.
+        world.apply_compute_stack(&scene.compute_graphs);
+        for (key, params) in &scene.compute_params {
+            if let Some(uid) = world.shader_uid_of(key) {
+                world.compute_sg_params.insert(uid, params.clone());
+            } else {
+                log::warn!("compute-параметры «{key}»: граф не в стеке");
             }
         }
         world.recompute_hierarchy();

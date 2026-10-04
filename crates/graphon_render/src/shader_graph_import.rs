@@ -125,7 +125,7 @@ fn prefix_with_shadow(prefix: &str) -> String {
 }
 
 fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
-    for kind in [SgKind::Surface, SgKind::Glass, SgKind::Post] {
+    for kind in [SgKind::Surface, SgKind::Glass, SgKind::Post, SgKind::Compute] {
         let (tpl, _) = shader_graph::template_for(kind);
         let tpl = tpl.replace("\r\n", "\n");
         let (Some(b), Some(e)) = (tpl.find(SG_BEGIN), tpl.find(SG_END)) else {
@@ -528,6 +528,7 @@ enum PortVal {
     Edge(u64, u32),
     ConstScalar(f32),
     ConstColor([f32; 3]),
+    ConstVec2([f32; 2]),
     /// Не подключён — регенерация возьмёт дефолт порта.
     Free,
     /// Не подключён, но выражение отличается от статического дефолта —
@@ -671,6 +672,25 @@ impl BlockParse {
                     return Ok(PortVal::Override(s.clone()));
                 }
                 Ok(PortVal::ConstScalar(v))
+            }
+            // vec2f(a, b) из литералов — константа-нода (SG15): внутри
+            // бинарных выражений иначе типизируется скаляром и сплатится
+            // дважды (vec2f(vec2f(...))) — round-trip расходится.
+            Rhs::Ctor(name, args) if name == "vec2f" && args.len() == 2 => {
+                let mut c = [0.0f32; 2];
+                for (i, a) in args.iter().enumerate() {
+                    let Rhs::Lit(t) = a else {
+                        return self.err(format!(
+                            "вектор из не-литералов «{}» — собери нодой",
+                            r.render()
+                        ));
+                    };
+                    c[i] = t.parse().unwrap_or(0.0);
+                    if fmt_f32(c[i]) != *t {
+                        return self.err(format!("неканонический литерал «{t}»"));
+                    }
+                }
+                Ok(PortVal::ConstVec2(c))
             }
             Rhs::Ctor(name, args) if name == "vec3f" && args.len() == 3 => {
                 let mut c = [0.0f32; 3];
@@ -938,6 +958,7 @@ impl BlockParse {
             SgKind::Surface => SgNodeKind::SurfaceOutput,
             SgKind::Glass => SgNodeKind::GlassOutput,
             SgKind::Post => SgNodeKind::PostOutput,
+            SgKind::Compute => SgNodeKind::ComputeOutput,
         };
         let mut nodes = std::mem::take(&mut self.nodes);
         let output_id = nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1;
@@ -990,6 +1011,7 @@ impl BlockParse {
                     }
                     PortVal::ConstScalar(v) => (SgNodeKind::ConstantScalar { value: *v }, 0),
                     PortVal::ConstColor(c) => (SgNodeKind::ConstantColor { value: *c }, 0),
+                    PortVal::ConstVec2(c) => (SgNodeKind::ConstantVec2 { value: *c }, 0),
                     PortVal::Override(expr) => {
                         if let Some(port) = kind.inputs().get(pi) {
                             node_defaults
@@ -1175,7 +1197,9 @@ fn unwrap_to<'a>(r: &'a Rhs, width: u8, is_bool: bool) -> &'a Rhs {
 }
 
 fn dom_of(im: &BlockParse, ops: &[&Rhs]) -> Ty {
-    let (mut b, mut w) = (false, 1u8);
+    // b — «все операнды булевы»: нейтральный элемент AND, не false
+    // (иначе && всегда «над не-булевыми» — до SG15 And не импортировался).
+    let (mut b, mut w) = (true, 1u8);
     for op in ops {
         let (ob, ow) = im.slot_ty(op);
         b &= ob;
@@ -1214,6 +1238,8 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             "frame.ambient_sky.rgb" => (SgNodeKind::AmbientSky, 3),
             "frame.ambient_ground.rgb" => (SgNodeKind::AmbientGround, 3),
             "frame.camera_pos.xyz" => (SgNodeKind::CameraPos, 3),
+            "frame.fog.z" => (SgNodeKind::FovTan, 1),
+            "frame.misc.z" => (SgNodeKind::CameraAspect, 1),
             "frame.params.w" => (SgNodeKind::NumPointLights, 1),
             _ => return im.err(s.clone()),
         };
@@ -1261,6 +1287,36 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                     out_ty: (false, 3),
                 });
             }
+            // Compute-ноды (SG15b): textureLoad по пикселю с компонентой.
+            if name == "textureLoad" && args.len() == 3 {
+                if args[0].render() == "g_normal_rough" {
+                    let out_port = match mask.as_str() {
+                        "xyz" => 0u32,
+                        "w" => 1,
+                        _ => return im.err(format!("свизл «{mask}» у GBuffer1")),
+                    };
+                    let Some(pix) = pixel_arg(args) else { return im.err(r.render()) };
+                    let pix = im.bind_slot(pix, "vec2f(gid.xy)", false)?;
+                    return Ok(Matched {
+                        kind: SgNodeKind::Gbuffer1Load,
+                        in_ports: vec![pix],
+                        out_port,
+                        out_ty: if out_port == 0 { (false, 3) } else { (false, 1) },
+                    });
+                }
+                if args[0].render() == "g_depth_pyramid" && mask == "x" {
+                    let Some(pix) = pixel_arg(args) else { return im.err(r.render()) };
+                    let pix = im.bind_slot(pix, "vec2f(gid.xy)", false)?;
+                    let Some(level) = pyramid_level(args) else { return im.err(r.render()) };
+                    let level = im.bind_slot(&level, "0.0", false)?;
+                    return Ok(Matched {
+                        kind: SgNodeKind::PyramidLoad,
+                        in_ports: vec![pix, level],
+                        out_port: 0,
+                        out_ty: (false, 1),
+                    });
+                }
+            }
         }
         if let Rhs::Ref(n, p) = &**e {
             let (rn, rp) = im.resolve(*n, *p);
@@ -1285,6 +1341,16 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
     }
     // Глубина и её сырая загрузка.
     if let Rhs::Call(name, args) = r {
+        // Линеаризация готового значения (SG15d) — не загрузка по uv.
+        if name == "linear_depth" && args.len() == 1 && depth_load_uv(&args[0]).is_none() {
+            let d = im.bind_slot(&args[0], "0.0", false)?;
+            return Ok(Matched {
+                kind: SgNodeKind::LinearDepth,
+                in_ports: vec![d],
+                out_port: 0,
+                out_ty: (false, 1),
+            });
+        }
         if name == "linear_depth" && args.len() == 1 {
             if let Some(uv) = depth_load_uv(&args[0]) {
                 let uvv = im.bind_slot(&uv, "in.uv", false)?;
@@ -1306,6 +1372,33 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                     out_ty: (false, 1),
                 });
             }
+            // Compute (SG15b): сырая глубина и вход цепочки — по пикселю.
+            if args[2].render() == "0" {
+                let (kind, w) = match args[0].render().as_str() {
+                    "g_depth" => (SgNodeKind::DepthLoad, 1u8),
+                    "chain_in" => (SgNodeKind::ChainLoad, 4),
+                    _ => return im.err(r.render()),
+                };
+                let Some(pix) = pixel_arg(args) else { return im.err(r.render()) };
+                let pix = im.bind_slot(pix, "vec2f(gid.xy)", false)?;
+                return Ok(Matched { kind, in_ports: vec![pix], out_port: 0, out_ty: (false, w) });
+            }
+        }
+        // Число уровней пирамиды (SG15b).
+        if name == "f32" && args.len() == 1 {
+            if let Rhs::Call(n2, a2) = &args[0] {
+                if n2 == "textureNumLevels"
+                    && a2.len() == 1
+                    && a2[0].render() == "g_depth_pyramid"
+                {
+                    return Ok(Matched {
+                        kind: SgNodeKind::TextureLevels,
+                        in_ports: Vec::new(),
+                        out_port: 0,
+                        out_ty: (false, 1),
+                    });
+                }
+            }
         }
     }
     // Размер кадра и сборка векторов.
@@ -1320,6 +1413,26 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                         out_ty: (false, 2),
                     });
                 }
+            }
+            // Размер кадра в compute (SG15b): размер с текстуры глубины.
+            if let Rhs::Call(c, ca) = &args[0] {
+                if c == "textureDimensions" && ca.len() == 1 && ca[0].render() == "g_depth" {
+                    return Ok(Matched {
+                        kind: SgNodeKind::TextureDimensions,
+                        in_ports: Vec::new(),
+                        out_port: 0,
+                        out_ty: (false, 2),
+                    });
+                }
+            }
+            // Пиксель вызова (SG15b): vec2f(gid.xy).
+            if flatten_raw(&args[0]).as_deref() == Some("gid.xy") {
+                return Ok(Matched {
+                    kind: SgNodeKind::PixelCoord,
+                    in_ports: Vec::new(),
+                    out_port: 0,
+                    out_ty: (false, 2),
+                });
             }
             return im.err(r.render());
         }
@@ -1832,6 +1945,25 @@ fn texture_family(
     })
 }
 
+/// vec2i(X) внутри compute-textureLoad (SG15b): X или None.
+fn pixel_arg(load_args: &[Rhs]) -> Option<&Rhs> {
+    let Rhs::Ctor(ct, ca) = &load_args[1] else { return None };
+    (ct == "vec2i" && ca.len() == 1).then(|| &ca[0])
+}
+
+/// Уровень мипа из textureLoad(g_depth_pyramid, vec2i(P), u32(max(L, 0.0))).
+fn pyramid_level(load_args: &[Rhs]) -> Option<Rhs> {
+    let Rhs::Call(n, a) = &load_args[2] else { return None };
+    if n != "u32" || a.len() != 1 {
+        return None;
+    }
+    let Rhs::Call(n2, a2) = &a[0] else { return None };
+    if n2 != "max" || a2.len() != 2 || a2[1].render() != "0.0" {
+        return None;
+    }
+    Some(a2[0].clone())
+}
+
 /// textureLoad(g_depth, vec2i(U · vec2f(textureDimensions(g_depth))), 0) → U.
 fn depth_load_uv(r: &Rhs) -> Option<Rhs> {
     let Rhs::Call(n, load) = r else { return None };
@@ -2084,6 +2216,80 @@ mod tests {
         let _ = SgType::Scalar;
     }
 
+    /// SG15b: compute-граф со всеми compute-нодами — generate → import →
+    /// regenerate (внутри wgsl_to_graph идёт самопроверка verify).
+    #[test]
+    fn round_trip_synthetic_compute_nodes() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Compute,
+            name: "compute-синтетика".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::PixelCoord),
+                n(2, 0.0, 0.0, SgNodeKind::DepthLoad),
+                n(3, 0.0, 0.0, SgNodeKind::Gbuffer1Load),
+                n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+                n(5, 0.0, 0.0, SgNodeKind::PyramidLoad),
+                n(6, 0.0, 0.0, SgNodeKind::TextureLevels),
+                n(7, 0.0, 0.0, SgNodeKind::ChainLoad),
+                n(8, 0.0, 0.0, SgNodeKind::SplitVec3),
+                n(9, 0.0, 0.0, SgNodeKind::SplitVec4),
+                n(10, 0.0, 0.0, SgNodeKind::CombineVec4),
+                n(12, 0.0, 0.0, SgNodeKind::Multiply),
+                n(13, 0.0, 0.0, SgNodeKind::Multiply),
+                n(11, 0.0, 0.0, SgNodeKind::ComputeOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(1, 0, 3, 0),
+                e(1, 0, 5, 0),
+                e(4, 0, 5, 1),
+                e(1, 0, 7, 0),
+                e(3, 0, 8, 0),
+                e(8, 0, 10, 0),
+                e(8, 1, 10, 1),
+                e(2, 0, 12, 0),
+                e(5, 0, 12, 1),
+                e(12, 0, 13, 0),
+                e(6, 0, 13, 1),
+                e(13, 0, 10, 2),
+                e(9, 3, 10, 3),
+                e(7, 0, 9, 0),
+                e(10, 0, 11, 0),
+            ],
+        };
+        let (tpl, _) = shader_graph::template_for(SgKind::Compute);
+        let src = fragment_source(tpl, Some(&g)).unwrap();
+        let imported = match wgsl_to_graph(&src) {
+            Ok(g) => g,
+            Err(e) => panic!("{e}
+--- wgsl ---
+{src}"),
+        };
+        assert_eq!(imported.kind, SgKind::Compute);
+        let kinds: Vec<String> = imported
+            .nodes
+            .iter()
+            .map(|nd| format!("{:?}", nd.kind))
+            .collect();
+        for want in [
+            "PixelCoord",
+            "DepthLoad",
+            "Gbuffer1Load",
+            "PyramidLoad",
+            "TextureLevels",
+            "ChainLoad",
+        ] {
+            assert!(
+                kinds.iter().any(|k| k.contains(want)),
+                "нет {want} в импорте: {kinds:?}"
+            );
+        }
+        let back = fragment_source(tpl, Some(&imported)).unwrap();
+        assert_eq!(sorted_norm(&src), sorted_norm(&back));
+    }
+
     /// Рукописный композит — не шаблон: NotTemplate.
     #[test]
     fn handwritten_composite_is_not_template() {
@@ -2161,3 +2367,4 @@ mod tests {
         assert_eq!(src2, src);
     }
 }
+

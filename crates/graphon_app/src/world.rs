@@ -437,6 +437,11 @@ pub struct World {
     /// Пост-графы кадра (SG4): упорядоченный список uid (сцена SG7c,
     /// смоук — GRAPHON_POST_GRAPH=путь, повторяется = несколько в цепочке).
     pub post_graph_uids: Vec<u64>,
+    /// Стек compute-графов сцены (SG15): uid в порядке применения; непустой
+    /// стек заменяет built-in GTAO (passes/sg_compute.rs).
+    pub compute_graph_uids: Vec<u64>,
+    /// Оверрайды параметров compute-графов (SG9): uid → значения.
+    pub compute_sg_params: HashMap<u64, BTreeMap<String, SgParamValue>>,
     /// Раз предупреждённые пути ConstantTexture (SG7a): extract каждый кадр,
     /// warn без дедупа заливал бы лог.
     /// Оверрайды параметров пост-графов (SG9): uid → карта значений.
@@ -630,6 +635,7 @@ impl World {
         world.apply_anim_env();
         world.apply_shader_graph_env();
         world.apply_post_graph_env();
+        world.apply_compute_graph_env();
         world
     }
 

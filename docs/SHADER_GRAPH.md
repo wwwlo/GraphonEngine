@@ -1,4 +1,4 @@
-# Шейдер-графы GraphonEngine (этапы SG1–SG12)
+# Шейдер-графы GraphonEngine (этапы SG1–SG15)
 
 Версия 0.4 · 2026-10-01
 
@@ -168,6 +168,40 @@ for-блока (единственный много-стейтментный у�
 вложенный `loop` (`loop-nested`); count — не скаляр. Типовой паттерн:
 `num-point-lights → count`, `loop.index → point-light-by-index → … →
 body` — пер-световой шейдинг как в Unigine.
+
+## 8a. Compute-графы и стек сцены (SG15)
+
+Класс `compute` — полный экран одним вычислительным пассом. Шаблон
+`shaders/compute_graph.wgsl`: `@workgroup_size(8,8)`, boilerplate-кламп за
+экраном, финальный `let sg_color` пишется `textureStore` в `chain_out`.
+Группа(1) — фиксированные биндинги (`bgl_sg_compute`): `g_depth`,
+`g_normal_rough`, `g_depth_pyramid`, `chain_in` (вход цепочки), `chain_out`
+(storage rgba8unorm), `sg_params` (страница SG8). Сэмплеров нет —
+`textureSample` в compute запрещён WGSL, только `textureLoad`.
+
+**Ноды (категория «Compute»):** PixelCoord (`vec2f(gid.xy)`), DepthLoad /
+Gbuffer1Load / PyramidLoad / ChainLoad (textureLoad по пикселю), TextureLevels,
+FovTan (`frame.fog.z`), CameraAspect (`frame.misc.z`), LinearDepth
+(хелпер `linear_depth()`). ScreenSize в compute читает глубину. Ноды чужих
+классов запрещены валидацией (`NodeKindForbidden`) — фрагментные ресурсы в
+compute-шаблоне не биндятся и наоборот; палитра фильтруется по классу.
+
+**Стек сцены:** `settings.compute_graphs` (упорядоченный список .gsg;
+контекст-меню тайла «В стек compute (AO)», undo `Command::ComputeStack`).
+Шаг i читает `chain[1−p]`, пишет `chain[p]` (p = i%2, пинг-понг
+`sg_chain_a/b`); **последний граф пишет сразу `rt.ssao`** — потребители
+(light b7, композит mode 3, gi_apply) не меняются. Непустой стек заменяет
+built-in GTAO целиком; битый вариант — built-in GTAO + warn (fallback
+once). Кап стека — 8, страницы параметров — за пост-цепочкой в
+`graph_params_buffer`.
+
+**Ноды и нод-словарь:** порт GTAO — `assets/shader_graphs/gtao_graph.gsg`
+(2837 нод, сгенерирован бином `sg_gtao_dump`) + два денойза
+(`gtao_denoise_{a,b}.gsg`, beta параметром). Max-редукция горизонтов НЕ
+выражается одним Loop (свёртка без чтения аккумулятора, сброс каждый
+срез) — интеграл развёрнут в статический DAG 9×3×2; приёмка: расхождение
+с built-in 1.4% энергии после усреднения 24×24 (разные фазы sticky-шума).
+Обратный импорт .wgsl поддерживает compute (шаблон + формы новых нод).
 
 ## 9. Ограничения и следующие шаги
 
