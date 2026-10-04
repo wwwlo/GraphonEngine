@@ -331,6 +331,10 @@ pub struct SgFrameGraph {
     pub params_page: [f32; crate::shader_graph::SG_PARAMS_PAGE_FLOATS],
     /// Значения статических параметров (SG11b): ключ варианта пайплайна.
     pub statics: std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+    /// Рукописный шейдер (SG16): Some — вариант компилируется из текста
+    /// файла целиком (`graph.kind` выбирает семейство пайплайнов; параметров
+    /// и статов у raw нет — страница нулей).
+    pub code: Option<Box<str>>,
 }
 
 /// Параметры сетки редактора (этап 24a): линии в плоскости y=0 вокруг

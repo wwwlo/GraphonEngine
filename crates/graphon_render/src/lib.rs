@@ -47,6 +47,7 @@ pub mod passes {
     pub mod wireframe;
 }
 pub mod resources;
+pub mod shader_code;
 pub mod shader_graph;
 pub mod shader_graph_import;
 pub mod snapshot;
@@ -55,6 +56,7 @@ pub mod textures;
 pub mod tri_bvh;
 
 pub use debug_view::{DebugCategory, DebugView};
+pub use shader_code::{validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_POST, STARTER_SURFACE};
 pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
 pub use snapshot::{EditorGrid, RenderSnapshot, SgFrameGraph};
 pub use stage::{FrameContext, Renderer, Stage, default_stages};
@@ -141,6 +143,10 @@ mod tests {
             ("grid.wgsl", include_str!("../../../shaders/grid.wgsl")),
             ("preview.wgsl", include_str!("../../../shaders/preview.wgsl")),
             ("particles.wgsl", include_str!("../../../shaders/particles.wgsl")),
+            ("starter_surface.wgsl", crate::shader_code::STARTER_SURFACE),
+            ("starter_glass.wgsl", crate::shader_code::STARTER_GLASS),
+            ("starter_post.wgsl", crate::shader_code::STARTER_POST),
+            ("starter_compute.wgsl", crate::shader_code::STARTER_COMPUTE),
         ] {
             let resolved = resources::resolve_imports(src);
             naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| panic!("{name}: {e}"));

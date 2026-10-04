@@ -2998,17 +2998,9 @@ fn validate_swizzle(node: u64, mask: &str, input: SgType) -> Result<(), SgError>
 
 /// Синтаксис + типы сгенерированного модуля. `#import` раскрывается здесь же
 /// (как в shader() в resources.rs) — нaga не знает директиву движка.
+/// Ступень общая с рукописными шейдерами (SG16) — shader_code::parse_and_validate.
 pub fn validate_wgsl(src: &str) -> Result<(), String> {
-    let resolved = crate::resources::resolve_imports(src);
-    let module =
-        naga::front::wgsl::parse_str(&resolved).map_err(|e| e.emit_to_string(&resolved))?;
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::all(),
-    )
-    .validate(&module)
-    .map_err(|e| format!("{e:?}"))?;
-    Ok(())
+    crate::shader_code::parse_and_validate(src).map(|_| ())
 }
 
 /// Запекание текстур (SG7a): ноды `ConstantTexture { path }` переписываются

@@ -814,6 +814,7 @@ impl Renderer {
                     params_key,
                     params_page,
                     statics,
+                    code: None,
                 }]
             },
             post_graphs: Vec::new(),
@@ -1244,11 +1245,8 @@ impl Renderer {
         // инстансов в хвосте cull-буфера (кулл их пропустил, gbuffer-пасс
         // рисует по слотам с динамическим offset). Прозрачные с графом
         // остаются в glass-списках с дефолтной поверхностью (этап SG3).
-        let graph_variants: Vec<(
-            u64,
-            &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
-            &crate::shader_graph::ShaderGraph,
-        )> = {
+        // SG16: записи с code — рукописные .wgsl, варианты по хэшу текста.
+        let graph_variants: Vec<&crate::snapshot::SgFrameGraph> = {
             // Уникальность по (uid, стат-хэш): один uid — несколько вариантов.
             let mut seen: std::collections::HashSet<(u64, u64)> =
                 std::collections::HashSet::new();
@@ -1259,9 +1257,13 @@ impl Renderer {
                 .chain(snapshot.post_graphs.iter())
                 .chain(snapshot.compute_graphs.iter())
             {
-                let sk = crate::shader_graph::ShaderGraph::static_hash_of(&g.statics);
+                let sk = if g.code.is_some() {
+                    0
+                } else {
+                    crate::shader_graph::ShaderGraph::static_hash_of(&g.statics)
+                };
                 if seen.insert((g.uid, sk)) {
-                    out.push((g.uid, &g.statics, &g.graph));
+                    out.push(g);
                 }
             }
             out

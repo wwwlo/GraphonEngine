@@ -273,6 +273,7 @@ impl World {
                 params_key,
                 params_page,
                 statics,
+                code: None,
             });
         }
         out

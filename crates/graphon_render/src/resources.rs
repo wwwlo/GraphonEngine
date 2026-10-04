@@ -23,7 +23,7 @@ use crate::draw_list::SHADOW_CASCADES;
 use crate::mesh::{skin_layout, vertex_layout, GpuMesh, MeshId, MeshLibrary};
 use crate::passes::gbuffer as gbuffer_spec;
 use crate::shader_graph::{SgKind, ShaderGraph};
-use crate::snapshot::{MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
+use crate::snapshot::{SgFrameGraph, MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 mod bgl_specs;
 
 use bgl_specs::*;
@@ -172,12 +172,22 @@ const SHADER_MODULES: &[(&str, &str)] = &[
 /// строки директивы. Include-once — повторный импорт того же файла
 /// пропускается (это же разрывает циклы). Раскрытие рекурсивное.
 pub(crate) fn resolve_imports(src: &str) -> String {
-    let mut out = String::with_capacity(src.len() * 2);
-    expand_imports(src, &mut out, &mut std::collections::HashSet::new());
-    out
+    try_resolve_imports(src).unwrap_or_else(|e| panic!("shader #import: {e}"))
 }
 
-fn expand_imports(src: &str, out: &mut String, seen: &mut std::collections::HashSet<&'static str>) {
+/// Не-паникующий вариант для пользовательских входов (SG16): рукописный
+/// шейдер с неизвестным `#import` — ошибка валидации, а не падение кадра.
+pub(crate) fn try_resolve_imports(src: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(src.len() * 2);
+    try_expand_imports(src, &mut out, &mut std::collections::HashSet::new())?;
+    Ok(out)
+}
+
+fn try_expand_imports(
+    src: &str,
+    out: &mut String,
+    seen: &mut std::collections::HashSet<&'static str>,
+) -> Result<(), String> {
     for line in src.lines() {
         let Some(name) = line.trim_start().strip_prefix("#import ") else {
             out.push_str(line);
@@ -185,14 +195,17 @@ fn expand_imports(src: &str, out: &mut String, seen: &mut std::collections::Hash
             continue;
         };
         let name = name.trim().trim_matches('"');
-        let (module_name, module_src) = SHADER_MODULES
-            .iter()
-            .find(|(n, _)| *n == name)
-            .unwrap_or_else(|| panic!("shader #import: неизвестный модуль {name:?}"));
+        let Some((module_name, module_src)) = SHADER_MODULES.iter().find(|(n, _)| *n == name)
+        else {
+            return Err(format!(
+                "неизвестный модуль {name:?} (доступны common/objects/proxies)"
+            ));
+        };
         if seen.insert(module_name) {
-            expand_imports(module_src, out, seen);
+            try_expand_imports(module_src, out, seen)?;
         }
     }
+    Ok(())
 }
 
 fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
@@ -201,6 +214,32 @@ fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
         label: Some(label),
         source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolved)),
     })
+}
+
+/// Синхронный сбор ошибки error scope (SG16, compile_raw_variant). Валидация
+/// wgpu происходит на create_* сразу, так что future готов на первом опросе;
+/// Pending — добираем device.poll. Не дождались — None: остаётся страховка
+/// статических проверок shader_code.
+fn captured_validation_error(device: &Device, guard: wgpu::ErrorScopeGuard) -> Option<String> {
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    struct NoopWake;
+    impl Wake for NoopWake {
+        fn wake(self: Arc<Self>) {}
+    }
+    let waker = Waker::from(Arc::new(NoopWake));
+    let mut future = Box::pin(guard.pop());
+    let mut cx = Context::from_waker(&waker);
+    for _ in 0..2 {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(error) => return error.map(|e| e.to_string()),
+            Poll::Pending => {
+                let _ = device.poll(wgpu::PollType::Poll);
+            }
+        }
+    }
+    None
 }
 
 /// Начальное состояние автоэкспозиции: adapted = 1.0 (нейтраль первого кадра).
@@ -6114,28 +6153,29 @@ impl FrameResources {
     /// инстансы дефолтным пайплайном.
     /// Графы кадра: (uid, статические значения, граф) — SG11b: у одного
     /// uid может быть несколько вариантов (по наборам статов).
-    pub fn ensure_surface_variants(
-        &mut self,
-        device: &Device,
-        graphs: &[(
-            u64,
-            &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
-            &ShaderGraph,
-        )],
-    ) {
-        for (uid, statics, graph) in graphs {
-            // Структура с текущими статами; ключ варианта — (uid, стат-хэш).
-            let skey = crate::shader_graph::ShaderGraph::static_hash_of(statics);
-            let hash = fnv1a(&graph.structure_key_with(statics));
-            let cache_key = (*uid, skey);
+    pub fn ensure_surface_variants(&mut self, device: &Device, frames: &[&SgFrameGraph]) {
+        for fg in frames {
+            // Ключ варианта — (uid, стат-хэш). Рукописный код (SG16): хэш
+            // текста файла — правка .wgsl сама перекомпилирует вариант.
+            let (static_key, hash) = match &fg.code {
+                Some(code) => (0, fnv1a(code.as_ref())),
+                None => {
+                    let sk = crate::shader_graph::ShaderGraph::static_hash_of(&fg.statics);
+                    (sk, fnv1a(&fg.graph.structure_key_with(&fg.statics)))
+                }
+            };
+            let cache_key = (fg.uid, static_key);
             if self.variant_hashes.get(&cache_key) == Some(&hash) {
                 continue;
             }
-            let variant = self.compile_surface_variant(device, *uid, graph, statics);
+            let variant = match &fg.code {
+                Some(code) => self.compile_raw_variant(device, fg.uid, fg.graph.kind, code),
+                None => self.compile_surface_variant(device, fg.uid, &fg.graph, &fg.statics),
+            };
             match self
                 .surface_variants
                 .iter()
-                .position(|v| v.uid == *uid && v.static_key == skey)
+                .position(|v| v.uid == fg.uid && v.static_key == static_key)
             {
                 Some(i) => self.surface_variants[i] = variant,
                 None => self.surface_variants.push(variant),
@@ -6157,30 +6197,10 @@ impl FrameResources {
         let (template, _) = template_for(graph.kind);
         let src = match shader_graph::fragment_source_with(template, graph, statics) {
             Ok(s) => s,
-            Err(e) => {
-                return SurfaceVariant {
-                    uid,
-                    static_key,
-                    error: Some(e.to_string()),
-                    gbuffer: None,
-                    gbuffer_skinned: None,
-                    glass: None,
-                    post: None,
-                    compute: None,
-                }
-            }
+            Err(e) => return Self::error_variant(uid, static_key, e.to_string()),
         };
         if let Err(e) = shader_graph::validate_wgsl(&src) {
-            return SurfaceVariant {
-                uid,
-                static_key,
-                error: Some(e),
-                gbuffer: None,
-                gbuffer_skinned: None,
-                glass: None,
-                post: None,
-                compute: None,
-            };
+            return Self::error_variant(uid, static_key, e);
         }
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&label),
@@ -6188,143 +6208,99 @@ impl FrameResources {
             // (validate_wgsl резолвит у себя, сюда приходит сырой шаблон).
             source: ShaderSource::Wgsl(resolve_imports(&src).into()),
         });
-        // Класс графа выбирает пайплайн-семейство: Surface — gbuffer (MRT,
-        // запись глубины), Glass — forward-дро по trans-спискам (цвет-replace,
-        // глубина read-only).
-        match graph.kind {
+        self.variant_with_pipelines(device, graph.kind, uid, static_key, &label, &module)
+    }
+
+    /// Компиляция рукописного шейдера (SG16): источник — файл целиком.
+    /// Статические проверки `shader_code` ловят типовые ошибки до создания
+    /// пайплайнов (wgpu на расхождение с лейаутом паникует); error scope
+    /// страхует остаточные (рассинхрон varying vs↔fs, интерполяции):
+    /// битый шейдер = error-вариант с fallback-пайплайном, кадр живёт.
+    fn compile_raw_variant(
+        &self,
+        device: &Device,
+        uid: u64,
+        kind: SgKind,
+        source: &str,
+    ) -> SurfaceVariant {
+        let static_key = 0;
+        let label = format!("raw {uid} {kind:?}");
+        if let Err(e) = crate::shader_code::validate_shader_code(source) {
+            return Self::error_variant(uid, static_key, e);
+        }
+        let Ok(resolved) = try_resolve_imports(source) else {
+            return Self::error_variant(uid, static_key, "раскрытие #import не удалось".into());
+        };
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&label),
+            source: ShaderSource::Wgsl(resolved.into()),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let variant = self.variant_with_pipelines(device, kind, uid, static_key, &label, &module);
+        match captured_validation_error(device, guard) {
+            Some(e) => Self::error_variant(uid, static_key, e),
+            None => variant,
+        }
+    }
+
+    /// Битый вариант: пайплайнов нет, текст ошибки — пользователю (панель,
+    /// модалка ассетов). Пассы рисуют его инстансы дефолтным пайплайном.
+    fn error_variant(uid: u64, static_key: u64, error: String) -> SurfaceVariant {
+        SurfaceVariant {
+            uid,
+            static_key,
+            error: Some(error),
+            gbuffer: None,
+            gbuffer_skinned: None,
+            glass: None,
+            post: None,
+            compute: None,
+        }
+    }
+
+    /// Пайплайны варианта по классу — общая ступень граф- (SG2) и
+    /// raw-компиляции (SG16). Класс выбирает семейство: Surface — gbuffer
+    /// (MRT, запись глубины), Glass — forward по trans-спискам (цвет-replace,
+    /// глубина read-only), Post/Compute — пассы полного экрана.
+    fn variant_with_pipelines(
+        &self,
+        device: &Device,
+        kind: SgKind,
+        uid: u64,
+        static_key: u64,
+        label: &str,
+        module: &wgpu::ShaderModule,
+    ) -> SurfaceVariant {
+        match kind {
             SgKind::Surface => {
-                let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                    label: Some(&label),
-                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry_sg)],
-                    immediate_size: 0,
-                });
-                let targets = gbuffer_target_states();
-                let static_buffers = [Some(vertex_layout())];
-                let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
-                let make = |entry: &str, skinned: bool| {
-                    device.create_render_pipeline(&RenderPipelineDescriptor {
-                        label: Some(&format!("{label} gbuffer")),
-                        layout: Some(&layout),
-                        vertex: VertexState {
-                            module: &module,
-                            entry_point: Some(entry),
-                            buffers: if skinned {
-                                &skinned_buffers[..]
-                            } else {
-                                &static_buffers[..]
-                            },
-                            compilation_options: Default::default(),
-                        },
-                        fragment: Some(FragmentState {
-                            module: &module,
-                            entry_point: Some("fs_gbuffer"),
-                            targets: &targets,
-                            compilation_options: Default::default(),
-                        }),
-                        primitive: PrimitiveState::default(),
-                        depth_stencil: Some(DepthStencilState {
-                            format: gbuffer_spec::DEPTH_FORMAT,
-                            depth_write_enabled: Some(true),
-                            depth_compare: Some(CompareFunction::Less),
-                            stencil: Default::default(),
-                            bias: Default::default(),
-                        }),
-                        multisample: MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    })
-                };
+                let (gbuffer, gbuffer_skinned) =
+                    self.build_surface_pipelines(device, module, label);
                 SurfaceVariant {
                     uid,
                     static_key,
                     error: None,
-                    gbuffer: Some(make("vs_mesh", false)),
-                    gbuffer_skinned: Some(make("vs_mesh_skinned", true)),
+                    gbuffer: Some(gbuffer),
+                    gbuffer_skinned: Some(gbuffer_skinned),
                     glass: None,
                     post: None,
                     compute: None,
                 }
             }
             SgKind::Glass => {
-                let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                    label: Some(&label),
-                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_glass_sg)],
-                    immediate_size: 0,
-                });
-                let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some(&format!("{label} glass")),
-                    layout: Some(&layout),
-                    vertex: VertexState {
-                        module: &module,
-                        entry_point: Some("vs_glass"),
-                        buffers: &[Some(vertex_layout())],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(FragmentState {
-                        module: &module,
-                        entry_point: Some("fs_glass"),
-                        targets: &[Some(ColorTargetState {
-                            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
-                            blend: None,
-                            write_mask: ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: Some(DepthStencilState {
-                        format: gbuffer_spec::DEPTH_FORMAT,
-                        depth_write_enabled: Some(false),
-                        depth_compare: Some(CompareFunction::Less),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                });
+                let glass = self.build_glass_pipeline(device, module, label);
                 SurfaceVariant {
                     uid,
                     static_key,
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
-                    glass: Some(pipeline),
+                    glass: Some(glass),
                     post: None,
                     compute: None,
                 }
             }
             SgKind::Post => {
-                let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                    label: Some(&label),
-                    bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_sg_post)],
-                    immediate_size: 0,
-                });
-                let targets = [Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })];
-                let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some(&format!("{label} post")),
-                    layout: Some(&layout),
-                    vertex: VertexState {
-                        module: &module,
-                        entry_point: Some("vs_fullscreen"),
-                        buffers: &[],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(FragmentState {
-                        module: &module,
-                        entry_point: Some("fs_post"),
-                        targets: &targets,
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: None,
-                    multisample: MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                });
+                let post = self.build_post_pipeline(device, module, label);
                 SurfaceVariant {
                     uid,
                     static_key,
@@ -6332,29 +6308,12 @@ impl FrameResources {
                     gbuffer: None,
                     gbuffer_skinned: None,
                     glass: None,
-                    post: Some(pipeline),
+                    post: Some(post),
                     compute: None,
                 }
             }
-            // Compute (SG15): один пайплайн cs_main, лейаут —
-            // [bgl_frame_compute, bgl_sg_compute]; диспечатся стеком сцены.
             SgKind::Compute => {
-                let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                    label: Some(&label),
-                    bind_group_layouts: &[
-                        Some(&self.bgl_frame_compute),
-                        Some(&self.bgl_sg_compute),
-                    ],
-                    immediate_size: 0,
-                });
-                let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-                    label: Some(&format!("{label} compute")),
-                    layout: Some(&layout),
-                    module: &module,
-                    entry_point: Some("cs_main"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                });
+                let compute = self.build_compute_pipeline(device, module, label);
                 SurfaceVariant {
                     uid,
                     static_key,
@@ -6363,10 +6322,173 @@ impl FrameResources {
                     gbuffer_skinned: None,
                     glass: None,
                     post: None,
-                    compute: Some(pipeline),
+                    compute: Some(compute),
                 }
             }
         }
+    }
+
+    /// Surface: gbuffer-пайплайны (статичный + скин), лейаут
+    /// [bgl_frame, bgl_geometry_sg].
+    fn build_surface_pipelines(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+    ) -> (RenderPipeline, RenderPipeline) {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry_sg)],
+            immediate_size: 0,
+        });
+        let targets = gbuffer_target_states();
+        let static_buffers = [Some(vertex_layout())];
+        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+        let make = |entry: &str, skinned: bool| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(&format!("{label} gbuffer")),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module,
+                    entry_point: Some(entry),
+                    buffers: if skinned {
+                        &skinned_buffers[..]
+                    } else {
+                        &static_buffers[..]
+                    },
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs_gbuffer"),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        (make("vs_mesh", false), make("vs_mesh_skinned", true))
+    }
+
+    /// Glass: forward-пайплайн прозрачных, лейаут [bgl_frame, bgl_glass_sg].
+    fn build_glass_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+    ) -> RenderPipeline {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_glass_sg)],
+            immediate_size: 0,
+        });
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} glass")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs_glass"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs_glass"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Post: fullscreen-пайплайн цепочки пост-стека, лейаут
+    /// [bgl_frame, bgl_sg_post] (vs_fullscreen приходит из common.wgsl).
+    fn build_post_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+    ) -> RenderPipeline {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_sg_post)],
+            immediate_size: 0,
+        });
+        let targets = [Some(ColorTargetState {
+            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} post")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs_fullscreen"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs_post"),
+                targets: &targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Compute: пайплайн стека сцены, лейаут [bgl_frame_compute, bgl_sg_compute].
+    fn build_compute_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+    ) -> ComputePipeline {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[
+                Some(&self.bgl_frame_compute),
+                Some(&self.bgl_sg_compute),
+            ],
+            immediate_size: 0,
+        });
+        device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some(&format!("{label} compute")),
+            layout: Some(&layout),
+            module,
+            entry_point: Some("cs_main"),
+            compilation_options: Default::default(),
+            cache: None,
+        })
     }
 
     /// Вариант по индексу (индексы стабильны в пределах кадра).
