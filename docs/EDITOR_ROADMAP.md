@@ -1019,3 +1019,30 @@ Box-select (25b, 36e6ca6): жест ЛКМ длиннее порога клик�
   правым доком и отпускает «Сведения», скрин PrintWindow. Тесты: 381
   workspace (расширены раунд-трип секций, дефолты пустого файла,
   снапшот↔apply с env-гейтами).
+
+## Этап 25 — Render Graph «Конвейер» (RG-a…e, готов 2026-10-04)
+
+Панель визуализации конвейера нодами (Ctrl+R, GRAPHON_PANEL=rendergraph).
+Визуальный язык собран из нодовых композиторов (Natron/Nuke — бэкдропы,
+Viewer-семантика, миниатюры) и FrameGraph Frostbite (пассы→ресурсы), плюс
+feedback-петли TouchDesigner. Состав:
+
+- **RG-a** `render_graph.rs`: статическая топология (32 стадии × ~35 ресурсов,
+  рёбра SameFrame/PrevFrame) + `FrameReport` (ran/skip/GPU-пассы/CPU-мс) +
+  `ReportSlot`; `note_pass`/`note_skip` во всех пасс-файлах; публикация отчёта
+  из render-потока. Спек-тест: топология ≡ `default_stages`, SameFrame ацикличен.
+- **RG-b/c** `render_graph_panel.rs`: DAG-канвас (слои по длиннейшему пути,
+  barycenter, кэш раскладки), бэкдропы категорий, цветные сокеты по формату,
+  hover-подсветка цепочки, карточки деталей, тогглы на флагах World, кнопки
+  DebugView на ресурсах.
+- **RG-d** миниатюры: COPY_SRC у таргетов + реестр `RenderTargets::readback`;
+  `rt_preview.rs` — стор запрос/результат + декодеры (f16/Reinhard/глубина);
+  сервис на рендер-потоке с троттлингом 0.5 с (порядок map_async→poll!).
+- **RG-e** смок `artifacts/rendergraph_ui_smoke.ps1`, дока
+  docs/RENDER_GRAPH.md; визуальная приёмка скриншота (visual-judge) — PASS.
+
+Ловушки этапа: рёбра «читает» через LoadOp::Load (light_buffer) не могут быть
+рёбрами зависимости (порядок задаёт список стадий — §3); indirect_apply читает
+накопитель PT, дописанный ПОЗЖЕ в кадре — это PrevFrame; map_async после
+poll(wait) блокирует recv навсегда; пилюлям ресурсов нужен собственный шаг
+колонки (128px не влезают в зазор 76px); .meta от смоуков откатывать.
