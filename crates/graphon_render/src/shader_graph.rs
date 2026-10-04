@@ -6600,6 +6600,45 @@ mod tests {
         assert!(src.contains("let sg_shading_model = sg_params.data[16].x;"));
     }
 
+    /// Резолвер функций из библиотеки репозитория (SG19): все
+    /// assets/shader_graphs/functions/*.gsf под (0, rel).
+    fn repo_fn_map() -> FnMap {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("assets/shader_graphs/functions");
+        let mut map = HashMap::new();
+        if let Ok(read) = std::fs::read_dir(&root) {
+            for entry in read.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("gsf") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Ok(g) = ShaderGraph::from_gsg_str(&text) else {
+                    continue;
+                };
+                let rel = path
+                    .strip_prefix(
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .ancestors()
+                            .nth(2)
+                            .unwrap()
+                            .join("assets/"),
+                    )
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                map.insert((0u64, rel), g.clone());
+                // Плейсхолдеры реимпорта («fn:имя») — тот же граф.
+                map.insert((0u64, format!("fn:{}", g.name)), g);
+            }
+        }
+        FnMap(map)
+    }
+
     /// Демо-ассеты в репо каноничны и генерируют валидные модули (все .gsg
     /// дерева assets/shader_graphs).
     #[test]
@@ -6630,7 +6669,7 @@ mod tests {
                 path.display()
             );
             let template = template_for(g.kind).0;
-            let src = fragment_source(template, Some(&g))
+            let src = fragment_source_with(template, &g, &BTreeMap::new(), &repo_fn_map())
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             validate_wgsl(&src).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             checked += 1;

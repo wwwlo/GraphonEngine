@@ -45,6 +45,10 @@ nodes:
     ty: vec3f
     default: ''
 edges:
+- from_node: 13
+  from_port: 0
+  to_node: 1
+  to_port: 0
 - from_node: 10
   from_port: 0
   to_node: 13
@@ -57,7 +61,3 @@ edges:
   from_port: 0
   to_node: 13
   to_port: 2
-- from_node: 13
-  from_port: 0
-  to_node: 1
-  to_port: 0

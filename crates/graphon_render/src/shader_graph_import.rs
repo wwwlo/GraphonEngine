@@ -1319,8 +1319,16 @@ impl BlockParse {
     ) -> Result<(), SgImportError> {
         match r {
             Rhs::Call(name, args) => {
-                let inner_wrapper =
-                    wrapper || matches!(name.as_str(), "u32" | "i32" | "f32" | "textureLoad" | "textureSample" | "textureSampleLevel");
+                let inner_wrapper = wrapper
+                    || matches!(
+                        name.as_str(),
+                        "u32"
+                            | "i32"
+                            | "f32"
+                            | "textureLoad"
+                            | "textureSample"
+                            | "textureSampleLevel"
+                    );
                 for a in args.iter_mut() {
                     self.extract_calls_inner(a, false, inner_wrapper)?;
                 }
@@ -1560,7 +1568,10 @@ impl BlockParse {
     /// Тело функции .gsf (SG19): let/var-строки, без финалов шаблона
     /// (return'ы вынул extract_fn_defs).
     fn parse_fn_body(&mut self, def: &FnDef) -> Result<(), SgImportError> {
+        // Аргументы — id 1..=N; извлечённые вызовы — от 1_000_000, чтобы не
+        // пересечься с реальными sg-id тела (они появляются позже в тексте).
         self.next_local = def.params.len() as u64 + 1;
+        self.next_local = self.next_local.max(1_000_000);
         let (clean, side) = crate::shader_graph_import::extract_defaults_sidecar(&def.body);
         for (k, v) in side {
             self.defaults_side.insert(k, v);
@@ -3953,6 +3964,7 @@ mod tests {
             .nth(2)
             .unwrap()
             .join("assets/shader_graphs");
+        let fn_map = repo_fn_map();
         let Ok(read) = std::fs::read_dir(&root) else {
             panic!("нет {} — прогони: cargo run --bin gsgdump", root.display());
         };
@@ -3965,7 +3977,7 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             let g = ShaderGraph::from_gsg_str(&text).unwrap();
             let (tpl, _) = shader_graph::template_for(g.kind);
-            let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
+            let src = fragment_source_export(tpl, &g, &repo_fn_map()).unwrap();
             let imported = match wgsl_to_graph(&src) {
                 Ok(g) => g,
                 Err(e) => panic!(
@@ -3975,7 +3987,7 @@ mod tests {
                     path.display()
                 ),
             };
-            let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
+            let back = fragment_source_export(tpl, &imported, &repo_fn_map()).unwrap();
             assert_eq!(
                 sorted_norm(&src),
                 sorted_norm(&back),
@@ -4407,5 +4419,43 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.from_node == call.id && e.to_node == out.id));
+    }
+
+    /// Резолвер функций из библиотеки репозитория (SG19, дублирует хелпер
+    /// shader_graph::tests — модули тестов изолированы).
+    fn repo_fn_map() -> crate::shader_graph::FnMap {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("assets/shader_graphs/functions");
+        let mut map = std::collections::HashMap::new();
+        if let Ok(read) = std::fs::read_dir(&root) {
+            for entry in read.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("gsf") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Ok(g) = ShaderGraph::from_gsg_str(&text) else {
+                    continue;
+                };
+                let rel = path
+                    .strip_prefix(
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .ancestors()
+                            .nth(2)
+                            .unwrap()
+                            .join("assets/"),
+                    )
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                map.insert((0u64, rel), g.clone());
+                map.insert((0u64, format!("fn:{}", g.name)), g);
+            }
+        }
+        crate::shader_graph::FnMap(map)
     }
 }

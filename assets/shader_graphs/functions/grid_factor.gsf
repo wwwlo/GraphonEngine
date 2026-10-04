@@ -137,10 +137,6 @@ edges:
   from_port: 0
   to_node: 11
   to_port: 1
-- from_node: 11
-  from_port: 0
-  to_node: 12
-  to_port: 2
 - from_node: 14
   from_port: 0
   to_node: 12
@@ -149,6 +145,10 @@ edges:
   from_port: 0
   to_node: 12
   to_port: 1
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 2
 - from_node: 12
   from_port: 0
   to_node: 13
