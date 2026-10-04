@@ -1107,6 +1107,8 @@ impl BlockParse {
             SgKind::Glass => SgNodeKind::GlassOutput,
             SgKind::Post => SgNodeKind::PostOutput,
             SgKind::Compute => SgNodeKind::ComputeOutput,
+            // .gsf (SG19) шаблонным путём не импортируется.
+            SgKind::Function => SgNodeKind::FunctionOutput { outputs: Vec::new() },
         };
         let mut nodes = std::mem::take(&mut self.nodes);
         let output_id = nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1;
@@ -1130,8 +1132,8 @@ impl BlockParse {
             });
         }
         let mut out_vals: Vec<PortVal> = Vec::new();
-        for (rhs, p) in self.finals.iter().zip(out_ports) {
-            out_vals.push(self.bind_slot(rhs, p.default, p.ty.is_bool())?);
+        for (rhs, p) in self.finals.iter().zip(&out_ports) {
+            out_vals.push(self.bind_slot(rhs, &p.default, p.ty.is_bool())?);
         }
         for (pi, p) in out_ports.iter().enumerate() {
             if let Some(expr) = self.defaults_side.get(&(output_id, p.name.to_string())) {
@@ -1155,8 +1157,8 @@ impl BlockParse {
             }
             let vid = output_id + 1;
             let mut vvals: Vec<PortVal> = Vec::new();
-            for (rhs, p) in self.vertex_finals.iter().zip(vout_ports) {
-                vvals.push(self.bind_slot(rhs, p.default, false)?);
+            for (rhs, p) in self.vertex_finals.iter().zip(&vout_ports) {
+                vvals.push(self.bind_slot(rhs, &p.default, false)?);
             }
             for (pi, p) in vout_ports.iter().enumerate() {
                 if let Some(expr) = self.defaults_side.get(&(vid, p.name.to_string())) {
@@ -1738,10 +1740,10 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
         ];
         for (n, k, ty) in UNARY_TYPED {
             if name == *n && args.len() == 1 {
-                let port = k.inputs()[0];
+                let port = k.inputs()[0].clone();
                 let x = im.bind_slot(
                     unwrap_to(&args[0], port.ty.width() as u8, false),
-                    port.default,
+                    &port.default,
                     false,
                 )?;
                 return Ok(Matched {
@@ -1781,9 +1783,9 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                 let mut in_ports = Vec::new();
                 for (a, p) in args.iter().zip(k.inputs()) {
                     let bound = if poly && !p.ty.is_bool() {
-                        im.bind_slot(unwrap_to(a, dom.1, false), p.default, false)?
+                        im.bind_slot(unwrap_to(a, dom.1, false), &p.default, false)?
                     } else {
-                        im.bind_slot(a, p.default, p.ty.is_bool())?
+                        im.bind_slot(a, &p.default, p.ty.is_bool())?
                     };
                     in_ports.push(bound);
                 }
@@ -2207,7 +2209,8 @@ fn verify(kind: SgKind, g: &ShaderGraph, src: &str) -> Result<(), SgImportError>
     let (tpl, _) = shader_graph::template_for(kind);
     // Регенерация экспортным путём (SG17a): импорт работает с кодом
     // «Экспорт в .wgsl», где константы-слоты инлайнятся литералами.
-    let regenerated = shader_graph::fragment_source_export(tpl, g).map_err(|e| {
+    let regenerated =
+        shader_graph::fragment_source_export(tpl, g, &shader_graph::NoFnSource).map_err(|e| {
         SgImportError::Inconsistent {
             reason: format!("регенерация: {e}"),
         }
@@ -2342,7 +2345,7 @@ mod tests {
                 e(2, 0, 6, 1),
             ],
         };
-        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g).unwrap();
+        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g, &shader_graph::NoFnSource).unwrap();
         let back = wgsl_to_graph(&src).unwrap();
         let vout = back
             .nodes
@@ -2360,7 +2363,7 @@ mod tests {
             .any(|x| x.to_node == vout.id && x.to_port != 0));
         // Полная регенерация — то же множество строк, что у исходника.
         let regenerated =
-            fragment_source_export(crate::shader_graph::MESH_WGSL, &back).unwrap();
+            fragment_source_export(crate::shader_graph::MESH_WGSL, &back, &shader_graph::NoFnSource).unwrap();
         assert_eq!(
             sorted_norm(&src),
             sorted_norm(&regenerated),
@@ -2374,7 +2377,7 @@ mod tests {
     #[test]
     fn no_vertex_markers_no_vertex_output() {
         let g = crate::shader_graph::ShaderGraph::new_surface("без вершины");
-        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g).unwrap();
+        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g, &shader_graph::NoFnSource).unwrap();
         let back = wgsl_to_graph(&src).unwrap();
         assert!(!back.nodes.iter().any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
     }
@@ -2401,14 +2404,14 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             let g = ShaderGraph::from_gsg_str(&text).unwrap();
             let (tpl, _) = shader_graph::template_for(g.kind);
-            let src = fragment_source_export(tpl, &g).unwrap();
+            let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
             let imported = match wgsl_to_graph(&src) {
                 Ok(g) => g,
                 Err(e) => panic!("{}: {e}
 --- wgsl ---
 {src}", path.display()),
             };
-            let back = fragment_source_export(tpl, &imported).unwrap();
+            let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
             assert_eq!(
                 sorted_norm(&src),
                 sorted_norm(&back),
@@ -2461,14 +2464,14 @@ mod tests {
             ],
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Post);
-        let src = fragment_source_export(tpl, &g).unwrap();
+        let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         let imported = match wgsl_to_graph(&src) {
             Ok(g) => g,
             Err(e) => panic!("{e}
 --- wgsl ---
 {src}"),
         };
-        let back = fragment_source_export(tpl, &imported).unwrap();
+        let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
         assert_eq!(sorted_norm(&src), sorted_norm(&back));
         let _ = SgType::Scalar;
     }
@@ -2517,7 +2520,7 @@ mod tests {
             ],
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Compute);
-        let src = fragment_source_export(tpl, &g).unwrap();
+        let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         let imported = match wgsl_to_graph(&src) {
             Ok(g) => g,
             Err(e) => panic!("{e}
@@ -2543,7 +2546,7 @@ mod tests {
                 "нет {want} в импорте: {kinds:?}"
             );
         }
-        let back = fragment_source_export(tpl, &imported).unwrap();
+        let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
         assert_eq!(sorted_norm(&src), sorted_norm(&back));
     }
 
@@ -2596,7 +2599,7 @@ mod tests {
         g.nodes.push(out);
 
         let (tpl, _) = crate::shader_graph::template_for(g.kind);
-        let src = fragment_source_export(tpl, &g).unwrap();
+        let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         assert!(src.contains("// graphon-default: 1 roughness = 0.75"));
 
         let back = wgsl_to_graph(&src).unwrap();
@@ -2620,7 +2623,7 @@ mod tests {
         assert_eq!(out2.defaults.len(), 3);
 
         // Регенерация из восстановленного графа — байт-в-байт.
-        let src2 = fragment_source_export(tpl, &back).unwrap();
+        let src2 = fragment_source_export(tpl, &back, &shader_graph::NoFnSource).unwrap();
         assert_eq!(src2, src);
     }
 }

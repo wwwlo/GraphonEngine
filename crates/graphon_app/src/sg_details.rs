@@ -4,7 +4,7 @@
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
 use graphon_render::shader_graph::{
-    self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgPort, SgType,
+    self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgPortVal, SgType,
 };
 
 use crate::shader_graph_panel::PanelState;
@@ -53,6 +53,7 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
                     SgKind::Glass => "стекло",
                     SgKind::Post => "пост-обработка",
                     SgKind::Compute => "вычисления",
+                    SgKind::Function => "функция",
                 })
                 .show_ui(ui, |ui| {
                     for (k, label) in [
@@ -72,6 +73,7 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
                     SgKind::Glass => SgNodeKind::GlassOutput,
                     SgKind::Post => SgNodeKind::PostOutput,
                     SgKind::Compute => SgNodeKind::ComputeOutput,
+                    SgKind::Function => SgNodeKind::FunctionOutput { outputs: Vec::new() },
                 };
                 let old: Vec<egui_snarl::NodeId> = panel
                     .snarl
@@ -127,10 +129,10 @@ fn details_multi_ui(
     changed: &mut bool,
 ) {
     ui.label(format!("Выбрано нод: {}", selected.len()));
-    let kinds: Vec<&str> = selected
+    let kinds: Vec<String> = selected
         .iter()
         .filter_map(|id| panel.snarl.get_node(*id))
-        .map(|n| n.kind.title())
+        .map(|n| n.kind.title().to_string())
         .collect();
     ui.weak(kinds.join(", "));
     ui.add_space(6.0);
@@ -202,7 +204,7 @@ fn details_node_ui(
     let plain = node.kind.title();
     let renamed = title != plain;
     let node_id = node.id;
-    let inputs: Vec<SgPort> = node.kind.inputs().to_vec();
+    let inputs: Vec<SgPortVal> = node.kind.inputs();
     let output_count = node.kind.output_count();
     // Имена параметров по типам — до мутабельного заимствования snarl
     // (узлы Param*/StaticSwitch ссылаются только на существующие имена).
@@ -416,7 +418,7 @@ fn details_node_ui(
                 for (i, port) in inputs.iter().enumerate() {
                     ui.horizontal(|ui| {
                         if connected.contains(&i) {
-                            ui.label(port.name);
+                            ui.label(&port.name);
                             ui.weak(type_label(port.ty));
                             ui.weak("подключено");
                         } else if let Some(n) = node.as_deref_mut() {
@@ -558,24 +560,24 @@ fn pin_default_ui(
     ui: &mut egui::Ui,
     defaults: &mut std::collections::BTreeMap<String, String>,
     edit: &mut Option<(u64, String, String)>,
-    port: &SgPort,
+    port: &SgPortVal,
     node_id: u64,
     changed: &mut bool,
 ) {
-    ui.label(port.name);
+    ui.label(&port.name);
     ui.weak(type_label(port.ty));
-    let overridden = defaults.contains_key(port.name);
+    let overridden = defaults.contains_key(port.name.as_str());
     if overridden {
         ui.colored_label(egui::Color32::from_rgb(0xd0, 0xa0, 0x40), "•")
             .on_hover_text("переопределён — «⟳» вернёт статический дефолт");
     }
     let effective = defaults
-        .get(port.name)
+        .get(port.name.as_str())
         .cloned()
         .unwrap_or_else(|| port.default.to_string());
     let editing = matches!(
         edit,
-        Some((n, p, _)) if *n == node_id && p == port.name
+        Some((n, p, _)) if *n == node_id && *p == port.name
     );
 
     if editing {
@@ -656,7 +658,7 @@ fn pin_default_ui(
             .on_hover_text("вернуть статический дефолт")
             .clicked()
     {
-        defaults.remove(port.name);
+        defaults.remove(port.name.as_str());
         if editing {
             *edit = None;
         }

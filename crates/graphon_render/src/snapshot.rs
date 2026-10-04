@@ -317,6 +317,29 @@ pub struct RenderSnapshot {
     /// Стек compute-графов сцены (SG15): по порядку, ping-pong chain;
     /// последний пишет rt.ssao — непустой стек заменяет built-in GTAO.
     pub compute_graphs: Vec<SgFrameGraph>,
+    /// Графы-функции кадра (SG19, .gsf): тела для эмиссии `fn sg_fn_*` —
+    /// кодоген вариантов резолвит вызовы FunctionCall по ним.
+    pub fn_graphs: Vec<SgFnGraph>,
+}
+
+/// Граф-функция кадра (SG19): клон .gsf + ключ ассета (uid, путь).
+#[derive(Clone, Debug)]
+pub struct SgFnGraph {
+    pub uid: u64,
+    pub path: String,
+    pub graph: ShaderGraph,
+}
+
+/// Резолвер функций поверх снапшота кадра (SG19): uid-совпадение имеет
+/// приоритет, пустой uid резолвится по пути.
+pub struct FrameFnSource<'a>(pub &'a [SgFnGraph]);
+impl crate::shader_graph::SgFnSource for FrameFnSource<'_> {
+    fn resolve_fn(&self, uid: u64, path: &str) -> Option<&ShaderGraph> {
+        self.0
+            .iter()
+            .find(|f| (uid != 0 && f.uid == uid) || f.path == path)
+            .map(|f| &f.graph)
+    }
 }
 
 /// Граф кадра (SG8): запечённый клон + страница значений параметров (16×vec4,

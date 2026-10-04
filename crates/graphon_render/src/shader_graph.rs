@@ -13,6 +13,7 @@
 //! рёбра — ссылки (узел, порт). Порты нумеруются с 0.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
@@ -108,6 +109,11 @@ pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
         SgKind::Glass => (GLASS_WGSL, &["sg_glass_color"]),
         SgKind::Post => (POST_WGSL, &["sg_color"]),
         SgKind::Compute => (COMPUTE_WGSL, &["sg_color"]),
+        // Функция (SG19) рендерится только через вызов (FunctionCall);
+        // верхнеуровневого шаблона у неё нет.
+        SgKind::Function => {
+            panic!("template_for(Function): у функции нет своего шаблона — эмиссия через FunctionCall")
+        }
     }
 }
 
@@ -199,6 +205,10 @@ pub enum SgKind {
     Post,
     /// Compute-пасс на весь экран (SG15): стек сцены, пинг-понг chain.
     Compute,
+    /// Граф-функция (SG19, ассет .gsf): сам пайплайна не имеет — его тело
+    /// кодоген эмитит как `fn sg_fn_*` в consumers' исходник (нода
+    /// FunctionCall surface-графа). Выход — нода FunctionOutput.
+    Function,
 }
 
 /// Операция свёртки узла [`SgNodeKind::Loop`] (SG12).
@@ -339,6 +349,76 @@ pub struct SgParam {
     /// ветка StaticSwitch не эмитится); в uniform-страницу не попадает.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_static: bool,
+}
+
+// ─── Функции (SG19): пины и значения портов ──────────────────────────────
+
+/// Пин функции (SG19): имя + WGSL-тип («f32», «vec3f», «i32», «bool»…).
+/// Хранится в нодах FunctionInput/FunctionOutput (.gsf) и в снапшоте пинов
+/// FunctionCall — кодоген доверяет факту из .gsf, снапшот нужен только
+/// для пинов/рёбер/дефолтов точки вызова.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgFnPin {
+    pub name: String,
+    /// WGSL-имя типа.
+    pub ty: String,
+    /// Дефолт (WGSL-выражение) для входа вызова без ребра; у выходных
+    /// пинов пуст.
+    #[serde(default)]
+    pub default: String,
+}
+
+impl SgFnPin {
+    /// Проекция WGSL-типа на порт-тип редактора: int-семейство показывается
+    /// скаляром (точность int-типов проверяет только naga на компиляции).
+    pub fn sg_type(&self) -> SgType {
+        sg_type_of_wgsl(&self.ty)
+    }
+}
+
+/// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
+pub(crate) fn sg_type_of_wgsl(ty: &str) -> SgType {
+    match ty {
+        "f32" | "i32" | "u32" | "abstract-float" => SgType::Scalar,
+        "vec2f" | "vec2i" | "vec2u" | "vec2h" => SgType::Vec2,
+        "vec3f" | "vec3i" | "vec3u" | "vec3h" => SgType::Vec3,
+        "vec4f" | "vec4i" | "vec4u" | "vec4h" => SgType::Vec4,
+        "bool" => SgType::Bool,
+        "vec2<bool>" => SgType::BoolVec2,
+        "vec3<bool>" => SgType::BoolVec3,
+        "vec4<bool>" => SgType::BoolVec4,
+        _ => SgType::Scalar,
+    }
+}
+
+/// Нулевое WGSL-выражение типа — дефолт непоключённого пина.
+pub(crate) fn zero_expr(t: SgType) -> String {
+    match t {
+        SgType::Scalar => "0.0".into(),
+        SgType::Vec2 => "vec2f(0.0)".into(),
+        SgType::Vec3 => "vec3f(0.0)".into(),
+        SgType::Vec4 => "vec4f(0.0)".into(),
+        SgType::Bool => "false".into(),
+        SgType::BoolVec2 => "vec2<bool>(false)".into(),
+        SgType::BoolVec3 => "vec3<bool>(false)".into(),
+        SgType::BoolVec4 => "vec4<bool>(false)".into(),
+    }
+}
+
+/// Порт как значение: статическая таблица ноды либо owned-пин функции
+/// (SG19). Везде, где кодогену/редактору нужен список портов, он получает
+/// именно его — статические таблицы копируются в значения.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SgPortVal {
+    pub name: String,
+    pub ty: SgType,
+    pub default: String,
+}
+
+impl SgPortVal {
+    fn from_static(p: &SgPort) -> Self {
+        SgPortVal { name: p.name.to_string(), ty: p.ty, default: p.default.to_string() }
+    }
 }
 
 /// Вид ноды. Портовые таблицы — [`SgNodeKind::inputs`]/[`SgNodeKind::outputs`].
@@ -687,6 +767,40 @@ pub enum SgNodeKind {
     /// смещения позиции/нормали/тангента в объектном пространстве.
     /// Ровно одна нода при наличии, только surface-графы.
     VertexOutput,
+
+    // ── Функции (SG19, .gsf) ──
+    /// Аргумент функции: только в .gsf-графах. Выход — значение параметра
+    /// эмиттированной `fn sg_fn_*` (голый идентификатор в теле).
+    FunctionInput {
+        /// Имя аргумента = идентификатор WGSL (валидация на кодогене).
+        name: String,
+        /// WGSL-тип аргумента («f32», «vec3f», «i32»…).
+        ty: String,
+        /// Дефолт точки вызова (WGSL-выражение): пин вызова без ребра.
+        #[serde(default)]
+        default: String,
+    },
+    /// Выход функции: только в .gsf-графах, ровно одна нода. Входы —
+    /// возвращаемые пины (их порядок = порядок полей return-структуры).
+    FunctionOutput {
+        outputs: Vec<SgFnPin>,
+    },
+    /// Вызов функции-графа (.gsf) из surface-графа: только фрагментная
+    /// стадия, только surface-корни. `args`/`rets` — снапшот сигнатуры
+    /// на момент связывания (правка .gsf обновляет снапшоты при загрузке).
+    FunctionCall {
+        /// Имя функции (для отображения и имени `fn sg_fn_*`).
+        name: String,
+        /// uid ассета .gsf (0 — резолв только по пути).
+        #[serde(default)]
+        uid: u64,
+        /// Относительный путь к .gsf (как в GesRef .gsm).
+        path: String,
+        #[serde(default)]
+        args: Vec<SgFnPin>,
+        #[serde(default)]
+        rets: Vec<SgFnPin>,
+    },
 }
 
 /// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
@@ -701,8 +815,15 @@ pub struct SgPort {
 
 impl SgNodeKind {
     /// Отображаемое имя (палитра редактора, SG6).
-    pub fn title(&self) -> &'static str {
-        match self {
+    pub fn title(&self) -> Cow<'static, str> {
+        // Динамические заголовки (SG19) — до статического матча.
+        if let SgNodeKind::FunctionInput { name, .. } = self {
+            return Cow::Owned(format!("Вход «{name}»"));
+        }
+        if let SgNodeKind::FunctionCall { name, .. } = self {
+            return Cow::Owned(format!("ƒ {name}"));
+        }
+        Cow::Borrowed(match self {
             SgNodeKind::Uv => "UV",
             SgNodeKind::WorldPos => "Позиция (мир)",
             SgNodeKind::Normal => "Нормаль",
@@ -828,12 +949,43 @@ impl SgNodeKind {
             SgNodeKind::PostOutput => "Пост (выход)",
             SgNodeKind::ComputeOutput => "Compute (выход)",
             SgNodeKind::VertexOutput => "Вершина (выход)",
-        }
+            SgNodeKind::FunctionOutput { .. } => "Функция (выход)",
+            _ => unreachable!("title: динамические заголовки Function* обработаны выше"),
+        })
     }
 
     /// Входные порты. У каждого есть значение по умолчанию — граф без
     /// подключений валиден и регенерирует дефолтную поверхность.
-    pub fn inputs(&self) -> &'static [SgPort] {
+    /// Функциональные ноды (SG19) отдают owned-пины из своего вида.
+    pub fn inputs(&self) -> Vec<SgPortVal> {
+        match self {
+            // Вызов функции: аргументы — снапшот сигнатуры .gsf.
+            SgNodeKind::FunctionCall { args, .. } => args
+                .iter()
+                .map(|p| {
+                    let ty = p.sg_type();
+                    let default = if p.default.is_empty() {
+                        zero_expr(ty)
+                    } else {
+                        p.default.clone()
+                    };
+                    SgPortVal { name: p.name.clone(), ty, default }
+                })
+                .collect(),
+            // Выход функции: возвращаемые пины (непоключённый — ноль типа).
+            SgNodeKind::FunctionOutput { outputs } => outputs
+                .iter()
+                .map(|p| {
+                    let ty = p.sg_type();
+                    SgPortVal { name: p.name.clone(), ty, default: zero_expr(ty) }
+                })
+                .collect(),
+            _ => Self::static_inputs(self).iter().map(SgPortVal::from_static).collect(),
+        }
+    }
+
+    /// Статическая таблица входов (без owned-пинов функций, SG19).
+    fn static_inputs(&self) -> &'static [SgPort] {
         const SCALAR_IN: &[SgPort] = &[SgPort {
             name: "x",
             ty: SgType::Scalar,
@@ -1144,7 +1296,17 @@ impl SgNodeKind {
     }
 
     /// Типы выходных портов по индексу.
-    pub fn outputs(&self) -> &'static [SgType] {        match self {
+    /// Выходные порты (типы). Функциональные ноды (SG19) отдают owned-список.
+    pub fn outputs(&self) -> Vec<SgType> {
+        match self {
+            SgNodeKind::FunctionInput { ty, .. } => vec![sg_type_of_wgsl(ty)],
+            SgNodeKind::FunctionCall { rets, .. } => rets.iter().map(|p| p.sg_type()).collect(),
+            _ => Self::static_outputs(self).to_vec(),
+        }
+    }
+
+    /// Статическая таблица выходов (без owned-пинов функций, SG19).
+    fn static_outputs(&self) -> &'static [SgType] {        match self {
             SgNodeKind::Uv => &[SgType::Vec2],
             SgNodeKind::WorldPos | SgNodeKind::Normal | SgNodeKind::ObjectAlbedo => &[SgType::Vec3],
             // Vertex-входы (SG18b) и мировой тангент — vec3.
@@ -1233,6 +1395,7 @@ impl SgNodeKind {
             SgNodeKind::PostOutput => &[],
             SgNodeKind::ComputeOutput => &[],
             SgNodeKind::VertexOutput => &[],
+            SgNodeKind::FunctionOutput { .. } => &[],
             // Арифметика и унарные — полиморфные, тип выводится при генерации.
             _ => &[SgType::Scalar],
         }
@@ -1280,6 +1443,11 @@ impl SgNodeKind {
                 | SgNodeKind::SurfaceOutput
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
+                // Функции (SG19): вызов — только фрагментная стадия surface-
+                // корней; вход/выход живут в .gsf, чьё тело эмитится во fs.
+                | SgNodeKind::FunctionInput { .. }
+                | SgNodeKind::FunctionOutput { .. }
+                | SgNodeKind::FunctionCall { .. }
         )
     }
 
@@ -1412,6 +1580,9 @@ impl SgNodeKind {
             SgNodeKind::ObjectRoughness => "object.params.x".into(),
             SgNodeKind::ObjectMetalness => "object.params.y".into(),
             SgNodeKind::ObjectEmissive => "object.params.z".into(),
+            // Аргумент функции (SG19): голый идентификатор параметра
+            // эмиттированной fn. Имя валидируется на кодогене.
+            SgNodeKind::FunctionInput { name, .. } => name.clone(),
             _ => return None,
         })
     }
@@ -1758,12 +1929,30 @@ impl ShaderGraph {
     /// [`MAX_SG_CONSTS`] (инлайн-фолбэк) и запечённые слои BakedTexture
     /// (инлайнятся в WGSL) — структурно.
     pub fn structure_key(&self) -> String {
-        self.structure_key_with(&BTreeMap::new())
+        self.structure_key_with(&BTreeMap::new(), &NoFnSource)
     }
 
     /// То же с оверрайдами статических параметров (SG11b): значения статов —
     /// часть структуры (смена = перекомпиляция варианта), динамика — нули.
-    pub fn structure_key_with(&self, statics: &BTreeMap<String, SgParamValue>) -> String {
+    /// `fns` (SG19): структура всех вызванных функций — тоже часть ключа,
+    /// правка .gsf перекомпилирует потребителей.
+    pub fn structure_key_with(
+        &self,
+        statics: &BTreeMap<String, SgParamValue>,
+        fns: &dyn SgFnSource,
+    ) -> String {
+        let mut out = String::new();
+        self.append_structure_key(statics, fns, &mut BTreeSet::new(), &mut out);
+        out
+    }
+
+    fn append_structure_key(
+        &self,
+        statics: &BTreeMap<String, SgParamValue>,
+        fns: &dyn SgFnSource,
+        visited: &mut BTreeSet<(u64, String)>,
+        out: &mut String,
+    ) {
         let mut g = self.clone();
         g.canonicalize();
         for p in &mut g.params {
@@ -1775,8 +1964,13 @@ impl ShaderGraph {
                 p.default = p.default.zeroed();
             }
         }
-        let slotted: BTreeSet<u64> =
-            self.buffered_consts().into_iter().map(|(id, ..)| id).collect();
+        // У функций (SG19) страницы нет — константы всегда литералы,
+        // то есть структурны: в ключе не обнуляются.
+        let slotted: BTreeSet<u64> = if self.kind == SgKind::Function {
+            BTreeSet::new()
+        } else {
+            self.buffered_consts().into_iter().map(|(id, ..)| id).collect()
+        };
         for n in &mut g.nodes {
             if !slotted.contains(&n.id) {
                 continue;
@@ -1788,7 +1982,27 @@ impl ShaderGraph {
                 _ => {}
             }
         }
-        serde_yaml_ng::to_string(&g).unwrap_or_default()
+        out.push_str(&serde_yaml_ng::to_string(&g).unwrap_or_default());
+        // Тела вызванных функций (SG19) — рекурсивно, с защитой от циклов
+        // (FnCycle поймает кодоген, ключ должен просто не зависнуть).
+        let calls: Vec<(u64, String)> = g
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::FunctionCall { uid, path, .. } => Some((*uid, path.clone())),
+                _ => None,
+            })
+            .collect();
+        for key in calls {
+            if !visited.insert(key.clone()) {
+                continue;
+            }
+            let Some(fg) = fns.resolve_fn(key.0, &key.1) else {
+                out.push_str(&format!("fn-missing: {}\n", key.1));
+                continue;
+            };
+            fg.append_structure_key(&BTreeMap::new(), fns, visited, out);
+        }
     }
 
     /// Узлы-константы в uniform-странице (SG17a): (id, суффикс чтения,
@@ -1903,7 +2117,7 @@ pub enum SgError {
     /// Цикл в графе — кодогенерация невозможна.
     Cycle { node: u64 },
     /// Тип входа не согласован с доминирующим типом ноды.
-    TypeMismatch { node: u64, port: &'static str, want: SgType, got: SgType },
+    TypeMismatch { node: u64, port: String, want: SgType, got: SgType },
     /// Ребро ссылается на несуществующий узел или порт.
     BadEdge { edge: SgEdge },
     /// Выходных нод не ровно одна.
@@ -1928,6 +2142,13 @@ pub enum SgError {
     /// Нода недоступна в классе графа (SG15): compute-шаблон не биндит
     /// фрагментные ресурсы (и наоборот), производные в compute запрещены.
     NodeKindForbidden { node: u64, reason: String },
+    /// Вызов функции (SG19): .gsf не найден по (uid, путь).
+    FnMissing { node: u64, path: String },
+    /// Цикл в цепочке вызовов функций (SG19): функция вызывает сама себя.
+    FnCycle { path: String },
+    /// Функция некорректна (SG19): нет FunctionOutput, параметры внутри
+    /// функции, вызов вне surface-корня и т.п.
+    BadFunction { node: u64, reason: String },
 }
 
 impl fmt::Display for SgError {
@@ -1971,6 +2192,15 @@ impl fmt::Display for SgError {
             SgError::NodeKindForbidden { node, reason } => {
                 write!(f, "узел {node}: {reason}")
             }
+            SgError::FnMissing { node, path } => {
+                write!(f, "узел {node}: функция не найдена: {path}")
+            }
+            SgError::FnCycle { path } => {
+                write!(f, "цикл вызовов функций через {path}")
+            }
+            SgError::BadFunction { node, reason } => {
+                write!(f, "узел {node}: функция: {reason}")
+            }
         }
     }
 }
@@ -1978,6 +2208,46 @@ impl fmt::Display for SgError {
 impl std::error::Error for SgError {}
 
 // ─── Кодогенерация ───────────────────────────────────────────────────────
+
+/// Источник графов-функций (SG19): кодоген резолвит ноду FunctionCall по
+/// (uid, путь) к телу .gsf. Мир реализует по своим картам; импортёр и
+/// тесты — по локальным таблицам. [`NoFnSource`] — «функций нет».
+pub trait SgFnSource {
+    fn resolve_fn(&self, uid: u64, path: &str) -> Option<&ShaderGraph>;
+}
+
+/// Пустой источник: любой вызов даёт [`SgError::FnMissing`].
+pub struct NoFnSource;
+impl SgFnSource for NoFnSource {
+    fn resolve_fn(&self, _uid: u64, _path: &str) -> Option<&ShaderGraph> {
+        None
+    }
+}
+
+/// Карта «(uid, путь) → граф» — реализация [`SgFnSource`] для тестов,
+/// импортёра и панели (владеет графами).
+pub struct FnMap(pub HashMap<(u64, String), ShaderGraph>);
+impl SgFnSource for FnMap {
+    fn resolve_fn(&self, uid: u64, path: &str) -> Option<&ShaderGraph> {
+        self.0.get(&(uid, path.to_string()))
+    }
+}
+
+/// WGSL-идентификатор функции из имени графа: не-буквоцифры → '_', плюс
+/// префикс. Пустое имя → «fn».
+pub(crate) fn sanitize_fn_name(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect();
+    if s.is_empty() {
+        s.push_str("fn");
+    }
+    if s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        s.insert(0, '_');
+    }
+    s
+}
 
 /// Человекочитаемое имя f32 для WGSL-литерала («3» → «3.0»).
 pub(crate) fn fmt_f32(v: f32) -> String {
@@ -2003,29 +2273,222 @@ fn splat(expr: &str, from: SgType, to: SgType) -> String {
 /// Полный исходник фрагментного модуля: базовый текст mesh.wgsl с заменённым
 /// блоком поверхности. `None` — источник без изменений (быстрый путь).
 /// Статические параметры — по дефолтам (панель/тесты; рантайм —
-/// [`fragment_source_with`]).
+/// [`fragment_source_with`]). Без источника функций: графы с FunctionCall
+/// дают [`SgError::FnMissing`] (SG19).
 pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String, SgError> {
     match graph {
         None => Ok(base.to_string()),
-        Some(g) => generate_fragment(base, g, &g.resolve_statics(&BTreeMap::new()), false),
+        Some(g) => generate_fragment(base, g, &g.resolve_statics(&BTreeMap::new()), false, &NoFnSource),
     }
 }
 
 /// То же с конкретными значениями статических параметров (SG11b): вариант
-/// пайплайна компилируется под свой набор статов.
+/// пайплайна компилируется под свой набор статов. `fns` резолвит тела
+/// функций (SG19).
 pub fn fragment_source_with(
     base: &str,
     graph: &ShaderGraph,
     statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false)
+    generate_fragment(base, graph, statics, false, fns)
 }
 
 /// Код для экспорта в .wgsl (SG14c): константы-слоты SG17a инлайнятся
 /// литералами — сырой шейдер получает нулевую страницу sg_params, чтения
 /// страницы в нём дали бы нули.
-pub fn fragment_source_export(base: &str, graph: &ShaderGraph) -> Result<String, SgError> {
-    generate_fragment(base, graph, &graph.resolve_statics(&BTreeMap::new()), true)
+pub fn fragment_source_export(
+    base: &str,
+    graph: &ShaderGraph,
+    fns: &dyn SgFnSource,
+) -> Result<String, SgError> {
+    generate_fragment(base, graph, &graph.resolve_statics(&BTreeMap::new()), true, fns)
+}
+
+/// План функций графа (SG19): все вызовы (включая вложенные — из тел
+/// самих функций) в детерминированном порядке обнаружения, с уникальными
+/// WGSL-именами `sg_fn_*`.
+struct FnPlan {
+    /// (uid, путь) → имя `sg_fn_*` (без префикса «sg_fn_»).
+    names: HashMap<(u64, String), String>,
+    /// Тела в порядке эмиссии: (имя, uid, путь).
+    order: Vec<(String, u64, String)>,
+}
+
+fn plan_functions(
+    root: &ShaderGraph,
+    fns: &dyn SgFnSource,
+) -> Result<FnPlan, SgError> {
+    let mut names = HashMap::new();
+    let mut order = Vec::new();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let mut stack: Vec<String> = Vec::new(); // пути в текущей цепочке — циклы
+    visit_graph(root, fns, &mut names, &mut order, &mut used, &mut stack)?;
+    Ok(FnPlan { names, order })
+}
+
+/// Рекурсивный обход цепочки вызовов (планирование имён).
+fn visit_graph(
+    g: &ShaderGraph,
+    fns: &dyn SgFnSource,
+    names: &mut HashMap<(u64, String), String>,
+    order: &mut Vec<(String, u64, String)>,
+    used: &mut BTreeSet<String>,
+    stack: &mut Vec<String>,
+) -> Result<(), SgError> {
+    let mut calls: Vec<&SgNode> = g
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::FunctionCall { .. }))
+        .collect();
+    calls.sort_by_key(|n| n.id);
+    for n in calls {
+        let SgNodeKind::FunctionCall { name, uid, path, .. } = &n.kind else {
+            continue;
+        };
+        let key = (*uid, path.clone());
+        // Цикл — даже если функция уже запланирована: она в текущей цепочке.
+        if stack.iter().any(|p| p == path) {
+            return Err(SgError::FnCycle { path: path.clone() });
+        }
+        if names.contains_key(&key) {
+            continue;
+        }
+        let Some(fg) = fns.resolve_fn(*uid, path) else {
+            return Err(SgError::FnMissing { node: n.id, path: path.clone() });
+        };
+        // Имя: от имени графа-функции (name ноды — фолбэк), уникальное.
+        let base = sanitize_fn_name(if fg.name.is_empty() { name } else { &fg.name });
+        let mut candidate = base.clone();
+        let mut i = 1u32;
+        while !used.insert(candidate.clone()) {
+            candidate = format!("{base}_{}", i);
+            i += 1;
+        }
+        names.insert(key.clone(), candidate.clone());
+        order.push((candidate, *uid, path.clone()));
+        stack.push(path.clone());
+        visit_graph(fg, fns, names, order, used, stack)?;
+        stack.pop();
+    }
+    Ok(())
+}
+
+/// Тело одной функции (SG19): `fn sg_fn_<имя>(аргументы) -> тип` либо
+/// (несколько выходов) return-структура `SgFnOut_<имя>` + fn. Тело —
+/// Кана-эмиссия достижимого множества .gsf-графа, финалы — пины его
+/// FunctionOutput.
+fn fn_def(
+    fname: &str,
+    _uid: u64,
+    path: &str,
+    g: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    _inline_consts: bool,
+    _fns: &dyn SgFnSource,
+    fn_names: &HashMap<(u64, String), String>,
+) -> Result<String, SgError> {
+    // Константы функции — ВСЕГДА литералы: страница sg_params принадлежит
+    // графу-потребителю (у .gsf её слотов нет; параметры запрещены, SG19).
+    let ctx = Codegen::new_with_fns(g, statics, true, SgStage::Fragment, fn_names)?;
+    let out_id = ctx.output_id;
+    let SgNodeKind::FunctionOutput { outputs } = &ctx.node(out_id).kind else {
+        return Err(SgError::BadFunction {
+            node: out_id,
+            reason: "выход .gsf — не нода «Функция (выход)»".into(),
+        });
+    };
+    if outputs.is_empty() {
+        return Err(SgError::BadFunction { node: out_id, reason: "у функции нет выходных пинов".into() });
+    }
+    // Аргументы: все FunctionInput .gsf по возрастанию id (канонический
+    // порядок = порядок параметров).
+    let args: Vec<&SgNode> = g
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::FunctionInput { .. }))
+        .collect();
+    // Валидация имён аргументов: идентификатор, не занят глобалами.
+    const RESERVED: &[&str] = &[
+        "fn", "var", "let", "const", "return", "struct", "if", "else", "for", "while", "loop",
+        "in", "out", "frame", "object", "instance", "gid", "material_tex", "material_sampler",
+        "sg_params", "scene_color", "linear_sampler", "true", "false", "self", "type", "as",
+    ];
+    for a in &args {
+        let SgNodeKind::FunctionInput { name, .. } = &a.kind else { continue };
+        if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(SgError::BadFunction {
+                node: a.id,
+                reason: format!("имя аргумента «{name}» — не идентификатор WGSL"),
+            });
+        }
+        if RESERVED.contains(&name.as_str()) {
+            return Err(SgError::BadFunction {
+                node: a.id,
+                reason: format!("имя аргумента «{name}» занято"),
+            });
+        }
+    }
+    let mut text = String::new();
+    // Return-структура для нескольких выходов.
+    let struct_name = format!("SgFnOut_{fname}");
+    if outputs.len() > 1 {
+        text.push_str(&format!("struct {struct_name} {{\n"));
+        for p in outputs {
+            text.push_str(&format!("    {}: {},\n", p.name, p.ty));
+        }
+        text.push_str("}\n\n");
+    }
+    let sig: Vec<String> = args
+        .iter()
+        .map(|a| match &a.kind {
+            SgNodeKind::FunctionInput { name, ty, .. } => format!("{name}: {ty}"),
+            _ => unreachable!(),
+        })
+        .collect();
+    let ret = if outputs.len() == 1 {
+        outputs[0].ty.clone()
+    } else {
+        struct_name.clone()
+    };
+    text.push_str(&format!(
+        "// Функция «{}» (SG19): {} → {} аргументов (сгенерировано, не правится руками).\n",
+        if g.name.is_empty() { path } else { &g.name },
+        path,
+        args.len()
+    ));
+    text.push_str(&format!("fn sg_fn_{fname}({}) -> {ret} {{\n", sig.join(", ")));
+    let mut lines = emit_body(
+        &ctx,
+        g,
+        format!(
+            "    // Тело функции «{}»: {} нод (сгенерировано, не правится руками).",
+            g.name,
+            ctx.reachable.len()
+        ),
+    )?;
+    // Финалы: один выход — return выражения; несколько — именованный
+    // структурный литерал WGSL `SgFnOut_x { p0: …, p1: … }`.
+    let finals: Vec<String> = ctx
+        .node(out_id)
+        .kind
+        .inputs()
+        .iter()
+        .map(|port| ctx.input_expr(out_id, port))
+        .collect::<Result<_, _>>()?;
+    if outputs.len() == 1 {
+        lines.push(format!("    return {};", finals[0]));
+    } else {
+        lines.push(format!("    return {struct_name}({});", finals.join(", ")));
+    }
+    for l in lines {
+        text.push_str(&l);
+        text.push('\n');
+    }
+    text.push_str("}\n\n");
+    Ok(text)
 }
 
 fn generate_fragment(
@@ -2033,7 +2496,14 @@ fn generate_fragment(
     graph: &ShaderGraph,
     statics: &BTreeMap<String, SgParamValue>,
     inline_consts: bool,
+    fns: &dyn SgFnSource,
 ) -> Result<String, SgError> {
+    if graph.kind == SgKind::Function {
+        return Err(SgError::BadFunction {
+            node: 0,
+            reason: "граф-функция не рендерится сам — вызывай его нодой «Вызов функции»".into(),
+        });
+    }
     let begin = base
         .find(SG_BEGIN)
         .expect("mesh.wgsl: нет маркера %SG_BEGIN%");
@@ -2042,8 +2512,20 @@ fn generate_fragment(
         .expect("mesh.wgsl: нет маркера %SG_END%");
     assert!(begin < end, "mesh.wgsl: маркеры %SG_*% перепутаны");
 
-    let block = surface_block(graph, statics, inline_consts)?;
-    let mut out = String::with_capacity(base.len() + block.len());
+    // Функции (SG19): тела всех вызовов (включая вложенные) до блока.
+    let plan = plan_functions(graph, fns)?;
+    let mut fn_defs = String::new();
+    for (fname, uid, path) in &plan.order {
+        let Some(fg) = fns.resolve_fn(*uid, path) else {
+            return Err(SgError::FnMissing { node: 0, path: path.clone() });
+        };
+        fn_defs.push_str(&fn_def(
+            fname, *uid, path, fg, statics, inline_consts, fns, &plan.names,
+        )?);
+    }
+
+    let block = surface_block(graph, statics, inline_consts, fns, &plan.names)?;
+    let mut out = String::with_capacity(base.len() + block.len() + fn_defs.len());
     out.push_str(&base[..begin]);
     out.push_str(&block);
     out.push_str(&base[end + SG_END.len()..]);
@@ -2058,14 +2540,26 @@ fn generate_fragment(
     if graph.params_use() {
         out.insert_str(0, &sg_params_decls(graph.kind));
     }
-    // Тени (SG12c): декларации атласа + хелпер — только графам с
-    // shadow-atten (см. SG_SHADOW_DECLS); встают после раскрытия #import.
-    if graph.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::ShadowAtten)) {
+    // Тени (SG12c) + тела функций (SG19): оба фрагмента встают после
+    // раскрытия #import; функции ПОСЛЕ теневых деклараций — тело функции
+    // может звать sg_custom_shadow.
+    let has_shadow = graph.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
+        || plan.order.iter().any(|(_, uid, path)| {
+            fns.resolve_fn(*uid, path).is_some_and(|fg| {
+                fg.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
+            })
+        });
+    if has_shadow || !fn_defs.is_empty() {
         let at = out
             .rfind("\n#import")
             .map(|i| out[i..].find('\n').map_or(out.len(), |j| i + j + 1))
             .unwrap_or(0);
-        out.insert_str(at, SG_SHADOW_DECLS);
+        let mut insert = String::new();
+        if has_shadow {
+            insert.push_str(SG_SHADOW_DECLS);
+        }
+        insert.push_str(&fn_defs);
+        out.insert_str(at, &insert);
     }
     Ok(out)
 }
@@ -2097,6 +2591,8 @@ pub(crate) fn sg_params_decls(kind: SgKind) -> String {
         SgKind::Glass => 5,
         SgKind::Post => 4,
         SgKind::Compute => 5,
+        // Функция своей страницы не имеет (параметры запрещены, SG19).
+        SgKind::Function => 3,
     };
     format!(
         "// Параметры и константы шейдер-графа (SG8/SG17a): страница uniform \
@@ -2131,8 +2627,10 @@ fn surface_block(
     graph: &ShaderGraph,
     statics: &BTreeMap<String, SgParamValue>,
     inline_consts: bool,
+    _fns: &dyn SgFnSource,
+    fn_names: &HashMap<(u64, String), String>,
 ) -> Result<String, SgError> {
-    let ctx = Codegen::new(graph, statics, inline_consts, SgStage::Fragment)?;
+    let ctx = Codegen::new_with_fns(graph, statics, inline_consts, SgStage::Fragment, fn_names)?;
     let mut lines = emit_body(
         &ctx,
         graph,
@@ -2231,11 +2729,34 @@ fn emit_body<'g>(
         .collect();
     while let Some(&id) = ready.iter().next() {
         ready.remove(&id);
-        if matches!(ctx.node(id).kind, SgNodeKind::Loop { .. }) {
+        let node = ctx.node(id);
+        if matches!(node.kind, SgNodeKind::Loop { .. }) {
             // Много-стейтментная эмиссия цикла: var/for/свёртка + тело.
             lines.extend(ctx.loop_lines(id)?);
             for nid in ctx.loops[&id].region.iter() {
                 emitted.insert(*nid);
+            }
+        } else if let SgNodeKind::FunctionCall { name, uid, path, args, rets } = &node.kind {
+            // Вызов функции (SG19): один вызов на ноду — `let sg{id}_c =
+            // sg_fn_x(args);` + разбор полей по портам (несколько выходов),
+            // единственный выход — сразу в let sg{id}_0.
+            let _ = name;
+            let fname = ctx
+                .fn_names
+                .get(&(*uid, path.clone()))
+                .ok_or_else(|| SgError::FnMissing { node: id, path: path.clone() })?;
+            let mut argv = Vec::with_capacity(args.len());
+            for p in node.kind.inputs().iter() {
+                argv.push(ctx.input_expr(id, p)?);
+            }
+            let call = format!("sg_fn_{fname}({})", argv.join(", "));
+            if rets.len() > 1 {
+                lines.push(format!("    let sg{id}_c = {call};"));
+                for (i, r) in rets.iter().enumerate() {
+                    lines.push(format!("    let sg{id}_{i} = sg{id}_c.{};", r.name));
+                }
+            } else {
+                lines.push(format!("    let sg{id}_0 = {call};"));
             }
         } else {
             let node = ctx.node(id);
@@ -2309,6 +2830,9 @@ struct Codegen<'g> {
     /// Класс графа — Compute (SG15): часть нод эмитит по-другому
     /// (ScreenSize читает глубину, scene_color в шаблоне нет).
     compute: bool,
+    /// Планировщик функций (SG19): (uid, путь) → имя `sg_fn_*`; None —
+    /// граф без функций (vertex-блок), вызов там недостижим.
+    fn_names: HashMap<(u64, String), String>,
     output_id: u64,
 }
 
@@ -2318,6 +2842,16 @@ impl<'g> Codegen<'g> {
         statics_checked: &BTreeMap<String, SgParamValue>,
         inline_consts: bool,
         stage: SgStage,
+    ) -> Result<Self, SgError> {
+        Self::new_with_fns(graph, statics_checked, inline_consts, stage, &HashMap::new())
+    }
+
+    fn new_with_fns(
+        graph: &'g ShaderGraph,
+        statics_checked: &BTreeMap<String, SgParamValue>,
+        inline_consts: bool,
+        stage: SgStage,
+        fn_names: &HashMap<(u64, String), String>,
     ) -> Result<Self, SgError> {
         let nodes: BTreeMap<u64, &SgNode> = graph.nodes.iter().map(|n| (n.id, n)).collect();
         let (params, statics) = Self::build_param_tables(graph, statics_checked)?;
@@ -2360,6 +2894,7 @@ impl<'g> Codegen<'g> {
             sampler,
             consts,
             compute: graph.kind == SgKind::Compute,
+            fn_names: fn_names.clone(),
             output_id,
         })
     }
@@ -2441,6 +2976,7 @@ impl<'g> Codegen<'g> {
                 SgKind::Glass => SgNodeKind::GlassOutput,
                 SgKind::Post => SgNodeKind::PostOutput,
                 SgKind::Compute => SgNodeKind::ComputeOutput,
+                SgKind::Function => SgNodeKind::FunctionOutput { outputs: Vec::new() },
             },
             SgStage::Vertex => SgNodeKind::VertexOutput,
         };
@@ -2658,8 +3194,35 @@ impl<'g> Codegen<'g> {
                         });
                     }
                 }
+                SgNodeKind::FunctionCall { path, .. } => {
+                    // Вызов функции (SG19): surface-корни и тела других
+                    // функций (.gsf); путь обязателен. Параметры/статика
+                    // самой функции запрещены (страница sg_params —
+                    // принадлежность потребителя).
+                    if !matches!(graph.kind, SgKind::Surface | SgKind::Function) {
+                        return Err(SgError::BadFunction {
+                            node: id,
+                            reason: "вызов функции доступен только surface-графам".into(),
+                        });
+                    }
+                    if path.is_empty() {
+                        return Err(SgError::BadFunction {
+                            node: id,
+                            reason: "у вызова функции не указан путь к .gsf".into(),
+                        });
+                    }
+                }
                 _ => {}
             }
+        }
+        // Тело функции (.gsf, SG19): параметров быть не должно — страница
+        // uniform принадлежит графу-потребителю.
+        if graph.kind == SgKind::Function && !graph.params.is_empty() {
+            return Err(SgError::BadParams {
+                reason: "параметры в графах-функциях (.gsf) не поддерживаются — \
+                         заводи аргументы нодой «Вход функции»"
+                    .into(),
+            });
         }
         Ok(())
     }
@@ -2748,7 +3311,7 @@ impl<'g> Codegen<'g> {
             SgNodeKind::StaticSwitch { name } => {
                 let on = self.statics.get(name).copied().unwrap_or(0.0) != 0.0;
                 let port = if on { 0 } else { 1 };
-                let p = node.kind.inputs()[port];
+                let p = node.kind.inputs()[port].clone();
                 self.input_type(id, port as u32, &p)
             }
             // SG10a: Dot/Length — вход доминирует, выход всегда скаляр.
@@ -2842,7 +3405,7 @@ impl<'g> Codegen<'g> {
     }
 
     /// Тип значения на входе: подключённого ребра либо порта по умолчанию.
-    fn input_type(&self, id: u64, port: u32, decl: &SgPort) -> SgType {
+    fn input_type(&self, id: u64, port: u32, decl: &SgPortVal) -> SgType {
         match self.incoming.get(&(id, port)) {
             Some(e) => self.out_type(e.from_node, e.from_port),
             None => decl.ty,
@@ -2876,7 +3439,7 @@ impl<'g> Codegen<'g> {
     /// дефолт порта. Для типизированных нод скаляр-источник сплатится до
     /// типа порта; вектор несовместимого типа — ошибка. Полиморфные ноды
     /// сплатятся позже, до доминирующего типа (см. [`Codegen::out_expr`]).
-    fn input_expr(&self, id: u64, port: &SgPort) -> Result<String, SgError> {
+    fn input_expr(&self, id: u64, port: &SgPortVal) -> Result<String, SgError> {
         let port_idx = self.node(id).kind.inputs().iter().position(|p| p.name == port.name)
             .expect("input_expr: порт есть в таблице") as u32;
         match self.incoming.get(&(id, port_idx)) {
@@ -2901,7 +3464,7 @@ impl<'g> Codegen<'g> {
                 if got == SgType::Scalar && port.ty != SgType::Scalar {
                     return Ok(splat(&src, got, port.ty));
                 }
-                Err(SgError::TypeMismatch { node: id, port: port.name, want: port.ty, got })
+                Err(SgError::TypeMismatch { node: id, port: port.name.clone(), want: port.ty, got })
             }
             None => Ok(self.input_default(id, port)),
         }
@@ -2909,10 +3472,10 @@ impl<'g> Codegen<'g> {
 
     /// Дефолт входа без ребра: переопределение ноды (`defaults`, панель
     /// «Детали») или статический дефолт портовой таблицы.
-    fn input_default(&self, id: u64, port: &SgPort) -> String {
-        match self.node(id).defaults.get(port.name) {
+    fn input_default(&self, id: u64, port: &SgPortVal) -> String {
+        match self.node(id).defaults.get(port.name.as_str()) {
             Some(expr) => expr.clone(),
-            None => port.default.to_string(),
+            None => port.default.clone(),
         }
     }
 
@@ -3025,7 +3588,7 @@ impl<'g> Codegen<'g> {
                 if a_t.is_bool() || b_t.is_bool() {
                     return Err(SgError::TypeMismatch {
                         node: id,
-                        port: if a_t.is_bool() { "a" } else { "b" },
+                        port: if a_t.is_bool() { "a".to_string() } else { "b".to_string() },
                         want: SgType::Scalar,
                         got: if a_t.is_bool() { a_t } else { b_t },
                     });
@@ -3042,7 +3605,7 @@ impl<'g> Codegen<'g> {
                 if a_t.is_bool() || b_t.is_bool() {
                     return Err(SgError::TypeMismatch {
                         node: id,
-                        port: if a_t.is_bool() { "a" } else { "b" },
+                        port: if a_t.is_bool() { "a".to_string() } else { "b".to_string() },
                         want: SgType::Scalar,
                         got: if a_t.is_bool() { a_t } else { b_t },
                     });
@@ -3053,7 +3616,7 @@ impl<'g> Codegen<'g> {
                 if !c_t.is_bool() || (c_t.width() != 1 && c_t.width() != dom.width()) {
                     return Err(SgError::TypeMismatch {
                         node: id,
-                        port: "cond",
+                        port: "cond".into(),
                         want: SgType::bool_of(dom.width()),
                         got: c_t,
                     });
@@ -3069,7 +3632,7 @@ impl<'g> Codegen<'g> {
                 if !a_t.is_bool() || !b_t.is_bool() {
                     return Err(SgError::TypeMismatch {
                         node: id,
-                        port: if a_t.is_bool() { "b" } else { "a" },
+                        port: if a_t.is_bool() { "b".to_string() } else { "a".to_string() },
                         want: SgType::Bool,
                         got: if a_t.is_bool() { b_t } else { a_t },
                     });
@@ -3085,7 +3648,7 @@ impl<'g> Codegen<'g> {
                 if !x_t.is_bool() {
                     return Err(SgError::TypeMismatch {
                         node: id,
-                        port: "x",
+                        port: "x".into(),
                         want: SgType::Bool,
                         got: x_t,
                     });
@@ -3104,7 +3667,7 @@ impl<'g> Codegen<'g> {
                     // точная ширина = ширина входа сравнения.
                     return Err(SgError::TypeMismatch {
                         node: id,
-                        port: "x",
+                        port: "x".into(),
                         want: SgType::BoolVec2,
                         got: x_t,
                     });
@@ -3136,10 +3699,10 @@ impl<'g> Codegen<'g> {
         };
         let mut ins = Vec::with_capacity(node.kind.inputs().len());
         for p in node.kind.inputs() {
-            let expr = self.input_expr(id, p)?;
+            let expr = self.input_expr(id, &p)?;
             // Полиморфные ноды: скаляры сплатятся до доминирующего типа
             // (для + и − WGSL требует совпадения типов; для * и / — безвредно).
-            let t = self.input_type(id, self.port_index(id, p.name) as u32, p);
+            let t = self.input_type(id, self.port_index(id, &p.name) as u32, &p);
             ins.push(if poly { splat(&expr, t, dominant) } else { expr });
         }
         Ok(node.kind.expr(&ins, out_port, dominant))
@@ -3161,7 +3724,7 @@ impl<'g> Codegen<'g> {
         match self.incoming.get(&(id, port_idx as u32)) {
             Some(e) => Ok(self.src_expr(*e)),
             None => {
-                let port = self.node(id).kind.inputs()[port_idx];
+                let port = self.node(id).kind.inputs()[port_idx].clone();
                 Ok(self.input_default(id, &port))
             }
         }
@@ -3209,7 +3772,7 @@ impl<'g> Codegen<'g> {
         if count_ty != SgType::Scalar {
             return Err(SgError::TypeMismatch {
                 node: id,
-                port: "count",
+                port: "count".into(),
                 want: SgType::Scalar,
                 got: count_ty,
             });
@@ -3558,7 +4121,7 @@ mod tests {
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert_eq!(
             err,
-            SgError::TypeMismatch { node: 2, port: "roughness", want: SgType::Scalar, got: SgType::Vec3 }
+            SgError::TypeMismatch { node: 2, port: "roughness".into(), want: SgType::Scalar, got: SgType::Vec3 }
         );
     }
 
@@ -3724,7 +4287,7 @@ mod tests {
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)),
-            Err(SgError::TypeMismatch { node: 4, port: "x", .. })
+            Err(SgError::TypeMismatch { node: 4, port, .. }) if port == "x" 
         ));
     }
 
@@ -4801,7 +5364,7 @@ mod tests {
         validate_wgsl(&src).unwrap();
         assert!(src.contains("var<uniform> sg_params"));
         assert!(src.contains("sg_params.data[16].rgb"));
-        let exported = fragment_source_export(MESH_WGSL, &g).unwrap();
+        let exported = fragment_source_export(MESH_WGSL, &g, &NoFnSource).unwrap();
         validate_wgsl(&exported).unwrap();
         assert!(
             exported.contains("vec3f(0.2, 0.4, 0.6)"),
@@ -5000,7 +5563,7 @@ mod tests {
         let mut over = std::collections::BTreeMap::new();
         over.insert("detail".to_string(), SgParamValue::Scalar(1.0));
         let src_over =
-            fragment_source_with(MESH_WGSL, &off, &over).unwrap();
+            fragment_source_with(MESH_WGSL, &off, &over, &NoFnSource).unwrap();
         assert!(src_over.contains("let sg3_0 = sg2_0;"), "оверрайд стата сработал");
     }
 
@@ -5350,6 +5913,302 @@ mod tests {
         a.nodes.push(out);
         let b = ShaderGraph::new_surface("структура");
         assert_ne!(a.structure_key(), b.structure_key());
+    }
+
+    // ── SG19: функции (.gsf) ─────────────────────────────────────────────
+
+    /// .gsf: вход wp (vec3f), умножение на константу, один выход col.
+    fn triplanar_like_fn(scale: f32) -> ShaderGraph {
+        let mut g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Function,
+            name: "tint".into(),
+            params: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        };
+        g.nodes.push(SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: "vec3f(1.0)".into(),
+            },
+        ));
+        g.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::ConstantScalar { value: scale }));
+        g.nodes.push(SgNode::new(3, [440.0, 40.0], SgNodeKind::Multiply));
+        g.nodes.push(SgNode::new(
+            4,
+            [640.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        g.edges.push(SgEdge { from_node: 1, from_port: 0, to_node: 3, to_port: 0 });
+        g.edges.push(SgEdge { from_node: 2, from_port: 0, to_node: 3, to_port: 1 });
+        g.edges.push(SgEdge { from_node: 3, from_port: 0, to_node: 4, to_port: 0 });
+        g
+    }
+
+    /// Surface-граф: альбедо = вызов tint(WorldPos).
+    fn caller_graph() -> ShaderGraph {
+        let mut g = ShaderGraph::new_surface("потребитель");
+        g.nodes.push(SgNode::new(10, [40.0, 240.0], SgNodeKind::WorldPos));
+        g.nodes.push(SgNode::new(
+            11,
+            [240.0, 240.0],
+            SgNodeKind::FunctionCall {
+                name: "tint".into(),
+                uid: 77,
+                path: "shader_graphs/functions/tint.gsf".into(),
+                args: vec![SgFnPin {
+                    name: "c".into(),
+                    ty: "vec3f".into(),
+                    default: "vec3f(1.0)".into(),
+                }],
+                rets: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        let out_id = g.nodes[0].id;
+        g.edges.push(SgEdge { from_node: 10, from_port: 0, to_node: 11, to_port: 0 });
+        g.edges.push(SgEdge { from_node: 11, from_port: 0, to_node: out_id, to_port: 0 });
+        g
+    }
+
+    fn fn_map(pairs: Vec<(&str, u64, ShaderGraph)>) -> FnMap {
+        let mut m = HashMap::new();
+        for (path, uid, g) in pairs {
+            m.insert((uid, path.to_string()), g);
+        }
+        FnMap(m)
+    }
+
+    #[test]
+    fn sg19_function_emission_and_validation() {
+        let fn_g = triplanar_like_fn(2.0);
+        let g = caller_graph();
+        let src = fragment_source_with(
+            MESH_WGSL,
+            &g,
+            &BTreeMap::new(),
+            &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, fn_g)]),
+        )
+        .unwrap();
+        assert!(src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"), "сигнатура fn: {src}");
+        assert!(src.contains("return sg3_0;"), "return тела функции");
+        assert!(src.contains("sg_fn_tint(sg10_0)"), "точка вызова");
+        assert!(src.contains("let sg11_0 = sg_fn_tint(sg10_0);"), "let вызова");
+        validate_wgsl(&src).unwrap();
+    }
+
+    #[test]
+    fn sg19_function_missing_is_error_variant() {
+        let g = caller_graph();
+        let err = fragment_source_with(MESH_WGSL, &g, &BTreeMap::new(), &NoFnSource).unwrap_err();
+        assert!(matches!(err, SgError::FnMissing { .. }), "{err}");
+    }
+
+    #[test]
+    fn sg19_function_cycle_detected() {
+        // tint вызывает саму себя: FunctionCall на себя же.
+        let mut fn_g = triplanar_like_fn(2.0);
+        fn_g.nodes.push(SgNode::new(
+            5,
+            [240.0, 240.0],
+            SgNodeKind::FunctionCall {
+                name: "tint".into(),
+                uid: 77,
+                path: "shader_graphs/functions/tint.gsf".into(),
+                args: vec![SgFnPin {
+                    name: "c".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+                rets: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        fn_g.edges.push(SgEdge { from_node: 5, from_port: 0, to_node: 4, to_port: 0 });
+        let g = caller_graph();
+        let err = fragment_source_with(
+            MESH_WGSL,
+            &g,
+            &BTreeMap::new(),
+            &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, fn_g)]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, SgError::FnCycle { .. }), "{err}");
+    }
+
+    #[test]
+    fn sg19_structure_key_tracks_fn_body() {
+        let g = caller_graph();
+        let a = triplanar_like_fn(2.0);
+        let b = triplanar_like_fn(3.0);
+        let src = fn_map(vec![("shader_graphs/functions/tint.gsf", 77, a)]);
+        let other = fn_map(vec![("shader_graphs/functions/tint.gsf", 77, b)]);
+        let missing = FnMap(HashMap::new());
+        let k1 = g.structure_key_with(&BTreeMap::new(), &src);
+        let k2 = g.structure_key_with(&BTreeMap::new(), &other);
+        let k3 = g.structure_key_with(&BTreeMap::new(), &missing);
+        // Тело функции структурно: смена scale (константа вне страницы у
+        // .gsf без слота — структурна) меняет ключ; отсутствие функции — тоже.
+        assert_ne!(k1, k2, "тело функции — часть ключа");
+        assert_ne!(k1, k3, "отсутствие функции — другой ключ");
+        let a2 = triplanar_like_fn(2.0);
+        let same = fn_map(vec![("shader_graphs/functions/tint.gsf", 77, a2)]);
+        assert_eq!(k1, g.structure_key_with(&BTreeMap::new(), &same));
+    }
+
+    #[test]
+    fn sg19_function_call_in_glass_is_forbidden() {
+        let mut g = ShaderGraph::new_surface("стекло");
+        g.kind = SgKind::Glass;
+        g.nodes[0].kind = SgNodeKind::GlassOutput;
+        g.nodes.push(SgNode::new(
+            10,
+            [40.0, 240.0],
+            SgNodeKind::FunctionCall {
+                name: "tint".into(),
+                uid: 77,
+                path: "shader_graphs/functions/tint.gsf".into(),
+                args: Vec::new(),
+                rets: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        g.edges.push(SgEdge { from_node: 10, from_port: 0, to_node: g.nodes[0].id, to_port: 0 });
+        let err = fragment_source_with(
+            GLASS_WGSL,
+            &g,
+            &BTreeMap::new(),
+            &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, triplanar_like_fn(2.0))]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, SgError::BadFunction { .. }), "{err}");
+    }
+
+    #[test]
+    fn sg19_gsg_roundtrip_preserves_function_call() {
+        // Сериализация: FunctionCall и owned-пины едут через YAML без потерь.
+        let g = caller_graph();
+        let text = g.to_gsg_string().unwrap();
+        let back = ShaderGraph::from_gsg_str(&text).unwrap();
+        assert_eq!(back.nodes.len(), g.nodes.len());
+        let call = back
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::FunctionCall { .. }))
+            .unwrap();
+        match &call.kind {
+            SgNodeKind::FunctionCall { name, uid, path, args, rets } => {
+                assert_eq!(name, "tint");
+                assert_eq!(*uid, 77);
+                assert_eq!(path, "shader_graphs/functions/tint.gsf");
+                assert_eq!(args.len(), 1);
+                assert_eq!(args[0].name, "c");
+                assert_eq!(args[0].ty, "vec3f");
+                assert_eq!(rets[0].name, "col");
+            }
+            _ => unreachable!(),
+        }
+        // Пины вызова видны портовой таблице (owned-пины).
+        assert_eq!(call.kind.inputs().len(), 1);
+        assert_eq!(call.kind.inputs()[0].name, "c");
+        assert_eq!(call.kind.inputs()[0].default, "vec3f(1.0)");
+        assert_eq!(call.kind.outputs().len(), 1);
+    }
+
+    #[test]
+    fn sg19_multi_output_function_uses_struct() {
+        // .gsf с двумя выходами: split vec3 по константной маске.
+        let mut fn_g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Function,
+            name: "splitter".into(),
+            params: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        };
+        fn_g.nodes.push(SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "v".into(),
+                ty: "vec3f".into(),
+                default: "vec3f(0.0)".into(),
+            },
+        ));
+        fn_g.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::SplitVec3));
+        fn_g.nodes.push(SgNode::new(
+            3,
+            [440.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![
+                    SgFnPin { name: "x".into(), ty: "f32".into(), default: String::new() },
+                    SgFnPin { name: "yz_avg".into(), ty: "f32".into(), default: String::new() },
+                ],
+            },
+        ));
+        fn_g.edges.push(SgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 });
+        fn_g.edges.push(SgEdge { from_node: 2, from_port: 0, to_node: 3, to_port: 0 });
+        fn_g.edges.push(SgEdge { from_node: 2, from_port: 1, to_node: 3, to_port: 1 });
+        // Потребитель: скалярный выход 1 → roughness.
+        let mut g = ShaderGraph::new_surface("мульти");
+        g.nodes.push(SgNode::new(
+            10,
+            [40.0, 240.0],
+            SgNodeKind::WorldPos,
+        ));
+        g.nodes.push(SgNode::new(
+            11,
+            [240.0, 240.0],
+            SgNodeKind::FunctionCall {
+                name: "splitter".into(),
+                uid: 78,
+                path: "shader_graphs/functions/splitter.gsf".into(),
+                args: vec![SgFnPin {
+                    name: "v".into(),
+                    ty: "vec3f".into(),
+                    default: "vec3f(0.0)".into(),
+                }],
+                rets: vec![
+                    SgFnPin { name: "x".into(), ty: "f32".into(), default: String::new() },
+                    SgFnPin { name: "yz_avg".into(), ty: "f32".into(), default: String::new() },
+                ],
+            },
+        ));
+        let out_id = g.nodes[0].id;
+        g.edges.push(SgEdge { from_node: 10, from_port: 0, to_node: 11, to_port: 0 });
+        g.edges.push(SgEdge { from_node: 11, from_port: 1, to_node: out_id, to_port: 1 });
+        let src = fragment_source_with(
+            MESH_WGSL,
+            &g,
+            &BTreeMap::new(),
+            &fn_map(vec![("shader_graphs/functions/splitter.gsf", 78, fn_g)]),
+        )
+        .unwrap();
+        assert!(src.contains("struct SgFnOut_splitter {"), "структура: {src}");
+        assert!(src.contains("x: f32,"));
+        assert!(src.contains("return SgFnOut_splitter(sg2_0, sg2_1);"));
+        assert!(src.contains("let sg11_c = sg_fn_splitter(sg10_0);"), "один вызов в temp");
+        assert!(src.contains("let sg11_1 = sg11_c.yz_avg;"), "поля по портам");
+        validate_wgsl(&src).unwrap();
     }
 }
 

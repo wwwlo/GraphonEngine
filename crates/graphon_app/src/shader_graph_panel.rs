@@ -10,7 +10,7 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use graphon_render::shader_graph::{
-    self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgPort, SgType, ShaderGraph,
+    self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgPortVal, SgType, ShaderGraph,
 };
 
 use crate::editor::EditorSession;
@@ -177,7 +177,7 @@ impl PanelState {
     pub fn export_source(&self) -> (String, Option<String>) {
         let g = self.model();
         let (template, _) = shader_graph::template_for(g.kind);
-        match shader_graph::fragment_source_export(template, &g) {
+        match shader_graph::fragment_source_export(template, &g, &shader_graph::NoFnSource) {
             Ok(src) => {
                 let err = shader_graph::validate_wgsl(&src).err();
                 (src, err)
@@ -356,16 +356,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     }
 
     fn show_input(&mut self, pin: &InPin, ui: &mut egui::Ui, snarl: &mut Snarl<SgNode>) -> impl SnarlPin + 'static {
-        let ty = snarl
-            .get_node(pin.id.node)
-            .and_then(|n| n.kind.inputs().get(pin.id.input as usize))
-            .map(|p: &SgPort| p.ty)
-            .unwrap_or(SgType::Scalar);
-        let name = snarl
-            .get_node(pin.id.node)
-            .and_then(|n| n.kind.inputs().get(pin.id.input as usize))
-            .map(|p: &SgPort| p.name)
-            .unwrap_or("?");
+        let node_kind = snarl.get_node(pin.id.node).map(|n| n.kind.clone());
+        let port = node_kind.as_ref().and_then(|k| k.inputs().get(pin.id.input as usize).cloned());
+        let ty = port.as_ref().map(|p| p.ty).unwrap_or(SgType::Scalar);
+        let name = port.map(|p| p.name).unwrap_or_else(|| "?".to_string());
         ui.label(egui::RichText::new(name).small());
         pin_info(ty)
     }
@@ -506,7 +500,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 n.kind
                     .inputs()
                     .get(to.id.input as usize)
-                    .map(|p: &SgPort| p.ty)
+                    .map(|p: &SgPortVal| p.ty)
                     .unwrap_or(SgType::Scalar),
                 is_polymorphic(&n.kind),
                 matches!(n.kind, SgNodeKind::Swizzle { .. }),
@@ -811,6 +805,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             SgKind::Glass => &[SgNodeKind::GlassOutput],
             SgKind::Post => &[SgNodeKind::PostOutput],
             SgKind::Compute => &[SgNodeKind::ComputeOutput],
+            // Функция (SG19): выход в палитре — «Функция (выход)».
+            SgKind::Function => &[SgNodeKind::FunctionOutput { outputs: Vec::new() }],
         };
         for k in out_kinds {
             if let Some(x) = pick(ui, k.clone()) {

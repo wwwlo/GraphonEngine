@@ -173,6 +173,8 @@ impl World {
         let compute_entries = self.sg_frame_entries(self.compute_graph_uids.iter().map(|uid| {
             (*uid, self.compute_sg_params.get(uid).cloned().unwrap_or_default())
         }));
+        // Функции кадра (SG19): тела .gsf — резолвер кодогена вариантов.
+        let fn_entries = self.fn_frame_entries();
 
         RenderSnapshot {
             time_s: self.time_s,
@@ -286,6 +288,7 @@ impl World {
             // текстуры и параметры тоже доступны.
             post_graphs: post_entries,
             compute_graphs: compute_entries,
+            fn_graphs: fn_entries,
         }
     }
 }

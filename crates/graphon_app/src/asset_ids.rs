@@ -58,6 +58,8 @@ pub enum MetaKind {
     /// Исходник шейдера (.wgsl, SG14b): источник «Импорта как граф»;
     /// вотчер перегенерирует соседний .gsg при правке.
     ShaderCode,
+    /// Граф-функция (.gsf, SG19): тело `fn sg_fn_*` для вызовов FunctionCall.
+    ShaderFunction,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -78,6 +80,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gsm" => Some(MetaKind::MaterialInstance),
         "geb" => Some(MetaKind::BehaviorGraph),
         "wgsl" => Some(MetaKind::ShaderCode),
+        "gsf" => Some(MetaKind::ShaderFunction),
         _ => None,
     }
 }

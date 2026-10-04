@@ -17,6 +17,14 @@ pub struct ShaderCodeAsset {
     pub rel: String,
 }
 
+/// Граф-функция (SG19): ассет .gsf — тело для эмиссии `fn sg_fn_*`.
+#[derive(Clone, Debug)]
+pub struct ShaderFunctionAsset {
+    /// rel-ключ («shader_graphs/functions/x.gsf»).
+    pub rel: String,
+    pub graph: graphon_render::ShaderGraph,
+}
+
 impl World {
     /// Стек compute-графов из списка ключей (SG15): загрузка + фильтр по
     /// классу + кап длины. Непустой стек заменяет built-in GTAO.
@@ -186,6 +194,57 @@ impl World {
         self.sg_param_cache.borrow_mut().clear();
         self.touch();
         Ok(uid)
+    }
+
+    /// Загрузка графа-функции .gsf (SG19): uid из sidecar .meta; повторная
+    /// загрузка (вотчер) обновляет тело — вариант потребителя пересоберётся
+    /// через structure_key (тела функций — часть ключа).
+    pub fn load_shader_function(&mut self, path: &str) -> Result<u64, String> {
+        use crate::asset_ids::{MetaKind, ensure_uid};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::ShaderFunction)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let text = std::fs::read_to_string(&resolved)
+            .map_err(|e| format!("{path}: чтение: {e}"))?;
+        let graph = graphon_render::ShaderGraph::from_gsg_str(&text)
+            .map_err(|e| format!("{path}: {e}"))?;
+        if graph.kind != graphon_render::SgKind::Function {
+            return Err(format!("{path}: ждётся kind: function, найден {:?}", graph.kind));
+        }
+        self.shader_functions.insert(
+            uid,
+            ShaderFunctionAsset { rel: graph_rel_key(path), graph },
+        );
+        self.shader_function_paths.insert(uid, graph_rel_key(path));
+        self.sg_param_cache.borrow_mut().clear();
+        self.touch();
+        Ok(uid)
+    }
+
+    /// uid функции по rel-пути (SG19): карта путей → реестр ассетов.
+    pub fn shader_function_uid_of(&self, path: &str) -> u64 {
+        let key = graph_rel_key(path);
+        for (uid, p) in &self.shader_function_paths {
+            if *p == key {
+                return *uid;
+            }
+        }
+        self.assets
+            .uid_of(&graph_rel_key(path))
+            .filter(|uid| self.shader_functions.contains_key(uid))
+            .unwrap_or(0)
+    }
+
+    /// Функции кадра (SG19): клоны .gsf для снапшота — резолвер кодогена.
+    pub(crate) fn fn_frame_entries(&self) -> Vec<graphon_render::snapshot::SgFnGraph> {
+        self.shader_functions
+            .iter()
+            .map(|(uid, f)| graphon_render::snapshot::SgFnGraph {
+                uid: *uid,
+                path: f.rel.clone(),
+                graph: f.graph.clone(),
+            })
+            .collect()
     }
 
     /// Резолв цепочки .gsm (SG17b): подъём по parent до корневого графа,

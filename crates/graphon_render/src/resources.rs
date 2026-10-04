@@ -23,7 +23,7 @@ use crate::draw_list::SHADOW_CASCADES;
 use crate::mesh::{skin_layout, vertex_layout, GpuMesh, MeshId, MeshLibrary};
 use crate::passes::gbuffer as gbuffer_spec;
 use crate::shader_graph::{SgKind, ShaderGraph};
-use crate::snapshot::{SgFrameGraph, MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
+use crate::snapshot::{FrameFnSource, SgFnGraph, SgFrameGraph, MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 mod bgl_specs;
 
 use bgl_specs::*;
@@ -6224,7 +6224,14 @@ impl FrameResources {
     /// инстансы дефолтным пайплайном.
     /// Графы кадра: (uid, статические значения, граф) — SG11b: у одного
     /// uid может быть несколько вариантов (по наборам статов).
-    pub fn ensure_surface_variants(&mut self, device: &Device, frames: &[&SgFrameGraph]) {
+    /// `fns` (SG19): тела функций .gsf для эмиссии вызовов.
+    pub fn ensure_surface_variants(
+        &mut self,
+        device: &Device,
+        frames: &[&SgFrameGraph],
+        fns: &[SgFnGraph],
+    ) {
+        let fn_source = FrameFnSource(fns);
         for fg in frames {
             // Ключ варианта — (uid, стат-хэш). Рукописный код (SG16): хэш
             // текста файла — правка .wgsl сама перекомпилирует вариант.
@@ -6232,7 +6239,7 @@ impl FrameResources {
                 Some(code) => (0, fnv1a(code.as_ref())),
                 None => {
                     let sk = crate::shader_graph::ShaderGraph::static_hash_of(&fg.statics);
-                    (sk, fnv1a(&fg.graph.structure_key_with(&fg.statics)))
+                    (sk, fnv1a(&fg.graph.structure_key_with(&fg.statics, &fn_source)))
                 }
             };
             let cache_key = (fg.uid, static_key);
@@ -6241,7 +6248,9 @@ impl FrameResources {
             }
             let variant = match &fg.code {
                 Some(code) => self.compile_raw_variant(device, fg.uid, fg.graph.kind, code),
-                None => self.compile_surface_variant(device, fg.uid, &fg.graph, &fg.statics),
+                None => {
+                    self.compile_surface_variant(device, fg.uid, &fg.graph, &fg.statics, &fn_source)
+                }
             };
             match self
                 .surface_variants
@@ -6261,12 +6270,13 @@ impl FrameResources {
         uid: u64,
         graph: &ShaderGraph,
         statics: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+        fns: &dyn crate::shader_graph::SgFnSource,
     ) -> SurfaceVariant {
         use crate::shader_graph::{self, template_for};
         let static_key = crate::shader_graph::ShaderGraph::static_hash_of(statics);
         let label = format!("sg {uid}@{static_key:x}");
         let (template, _) = template_for(graph.kind);
-        let src = match shader_graph::fragment_source_with(template, graph, statics) {
+        let src = match shader_graph::fragment_source_with(template, graph, statics, fns) {
             Ok(s) => s,
             Err(e) => return Self::error_variant(uid, static_key, e.to_string()),
         };
@@ -6343,6 +6353,11 @@ impl FrameResources {
         module: &wgpu::ShaderModule,
     ) -> SurfaceVariant {
         match kind {
+            // .gsf (SG19) не компилируется как вариант — инвариант extract
+            // (функции не попадают в списки графов кадра).
+            SgKind::Function => {
+                Self::error_variant(uid, static_key, "граф-функция не рендерится сам".into())
+            }
             SgKind::Surface => {
                 let (gbuffer, gbuffer_skinned) =
                     self.build_surface_pipelines(device, module, label);

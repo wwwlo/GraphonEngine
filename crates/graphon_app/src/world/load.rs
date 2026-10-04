@@ -232,6 +232,8 @@ impl World {
             shader_codes: HashMap::new(),
             material_instances: HashMap::new(),
             material_instance_paths: HashMap::new(),
+            shader_functions: HashMap::new(),
+            shader_function_paths: HashMap::new(),
             post_graph_uids: Vec::new(),
             post_sg_params: HashMap::new(),
             compute_graph_uids: Vec::new(),

@@ -107,7 +107,10 @@ impl KindFilters {
             AssetKind::Prefab => self.prefab,
             AssetKind::Sound => self.sound,
             AssetKind::Skeleton => self.skeleton,
-            AssetKind::ShaderGraph | AssetKind::ShaderCode | AssetKind::MaterialInstance => {
+            AssetKind::ShaderGraph
+            | AssetKind::ShaderCode
+            | AssetKind::MaterialInstance
+            | AssetKind::ShaderFunction => {
                 self.shader
             }
             AssetKind::BehaviorGraph => self.behavior,
@@ -181,6 +184,9 @@ pub enum AssetKind {
     BehaviorGraph,
     /// Исходник шейдера .wgsl (SG14b): «Импорт как граф» → соседний .gsg.
     ShaderCode,
+    /// Граф-функция .gsf (SG19): тело `fn sg_fn_*`, вызывается нодой
+    /// FunctionCall из .gsg; двойной клик — тот же редактор графа.
+    ShaderFunction,
 }
 
 /// Запись листинга: имя, путь относительно корня (с «/»), тип.
@@ -208,6 +214,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gsm" => Some(AssetKind::MaterialInstance),
         "geb" => Some(AssetKind::BehaviorGraph),
         "wgsl" => Some(AssetKind::ShaderCode),
+        "gsf" => Some(AssetKind::ShaderFunction),
         _ => None,
     }
 }
@@ -220,9 +227,10 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::Scene => "scenes",
         AssetKind::Prefab => "prefabs",
         AssetKind::Sound => "sounds",
-        AssetKind::ShaderGraph | AssetKind::ShaderCode | AssetKind::MaterialInstance => {
-            "shader_graphs"
-        }
+        AssetKind::ShaderGraph
+        | AssetKind::ShaderCode
+        | AssetKind::MaterialInstance
+        | AssetKind::ShaderFunction => "shader_graphs",
         AssetKind::BehaviorGraph => "behaviors",
         AssetKind::Folder => "",
     }
@@ -1296,6 +1304,34 @@ fn entry_tiles(
             }
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
+        // Функция (SG19): двойной клик — редактор графа (панель умеет
+        // kind: function), драг — на холст графа (SG19b) / пока лог.
+        AssetKind::ShaderFunction => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(ui, session, &rel, &e.name, e.rel.clone(), |p, r| {
+                paint_graph_big(p, r);
+            });
+            if resp.double_clicked() {
+                session.shader_editing = Some(rel.clone());
+                ui.ctx().request_repaint();
+            }
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset {
+                        key: rel.clone(),
+                        label: e.name.clone(),
+                        kind: AssetKind::ShaderFunction,
+                        rel: rel.clone(),
+                    },
+                );
+            }
+            if resp.drag_stopped() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                drop_payload(ui, world, session, pos);
+            }
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
         AssetKind::Folder => {
             let rel = e.rel.clone();
             let resp = tile_frame(ui, session, &rel, &e.name, e.rel.clone(), |p, r| {
@@ -1911,6 +1947,11 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
             }
         }
+        // Функция (SG19): на объект не назначается — она подключается нодой
+        // «Вызов функции» в редакторе графа.
+        AssetKind::ShaderFunction => {
+            log::info!("функция «{}» подключается нодой «Вызов функции» в редакторе графа", drag.label);
+        }
         _ => session.spawn_mesh_at(world, screen, viewport, &drag.key),
     }
 }
@@ -2063,6 +2104,8 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         AssetKind::MaterialInstance => {}
         // Исходник шейдера (SG14b): данные без загрузки — «Импорт как граф».
         AssetKind::ShaderCode => {}
+        // Функция (SG19): данные без загрузки — загрузит потребитель.
+        AssetKind::ShaderFunction => {}
         // Визуальный скрипт (23b): компиляция ленивая, в start_play.
         AssetKind::BehaviorGraph => {}
         AssetKind::Mesh => {
@@ -2413,6 +2456,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::MaterialInstance => "Материал-инстанс",
         AssetKind::BehaviorGraph => "Визуальный скрипт",
         AssetKind::ShaderCode => "Шейдер (wgsl)",
+        AssetKind::ShaderFunction => "Шейдер-функция",
         AssetKind::Folder => "Папка",
     }
 }
@@ -2637,6 +2681,8 @@ fn new_shader_code(world: &mut World, session: &mut EditorSession, dir: &str, ki
         SgKind::Glass => "glass",
         SgKind::Post => "post",
         SgKind::Compute => "compute",
+        // Функция (SG19) рукописного стартера не имеет.
+        SgKind::Function => "function",
     };
     let root = PathBuf::from(ROOT);
     let mut rel = String::new();

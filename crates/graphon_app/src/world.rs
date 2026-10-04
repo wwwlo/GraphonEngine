@@ -443,6 +443,11 @@ pub struct World {
     pub material_instances: HashMap<u64, crate::material_instance::MaterialInstance>,
     /// Пути .gsm по uid (SG17b): rel-ключ для обратного поиска и вотчера.
     pub material_instance_paths: HashMap<u64, String>,
+    /// Графы-функции (SG19): загруженные .gsf по uid — тела для эмиссии
+    /// `fn sg_fn_*` (кодоген surface-вариантов резолвит FunctionCall).
+    pub shader_functions: HashMap<u64, ShaderFunctionAsset>,
+    /// Пути .gsf по uid (SG19): rel-ключ для обратного поиска и вотчера.
+    pub shader_function_paths: HashMap<u64, String>,
     /// Пост-графы кадра (SG4): упорядоченный список uid (сцена SG7c,
     /// смоук — GRAPHON_POST_GRAPH=путь, повторяется = несколько в цепочке).
     pub post_graph_uids: Vec<u64>,

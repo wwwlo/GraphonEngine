@@ -140,6 +140,12 @@ impl World {
                 .load_material_instance(rel)
                 .map(|_| ())
                 .map_err(|e| format!("реимпорт {rel}: {e}")),
+            // Граф-функция (SG19): перезагрузка .gsf — тело в снапшоте
+            // кадра обновится, потребитель пересоберётся по structure_key.
+            Some(crate::content_browser::AssetKind::ShaderFunction) => self
+                .load_shader_function(rel)
+                .map(|_| ())
+                .map_err(|e| format!("реимпорт {rel}: {e}")),
             // Исходник шейдера (SG14b/SG16): правка .wgsl перегенерирует
             // соседний .gsg (если импорт уже делался — тот перезагрузится
             // вотчером отдельным событием); иначе перезагружает назначенный

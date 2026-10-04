@@ -787,6 +787,7 @@ impl Renderer {
         material.shader = uid;
         let snapshot = RenderSnapshot {
             compute_graphs: Vec::new(),
+            fn_graphs: Vec::new(),
             time_s: 0.0,
             meshes: std::sync::Arc::new(lib),
             textures: textures.clone(),
@@ -1308,7 +1309,7 @@ impl Renderer {
             }
             out
         };
-        self.resources.ensure_surface_variants(device, &graph_variants);
+        self.resources.ensure_surface_variants(device, &graph_variants, &snapshot.fn_graphs);
         let variant_of: HashMap<(u64, u64), usize> = self
             .resources
             .surface_variants
@@ -1653,6 +1654,7 @@ mod pt_scene_tests {
         RenderSnapshot {
             time_s: 0.0,
             compute_graphs: Vec::new(),
+            fn_graphs: Vec::new(),
             meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
             textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             camera: CameraSnapshot {

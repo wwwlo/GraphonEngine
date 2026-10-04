@@ -30,6 +30,8 @@ pub fn starter(kind: SgKind) -> &'static str {
         SgKind::Glass => STARTER_GLASS,
         SgKind::Post => STARTER_POST,
         SgKind::Compute => STARTER_COMPUTE,
+        // Функция (SG19) рукописного стартера не имеет: .gsf — узловой граф.
+        SgKind::Function => unreachable!("starter(Function): у функции нет рукописного шаблона"),
     }
 }
 
@@ -94,6 +96,7 @@ fn required_entries(kind: SgKind) -> &'static [(&'static str, naga::ShaderStage)
         SgKind::Glass => &[("fs_glass", Fragment), ("vs_glass", Vertex)],
         SgKind::Post => &[("fs_post", Fragment)],
         SgKind::Compute => &[("cs_main", Compute)],
+        SgKind::Function => &[], // .gsf — не рукописный шейдер, проверки нет
     }
 }
 
@@ -232,6 +235,8 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 4, Slot::StorageTexWrite),
             (1, 5, params),
         ],
+        // .gsf (SG19) не проверяется как рукописный шейдер.
+        SgKind::Function => vec![],
     };
     all.extend(group1);
     all
@@ -538,6 +543,8 @@ fn check_entry_io(module: &naga::Module, kind: SgKind) -> Result<(), String> {
             }
             Ok(())
         }
+        // .gsf (SG19) рукописной проверке не подлежит.
+        SgKind::Function => Ok(()),
     }
 }
 
