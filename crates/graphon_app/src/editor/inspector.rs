@@ -1021,6 +1021,14 @@ pub(crate) fn inspect_object(
             sg_params_section(ui, world, &mut edits);
         });
     }
+    // Параметры инстанса (SG17c): назначен .gsm — правки пишутся в ассет.
+    if world.material_instances.contains_key(&edits.mat.shader)
+        && !object_graph_params(world, edits.mat.shader).is_empty()
+    {
+        section_ui(ui, "obj_gsm_params", "Параметры инстанса", |ui| {
+            instance_params_section(ui, world, session, edits.mat.shader);
+        });
+    }
     section_ui(ui, "obj_script", "Скрипт и поведения", |ui| {
         script_behaviors_section(ui, world, session, idx, &mut edits);
     });
@@ -1177,6 +1185,25 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 ui.label(format!("[рукописный {kind}]"))
                     .on_hover_text("Рукописный .wgsl — правки файла применяются на лету");
             }
+            // Материал-инстанс (SG17b): индикатор цепочки + открытие.
+            if let Some(inst) = world.material_instances.get(&edits.mat.shader) {
+                let root = world
+                    .resolve_material(edits.mat.shader)
+                    .and_then(|r| world.assets.path_of(r.root_uid))
+                    .unwrap_or("<битая цепочка>");
+                ui.label(format!("[инстанс → {root}]"))
+                    .on_hover_text("Материал-инстанс: оверрайды поверх цепочки .gsm");
+                if ui.small_button("Инстанс").on_hover_text("Открыть в панели графа (таблица оверрайдов)").clicked() {
+                    if let Some(rel) = world.material_instance_paths.get(&edits.mat.shader) {
+                        session.shader_editing = Some(rel.clone());
+                        session.shader_editor_open = true;
+                    }
+                }
+                if ui.small_button("Граф").on_hover_text("Открыть родительский .gsg").clicked() {
+                    session.shader_editing = Some(inst.parent.path.clone());
+                    session.shader_editor_open = true;
+                }
+            }
             if ui.small_button("Снять").clicked() {
                 session.assign_shader(world, idx, 0);
                 // Материал перечитан из мира — обновим копию кадра.
@@ -1189,11 +1216,19 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
     });
 }
 
-/// Список параметров назначенного шейдер-графа (нет графа или uid вне
-/// реестра — пусто). Общий для гейта заголовка и самой секции.
+/// Список параметров назначенного шейдера (нет шейдера или uid вне
+/// реестра — пусто). Материал-инстанс (SG17b) — параметры его корневого
+/// графа. Общий для гейта заголовка и самих секций.
 fn object_graph_params(world: &World, shader: u64) -> Vec<graphon_render::shader_graph::SgParam> {
     if shader == 0 {
         return Vec::new();
+    }
+    if let Some(r) = world.resolve_material(shader) {
+        return world
+            .shader_graphs
+            .get(&r.root_uid)
+            .map(|g| g.params.clone())
+            .unwrap_or_default();
     }
     world
         .shader_graphs
@@ -1211,6 +1246,9 @@ fn sg_params_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdi
     if graph_params.is_empty() {
         return;
     }
+    // Фолбэк строки: у инстанса — мердж цепочки (SG17b), у обычного графа —
+    // дефолты (пустая карта).
+    let fallbacks = world.effective_material(edits.mat.shader, &std::collections::BTreeMap::new()).1;
     let tex_names: Vec<String> = (0..world.textures.len() as u32)
         .map(|l| world.textures.name_of(l).to_string())
         .collect();
@@ -1220,6 +1258,7 @@ fn sg_params_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdi
             .sg_params
             .get(&p.name)
             .cloned()
+            .or_else(|| fallbacks.get(&p.name).cloned())
             .unwrap_or_else(|| p.default.clone());
         let mut edit: Option<SgParamValue> = None;
         let mut reset = false;
@@ -1264,6 +1303,116 @@ fn sg_params_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdi
         if reset {
             edits.sg_params.remove(&p.name);
             edits.dirty_sg_params = true;
+        }
+    }
+}
+
+/// Параметры материала-инстанса (SG17c): правки пишутся прямо в .gsm
+/// (файл + мир + undo Command::MaterialInstance). • — оверрайд данного
+/// .gsm; фолбэк строки — мердж цепочки выше.
+fn instance_params_section(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    shader: u64,
+) {
+    use graphon_render::shader_graph::SgParamValue;
+    let Some(mut inst) = world.material_instances.get(&shader).cloned() else { return };
+    let Some(rel) = world.material_instance_paths.get(&shader).cloned() else { return };
+    let resolved = world.resolve_material(shader);
+    let graph_params = resolved
+        .as_ref()
+        .and_then(|r| world.shader_graphs.get(&r.root_uid))
+        .map(|g| g.params.clone())
+        .unwrap_or_default();
+    let chain = resolved.map(|r| r.merged).unwrap_or_default();
+    let tex_names: Vec<String> = (0..world.textures.len() as u32)
+        .map(|l| world.textures.name_of(l).to_string())
+        .collect();
+    ui.horizontal(|ui| {
+        if ui
+            .small_button("Открыть инстанс")
+            .on_hover_text("Таблица оверрайдов в панели графа")
+            .clicked()
+        {
+            session.shader_editing = Some(rel.clone());
+            session.shader_editor_open = true;
+        }
+        if ui.small_button("Открыть граф").clicked() {
+            session.shader_editing = Some(inst.parent.path.clone());
+            session.shader_editor_open = true;
+        }
+    });
+    for p in &graph_params {
+        let overridden = inst.params.contains_key(&p.name);
+        let mut value = inst
+            .params
+            .get(&p.name)
+            .cloned()
+            .or_else(|| chain.get(&p.name).cloned())
+            .unwrap_or_else(|| p.default.clone());
+        let mut edit: Option<SgParamValue> = None;
+        let mut reset = false;
+        ui.horizontal(|ui| {
+            ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
+            ui.label(&p.name);
+            match &mut value {
+                SgParamValue::Scalar(v) => {
+                    if ui.add(egui::DragValue::new(v).speed(0.05)).changed() {
+                        edit = Some(SgParamValue::Scalar(*v));
+                    }
+                }
+                SgParamValue::Color(c) => {
+                    if sg_color_edit_ui(ui, c) {
+                        edit = Some(SgParamValue::Color(*c));
+                    }
+                }
+                SgParamValue::Texture(path) => {
+                    let shown = if path.is_empty() { "(белый)" } else { path.as_str() };
+                    egui::ComboBox::from_id_salt(("gsm_param", &p.name))
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(!path.is_empty(), "(белый)").clicked() {
+                                edit = Some(SgParamValue::Texture(String::new()));
+                            }
+                            for t in &tex_names {
+                                if ui.selectable_label(t == path, t).clicked() {
+                                    edit = Some(SgParamValue::Texture(t.clone()));
+                                }
+                            }
+                        });
+                }
+            }
+            if overridden && ui.small_button("сброс").clicked() {
+                reset = true;
+            }
+        });
+        if edit.is_some() || reset {
+            // Снапшот «до» — с диска (мир мог отстать от ручной правки).
+            let path = crate::gltf::resolve_asset_path(&rel);
+            let before = std::fs::read_to_string(&path).unwrap_or_default();
+            if reset {
+                inst.params.remove(&p.name);
+            } else if let Some(v) = edit {
+                inst.params.insert(p.name.clone(), v);
+            }
+            let after = match inst.to_gsm_string() {
+                Ok(t) => t,
+                Err(e) => {
+                    log::warn!("{rel}: {e}");
+                    continue;
+                }
+            };
+            if after != before {
+                if let Err(e) = std::fs::write(&path, &after) {
+                    log::warn!("запись {rel}: {e}");
+                    continue;
+                }
+                if let Err(e) = world.load_material_instance(&rel) {
+                    log::warn!("{e}");
+                }
+                session.push_material_instance(rel.clone(), before, after);
+            }
         }
     }
 }

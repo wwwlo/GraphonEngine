@@ -152,14 +152,18 @@ impl World {
         // Графы кадра (SG2/SG8): уникальные uid — запечённый клон + страница
         // значений параметров и её ключ. Ключ в материал инстанса — он
         // группирует дро-слоты (одинаковые значения → один draw).
+        // Материалы-инстансы (SG17b): material.shader может быть .gsm —
+        // резолвим цепочку до корневого графа, мердж поверх — оверрайды
+        // сущности.
         let surface_entries = self.sg_frame_entries(
             self.instances
                 .iter()
                 .filter(|o| o.enabled)
                 .filter_map(|o| {
-                    let uid = o.instance.material.shader;
+                    let (uid, params) =
+                        self.effective_material(o.instance.material.shader, &o.instance.sg_params);
                     (uid != 0 && self.graph_applies(uid, o.instance.transparent))
-                        .then(|| (uid, o.instance.sg_params.clone()))
+                        .then(|| (uid, params))
                 }),
         );
         let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
@@ -194,16 +198,24 @@ impl World {
                 .filter(|(_, o)| o.enabled)
                 .map(|(i, o)| {
                     let mut material = o.instance.material;
+                    // Инстанс (SG17b): в снапшот едет корневой граф —
+                    // рендер знает только графы, не цепочки.
+                    let (root_uid, eff) =
+                        self.effective_material(o.instance.material.shader, &o.instance.sg_params);
                     // Граф обязан совпадать классом с веткой рендера (SG3):
                     // Surface — непрозрачные (gbuffer), Glass — прозрачные
                     // (forward). Чужой класс или незагруженный граф — дефолт.
-                    if material.shader != 0 && !self.graph_applies(material.shader, o.instance.transparent) {
-                        material.shader = 0;
-                    }
+                    material.shader = if root_uid != 0
+                        && self.graph_applies(root_uid, o.instance.transparent)
+                    {
+                        root_uid
+                    } else {
+                        0
+                    };
                     // SG8/SG9: ключ страницы динамики + SG11b: стат-ключ
                     // варианта — из тёплого кэша.
                     if material.shader != 0 {
-                        let oh = sg_overrides_hash(&o.instance.sg_params);
+                        let oh = sg_overrides_hash(&eff);
                         if let Some((k, _, sk)) =
                             self.sg_param_cache.borrow().get(&(material.shader, oh))
                         {

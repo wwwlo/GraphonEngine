@@ -412,7 +412,11 @@ impl App {
                     graphon_app::watcher::AssetEvent::Changed(rel) => {
                         // SG11a: превью график-шара протухает при внешней
                         // правке .gsg (uid тот же — снимаем кэш до реимпорта).
-                        let sg_uid = self.world.shader_uid_of(&rel);
+                        // SG17b: .gsm — по своему uid (material_instance_uid_of).
+                        let sg_uid = self
+                            .world
+                            .shader_uid_of(&rel)
+                            .or_else(|| self.world.material_instance_uid_of(&rel));
                         if let Err(e) = self.world.reimport_asset(&rel) {
                             log::warn!("{e}");
                         }

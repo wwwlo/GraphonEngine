@@ -260,13 +260,19 @@ impl SgCmp {
 
 // ─── Параметры графа (SG8) ───────────────────────────────────────────────
 
-/// Максимум параметров на граф: страница uniform-буфера — 16 × vec4,
-/// параметр занимает одну строку (позиция — в отсортированной по имени
-/// таблице).
+/// Максимум параметров на граф: страница uniform-буфера — первые
+/// MAX_SG_PARAMS строк, параметр занимает одну строку (позиция — в
+/// отсортированной по имени таблице).
 pub const MAX_SG_PARAMS: usize = 16;
-/// f32 на страницу параметров (16 × vec4 = 256 Б — выравнивание
+/// Лимит узлов-констант в uniform-странице (SG17a): строки сразу после
+/// параметров. Константы сверх лимита инлайнятся литералами (как до SG17a)
+/// и остаются структурными.
+pub const MAX_SG_CONSTS: usize = 16;
+/// Всего строк страницы: параметры + константы.
+pub const SG_PAGE_ROWS: usize = MAX_SG_PARAMS + MAX_SG_CONSTS;
+/// f32 на страницу ({SG_PAGE_ROWS} × vec4 = 512 Б — выравнивание
 /// динамического offset'а uniform).
-pub const SG_PARAMS_PAGE_FLOATS: usize = MAX_SG_PARAMS * 4;
+pub const SG_PARAMS_PAGE_FLOATS: usize = SG_PAGE_ROWS * 4;
 
 /// Тип параметра — выводится из значения ([`SgParamValue::ty`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1620,11 +1626,12 @@ impl ShaderGraph {
     }
 
     /// Структурный ключ варианта (SG8): канонический текст графа, где
-    /// значения дефолтов параметров обнулены. Параметры едут в
-    /// uniform-странице кадра — смена значения (дефолт в панели, оверрайд
-    /// материала в SG9) не перекомпилирует вариант. Всё остальное — ноды,
-    /// рёбра, имена, константы ConstantScalar/ConstantColor и запечённые
-    /// слои BakedTexture (инлайнятся в WGSL) — структурно.
+    /// значения дефолтов параметров и констант в uniform-странице (SG17a)
+    /// обнулены. Параметры и буферизованные константы едут в
+    /// uniform-странице кадра — смена значения не перекомпилирует вариант.
+    /// Всё остальное — ноды, рёбра, имена, константы сверх лимита
+    /// [`MAX_SG_CONSTS`] (инлайн-фолбэк) и запечённые слои BakedTexture
+    /// (инлайнятся в WGSL) — структурно.
     pub fn structure_key(&self) -> String {
         self.structure_key_with(&BTreeMap::new())
     }
@@ -1643,7 +1650,47 @@ impl ShaderGraph {
                 p.default = p.default.zeroed();
             }
         }
+        let slotted: BTreeSet<u64> =
+            self.buffered_consts().into_iter().map(|(id, ..)| id).collect();
+        for n in &mut g.nodes {
+            if !slotted.contains(&n.id) {
+                continue;
+            }
+            match &mut n.kind {
+                SgNodeKind::ConstantScalar { value } => *value = 0.0,
+                SgNodeKind::ConstantColor { value } => *value = [0.0; 3],
+                SgNodeKind::ConstantVec2 { value } => *value = [0.0; 2],
+                _ => {}
+            }
+        }
         serde_yaml_ng::to_string(&g).unwrap_or_default()
+    }
+
+    /// Узлы-константы в uniform-странице (SG17a): (id, суффикс чтения,
+    /// значения) в порядке слотов — сортировка по id, лимит
+    /// [`MAX_SG_CONSTS`]. Единый источник раскладки для кодогена,
+    /// [`Self::structure_key`] и [`params_page`]: раскладка страницы
+    /// зависит только от графа, не от статов/достижимости.
+    pub fn buffered_consts(&self) -> Vec<(u64, &'static str, [f32; 4])> {
+        let mut consts: Vec<(u64, &'static str, [f32; 4])> = self
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::ConstantScalar { value } => {
+                    Some((n.id, "x", [*value, 0.0, 0.0, 0.0]))
+                }
+                SgNodeKind::ConstantColor { value } => {
+                    Some((n.id, "rgb", [value[0], value[1], value[2], 0.0]))
+                }
+                SgNodeKind::ConstantVec2 { value } => {
+                    Some((n.id, "xy", [value[0], value[1], 0.0, 0.0]))
+                }
+                _ => None,
+            })
+            .collect();
+        consts.sort_by_key(|(id, ..)| *id);
+        consts.truncate(MAX_SG_CONSTS);
+        consts
     }
 
     /// Хэш набора статических значений (ключ варианта: одинаковые статы —
@@ -1707,7 +1754,8 @@ impl ShaderGraph {
         self.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1
     }
 
-    /// Использует ли граф узлы-параметры (SG8) — нужна декларация sg_params.
+    /// Нужна ли декларация sg_params (SG8): узлы-параметры или константы в
+    /// uniform-странице (SG17a).
     pub fn params_use(&self) -> bool {
         self.nodes.iter().any(|n| {
             matches!(
@@ -1715,6 +1763,9 @@ impl ShaderGraph {
                 SgNodeKind::ParamScalar { .. }
                     | SgNodeKind::ParamColor { .. }
                     | SgNodeKind::ParamTexture { .. }
+                    | SgNodeKind::ConstantScalar { .. }
+                    | SgNodeKind::ConstantColor { .. }
+                    | SgNodeKind::ConstantVec2 { .. }
             )
         })
     }
@@ -1831,7 +1882,7 @@ fn splat(expr: &str, from: SgType, to: SgType) -> String {
 pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String, SgError> {
     match graph {
         None => Ok(base.to_string()),
-        Some(g) => generate_fragment(base, g, &g.resolve_statics(&BTreeMap::new())),
+        Some(g) => generate_fragment(base, g, &g.resolve_statics(&BTreeMap::new()), false),
     }
 }
 
@@ -1842,13 +1893,21 @@ pub fn fragment_source_with(
     graph: &ShaderGraph,
     statics: &BTreeMap<String, SgParamValue>,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics)
+    generate_fragment(base, graph, statics, false)
+}
+
+/// Код для экспорта в .wgsl (SG14c): константы-слоты SG17a инлайнятся
+/// литералами — сырой шейдер получает нулевую страницу sg_params, чтения
+/// страницы в нём дали бы нули.
+pub fn fragment_source_export(base: &str, graph: &ShaderGraph) -> Result<String, SgError> {
+    generate_fragment(base, graph, &graph.resolve_statics(&BTreeMap::new()), true)
 }
 
 fn generate_fragment(
     base: &str,
     graph: &ShaderGraph,
     statics: &BTreeMap<String, SgParamValue>,
+    inline_consts: bool,
 ) -> Result<String, SgError> {
     let begin = base
         .find(SG_BEGIN)
@@ -1858,14 +1917,15 @@ fn generate_fragment(
         .expect("mesh.wgsl: нет маркера %SG_END%");
     assert!(begin < end, "mesh.wgsl: маркеры %SG_*% перепутаны");
 
-    let block = surface_block(graph, statics)?;
+    let block = surface_block(graph, statics, inline_consts)?;
     let mut out = String::with_capacity(base.len() + block.len());
     out.push_str(&base[..begin]);
     out.push_str(&block);
     out.push_str(&base[end + SG_END.len()..]);
-    // Параметры (SG8): var<uniform> обязан жить на уровне модуля (блок
-    // маркеров — внутри функции), поэтому декларация дописывается сверху.
-    // Графы без Param*-нод декларации не получают (биндинг не нужен).
+    // Параметры (SG8) и константы в странице (SG17a): var<uniform> обязан
+    // жить на уровне модуля (блок маркеров — внутри функции), поэтому
+    // декларация дописывается сверху. Графы без Param*-нод и констант
+    // декларации не получают (биндинг не нужен).
     if graph.params_use() {
         out.insert_str(0, &sg_params_decls(graph.kind));
     }
@@ -1892,9 +1952,11 @@ pub(crate) fn sg_params_decls(kind: SgKind) -> String {
         SgKind::Compute => 5,
     };
     format!(
-        "// Параметры шейдер-графа (SG8): страница uniform кадра, индекс \
-         строки — позиция параметра в таблице params.\n\
-         struct SgParams {{\n    data: array<vec4f, {MAX_SG_PARAMS}>,\n}}\n\
+        "// Параметры и константы шейдер-графа (SG8/SG17a): страница uniform \
+         кадра; строки 0..{MAX_SG_PARAMS} — параметры (позиция в таблице \
+         params), {MAX_SG_PARAMS}..{SG_PAGE_ROWS} — константы (позиция по \
+         возрастанию id ноды).\n\
+         struct SgParams {{\n    data: array<vec4f, {SG_PAGE_ROWS}>,\n}}\n\
          @group(1) @binding({binding}) var<uniform> sg_params: SgParams;\n\n"
     )
 }
@@ -1921,8 +1983,9 @@ fn defaults_sidecar(graph: &ShaderGraph) -> Vec<(u64, String, String)> {
 fn surface_block(
     graph: &ShaderGraph,
     statics: &BTreeMap<String, SgParamValue>,
+    inline_consts: bool,
 ) -> Result<String, SgError> {
-    let ctx = Codegen::new(graph, statics)?;
+    let ctx = Codegen::new(graph, statics, inline_consts)?;
     let mut lines = Vec::new();
     lines.push(format!(
         "    // Шейдер-граф «{}»: {} нод, {} связей (сгенерировано, не правится руками).",
@@ -2026,6 +2089,9 @@ struct Codegen<'g> {
     /// Имя сэмплера текстур в шаблоне: пост-шаблон биндит свой
     /// linear_sampler (g1b2), surface/glass — общий material_sampler (g0b4).
     sampler: &'static str,
+    /// Константы в uniform-странице (SG17a): id ноды → (строка, суффикс
+    /// чтения). Пустая карта — инлайн-литералы (экспорт/фолбэк сверх лимита).
+    consts: HashMap<u64, (usize, &'static str)>,
     /// Класс графа — Compute (SG15): часть нод эмитит по-другому
     /// (ScreenSize читает глубину, scene_color в шаблоне нет).
     compute: bool,
@@ -2036,6 +2102,7 @@ impl<'g> Codegen<'g> {
     fn new(
         graph: &'g ShaderGraph,
         statics_checked: &BTreeMap<String, SgParamValue>,
+        inline_consts: bool,
     ) -> Result<Self, SgError> {
         let nodes: BTreeMap<u64, &SgNode> = graph.nodes.iter().map(|n| (n.id, n)).collect();
         let (params, statics) = Self::build_param_tables(graph, statics_checked)?;
@@ -2044,6 +2111,19 @@ impl<'g> Codegen<'g> {
         let reachable = Self::collect_reachable(&nodes, &incoming, output_id, &statics)?;
         let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
         Self::check_reachable(graph, &nodes, &reachable, &params)?;
+
+        // Константы в странице (SG17a): строки сразу после параметров,
+        // порядок — по возрастанию id ([`ShaderGraph::buffered_consts`]).
+        let consts: HashMap<u64, (usize, &'static str)> = if inline_consts {
+            HashMap::new()
+        } else {
+            graph
+                .buffered_consts()
+                .into_iter()
+                .enumerate()
+                .map(|(i, (id, suffix, _))| (id, (MAX_SG_PARAMS + i, suffix)))
+                .collect()
+        };
 
         // Сэмплер текстур в шаблоне: пост-шаблон биндит свой linear_sampler
         // (g1b2), surface/glass — общий material_sampler (g0b4). Compute —
@@ -2063,6 +2143,7 @@ impl<'g> Codegen<'g> {
             params,
             statics,
             sampler,
+            consts,
             compute: graph.kind == SgKind::Compute,
             output_id,
         })
@@ -2537,21 +2618,20 @@ impl<'g> Codegen<'g> {
         }
     }
 
-    /// Выражение источника ребра: константы инлайнятся литералом,
-    /// остальные — ссылка на let sg{id}_{порт}. Чтение index цикла (SG12)
-    /// — переменная for-блока: f32(sg{id}_i), валидно только в теле
-    /// (скоуп проверяет Codegen::new, LoopIndexLeak).
+    /// Выражение источника ребра: константы — чтение uniform-страницы
+    /// (SG17a) либо литерал (инлайн-фолбэк/экспорт), остальные — ссылка
+    /// на let sg{id}_{порт}. Чтение index цикла (SG12) — переменная
+    /// for-блока: f32(sg{id}_i), валидно только в теле (скоуп проверяет
+    /// Codegen::new, LoopIndexLeak).
     fn src_expr(&self, e: SgEdge) -> String {
         match &self.node(e.from_node).kind {
-            SgNodeKind::ConstantScalar { value } => fmt_f32(*value),
-            SgNodeKind::ConstantColor { value } => format!(
-                "vec3f({}, {}, {})",
-                fmt_f32(value[0]),
-                fmt_f32(value[1]),
-                fmt_f32(value[2])
-            ),
-            SgNodeKind::ConstantVec2 { value } => {
-                format!("vec2f({}, {})", fmt_f32(value[0]), fmt_f32(value[1]))
+            kind @ (SgNodeKind::ConstantScalar { .. }
+            | SgNodeKind::ConstantColor { .. }
+            | SgNodeKind::ConstantVec2 { .. }) => {
+                // Литерал здесь заморозил бы значение при живом structure_key:
+                // смена константы меняет страницу, а не код.
+                self.const_read(e.from_node)
+                    .unwrap_or_else(|| kind.expr_constant().expect("константная нода"))
             }
             SgNodeKind::Loop { .. } if e.from_port == 1 => {
                 let n = e.from_node;
@@ -2868,6 +2948,13 @@ impl<'g> Codegen<'g> {
         })
     }
 
+    /// Чтение константы из uniform-страницы (SG17a): None — нода не в
+    /// странице (инлайн-фолбэк сверх лимита или экспорт).
+    fn const_read(&self, id: u64) -> Option<String> {
+        let (row, suffix) = self.consts.get(&id)?;
+        Some(format!("sg_params.data[{row}].{suffix}"))
+    }
+
     /// Эмиссия узла Loop (SG12): var-аккумулятор + for-блок, внутри — let'ы
     /// тела (локальный Кана по региону), свёртка fold'ом. Внешние
     /// зависимости тела гарантированно эмитятся до цикла (deps_ready цикла
@@ -3044,10 +3131,12 @@ pub fn bake_textures(
 
 /// Страница параметров кадра (SG8): значения дефолтов (оверрайды `overrides`
 /// поверх, SG9) по сортированной таблице — раскладка та же, что в кодогене.
-/// Текстурные пути резолвятся в слои (`resolve`; нет в библиотеке — белый
-/// слой 0, warn звонит вызывающий по списку ненайденных). Возвращает
-/// (страница, ненайденные пути, ключ значений): ключ группирует дро-слоты —
-/// графы с одинаковыми значениями → один draw.
+/// Константы графа (SG17a) — строки после параметров, значения берутся из
+/// самих нод ([`ShaderGraph::buffered_consts`]). Текстурные пути резолвятся
+/// в слои (`resolve`; нет в библиотеке — белый слой 0, warn звонит
+/// вызывающий по списку ненайденных). Возвращает (страница, ненайденные
+/// пути, ключ значений): ключ группирует дро-слоты — графы с одинаковыми
+/// значениями → один draw.
 pub fn params_page(
     graph: &ShaderGraph,
     resolve: &mut dyn FnMut(&str) -> Option<u32>,
@@ -3071,6 +3160,10 @@ pub fn params_page(
                 }
             },
         }
+    }
+    for (i, (_, _, values)) in graph.buffered_consts().into_iter().enumerate() {
+        let row = (MAX_SG_PARAMS + i) * 4;
+        page[row..row + 4].copy_from_slice(&values);
     }
     let mut bytes = Vec::with_capacity(page.len() * 4);
     for f in &page {
@@ -3154,10 +3247,10 @@ mod tests {
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
         // textureSample попадает в блок, полосы — в roughness, константа —
-        // инлайн литералом.
+        // чтение uniform-страницы (SG17a).
         assert!(src.contains("textureSample(material_tex, material_sampler, in.uv,"));
         assert!(src.contains("let sg_rough = sg7_0;"));
-        assert!(src.contains("let sg5_0 = (sg13_0 * 8.0);"));
+        assert!(src.contains("let sg5_0 = (sg13_0 * sg_params.data[16].x);"));
         assert!(src.contains("let sg7_0 = fract(sg5_0);"));
     }
 
@@ -3190,8 +3283,9 @@ mod tests {
         validate_wgsl(&src).unwrap();
         assert_eq!(src.matches("let sg3_0 = ").count(), 1);
         assert!(src.contains("let sg4_0 = (1.0 - sg3_0);"));
-        // Константа инлайнится литералом, без собственного let.
-        assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(2.0));"));
+        // Константа в странице (SG17a) читается uniform в точке
+        // использования, без собственного let.
+        assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[16].x));"));
         assert!(!src.contains("let sg2_0"));
     }
 
@@ -3213,7 +3307,7 @@ mod tests {
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
-        assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(0.5));"));
+        assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[16].x));"));
     }
 
     /// vec3 в скалярный вход roughness — ошибка типов, а не мусорный WGSL.
@@ -3306,9 +3400,13 @@ mod tests {
         validate_wgsl(&src).unwrap();
         assert!(src.contains("let sg2_0 = sqrt(sg1_0);"));
         assert!(src.contains("let sg6_0 = distance(sg5_0, sg5_1);"));
-        assert!(src.contains("let sg10_0 = clamp(sg7_0, 0.0, 0.8);"));
+        assert!(src.contains(
+            "let sg10_0 = clamp(sg7_0, sg_params.data[16].x, sg_params.data[17].x);"
+        ));
         assert!(src.contains("let sg11_0 = atan2(sg7_0, sg10_0);"));
-        assert!(src.contains("let sg12_0 = (sg11_0 - 0.8 * floor(sg11_0 / 0.8));"));
+        assert!(src.contains(
+            "let sg12_0 = (sg11_0 - sg_params.data[17].x * floor(sg11_0 / sg_params.data[17].x));"
+        ));
     }
 
     /// SG13b: логика — векторное сравнение → any → select (NaN-guard
@@ -3362,10 +3460,12 @@ mod tests {
         validate_wgsl(&src).unwrap();
         assert!(src.contains("let sg2_0 = (sg1_0 != sg1_0);"));
         assert!(src.contains("let sg3_0 = any(sg2_0);"));
-        assert!(src.contains("let sg4_0 = select(sg1_0, vec3f(0.05, 0.05, 0.05), sg3_0);"));
-        assert!(src.contains("let sg9_0 = (sg7_0 < 0.5);"));
+        assert!(src.contains("let sg4_0 = select(sg1_0, sg_params.data[16].rgb, sg3_0);"));
+        assert!(src.contains("let sg9_0 = (sg7_0 < sg_params.data[17].x);"));
         assert!(src.contains("let sg12_0 = (sg9_0 || sg10_0);"));
-        assert!(src.contains("let sg15_0 = select(0.0, 1.0, sg12_0);"));
+        assert!(src.contains(
+            "let sg15_0 = select(sg_params.data[19].x, sg_params.data[20].x, sg12_0);"
+        ));
     }
 
     /// SG13b: any/all на скалярном bool невозможен (WGSL требует вектор) —
@@ -3443,10 +3543,14 @@ mod tests {
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
         assert!(src.contains("let sg2_0 = sg1_0.zyx;"));
-        // Константы инлайнятся без let — прямо в точке использования.
-        assert!(src.contains("vec2f(0.5, 2.0).y"));
-        assert!(src.contains("let sg10_0 = vec4f(1.0, 2.0, 3.0, 4.0);"));
-        assert!(src.contains("let sg14_0 = vec2f(sg12_0, 8.0);"));
+        // Константы в странице (SG17a) — чтения без let в точке
+        // использования.
+        assert!(src.contains("sg_params.data[16].xy.y"));
+        assert!(src.contains(
+            "let sg10_0 = vec4f(sg_params.data[17].x, sg_params.data[18].x, \
+             sg_params.data[19].x, sg_params.data[20].x);"
+        ));
+        assert!(src.contains("let sg14_0 = vec2f(sg12_0, sg_params.data[21].x);"));
     }
 
     /// SG13c: битая маска свизла — BadSwizzle (не мусорный WGSL):
@@ -3519,7 +3623,7 @@ mod tests {
         validate_wgsl(&src).unwrap();
         assert!(
             src.contains(
-                "let sg3_0 = textureSampleLevel(scene_color, linear_sampler, sg1_0, 1.0).rgb;"
+                "let sg3_0 = textureSampleLevel(scene_color, linear_sampler, sg1_0, sg_params.data[16].x).rgb;"
             ),
             "сгенерированный блок:\n{src}"
         );
@@ -3563,7 +3667,7 @@ mod tests {
         let src = fragment_source(MESH_WGSL, Some(&surface)).unwrap();
         validate_wgsl(&src).unwrap();
         assert!(src.contains("let sg2_0 = hash12(sg1_0);"));
-        assert!(src.contains("let sg5_0 = fresnel_schlick(0.5, sg3_0);"));
+        assert!(src.contains("let sg5_0 = fresnel_schlick(sg_params.data[16].x, sg3_0);"));
         assert!(src.contains("let sg7_0 = world_pos(in.uv, 0.5);"));
 
         let post_tpl = template_for(SgKind::Post).0;
@@ -3883,7 +3987,7 @@ mod tests {
             .contains("let sg3_0 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).xyz;"));
         assert!(src.contains("let sg3_1 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).w;"));
         assert!(src.contains(
-            "let sg5_0 = textureLoad(g_depth_pyramid, vec2i(sg1_0), u32(max(1.0, 0.0))).x;"
+            "let sg5_0 = textureLoad(g_depth_pyramid, vec2i(sg1_0), u32(max(sg_params.data[16].x, 0.0))).x;"
         ));
         assert!(src.contains("let sg6_0 = f32(textureNumLevels(g_depth_pyramid));"));
         assert!(src.contains("let sg7_0 = textureLoad(chain_in, vec2i(sg1_0), 0);"));
@@ -4204,6 +4308,122 @@ mod tests {
         assert_ne!(d.structure_key(), e5.structure_key());
     }
 
+    /// SG17a: константные ноды получают слоты после параметров (по
+    /// возрастанию id, лимит MAX_SG_CONSTS), кодоген читает uniform,
+    /// правка значения не меняет structure_key.
+    #[test]
+    fn buffered_consts_slots_codegen_and_structure_key() {
+        let mk = |power: f32| ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "консты".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+                n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+                n(3, 0.0, 0.0, SgNodeKind::Multiply),
+                n(4, 0.0, 0.0, SgNodeKind::Power),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                n(6, 0.0, 0.0, SgNodeKind::ConstantScalar { value: power }),
+            ],
+            edges: vec![
+                e(1, 0, 3, 0),
+                e(2, 0, 3, 1),
+                e(3, 0, 4, 0),
+                e(6, 0, 4, 1),
+                e(4, 0, 5, 0),
+            ],
+        };
+        // Слоты по возрастанию id: n2 → 16, n6 → 17.
+        let g = mk(8.0);
+        assert_eq!(
+            g.buffered_consts().iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+            vec![2, 6]
+        );
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[16].x));"));
+        assert!(src.contains("pow(sg3_0, vec3f(sg_params.data[17].x))"));
+        // Правка значения буферизованной константы — не структура.
+        assert_eq!(g.structure_key(), mk(3.0).structure_key());
+        // А страница и её ключ меняются.
+        let mut no = |p: &str| Some(0u32);
+        let (_, _, key8) = params_page(&g, &mut no, &BTreeMap::new());
+        let (_, _, key3) = params_page(&mk(3.0), &mut no, &BTreeMap::new());
+        assert_ne!(key8, key3, "смена константы — новая страница");
+        let (page, _, _) = params_page(&g, &mut no, &BTreeMap::new());
+        assert_eq!(page[MAX_SG_PARAMS * 4], 2.0);
+        assert_eq!(page[(MAX_SG_PARAMS + 1) * 4], 8.0);
+    }
+
+    /// SG17a: констант сверх лимита — первые 16 по id в страницу, остальные
+    /// инлайн-фолбэком и остаются структурными.
+    #[test]
+    fn consts_over_limit_fall_back_to_inline() {
+        let mut nodes = vec![n(100, 0.0, 0.0, SgNodeKind::ObjectAlbedo), n(200, 0.0, 0.0, SgNodeKind::SurfaceOutput)];
+        let mut edges = vec![e(100, 0, 200, 0)];
+        // 17 констант с id 1..=17; питает roughness первая и последняя.
+        for i in 1..=17u64 {
+            nodes.push(n(i, 0.0, 0.0, SgNodeKind::ConstantScalar { value: i as f32 }));
+        }
+        edges.push(e(1, 0, 200, 1));
+        edges.push(e(17, 0, 200, 2));
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "перелимит".into(),
+            params: Vec::new(),
+            nodes,
+            edges,
+        };
+        assert_eq!(g.buffered_consts().len(), MAX_SG_CONSTS);
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        // n1 в странице (слот 16), n17 — последняя, за лимитом → литерал.
+        assert!(src.contains("sg_params.data[16].x"));
+        assert!(src.contains("17"));
+        assert!(!src.contains("sg_params.data[32]"));
+        // Смена за-лимитной константы остаётся структурной.
+        let mut g2 = g.clone();
+        for n in &mut g2.nodes {
+            if n.id == 17 {
+                n.kind = SgNodeKind::ConstantScalar { value: 9.0 };
+            }
+        }
+        assert_ne!(g.structure_key(), g2.structure_key());
+    }
+
+    /// SG17a: граф только с константами (без params) получает декларацию
+    /// sg_params; экспорт в .wgsl инлайнит литералы.
+    #[test]
+    fn const_only_graph_decl_and_export_inlines() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "только консты".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+                n(2, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.2, 0.4, 0.6] }),
+                n(3, 0.0, 0.0, SgNodeKind::Multiply),
+                n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 0)],
+        };
+        assert!(g.params_use(), "константы требуют декларации sg_params");
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("var<uniform> sg_params"));
+        assert!(src.contains("sg_params.data[16].rgb"));
+        let exported = fragment_source_export(MESH_WGSL, &g).unwrap();
+        validate_wgsl(&exported).unwrap();
+        assert!(
+            exported.contains("vec3f(0.2, 0.4, 0.6)"),
+            "экспорт инлайнит литерал: {exported}"
+        );
+        assert!(!exported.contains("sg_params.data[16]"));
+    }
+
     /// SG8: узел-параметр без объявления в таблице и несовместимый тип —
     /// ошибки валидации.
     #[test]
@@ -4419,7 +4639,7 @@ mod tests {
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
-        assert!(src.contains("let sg_shading_model = 2.0;"));
+        assert!(src.contains("let sg_shading_model = sg_params.data[16].x;"));
     }
 
     /// SG12a: ноды света читают Frame-uniform (те же значения, что
@@ -4487,7 +4707,7 @@ mod tests {
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
-        assert!(src.contains("var sg2_acc = vec3f(0.0, 0.0, 0.0);"));
+        assert!(src.contains("var sg2_acc = sg_params.data[16].rgb;"));
         assert!(src.contains(
             "for (var sg2_i = 0u; sg2_i < u32(max(sg1_0, 0.0)); sg2_i++) {"
         ));
@@ -4527,9 +4747,11 @@ mod tests {
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
-        assert!(src.contains("var sg2_acc = 1.0;"));
-        assert!(src.contains("for (var sg2_i = 0u; sg2_i < u32(max(4.0, 0.0)); sg2_i++) {"));
-        assert!(src.contains("sg2_acc = min(sg2_acc, 0.5);"));
+        assert!(src.contains("var sg2_acc = sg_params.data[17].x;"));
+        assert!(src.contains(
+            "for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[16].x, 0.0)); sg2_i++) {"
+        ));
+        assert!(src.contains("sg2_acc = min(sg2_acc, sg_params.data[18].x);"));
         assert!(src.contains("let sg_rough = sg2_0;"));
         assert!(src.contains("let sg_emissive = vec3f(sg2_0);"));
     }
@@ -4650,7 +4872,7 @@ mod tests {
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
         assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world);"));
-        assert!(src.contains("let sg_shading_model = 1.0;"));
+        assert!(src.contains("let sg_shading_model = sg_params.data[16].x;"));
     }
 
     /// Демо-ассеты в репо каноничны и генерируют валидные модули (все .gsg

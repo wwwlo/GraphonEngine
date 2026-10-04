@@ -88,6 +88,9 @@ impl World {
         self.asset_db = crate::asset_db::AssetDatabase::scan(std::path::Path::new(
             crate::asset_ids::ASSETS_ROOT,
         ));
+        // Пути ассетов могли смениться (переименование/перенос) — кэш
+        // резолва цепочек .gsm, ключующийся путями родителей, протух.
+        self.material_resolve_cache.borrow_mut().clear();
     }
 
     /// Обновление записи ассета в базе (вотчер: изменился один файл) —
@@ -129,6 +132,12 @@ impl World {
             // перекомпилируется на следующем кадре по structure_key.
             Some(crate::content_browser::AssetKind::ShaderGraph) => self
                 .load_shader_graph(rel)
+                .map(|_| ())
+                .map_err(|e| format!("реимпорт {rel}: {e}")),
+            // Материал-инстанс (SG17b): перезагрузка .gsm — uid тот же,
+            // кэши резолва/страниц сбрасываются загрузчиком.
+            Some(crate::content_browser::AssetKind::MaterialInstance) => self
+                .load_material_instance(rel)
                 .map(|_| ())
                 .map_err(|e| format!("реимпорт {rel}: {e}")),
             // Исходник шейдера (SG14b/SG16): правка .wgsl перегенерирует

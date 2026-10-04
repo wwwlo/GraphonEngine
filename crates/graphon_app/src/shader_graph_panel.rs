@@ -53,6 +53,12 @@ pub struct PanelState {
     /// семантические выражения («in.uv») правятся через явное «✎»,
     /// буфер держит текст между кадрами.
     pub defaults_edit: Option<(u64, String, String)>,
+    /// Режим инстанса (SG17c): rel открытого .gsm. Snarl держит
+    /// родительский граф (только WGSL-просмотр); None — обычный режим.
+    pub instance_loaded: Option<String>,
+    /// Рабочая копия .gsm: правится таблицей оверрайдов, пишется кнопкой
+    /// «Сохранить» (undo — Command::MaterialInstance по снапшотам текста).
+    pub instance: Option<crate::material_instance::MaterialInstance>,
 }
 
 impl Default for PanelState {
@@ -67,6 +73,8 @@ impl Default for PanelState {
             details_open: true,
             selected: Vec::new(),
             defaults_edit: None,
+            instance_loaded: None,
+            instance: None,
         }
     }
 }
@@ -118,6 +126,9 @@ impl PanelState {
         self.kind = g.kind;
         self.params = g.params.clone();
         self.loaded = Some(rel.to_string());
+        // Граф вытесняет режим инстанса (SG17c).
+        self.instance_loaded = None;
+        self.instance = None;
     }
 
     /// Модель из snarl (id ноды = индекс в snarl; рёбра — wires).
@@ -160,6 +171,21 @@ impl PanelState {
         }
     }
 
+    /// WGSL для экспорта в рукописный шейдер (SG17a): константы-слоты
+    /// инлайнятся литералами — сырой шейдер получает нулевую страницу
+    /// sg_params, чтения страницы дали бы нули (и ломают реверс-импорт).
+    pub fn export_source(&self) -> (String, Option<String>) {
+        let g = self.model();
+        let (template, _) = shader_graph::template_for(g.kind);
+        match shader_graph::fragment_source_export(template, &g) {
+            Ok(src) => {
+                let err = shader_graph::validate_wgsl(&src).err();
+                (src, err)
+            }
+            Err(e) => (String::new(), Some(e.to_string())),
+        }
+    }
+
     /// Записать .gsg на диск (каноническая форма) и обновить мировую копию.
     pub fn save(&self, world: &mut World) -> Result<String, String> {
         let g = self.model();
@@ -194,7 +220,7 @@ fn export_wgsl(panel: &PanelState) -> Result<String, String> {
         .as_deref()
         .filter(|r| !r.is_empty())
         .ok_or_else(|| "экспорт: сначала сохрани .gsg (Ctrl+S)".to_string())?;
-    let (src, err) = panel.generated();
+    let (src, err) = panel.export_source();
     if let Some(e) = err {
         return Err(format!("экспорт: граф не генерируется — {e}"));
     }
@@ -842,6 +868,11 @@ fn show_core(
         session.shader_editor_open = false;
         return None;
     };
+    // Материал-инстанс (SG17c): отдельное ядро — таблица оверрайдов
+    // поверх read-only родительского графа.
+    if rel.ends_with(".gsm") {
+        return show_instance_core(ui, world, session, previews, docked, &rel);
+    }
     if rel.is_empty() {
         session.shader_panel.ensure_blank();
     } else {
@@ -898,6 +929,298 @@ fn show_core(
         session.push_shader_graph(rel.clone(), before, after);
     }
     dock_rect
+}
+
+// ─── Режим инстанса (SG17c) ─────────────────────────────────────────────
+
+/// Ядро панели в режиме .gsm: рабочая копия инстанса + таблица оверрайдов
+/// поверх родительского графа. Граф read-only — правки параметров пишутся
+/// в .gsm кнопкой «Сохранить» (undo — Command::MaterialInstance).
+fn show_instance_core(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &crate::content_browser::PreviewStore,
+    docked: bool,
+    rel: &str,
+) -> Option<egui::Rect> {
+    // Рабочая копия перечитывается при смене ассета; диск — истина в момент
+    // открытия (как ensure_loaded у графа; resync после undo — при
+    // переоткрытии).
+    if session.shader_panel.instance_loaded.as_deref() != Some(rel) {
+        let loaded = world
+            .load_material_instance(rel)
+            .ok()
+            .and_then(|uid| world.material_instances.get(&uid).cloned());
+        match loaded {
+            Some(inst) => {
+                session.shader_panel.instance = Some(inst);
+                session.shader_panel.instance_loaded = Some(rel.to_string());
+            }
+            None => {
+                log::warn!("материал-инстанс «{rel}»: не читается");
+                session.shader_editing = None;
+                return None;
+            }
+        }
+    }
+    let panel = &mut session.shader_panel;
+    let Some(inst) = panel.instance.clone() else { return None };
+    // Родительский граф в snarl — источник params и WGSL-просмотра.
+    if panel.loaded.as_deref() != Some(inst.parent.path.as_str()) {
+        panel.ensure_loaded(&inst.parent.path);
+    }
+    let name = inst.name.clone();
+    let parent_rel = inst.parent.path.clone();
+
+    let mut open = session.shader_editor_open;
+    let mut save_requested = false;
+    let mut open_parent = false;
+    let title = format!("{} — {} (.gsm)", crate::editor::WIN_SHADER_GRAPH, name);
+    let dock_rect = if docked {
+        crate::editor::docked_window_ui(&SHADER_SPEC, ui, true, true, |ui| {
+            instance_body_ui(ui, world, panel, &inst, &mut save_requested, &mut open_parent)
+        })
+    } else {
+        let out = crate::editor::floating_window_ui(
+            &SHADER_SPEC,
+            ui,
+            open,
+            false,
+            title,
+            |ui| instance_body_ui(ui, world, panel, &inst, &mut save_requested, &mut open_parent),
+        );
+        open = out.open;
+        if out.pin_dock_clicked {
+            session.shader_editor_docked = true;
+        }
+        out.shown
+    };
+    session.shader_editor_open = open;
+    if open_parent {
+        session.shader_editing = Some(parent_rel);
+    }
+    if save_requested {
+        save_instance(world, session, previews, rel);
+    }
+    dock_rect
+}
+
+/// Тело режима инстанса: шапка (родитель, открыть граф, сохранить, WGSL) +
+/// таблица оверрайдов параметров корневого графа.
+fn instance_body_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    panel: &mut PanelState,
+    inst: &crate::material_instance::MaterialInstance,
+    save_requested: &mut bool,
+    open_parent: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        ui.label(format!("Родитель: {}", inst.parent.path));
+        if ui.button("Открыть граф →").on_hover_text("Править родительский .gsg в редакторе графа").clicked() {
+            *open_parent = true;
+        }
+        ui.separator();
+        if ui.button("Сохранить (Ctrl+S)").clicked() {
+            *save_requested = true;
+        }
+        ui.toggle_value(&mut panel.wgsl_open, "WGSL");
+    });
+    ui.separator();
+
+    // Параметры корневого графа + унаследованные значения (корневые
+    // дефолты ← цепочка выше родителя; сам инстанс в цепочку не входит).
+    let parent_uid = world.shader_uid_of(&inst.parent.path);
+    let resolved = parent_uid.and_then(|u| world.resolve_material(u));
+    let root_uid = match &resolved {
+        Some(r) => (r.root_uid != 0).then_some(r.root_uid),
+        None => parent_uid,
+    };
+    let graph_params: Vec<shader_graph::SgParam> = match root_uid {
+        Some(r) => world
+            .shader_graphs
+            .get(&r)
+            .map(|g| g.params.clone())
+            .unwrap_or_default(),
+        None => panel.params.clone(),
+    };
+    let mut inherited: std::collections::BTreeMap<String, shader_graph::SgParamValue> =
+        match root_uid {
+            Some(r) => world
+                .shader_graphs
+                .get(&r)
+                .map(|g| {
+                    g.params
+                        .iter()
+                        .map(|p| (p.name.clone(), p.default.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => panel
+                .params
+                .iter()
+                .map(|p| (p.name.clone(), p.default.clone()))
+                .collect(),
+        };
+    if let Some(r) = &resolved {
+        for (k, v) in &r.merged {
+            inherited.insert(k.clone(), v.clone());
+        }
+    }
+    let tex_names: Vec<String> = (0..world.textures.len() as u32)
+        .map(|l| world.textures.name_of(l).to_string())
+        .collect();
+
+    if graph_params.is_empty() {
+        ui.colored_label(
+            egui::Color32::from_rgb(0xd0, 0xb0, 0x60),
+            "У родительского графа нет параметров (или он не загружен)",
+        );
+        return;
+    }
+    // WGSL родителя — до мутирующего займа instance (замыкание ScrollArea
+    // читает panel иначе).
+    let wgsl = panel.wgsl_open.then(|| panel.generated());
+    let Some(inst) = panel.instance.as_mut() else { return };
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::Grid::new("gsm_params_grid")
+            .num_columns(4)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                for p in &graph_params {
+                    let overridden = inst.params.contains_key(&p.name);
+                    if overridden {
+                        ui.label("•");
+                    } else {
+                        ui.label(" ");
+                    }
+                    ui.label(if p.is_static {
+                        format!("{} (стат)", p.name)
+                    } else {
+                        p.name.clone()
+                    });
+                    let current = inst
+                        .params
+                        .get(&p.name)
+                        .cloned()
+                        .or_else(|| inherited.get(&p.name).cloned())
+                        .unwrap_or_else(|| p.default.clone());
+                    match current {
+                        shader_graph::SgParamValue::Scalar(mut v) => {
+                            if ui.add(egui::DragValue::new(&mut v).speed(0.05)).changed() {
+                                inst.params
+                                    .insert(p.name.clone(), shader_graph::SgParamValue::Scalar(v));
+                            }
+                        }
+                        shader_graph::SgParamValue::Color(c) => {
+                            let mut col = egui::Color32::from_rgba_unmultiplied(
+                                (c[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (c[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (c[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (c[3].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                            );
+                            if ui.color_edit_button_srgba(&mut col).changed() {
+                                let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
+                                inst.params.insert(
+                                    p.name.clone(),
+                                    shader_graph::SgParamValue::Color([
+                                        lin(col.r()),
+                                        lin(col.g()),
+                                        lin(col.b()),
+                                        lin(col.a()),
+                                    ]),
+                                );
+                            }
+                        }
+                        shader_graph::SgParamValue::Texture(current_path) => {
+                            egui::ComboBox::new(format!("gsm_tex_{}", p.name), "")
+                                .selected_text(
+                                    if current_path.is_empty() { "нет" } else { &current_path },
+                                )
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(current_path.is_empty(), "нет").clicked() {
+                                        inst.params.insert(
+                                            p.name.clone(),
+                                            shader_graph::SgParamValue::Texture(String::new()),
+                                        );
+                                    }
+                                    for t in &tex_names {
+                                        if ui.selectable_label(*t == current_path, t).clicked() {
+                                            inst.params.insert(
+                                                p.name.clone(),
+                                                shader_graph::SgParamValue::Texture(t.clone()),
+                                            );
+                                        }
+                                    }
+                                });
+                        }
+                    }
+                    if overridden && ui.button("⟳").on_hover_text("Убрать оверрайд (значение родителя)").clicked() {
+                        inst.params.remove(&p.name);
+                    } else if !overridden {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.label(
+            "• — оверрайд инстанса; без маркера — значение родителя (правка создаёт оверрайд).",
+        )
+        .on_hover_text("Слои: дефолты корневого .gsg < цепочка .gsm < оверрайды сущности");
+        if let Some((src, err)) = &wgsl {
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                ui.monospace(egui::RichText::new(src).small());
+            });
+            if let Some(e) = err {
+                ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
+            }
+        }
+    });
+}
+
+/// Сохранить .gsm: канонический текст на диск, перезагрузка мира, undo
+/// (снапшоты до/после), инвалидация превью инстанса.
+fn save_instance(
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &crate::content_browser::PreviewStore,
+    rel: &str,
+) {
+    let Some(inst) = session.shader_panel.instance.clone() else { return };
+    let Ok(after) = inst.to_gsm_string() else { return };
+    let path = crate::gltf::resolve_asset_path(rel);
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    if after == before {
+        log::info!("материал-инстанс {rel}: без изменений");
+        return;
+    }
+    if let Err(e) = std::fs::write(&path, &after) {
+        log::warn!("запись {rel}: {e}");
+        return;
+    }
+    if let Err(e) = world.load_material_instance(rel) {
+        log::warn!("{e}");
+    }
+    session.push_material_instance(rel.to_string(), before, after);
+    // Превью инстанса (ключ с хэшем оверрайдов) протухло.
+    if let Some(uid) = world.material_instance_uid_of(rel) {
+        let prefix = format!("sgpreview:{uid}:");
+        session.browser.thumbs.retain(|k, _| !k.starts_with(&prefix));
+        session.browser.pending_previews.retain(|k| !k.starts_with(&prefix));
+        let stale: Vec<String> = previews
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for k in stale {
+            previews.lock().unwrap().remove(&k);
+        }
+    }
+    log::info!("материал-инстанс сохранён: {rel}");
 }
 
 /// Секция «Параметры» (SG8): таблица имён+дефолтов; узлы Param* читают

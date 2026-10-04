@@ -16,6 +16,7 @@ pub mod icons;
 pub mod importer;
 pub mod input;
 pub mod input_trace;
+pub mod material_instance;
 pub mod outliner;
 pub mod particles;
 pub mod particles_panel;

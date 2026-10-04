@@ -34,6 +34,8 @@ pub(crate) enum Command {
     BehaviorAssign { idx: usize, before: Option<u64>, after: Option<u64> },
     /// Правка шейдер-графа (SG6): снапшоты YAML-текста .gsg по rel-пути.
     ShaderGraph { rel: String, before: String, after: String },
+    /// Правка материала-инстанса (SG17c): снапшоты YAML-текста .gsm.
+    MaterialInstance { rel: String, before: String, after: String },
     /// Правка визуального скрипта (23b): снапшоты YAML-текста .geb.
     BehaviorGraph { rel: String, before: String, after: String },
     /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
@@ -280,7 +282,9 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
 fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(), String>> {
     let is_graph = matches!(
         *cmd,
-        Command::ShaderGraph { .. } | Command::BehaviorGraph { .. }
+        Command::ShaderGraph { .. }
+            | Command::BehaviorGraph { .. }
+            | Command::MaterialInstance { .. }
     );
     if !is_graph {
         return None;
@@ -292,6 +296,9 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
             }
             Command::BehaviorGraph { ref rel, ref before, ref after } => {
                 world.store_behavior_graph(rel, if undo { before } else { after })?;
+            }
+            Command::MaterialInstance { ref rel, ref before, ref after } => {
+                world.store_material_instance(rel, if undo { before } else { after })?;
             }
             _ => unreachable!("is_graph отсёк чужие варианты"),
         }
@@ -611,6 +618,16 @@ impl EditorSession {
             |c| matches!(c, Command::BehaviorGraph { rel: last_rel, .. } if *last_rel == rel),
             |c| if let Command::BehaviorGraph { after: last_after, .. } = c { *last_after = after.clone(); },
             || Command::BehaviorGraph { rel: rel.clone(), before: before.clone(), after: after.clone() },
+        );
+    }
+
+    /// Правка материала-инстанса с merge подряд идущих правок одного .gsm
+    /// (SG17c): ползунки оверрайдов сливаются в одну команду.
+    pub(crate) fn push_material_instance(&mut self, rel: String, before: String, after: String) {
+        self.merge_push(
+            |c| matches!(c, Command::MaterialInstance { rel: last_rel, .. } if *last_rel == rel),
+            |c| if let Command::MaterialInstance { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::MaterialInstance { rel: rel.clone(), before: before.clone(), after: after.clone() },
         );
     }
 

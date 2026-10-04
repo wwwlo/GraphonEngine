@@ -437,6 +437,12 @@ pub struct World {
     /// Рукописные .wgsl-шейдеры (SG16): uid → ассет. material.shader и
     /// пост/compute-цепочки ссылаются на них тем же uid, что и на графы.
     pub shader_codes: HashMap<u64, ShaderCodeAsset>,
+    /// Материалы-инстансы (SG17b): загруженные .gsm по uid. material.shader
+    /// может указывать и на них — extract резолвит цепочку до корневого
+    /// графа ([`crate::world::World::resolve_material`]).
+    pub material_instances: HashMap<u64, crate::material_instance::MaterialInstance>,
+    /// Пути .gsm по uid (SG17b): rel-ключ для обратного поиска и вотчера.
+    pub material_instance_paths: HashMap<u64, String>,
     /// Пост-графы кадра (SG4): упорядоченный список uid (сцена SG7c,
     /// смоук — GRAPHON_POST_GRAPH=путь, повторяется = несколько в цепочке).
     pub post_graph_uids: Vec<u64>,
@@ -454,8 +460,17 @@ pub struct World {
     /// (ключ страницы, страница, стат-хэш). Дефолты и оверрайды мержатся
     /// один раз на набор; сбрасывается при перезагрузке графа (дефолты
     /// могли измениться).
-    sg_param_cache:
-        std::cell::RefCell<HashMap<(u64, u64), (u64, [f32; 64], u64)>>,
+    sg_param_cache: std::cell::RefCell<
+        HashMap<
+            (u64, u64),
+            (u64, [f32; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS], u64),
+        >,
+    >,
+    /// Кэш резолва цепочек .gsm (SG17b): uid материала → корень + мердж
+    /// оверрайдов. None — uid не инстанс (отрицательное кэширование).
+    /// Сбрасывается при загрузке .gsm/.gsg и рескане (переименования).
+    material_resolve_cache:
+        std::cell::RefCell<HashMap<u64, Option<crate::material_instance::ResolvedMaterial>>>,
     /// Готовый кадр частиц последнего шага update() (extract читает его;
     /// пауза замораживает кадр вместе с остальной симуляцией).
     particle_frame: crate::particles::ParticleFrame,

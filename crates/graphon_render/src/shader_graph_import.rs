@@ -27,7 +27,8 @@ use std::fmt;
 
 use crate::shader_graph::{
     self, fmt_f32, sg_params_decls, SgCmp, SgEdge, SgFold, SgKind, SgNode, SgNodeKind, SgParam,
-    SgParamValue, ShaderGraph, SG_BEGIN, SG_END, SG_SHADOW_DECLS, SG_VERSION, SURFACE_EPILOGUE,
+    SgParamValue, ShaderGraph, MAX_SG_PARAMS, SG_BEGIN, SG_END, SG_SHADOW_DECLS, SG_VERSION,
+    SURFACE_EPILOGUE,
 };
 
 // ─── Ошибки ──────────────────────────────────────────────────────────────
@@ -480,6 +481,15 @@ impl<'t> P<'t> {
                         return Err("ожидался индекс строки sg_params".into());
                     };
                     self.pos += 1;
+                    // Константные строки (SG17a) не восстановимы: значения
+                    // живут в uniform-странице, не в коде. Импортируй
+                    // экспортный .wgsl — там константы литералами.
+                    if n.parse::<usize>().is_ok_and(|r| r >= MAX_SG_PARAMS) {
+                        return Err(format!(
+                            "строка sg_params {n} — константа (SG17a): импортируй \
+                             экспортный .wgsl («Экспорт в .wgsl»), там они литералами"
+                        ));
+                    }
                     self.expect("]")?;
                     self.expect(".")?;
                     let Some(Tok::Id(c)) = self.peek().cloned() else {
@@ -2025,10 +2035,13 @@ fn normalize(s: &str) -> String {
 
 fn verify(kind: SgKind, g: &ShaderGraph, src: &str) -> Result<(), SgImportError> {
     let (tpl, _) = shader_graph::template_for(kind);
-    let regenerated =
-        shader_graph::fragment_source(tpl, Some(g)).map_err(|e| SgImportError::Inconsistent {
+    // Регенерация экспортным путём (SG17a): импорт работает с кодом
+    // «Экспорт в .wgsl», где константы-слоты инлайнятся литералами.
+    let regenerated = shader_graph::fragment_source_export(tpl, g).map_err(|e| {
+        SgImportError::Inconsistent {
             reason: format!("регенерация: {e}"),
-        })?;
+        }
+    })?;
     // Строки сверяются КАК МНОЖЕСТВО: порядок эмиссии задаётся Кана по id,
     // а константные ноды (инлайнятся без let) в коде ids не оставляют —
     // их восстановленные id сдвигают порядок, не содержимое.
@@ -2113,7 +2126,7 @@ fn layout(g: &mut ShaderGraph) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shader_graph::fragment_source;
+    use crate::shader_graph::fragment_source_export;
 
     /// Та же нормализация, что в verify (множество строк).
     fn sorted_norm(s: &str) -> Vec<String> {
@@ -2144,14 +2157,14 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             let g = ShaderGraph::from_gsg_str(&text).unwrap();
             let (tpl, _) = shader_graph::template_for(g.kind);
-            let src = fragment_source(tpl, Some(&g)).unwrap();
+            let src = fragment_source_export(tpl, &g).unwrap();
             let imported = match wgsl_to_graph(&src) {
                 Ok(g) => g,
                 Err(e) => panic!("{}: {e}
 --- wgsl ---
 {src}", path.display()),
             };
-            let back = fragment_source(tpl, Some(&imported)).unwrap();
+            let back = fragment_source_export(tpl, &imported).unwrap();
             assert_eq!(
                 sorted_norm(&src),
                 sorted_norm(&back),
@@ -2204,14 +2217,14 @@ mod tests {
             ],
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Post);
-        let src = fragment_source(tpl, Some(&g)).unwrap();
+        let src = fragment_source_export(tpl, &g).unwrap();
         let imported = match wgsl_to_graph(&src) {
             Ok(g) => g,
             Err(e) => panic!("{e}
 --- wgsl ---
 {src}"),
         };
-        let back = fragment_source(tpl, Some(&imported)).unwrap();
+        let back = fragment_source_export(tpl, &imported).unwrap();
         assert_eq!(sorted_norm(&src), sorted_norm(&back));
         let _ = SgType::Scalar;
     }
@@ -2260,7 +2273,7 @@ mod tests {
             ],
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Compute);
-        let src = fragment_source(tpl, Some(&g)).unwrap();
+        let src = fragment_source_export(tpl, &g).unwrap();
         let imported = match wgsl_to_graph(&src) {
             Ok(g) => g,
             Err(e) => panic!("{e}
@@ -2286,7 +2299,7 @@ mod tests {
                 "нет {want} в импорте: {kinds:?}"
             );
         }
-        let back = fragment_source(tpl, Some(&imported)).unwrap();
+        let back = fragment_source_export(tpl, &imported).unwrap();
         assert_eq!(sorted_norm(&src), sorted_norm(&back));
     }
 
@@ -2339,7 +2352,7 @@ mod tests {
         g.nodes.push(out);
 
         let (tpl, _) = crate::shader_graph::template_for(g.kind);
-        let src = fragment_source(tpl, Some(&g)).unwrap();
+        let src = fragment_source_export(tpl, &g).unwrap();
         assert!(src.contains("// graphon-default: 1 roughness = 0.75"));
 
         let back = wgsl_to_graph(&src).unwrap();
@@ -2363,7 +2376,7 @@ mod tests {
         assert_eq!(out2.defaults.len(), 3);
 
         // Регенерация из восстановленного графа — байт-в-байт.
-        let src2 = fragment_source(tpl, Some(&back)).unwrap();
+        let src2 = fragment_source_export(tpl, &back).unwrap();
         assert_eq!(src2, src);
     }
 }

@@ -1,0 +1,6 @@
+version: 1
+name: 'Демо: инстанс demo_param (SG17)'
+parent:
+  path: shader_graphs/demo_param.gsg
+params:
+  pulse: 0.8

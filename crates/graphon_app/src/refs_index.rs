@@ -27,8 +27,47 @@ impl RefsIndex {
         let mut index = Self::default();
         let mut files = Vec::new();
         walk_scenes(root, "", &mut files);
+        // Материалы-инстансы (SG17b): отдельный список — парсятся своим
+        // форматом, ссылки (parent + текстурные params) добавляются в общий
+        // индекс «используется в».
+        let mut instances = Vec::new();
+        walk_material_instances(root, "", &mut instances);
         // Пустой реестр: резолв ссылок парсеру не нужен — берём сырые пути.
         let empty = AssetRegistry::empty();
+        // .gsm: ссылка на родителя + текстурные значения params.
+        for rel in instances {
+            let path = root.join(&rel);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                log::warn!("индекс ссылок: {rel} не читается");
+                continue;
+            };
+            let Ok(inst) = crate::material_instance::MaterialInstance::from_gsm_str(&text)
+            else {
+                log::warn!("индекс ссылок: {rel} не разбирается как .gsm");
+                continue;
+            };
+            let mut uses: Vec<String> = Vec::new();
+            if let Some(asset) = asset_rel_from_key(&inst.parent.path) {
+                uses.push(asset);
+            }
+            for v in inst.params.values() {
+                if let graphon_render::shader_graph::SgParamValue::Texture(p) = v {
+                    if let Some(asset) = asset_rel_from_key(p) {
+                        uses.push(asset);
+                    }
+                }
+            }
+            uses.sort();
+            uses.dedup();
+            uses.retain(|a| a != &rel);
+            index.uses_of.insert(rel.clone(), uses.clone());
+            for asset in uses {
+                let users = index.users_of.entry(asset).or_default();
+                if !users.contains(&rel) {
+                    users.push(rel.clone());
+                }
+            }
+        }
         for rel in files {
             let path = root.join(&rel);
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -134,6 +173,25 @@ fn walk_scenes(root: &Path, rel: &str, out: &mut Vec<String>) {
         if ft.is_dir() {
             walk_scenes(root, &child, out);
         } else if name.ends_with(".ges") || name.ends_with(".gesp") {
+            out.push(child);
+        }
+    }
+}
+
+/// Обход дерева: только .gsm (SG17b) — ссылки материала-инстанса.
+fn walk_material_instances(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
+    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    for e in read.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if ft.is_dir() {
+            walk_material_instances(root, &child, out);
+        } else if name.ends_with(".gsm") {
             out.push(child);
         }
     }

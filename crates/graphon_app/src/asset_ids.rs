@@ -50,6 +50,9 @@ pub enum MetaKind {
     Sound,
     /// Шейдер-граф (.gsg, этап SG5): узловый граф → WGSL.
     ShaderGraph,
+    /// Материал-инстанс (.gsm, SG17b): оверрайды параметров поверх
+    /// .gsg-графа или другого .gsm (цепочки).
+    MaterialInstance,
     /// Визуальный скрипт (.geb, этап 23b): узловой граф поведения.
     BehaviorGraph,
     /// Исходник шейдера (.wgsl, SG14b): источник «Импорта как граф»;
@@ -72,6 +75,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gesp" => Some(MetaKind::Prefab),
         "wav" => Some(MetaKind::Sound),
         "gsg" => Some(MetaKind::ShaderGraph),
+        "gsm" => Some(MetaKind::MaterialInstance),
         "geb" => Some(MetaKind::BehaviorGraph),
         "wgsl" => Some(MetaKind::ShaderCode),
         _ => None,

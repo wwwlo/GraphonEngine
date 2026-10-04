@@ -105,12 +105,15 @@ impl World {
                 local
             };
             // Шейдер материала (SG5): прогрузка до push (заём self на
-            // мутацию). SG16: .wgsl — рукописный шейдер, грузится своим
-            // загрузчиком (uid тот же механизм .meta).
+            // мутацию). SG16: .wgsl — рукописный шейдер, SG17: .gsm —
+            // материал-инстанс (каждый своим загрузчиком; uid — тот же
+            // механизм .meta).
             let mut material = o.material.to_material(&self.textures);
             if let Some(path) = &o.material.shader {
                 let loaded = if path.ends_with(".wgsl") {
                     self.load_shader_code(path)
+                } else if path.ends_with(".gsm") {
+                    self.load_material_instance(path)
                 } else {
                     self.load_shader_graph(path)
                 };
