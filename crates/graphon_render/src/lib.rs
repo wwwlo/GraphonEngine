@@ -38,7 +38,7 @@ pub mod passes {
     pub mod shadow;
     pub mod shadow_taa;
     pub mod sky;
-    pub mod ssao;
+    pub mod gtao;
     pub mod ssr;
     pub mod taa;
     pub mod volumetric_fog;
@@ -120,7 +120,7 @@ mod tests {
             ("light.wgsl", include_str!("../../../shaders/light.wgsl")),
             ("sky.wgsl", include_str!("../../../shaders/sky.wgsl")),
             ("composite.wgsl", include_str!("../../../shaders/composite.wgsl")),
-            ("ssao.wgsl", include_str!("../../../shaders/ssao.wgsl")),
+            ("gtao.wgsl", include_str!("../../../shaders/gtao.wgsl")),
             ("taa.wgsl", include_str!("../../../shaders/taa.wgsl")),
             ("ssr.wgsl", include_str!("../../../shaders/ssr.wgsl")),
             ("gi_trace.wgsl", include_str!("../../../shaders/gi_trace.wgsl")),

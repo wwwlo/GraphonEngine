@@ -96,7 +96,7 @@ pub fn default_stages() -> Vec<Stage> {
         Stage { name: "debug_wireframe", run: crate::passes::wireframe::run },
         // Overdraw-хитмапы (этап 34e, debug OverdrawOpaque/Transparent).
         Stage { name: "debug_overdraw", run: crate::passes::overdraw::run },
-        Stage { name: "ssao", run: crate::passes::ssao::run },
+        Stage { name: "ssao", run: crate::passes::gtao::run },
         Stage { name: "shadow_taa", run: crate::passes::shadow_taa::run },
         Stage { name: "deferred_light", run: crate::passes::light::run },
         Stage { name: "indirect_apply", run: crate::passes::indirect::run },

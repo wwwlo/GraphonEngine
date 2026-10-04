@@ -271,8 +271,12 @@ pub struct RenderTargets {
     pub depth: TextureView,
     /// Текстура главной глубины (диагностика: CPU-реплей SSAO).
     pub depth_tex: Texture,
-    /// SSAO (R8).
+    /// SSAO/GTAO-выход (денойзенный AO, 1 = открыто); пишется compute-пассом
+    /// gtao (storage), читается deferred_light/композитом/gi_apply.
     pub ssao: TextureView,
+    /// Сырой интеграл GTAO (вход денойза) и его ping-pong.
+    pub ao_raw: TextureView,
+    pub ao_hist: TextureView,
     /// Velocity (RG16F): NDC-дельта кадра, вход TAA.
     pub velocity: TextureView,
     /// Material Mask (R32U): биты юзерских пост-эффектов (Unigine).
@@ -399,7 +403,35 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_SRC,
         );
-        let ssao = make("ssao", TextureFormat::R8Unorm);
+        // SSAO/GTAO: storage-запись compute-пассом gtao (R8 не бывает
+        // storage-форматом), чтение потребителями — всегда канал .r.
+        // Текстуры копятся в defer_keep: замыкание make_at держит mutable
+        // borrow keep_alive до последнего вызова.
+        let mut defer_keep = Vec::with_capacity(3);
+        let (ssao_tex, ssao) = rt_texture(
+            device,
+            "ssao",
+            TextureFormat::Rgba8Unorm,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
+        defer_keep.push(ssao_tex);
+        let (ao_raw_tex, ao_raw) = rt_texture(
+            device,
+            "ao raw",
+            TextureFormat::Rgba8Unorm,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
+        defer_keep.push(ao_raw_tex);
+        let (ao_hist_tex, ao_hist) = rt_texture(
+            device,
+            "ao hist",
+            TextureFormat::Rgba8Unorm,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
+        defer_keep.push(ao_hist_tex);
         let velocity = make("velocity", gbuffer_spec::VELOCITY_FORMAT);
         let mask = make("material mask", TextureFormat::R32Uint);
         let fogged = make("fogged", gbuffer_spec::LIGHT_BUFFER_FORMAT);
@@ -443,6 +475,7 @@ impl RenderTargets {
         keep_alive.push(pt_display_tex);
         keep_alive.push(pt_display_pol_a_tex);
         keep_alive.push(pt_display_pol_b_tex);
+        keep_alive.extend(defer_keep);
         // История глубины накопителя PT. Нулевой init: z=0 → класс неба — на
         // первом кадре (и после ресайза) валидация геометрии честно провалится
         // и пиксель начнёт с чистого сэмпла. Ручка текстуры живёт в поле
@@ -548,6 +581,8 @@ impl RenderTargets {
             depth,
             depth_tex,
             ssao,
+            ao_raw,
+            ao_hist,
             velocity,
             mask,
             reflect,
@@ -595,7 +630,10 @@ struct RtGroups {
     light_a: BindGroup,
     light_b: BindGroup,
     sky: BindGroup,
-    ssao: BindGroup,
+    /// GTAO: main (raw → ao_raw) и денойз ×2 (ao_raw→ao_hist→ssao).
+    gtao_main: BindGroup,
+    gtao_denoise_a: BindGroup,
+    gtao_denoise_b: BindGroup,
     ssr: BindGroup,
     gi_trace: BindGroup,
     gi_apply: BindGroup,
@@ -664,7 +702,8 @@ struct RtLayouts<'a> {
     sky: &'a BindGroupLayout,
     composite: &'a BindGroupLayout,
     blit: &'a BindGroupLayout,
-    ssao: &'a BindGroupLayout,
+    gtao_main: &'a BindGroupLayout,
+    gtao_denoise: &'a BindGroupLayout,
     taa: &'a BindGroupLayout,
     fog_scatter: &'a BindGroupLayout,
     fog_apply: &'a BindGroupLayout,
@@ -761,7 +800,8 @@ pub struct FrameResources {
     bgl_blit: BindGroupLayout,
     #[allow(dead_code)]
     bgl_sg_post: BindGroupLayout,
-    bgl_ssao: BindGroupLayout,
+    bgl_gtao_main: BindGroupLayout,
+    bgl_gtao_denoise: BindGroupLayout,
     bgl_taa: BindGroupLayout,
     #[allow(dead_code)]
     #[allow(dead_code)]
@@ -818,7 +858,10 @@ pub struct FrameResources {
     pub sky_pipeline: RenderPipeline,
     pub composite_pipeline: RenderPipeline,
     pub blit_pipeline: RenderPipeline,
-    pub ssao_pipeline: RenderPipeline,
+    /// GTAO (XeGTAO-подобный): интеграл + денойз ×2 (compute, full-res).
+    pub gtao_main_pipeline: ComputePipeline,
+    pub gtao_denoise_pipeline: ComputePipeline,
+    pub gtao_denoise_final_pipeline: ComputePipeline,
     pub taa_pipeline: RenderPipeline,
     pub bloom_down0_pipeline: RenderPipeline,
     pub bloom_down_pipeline: RenderPipeline,
@@ -992,7 +1035,8 @@ struct FrameLayouts {
     bgl_composite: BindGroupLayout,
     bgl_blit: BindGroupLayout,
     bgl_sg_post: BindGroupLayout,
-    bgl_ssao: BindGroupLayout,
+    bgl_gtao_main: BindGroupLayout,
+    bgl_gtao_denoise: BindGroupLayout,
     bgl_taa: BindGroupLayout,
     bgl_bloom: BindGroupLayout,
     bgl_exposure: BindGroupLayout,
@@ -1049,7 +1093,7 @@ struct FrameShaders {
     shadow_shader: wgpu::ShaderModule,
     shadow_taa_shader: wgpu::ShaderModule,
     sky_shader: wgpu::ShaderModule,
-    ssao_shader: wgpu::ShaderModule,
+    gtao_shader: wgpu::ShaderModule,
     ssr_fallback_shader: wgpu::ShaderModule,
     ssr_shader: wgpu::ShaderModule,
     taa_shader: wgpu::ShaderModule,
@@ -1074,7 +1118,9 @@ struct FramePipelines {
     composite_pipeline: RenderPipeline,
     post_blit_pipeline: RenderPipeline,
     blit_pipeline: RenderPipeline,
-    ssao_pipeline: RenderPipeline,
+    gtao_main_pipeline: ComputePipeline,
+    gtao_denoise_pipeline: ComputePipeline,
+    gtao_denoise_final_pipeline: ComputePipeline,
     taa_pipeline: RenderPipeline,
     bloom_down0_pipeline: RenderPipeline,
     bloom_down_pipeline: RenderPipeline,
@@ -1211,7 +1257,8 @@ impl FrameResources {
         // Распаковка пучков: литерал ниже остаётся единой картой полей
         // FrameResources.
         let FrameLayouts {bgl_frame, bgl_geometry, bgl_geometry_sg, bgl_cull_compute,
-            bgl_shadow_vp, bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_sg_post, bgl_ssao,
+            bgl_shadow_vp, bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_sg_post,
+            bgl_gtao_main, bgl_gtao_denoise,
             bgl_taa, bgl_bloom, bgl_exposure, bgl_depth_pyramid_seed, bgl_depth_pyramid_down,
             bgl_dof, bgl_flares, bgl_decal, bgl_fog_scatter,
             bgl_fog_apply, bgl_ssr, bgl_cas, bgl_easu, bgl_rcas, bgl_shadow_march,
@@ -1225,7 +1272,8 @@ impl FrameResources {
             debug_wireframe_pipeline, debug_wireframe_skinned_pipeline,
             debug_overdraw_pipeline, debug_overdraw_skinned_pipeline,
             outline_pipeline, grid_pipeline, light_pipeline,
-            sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline, ssao_pipeline,
+            sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline,
+            gtao_main_pipeline, gtao_denoise_pipeline, gtao_denoise_final_pipeline,
             taa_pipeline, bloom_down0_pipeline, bloom_down_pipeline, bloom_up_pipeline,
             dof_pipeline, flares_pipeline, decal_pipeline, fog_apply_pipeline, ssr_pipeline,
             cas_pipeline, shadow_march_pipeline, shadow_taa_pipeline, indirect_apply_pipeline,
@@ -1267,7 +1315,8 @@ impl FrameResources {
             bgl_flares,
             bgl_blit,
             bgl_sg_post,
-            bgl_ssao,
+            bgl_gtao_main,
+            bgl_gtao_denoise,
             bgl_taa,
             bgl_decal,
             bgl_fog_scatter,
@@ -1315,7 +1364,9 @@ impl FrameResources {
             dof_pipeline,
             flares_pipeline,
             blit_pipeline,
-            ssao_pipeline,
+            gtao_main_pipeline,
+            gtao_denoise_pipeline,
+            gtao_denoise_final_pipeline,
             taa_pipeline,
             decal_pipeline,
             fog_scatter_pipeline,
@@ -1478,9 +1529,14 @@ impl FrameResources {
             entries: &bgl_sg_post_entries(),
         });
 
-        let bgl_ssao = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("bgl ssao"),
-            entries: &bgl_ssao_entries(),
+        let bgl_gtao_main = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl gtao main"),
+            entries: &bgl_gtao_main_entries(),
+        });
+
+        let bgl_gtao_denoise = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl gtao denoise"),
+            entries: &bgl_gtao_denoise_entries(),
         });
 
         let bgl_taa = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -1639,7 +1695,8 @@ impl FrameResources {
         });
         FrameLayouts {
             bgl_frame, bgl_frame_compute, bgl_geometry, bgl_geometry_sg, bgl_cull_compute,
-            bgl_shadow_vp, bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_sg_post, bgl_ssao,
+            bgl_shadow_vp, bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_sg_post,
+            bgl_gtao_main, bgl_gtao_denoise,
             bgl_taa, bgl_bloom, bgl_exposure, bgl_depth_pyramid_seed, bgl_depth_pyramid_down,
             bgl_dof, bgl_flares, bgl_decal, bgl_fog_scatter,
             bgl_fog_apply, bgl_ssr, bgl_cas, bgl_easu, bgl_rcas, bgl_shadow_march,
@@ -1660,7 +1717,7 @@ impl FrameResources {
         let composite_shader =
             shader(device, "composite.wgsl", include_str!("../../../shaders/composite.wgsl"));
         let blit_shader = shader(device, "blit.wgsl", include_str!("../../../shaders/blit.wgsl"));
-        let ssao_shader = shader(device, "ssao.wgsl", include_str!("../../../shaders/ssao.wgsl"));
+        let gtao_shader = shader(device, "gtao.wgsl", include_str!("../../../shaders/gtao.wgsl"));
         let taa_shader = shader(device, "taa.wgsl", include_str!("../../../shaders/taa.wgsl"));
         let decal_shader =
             shader(device, "decal.wgsl", include_str!("../../../shaders/decal.wgsl"));
@@ -1708,7 +1765,7 @@ impl FrameResources {
             dof_shader, exposure_shader, flares_shader, fog_apply_shader, fog_scatter_shader,
             gi_apply_shader, gi_trace_shader, glass_shader, grid_shader, indirect_apply_shader,
             light_shader, mesh_shader, outline_shader, particle_shader, pt_shader,
-            shadow_march_shader, shadow_shader, shadow_taa_shader, sky_shader, ssao_shader,
+            shadow_march_shader, shadow_shader, shadow_taa_shader, sky_shader, gtao_shader,
             ssr_fallback_shader, ssr_shader, taa_shader
         }
     }
@@ -1722,7 +1779,8 @@ impl FrameResources {
         target_format: TextureFormat,
     ) -> FramePipelines {
         let FrameLayouts {bgl_frame, bgl_frame_compute, bgl_geometry, bgl_cull_compute, bgl_shadow_vp,
-            bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_ssao, bgl_taa, bgl_bloom,
+            bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_gtao_main, bgl_gtao_denoise,
+            bgl_taa, bgl_bloom,
             bgl_exposure, bgl_depth_pyramid_seed, bgl_depth_pyramid_down,
             bgl_dof, bgl_flares, bgl_decal, bgl_fog_scatter, bgl_fog_apply,
             bgl_ssr, bgl_cas, bgl_easu, bgl_rcas, bgl_shadow_march, bgl_shadow_taa,
@@ -1734,7 +1792,7 @@ impl FrameResources {
             dof_shader, exposure_shader, flares_shader, fog_apply_shader, fog_scatter_shader,
             gi_apply_shader, gi_trace_shader, glass_shader, grid_shader, indirect_apply_shader,
             light_shader, mesh_shader, outline_shader, particle_shader, pt_shader,
-            shadow_march_shader, shadow_shader, shadow_taa_shader, sky_shader, ssao_shader,
+            shadow_march_shader, shadow_shader, shadow_taa_shader, sky_shader, gtao_shader,
             ssr_fallback_shader, ssr_shader, taa_shader
         } = shaders.clone();
         // --- Пайплайны -------------------------------------------------
@@ -2246,24 +2304,29 @@ impl FrameResources {
             cache: None,
         });
 
-        let ssao_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("ssao"),
-            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_ssao)])),
-            vertex: fullscreen_vertex_state(&ssao_shader),
-            fragment: Some(FragmentState {
-                module: &ssao_shader,
-                entry_point: Some("fs_ssao"),
-                targets: &[Some(ColorTargetState {
-                    format: TextureFormat::R8Unorm,
-                    blend: None,
-                    write_mask: ColorWrites::RED,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
+        // GTAO (XeGTAO-подобный, compute): интеграл + две итерации денойза.
+        let gtao_main_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("gtao main"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame_compute), Some(&bgl_gtao_main)])),
+            module: &gtao_shader,
+            entry_point: Some("cs_main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let gtao_denoise_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("gtao denoise"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame_compute), Some(&bgl_gtao_denoise)])),
+            module: &gtao_shader,
+            entry_point: Some("cs_denoise"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let gtao_denoise_final_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("gtao denoise final"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame_compute), Some(&bgl_gtao_denoise)])),
+            module: &gtao_shader,
+            entry_point: Some("cs_denoise_final"),
+            compilation_options: Default::default(),
             cache: None,
         });
 
@@ -2933,7 +2996,8 @@ impl FrameResources {
             debug_wireframe_pipeline, debug_wireframe_skinned_pipeline,
             debug_overdraw_pipeline, debug_overdraw_skinned_pipeline,
             outline_pipeline, grid_pipeline, light_pipeline,
-            sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline, ssao_pipeline,
+            sky_pipeline, composite_pipeline, post_blit_pipeline, blit_pipeline,
+            gtao_main_pipeline, gtao_denoise_pipeline, gtao_denoise_final_pipeline,
             taa_pipeline, bloom_down0_pipeline, bloom_down_pipeline, bloom_up_pipeline,
             dof_pipeline, flares_pipeline, decal_pipeline, fog_apply_pipeline, ssr_pipeline,
             cas_pipeline, shadow_march_pipeline, shadow_taa_pipeline, indirect_apply_pipeline,
@@ -3251,7 +3315,7 @@ impl FrameResources {
         full: (u32, u32),
     ) -> FrameGroups {
         let FrameLayouts {bgl_geometry_sg, bgl_light, bgl_sky, bgl_composite, bgl_blit, bgl_sg_post,
-            bgl_ssao, bgl_taa, bgl_bloom, bgl_exposure, bgl_depth_pyramid_seed,
+            bgl_gtao_main, bgl_gtao_denoise, bgl_taa, bgl_bloom, bgl_exposure, bgl_depth_pyramid_seed,
             bgl_depth_pyramid_down, bgl_dof, bgl_flares, bgl_fog_scatter,
             bgl_fog_apply, bgl_ssr, bgl_cas, bgl_easu, bgl_rcas, bgl_shadow_march,
             bgl_shadow_taa, bgl_gi_trace, bgl_ssr_fallback, bgl_gi_apply, bgl_pt,
@@ -3331,7 +3395,8 @@ impl FrameResources {
                 sky: &bgl_sky,
                 composite: &bgl_composite,
                 blit: &bgl_blit,
-                ssao: &bgl_ssao,
+                gtao_main: &bgl_gtao_main,
+                gtao_denoise: &bgl_gtao_denoise,
                 taa: &bgl_taa,
                 fog_scatter: &bgl_fog_scatter,
                 fog_apply: &bgl_fog_apply,
@@ -3422,7 +3487,8 @@ impl FrameResources {
             sky,
             composite,
             blit: blit_layout,
-            ssao,
+            gtao_main,
+            gtao_denoise,
             taa,
             fog_scatter,
             fog_apply,
@@ -3539,13 +3605,33 @@ impl FrameResources {
             layout: sky,
             entries: &[BindGroupEntry { binding: 0, resource: tex(&rt.depth) }],
         });
-        let ssao = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("ssao group"),
-            layout: ssao,
+        // GTAO: интеграл → ao_raw; денойз ×2: ao_raw→ao_hist→ssao.
+        let gtao_main = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gtao main group"),
+            layout: gtao_main,
             entries: &[
                 BindGroupEntry { binding: 0, resource: tex(&rt.depth) },
                 BindGroupEntry { binding: 1, resource: tex(&rt.gbuffer1) },
-                BindGroupEntry { binding: 2, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry { binding: 2, resource: tex(&rt.ao_raw) },
+                BindGroupEntry { binding: 3, resource: tex(&rt.depth_pyramid) },
+            ],
+        });
+        let gtao_denoise_a = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gtao denoise (raw→hist)"),
+            layout: gtao_denoise,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 4, resource: tex(&rt.ao_raw) },
+                BindGroupEntry { binding: 5, resource: tex(&rt.ao_hist) },
+            ],
+        });
+        let gtao_denoise_b = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gtao denoise (hist→ssao)"),
+            layout: gtao_denoise,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: tex(&rt.depth) },
+                BindGroupEntry { binding: 4, resource: tex(&rt.ao_hist) },
+                BindGroupEntry { binding: 5, resource: tex(&rt.ssao) },
             ],
         });
         let fog_scatter = device.create_bind_group(&BindGroupDescriptor {
@@ -3914,7 +4000,9 @@ impl FrameResources {
             light_a,
             light_b,
             sky,
-            ssao,
+            gtao_main,
+            gtao_denoise_a,
+            gtao_denoise_b,
             ssr,
             gi_trace,
             gi_apply,
@@ -4624,7 +4712,8 @@ impl FrameResources {
                     sky: &self.bgl_sky,
                     composite: &self.bgl_composite,
                     blit: &self.bgl_blit,
-                    ssao: &self.bgl_ssao,
+                    gtao_main: &self.bgl_gtao_main,
+                    gtao_denoise: &self.bgl_gtao_denoise,
                     taa: &self.bgl_taa,
                     fog_scatter: &self.bgl_fog_scatter,
                     fog_apply: &self.bgl_fog_apply,
@@ -5345,8 +5434,15 @@ impl FrameResources {
         &self.groups.sky
     }
 
-    pub fn ssao_group(&self) -> &BindGroup {
-        &self.groups.ssao
+    /// GTAO-группы: main и две итерации денойза (raw→hist→ssao).
+    pub fn gtao_main_group(&self) -> &BindGroup {
+        &self.groups.gtao_main
+    }
+    pub fn gtao_denoise_a_group(&self) -> &BindGroup {
+        &self.groups.gtao_denoise_a
+    }
+    pub fn gtao_denoise_b_group(&self) -> &BindGroup {
+        &self.groups.gtao_denoise_b
     }
 
     /// TAA-группа по паритету кадра: 0 — история A (выход B), 1 — наоборот.

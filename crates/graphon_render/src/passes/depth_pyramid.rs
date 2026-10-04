@@ -1,16 +1,13 @@
-//! `depth_pyramid` — пирамида глубины (этап 34b, debug DepthPyramid).
+//! `depth_pyramid` — пирамида глубины (этап 34b).
 //!
 //! Сид уровня 0 из главной глубины и max-даунсемпл 2×2 по мипам; композит
-//! читает мип 3 (bgl_composite b19). Пасс работает только в режиме
-//! DepthPyramid — в остальных кадрах пирамида не тратится.
+//! читает мип 3 (bgl_composite b19), GTAO сэмплирует глубину с мипов для
+//! дальних сэмплов (стабилизация против квантования Depth32Float). Заполняется
+//! КАЖДЫЙ кадр — пирамида входит в кадр стоимостью пары диспатчей.
 
-use crate::debug_view::DebugView;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
-    if ctx.snapshot.debug_view != DebugView::DepthPyramid {
-        return;
-    }
     let (w, h) = ctx.target_size;
 
     // Сид: главная глубина (texture_depth_2d) → уровень 0.

@@ -1,9 +1,11 @@
-// Пирамида глубины (этап 34b, debug DepthPyramid): сид уровня 0 из главной
-// глубины, дальше max-даунсемпл 2×2 по мипам (окклюдеры — самая дальняя
-// глубина окна). R32Float, потому что r16float — не storage-формат WebGPU;
-// нефильтруемость не мешает: композит читает textureLoad'ом фиксированного
-// мипа. Биндинги 0/1 — сид, 2/3 — даунсемпл (разные типы источника:
-// texture_depth_2d vs texture_2d<f32> — два лейаута, два пайплайна).
+// Пирамида глубины (этап 34b, debug DepthPyramid; с 34f — источник GTAO):
+// сид уровня 0 из главной глубины, дальше MIN-даунсемпл 2×2 (ближайшая
+// глубина окна — сохраняет окклюдеры для горизонтов GTAO; для debug-вида
+// это «ближайшая поверхность»). R32Float, потому что r16float — не
+// storage-формат WebGPU; нефильтруемость не мешает: читается textureLoad'ом
+// фиксированного мипа. Биндинги 0/1 — сид, 2/3 — даунсемпл (разные типы
+// источника: texture_depth_2d vs texture_2d<f32> — два лейаута, два
+// пайплайна).
 
 @group(0) @binding(0) var seed_src: texture_depth_2d;
 @group(0) @binding(1) var seed_dst: texture_storage_2d<r32float, write>;
@@ -27,11 +29,12 @@ fn cs_downsample(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= dims.x || gid.y >= dims.y) {
         return;
     }
-    // 2×2 окна предыдущего мипа; OOB-тапы (нечётные размеры) честно дают 0.
+    // 2×2 окна предыдущего мипа; OOB-тапы (нечётные размеры) дают 1.0 (небо)
+    // и честно проигрывают минимуму.
     let base = gid.xy * 2u;
     var d = textureLoad(down_src, base, 0);
-    d = max(d, textureLoad(down_src, base + vec2u(1u, 0u), 0));
-    d = max(d, textureLoad(down_src, base + vec2u(0u, 1u), 0));
-    d = max(d, textureLoad(down_src, base + vec2u(1u, 1u), 0));
+    d = min(d, textureLoad(down_src, base + vec2u(1u, 0u), 0));
+    d = min(d, textureLoad(down_src, base + vec2u(0u, 1u), 0));
+    d = min(d, textureLoad(down_src, base + vec2u(1u, 1u), 0));
     textureStore(down_dst, gid.xy, d);
 }

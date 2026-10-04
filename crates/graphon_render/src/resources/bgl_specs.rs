@@ -516,15 +516,48 @@ pub(super) fn bgl_sg_post_entries() -> Vec<BindGroupLayoutEntry> {
         },
     ]
 }
-/// `bgl ssao` — входы лейаута (владелец: FrameResources::create_layouts).
-pub(super) fn bgl_ssao_entries() -> Vec<BindGroupLayoutEntry> {
+/// `bgl gtao main` — GTAO-интеграл: глубина + нормали GBuffer1 → ao_raw,
+/// пирамида глубины для мип-сэмплинга дальних сэмплов (эталон XeGTAO).
+pub(super) fn bgl_gtao_main_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
-        depth_tex_entry(0),
-        color_tex_entry(1, true),
+        depth_tex_compute_entry(0),
+        compute_tex_entry(1, false),
         BindGroupLayoutEntry {
             binding: 2,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: TextureFormat::Rgba8Unorm,
+                view_dimension: TextureViewDimension::D2,
+            },
+            count: None,
+        },
+        compute_tex_entry(3, false),
+    ]
+}
+/// `bgl gtao denoise` — edge-aware 3×3: read-storage вход → write-storage
+/// выход, глубина для весов граней (общая b0 с main).
+pub(super) fn bgl_gtao_denoise_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        depth_tex_compute_entry(0),
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::ReadOnly,
+                format: TextureFormat::Rgba8Unorm,
+                view_dimension: TextureViewDimension::D2,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: TextureFormat::Rgba8Unorm,
+                view_dimension: TextureViewDimension::D2,
+            },
             count: None,
         },
     ]
@@ -1198,7 +1231,8 @@ mod tests {
             "bgl_depth_pyramid_down" => bgl_depth_pyramid_down_entries(),
             "bgl_blit" => bgl_blit_entries(),
             "bgl_sg_post" => bgl_sg_post_entries(),
-            "bgl_ssao" => bgl_ssao_entries(),
+            "bgl_gtao_main" => bgl_gtao_main_entries(),
+            "bgl_gtao_denoise" => bgl_gtao_denoise_entries(),
             "bgl_taa" => bgl_taa_entries(),
             "bgl_bloom" => bgl_bloom_entries(),
             "bgl_exposure" => bgl_exposure_entries(),
@@ -1243,7 +1277,8 @@ mod tests {
         ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 2),
         ("bgl_sg_post", 5),
-        ("bgl_ssao", 3),
+        ("bgl_gtao_main", 4),
+        ("bgl_gtao_denoise", 3),
         ("bgl_taa", 5),
         ("bgl_bloom", 3),
         ("bgl_exposure", 3),
