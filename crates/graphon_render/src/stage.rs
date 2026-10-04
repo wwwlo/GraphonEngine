@@ -687,6 +687,15 @@ impl Renderer {
         hook.lock().ok()?.take()
     }
 
+    /// Ручка таргета для readback-миниатюры панели «Конвейер» (RG-d):
+    /// метки — label таргетов ("light buffer", "gbuffer0", "depth"…).
+    pub fn readback_source(
+        &self,
+        label: &str,
+    ) -> Option<(wgpu::Texture, wgpu::TextureFormat, (u32, u32))> {
+        self.resources.rt.readback_source(label)
+    }
+
     /// Превью меша для Content Browser (этап 9c): рендер в оффскрин 128²
     /// и выгрузка RGBA8. Блокирует на readback — рендер-поток ограничивает
     /// число запросов за кадр. None — id вне библиотеки.

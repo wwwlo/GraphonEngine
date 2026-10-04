@@ -51,12 +51,16 @@ impl RenderThread {
         render_scale: f32,
         previews: PreviewStore,
         report_slot: graphon_render::ReportSlot,
+        rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         let handle = std::thread::Builder::new()
             .name("graphon-render".into())
             .spawn(move || {
-                run(rx, surface, instance, window, initial, render_scale, previews, report_slot)
+                run(
+                    rx, surface, instance, window, initial, render_scale, previews, report_slot,
+                    rt_preview,
+                )
             })
             .expect("не удалось запустить рендер-поток");
         Self { tx: Some(tx), handle: Some(handle) }
@@ -207,6 +211,7 @@ fn run(
     render_scale: f32,
     previews: PreviewStore,
     report_slot: graphon_render::ReportSlot,
+    rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
 ) {
     // Surface создан на главном потоке; адаптер/устройство — уже здесь.
     let mut gfx = Gfx::new(instance, surface, initial.0, initial.1);
@@ -358,6 +363,10 @@ fn run(
             encode_ms += t0.elapsed().as_secs_f32() * 1e3;
             encode_n += 1;
             gfx.queue.submit(Some(commands));
+            // Миниатюра ресурса для панели «Конвейер» (RG-d): readback
+            // выбранного таргета, не чаще ~2 Гц; панель закрыта — запросов
+            // нет и вызов бесплатен.
+            crate::rt_preview::service(&gfx, &renderer, &rt_preview);
             // Фото — копия показанного кадра (финальный композит с CAS).
             // Копия обязана уйти в очередь до present: после present
             // текстура свопчейна невалидна. Копия идёт ДО оверлея egui —

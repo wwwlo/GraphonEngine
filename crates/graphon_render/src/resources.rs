@@ -409,9 +409,21 @@ pub struct RenderTargets {
     pub depth_pyramid_levels: u32,
     #[allow(dead_code)]
     keep_alive: Vec<Texture>,
+    /// Ручки таргетов для readback-миниатюр панели «Конвейер» (RG-d):
+    /// (метка, текстура, формат, размер). Метки совпадают с label таргетов.
+    pub readback: Vec<(String, Texture, TextureFormat, (u32, u32))>,
 }
 
 impl RenderTargets {
+    /// Ручка таргета для readback-миниатюры (RG-d): метки — label таргетов
+    /// ("light buffer", "gbuffer0", "depth", "taa a"…).
+    pub fn readback_source(&self, label: &str) -> Option<(Texture, TextureFormat, (u32, u32))> {
+        self.readback
+            .iter()
+            .find(|(l, ..)| l == label)
+            .map(|(_, t, f, s)| (t.clone(), *f, *s))
+    }
+
     fn new(
         device: &Device,
         target_format: TextureFormat,
@@ -419,8 +431,21 @@ impl RenderTargets {
         full: (u32, u32),
     ) -> Self {
         let mut keep_alive = Vec::with_capacity(12);
+        // Readback-миниатюры (RG-d): COPY_SRC у всех цветовых таргетов;
+        // RefCell — make_at держит borrow до последнего вызова, прямые
+        // регистрации (depth/gbuffer1/ssao/PT/GI/отражения) мешают ему.
+        let readback_cell = std::cell::RefCell::new(Vec::<(
+            String,
+            Texture,
+            TextureFormat,
+            (u32, u32),
+        )>::new());
         let mut make_at = |label: &str, format: TextureFormat, size: (u32, u32)| {
-            let (texture, view) = rt_texture(device, label, format, size, TextureUsages::empty());
+            let (texture, view) =
+                rt_texture(device, label, format, size, TextureUsages::COPY_SRC);
+            readback_cell
+                .borrow_mut()
+                .push((label.to_string(), texture.clone(), format, size));
                 keep_alive.push(texture);
                 view
             };
@@ -480,6 +505,12 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_SRC,
         );
+        readback_cell.borrow_mut().push((
+            "gbuffer1".into(),
+            gbuffer1_tex.clone(),
+            gbuffer_spec::GBUFFER_FORMATS[1],
+            internal,
+        ));
         let gbuffer2 = make("gbuffer2", gbuffer_spec::GBUFFER_FORMATS[2]);
         // Глубина создаётся напрямую (не через make): нужна ручка текстуры
         // для дампа/CPU-реплея, а make отдаёт только view. Живёт в поле
@@ -491,6 +522,7 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_SRC,
         );
+        readback_cell.borrow_mut().push(("depth".into(), depth_tex.clone(), gbuffer_spec::DEPTH_FORMAT, internal));
         // SSAO/GTAO: storage-запись compute-пассом gtao (R8 не бывает
         // storage-форматом), чтение потребителями — всегда канал .r.
         // Текстуры копятся в defer_keep: замыкание make_at держит mutable
@@ -501,8 +533,9 @@ impl RenderTargets {
             "ssao",
             TextureFormat::Rgba8Unorm,
             internal,
-            TextureUsages::STORAGE_BINDING,
+            TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
         );
+        readback_cell.borrow_mut().push(("ssao".into(), ssao_tex.clone(), TextureFormat::Rgba8Unorm, internal));
         defer_keep.push(ssao_tex);
         let (ao_raw_tex, ao_raw) = rt_texture(
             device,
@@ -570,10 +603,22 @@ impl RenderTargets {
             "pt display polish b",
             TextureFormat::Rgba16Float,
             internal,
-            TextureUsages::STORAGE_BINDING,
+            TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
         );
         // Апскейл-таргет — полного размера окна (фаза 5, FSR EASU).
         let upscaled = make_at("upscaled", target_format, full);
+        readback_cell.borrow_mut().push((
+            "pt display".into(),
+            pt_display_tex.clone(),
+            TextureFormat::Rgba16Float,
+            internal,
+        ));
+        readback_cell.borrow_mut().push((
+            "pt display polish b".into(),
+            pt_display_pol_b_tex.clone(),
+            TextureFormat::Rgba16Float,
+            internal,
+        ));
         keep_alive.push(pt_display_tex);
         keep_alive.push(pt_display_pol_a_tex);
         keep_alive.push(pt_display_pol_b_tex);
@@ -597,8 +642,14 @@ impl RenderTargets {
             "reflect",
             gbuffer_spec::LIGHT_BUFFER_FORMAT,
             internal,
-            TextureUsages::STORAGE_BINDING,
+            TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
         );
+        readback_cell.borrow_mut().push((
+            "reflect".into(),
+            reflect_tex.clone(),
+            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            internal,
+        ));
         keep_alive.push(reflect_tex);
         // Копия сцены для сэмплирования forward-пассом стекла.
         let (scene_color_tex, scene_color) = rt_texture(
@@ -606,25 +657,44 @@ impl RenderTargets {
             "scene color",
             gbuffer_spec::LIGHT_BUFFER_FORMAT,
             internal,
-            TextureUsages::RENDER_ATTACHMENT,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         );
+        readback_cell.borrow_mut().push((
+            "scene color".into(),
+            scene_color_tex.clone(),
+            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            internal,
+        ));
         keep_alive.push(scene_color_tex);
         // GI: ¼-разрешение (замыкание make уже неактивно).
         let (gi, gi_applied) = {
+            let gi_size = (internal.0.max(4) / 4, internal.1.max(4) / 4);
             let (gi_tex, gi_view) = rt_texture(
                 device,
                 "gi irradiance",
                 gbuffer_spec::LIGHT_BUFFER_FORMAT,
-                (internal.0.max(4) / 4, internal.1.max(4) / 4),
-                TextureUsages::empty(),
+                gi_size,
+                TextureUsages::COPY_SRC,
             );
             let (ap_tex, ap_view) = rt_texture(
                 device,
                 "gi applied",
                 gbuffer_spec::LIGHT_BUFFER_FORMAT,
                 internal,
-                TextureUsages::empty(),
+                TextureUsages::COPY_SRC,
             );
+            readback_cell.borrow_mut().push((
+                "gi irradiance".into(),
+                gi_tex.clone(),
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gi_size,
+            ));
+            readback_cell.borrow_mut().push((
+                "gi applied".into(),
+                ap_tex.clone(),
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                internal,
+            ));
             keep_alive.push(gi_tex);
             keep_alive.push(ap_tex);
             (gi_view, ap_view)
@@ -725,6 +795,7 @@ impl RenderTargets {
             pt_depth_hist,
             pt_depth_hist_tex,
             keep_alive,
+            readback: readback_cell.into_inner(),
         }
     }
 }

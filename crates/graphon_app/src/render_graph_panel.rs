@@ -23,7 +23,7 @@ use crate::world::World;
 
 const PASS_SIZE: Vec2 = Vec2::new(158.0, 34.0);
 const RES_SIZE: Vec2 = Vec2::new(128.0, 20.0);
-const GAP_X: f32 = 76.0;
+const GAP_X: f32 = 168.0;
 const GAP_Y: f32 = 12.0;
 const BACKDROP_PAD: f32 = 12.0;
 
@@ -164,7 +164,9 @@ pub fn compute_layout(topo: &Topology, show_internal: bool) -> Layout {
             .map(|p| layer[p])
             .max()
             .unwrap_or(0);
-        let x = (writer_layer as f32 + 1.0) * col_w - GAP_X * 0.5 - RES_SIZE.x * 0.5;
+        // Полоса ресурса: правее пассов своего слоя, до колонки следующего
+        // слоя (pitch = пасс + пилюля + поля — пилюля не задевает ноды).
+        let x = writer_layer as f32 * col_w + PASS_SIZE.x + 16.0;
         let y: f32 = links
             .iter()
             .map(|&p| pass_pos[p].y + PASS_SIZE.y * 0.5)
@@ -306,6 +308,11 @@ pub struct PanelState {
     pub report: Option<FrameReport>,
     /// Вписывание в область уже сделано (первый кадр панели).
     pub fitted: bool,
+    /// Миниатюра выбранного ресурса (RG-d) и её ключ (метка+размер).
+    pub preview_tex: Option<egui::TextureHandle>,
+    pub preview_key: String,
+    /// Последний запрос миниатюры (метка, момент) — троттлинг на панели.
+    pub preview_req: Option<(String, std::time::Instant)>,
 }
 
 impl PanelState {
@@ -357,6 +364,7 @@ pub fn show(
     world: &mut World,
     session: &mut EditorSession,
     report_slot: &ReportSlot,
+    rt_preview: &crate::rt_preview::RtPreview,
 ) {
     if !session.render_graph_open {
         return;
@@ -375,14 +383,19 @@ pub fn show(
         .open(&mut open)
         .default_size([1060.0, 680.0])
         .show(ctx, |ui| {
-            panel_ui(ui, world, session);
+            panel_ui(ui, world, session, rt_preview);
         });
     session.render_graph_open = open;
 }
 
 /// Тело окна: тулбар + канвас + карточка деталей. Отдельная функция —
 /// чтобы тесты могли гонять модель без окна.
-fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+fn panel_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    rt_preview: &crate::rt_preview::RtPreview,
+) {
     let panel = &mut session.render_graph_panel;
     let topo = topology();
 
@@ -644,6 +657,21 @@ fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             .on_hover_text(tip);
     }
 
+    // ── Миниатюра выбранного ресурса (RG-d): запрос с троттлингом ──
+    if let Some(NodeRef::Res(i)) = panel.selected {
+        if let Some(label) = readback_label(topo.resources[i].id) {
+            let due = panel
+                .preview_req
+                .as_ref()
+                .map_or(true, |(l, t)| *l != label || t.elapsed() > crate::rt_preview::THROTTLE);
+            if due {
+                rt_preview.request(label.to_string());
+                panel.preview_req =
+                    Some((label.to_string(), std::time::Instant::now()));
+            }
+        }
+    }
+
     // ── Карточка деталей ──
     ui.separator();
     egui::ScrollArea::vertical()
@@ -651,12 +679,43 @@ fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         .show(ui, |ui| {
             match panel.selected {
                 Some(NodeRef::Pass(i)) => pass_details(ui, world, topo, i, panel.report.as_ref()),
-                Some(NodeRef::Res(i)) => res_details(ui, world, topo, i),
+                Some(NodeRef::Res(i)) => {
+                    let ctx = ui.ctx().clone();
+                    res_details(ui, world, topo, i, panel, rt_preview, &ctx);
+                }
                 None => {
                     ui.weak("Клик по ноде — детали. Колесо — зум, драг фона — панорама. Пунктирные дуги — чтение предыдущего кадра (TAA/тени/PT).");
                 }
             }
         });
+}
+
+/// Ресурсы с миниатюрой: id топологии → метка реестра readback
+/// (RenderTargets.readback, ключи = label таргетов).
+fn readback_label(id: &str) -> Option<&'static str> {
+    match id {
+        "light_buffer" => Some("light buffer"),
+        "gbuffer0" => Some("gbuffer0"),
+        "gbuffer1" => Some("gbuffer1"),
+        "gbuffer2" => Some("gbuffer2"),
+        "depth" => Some("depth"),
+        "ssao" => Some("ssao"),
+        "velocity" => Some("velocity"),
+        "mask" => Some("material mask"),
+        "reflect" => Some("reflect"),
+        "scene_color" => Some("scene color"),
+        "gi" => Some("gi irradiance"),
+        "gi_applied" => Some("gi applied"),
+        "fogged" => Some("fogged"),
+        "taa_out" => Some("taa_out"),
+        "pt_display" => Some("pt display"),
+        "pt_pol" => Some("pt display polish b"),
+        "intermediate" => Some("intermediate"),
+        "sharpened" => Some("sharpened"),
+        "flares" => Some("lens flares"),
+        "upscaled" => Some("upscaled"),
+        _ => None,
+    }
 }
 
 /// Хит-тест ноды по точке экрана.
@@ -879,10 +938,48 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
     }
 }
 
-fn res_details(ui: &mut egui::Ui, world: &mut World, topo: &Topology, res: usize) {
+fn res_details(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    topo: &Topology,
+    res: usize,
+    panel: &mut PanelState,
+    rt_preview: &crate::rt_preview::RtPreview,
+    ctx: &egui::Context,
+) {
     let node = &topo.resources[res];
     ui.strong(node.title);
     ui.label(format!("формат {} · размер {}", node.format, node.size_hint));
+    // Миниатюра (Nuke-style): свежий кадр из стора — в egui-текстуру.
+    if let Some(label) = readback_label(node.id) {
+        if let Some(image) = rt_preview.image(label) {
+            let key = format!("{label}:{}", image.size[0]);
+            let rebuild = panel
+                .preview_tex
+                .as_ref()
+                .map(|t| panel.preview_key != key)
+                .unwrap_or(true);
+            if rebuild {
+                let handle = ctx.load_texture(
+                    "rt_preview",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                );
+                panel.preview_tex = Some(handle);
+                panel.preview_key = key;
+            }
+            if let Some(tex) = &panel.preview_tex {
+                ui.add(
+                    egui::Image::new(tex)
+                        .max_width(280.0)
+                        .max_height(150.0)
+                        .maintain_aspect_ratio(true),
+                );
+            }
+        } else {
+            ui.weak("миниатюра запрашивается…");
+        }
+    }
     let writers = topo
         .writes
         .iter()

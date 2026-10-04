@@ -39,6 +39,8 @@ pub struct EditorUi {
     pub previews: crate::content_browser::PreviewStore,
     /// Ячейка отчёта кадра (RG-a): клоны у рендер-потока и панели «Конвейер».
     report_slot: graphon_render::ReportSlot,
+    /// Стор миниатюр ресурсов (RG-d): общий с рендер-потоком.
+    rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
 }
 
 
@@ -47,6 +49,7 @@ impl EditorUi {
         window: &Window,
         previews: crate::content_browser::PreviewStore,
         report_slot: graphon_render::ReportSlot,
+        rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
     ) -> Self {
         let ctx = Context::default();
         let state = State::new(
@@ -63,6 +66,7 @@ impl EditorUi {
             wants_keyboard_prev: false,
             previews,
             report_slot,
+            rt_preview,
             session: EditorSession {
                 visible: true,
                 selected: None,
@@ -147,9 +151,18 @@ impl EditorUi {
                 particles_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("particles"),
                 particles_sel: None,
                 // GRAPHON_PANEL=rendergraph — смоук-хук RG-e: панель открыта
-                // со старта (PrintWindow-скриншот без синтетики).
+                // со старта и с выбранным LightBuffer — скриншот показывает
+                // детали + миниатюру (PrintWindow без синтетики).
                 render_graph_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("rendergraph"),
-                render_graph_panel: Default::default(),
+                render_graph_panel: {
+                    let mut panel: crate::render_graph_panel::PanelState = Default::default();
+                    if std::env::var("GRAPHON_PANEL").as_deref() == Ok("rendergraph") {
+                        panel.selected = Some(crate::render_graph_panel::NodeRef::Res(
+                            graphon_render::render_graph::topology().resource("light_buffer"),
+                        ));
+                    }
+                    panel
+                },
                 refs: crate::refs_index::RefsIndex::default(),
                 refs_dirty: true,
             },
@@ -239,6 +252,8 @@ impl EditorUi {
         let previews = std::sync::Arc::clone(&self.previews);
         // Отчёт кадра (RG): панель «Конвейер» читает клон ячейки.
         let report_slot = std::sync::Arc::clone(&self.report_slot);
+        // Миниатюры ресурсов (RG-d): общий стор с рендер-потоком.
+        let rt_preview = std::sync::Arc::clone(&self.rt_preview);
         // Панель без текстового ввода, ПОКА нет фокуса: клавиатура egui
         // нужна только живому TextEdit (поиск браузера, путь сцены) — иначе
         // Tab двигал бы фокус по кнопкам, а Space/Enter нажимали бы их.
@@ -434,7 +449,7 @@ impl EditorUi {
             crate::shader_graph_panel::show(ctx, world, session, &previews);
             crate::behavior_panel::show(ctx, world, session);
             // Конвейер (RG-b/c): DAG пассов и ресурсов кадра.
-            crate::render_graph_panel::show(ctx, world, session, &report_slot);
+            crate::render_graph_panel::show(ctx, world, session, &report_slot, &rt_preview);
             // Контекст-меню вьюпорта (этап 30d): поверх всего, запрос от
             // App (ПКМ-клик без движения).
             context_menu_ui(ctx, world, session);

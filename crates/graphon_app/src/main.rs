@@ -726,6 +726,8 @@ impl ApplicationHandler for App {
         // Готовые 3D-превью мешей (этап 9c): общее хранилище редактора и
         // рендер-потока.
         let previews: graphon_app::content_browser::PreviewStore = Default::default();
+        // Миниатюры ресурсов (RG-d): рендер-поток пишет, панель читает.
+        let rt_preview = Arc::new(graphon_app::rt_preview::RtPreview::new());
         let render = RenderThread::spawn(
             surface,
             instance,
@@ -734,12 +736,14 @@ impl ApplicationHandler for App {
             render_scale,
             Arc::clone(&previews),
             self.report_slot.clone(),
+            Arc::clone(&rt_preview),
         );
 
         self.editor = Some(graphon_app::editor::EditorUi::new(
             &window,
             previews,
             self.report_slot.clone(),
+            rt_preview,
         ));
         // Путь сохранения по умолчанию — откуда сцена загружена.
         if let Some(editor) = &mut self.editor {

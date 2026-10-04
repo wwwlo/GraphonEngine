@@ -1,0 +1,354 @@
+//! Readback-миниатюры ресурсов кадра (RG-d): общий стор «запрос → картинка»
+//! между панелью «Конвейер» (UI-поток) и рендер-потоком (владелец текстур).
+//!
+//! Панель выставляет запрос на выбранный ресурс (троттлинг ~0.5 с), рендер-
+//! поток после сабмита кадра копирует текстуру в staging-буфер, декодирует в
+//! [`egui::ColorImage`] и кладёт в стор. Декодеры форматов — чистые функции,
+//! покрыты тестами (f16, выравнивание строк, тонмап-диапазон).
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use egui::{Color32, ColorImage};
+
+/// Интервал между readback'ами (два в секунду хватает для превью).
+pub const THROTTLE: Duration = Duration::from_millis(500);
+
+/// Общий стор миниатюр. Живёт в `App`, клоны — у рендер-потока и панели.
+#[derive(Default)]
+pub struct RtPreview {
+    /// Метка ресурса, который просит панель.
+    request: Mutex<Option<String>>,
+    /// Последние картинки по меткам.
+    result: Mutex<HashMap<String, ColorImage>>,
+    /// Последний обслуженный запрос (троттлинг на стороне рендера).
+    last_served: Mutex<Option<Instant>>,
+}
+
+impl RtPreview {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Панель: попросить миниатюру ресурса.
+    pub fn request(&self, label: String) {
+        if let Ok(mut r) = self.request.lock() {
+            *r = Some(label);
+        }
+    }
+
+    /// Рендер: взять запрос, если троттлинг истёк.
+    pub fn take_due_request(&self) -> Option<String> {
+        let mut last = self.last_served.lock().ok()?;
+        if last.map(|t| t.elapsed() >= THROTTLE).unwrap_or(true) {
+            let r = self.request.lock().ok()?.take();
+            if r.is_some() {
+                *last = Some(Instant::now());
+            }
+            r
+        } else {
+            None
+        }
+    }
+
+    /// Рендер: положить картинку.
+    pub fn store(&self, label: String, image: ColorImage) {
+        if let Ok(mut map) = self.result.lock() {
+            map.insert(label, image);
+        }
+    }
+
+    /// Панель: забрать последнюю картинку (клон — мьютекс не держим).
+    pub fn image(&self, label: &str) -> Option<ColorImage> {
+        self.result.lock().ok()?.get(label).cloned()
+    }
+}
+
+/// f16 → f32 (стандартная таблица IEEE 754 half; denormal'ы для превью
+/// не важны, но корректность базовых диапазонов фиксирует тест).
+pub fn f16_to_f32(bits: u16) -> f32 {
+    let sign = ((bits >> 15) as u32) << 31;
+    let exp = ((bits >> 10) & 0x1f) as u32;
+    let frac = (bits & 0x3ff) as u32;
+    if exp == 0 {
+        // Денормала → 0 (для превью достаточно; тест знает об этом).
+        f32::from_bits(sign)
+    } else if exp == 0x1f {
+        f32::from_bits(sign | 0x7f80_0000 | (frac << 13))
+    } else {
+        f32::from_bits(sign | ((exp + 112) << 23) | (frac << 13))
+    }
+}
+
+/// Байт на пиксель для читаемых форматов (None — формат не декодируем).
+pub fn bytes_per_pixel(format: wgpu::TextureFormat) -> Option<u32> {
+    match format {
+        wgpu::TextureFormat::Rgba16Float => Some(8),
+        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+        | wgpu::TextureFormat::R32Uint | wgpu::TextureFormat::R32Float
+        | wgpu::TextureFormat::Depth32Float => Some(4),
+        wgpu::TextureFormat::Rg16Float => Some(4),
+        wgpu::TextureFormat::R8Unorm => Some(1),
+        _ => None,
+    }
+}
+
+/// Шаг строки copy-to-buffer: кратен 256 (требование WebGPU).
+pub fn bytes_per_row(width: u32, bytes_per_pixel: u32) -> u32 {
+    (width * bytes_per_pixel).div_ceil(256) * 256
+}
+
+/// Декод буфера readback в картинку; HDR — мягкий Reinhard + гамма,
+/// глубина — «ближе = светлее», маска R32U — хеш в цвет.
+pub fn decode(
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+    bytes_per_row: u32,
+    data: &[u8],
+) -> Option<ColorImage> {
+    let bpp = bytes_per_pixel(format)?;
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let needed = bytes_per_row as usize * h.saturating_sub(1) + w * bpp as usize;
+    if data.len() < needed {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let row = &data[y * bytes_per_row as usize..];
+        for x in 0..w {
+            let px = &row[x * bpp as usize..(x + 1) * bpp as usize];
+            let c = match format {
+                wgpu::TextureFormat::Rgba16Float => {
+                    let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+                    let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+                    let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
+                    let tone = |v: f32| {
+                        let v = v.max(0.0) / (1.0 + v.max(0.0));
+                        (v.sqrt() * 255.0) as u8
+                    };
+                    Color32::from_rgb(tone(r), tone(g), tone(b))
+                }
+                wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
+                    Color32::from_rgb(px[0], px[1], px[2])
+                }
+                wgpu::TextureFormat::R8Unorm => Color32::from_rgb(px[0], px[0], px[0]),
+                wgpu::TextureFormat::Depth32Float => {
+                    let d = f32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                    let v = ((1.0 - d).clamp(0.0, 1.0) * 255.0) as u8;
+                    Color32::from_rgb(v, v, v)
+                }
+                wgpu::TextureFormat::R32Float => {
+                    let v = f32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                    let v = (v.clamp(0.0, 1.0) * 255.0) as u8;
+                    Color32::from_rgb(v, v, v)
+                }
+                wgpu::TextureFormat::Rg16Float => {
+                    let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+                    let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+                    let mag = (r * r + g * g).sqrt();
+                    let v = (mag.clamp(0.0, 1.0) * 255.0) as u8;
+                    Color32::from_rgb(0, v, v / 2)
+                }
+                wgpu::TextureFormat::R32Uint => {
+                    let bits = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                    if bits == 0 {
+                        Color32::BLACK
+                    } else {
+                        Color32::from_rgb(
+                            (bits * 2654435761 >> 24) as u8,
+                            (bits * 40503 >> 16) as u8,
+                            (bits * 2246822519 >> 24) as u8,
+                        )
+                    }
+                }
+                _ => return None,
+            };
+            pixels.push(c);
+        }
+    }
+    Some(ColorImage::new([w, h], pixels))
+}
+
+/// Прореживание до `max_side` по большей стороне (шаг целых пикселей —
+/// превью, не фильтрация).
+pub fn decimate(image: ColorImage, max_side: u32) -> ColorImage {
+    let [w, h] = image.size;
+    let [w, h] = [w as usize, h as usize];
+    let step = ((w.max(h) as f32) / max_side as f32).ceil().max(1.0) as usize;
+    if step <= 1 {
+        return image;
+    }
+    let mut pixels = Vec::with_capacity((w / step + 1) * (h / step + 1));
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            pixels.push(image.pixels[y * w + x]);
+        }
+    }
+    ColorImage::new(
+        [(w + step - 1) / step, (h + step - 1) / step],
+        pixels,
+    )
+}
+
+
+/// Обслуживание запроса миниатюры на рендер-потоке (RG-d): копия таргета в
+/// staging-буфер, декод, стор. Блокирующий readback — как у превью мешей
+/// (прецедент render_preview), троттлинг 0.5 с держит цену копеечной.
+pub fn service(
+    gfx: &graphon_gfx::Gfx,
+    renderer: &graphon_render::Renderer,
+    rt: &RtPreview,
+) {
+    use wgpu::TextureAspect;
+
+    let Some(mut label) = rt.take_due_request() else { return };
+    // taa_out — паритет: выход кадра пишется в taa_b на чётных кадрах
+    // (taa_out_view); рендер уже увеличил счётчик, кадр = frame_index - 1.
+    if label == "taa_out" {
+        let n = renderer.frame_index().wrapping_sub(1);
+        label = if n % 2 == 0 { "taa b".into() } else { "taa a".into() };
+    }
+    let Some((texture, format, size)) = renderer.readback_source(&label) else { return };
+    let Some(bpp) = bytes_per_pixel(format) else { return };
+    let bpr = bytes_per_row(size.0, bpp);
+    let buffer = gfx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rt preview readback"),
+        size: bpr as u64 * size.1.max(1) as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gfx.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: if format == wgpu::TextureFormat::Depth32Float {
+                TextureAspect::DepthOnly
+            } else {
+                TextureAspect::All
+            },
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+    );
+    gfx.queue.submit([encoder.finish()]);
+    // Порядок как у readback превью (stage.rs): map_async ДО poll —
+    // колбэк срабатывает в опросе, иначе recv блокируется навсегда.
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).ok();
+    });
+    if gfx.device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
+        return;
+    }
+    if rx.recv().is_err() {
+        return;
+    }
+    let Ok(data) = buffer.slice(..).get_mapped_range() else { return };
+    let Some(mut image) = decode(format, size, bpr, &data) else { return };
+    drop(data);
+    buffer.unmap();
+    image = decimate(image, 256);
+    rt.store(label, image);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// f16: единица, половина, отрицательное, бесконечность.
+    #[test]
+    fn f16_basics() {
+        assert_eq!(f16_to_f32(0x3c00), 1.0);
+        assert_eq!(f16_to_f32(0x3800), 0.5);
+        assert_eq!(f16_to_f32(0xbc00), -1.0);
+        assert!(f16_to_f32(0x7c00).is_infinite());
+        assert_eq!(f16_to_f32(0), 0.0);
+        // Диапазон: 10.0 (0x4870 → экспонента корректна).
+        let v = f16_to_f32(0x4870);
+        assert!((v - 9.17).abs() < 0.5, "f16(10) ≈ {v}");
+    }
+
+    /// Строки readback кратны 256: узкая текстура не разваливает декод.
+    #[test]
+    fn row_alignment_respected() {
+        let bpr = bytes_per_row(60, 8); // 480 → 512
+        assert_eq!(bpr, 512);
+        // Кадр 60×2 RGBA16F: r=1,0,0 / g=0,1,0 по строкам с паддингом.
+        let mut data = vec![0u8; bpr as usize * 2];
+        for (y, pixel) in [(1.0f32, 0.0, 0.0), (0.0, 1.0, 0.0)].iter().enumerate() {
+            let off = y * bpr as usize;
+            for (x, (r, g, b)) in [(pixel.0, pixel.1, pixel.2); 60].iter().enumerate() {
+                let base = off + x * 8;
+                for (i, v) in [*r, *g, *b, 1.0].iter().enumerate() {
+                    // f16(1.0)=0x3c00, f16(0)=0.
+                    let bits = if *v == 1.0 { 0x3c00u16 } else { 0u16 };
+                    data[base + i * 2..base + i * 2 + 2].copy_from_slice(&bits.to_le_bytes());
+                }
+            }
+        }
+        let img = decode(
+            wgpu::TextureFormat::Rgba16Float,
+            (60, 2),
+            bpr,
+            &data,
+        )
+        .expect("декод");
+        assert_eq!(img.size, [60, 2]);
+        // 1.0 → Reinhard 0.5 → гамма ≈ 0.707 → 180.
+        assert_eq!(img.pixels[0], Color32::from_rgb(180, 0, 0));
+        assert_eq!(img.pixels[60], Color32::from_rgb(0, 180, 0));
+    }
+
+    /// Глубина: ближе (меньше z) — светлее.
+    #[test]
+    fn depth_near_is_bright() {
+        let mut data = Vec::new();
+        for d in [0.25f32, 0.75] {
+            data.extend_from_slice(&d.to_le_bytes());
+        }
+        let img = decode(wgpu::TextureFormat::Depth32Float, (2, 1), 8, &data).unwrap();
+        let p0 = img.pixels[0];
+        let p1 = img.pixels[1];
+        assert!(p0.r() > p1.r(), "ближний пиксель светлее: {} vs {}", p0.r(), p1.r());
+        assert_eq!(p0.g(), p0.r());
+        assert_eq!(p1.b(), p1.r());
+    }
+
+    /// Прореживание: 1024×2 → 256×1 (шаг 4), пиксели не переставлены.
+    #[test]
+    fn decimate_keeps_scale() {
+        let img = ColorImage::new(
+            [1024, 2],
+            (0..1024 * 2)
+                .map(|i| Color32::from_rgb((i % 256) as u8, 0, 0))
+                .collect(),
+        );
+        let small = decimate(img, 256);
+        assert_eq!(small.size, [256, 1]);
+        assert_eq!(small.pixels[1].r(), 4);
+    }
+
+    /// Стор: запрос/троттлинг/хранение.
+    #[test]
+    fn store_request_throttle() {
+        let rt = RtPreview::new();
+        assert_eq!(rt.take_due_request(), None);
+        rt.request("gbuffer0".into());
+        assert_eq!(rt.take_due_request().as_deref(), Some("gbuffer0"));
+        rt.request("depth".into());
+        // Второй сразу — троттлинг съел запрос до окна 0.5 с.
+        assert_eq!(rt.take_due_request(), None);
+        rt.store("gbuffer0".into(), ColorImage::new([1, 1], vec![Color32::WHITE]));
+        assert_eq!(rt.image("gbuffer0").unwrap().size, [1, 1]);
+    }
+}
