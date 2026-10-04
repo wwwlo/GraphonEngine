@@ -549,14 +549,15 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         let next_id = snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
         let mut spawn: Option<SgNodeKind> = None;
         // Ноды чужого класса не предлагаются (SG15): compute-шаблон не
-        // биндит фрагментные ресурсы и наоборот.
+        // биндит фрагментные ресурсы и наоборот. Vertex-стадия (SG18b):
+        // vertex-only ноды — только surface-графу.
         let panel_kind = self.kind;
         let pick = |ui: &mut egui::Ui, k: SgNodeKind| -> Option<SgNodeKind> {
             let allowed = if panel_kind == SgKind::Compute {
                 !k.fragment_only()
             } else {
                 !k.compute_only()
-            };
+            } && (panel_kind == SgKind::Surface || !k.vertex_only());
             if !allowed {
                 return None;
             }
@@ -567,11 +568,17 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::Uv,
                 SgNodeKind::WorldPos,
                 SgNodeKind::Normal,
+                SgNodeKind::TangentWorld,
                 SgNodeKind::Time,
                 SgNodeKind::ObjectAlbedo,
                 SgNodeKind::ObjectRoughness,
                 SgNodeKind::ObjectMetalness,
                 SgNodeKind::ObjectEmissive,
+                // Vertex-стадия (SG18b): входы vs-функции, только surface
+                // (фильтр в pick).
+                SgNodeKind::VertexPosition,
+                SgNodeKind::VertexNormal,
+                SgNodeKind::VertexTangent,
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -797,14 +804,18 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             }
         });
         ui.separator();
-        let out_kind = match self.kind {
-            SgKind::Surface => SgNodeKind::SurfaceOutput,
-            SgKind::Glass => SgNodeKind::GlassOutput,
-            SgKind::Post => SgNodeKind::PostOutput,
-            SgKind::Compute => SgNodeKind::ComputeOutput,
+        // Выходы (SG18b): surface-граф — master stack как в Unity, две ноды
+        // (фрагмент и вершина); остальным классам — одна по классу.
+        let out_kinds: &[SgNodeKind] = match self.kind {
+            SgKind::Surface => &[SgNodeKind::SurfaceOutput, SgNodeKind::VertexOutput],
+            SgKind::Glass => &[SgNodeKind::GlassOutput],
+            SgKind::Post => &[SgNodeKind::PostOutput],
+            SgKind::Compute => &[SgNodeKind::ComputeOutput],
         };
-        if let Some(k) = pick(ui, out_kind) {
-            spawn = Some(k);
+        for k in out_kinds {
+            if let Some(x) = pick(ui, k.clone()) {
+                spawn = Some(x);
+            }
         }
         if let Some(kind) = spawn {
             snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], kind));

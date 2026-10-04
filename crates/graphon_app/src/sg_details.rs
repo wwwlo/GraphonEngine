@@ -83,6 +83,10 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
                                 | SgNodeKind::GlassOutput
                                 | SgNodeKind::PostOutput
                                 | SgNodeKind::ComputeOutput
+                                // Vertex-выход (SG18b): при смене класса
+                                // уходит вместе с фрагментным, взамен не
+                                // спавнится (добавляется из меню).
+                                | SgNodeKind::VertexOutput
                         )
                     })
                     .map(|n| egui_snarl::NodeId(n.id as usize))

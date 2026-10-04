@@ -93,12 +93,19 @@ fn extract_defaults_sidecar(block: &str) -> (String, BTreeMap<(u64, String), Str
 
 /// Публичная точка входа: WGSL, порождённый кодогеном, → граф.
 pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
-    let src = src.replace("\r\n", "\n");
-    // Vertex-стадия (SG18b): маркеры и тело между ними срезаются с ОБЕИХ
-    // сторон (и шаблона, и источника) — пока вершина не парсится, импорт
-    // сохраняет фрагментную часть графа.
-    let src = strip_vertex_blocks(&src);
-    let (kind, block) = strip_template(&src)?;
+    let full = src.replace("\r\n", "\n");
+    // Vertex-стадия (SG18c): в сгенерированном коде вершинных маркеров уже
+    // нет — блок ищется по якорям шаблона (текст до маркера и первые строки
+    // после него; блок одинаков в обеих vs-функциях). Для сопоставления
+    // обёртки шаблона текст блока вырезается из источника; verify сверяется
+    // с ПОЛНЫМ источником.
+    let tpl_lf = shader_graph::MESH_WGSL.replace("\r\n", "\n");
+    let vblock = extract_vertex_block(&full, &tpl_lf).filter(|s| !s.trim().is_empty());
+    let stripped = match &vblock {
+        Some(vb) => full.replace(vb.as_str(), ""),
+        None => full.clone(),
+    };
+    let (kind, block) = strip_template(&stripped)?;
     // Эпилог TBN дописывается кодогеном в конец surface-блока — снимаем.
     let block = if kind == SgKind::Surface {
         block.strip_suffix(SURFACE_EPILOGUE).ok_or(SgImportError::Inconsistent {
@@ -111,13 +118,47 @@ pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
     let mut bp = BlockParse::new();
     bp.defaults_side = defaults_side;
     let name = bp.parse_block(kind, &block)?;
+    if let Some(vb) = &vblock {
+        // Sidecar vertex-блока — в общую карту (пины VertexOutput и общие
+        // с фрагментом ноды восстанавливаются дословно).
+        let (vb, vside) = extract_defaults_sidecar(vb);
+        for (k, v) in vside {
+            bp.defaults_side.insert(k, v);
+        }
+        bp.parse_vertex_block(&vb)?;
+    }
     let mut g = bp.assemble(kind)?;
-    verify(kind, &g, &src)?;
+    verify(kind, &g, &full)?;
     g.name = name;
     Ok(g)
 }
 
 // ─── Определение шаблона и снятие обёртки ────────────────────────────────
+
+/// Тело vertex-блока в СГЕНЕРИРОВАННОМ коде (SG18c): маркеров там уже нет —
+/// спан ищется по якорям шаблона: текст до первого маркера и первые ДВЕ
+/// строки после него (длинный якорь зацепил бы второй vs-спан, которого в
+/// генерате нет). None — якоря не найдены.
+fn extract_vertex_block(src: &str, tpl: &str) -> Option<String> {
+    let bi = tpl.find(shader_graph::SG_VS_BEGIN)?;
+    let ei = tpl.find(shader_graph::SG_VS_END)?;
+    if bi >= ei {
+        return None;
+    }
+    let pre = &tpl[..bi];
+    let after = &tpl[ei + shader_graph::SG_VS_END.len()..];
+    let post = match after.find('\n') {
+        Some(k) => {
+            let rest = &after[k + 1..];
+            let k2 = rest.find('\n').unwrap_or(rest.len());
+            &after[..k + 1 + k2]
+        }
+        None => after,
+    };
+    let i = src.find(pre)? + pre.len();
+    let j = src[i..].find(post)? + i;
+    Some(src[i..j].to_string())
+}
 
 /// Срезает vertex-спаны (SG18b): маркеры %SG_VS_BEGIN%/%SG_VS_END% и тело
 /// между ними — во всех vs-функциях шаблона или источника. Остаток — валидный
@@ -593,6 +634,9 @@ struct BlockParse {
     param_slots: BTreeMap<usize, SgParamValue>,
     /// Финальные let'ы: rhs по порядку портов выхода.
     finals: Vec<Rhs>,
+    /// Финальные apply-операторы vertex-стадии (SG18c): rhs по порядку
+    /// пинов VertexOutput (position/normal/tangent).
+    vertex_finals: Vec<Rhs>,
     /// Sidecar переопределённых дефолтов пинов: (узел, порт) → выражение.
     /// Применяется после разбора — sidecar авторитетнее словаря (литерал
     /// в коде неотличим от константы-ноды, комментарий однозначен).
@@ -608,6 +652,7 @@ impl BlockParse {
             nodes: Vec::new(),
             param_slots: BTreeMap::new(),
             finals: Vec::new(),
+            vertex_finals: Vec::new(),
             defaults_side: BTreeMap::new(),
             line: 0,
         }
@@ -824,6 +869,74 @@ impl BlockParse {
         Ok(name)
     }
 
+    /// Разбор vertex-блока (SG18c): let'ы нод (общий словарь с фрагментом —
+    /// разделяемые ноды приходят в обоих блоках), блоки Loop и финальные
+    /// apply-операторы `vs_pos = vs_pos + …` по порядку пинов VertexOutput.
+    /// Шапка/сайдкар сняты вызывающим.
+    fn parse_vertex_block(&mut self, block: &str) -> Result<(), SgImportError> {
+        const VARS: [&str; 3] = ["vs_pos", "vs_nrm", "vs_tan"];
+        let lines: Vec<&str> = block.lines().collect();
+        let mut i = 0;
+        if lines.first().map_or(false, |l| l.trim_start().starts_with("//")) {
+            i = 1; // шапка «// Шейдер-граф … — vertex-стадия …»
+        }
+        while i < lines.len() {
+            let t = lines[i].trim_start();
+            self.line = i + 1;
+            if t.is_empty() {
+                i += 1;
+                continue;
+            }
+            if t.starts_with("var sg") && t.contains("_acc = ") {
+                i = self.parse_loop(&lines, i)?;
+                continue;
+            }
+            if let Some(rest) = t.strip_prefix("let ") {
+                let Some((lhs, rhs_src)) = rest.split_once(" = ") else {
+                    return self.err(t.to_string());
+                };
+                let Some(rhs_src) = rhs_src.strip_suffix(';') else {
+                    return self.err(t.to_string());
+                };
+                self.parse_let(lhs, rhs_src)?;
+                i += 1;
+                continue;
+            }
+            // Финальный apply: vs_pos = vs_pos + X;
+            let Some((lhs, rhs_src)) = t.split_once(" = ") else {
+                return self.err(t.to_string());
+            };
+            let Some(rhs_src) = rhs_src.strip_suffix(';') else {
+                return self.err(t.to_string());
+            };
+            let Some(idx) = VARS.iter().position(|v| *v == lhs) else {
+                return self.err(t.to_string());
+            };
+            if idx != self.vertex_finals.len() {
+                return self.err(format!("{t} — apply-операторы не по порядку пинов"));
+            }
+            let Some(expr) = rhs_src.strip_prefix(&format!("{lhs} + ")) else {
+                return self.err(t.to_string());
+            };
+            let rhs = parse_rhs(expr).map_err(|e| SgImportError::UnsupportedConstruct {
+                line: self.line,
+                text: format!("{expr} — {e}"),
+            })?;
+            self.vertex_finals.push(rhs);
+            i += 1;
+        }
+        if self.vertex_finals.len() != VARS.len() {
+            return Err(SgImportError::Inconsistent {
+                reason: format!(
+                    "vertex-финалов {} из {}",
+                    self.vertex_finals.len(),
+                    VARS.len()
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// let sg{id}_{порт} = rhs; — мерж нод с несколькими выходами по id.
     fn parse_let(&mut self, lhs: &str, rhs_src: &str) -> Result<(), SgImportError> {
         let (id, port) =
@@ -1026,10 +1139,37 @@ impl BlockParse {
             }
         }
         nodes.push((output_id, out_kind, out_vals));
+        // Vertex-стадия (SG18c): apply-финалы — входы ноды VertexOutput
+        // (только surface-граф; кодоген такое обещает).
+        let mut vertex_out_id: Option<u64> = None;
+        if !self.vertex_finals.is_empty() {
+            let vout_ports = SgNodeKind::VertexOutput.inputs();
+            if self.vertex_finals.len() != vout_ports.len() {
+                return Err(SgImportError::Inconsistent {
+                    reason: format!(
+                        "vertex-финалов {}, портов VertexOutput {}",
+                        self.vertex_finals.len(),
+                        vout_ports.len()
+                    ),
+                });
+            }
+            let vid = output_id + 1;
+            let mut vvals: Vec<PortVal> = Vec::new();
+            for (rhs, p) in self.vertex_finals.iter().zip(vout_ports) {
+                vvals.push(self.bind_slot(rhs, p.default, false)?);
+            }
+            for (pi, p) in vout_ports.iter().enumerate() {
+                if let Some(expr) = self.defaults_side.get(&(vid, p.name.to_string())) {
+                    vvals[pi] = PortVal::Override(expr.clone());
+                }
+            }
+            nodes.push((vid, SgNodeKind::VertexOutput, vvals));
+            vertex_out_id = Some(vid);
+        }
         // Константные ноды под инлайн-литералы + рёбра; переопределения
         // дефолтов — дословно в SgNode.defaults («Детали»).
         let mut edges: Vec<SgEdge> = Vec::new();
-        let mut next_id = output_id + 1;
+        let mut next_id = output_id + 1 + u64::from(vertex_out_id.is_some());
         let mut consts: Vec<(u64, SgNodeKind, Vec<PortVal>)> = Vec::new();
         let mut node_defaults: BTreeMap<u64, BTreeMap<String, String>> = BTreeMap::new();
         for (id, kind, ports) in nodes.iter_mut() {
@@ -1264,6 +1404,11 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             "in.uv" => (SgNodeKind::Uv, 2),
             "in.world" => (SgNodeKind::WorldPos, 3),
             "in.normal" => (SgNodeKind::Normal, 3),
+            "in.tangent" => (SgNodeKind::TangentWorld, 3),
+            // Vertex-стадия (SG18c): локалы vs-функции.
+            "vs_pos" => (SgNodeKind::VertexPosition, 3),
+            "vs_nrm" => (SgNodeKind::VertexNormal, 3),
+            "vs_tan" => (SgNodeKind::VertexTangent, 3),
             "frame.params.x" => (SgNodeKind::Time, 1),
             "object.albedo.rgb" => (SgNodeKind::ObjectAlbedo, 3),
             "object.params.x" => (SgNodeKind::ObjectRoughness, 1),
@@ -2160,6 +2305,80 @@ mod tests {
         v
     }
 
+    /// Vertex-стадия (SG18c): цикл граф ↔ код сохраняет вершинную цепочку.
+    /// Волна (позиция+время) + общая нода Time, кормящая ОБЕ стадии, —
+    /// импорт восстанавливает VertexOutput с рёбрами, регенерация совпадает.
+    #[test]
+    fn vertex_stage_roundtrip() {
+        let n = |id: u64, kind: SgNodeKind| crate::shader_graph::SgNode {
+            id,
+            pos: [0.0, 0.0],
+            kind,
+            defaults: Default::default(),
+        };
+        let e = |from_node: u64, from_port: u32, to_node: u64, to_port: u32| {
+            crate::shader_graph::SgEdge { from_node, from_port, to_node, to_port }
+        };
+        let g = crate::shader_graph::ShaderGraph {
+            version: crate::shader_graph::SG_VERSION,
+            kind: SgKind::Surface,
+            name: "волна".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, SgNodeKind::VertexPosition),
+                n(2, SgNodeKind::Time),
+                n(3, SgNodeKind::Add),
+                n(4, SgNodeKind::Sin),
+                n(5, SgNodeKind::VertexOutput),
+                n(6, SgNodeKind::SurfaceOutput),
+                n(7, SgNodeKind::ObjectAlbedo),
+            ],
+            edges: vec![
+                e(1, 0, 3, 0),
+                e(2, 0, 3, 1), // Time кормит и вершину...
+                e(3, 0, 4, 0),
+                e(4, 0, 5, 0),
+                e(7, 0, 6, 0), // ...и фрагмент
+                e(2, 0, 6, 1),
+            ],
+        };
+        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g).unwrap();
+        let back = wgsl_to_graph(&src).unwrap();
+        let vout = back
+            .nodes
+            .iter()
+            .find(|x| matches!(x.kind, SgNodeKind::VertexOutput))
+            .expect("VertexOutput восстановлен");
+        // Волна приехала в пин position, остальные пины свободны.
+        assert!(back
+            .edges
+            .iter()
+            .any(|x| x.to_node == vout.id && x.to_port == 0));
+        assert!(!back
+            .edges
+            .iter()
+            .any(|x| x.to_node == vout.id && x.to_port != 0));
+        // Полная регенерация — то же множество строк, что у исходника.
+        let regenerated =
+            fragment_source_export(crate::shader_graph::MESH_WGSL, &back).unwrap();
+        assert_eq!(
+            sorted_norm(&src),
+            sorted_norm(&regenerated),
+            "регенерация импортированного разошлась"
+        );
+    }
+
+    /// Граф без vertex-стадии: импортёр не создаёт VertexOutput из пустых
+    /// маркеров (главный round-trip репозитория это уже накрывает, здесь —
+    /// явный минимальный случай).
+    #[test]
+    fn no_vertex_markers_no_vertex_output() {
+        let g = crate::shader_graph::ShaderGraph::new_surface("без вершины");
+        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g).unwrap();
+        let back = wgsl_to_graph(&src).unwrap();
+        assert!(!back.nodes.iter().any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
+    }
+
     /// ГЛАВНЫЙ: round-trip всех ассетов репозитория — generate → import →
     /// regenerate → байт-в-байт после нормализации (алиасы StaticSwitch и
     /// комментарий-счётчик).
@@ -2405,4 +2624,5 @@ mod tests {
         assert_eq!(src2, src);
     }
 }
+
 
