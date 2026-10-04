@@ -1,0 +1,1030 @@
+//! Панель «Конвейер» (RG): render graph движка как DAG-граф нод.
+//!
+//! Визуальный язык — композиторы на нодах (Natron/Nuke) + FrameGraph-диаграммы
+//! Frostbite: **оранжевые пассы → цветные ресурсы**, стрелки read/write,
+//! бэкдропы-кластеры по категориям, feedback-петли предыдущего кадра дугами
+//! (TouchDesigner). Живой слой — [`graphon_render::render_graph::FrameReport`]:
+//! что исполнилось, причины пропусков, CPU-мс, список GPU-пассов стадии.
+//!
+//! Раскладка считается один раз по статической топологии (кэш в
+//! [`PanelState`]) — кадр не «дышит»; перерисовка только по кнопке или
+//! смене показа внутренних буферов.
+
+use egui::{Color32, FontId, Pos2, Rect, Sense, Vec2};
+
+use graphon_render::render_graph::{
+    format_color, topology, EdgeKind, FrameReport, PassCategory, ReportSlot, Topology,
+};
+
+use crate::editor::EditorSession;
+use crate::world::World;
+
+// --- Геометрия нод (координаты графа) ------------------------------------
+
+const PASS_SIZE: Vec2 = Vec2::new(158.0, 34.0);
+const RES_SIZE: Vec2 = Vec2::new(128.0, 20.0);
+const GAP_X: f32 = 76.0;
+const GAP_Y: f32 = 12.0;
+const BACKDROP_PAD: f32 = 12.0;
+
+/// Ссылка на ноду графа (индексы параллельны топологии).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum NodeRef {
+    Pass(usize),
+    Res(usize),
+}
+
+/// Результат раскладки: позиции нод и бэкдропы категорий.
+#[derive(Clone)]
+pub struct Layout {
+    /// Левый верхний угол ноды пасса (индекс = стадия конвейера).
+    pub pass_pos: Vec<Pos2>,
+    /// Левый верхний угол ресурса; `None` — скрытый внутренний буфер.
+    pub res_pos: Vec<Option<Pos2>>,
+    /// Полупрозрачные подложки категорий (Natron-style бэкдропы).
+    pub backdrops: Vec<(PassCategory, Rect)>,
+    /// Габарит всего графа.
+    pub content: Rect,
+}
+
+/// Среднее позиций соседей (по `row`), без соседей — собственная строка.
+fn avg_row(neighbors: &[usize], row: &[usize], own: usize) -> f32 {
+    if neighbors.is_empty() {
+        return row[own] as f32;
+    }
+    neighbors.iter().map(|&n| row[n] as f32).sum::<f32>() / neighbors.len() as f32
+}
+
+/// Слои — длиннейший путь по рёбрам SameFrame, порядок в слое — barycenter
+/// предшественников/преемников (3 двусторонних прохода). Раскладка
+/// детерминирована: тесты фиксируют слои ключевых стадий и стабильность.
+pub fn compute_layout(topo: &Topology, show_internal: bool) -> Layout {
+    let n = topo.passes.len();
+    let deps = topo.same_frame_deps();
+
+    let mut layer = vec![0usize; n];
+    for _ in 0..n {
+        let mut changed = false;
+        for (from, to) in &deps {
+            if layer[*to] < layer[*from] + 1 {
+                layer[*to] = layer[*from] + 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let max_layer = layer.iter().copied().max().unwrap_or(0);
+
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (from, to) in &deps {
+        preds[*to].push(*from);
+        succs[*from].push(*to);
+    }
+
+    let mut columns: Vec<Vec<usize>> = vec![Vec::new(); max_layer + 1];
+    for p in 0..n {
+        columns[layer[p]].push(p);
+    }
+    let mut row = vec![0usize; n];
+    for col in &columns {
+        for (i, &p) in col.iter().enumerate() {
+            row[p] = i;
+        }
+    }
+    for _ in 0..3 {
+        for l in 0..=max_layer {
+            columns[l].sort_by(|a, b| {
+                avg_row(&preds[*a], &row, *a).total_cmp(&avg_row(&preds[*b], &row, *b))
+            });
+            for (i, &p) in columns[l].iter().enumerate() {
+                row[p] = i;
+            }
+        }
+        for l in (0..=max_layer).rev() {
+            columns[l].sort_by(|a, b| {
+                avg_row(&succs[*a], &row, *a).total_cmp(&avg_row(&succs[*b], &row, *b))
+            });
+            for (i, &p) in columns[l].iter().enumerate() {
+                row[p] = i;
+            }
+        }
+    }
+
+    let col_w = PASS_SIZE.x + GAP_X;
+    let row_h = PASS_SIZE.y + GAP_Y;
+    let tallest = columns
+        .iter()
+        .map(|c| c.len() as f32 * row_h - GAP_Y)
+        .fold(0.0f32, f32::max);
+    let mut pass_pos = vec![Pos2::ZERO; n];
+    for (l, col) in columns.iter().enumerate() {
+        let col_h = col.len() as f32 * row_h - GAP_Y;
+        let y0 = (tallest - col_h) * 0.5;
+        for (i, &p) in col.iter().enumerate() {
+            pass_pos[p] = Pos2::new(l as f32 * col_w, y0 + i as f32 * row_h);
+        }
+    }
+
+    // Ресурсы — в колонке справа от последнего писателя; вертикаль — среднее
+    // позиций связанных пассов; столкновения расталкиваются.
+    let mut res_pos: Vec<Option<Pos2>> = vec![None; topo.resources.len()];
+    let mut per_column: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
+    for (ri, _res) in topo.resources.iter().enumerate() {
+        if topo.resources[ri].internal && !show_internal {
+            continue;
+        }
+        let writers: Vec<usize> = topo
+            .writes
+            .iter()
+            .filter(|(_, r)| *r == ri)
+            .map(|(p, _)| *p)
+            .collect();
+        let links: Vec<usize> = topo
+            .writes
+            .iter()
+            .filter(|(_, r)| *r == ri)
+            .map(|(p, _)| *p)
+            .chain(
+                topo.reads
+                    .iter()
+                    .filter(|(_, r, _)| *r == ri)
+                    .map(|(p, _, _)| *p),
+            )
+            .collect();
+        if links.is_empty() {
+            continue;
+        }
+        let writer_layer = links
+            .iter()
+            .copied()
+            .filter(|p| topo.writes.iter().any(|(wp, wr)| *wp == *p && *wr == ri))
+            .map(|p| layer[p])
+            .max()
+            .unwrap_or(0);
+        let x = (writer_layer as f32 + 1.0) * col_w - GAP_X * 0.5 - RES_SIZE.x * 0.5;
+        let y: f32 = links
+            .iter()
+            .map(|&p| pass_pos[p].y + PASS_SIZE.y * 0.5)
+            .sum::<f32>()
+            / links.len() as f32
+            - RES_SIZE.y * 0.5;
+        res_pos[ri] = Some(Pos2::new(x, y.max(0.0)));
+        per_column.entry(x.to_bits()).or_default().push(ri);
+    }
+    // Расталкивание ресурсов в одной колонке.
+    for (_, mut column) in per_column {
+        column.sort_by(|a, b| {
+            let (ya, yb) = (res_pos[*a].unwrap().y, res_pos[*b].unwrap().y);
+            ya.total_cmp(&yb)
+        });
+        let x = res_pos[column[0]].unwrap().x;
+        let mut prev = -f32::INFINITY;
+        for &ri in &column {
+            let y = res_pos[ri].unwrap().y.max(prev + RES_SIZE.y + 6.0);
+            res_pos[ri] = Some(Pos2::new(x, y));
+            prev = y;
+        }
+    }
+
+    // Бэкдропы по категориям пассов.
+    let mut backdrops: Vec<(PassCategory, Rect)> = Vec::new();
+    for category in [
+        PassCategory::Geometry,
+        PassCategory::Occlusion,
+        PassCategory::Shadows,
+        PassCategory::Lighting,
+        PassCategory::Indirect,
+        PassCategory::Reflection,
+        PassCategory::Transparent,
+        PassCategory::Atmosphere,
+        PassCategory::Post,
+        PassCategory::Debug,
+        PassCategory::Editor,
+        PassCategory::Output,
+    ] {
+        let rects = topo
+            .passes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.category == category)
+            .map(|(i, _)| Rect::from_min_size(pass_pos[i], PASS_SIZE))
+            .collect::<Vec<_>>();
+        if rects.is_empty() {
+            continue;
+        }
+        let mut bbox = rects[0];
+        for r in &rects {
+            bbox = bbox.union(*r);
+        }
+        backdrops.push((category, bbox.expand(BACKDROP_PAD)));
+    }
+
+    let mut content = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+    for p in &pass_pos {
+        content = content.union(Rect::from_min_size(*p, PASS_SIZE));
+    }
+    for p in res_pos.iter().flatten() {
+        content = content.union(Rect::from_min_size(*p, RES_SIZE));
+    }
+    for (_, r) in &backdrops {
+        content = content.union(*r);
+    }
+
+    Layout { pass_pos, res_pos, backdrops, content }
+}
+
+/// Вьюпорт канваса: смещение и зум (screen = viewport.min + offset + graph·scale).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub offset: Vec2,
+    pub scale: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { offset: Vec2::new(24.0, 24.0), scale: 0.9 }
+    }
+}
+
+impl View {
+    pub fn graph_to_screen(&self, p: Pos2, viewport: Rect) -> Pos2 {
+        viewport.min + self.offset + p.to_vec2() * self.scale
+    }
+
+    pub fn screen_to_graph(&self, p: Pos2, viewport: Rect) -> Pos2 {
+        let v = (p - viewport.min - self.offset) / self.scale;
+        Pos2::new(v.x, v.y)
+    }
+
+    /// Зум колесом к точке курсора (доли экрана за тик).
+    pub fn zoom_at(&mut self, pointer: Pos2, viewport: Rect, scroll: f32) {
+        let factor = (scroll * 0.0015).exp();
+        let new_scale = (self.scale * factor).clamp(0.25, 2.5);
+        let before = self.screen_to_graph(pointer, viewport);
+        self.scale = new_scale;
+        let after = self.screen_to_graph(pointer, viewport);
+        self.offset += (after - before) * self.scale;
+    }
+
+    /// Вписать граф в область (кнопка «сброс вида» и первый показ).
+    /// Конвейер шире окна даже при минимальном зуме, поэтому масштаб
+    /// ограничен снизу читаемым: по X привязка к левому краю (дальше —
+    /// панорама), по Y — центрирование.
+    pub fn fit(&mut self, content: Rect, viewport: Rect) {
+        if content.width() <= 0.0 || content.height() <= 0.0 {
+            return;
+        }
+        let fit_scale = ((viewport.width() - 16.0) / content.width())
+            .min((viewport.height() - 16.0) / content.height());
+        self.scale = fit_scale.clamp(0.5, 0.9);
+        // X: если граф влезает — центр, иначе левый край с отступом.
+        let drawn_w = content.width() * self.scale;
+        let x = if drawn_w <= viewport.width() - 16.0 {
+            (viewport.width() - drawn_w) * 0.5
+        } else {
+            8.0
+        };
+        let y = (viewport.height() - content.height() * self.scale) * 0.5;
+        self.offset = Vec2::new(x, y) - content.min.to_vec2() * self.scale;
+    }
+}
+
+/// Состояние панели «Конвейер» (в `EditorSession`).
+#[derive(Default, Clone)]
+pub struct PanelState {
+    /// Кэш раскладки; `None` — пересобрать при следующем кадре.
+    pub layout: Option<Layout>,
+    pub view: View,
+    pub selected: Option<NodeRef>,
+    pub hover: Option<NodeRef>,
+    /// Показ внутренних буферов (ping-pong, цепочки фильтров).
+    pub show_internal: bool,
+    /// Последний отчёт кадра (забирается из ячейки рендер-потока).
+    pub report: Option<FrameReport>,
+    /// Вписывание в область уже сделано (первый кадр панели).
+    pub fitted: bool,
+}
+
+impl PanelState {
+    pub fn ensure_layout(&mut self) {
+        if self.layout.is_none() {
+            self.layout = Some(compute_layout(topology(), self.show_internal));
+        }
+    }
+
+    /// Пересобрать раскладку (кнопка / смена показа внутренних).
+    pub fn rebuild_layout(&mut self) {
+        self.layout = Some(compute_layout(topology(), self.show_internal));
+    }
+}
+
+// --- Цвета ---------------------------------------------------------------
+
+fn category_color(c: PassCategory) -> Color32 {
+    match c {
+        PassCategory::Geometry => Color32::from_rgb(0x64, 0xa0, 0xd8),
+        PassCategory::Occlusion => Color32::from_rgb(0x60, 0xb0, 0xa0),
+        PassCategory::Shadows => Color32::from_rgb(0xc8, 0xa0, 0x40),
+        PassCategory::Lighting => Color32::from_rgb(0xe0, 0xb0, 0x50),
+        PassCategory::Indirect => Color32::from_rgb(0xb0, 0x70, 0xd0),
+        PassCategory::Reflection => Color32::from_rgb(0x50, 0xc0, 0xd8),
+        PassCategory::Transparent => Color32::from_rgb(0x80, 0xc0, 0x80),
+        PassCategory::Atmosphere => Color32::from_rgb(0x90, 0x98, 0xb8),
+        PassCategory::Post => Color32::from_rgb(0xd8, 0x78, 0x60),
+        PassCategory::Debug => Color32::from_rgb(0x80, 0x88, 0x90),
+        PassCategory::Editor => Color32::from_rgb(0x70, 0x88, 0x70),
+        PassCategory::Output => Color32::from_rgb(0xd0, 0x58, 0x58),
+    }
+}
+
+fn pass_fill(ran: bool) -> Color32 {
+    if ran {
+        Color32::from_rgb(0x2e, 0x30, 0x36)
+    } else {
+        Color32::from_rgb(0x22, 0x23, 0x26)
+    }
+}
+
+// --- Показ ---------------------------------------------------------------
+
+/// Плавающее окно «Конвейер» (этап RG-b/c). Вызывается из блока плавающих
+/// окон `run_ui` — как `shader_graph_panel::show`.
+pub fn show(
+    ctx: &egui::Context,
+    world: &mut World,
+    session: &mut EditorSession,
+    report_slot: &ReportSlot,
+) {
+    if !session.render_graph_open {
+        return;
+    }
+    // Живой отчёт: кратко держим мьютекс, копируем и уходим.
+    if let Ok(mut slot) = report_slot.lock() {
+        if slot.is_some() {
+            session.render_graph_panel.report = slot.take();
+        }
+    }
+    session.render_graph_panel.ensure_layout();
+
+    let mut open = session.render_graph_open;
+    egui::Window::new("Конвейер (Ctrl+R)")
+        .id(egui::Id::new("render_graph_window"))
+        .open(&mut open)
+        .default_size([1060.0, 680.0])
+        .show(ctx, |ui| {
+            panel_ui(ui, world, session);
+        });
+    session.render_graph_open = open;
+}
+
+/// Тело окна: тулбар + канвас + карточка деталей. Отдельная функция —
+/// чтобы тесты могли гонять модель без окна.
+fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let panel = &mut session.render_graph_panel;
+    let topo = topology();
+
+    // ── Тулбар ──
+    ui.horizontal(|ui| {
+        if ui.button("Сброс вида").clicked() {
+            if let Some(layout) = &panel.layout {
+                let viewport = ui.available_rect_before_wrap();
+                // Первая раскладка после сброса впишется в новую область.
+                panel.view.fit(layout.content, viewport);
+            }
+        }
+        if ui
+            .checkbox(&mut panel.show_internal, "внутренние буферы")
+            .changed()
+        {
+            panel.rebuild_layout();
+        }
+        ui.separator();
+        if let Some(report) = &panel.report {
+            ui.label(format!(
+                "кадр {} · {:.1} мс CPU",
+                report.frame_index,
+                report.stages.iter().map(|s| s.cpu_ms).sum::<f32>()
+            ));
+        } else {
+            ui.weak("отчёт ещё не приходил");
+        }
+        ui.separator();
+        // Легенда форматов (сокеты-цвета, как в нодовых композиторах).
+        for fmt in ["RGBA16F", "RGBA8", "D32F", "RG16F", "R8", "sRGB8"] {
+            let c = format_color(fmt);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), Sense::hover());
+            ui.painter().rect_filled(
+                rect,
+                2.0,
+                Color32::from_rgb(
+                    (c[0] * 255.0) as u8,
+                    (c[1] * 255.0) as u8,
+                    (c[2] * 255.0) as u8,
+                ),
+            );
+            ui.label(fmt);
+        }
+    });
+    ui.separator();
+
+    // ── Канвас ──
+    let canvas_height = (ui.available_height() * 0.74).max(220.0);
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), canvas_height), Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+
+    let layout = panel.layout.clone().expect("ensure_layout выше");
+    let report = panel.report.clone();
+    if !panel.fitted {
+        panel.view.fit(layout.content, rect);
+        panel.fitted = true;
+    }
+
+    // Пан/зум.
+    if resp.dragged() {
+        panel.view.offset += resp.drag_delta();
+    }
+    if resp.hovered() {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll != 0.0 {
+            if let Some(pointer) = ui.input(|i| i.pointer.latest_pos()) {
+                panel.view.zoom_at(pointer, rect, scroll);
+            }
+        }
+    }
+
+    // Хит-тест и выбор.
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let hovered = pointer
+        .filter(|_| resp.hovered())
+        .and_then(|p| hit_test(&layout, topo, p, rect, &panel.view));
+    if resp.clicked() {
+        panel.selected = hovered;
+    }
+    panel.hover = hovered;
+
+    // Подсветка цепочки вокруг наведённой/выбранной ноды.
+    let focus = panel.selected.or(panel.hover);
+    let highlight = focus.map(|f| connected_set(topo, f)).unwrap_or_default();
+
+    // Фон канваса.
+    painter.rect_filled(rect, 0.0, Color32::from_rgb(0x17, 0x18, 0x1b));
+
+    // ── Бэкдропы категорий ──
+    for (category, bbox) in &layout.backdrops {
+        let min = panel.view.graph_to_screen(bbox.min, rect);
+        let max = panel.view.graph_to_screen(bbox.max, rect);
+        let mut fill = category_color(*category);
+        fill = Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 14);
+        painter.rect_filled(
+            Rect::from_min_max(min, max),
+            8.0,
+            fill,
+        );
+        painter.text(
+            min + Vec2::new(6.0, 10.0),
+            egui::Align2::LEFT_TOP,
+            category.name_ru(),
+            FontId::proportional(10.0),
+            Color32::from_rgb(0x8a, 0x8f, 0x98),
+        );
+    }
+
+    // ── Рёбра (через ресурсы) ──
+    let dim = |on: bool, c: Color32| {
+        if highlight.is_empty() || on {
+            c
+        } else {
+            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 40)
+        }
+    };
+    for (p, r) in &topo.writes {
+        let (Some(rp), Some(rr)) = (layout.pass_pos.get(*p), layout.res_pos[*r]) else {
+            continue;
+        };
+        let from = panel.view.graph_to_screen(*rp, rect) + Vec2::new(PASS_SIZE.x, PASS_SIZE.y * 0.5);
+        let to = panel.view.graph_to_screen(rr, rect) + Vec2::new(0.0, RES_SIZE.y * 0.5);
+        let on = highlight.contains(&NodeRef::Pass(*p)) || highlight.contains(&NodeRef::Res(*r));
+        draw_wire(&painter, from, to, dim(on, Color32::from_rgb(0x5a, 0x8f, 0x5a)), false);
+    }
+    for (p, r, kind) in &topo.reads {
+        let (Some(rp), Some(rr)) = (layout.pass_pos.get(*p), layout.res_pos[*r]) else {
+            continue;
+        };
+        let from = panel.view.graph_to_screen(rr, rect) + Vec2::new(RES_SIZE.x, RES_SIZE.y * 0.5);
+        let to = panel.view.graph_to_screen(*rp, rect) + Vec2::new(0.0, PASS_SIZE.y * 0.5);
+        let on = highlight.contains(&NodeRef::Pass(*p)) || highlight.contains(&NodeRef::Res(*r));
+        match kind {
+            EdgeKind::SameFrame => {
+                draw_wire(&painter, from, to, dim(on, Color32::from_rgb(0x4a, 0x6a, 0x9a)), false);
+            }
+            EdgeKind::PrevFrame => {
+                // Feedback-петля: дуга под нодами, пунктир (TouchDesigner).
+                let mid = ((from.to_vec2() + to.to_vec2()) * 0.5 + Vec2::new(0.0, 46.0)).to_pos2();
+                draw_wire(&painter, from, mid, dim(on, Color32::from_rgb(0xb0, 0x78, 0x38)), true);
+                draw_wire(&painter, mid, to, dim(on, Color32::from_rgb(0xb0, 0x78, 0x38)), true);
+            }
+        }
+    }
+
+    // ── Ноды ──
+    for (i, pass) in topo.passes.iter().enumerate() {
+        let min = panel.view.graph_to_screen(layout.pass_pos[i], rect);
+        let r = Rect::from_min_size(min, PASS_SIZE * panel.view.scale);
+        let stage = report.as_ref().and_then(|rep| rep.stage(i));
+        let ran = stage.map(|s| s.ran).unwrap_or(true);
+        let on = highlight.contains(&NodeRef::Pass(i));
+        let selected = panel.selected == Some(NodeRef::Pass(i));
+        let accent = category_color(pass.category);
+        let fill = if ran { pass_fill(true) } else { pass_fill(false) };
+        painter.rect_filled(r, 5.0, if highlight.is_empty() || on { fill } else { fill.gamma_multiply(0.45) });
+        // Левая полоска категории.
+        let bar = Rect::from_min_size(r.min, Vec2::new(3.5, r.height()));
+        painter.rect_filled(bar, 2.0, accent);
+        let stroke = if selected {
+            egui::Stroke::new(2.0, Color32::from_rgb(0xf0, 0xc0, 0x40))
+        } else if on {
+            egui::Stroke::new(1.5, Color32::from_rgb(0xc8, 0xcc, 0xd4))
+        } else {
+            egui::Stroke::new(1.0, Color32::from_rgb(0x3a, 0x3c, 0x42))
+        };
+        painter.rect_stroke(r, 5.0, stroke, egui::StrokeKind::Inside);
+
+        let text_scale = panel.view.scale.clamp(0.8, 1.0);
+        let title_font = FontId::proportional(11.5 * text_scale);
+        let small_font = FontId::proportional(9.5 * text_scale);
+        painter.text(
+            r.min + Vec2::new(8.0, r.height() * 0.38),
+            egui::Align2::LEFT_CENTER,
+            fit_text(&painter, pass.title, title_font.clone(), r.width() - 14.0),
+            title_font,
+            if ran { Color32::from_rgb(0xd8, 0xda, 0xe0) } else { Color32::from_rgb(0x77, 0x7a, 0x80) },
+        );
+        let subtitle = match stage {
+            Some(s) if s.ran => format!(
+                "{:.2} мс · пассов {}",
+                s.cpu_ms,
+                s.sub_passes.len()
+            ),
+            Some(s) => s.skip.unwrap_or("пропущено").to_string(),
+            None => "—".to_string(),
+        };
+        if panel.view.scale >= 0.55 {
+            painter.text(
+                r.min + Vec2::new(8.0, r.height() * 0.78),
+                egui::Align2::LEFT_CENTER,
+                fit_text(&painter, &subtitle, small_font.clone(), r.width() - 14.0),
+                small_font,
+                if ran { Color32::from_rgb(0x8a, 0x8f, 0x98) } else { Color32::from_rgb(0xb0, 0x6a, 0x40) },
+            );
+        }
+        // Тултип — полное имя стадии + причина/список пассов
+        // (невидимая interact-область поверх ноды: on_hover_text).
+        let tip = match stage {
+            Some(s) if s.ran => format!(
+                "{} · {}
+{}",
+                pass.title,
+                pass.name,
+                s.sub_passes.join("
+")
+            ),
+            Some(s) => format!(
+                "{} · {}
+пропущено: {}",
+                pass.title,
+                pass.name,
+                s.skip.unwrap_or("причина не отмечена")
+            ),
+            None => format!("{} · {}", pass.title, pass.name),
+        };
+        ui.interact(r, egui::Id::new(("rg_pass_hit", i)), Sense::hover())
+            .on_hover_text(tip);
+    }
+    let text_scale = panel.view.scale.clamp(0.8, 1.0);
+    for (i, res) in topo.resources.iter().enumerate() {
+        let Some(gp) = layout.res_pos[i] else { continue };
+        let min = panel.view.graph_to_screen(gp, rect);
+        let r = Rect::from_min_size(min, RES_SIZE * panel.view.scale);
+        let on = highlight.contains(&NodeRef::Res(i));
+        let selected = panel.selected == Some(NodeRef::Res(i));
+        let c = format_color(res.format);
+        let fill = Color32::from_rgba_unmultiplied(
+            (c[0] * 255.0) as u8,
+            (c[1] * 255.0) as u8,
+            (c[2] * 255.0) as u8,
+            42,
+        );
+        painter.rect_filled(r, r.height() * 0.5, if highlight.is_empty() || on { fill } else { fill.gamma_multiply(0.4) });
+        let stroke = if selected {
+            egui::Stroke::new(2.0, Color32::from_rgb(0xf0, 0xc0, 0x40))
+        } else {
+            egui::Stroke::new(
+                1.0,
+                Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8),
+            )
+        };
+        painter.rect_stroke(r, r.height() * 0.5, stroke, egui::StrokeKind::Inside);
+        painter.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            fit_text(&painter, res.title, FontId::proportional(9.5 * text_scale), r.width() - 8.0),
+            FontId::proportional(9.5 * text_scale),
+            Color32::from_rgb(0xc8, 0xcc, 0xd4),
+        );
+        let tip = format!(
+            "{}
+{} · {}",
+            res.title, res.format, res.size_hint
+        );
+        ui.interact(r, egui::Id::new(("rg_res_hit", i)), Sense::hover())
+            .on_hover_text(tip);
+    }
+
+    // ── Карточка деталей ──
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .max_height(ui.available_height().min(170.0))
+        .show(ui, |ui| {
+            match panel.selected {
+                Some(NodeRef::Pass(i)) => pass_details(ui, world, topo, i, panel.report.as_ref()),
+                Some(NodeRef::Res(i)) => res_details(ui, world, topo, i),
+                None => {
+                    ui.weak("Клик по ноде — детали. Колесо — зум, драг фона — панорама. Пунктирные дуги — чтение предыдущего кадра (TAA/тени/PT).");
+                }
+            }
+        });
+}
+
+/// Хит-тест ноды по точке экрана.
+fn hit_test(
+    layout: &Layout,
+    topo: &Topology,
+    screen: Pos2,
+    viewport: Rect,
+    view: &View,
+) -> Option<NodeRef> {
+    for (i, gp) in layout.pass_pos.iter().enumerate() {
+        let r = Rect::from_min_size(view.graph_to_screen(*gp, viewport), PASS_SIZE * view.scale);
+        if r.contains(screen) {
+            return Some(NodeRef::Pass(i));
+        }
+    }
+    for (i, gp) in layout.res_pos.iter().enumerate() {
+        let Some(gp) = gp else { continue };
+        let r = Rect::from_min_size(view.graph_to_screen(*gp, viewport), RES_SIZE * view.scale);
+        if r.contains(screen) && !topo.resources[i].internal {
+            return Some(NodeRef::Res(i));
+        }
+    }
+    None
+}
+
+/// Множество нод, связанное с `focus` рёбрами SameFrame (предки + потомки) —
+/// подсветка цепочки, как Viewer-нода в Nuke показывает весь путь.
+fn connected_set(topo: &Topology, focus: NodeRef) -> std::collections::HashSet<NodeRef> {
+    let deps = topo.same_frame_deps();
+    let mut out = std::collections::HashSet::new();
+    out.insert(focus);
+    // Пассы: предки — те, кто пишет ресурсы, которые фокус читает; потомки — наоборот.
+    if let NodeRef::Pass(fp) = focus {
+        // расширение в ширину по «пасс → пасс».
+        let mut queue = vec![fp];
+        while let Some(p) = queue.pop() {
+            for (from, to) in &deps {
+                if *to == p && !out.contains(&NodeRef::Pass(*from)) {
+                    out.insert(NodeRef::Pass(*from));
+                    queue.push(*from);
+                }
+                if *from == p && !out.contains(&NodeRef::Pass(*to)) {
+                    out.insert(NodeRef::Pass(*to));
+                    queue.push(*to);
+                }
+            }
+        }
+        // Ресурсы на границе: записанные/читаемые любым узлом множества.
+        for (wp, r) in &topo.writes {
+            if out.contains(&NodeRef::Pass(*wp)) {
+                out.insert(NodeRef::Res(*r));
+            }
+        }
+        for (rp, r, _) in &topo.reads {
+            if out.contains(&NodeRef::Pass(*rp)) {
+                out.insert(NodeRef::Res(*r));
+            }
+        }
+    } else if let NodeRef::Res(fr) = focus {
+        for (wp, r) in &topo.writes {
+            if *r == fr {
+                out.insert(NodeRef::Pass(*wp));
+            }
+        }
+        for (rp, r, _) in &topo.reads {
+            if *r == fr {
+                out.insert(NodeRef::Pass(*rp));
+            }
+        }
+    }
+    out
+}
+
+/// Обрезка текста по ширине (пиксели): замер гальки, порезка по символам с «…».
+fn fit_text(painter: &egui::Painter, text: &str, font: FontId, max_w: f32) -> String {
+    let galley = painter.layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    if galley.size().x <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let keep = ((chars.len() as f32) * (max_w / galley.size().x)).max(1.0) as usize;
+    let cut = chars[..keep.min(chars.len())].iter().collect::<String>();
+    format!("{}…", cut.trim_end())
+}
+
+/// Провод из точек (псевдо-безье: выборка кубической кривой); `dashed` —
+/// пунктир для feedback-петель.
+fn draw_wire(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32, dashed: bool) {
+    let dx = (to.x - from.x).abs().max(40.0) * 0.5;
+    let c0 = from + Vec2::new(dx, 0.0);
+    let c1 = to - Vec2::new(dx, 0.0);
+    let steps = 16;
+    let mut prev = from;
+    for s in 1..=steps {
+        let t = s as f32 / steps as f32;
+        let pt = cubic(from, c0, c1, to, t);
+        if dashed {
+            // Пунктир: сегменты через один.
+            if s % 2 == 1 {
+                painter.line_segment([prev, pt], egui::Stroke::new(1.2, color));
+            }
+        } else {
+            painter.line_segment([prev, pt], egui::Stroke::new(1.4, color));
+        }
+        prev = pt;
+    }
+}
+
+fn cubic(p0: Pos2, c0: Pos2, c1: Pos2, p1: Pos2, t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    Pos2::new(
+        u * u * u * p0.x + 3.0 * u * u * t * c0.x + 3.0 * u * t * t * c1.x + t * t * t * p1.x,
+        u * u * u * p0.y + 3.0 * u * u * t * c0.y + 3.0 * u * t * t * c1.y + t * t * t * p1.y,
+    )
+}
+
+// --- Карточки деталей ------------------------------------------------------
+
+fn pass_details(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    topo: &Topology,
+    pass: usize,
+    report: Option<&FrameReport>,
+) {
+    let node = &topo.passes[pass];
+    ui.horizontal(|ui| {
+        let c = category_color(node.category);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), Sense::hover());
+        ui.painter().rect_filled(rect, 2.0, c);
+        ui.strong(node.title);
+        ui.weak(format!("стадия `{}` · {}", node.name, node.category.name_ru()));
+    });
+    match report.and_then(|r| r.stage(pass)) {
+        Some(stage) if stage.ran => {
+            ui.label(format!(
+                "кадр: {:.3} мс CPU, GPU-пассов {}",
+                stage.cpu_ms,
+                stage.sub_passes.len()
+            ));
+            for label in &stage.sub_passes {
+                ui.label(format!("· {label}"));
+            }
+        }
+        Some(stage) => {
+            ui.colored_label(
+                Color32::from_rgb(0xd0, 0xa0, 0x40),
+                format!("пропущено: {}", stage.skip.unwrap_or("причина не отмечена")),
+            );
+        }
+        None => {
+            ui.weak("отчёт этого кадра ещё не приходил");
+        }
+    }
+    pass_toggles(ui, world, node.name);
+}
+
+/// Тогглы пассов на уже существующих флагах `World` (без новых настроек
+/// и без undo — тот же код, что чекбоксы главного окна).
+fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
+    let mut flag = |ui: &mut egui::Ui, value: &mut bool, label: &str| {
+        ui.checkbox(value, label);
+    };
+    match name {
+        "shadow_csm" | "shadow_taa" => flag(ui, &mut world.shadows_enabled, "Тени (N)"),
+        "ssr" => flag(ui, &mut world.ssr_enabled, "SSR"),
+        "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
+        "forward_transparent" => flag(ui, &mut world.glass_enabled, "Стекло"),
+        "taa" => flag(ui, &mut world.taa_enabled, "TAA"),
+        "cas_sharpen" => flag(ui, &mut world.cas_enabled, "CAS"),
+        "particles" => flag(ui, &mut world.particles_enabled, "Частицы"),
+        "gi_trace" | "gi_apply" | "indirect_apply" | "path_trace" => {
+            ui.horizontal(|ui| {
+                if ui.button("Цикл GI (G)").clicked() {
+                    world.gi_mode = world.gi_mode.next();
+                }
+                ui.label(format!("GI: {}", world.gi_mode.name_ru()));
+            });
+        }
+        "bloom_down" | "bloom_up" => {
+            ui.horizontal(|ui| {
+                ui.label("Bloom:");
+                if ui.add(egui::Slider::new(&mut world.post.bloom_intensity, 0.0..=2.0)).changed() {
+                    world.touch();
+                }
+            });
+        }
+        "dof" => {
+            ui.horizontal(|ui| {
+                ui.label("DoF max_coc:");
+                if ui.add(egui::Slider::new(&mut world.post.dof_max_coc, 0.0..=40.0)).changed() {
+                    world.touch();
+                }
+            });
+        }
+        "lens_flares" => {
+            ui.horizontal(|ui| {
+                ui.label("Flares:");
+                if ui.add(egui::Slider::new(&mut world.post.flare_intensity, 0.0..=2.0)).changed() {
+                    world.touch();
+                }
+            });
+        }
+        "exposure" => {
+            ui.horizontal(|ui| {
+                ui.label("Автоэкспозиция:");
+                if ui.add(egui::Slider::new(&mut world.post.auto_exposure, 0.0..=1.0)).changed() {
+                    world.touch();
+                }
+            });
+        }
+        "editor_grid" | "editor_outline" => {
+            ui.weak("редакторский оверлей — управляется выделением/Play");
+        }
+        "depth_prepass" => {
+            ui.weak("заглушка (alpha-test материалы — фаза 2)");
+        }
+        _ => {}
+    }
+}
+
+fn res_details(ui: &mut egui::Ui, world: &mut World, topo: &Topology, res: usize) {
+    let node = &topo.resources[res];
+    ui.strong(node.title);
+    ui.label(format!("формат {} · размер {}", node.format, node.size_hint));
+    let writers = topo
+        .writes
+        .iter()
+        .filter(|(_, r)| *r == res)
+        .map(|(p, _)| topo.passes[*p].title)
+        .collect::<Vec<_>>();
+    let readers = topo
+        .reads
+        .iter()
+        .filter(|(_, r, _)| *r == res)
+        .map(|(p, _, _)| topo.passes[*p].title)
+        .collect::<Vec<_>>();
+    ui.label(format!("пишут: {}", writers.join(", ")));
+    ui.label(format!("читают: {}", readers.join(", ")));
+    ui.horizontal(|ui| {
+        ui.label("показать (DebugView):");
+        for (label, view) in resource_debug_views(node.id) {
+            if ui.button(label).clicked() {
+                world.debug_view = view;
+            }
+        }
+    });
+}
+
+/// Ресурсы с готовым режимом DebugView — кнопки в карточке (Viewer-семантика
+/// Nuke: «подключи выход к вьюеру»). Маппинг полнотой теста не покрывается —
+/// список ручной, по mode() из composite.wgsl.
+fn resource_debug_views(id: &str) -> Vec<(&'static str, graphon_render::DebugView)> {
+    use graphon_render::DebugView as D;
+    match id {
+        "light_buffer" => vec![("LightBuffer", D::LightBuffer), ("Unlit", D::Unlit)],
+        "ssao" => vec![("AO", D::Ssao)],
+        "velocity" => vec![("Velocity", D::Velocity)],
+        "mask" => vec![("Material Mask", D::MaterialMask)],
+        "depth" => vec![("Depth", D::Depth)],
+        "gbuffer1" => vec![("Нормали", D::Normals), ("Roughness", D::Roughness)],
+        "gbuffer2" => vec![("Metal/F0", D::MetalF0), ("Specular F0", D::SpecularF0)],
+        "shadow_vis" => vec![("Поле теней", D::ShadowVis)],
+        "shadow_atlas" => vec![("Каскады", D::ShadowCascades)],
+        "gi" => vec![("GI ¼", D::Gi), ("Попадания", D::GiHits), ("Сырой", D::GiScene)],
+        "pt_display" | "pt_pol" => vec![("PathTrace", D::PathTrace), ("Indirect", D::Indirect)],
+        "depth_pyramid" => vec![("Пирамида", D::DepthPyramid)],
+        "taa_out" | "fogged" | "gi_applied" | "swapchain" => vec![("Финал", D::Final)],
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ключевые стадии в своих слоях: кулл — слой 0, вывод — самый дальний.
+    #[test]
+    fn layering_orders_pipeline() {
+        let topo = topology();
+        let layout = compute_layout(topo, false);
+        let layer_of = |name: &str| {
+            let i = topo.pass(name);
+            (layout.pass_pos[i].x / (PASS_SIZE.x + GAP_X)).round() as i32
+        };
+        assert_eq!(layer_of("gpu_cull"), 0);
+        assert!(layer_of("gbuffer") > layer_of("gpu_cull"));
+        assert!(layer_of("taa") > layer_of("gbuffer"));
+        assert!(layer_of("post_composite") > layer_of("taa"));
+        let layers: Vec<i32> = (0..topo.passes.len())
+            .map(|i| (layout.pass_pos[i].x / (PASS_SIZE.x + GAP_X)).round() as i32)
+            .collect();
+        assert_eq!(*layers.iter().max().unwrap(), layer_of("blit_to_swapchain"));
+    }
+
+    /// Раскладка детерминирована: два вызова дают идентичные позиции.
+    #[test]
+    fn layout_is_deterministic() {
+        let a = compute_layout(topology(), false);
+        let b = compute_layout(topology(), true);
+        assert_eq!(a.pass_pos, b.pass_pos, "внутренние буферы не влияют на пассы");
+        let a2 = compute_layout(topology(), false);
+        assert_eq!(a.pass_pos, a2.pass_pos);
+        assert_eq!(a.res_pos, a2.res_pos);
+        // С показом внутренних ресурсов их позиции появляются.
+        assert!(b.res_pos[graphon_render::render_graph::topology().resource("taa_hist")].is_some());
+        assert!(a.res_pos[graphon_render::render_graph::topology().resource("taa_hist")].is_none());
+    }
+
+    /// Все видимые ресурсы размещены; позиции внутри габарита.
+    #[test]
+    fn resources_placed_inside_content() {
+        let topo = topology();
+        let layout = compute_layout(topo, false);
+        for (i, res) in topo.resources.iter().enumerate() {
+            let pos = layout.res_pos[i];
+            if res.internal {
+                assert!(pos.is_none(), "внутренний {} скрыт", res.id);
+            } else {
+                let pos = pos.expect("видимый ресурс размещён");
+                assert!(layout.content.contains(pos), "{} вне габарита", res.id);
+            }
+        }
+    }
+
+    /// Вьюпорт: туда-обратно точный, зум держит точку под курсором.
+    #[test]
+    fn view_roundtrip_and_zoom_anchor() {
+        let viewport = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
+        let mut view = View::default();
+        let p = Pos2::new(123.0, 45.0);
+        assert!((view.graph_to_screen(view.screen_to_graph(p, viewport), viewport) - p)
+            .length()
+            < 1e-4);
+        let anchor = Pos2::new(400.0, 300.0);
+        let before = view.screen_to_graph(anchor, viewport);
+        view.zoom_at(anchor, viewport, 120.0);
+        let after = view.screen_to_graph(anchor, viewport);
+        assert!(after.distance(before) < 1e-3, "зум уехал от курсора");
+        assert!(view.scale > 0.25 && view.scale < 2.5);
+    }
+
+    /// Выбор и наведение: нода под своей позицией, пустота — None.
+    #[test]
+    fn hit_test_finds_nodes() {
+        let topo = topology();
+        let layout = compute_layout(topo, false);
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::splat(4000.0));
+        let view = View { offset: Vec2::ZERO, scale: 1.0 };
+        let i = topo.pass("gbuffer");
+        let center = layout.pass_pos[i] + PASS_SIZE * 0.5;
+        assert_eq!(hit_test(&layout, topo, center, viewport, &view), Some(NodeRef::Pass(i)));
+        let empty = Pos2::new(-100.0, -100.0);
+        assert_eq!(hit_test(&layout, topo, empty, viewport, &view), None);
+    }
+
+    /// Подсветка цепочки: от gbuffer достижимы и тени, и свет, и пост.
+    #[test]
+    fn connected_set_reaches_composite() {
+        let topo = topology();
+        let set = connected_set(&topo, NodeRef::Pass(topo.pass("gbuffer")));
+        assert!(set.contains(&NodeRef::Pass(topo.pass("deferred_light"))));
+        assert!(set.contains(&NodeRef::Pass(topo.pass("post_composite"))));
+        assert!(set.contains(&NodeRef::Pass(topo.pass("blit_to_swapchain"))));
+        assert!(set.contains(&NodeRef::Res(topo.resource("light_buffer"))));
+        // Обратное направление тоже: предки композита включают gbuffer.
+        let set2 = connected_set(&topo, NodeRef::Pass(topo.pass("blit_to_swapchain")));
+        assert!(set2.contains(&NodeRef::Pass(topo.pass("gbuffer"))));
+    }
+}

@@ -91,6 +91,9 @@ enum Grab {
 struct App {
     window: Option<Arc<Window>>,
     render: Option<RenderThread>,
+    /// Отчёт последнего кадра (RG-a): пишет рендер-поток, читает панель
+    /// «Конвейер». Клон уходит в RenderThread::spawn, оригинал — здесь.
+    report_slot: graphon_render::ReportSlot,
     /// Панель редактора (этап 2): egui-контекст на главном потоке.
     editor: Option<graphon_app::editor::EditorUi>,
     /// Звук (этап 11a): OpenAL Soft, живёт на главном потоке.
@@ -191,6 +194,7 @@ impl App {
         Self {
             window: None,
             render: None,
+            report_slot: graphon_render::render_graph::report_slot(),
             editor: None,
             audio: graphon_audio::AudioSystem::new(),
             world,
@@ -729,9 +733,14 @@ impl ApplicationHandler for App {
             (win_size[0], win_size[1]),
             render_scale,
             Arc::clone(&previews),
+            self.report_slot.clone(),
         );
 
-        self.editor = Some(graphon_app::editor::EditorUi::new(&window, previews));
+        self.editor = Some(graphon_app::editor::EditorUi::new(
+            &window,
+            previews,
+            self.report_slot.clone(),
+        ));
         // Путь сохранения по умолчанию — откуда сцена загружена.
         if let Some(editor) = &mut self.editor {
             editor.session.scene_path = if self.world.scene_path.is_empty() {

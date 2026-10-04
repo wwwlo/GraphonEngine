@@ -37,11 +37,17 @@ pub struct EditorUi {
     pub(crate) wants_keyboard_prev: bool,
     /// Готовые 3D-превью мешей (этап 9c): общее хранилище с рендер-потоком.
     pub previews: crate::content_browser::PreviewStore,
+    /// Ячейка отчёта кадра (RG-a): клоны у рендер-потока и панели «Конвейер».
+    report_slot: graphon_render::ReportSlot,
 }
 
 
 impl EditorUi {
-    pub fn new(window: &Window, previews: crate::content_browser::PreviewStore) -> Self {
+    pub fn new(
+        window: &Window,
+        previews: crate::content_browser::PreviewStore,
+        report_slot: graphon_render::ReportSlot,
+    ) -> Self {
         let ctx = Context::default();
         let state = State::new(
             ctx.clone(),
@@ -56,6 +62,7 @@ impl EditorUi {
             state,
             wants_keyboard_prev: false,
             previews,
+            report_slot,
             session: EditorSession {
                 visible: true,
                 selected: None,
@@ -139,6 +146,10 @@ impl EditorUi {
                 // рабочем столе).
                 particles_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("particles"),
                 particles_sel: None,
+                // GRAPHON_PANEL=rendergraph — смоук-хук RG-e: панель открыта
+                // со старта (PrintWindow-скриншот без синтетики).
+                render_graph_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("rendergraph"),
+                render_graph_panel: Default::default(),
                 refs: crate::refs_index::RefsIndex::default(),
                 refs_dirty: true,
             },
@@ -226,6 +237,8 @@ impl EditorUi {
         let mut raw = self.state.take_egui_input(window);
         // Хранилище превью для замыкания (self.ctx занят run_ui).
         let previews = std::sync::Arc::clone(&self.previews);
+        // Отчёт кадра (RG): панель «Конвейер» читает клон ячейки.
+        let report_slot = std::sync::Arc::clone(&self.report_slot);
         // Панель без текстового ввода, ПОКА нет фокуса: клавиатура egui
         // нужна только живому TextEdit (поиск браузера, путь сцены) — иначе
         // Tab двигал бы фокус по кнопкам, а Space/Enter нажимали бы их.
@@ -420,6 +433,8 @@ impl EditorUi {
             // пре/пост-логика сохранения общая.
             crate::shader_graph_panel::show(ctx, world, session, &previews);
             crate::behavior_panel::show(ctx, world, session);
+            // Конвейер (RG-b/c): DAG пассов и ресурсов кадра.
+            crate::render_graph_panel::show(ctx, world, session, &report_slot);
             // Контекст-меню вьюпорта (этап 30d): поверх всего, запрос от
             // App (ПКМ-клик без движения).
             context_menu_ui(ctx, world, session);

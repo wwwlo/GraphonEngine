@@ -145,6 +145,16 @@ impl App {
                             );
                         }
                     }
+                    // R — панель «Конвейер» (RG-b): render graph кадра.
+                    PhysicalKey::Code(KeyCode::KeyR) => {
+                        if let Some(editor) = &mut self.editor {
+                            editor.session.render_graph_open = !editor.session.render_graph_open;
+                            log::info!(
+                                "конвейер: {}",
+                                if editor.session.render_graph_open { "вкл" } else { "выкл" }
+                            );
+                        }
+                    }
                     PhysicalKey::Code(KeyCode::KeyG) => {
                         // Шейдер-граф (SG6): редактор узлов.
                         if let Some(editor) = &mut self.editor {

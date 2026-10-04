@@ -267,6 +267,7 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
     ui.checkbox(&mut session.details.open, "Параметры (Ctrl+I)");
     ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
     ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
+    ui.checkbox(&mut session.render_graph_open, "Конвейер (Ctrl+R)");
     ui.checkbox(&mut session.lights_open, WIN_LIGHTS);
     ui.checkbox(&mut session.sound_open, WIN_SOUND);
     ui.checkbox(&mut session.anim_open, WIN_ANIM);
@@ -1293,6 +1294,21 @@ pub(crate) fn shader_report_ui(ctx: &egui::Context, session: &mut EditorSession)
     }
 }
 
+
+/// Пиктограмма «Конвейер»: три ноды-прямоугольника со связями.
+fn paint_render_graph_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
+    let c = crate::theme::ACCENT;
+    let s = rect.size();
+    let a = egui::Rect::from_min_size(rect.min + egui::vec2(s.x * 0.10, s.y * 0.14), egui::vec2(s.x * 0.32, s.y * 0.24));
+    let b = egui::Rect::from_min_size(rect.min + egui::vec2(s.x * 0.10, s.y * 0.60), egui::vec2(s.x * 0.32, s.y * 0.24));
+    let k = egui::Rect::from_min_size(rect.min + egui::vec2(s.x * 0.60, s.y * 0.38), egui::vec2(s.x * 0.30, s.y * 0.24));
+    for r in [a, b, k] {
+        painter.rect_stroke(r, 2.0, egui::Stroke::new(1.4, c), egui::StrokeKind::Inside);
+    }
+    painter.line_segment([a.right_center(), k.left_center() - egui::vec2(0.0, s.y * 0.06)], egui::Stroke::new(1.2, c));
+    painter.line_segment([b.right_center(), k.left_center() + egui::vec2(0.0, s.y * 0.06)], egui::Stroke::new(1.2, c));
+}
+
 pub(crate) fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
     egui::Area::new(egui::Id::new("window_toggles"))
         .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 36.0))
@@ -1330,6 +1346,14 @@ pub(crate) fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession
             }
             if toggle(ui, session.particles_open, WIN_PARTICLES, &paint_particles_icon) {
                 session.particles_open = !session.particles_open;
+            }
+            if toggle(
+                ui,
+                session.render_graph_open,
+                "Конвейер (Ctrl+R)",
+                &paint_render_graph_icon,
+            ) {
+                session.render_graph_open = !session.render_graph_open;
             }
             if toggle(
                 ui,

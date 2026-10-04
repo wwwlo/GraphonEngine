@@ -142,6 +142,8 @@ pub(crate) fn test_session() -> EditorSession {
         anim_events_clip: None,
         particles_open: false,
         particles_sel: None,
+        render_graph_open: false,
+        render_graph_panel: Default::default(),
         refs: crate::refs_index::RefsIndex::default(),
         refs_dirty: true,
     }

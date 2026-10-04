@@ -50,11 +50,14 @@ impl RenderThread {
         initial: (u32, u32),
         render_scale: f32,
         previews: PreviewStore,
+        report_slot: graphon_render::ReportSlot,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         let handle = std::thread::Builder::new()
             .name("graphon-render".into())
-            .spawn(move || run(rx, surface, instance, window, initial, render_scale, previews))
+            .spawn(move || {
+                run(rx, surface, instance, window, initial, render_scale, previews, report_slot)
+            })
             .expect("не удалось запустить рендер-поток");
         Self { tx: Some(tx), handle: Some(handle) }
     }
@@ -203,10 +206,13 @@ fn run(
     initial: (u32, u32),
     render_scale: f32,
     previews: PreviewStore,
+    report_slot: graphon_render::ReportSlot,
 ) {
     // Surface создан на главном потоке; адаптер/устройство — уже здесь.
     let mut gfx = Gfx::new(instance, surface, initial.0, initial.1);
     let mut renderer = Renderer::new(&gfx.device, gfx.surface_format(), initial, render_scale);
+    // Отчёт кадра (RG-a): рендер публикует, панель «Конвейер» читает.
+    renderer.set_report_hook(report_slot);
     // Оверлей панели редактора (этап 2): low-level рендерер egui-wgpu.
     // Формат — формат свопчейна (sRGB): внутри он выбирает entry point с
     // конверсией гамма→линейное, аппаратный sRGB-таргет кодирует обратно.

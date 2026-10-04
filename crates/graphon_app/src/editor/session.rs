@@ -92,6 +92,9 @@ pub struct EditorSession {
     pub shader_panel: crate::shader_graph_panel::PanelState,
     /// Стейт панели визуальных скриптов (23b, между кадрами).
     pub behavior_panel: crate::behavior_panel::PanelState,
+    /// Панель «Конвейер» (RG): открытость и стейт (раскладка, выбор, отчёт).
+    pub render_graph_open: bool,
+    pub render_graph_panel: crate::render_graph_panel::PanelState,
     /// Снимок мира на входе в Play (этап 21c): выход откатывает правки
     /// симуляции. None — вне Play.
     pub(crate) play_snapshot: Option<crate::world::WorldSnapshot>,
