@@ -1262,6 +1262,37 @@ pub(crate) fn load_report_ui(ctx: &egui::Context, session: &mut EditorSession) {
     }
 }
 
+/// Отчёт проверки/ошибки рукописного .wgsl (SG16): отдельное окно — текст
+/// модалки загрузки сцены («мир заменён») не про шейдер. Закрывается ОК
+/// или крестиком.
+pub(crate) fn shader_report_ui(ctx: &egui::Context, session: &mut EditorSession) {
+    let Some((title, body)) = session.shader_report.clone() else {
+        return;
+    };
+    let mut open = true;
+    egui::Window::new(egui::RichText::new(title).strong())
+        .id(egui::Id::new("shader_report"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&body).monospace()));
+            });
+            ui.add_space(8.0);
+            ui.vertical_centered_justified(|ui| {
+                if ui.button("ОК").clicked() {
+                    session.shader_report = None;
+                }
+            });
+        });
+    if !open {
+        session.shader_report = None;
+    }
+}
+
 pub(crate) fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
     egui::Area::new(egui::Id::new("window_toggles"))
         .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 36.0))

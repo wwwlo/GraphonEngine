@@ -1216,6 +1216,22 @@ fn tree_dir_rows(
                         new_folder(session, d);
                         ui.close();
                     }
+                    // Новый рукописный шейдер (SG16): стартер договора
+                    // (surface/glass/post/compute) в этой папке.
+                    ui.menu_button("Новый рукописный шейдер ▸", |ui| {
+                        use graphon_render::SgKind;
+                        for (kind, label) in [
+                            (SgKind::Surface, "Материал (surface)"),
+                            (SgKind::Glass, "Стекло (glass)"),
+                            (SgKind::Post, "Пост-эффект (post)"),
+                            (SgKind::Compute, "Compute-пасс (AO)"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                new_shader_code(world, session, d, kind);
+                                ui.close();
+                            }
+                        }
+                    });
                     if ui.button("Переименовать").clicked() {
                         session.browser.editing = Some(d.clone());
                         session.browser.edit_buffer = last_seg(d).to_string();
@@ -1753,28 +1769,7 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         // пост/compute назначаются в стеках сцены. Ошибка договора — в
         // модалку отчёта (load_report_ui), не в тихий лог.
         AssetKind::ShaderCode => {
-            let Some(instance) = session.selected else {
-                log::info!("шейдер назначается выделенному объекту — выделения нет");
-                return;
-            };
-            let transparent = world
-                .instances
-                .get(instance)
-                .is_some_and(|o| o.instance.transparent);
-            match world.load_shader_code(&drag.key) {
-                Ok(uid) => {
-                    if world.graph_applies(uid, transparent) {
-                        session.assign_shader(world, instance, uid);
-                        log::info!("шейдер «{}» назначен инстансу {instance}", drag.label);
-                    } else {
-                        log::warn!(
-                            "шейдер «{}» — класс не surface/glass (или не совпал с прозрачностью); пост/compute назначаются в стеках сцены",
-                            drag.label
-                        );
-                    }
-                }
-                Err(e) => session.load_error = Some(e),
-            }
+            assign_shader_code_to_selected(world, session, &drag.key, &drag.label);
         }
         // Визуальный скрипт (23b): назначить выделенному объекту.
         AssetKind::BehaviorGraph => {
@@ -2444,6 +2439,104 @@ fn import_wgsl_as_graph(world: &mut World, session: &mut EditorSession, rel: &st
     }
 }
 
+/// Назначить рукописный .wgsl выделенному объекту (DnD в вьюпорт и пункт
+/// контекст-меню): uid из загрузки, класс обязан совпасть с веткой рендера
+/// (surface — непрозрачный, glass — прозрачный); пост/compute назначаются
+/// в стеках сцены. Ошибка договора — в окно отчёта шейдера.
+fn assign_shader_code_to_selected(world: &mut World, session: &mut EditorSession, rel: &str, label: &str) {
+    let Some(instance) = session.selected else {
+        log::info!("шейдер назначается выделенному объекту — выделения нет");
+        return;
+    };
+    let transparent = world
+        .instances
+        .get(instance)
+        .is_some_and(|o| o.instance.transparent);
+    match world.load_shader_code(rel) {
+        Ok(uid) => {
+            if world.graph_applies(uid, transparent) {
+                session.assign_shader(world, instance, uid);
+                log::info!("шейдер «{label}» назначен инстансу {instance}");
+            } else {
+                log::warn!(
+                    "шейдер «{label}» — класс не surface/glass (или не совпал с прозрачностью); пост/compute назначаются в стеках сцены"
+                );
+            }
+        }
+        Err(e) => {
+            session.shader_report = Some(("Ошибка рукописного шейдера".into(), e));
+        }
+    }
+}
+
+/// «Проверить» рукописный .wgsl: валидация договором shader_code с отчётом
+/// в окне (класс/uid или текст ошибки). Загруженный ассет остаётся в мире —
+/// это и есть подготовка к назначению.
+fn check_shader_code(world: &mut World, session: &mut EditorSession, rel: &str) {
+    match world.load_shader_code(rel) {
+        Ok(uid) => {
+            let kind = world.shader_kind_of(uid).map(|k| format!("{k:?}")).unwrap_or_default();
+            session.shader_report = Some((
+                "Шейдер валиден".into(),
+                format!("{rel}\nкласс: {kind}\nuid: {uid}"),
+            ));
+        }
+        Err(e) => {
+            session.shader_report = Some(("Ошибка рукописного шейдера".into(), e));
+        }
+    }
+}
+
+/// Открыть файл в приложении по умолчанию (внешний текстовый редактор).
+fn open_in_external_editor(rel: &str) {
+    let path = PathBuf::from(ROOT).join(rel);
+    let result = std::process::Command::new("cmd")
+        .args(["/C", "start", "", &path.display().to_string()])
+        .spawn();
+    if let Err(e) = result {
+        log::warn!("открытие {rel} во внешнем редакторе: {e}");
+    }
+}
+
+/// Свободное имя «рукописный_<класс>[_N].wgsl» в `dir`, запись стартера
+/// (эталон договора — заодно рабочий материал), прогрузка под uid, обновление
+/// браузера. Возвращает rel созданного файла.
+fn new_shader_code(world: &mut World, session: &mut EditorSession, dir: &str, kind: graphon_render::SgKind) -> String {
+    use graphon_render::SgKind;
+    let class = match kind {
+        SgKind::Surface => "surface",
+        SgKind::Glass => "glass",
+        SgKind::Post => "post",
+        SgKind::Compute => "compute",
+    };
+    let root = PathBuf::from(ROOT);
+    let mut rel = String::new();
+    for i in 0..1000 {
+        let name = if i == 0 {
+            format!("рукописный_{class}.wgsl")
+        } else {
+            format!("рукописный_{class}_{i}.wgsl")
+        };
+        let candidate = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        if !root.join(&candidate).exists() {
+            rel = candidate;
+            break;
+        }
+    }
+    if let Err(e) = std::fs::write(root.join(&rel), graphon_render::shader_code::starter(kind)) {
+        log::warn!("создание {rel}: {e}");
+        return rel;
+    }
+    match world.load_shader_code(&rel) {
+        Ok(_) => log::info!("создан рукописный шейдер {rel}"),
+        Err(e) => log::warn!("создан {rel}, но валидация не прошла: {e}"),
+    }
+    session.browser.listing = None;
+    session.browser.selected = Some(rel.clone());
+    session.refs_dirty = true;
+    rel
+}
+
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
 fn asset_context_menu(
     resp: &egui::Response,
@@ -2511,6 +2604,35 @@ fn asset_context_menu(
                 .clicked()
         {
             import_wgsl_as_graph(world, session, rel);
+            ui.close();
+        }
+        // Рукописный шейдер (SG16): проверка договора, назначение, внешний
+        // редактор. Двойной клик — импорт как граф (экспорты графа).
+        if kind == AssetKind::ShaderCode
+            && ui
+                .button("Проверить")
+                .on_hover_text("Валидация рукописного шейдера: класс, бинды, I/O")
+                .clicked()
+        {
+            check_shader_code(world, session, rel);
+            ui.close();
+        }
+        if kind == AssetKind::ShaderCode
+            && ui
+                .button("Назначить выделенному")
+                .on_hover_text("Назначить материалом выделенного объекта (surface/glass)")
+                .clicked()
+        {
+            assign_shader_code_to_selected(world, session, rel, rel);
+            ui.close();
+        }
+        if kind == AssetKind::ShaderCode
+            && ui
+                .button("Открыть во внешнем редакторе")
+                .on_hover_text("Редактировать файл приложением по умолчанию (.wgsl)")
+                .clicked()
+        {
+            open_in_external_editor(rel);
             ui.close();
         }
         if ui.button("🔗 Используется в…").clicked() {

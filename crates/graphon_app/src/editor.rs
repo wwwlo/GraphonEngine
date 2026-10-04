@@ -90,6 +90,7 @@ pub(crate) fn test_session() -> EditorSession {
         icon_hits: Vec::new(),
         load_error: None,
         load_warnings: Vec::new(),
+        shader_report: None,
         show_icons: true,
         show_icon_labels: false,
         extra_selected: Vec::new(),

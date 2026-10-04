@@ -1154,12 +1154,12 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             world.textures.name_of(edits.mat.texture).to_string()
         }
     ));
-    // Шейдер-граф (SG5): назначение драгом .gsg из браузера на выделенный
-    // объект; здесь — статус и снятие. Открытие редактора — SG6.
+    // Шейдер-граф (SG5): назначение драгом .gsg/.wgsl из браузера на
+    // выделенный объект; здесь — статус и снятие. Открытие редактора — SG6.
     ui.horizontal(|ui| {
         ui.label("Граф:");
         if edits.mat.shader == 0 {
-            ui.label("нет (DnD .gsg из браузера)");
+            ui.label("нет (DnD .gsg/.wgsl из браузера)");
         } else {
             let path = world
                 .assets
@@ -1167,6 +1167,16 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 .unwrap_or("<не в реестре>")
                 .to_string();
             ui.label(path);
+            // Рукописный .wgsl (SG16): индикатор вида — правки файла
+            // применяются на лету, редактора графа у такого шейдера нет.
+            if world.shader_codes.contains_key(&edits.mat.shader) {
+                let kind = world
+                    .shader_kind_of(edits.mat.shader)
+                    .map(|k| format!("{k:?}"))
+                    .unwrap_or_default();
+                ui.label(format!("[рукописный {kind}]"))
+                    .on_hover_text("Рукописный .wgsl — правки файла применяются на лету");
+            }
             if ui.small_button("Снять").clicked() {
                 session.assign_shader(world, idx, 0);
                 // Материал перечитан из мира — обновим копию кадра.

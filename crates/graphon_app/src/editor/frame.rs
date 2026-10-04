@@ -90,6 +90,7 @@ impl EditorUi {
                 scene_path: String::new(),
                 load_error: None,
                 load_warnings: Vec::new(),
+                shader_report: None,
                 spawned: 0,
                 gizmo_drag: None,
                 undo: Vec::new(),
@@ -352,6 +353,9 @@ impl EditorUi {
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
             // поверх всего, закрывается ОК/крестиком.
             load_report_ui(ctx, session);
+            // Отчёт проверки/ошибки рукописного .wgsl (SG16) — тем же
+            // паттерном поверх всего.
+            shader_report_ui(ctx, session);
             // Значки сущностей (этап 26) — egui-слой рядом с гизмо. Видимы
             // всегда вне Play, в том числе при движении камеры: при захвате
             // (interactive=false) гасится только хит-тест/тултип, а значки
