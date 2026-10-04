@@ -397,6 +397,8 @@ impl EditorUi {
             }
             // Фрустумы камер (35d) — соседний сквозной слой (только Edit).
             crate::icons::camera_frustums_ui(ctx, world, session);
+            // Гизмо света и солнца (36d) — соседний сквозной слой.
+            crate::icons::light_gizmos_ui(ctx, world, session);
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
             // панели при перекрытии всегда забирают клики себе).
             if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {

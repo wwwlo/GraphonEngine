@@ -526,12 +526,155 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
         });
 }
 
+/// ─── Гизмо света и солнца (36d) ──────────────────────────────────────────
+
+/// Точки проволочной окружности в экране. None — хоть одна точка за
+/// камерой: рваное кольцо не рисуем (фрустумы ведут себя так же).
+fn wire_circle(
+    center: glam::Vec3,
+    u: glam::Vec3,
+    v: glam::Vec3,
+    radius: f32,
+    vp: glam::Mat4,
+    w: f32,
+    h: f32,
+) -> Option<Vec<egui::Pos2>> {
+    const SEGMENTS: usize = 32;
+    let mut pts = Vec::with_capacity(SEGMENTS + 1);
+    for i in 0..=SEGMENTS {
+        let a = i as f32 * std::f32::consts::TAU / SEGMENTS as f32;
+        let p = center + (u * a.cos() + v * a.sin()) * radius;
+        pts.push(crate::editor::to_screen(vp, w, h, p)?);
+    }
+    Some(pts)
+}
+
+/// Гизмо источников света в Edit-режиме — как в Unity Scene view: у
+/// точечных два кольца радиуса, у прожекторов конус (основание на
+/// дистанции радиуса + рёбра), у солнца луч направления от цели камеры.
+/// Слой сквозной (interactable=false): клики не глотает, выделение —
+/// строкой «Иерархии»/значком; выделенный источник — белый и толще.
+pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
+    if world.playing || world.lights.is_empty() {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
+    let w = screen.width() * ppp;
+    let h = screen.height() * ppp;
+    // Проекция текущим источником вида (35c) — как у значков и фрустумов.
+    let (fov, near, far) = world.view_params();
+    let (_, view, proj) = world.camera(w / h, fov, near, far);
+    let vp = proj * view;
+    egui::Area::new(egui::Id::new("light_gizmos"))
+        .fixed_pos(screen.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let painter = ui.painter_at(screen);
+            for (i, l) in world.lights.iter().enumerate() {
+                let selected = session.selected_light == Some(i);
+                let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
+                let alpha = if selected { 230 } else { 120 };
+                let color = if selected {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+                } else {
+                    // Фирменный жёлтый значка света.
+                    Color32::from_rgba_unmultiplied(0xff, 0xd5, 0x4d, alpha)
+                };
+                let stroke = Stroke::new(stroke_w, color);
+                match l.spot {
+                    Some(spot) => {
+                        // Конус: основание на дистанции радиуса вдоль оси,
+                        // радиус основания = radius·tan(угол/2).
+                        let axis = spot.dir();
+                        let len = l.radius;
+                        let base_r = (spot.angle_deg.to_radians() * 0.5).tan() * len;
+                        let base_c = l.position + axis * len;
+                        let helper = if axis.y.abs() > 0.9 {
+                            glam::Vec3::X
+                        } else {
+                            glam::Vec3::Y
+                        };
+                        let u = axis.cross(helper).normalize();
+                        let v = axis.cross(u);
+                        if let Some(ring) = wire_circle(base_c, u, v, base_r, vp, w, h) {
+                            painter.add(egui::Shape::line(ring, stroke));
+                        }
+                        let apex = crate::editor::to_screen(vp, w, h, l.position);
+                        for k in 0..4 {
+                            let a = k as f32 * std::f32::consts::TAU / 4.0;
+                            let edge = base_c + (u * a.cos() + v * a.sin()) * base_r;
+                            if let (Some(e), Some(apex)) = (
+                                crate::editor::to_screen(vp, w, h, edge),
+                                apex,
+                            ) {
+                                painter.line_segment([e, apex], stroke);
+                            }
+                        }
+                    }
+                    None => {
+                        // Сфера: горизонтальное кольцо XZ + вертикальное XY.
+                        if let Some(ring) =
+                            wire_circle(l.position, glam::Vec3::X, glam::Vec3::Z, l.radius, vp, w, h)
+                        {
+                            painter.add(egui::Shape::line(ring, stroke));
+                        }
+                        if let Some(ring) =
+                            wire_circle(l.position, glam::Vec3::X, glam::Vec3::Y, l.radius, vp, w, h)
+                        {
+                            painter.add(egui::Shape::line(ring, stroke));
+                        }
+                    }
+                }
+            }
+            // Солнце: луч направления от цели камеры К солнцу (не
+            // селектится, правка — панель «Освещение»).
+            if world.sun.intensity > 0.0 {
+                if let (Some(pa), Some(pb)) = (
+                    crate::editor::to_screen(vp, w, h, world.camera_target),
+                    crate::editor::to_screen(vp, w, h, world.camera_target + world.sun.dir_to_light * 6.0),
+                ) {
+                    let sun = Stroke::new(
+                        1.5 * ppp,
+                        Color32::from_rgba_unmultiplied(0xff, 0xd5, 0x4d, 180),
+                    );
+                    painter.line_segment([pa, pb], sun);
+                    let dir = (pb - pa).normalized() * 8.0 * ppp;
+                    if dir.is_finite() {
+                        let perp = egui::vec2(-dir.y, dir.x) * 0.45;
+                        painter.line_segment([pb, pb - dir + perp], sun);
+                        painter.line_segment([pb, pb - dir - perp], sun);
+                    }
+                }
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scene::SceneData;
     use crate::world::World;
     use glam::vec3;
+
+    /// Проволочное кольцо (36d): перед камерой — полный набор точек,
+    /// целиком за камерой — None (рваные кольца не рисуем).
+    #[test]
+    fn wire_circle_front_and_behind() {
+        let world = World::from_scene(&SceneData::demo());
+        let (w, h) = (1280.0f32, 720.0f32);
+        let (fov, near, far) = world.view_params();
+        let (eye, view, proj) = world.camera(w / h, fov, near, far);
+        let vp = proj * view;
+        let target = world.camera_target;
+        // Кольцо на цели камеры — в кадре.
+        let ring = wire_circle(target, glam::Vec3::X, glam::Vec3::Z, 1.0, vp, w, h)
+            .expect("кольцо перед камерой");
+        assert_eq!(ring.len(), 33, "32 сегмента + замыкание");
+        // Кольцо за спиной камеры — отсечено.
+        let behind = eye - (target - eye).normalize() * 5.0;
+        assert!(wire_circle(behind, glam::Vec3::X, glam::Vec3::Z, 1.0, vp, w, h).is_none());
+    }
 
     fn icon_at(out: &[IconDraw], kind: IconKind, name: &str) -> bool {
         out.iter().any(|d| d.kind == kind && d.name == name)
