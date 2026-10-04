@@ -655,6 +655,45 @@ mod tests {
         assert!(validate_shader_code(include_str!("../../../shaders/composite.wgsl")).is_err());
     }
 
+    /// Примеры архитектуры (assets/shader_graphs/examples) — рабочие эталоны:
+    /// каждый валиден и класс в имени файла совпадает с опознанным. Падение
+    /// теста = сломан договор рукописных шейдеров или сам пример.
+    #[test]
+    fn repo_examples_validate() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("assets/shader_graphs/examples");
+        let read = std::fs::read_dir(&root)
+            .unwrap_or_else(|e| panic!("нет {}: {e}", root.display()));
+        let mut checked = 0;
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("wgsl") {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            let expected = if name.contains("_surface") {
+                SgKind::Surface
+            } else if name.contains("_glass") {
+                SgKind::Glass
+            } else if name.contains("_post") {
+                SgKind::Post
+            } else if name.contains("_compute") {
+                SgKind::Compute
+            } else {
+                panic!("{name}: класс не закодирован в имени файла");
+            };
+            let src = std::fs::read_to_string(&path).unwrap();
+            let kind = validate_shader_code(&src)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(kind, expected, "{name}: класс не совпал");
+            checked += 1;
+        }
+        assert!(checked >= 4, "примеров стало меньше: {checked}");
+    }
+
     /// Неизвестный #import — ошибка валидации, а не паника (пользовательские
     /// файлы читаются вотчером/загрузкой сцены — падать нельзя).
     #[test]
