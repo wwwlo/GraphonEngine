@@ -700,6 +700,12 @@ impl Browser {
         std::mem::take(&mut self.sound_requests)
     }
 
+    /// Запрос превью звука по ключу (инспектор эмиттера, 37c): тот же
+    /// канал, что клик по тайлу — toggle (повтор того же ключа — стоп).
+    pub fn request_sound_preview(&mut self, key: &str) {
+        self.sound_requests.push(key.to_string());
+    }
+
     /// Смена показанной папки: сброс поиска и листинга.
     /// pub — восстановление папки из настроек редактора (этап 27).
     pub fn navigate(&mut self, rel: &str) {

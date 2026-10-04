@@ -650,6 +650,59 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
         });
 }
 
+/// Гизмо эмиттеров звука (37c) — как полосы AudioSource в Unity Scene
+/// view: кольцо начала затухания (reference, яркое) и дальности (max,
+/// приглушённое). Слой сквозной, только Edit; выделенный — белый.
+pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
+    if world.playing || world.emitters.is_empty() {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
+    let w = screen.width() * ppp;
+    let h = screen.height() * ppp;
+    let (fov, near, far) = world.view_params();
+    let (_, view, proj) = world.camera(w / h, fov, near, far);
+    let vp = proj * view;
+    egui::Area::new(egui::Id::new("emitter_gizmos"))
+        .fixed_pos(screen.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let painter = ui.painter_at(screen);
+            for (i, e) in world.emitters.iter().enumerate() {
+                let selected = session.selected_emitter == Some(i);
+                let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
+                // Фирменный голубой значка звука; выделенный — белый.
+                let (near_c, far_c) = if selected {
+                    (
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 230),
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 110),
+                    )
+                } else {
+                    (
+                        Color32::from_rgba_unmultiplied(0x4d, 0xc8, 0xff, 130),
+                        Color32::from_rgba_unmultiplied(0x4d, 0xc8, 0xff, 55),
+                    )
+                };
+                let pos = world.emitter_world_pos(e);
+                if e.reference_distance > 0.05 {
+                    if let Some(ring) =
+                        wire_circle(pos, glam::Vec3::X, glam::Vec3::Z, e.reference_distance, vp, w, h)
+                    {
+                        painter.add(egui::Shape::line(ring, Stroke::new(stroke_w, near_c)));
+                    }
+                }
+                if e.max_distance > e.reference_distance {
+                    if let Some(ring) =
+                        wire_circle(pos, glam::Vec3::X, glam::Vec3::Z, e.max_distance, vp, w, h)
+                    {
+                        painter.add(egui::Shape::line(ring, Stroke::new(stroke_w, far_c)));
+                    }
+                }
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

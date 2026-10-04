@@ -163,6 +163,19 @@ pub(crate) fn inspect_emitter(
             ui.label("Буфер");
             ui.small(&before.buffer);
         });
+        // Превью и сведения буфера (37c): тот же канал toggle, что клик
+        // по тайлу браузера — повторный клик гасит.
+        ui.horizontal(|ui| {
+            if ui.small_button("▶ Превью").clicked() {
+                session.browser.request_sound_preview(&before.buffer);
+            }
+            ui.small("(повторно — стоп)");
+        });
+        if let Some(idx) = world.audio_buffers.id_of(&before.buffer) {
+            let a = world.audio_buffers.asset(idx);
+            let kind = if a.channels >= 2 { "стерео — без 3D-панорамы" } else { "моно" };
+            ui.small(format!("{:.2} с · {} Гц · {}", a.duration_secs(), a.freq, kind));
+        }
         ui.small("смена буфера — панель «Звук»");
         if let Some(host) = attach_host_name(world, before.attach) {
             ui.small(format!("привязан к «{host}» — едет с хозяином"));
