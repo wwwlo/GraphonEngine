@@ -12,7 +12,7 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use graphon_render::anim::{
     Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton, MAX_JOINTS,
 };
-use graphon_render::mesh::{CpuMesh, MorphTargets, SkinAsset};
+use graphon_render::mesh::{CpuMesh, MorphTargets, SkinAsset, compute_tangents};
 
 /// Декодирование PNG в RGBA8 (текстуры материалов, этап 7b). Кодеков —
 /// минимум: PNG покрывает ассеты движка, JPG/базовые URI — позже.
@@ -476,9 +476,11 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<(CpuMesh, Option
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut tangents: Vec<[f32; 3]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut bases: Vec<u32> = Vec::new();
     let mut has_normals = true;
+    let mut has_tangents = true;
     for primitive in mesh.primitives() {
         let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|d| d.0.as_slice()));
         let base = positions.len() as u32;
@@ -500,6 +502,16 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<(CpuMesh, Option
             Some(t) => uvs.extend(t.into_f32()),
             None => uvs.extend(std::iter::repeat([0.0, 0.0]).take(prim_positions.len())),
         }
+        // Тангенты (SG18a): xyz атрибута TANGENT (w — знак битангента,
+        // движок битангент выводит сам). Нет ни у одного примитива — расчёт
+        // по геометрии после сборки.
+        match reader.read_tangents() {
+            Some(t) => tangents.extend(t.map(|v| [v[0], v[1], v[2]])),
+            None => {
+                has_tangents = false;
+                tangents.extend(std::iter::repeat([0.0, 0.0, 0.0]).take(prim_positions.len()));
+            }
+        }
         match reader.read_indices() {
             Some(idx) => indices.extend(idx.into_u32().map(|i| i + base)),
             None => indices.extend(base..base + prim_positions.len() as u32),
@@ -514,12 +526,18 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<(CpuMesh, Option
             .iter()
             .zip(&normals)
             .zip(&uvs)
-            .map(|((p, n), t)| [p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1]])
+            .zip(&tangents)
+            .map(|(((p, n), t), tan)| {
+                [p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2]]
+            })
             .collect(),
         indices,
     };
     if !has_normals {
         cpu = flat_shade(&cpu);
+    }
+    if !has_tangents {
+        compute_tangents(&mut cpu.vertices, &cpu.indices);
     }
     // Морфы индексируются вершинами единого массива — после flat_shade
     // вершины дублированы и индексы дельт невалидны: без нормалей морфы
@@ -553,7 +571,7 @@ fn flat_shade(cpu: &CpuMesh) -> CpuMesh {
         n = [n[0] / len, n[1] / len, n[2] / len];
         let base = vertices.len() as u32;
         for v in [a, b, c] {
-            vertices.push([v[0], v[1], v[2], n[0], n[1], n[2], v[6], v[7]]);
+            vertices.push([v[0], v[1], v[2], n[0], n[1], n[2], v[6], v[7], v[8], v[9], v[10]]);
         }
         indices.extend_from_slice(&[base, base + 1, base + 2]);
     }
@@ -709,11 +727,13 @@ pub fn load_gltf_skin(
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut tangents: Vec<[f32; 3]> = Vec::new();
     let mut joints: Vec<[u32; 4]> = Vec::new();
     let mut weights: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut bases: Vec<u32> = Vec::new();
     let mut has_normals = true;
+    let mut has_tangents = true;
     for primitive in mesh.primitives() {
         let reader = primitive.reader(|b| Some(read_buffer(b)));
         let base = positions.len() as u32;
@@ -733,6 +753,14 @@ pub fn load_gltf_skin(
         match reader.read_tex_coords(0) {
             Some(t) => uvs.extend(t.into_f32()),
             None => uvs.extend(std::iter::repeat([0.0, 0.0]).take(count)),
+        }
+        // Тангенты (SG18a) — как в статичном пути: xyz TANGENT или расчёт.
+        match reader.read_tangents() {
+            Some(t) => tangents.extend(t.map(|v| [v[0], v[1], v[2]])),
+            None => {
+                has_tangents = false;
+                tangents.extend(std::iter::repeat([0.0, 0.0, 0.0]).take(count));
+            }
         }
         // JOINTS_0 обязательны: значения — позиции в skin.joints → remap
         // в топо-порядок скелета движка.
@@ -775,7 +803,10 @@ pub fn load_gltf_skin(
             .iter()
             .zip(&normals)
             .zip(&uvs)
-            .map(|((p, n), t)| [p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1]])
+            .zip(&tangents)
+            .map(|(((p, n), t), tan)| {
+                [p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2]]
+            })
             .collect(),
         indices,
     };
@@ -788,6 +819,9 @@ pub fn load_gltf_skin(
         cpu = flat_shade(&cpu);
         joints = expanded_j;
         weights = expanded_w;
+    }
+    if !has_tangents {
+        compute_tangents(&mut cpu.vertices, &cpu.indices);
     }
     // Морфы (16g) индексируются вершинами единого массива — после
     // flat-shade индексы дельт невалидны, так же как со скином.

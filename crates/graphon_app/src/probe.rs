@@ -150,7 +150,7 @@ fn pixel_dir(w: f32, h: f32, view_proj: glam::Mat4, pixel: (f32, f32)) -> Vec3 {
     (p_far - p_near).normalize_or_zero()
 }
 
-fn position(vertex: &[f32; 8]) -> Vec3 {
+fn position(vertex: &[f32; 11]) -> Vec3 {
     vec3(vertex[0], vertex[1], vertex[2])
 }
 

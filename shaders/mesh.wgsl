@@ -29,15 +29,21 @@ struct VsIn {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
+    // Тангент (SG18a): вершинная стадия шейдер-графа деформирует его,
+    // фрагмент получает через varying (нормал-карты — по-прежнему
+    // screen-space TBN).
+    @location(3) tangent: vec3f,
 };
 
-// Скин-вход (этап 13c): вторая vertex-запись — JOINTS (loc3) + WEIGHTS (loc4).
+// Скин-вход (этап 13c): JOINTS (loc4) + WEIGHTS (loc5) — loc3 занят
+// тангентом главного буфера (SG18a).
 struct VsInSkin {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-    @location(3) joints: vec4u,
-    @location(4) weights: vec4f,
+    @location(3) tangent: vec3f,
+    @location(4) joints: vec4u,
+    @location(5) weights: vec4f,
 };
 
 // Палитра скиннинга: Σ wᵢ · M[jointᵢ] (CPU нормировал веса при загрузке).
@@ -56,6 +62,7 @@ struct VsOutGBuffer {
     @location(3) clip_prev: vec4f,
     @location(4) @interpolate(flat) obj: u32, // индекс инстанса (материал в FS)
     @location(5) uv: vec2f,
+    @location(6) tangent: vec3f, // мир (SG18a)
 };
 
 @vertex
@@ -67,6 +74,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
+    out.tangent = normalize((object.normal_mat * vec4f(in.tangent, 0.0)).xyz);
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);
     out.obj = oi;
@@ -74,7 +82,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     return out;
 }
 
-// Скин-вариант (этап 13c): та же схема, но позиция/нормаль сначала
+// Скин-вариант (этап 13c): та же схема, но позиция/нормаль/тангент сначала
 // прогоняются через палитру джойнтов (скорость — prev_model без скина:
 // root motion сцены честен, скелетное движение в velocity не входит).
 @vertex
@@ -90,6 +98,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * (skin * vec4f(in.normal, 0.0))).xyz);
+    out.tangent = normalize((object.normal_mat * (skin * vec4f(in.tangent, 0.0))).xyz);
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * skinned;
     out.obj = oi;

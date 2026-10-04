@@ -31,7 +31,9 @@ impl MeshId {
 /// Геометрия в CPU-памяти, готовая к загрузке.
 #[derive(Clone, Debug)]
 pub struct CpuMesh {
-    pub vertices: Vec<[f32; 8]>, // pos.xyz, normal.xyz, uv.xy (этап 7b)
+    // pos.xyz, normal.xyz, uv.xy (этап 7b), tangent.xyz (SG18a — вершинная
+    // стадия шейдер-графа; нормал-карты по-прежнему screen-space TBN).
+    pub vertices: Vec<[f32; 11]>,
     pub indices: Vec<u32>,
 }
 
@@ -315,7 +317,8 @@ impl CpuMesh {
     }
 
     /// Скин-вариант: вторая vertex-запись (JOINTS u32x4 | WEIGHTS f32x4,
-    /// stride 32, locations 3/4) для skinned-пайплайнов (этап 13c).
+    /// stride 32, locations 4/5 — loc3 занят тангентом, SG18a) для
+    /// skinned-пайплайнов (этап 13c).
     pub fn build_skinned(&self, skin: &SkinAsset, device: &Device, label: &str) -> GpuMesh {
         debug_assert_eq!(skin.joints.len(), self.vertices.len(), "скин-данные по вершинам");
         use wgpu::util::DeviceExt;
@@ -377,43 +380,109 @@ fn edge_indices(indices: &[u32]) -> Vec<u32> {
     out
 }
 
-/// Vertex-буферный лейаут: pos (loc0), normal (loc1), uv (loc2, этап 7b).
+/// Vertex-буферный лейаут: pos (loc0), normal (loc1), uv (loc2, этап 7b),
+/// tangent (loc3, SG18a) — stride 44.
 pub fn vertex_layout() -> VertexBufferLayout<'static> {
     VertexBufferLayout {
-        array_stride: 32,
+        array_stride: 44,
         step_mode: VertexStepMode::Vertex,
         attributes: &[
             VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
             VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
             VertexAttribute { offset: 24, shader_location: 2, format: VertexFormat::Float32x2 },
+            VertexAttribute { offset: 32, shader_location: 3, format: VertexFormat::Float32x3 },
         ],
     }
 }
 
-/// Вторая vertex-запись скин-меша (этап 13c): JOINTS (loc3, u32x4) +
-/// WEIGHTS (loc4, f32x4) одним буфером, stride 32.
+/// Вторая vertex-запись скин-меша: JOINTS (loc4, u32x4) + WEIGHTS (loc5,
+/// f32x4) одним буфером, stride 32. Локации 4/5 — loc3 занят тангентом
+/// главного буфера (SG18a).
 pub fn skin_layout() -> VertexBufferLayout<'static> {
     VertexBufferLayout {
         array_stride: 32,
         step_mode: VertexStepMode::Vertex,
         attributes: &[
-            VertexAttribute { offset: 0, shader_location: 3, format: VertexFormat::Uint32x4 },
-            VertexAttribute { offset: 16, shader_location: 4, format: VertexFormat::Float32x4 },
+            VertexAttribute { offset: 0, shader_location: 4, format: VertexFormat::Uint32x4 },
+            VertexAttribute { offset: 16, shader_location: 5, format: VertexFormat::Float32x4 },
         ],
+    }
+}
+
+/// Тангенты по методу Ленгела (SG18a): для каждой грани тангент из рёбер и
+/// UV-градиентов копится по вершинам, затем ортонормализуется к нормали.
+/// Вырожденный UV (нулевая площадь в UV-пространстве) или нормаль без
+/// кандидата → тангент от нормали (любой перпендикуляр). Записывает в
+/// компоненты [8..11]; вызывать после сборки pos/normal/uv и индексов.
+pub fn compute_tangents(vertices: &mut [[f32; 11]], indices: &[u32]) {
+    let n = vertices.len();
+    let mut acc = vec![[0.0f32; 3]; n];
+    for tri in indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let (Some(a), Some(b), Some(c)) = (
+            vertices.get(i0),
+            vertices.get(i1),
+            vertices.get(i2),
+        ) else {
+            continue;
+        };
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let d1 = [b[6] - a[6], b[7] - a[7]];
+        let d2 = [c[6] - a[6], c[7] - a[7]];
+        let det = d1[0] * d2[1] - d1[1] * d2[0];
+        if det.abs() < 1e-12 {
+            continue; // UV вырождены — вклад грани не определён
+        }
+        let r = 1.0 / det;
+        let t = [
+            (e1[0] * d2[1] - e2[0] * d1[1]) * r,
+            (e1[1] * d2[1] - e2[1] * d1[1]) * r,
+            (e1[2] * d2[1] - e2[2] * d1[1]) * r,
+        ];
+        for &i in tri {
+            let a = &mut acc[i as usize];
+            *a = [a[0] + t[0], a[1] + t[1], a[2] + t[2]];
+        }
+    }
+    for (v, t) in vertices.iter_mut().zip(&acc) {
+        let n = [v[3], v[4], v[5]];
+        // Ортонормализация: убрать нормальную составляющую.
+        let dot = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
+        let mut tan = [t[0] - n[0] * dot, t[1] - n[1] * dot, t[2] - n[2] * dot];
+        let len = (tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2]).sqrt();
+        if len < 1e-9 {
+            // Накопитель пуст или коллинеарен нормали — любой перпендикуляр.
+            let up = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let c = [
+                n[1] * up[2] - n[2] * up[1],
+                n[2] * up[0] - n[0] * up[2],
+                n[0] * up[1] - n[1] * up[0],
+            ];
+            let cl = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-9);
+            tan = [c[0] / cl, c[1] / cl, c[2] / cl];
+        } else {
+            tan = [tan[0] / len, tan[1] / len, tan[2] / len];
+        }
+        v[8] = tan[0];
+        v[9] = tan[1];
+        v[10] = tan[2];
     }
 }
 
 /// Квад 1×1 в плоскости XZ с нормалью +Y (масштабируется модель-матрицей).
 pub fn plane() -> CpuMesh {
-    CpuMesh {
+    let mut cpu = CpuMesh {
         vertices: vec![
-            [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0],
-            [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0],
-            [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0],
-            [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0],
+            [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
         ],
         indices: vec![0, 1, 2, 0, 2, 3],
-    }
+    };
+    compute_tangents(&mut cpu.vertices, &cpu.indices);
+    cpu
 }
 
 /// Единичный куб (ребро 1) с плоскими нормалями.
@@ -441,11 +510,16 @@ pub fn cube() -> CpuMesh {
         let base = vertices.len() as u32;
         for (i, &vi) in quad.iter().enumerate() {
             let p = positions[vi];
-            vertices.push([p[0], p[1], p[2], normal[0], normal[1], normal[2], face_uv[i][0], face_uv[i][1]]);
+            vertices.push([
+                p[0], p[1], p[2], normal[0], normal[1], normal[2], face_uv[i][0], face_uv[i][1],
+                0.0, 0.0, 0.0,
+            ]);
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    CpuMesh { vertices, indices }
+    let mut cpu = CpuMesh { vertices, indices };
+    compute_tangents(&mut cpu.vertices, &cpu.indices);
+    cpu
 }
 
 /// UV-сфера радиуса 1 (сегменты × кольца), сглаженные нормали.
@@ -460,7 +534,10 @@ pub fn sphere(segments: u32, rings: u32) -> CpuMesh {
             let theta = std::f32::consts::TAU * s as f32 / segments as f32;
             let (sin_t, cos_t) = theta.sin_cos();
             let n = [sin_p * cos_t, cos_p, sin_p * sin_t];
-            vertices.push([n[0], n[1], n[2], n[0], n[1], n[2], s as f32 / segments as f32, r as f32 / rings as f32]);
+            vertices.push([
+                n[0], n[1], n[2], n[0], n[1], n[2], s as f32 / segments as f32,
+                r as f32 / rings as f32, 0.0, 0.0, 0.0,
+            ]);
         }
     }
     let mut indices = Vec::new();
@@ -471,7 +548,9 @@ pub fn sphere(segments: u32, rings: u32) -> CpuMesh {
             indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
         }
     }
-    CpuMesh { vertices, indices }
+    let mut cpu = CpuMesh { vertices, indices };
+    compute_tangents(&mut cpu.vertices, &cpu.indices);
+    cpu
 }
 
 #[cfg(test)]
@@ -537,7 +616,7 @@ mod tests {
         // Квадрат в XY, вытянутый по X: границы пересчитываются.
         let mut flat = CpuMesh { vertices: Vec::new(), indices: vec![0, 1, 2, 2, 1, 3] };
         for (x, y) in [(0.0, 0.0), (10.0, 0.0), (0.0, 1.0), (10.0, 1.0)] {
-            flat.vertices.push([x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            flat.vertices.push([x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         }
         assert!(lib.replace(id, flat, None), "замена состоялась");
         assert_eq!(lib.name_of(id), "файл:x.glb#Куб", "имя не тронуто");
@@ -557,6 +636,44 @@ mod tests {
             assert!((len - 1.0).abs() < 1e-5, "нормаль не единичная: {len}");
             // позиция совпадает с нормалью (единичная сфера)
             assert!((v[0] - v[3]).abs() < 1e-6);
+        }
+    }
+
+    /// Тангенты процедурных мешей (SG18a): единичные, перпендикулярны
+    /// нормалям; у плоскости — вдоль UV-оси U (+X).
+    #[test]
+    fn procedural_tangents_are_orthonormal() {
+        for (name, m) in [("plane", plane()), ("cube", cube()), ("sphere", sphere(16, 12))] {
+            for (i, v) in m.vertices.iter().enumerate() {
+                let len = (v[8] * v[8] + v[9] * v[9] + v[10] * v[10]).sqrt();
+                assert!((len - 1.0).abs() < 1e-4, "{name}[{i}]: тангент не единичный: {len}");
+                let dot = v[3] * v[8] + v[4] * v[9] + v[5] * v[10];
+                assert!(dot.abs() < 1e-4, "{name}[{i}]: тангент не ⟂ нормали: {dot}");
+            }
+        }
+        // Плоскость: UV растут по +X/+Z ⇒ тангент = +X.
+        for v in &plane().vertices {
+            assert!((v[8] - 1.0).abs() < 1e-5, "тангент плоскости вдоль +X");
+        }
+    }
+
+    /// Вырожденные UV (все вершины в одной точке) не дают NaN: фолбэк —
+    /// перпендикуляр от нормали.
+    #[test]
+    fn degenerate_uv_falls_back_to_normal_perpendicular() {
+        let mut cpu = CpuMesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0],
+            ],
+            indices: vec![0, 1, 2],
+        };
+        compute_tangents(&mut cpu.vertices, &cpu.indices);
+        for v in &cpu.vertices {
+            assert!(v[8..11].iter().all(|c| c.is_finite()), "тангент конечен");
+            let len = (v[8] * v[8] + v[9] * v[9] + v[10] * v[10]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "фолбэк-тангент единичный");
         }
     }
 }

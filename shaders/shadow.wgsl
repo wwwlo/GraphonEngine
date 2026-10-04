@@ -36,8 +36,8 @@ fn vs_shadow_skinned(
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-    @location(3) joints: vec4u,
-    @location(4) weights: vec4f,
+    @location(4) joints: vec4u,
+    @location(5) weights: vec4f,
     @builtin(instance_index) ii: u32,
 ) -> @builtin(position) vec4f {
     if (u32(instances[ii].info.x) != mesh_sel) {

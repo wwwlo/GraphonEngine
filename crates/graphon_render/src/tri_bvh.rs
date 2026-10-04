@@ -448,7 +448,7 @@ mod tests {
                     phi.sin() * theta.cos(),
                     phi.cos(),
                     phi.sin() * theta.sin(),
-                    0.0, 1.0, 0.0, 0.0, 0.0,
+                    0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                 ]);
             }
         }

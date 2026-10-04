@@ -4,11 +4,11 @@
 //! нагрузка LZ4-блобами, таблица блоков с оффсетами (задел под стриминг).
 //!
 //! Отличия от Unigine осознанные: рантайм GE ест [`CpuMesh`] с
-//! интерливнутой вершиной `[f32; 8]` (pos.xyz, normal.xyz, uv.xy) и
-//! индексами `u32`, поэтому v1 хранит РОВНО этот layout — загрузка это
-//! LZ4-декомпрессия и побайтовая заливка в GPU-буфер без конверсии.
-//! Квантование нормалей, переменная ширина индексов и прочие варианты —
-//! будущие версии (поля version/flags на это заложены).
+//! интерливнутой вершиной `[f32; 11]` (pos.xyz, normal.xyz, uv.xy,
+//! tangent.xyz — SG18a) и индексами `u32`; полезная нагрузка сжата
+//! LZ4-блоками, вершинные атрибуты разложены по блокам (VERT/NRM1/TANG).
+//! Квантование тангентов и прочие варианты — будущие версии (поля
+//! version/flags на это заложены).
 //!
 //! # Формат .gem
 //! ```text
@@ -33,6 +33,8 @@
 //!   VERT — [f32;8]×n (32 Б, legacy) или [f32;5]×n (pos+uv, 20 Б при
 //!          QUANT_NRM)
 //!   NRM1 — [i16;2]×n, октэдральный код нормали (только при QUANT_NRM)
+//!   TANG — [f32;3]×n, тангенты (SG18a; опционален: старые файлы без него
+//!          читаются, тангенты считаются на месте)
 //!   IDXC — u8/u16/u32 × index_count, по флагам ширины
 //!   SKNJ ([u32;4]×n) + SKNW ([f32;4]×n) — только при has_skin
 //!   TRIS — запечённый треугольный BVH (формат в шапке tri_bvh.rs)
@@ -94,6 +96,9 @@ const FLAG_KNOWN: u32 =
 
 const BLOCK_VERT: u32 = fourcc(b"VERT");
 const BLOCK_NRM: u32 = fourcc(b"NRM1");
+/// Тангенты (SG18a): [f32;3]×n, опциональный блок — старые файлы без него
+/// читаются, тангенты досчитываются `compute_tangents` на месте.
+const BLOCK_TANG: u32 = fourcc(b"TANG");
 const BLOCK_IDXC: u32 = fourcc(b"IDXC");
 const BLOCK_SKNJ: u32 = fourcc(b"SKNJ");
 const BLOCK_SKNW: u32 = fourcc(b"SKNW");
@@ -428,6 +433,9 @@ pub fn write_mesh_bytes(
     blocks.push(prepare_block(BLOCK_VERT, pod_bytes(&packed)));
     let nrms: Vec<[i16; 2]> = cpu.vertices.iter().map(|v| oct_encode([v[3], v[4], v[5]])).collect();
     blocks.push(prepare_block(BLOCK_NRM, pod_bytes(&nrms)));
+    // TANG (SG18a): тангенты f32×3 (квантование — будущая версия).
+    let tangs: Vec<[f32; 3]> = cpu.vertices.iter().map(|v| [v[8], v[9], v[10]]).collect();
+    blocks.push(prepare_block(BLOCK_TANG, pod_bytes(&tangs)));
     // IDXC: минимальная ширина по максимуму индекса.
     let max_idx = cpu.indices.iter().copied().max().unwrap_or(0);
     let idx_payload: Vec<u8> = if max_idx < 256 {
@@ -890,7 +898,7 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
     let expect_vert = vertex_count as u64 * if quant_nrm { 20 } else { 32 };
     expect_len(BLOCK_VERT, vert_bytes.len(), expect_vert)?;
     let read_f32 = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
-    let mut vertices: Vec<[f32; 8]> = Vec::with_capacity(vertex_count);
+    let mut vertices: Vec<[f32; 11]> = Vec::with_capacity(vertex_count);
     if quant_nrm {
         let nrm = block_bytes(data, unique_block(&table, BLOCK_NRM)?)?;
         expect_len(BLOCK_NRM, nrm.len(), vertex_count as u64 * 4)?;
@@ -908,6 +916,9 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
                 n[2],
                 read_f32(&chunk[12..16]),
                 read_f32(&chunk[16..20]),
+                0.0,
+                0.0,
+                0.0,
             ]);
         }
     } else {
@@ -925,7 +936,25 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
                 read_f32(&chunk[20..24]),
                 read_f32(&chunk[24..28]),
                 read_f32(&chunk[28..32]),
+                0.0,
+                0.0,
+                0.0,
             ]);
+        }
+    }
+    // --- Тангенты (SG18a): блок TANG читается сразу; при его отсутствии
+    // (старые файлы) тангенты досчитываются после сборки индексов.
+    let tang_block = match table.iter().filter(|e| e.fourcc == BLOCK_TANG).count() {
+        0 => None,
+        1 => Some(block_bytes(data, unique_block(&table, BLOCK_TANG)?)?),
+        n => return Err(format!("gem: блоков TANG {n} — допустим один")),
+    };
+    if let Some(tang) = &tang_block {
+        expect_len(BLOCK_TANG, tang.len(), vertex_count as u64 * 12)?;
+        for (v, c) in vertices.iter_mut().zip(tang.chunks_exact(12)) {
+            v[8] = read_f32(&c[0..4]);
+            v[9] = read_f32(&c[4..8]);
+            v[10] = read_f32(&c[8..12]);
         }
     }
 
@@ -950,6 +979,11 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
             .collect(),
     };
+    // Файл без TANG (этапы до SG18a): тангенты считаются на месте по
+    // собранной геометрии — на загрузке одноразово, бюджет копеечный.
+    if tang_block.is_none() {
+        crate::mesh::compute_tangents(&mut vertices, &indices);
+    }
 
     // --- Скин.
     let skin = if let Some((uid, path)) = skeleton {
@@ -1499,26 +1533,17 @@ mod tests {
         m
     }
 
-    fn assert_vertices_bit_exact(a: &[[f32; 8]], b: &[[f32; 8]]) {
-        assert_eq!(a.len(), b.len());
-        for (v, w) in a.iter().zip(b) {
-            for i in 0..8 {
-                assert_eq!(v[i].to_bits(), w[i].to_bits(), "вершина {v:?} vs {w:?}");
-            }
-        }
-    }
-
     fn assert_indices_bit_exact(a: &[u32], b: &[u32]) {
         assert_eq!(a, b);
     }
 
-    /// Позиции/UV бит-в-бит, нормали — в допуске октэдрального SNORM16
-    /// (этап 16e: писатель всегда квантует).
-    fn assert_vertices_round_trip(a: &[[f32; 8]], b: &[[f32; 8]]) {
+    /// Позиции/UV/тангенты бит-в-бит, нормали — в допуске октэдрального
+    /// SNORM16 (этап 16e: писатель всегда квантует).
+    fn assert_vertices_round_trip(a: &[[f32; 11]], b: &[[f32; 11]]) {
         assert_eq!(a.len(), b.len());
         for (v, w) in a.iter().zip(b) {
-            for i in [0, 1, 2, 6, 7] {
-                assert_eq!(v[i].to_bits(), w[i].to_bits(), "pos/uv {v:?} vs {w:?}");
+            for i in [0, 1, 2, 6, 7, 8, 9, 10] {
+                assert_eq!(v[i].to_bits(), w[i].to_bits(), "pos/uv/tan {v:?} vs {w:?}");
             }
             let dot = v[3] * w[3] + v[4] * w[4] + v[5] * w[5];
             assert!(dot > 1.0 - 1e-5, "нормаль {v:?} vs {w:?}, dot={dot}");
@@ -1658,6 +1683,45 @@ mod tests {
         assert_vertices_round_trip(&read.cpu.vertices, &cpu.vertices);
     }
 
+    /// Файл без блока TANG (этапы до SG18a): читатель досчитывает тангенты
+    /// по геометрии — ортонормальные, без NaN.
+    #[test]
+    fn mesh_without_tang_block_gets_computed_tangents() {
+        let cpu = cube();
+        let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
+        let packed: Vec<[f32; 5]> =
+            cpu.vertices.iter().map(|v| [v[0], v[1], v[2], v[6], v[7]]).collect();
+        let nrms: Vec<[i16; 2]> =
+            cpu.vertices.iter().map(|v| oct_encode([v[3], v[4], v[5]])).collect();
+        let idx8: Vec<u8> = cpu.indices.iter().map(|&i| i as u8).collect();
+        // Тот же состав, что у write_mesh_bytes, но без TANG.
+        let blocks = vec![
+            prepare_block(BLOCK_VERT, pod_bytes(&packed)),
+            prepare_block(BLOCK_NRM, pod_bytes(&nrms)),
+            prepare_block(BLOCK_IDXC, &idx8),
+        ];
+        let mut w = BinWriter::new();
+        w.u32(GEM_MAGIC);
+        w.u32(FORMAT_VERSION);
+        w.u32(FLAG_QUANT_NRM | FLAG_IDX8);
+        w.str("no-tang");
+        w.u32(cpu.vertices.len() as u32);
+        w.u32(cpu.indices.len() as u32);
+        w.f32s(&aabb_min);
+        w.f32s(&aabb_max);
+        w.f32s(&center);
+        w.f32(radius);
+        w.u32(blocks.len() as u32);
+        write_blocks(&mut w, &blocks);
+        let read = read_mesh_bytes(&w.out).unwrap();
+        assert_indices_bit_exact(&read.cpu.indices, &cpu.indices);
+        for v in &read.cpu.vertices {
+            assert!(v[8..11].iter().all(|c| c.is_finite()), "тангент конечен");
+            let len = (v[8] * v[8] + v[9] * v[9] + v[10] * v[10]).sqrt();
+            assert!((len - 1.0).abs() < 1e-4, "тангент единичный: {len}");
+        }
+    }
+
     /// Квантованные нормали: обратное октэдральное декодирование даёт
     /// единичные нормали с ничтожной угловой ошибкой (этап 16e).
     #[test]
@@ -1683,8 +1747,8 @@ mod tests {
     #[test]
     fn idx_width_is_picked_by_max_index() {
         let peek = |indices: &[u32]| {
-            let vertices: Vec<[f32; 8]> = (0..=indices.iter().copied().max().unwrap_or(0) as usize)
-                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+            let vertices: Vec<[f32; 11]> = (0..=indices.iter().copied().max().unwrap_or(0) as usize)
+                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
                 .collect();
             let cpu = CpuMesh { vertices, indices: indices.to_vec() };
             let bytes = write_mesh_bytes("m", &cpu, None, None).unwrap();
@@ -1715,8 +1779,8 @@ mod tests {
 
         // Прямая проверка ширины: читаем таблицу блоков из файла.
         let widths = |indices: &[u32]| -> u64 {
-            let vertices: Vec<[f32; 8]> = (0..=indices.iter().copied().max().unwrap_or(0) as usize)
-                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+            let vertices: Vec<[f32; 11]> = (0..=indices.iter().copied().max().unwrap_or(0) as usize)
+                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
                 .collect();
             let cpu = CpuMesh { vertices, indices: indices.to_vec() };
             let bytes = write_mesh_bytes("m", &cpu, None, None).unwrap();
@@ -1817,7 +1881,8 @@ mod tests {
     /// индексы и LZ4 вместе дают файл вдвое меньше legacy-раскладки.
     #[test]
     fn big_mesh_lz4_blocks_shrink_file() {
-        let vertices: Vec<[f32; 8]> = (0..8192).map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]).collect();
+        let vertices: Vec<[f32; 11]> =
+            (0..8192).map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).collect();
         let indices: Vec<u32> = (0..16384).map(|i| i % 8192).collect();
         let cpu = CpuMesh { vertices, indices };
         let bytes = write_mesh_bytes("big", &cpu, None, None).unwrap();
@@ -2129,8 +2194,11 @@ mod tests {
     #[test]
     fn unknown_block_is_skipped() {
         let cpu = test_mesh();
+        // Legacy VERT: [f32;8] (pos+normal+uv), флаги 0.
+        let legacy: Vec<[f32; 8]> =
+            cpu.vertices.iter().map(|v| [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]).collect();
         let blocks = vec![
-            prepare_block(BLOCK_VERT, pod_bytes(&cpu.vertices)),
+            prepare_block(BLOCK_VERT, pod_bytes(&legacy)),
             prepare_block(fourcc(b"XTND"), b"some future payload bytes"),
             prepare_block(BLOCK_IDXC, pod_bytes(&cpu.indices)),
         ];
@@ -2147,7 +2215,7 @@ mod tests {
         w.u32(blocks.len() as u32);
         write_blocks(&mut w, &blocks);
         let read = read_mesh_bytes(&w.out).unwrap();
-        assert_vertices_bit_exact(&read.cpu.vertices, &cpu.vertices);
+        assert_vertices_round_trip(&read.cpu.vertices, &cpu.vertices);
         assert_indices_bit_exact(&read.cpu.indices, &cpu.indices);
     }
 
@@ -2155,7 +2223,9 @@ mod tests {
     #[test]
     fn missing_required_block_is_error() {
         let cpu = test_mesh();
-        let blocks = vec![prepare_block(BLOCK_VERT, pod_bytes(&cpu.vertices))];
+        let legacy: Vec<[f32; 8]> =
+            cpu.vertices.iter().map(|v| [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]).collect();
+        let blocks = vec![prepare_block(BLOCK_VERT, pod_bytes(&legacy))];
         let mut w = BinWriter::new();
         w.u32(GEM_MAGIC);
         w.u32(FORMAT_VERSION);

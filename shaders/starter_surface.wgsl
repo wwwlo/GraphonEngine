@@ -24,6 +24,8 @@ struct VsIn {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
+    // Тангент (SG18a): лейаут меша несёт его всегда — читать необязательно.
+    @location(3) tangent: vec3f,
 };
 
 struct VsOutGBuffer {
@@ -34,6 +36,7 @@ struct VsOutGBuffer {
     @location(3) clip_prev: vec4f,
     @location(4) @interpolate(flat) obj: u32,
     @location(5) uv: vec2f,
+    @location(6) tangent: vec3f, // мир
 };
 
 // Общий код обоих entry: entry-пойнты WGSL запрещает вызывать напрямую.
@@ -45,6 +48,7 @@ fn vertex_gbuffer(in: VsIn, ii: u32) -> VsOutGBuffer {
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
+    out.tangent = normalize((object.normal_mat * vec4f(in.tangent, 0.0)).xyz);
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);
     out.obj = oi;
