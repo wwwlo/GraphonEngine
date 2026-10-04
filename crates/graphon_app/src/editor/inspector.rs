@@ -1008,6 +1008,21 @@ pub(crate) fn light_rows(ui: &mut egui::Ui, light: &mut PointLight) -> bool {
     });
     dirty |= drag_f32(ui, "Интенсивность", &mut light.intensity, 0.1);
     dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
+    // Прожектор (36c): переключение даёт дефолтный конус вниз, углы оси —
+    // в конвенции солнца (как панель «Освещение»).
+    let mut spot_on = light.spot.is_some();
+    if ui.checkbox(&mut spot_on, "Прожектор").changed() {
+        light.spot = if spot_on { Some(SpotParams::default()) } else { None };
+        dirty = true;
+    }
+    if let Some(spot) = light.spot.as_mut() {
+        dirty |= drag_f32(ui, "Азимут°", &mut spot.yaw, 0.5);
+        dirty |= drag_f32(ui, "Высота°", &mut spot.pitch, 0.5);
+        dirty |= drag_f32(ui, "Угол°", &mut spot.angle_deg, 0.5);
+        dirty |= ui
+            .add(egui::Slider::new(&mut spot.softness, 0.0..=0.95).text("Мягкость"))
+            .changed();
+    }
     dirty
 }
 

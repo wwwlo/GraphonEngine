@@ -252,6 +252,14 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             {
                 session.add_light(world, viewport_px);
             }
+            // Прожектор (36c): тот же спавн с конусом по умолчанию.
+            if ui
+                .button("＋Прожектор")
+                .on_hover_text("Прожектор под прицелом: конус света")
+                .clicked()
+            {
+                session.add_spot_light(world, viewport_px);
+            }
             if ui
                 .button("＋Декаль")
                 .on_hover_text("Пятно на земле под прицелом")

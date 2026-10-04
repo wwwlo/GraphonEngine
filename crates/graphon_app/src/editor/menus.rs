@@ -190,10 +190,17 @@ pub(crate) fn empty_menu(
         session.add_camera(world, at_px);
         *chosen = true;
     }
-    if ui.button("Свет").clicked() {
-        session.add_light(world, at_px);
-        *chosen = true;
-    }
+    // Свет (36c): два типа, как в тулбаре.
+    ui.menu_button("Свет", |ui| {
+        if ui.button("Точечный").clicked() {
+            session.add_light(world, at_px);
+            *chosen = true;
+        }
+        if ui.button("Прожектор").clicked() {
+            session.add_spot_light(world, at_px);
+            *chosen = true;
+        }
+    });
     if ui.button("Декаль").clicked() {
         session.add_decal(world, at_px);
         *chosen = true;

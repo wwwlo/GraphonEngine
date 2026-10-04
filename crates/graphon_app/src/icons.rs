@@ -31,6 +31,8 @@ const LABEL_FONT_SIZE: f32 = 10.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IconKind {
     Light,
+    /// Прожектор (36c): конус света с осью.
+    Spot,
     Emitter,
     Particles,
     Group,
@@ -45,6 +47,7 @@ impl IconKind {
     fn label(self) -> &'static str {
         match self {
             IconKind::Light => "Свет",
+            IconKind::Spot => "Прожектор",
             IconKind::Emitter => "Звук",
             IconKind::Particles => "Частицы",
             IconKind::Group => "Пустышка",
@@ -59,6 +62,7 @@ impl IconKind {
     fn color(self) -> Color32 {
         match self {
             IconKind::Light => Color32::from_rgb(0xff, 0xd5, 0x4d),
+            IconKind::Spot => Color32::from_rgb(0xff, 0xa5, 0x3d),
             IconKind::Emitter => Color32::from_rgb(0x4d, 0xc8, 0xff),
             IconKind::Particles => Color32::from_rgb(0xff, 0x8c, 0x4d),
             IconKind::Group => Color32::from_rgb(0xc8, 0xcc, 0xd4),
@@ -83,7 +87,7 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
     let mut out = Vec::new();
     for (i, l) in world.lights.iter().enumerate() {
         out.push(IconDraw {
-            kind: IconKind::Light,
+            kind: if l.spot.is_some() { IconKind::Spot } else { IconKind::Light },
             slot: EntitySlot::Light(i),
             pos: l.position,
             name: l.name.clone(),
@@ -303,6 +307,19 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
                     line,
                 );
             }
+        }
+        IconKind::Spot => {
+            // Прожектор (36c): точка-источник и расходящийся вниз конус.
+            p.circle_filled(c + egui::vec2(0.0, -3.0), 1.8, color);
+            p.add(egui::Shape::line(
+                vec![
+                    c + egui::vec2(-0.8, -2.0),
+                    c + egui::vec2(-4.5, 5.5),
+                    c + egui::vec2(4.5, 5.5),
+                    c + egui::vec2(0.8, -2.0),
+                ],
+                line,
+            ));
         }
         IconKind::Emitter => {
             // Динамик: корпус, рупор и две дуги-волны.

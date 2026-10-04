@@ -613,8 +613,11 @@ pub(crate) fn lights_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut
     let mut light_edits: Vec<(usize, PointLight, PointLight)> = Vec::new();
     for (i, light) in world.lights.iter_mut().enumerate() {
         let light_before = light.clone();
+        // Прожектор помечен в заголовке (36c): конус настраивается
+        // в light_rows внутри.
+        let kind_label = if light.spot.is_some() { "Прожектор" } else { "Огонь" };
         let header = format!(
-            "Огонь {i} · ({:.1}, {:.1}, {:.1}) ×{:.0}",
+            "{kind_label} {i} · ({:.1}, {:.1}, {:.1}) ×{:.0}",
             light.position.x,
             light.position.y,
             light.position.z,

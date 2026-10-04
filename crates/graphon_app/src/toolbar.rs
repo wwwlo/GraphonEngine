@@ -74,14 +74,21 @@ fn create_menu_ui(
         session.add_camera(world, at);
         ui.close();
     }
-    if ui
-        .button("Свет")
-        .on_hover_text("Точечный огонь, 1.8 м над землёй")
-        .clicked()
-    {
-        session.add_light(world, at);
-        ui.close();
-    }
+    // Свет (36c): два типа — точечный и прожектор (конус вниз).
+    ui.menu_button("Свет", |ui| {
+        if ui.button("Точечный").clicked() {
+            session.add_light(world, at);
+            ui.close();
+        }
+        if ui
+            .button("Прожектор")
+            .on_hover_text("Конус света, ось по умолчанию вниз")
+            .clicked()
+        {
+            session.add_spot_light(world, at);
+            ui.close();
+        }
+    });
     if ui.button("Декаль").clicked() {
         session.add_decal(world, at);
         ui.close();
