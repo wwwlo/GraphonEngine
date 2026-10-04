@@ -178,7 +178,14 @@ pub struct AudioSystem {
     applied: Option<AudioSettings>,
     /// Превью Content Browser: (ключ, источник); новый запрос гасит прежний.
     preview: Option<(String, ffi::ALuint)>,
+    /// One-shot источники поведений (37b): (метка, AL-источник); сами
+    /// удаляются по AL_STOPPED в очередном кадре.
+    oneshots: Vec<(String, ffi::ALuint)>,
 }
+
+/// Одновременных one-shot не больше: при переполнении гасятся самые старые
+/// (шторм «PlaySound каждый кадр» не должен выесть все AL-источники).
+pub const MAX_ONESHOTS: usize = 24;
 
 impl AudioSystem {
     /// Открытие устройства. Ни при каком исходе не паникует: отсутствие
@@ -225,6 +232,7 @@ impl AudioSystem {
             fx,
             applied: None,
             preview: None,
+            oneshots: Vec::new(),
         }
     }
 
@@ -281,6 +289,7 @@ impl AudioSystem {
         }
         self.sync_emitters(&api, frame);
         self.retire_preview(&api);
+        self.retire_oneshots(&api);
     }
 
     /// Превью Content Browser (11d): клик по тайлу — играть; повторный клик
@@ -323,6 +332,56 @@ impl AudioSystem {
                 }
             }
         }
+    }
+
+    /// One-shot звук поведений (37b): transient-источник в точке сущности,
+    /// играет буфер целиком и удаляется сам (sync_emitters его не трогает —
+    /// ключи не пересекаются с эмиттерами). Без устройства — no-op.
+    pub fn play_oneshot(&mut self, buffer_key: &str, pos: glam::Vec3, gain: f32, pitch: f32) {
+        if self.device.is_none() {
+            return;
+        }
+        let Ok(api) = ffi::api() else { return };
+        // Шторм одноразовых звуков гасим по счету: старейший — стоп/удаление.
+        while self.oneshots.len() >= MAX_ONESHOTS {
+            if let Some(src) = self.oneshots.first().map(|(_, s)| *s) {
+                unsafe {
+                    (api.alSourceStop)(src);
+                    (api.alSourcei)(src, consts::AL_BUFFER, 0);
+                    (api.alDeleteSources)(1, &src);
+                }
+                self.oneshots.remove(0);
+            }
+        }
+        let Some(buf) = self.buffer_for(buffer_key) else { return };
+        let mut src = 0u32;
+        unsafe {
+            (api.alGenSources)(1, &mut src);
+            (api.alSourcei)(src, consts::AL_BUFFER, buf as ffi::ALint);
+            (api.alSourcef)(src, consts::AL_GAIN, gain.max(0.0));
+            (api.alSourcef)(src, consts::AL_PITCH, pitch.max(0.01));
+            (api.alSource3f)(src, consts::AL_POSITION, pos.x, pos.y, pos.z);
+            (api.alSourcePlay)(src);
+        }
+        self.oneshots.push((buffer_key.to_string(), src));
+    }
+
+    /// Отработавшие one-shot удаляются в очередном кадре (AL_STOPPED).
+    fn retire_oneshots(&mut self, api: &ffi::Api) {
+        let mut alive = Vec::with_capacity(self.oneshots.len());
+        for (key, src) in self.oneshots.drain(..) {
+            let mut state: ffi::ALint = 0;
+            unsafe { (api.alGetSourcei)(src, consts::AL_SOURCE_STATE, &mut state) };
+            if state == consts::AL_STOPPED {
+                unsafe {
+                    (api.alSourcei)(src, consts::AL_BUFFER, 0);
+                    (api.alDeleteSources)(1, &src);
+                }
+            } else {
+                alive.push((key, src));
+            }
+        }
+        self.oneshots = alive;
     }
 
     /// Применение настроек к эффект-слотам (реверб-пресет + wet, эхо).
@@ -633,6 +692,13 @@ impl Drop for AudioSystem {
             }
         }
         self.sources.clear();
+        for (_, src) in self.oneshots.drain(..) {
+            unsafe {
+                (api.alSourceStop)(src);
+                (api.alSourcei)(src, consts::AL_BUFFER, 0);
+                (api.alDeleteSources)(1, &src);
+            }
+        }
         for (_, buf) in self.buffers.values() {
             unsafe { (api.alDeleteBuffers)(1, buf) };
         }
@@ -797,6 +863,17 @@ mod tests {
     /// эмиттера убирает источник. Один тест, не параллелится сам с собой —
     /// два конкурентных контекста на WASAPI дают ALC_INVALID_CONTEXT.
     /// `cargo test -p graphon_audio --lib -- --ignored --nocapture`
+    /// One-shot (37b): без устройства — no-op без паники (headless-ветка).
+    #[test]
+    fn oneshot_without_device_is_noop() {
+        let mut sys = AudioSystem::new();
+        if sys.is_available() {
+            return; // с устройством headless-ветка не проверяется
+        }
+        sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0);
+        assert!(!sys.is_available());
+    }
+
     #[test]
     #[ignore = "требует аудиоустройства"]
     fn emitter_smoke() {
@@ -838,5 +915,22 @@ mod tests {
         frame.emitters.clear();
         sys.update(&frame);
         assert!(!sys.sources.contains_key("тест"), "источник удалён");
+
+        // One-shot (37b): играет и сам удаляется в очередном кадре.
+        sys.play_oneshot("procedural:ping", Vec3::ONE, 1.0, 1.0);
+        assert_eq!(sys.oneshots.len(), 1, "one-shot заведён");
+        sys.update(&frame);
+        let mut state: i32 = 0;
+        unsafe { (api.alGetSourcei)(sys.oneshots[0].1, consts::AL_SOURCE_STATE, &mut state) };
+        assert_eq!(state, consts::AL_PLAYING, "one-shot играет");
+        // Дождаться конца буфера (пинг короткий) и retire в очередном кадре.
+        for _ in 0..120 {
+            sys.update(&frame);
+            if sys.oneshots.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(sys.oneshots.is_empty(), "отработавший one-shot удалён");
     }
 }

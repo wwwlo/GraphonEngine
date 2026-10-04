@@ -396,6 +396,33 @@ pub struct ParticlesNode {
     pub params: crate::particles::ParticleParams,
 }
 
+/// Одноразовый звук поведений (37b): запрос в очередь мира; главный
+/// цикл дренирует её в AudioSystem::play_oneshot после update.
+#[derive(Clone, Debug)]
+pub struct PlaySoundRequest {
+    /// Ключ буфера в библиотеке («assets/sounds/x.wav», «procedural:ping»).
+    pub buffer: String,
+    pub pos: Vec3,
+    pub gain: f32,
+    pub pitch: f32,
+}
+
+/// Луп-звук поведений (37b): рантайм-only, в .ges не пишется и в снимок
+/// Play не входит. Позиция каждый кадр берётся у живого хозяина в
+/// audio_frame — умерший хозяин выбрасывает источник (sync_emitters
+/// аудиосистемы погасит его автоматически).
+#[derive(Clone, Debug)]
+pub struct BgSound {
+    /// Стабильный ключ источника «bg:<id сущности>:<нода>».
+    pub name: String,
+    /// Ключ буфера в библиотеке.
+    pub buffer: String,
+    /// Сущность-хозяин (id): позиция источника и цель SetVolume/StopSound.
+    pub owner: u64,
+    pub gain: f32,
+    pub pitch: f32,
+}
+
 /// Аниматор скин-объекта (этап 13d, слои — этап 31a): слоёный контроллер
 /// клипов для одного инстанса. Плейбек — состояние времени, не авторские
 /// данные: в undo и сохранение сцены не входит (как pulse у огней).
@@ -432,6 +459,11 @@ pub struct World {
     pub audio_buffers: Arc<graphon_audio::AudioLibrary>,
     /// Эмиттеры звука (этап 11b): что звучит и где.
     pub emitters: Vec<AudioEmitter>,
+    /// Луп-звуки поведений (37b): рантайм-only, гасятся в stop_play.
+    pub bg_sounds: Vec<BgSound>,
+    /// Очередь one-shot звуков поведений (37b): дренирует main после
+    /// world.update (в AudioSystem::play_oneshot).
+    pub play_sound_requests: Vec<PlaySoundRequest>,
     /// Партикл-системы (этап 17): авторские ноды; пулы симуляции — в
     /// `particle_sim` (кадр снапшота — `particle_frame`). Симуляция и
     /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
@@ -1715,6 +1747,47 @@ mod tests {
             .join("assets/meshes/crystal.gltf");
         assert_eq!(crate::gltf::resolve_asset_path(abs.to_str().unwrap()), abs);
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// Звук поведений (37b): луп — upsert по ключу, громкость, стоп;
+    /// audio_frame включает луп эмиттером с позицией живого хозяина;
+    /// one-shot копится в очереди и выносится дренированием.
+    #[test]
+    fn bg_sound_lifecycle_and_audio_frame() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let hopper = 9u64; // прыгун демо-сцены
+        // Upsert: повторный exec не плодит источников.
+        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.5, 1.0);
+        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.8, 1.2);
+        assert_eq!(world.bg_sounds.len(), 1, "upsert по ключу");
+        assert_eq!((world.bg_sounds[0].gain, world.bg_sounds[0].pitch), (0.8, 1.2));
+
+        // audio_frame: луп — эмиттер кадра на позиции хозяина.
+        let frame = world.audio_frame();
+        let src = frame.emitters.iter().find(|e| e.name == "bg:9:5").expect("луп в кадре");
+        assert_eq!(src.buffer, "procedural:hum");
+        assert!(src.looping, "луп зациклен");
+        assert_eq!(src.pos, world.bg_self_pos(hopper).unwrap(), "позиция хозяина");
+
+        // Громкость и стоп — только своя сущность.
+        world.bg_set_sound_volume(hopper, 0.1);
+        assert_eq!(world.bg_sounds[0].gain, 0.1);
+        world.bg_play_sound_loop(hopper + 1, "bg:10:1", "procedural:ping", 1.0, 1.0);
+        world.bg_stop_sound_loops(hopper);
+        assert_eq!(world.bg_sounds.len(), 1, "чужой луп жив");
+        assert_eq!(world.bg_sounds[0].owner, hopper + 1);
+
+        // One-shot: очередь, дрен как в main.rs.
+        world.bg_play_sound(hopper, "procedural:ping", 1.0, 1.0);
+        assert_eq!(world.play_sound_requests.len(), 1);
+        let req = world.play_sound_requests.drain(..).next().unwrap();
+        assert_eq!(req.buffer, "procedural:ping");
+        assert_eq!(req.pos, world.bg_self_pos(hopper).unwrap());
+
+        // Умерший хозяин: emitter-кадра нет (sync погасит источник).
+        world.bg_sounds[0].owner = 999_999;
+        let frame = world.audio_frame();
+        assert!(!frame.emitters.iter().any(|e| e.name == "bg:10:1"), "мёртвый хозяин выкинут");
     }
 
     /// Аудио-слушатель (этап 11a): forward из view-матрицы совпадает с

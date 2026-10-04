@@ -104,7 +104,7 @@ impl World {
             // стабильность обеспечивают приведённые значения.
             settings: self.audio.clone().clamped(),
             library: Arc::clone(&self.audio_buffers),
-            emitters: Vec::with_capacity(self.emitters.len()),
+            emitters: Vec::with_capacity(self.emitters.len() + self.bg_sounds.len()),
         };
         // Эмиттеры: позиция хозяина (мировая матрица, колонка переноса) или
         // собственная. Хозяин не найден (удалён) — своя pos.
@@ -128,6 +128,25 @@ impl World {
                 }
             })
             .collect();
+        // Лупы поведений (37b): позиция живого хозяина каждый кадр; у
+        // умершего хозяина emitter-кадра нет — sync_emitters погасит
+        // источник сам. Дефолтные сенды — как EmitterFrame::neutral.
+        for s in &self.bg_sounds {
+            let Some(pos) = self.bg_self_pos(s.owner) else { continue };
+            frame.emitters.push(graphon_audio::EmitterFrame {
+                name: s.name.clone(),
+                buffer: s.buffer.clone(),
+                pos,
+                gain: s.gain,
+                pitch: s.pitch,
+                looping: true,
+                reference_distance: 1.0,
+                max_distance: 100.0,
+                send_reverb: 0.7,
+                send_echo: 0.0,
+                occlusion: 0.0,
+            });
+        }
         frame
     }
 

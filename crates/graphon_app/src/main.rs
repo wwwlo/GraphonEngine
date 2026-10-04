@@ -473,6 +473,11 @@ impl App {
 
         // Звук: слушатель = камера этого же кадра (extract ниже), эмиттеры —
         // этап 11b. Отсутствие устройства уже учтено внутри (холостой режим).
+        // One-shot поведений (37b): очередь мира дренируется здесь же —
+        // play_oneshot до update ставит источники в позицию текущего кадра.
+        for req in self.world.play_sound_requests.drain(..) {
+            self.audio.play_oneshot(&req.buffer, req.pos, req.gain, req.pitch);
+        }
         self.audio.update(&self.world.audio_frame());
 
         // Параметры проекции — текущий источник вида (35c: просмотр через

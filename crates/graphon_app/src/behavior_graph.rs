@@ -205,6 +205,17 @@ pub enum BgNodeKind {
     SetLookTarget,
     /// Цель two-bone IK своей сущности (цепочки из sidecar `ik:`, 32b).
     SetIkTarget,
+    /// Одноразовый звук в точке сущности (37b): буфер — параметр ноды
+    /// (ключ библиотеки), громкость/питч — пины.
+    PlaySound { buffer: String },
+    /// Луп-звук сущности (37b): источник «bg:<сущность>:<нода>» звучит,
+    /// пока нода не погашена StopSound/выходом из Play; позиция следует
+    /// за сущностью.
+    PlaySoundLoop { buffer: String },
+    /// Погасить все луп-звуки своей сущности (37b).
+    StopSound,
+    /// Громкость всех луп-звуков своей сущности (37b).
+    SetVolume,
 
     // ── Данные ──
     ConstantScalar { value: f32 },
@@ -301,6 +312,10 @@ impl BgNodeKind {
             BgNodeKind::SetAimTarget => "Цель прицела",
             BgNodeKind::SetLookTarget => "Цель взгляда",
             BgNodeKind::SetIkTarget => "Цель IK",
+            BgNodeKind::PlaySound { .. } => "Звук: один раз",
+            BgNodeKind::PlaySoundLoop { .. } => "Звук: луп",
+            BgNodeKind::StopSound => "Звук: стоп",
+            BgNodeKind::SetVolume => "Звук: громкость",
             BgNodeKind::ConstantScalar { .. } => "Число",
             BgNodeKind::ConstantBool { .. } => "Истина/ложь",
             BgNodeKind::ConstantVec3 { .. } => "Вектор",
@@ -369,6 +384,16 @@ impl BgNodeKind {
             data_in("слой", BgValue::F32(0.0)),
             data_in("фейд", BgValue::F32(0.3)),
             data_in("цель", BgValue::Entity(0)),
+        ];
+        const PLAY_SOUND: &[BgPort] = &[
+            EXEC_IN,
+            data_in("громкость", BgValue::F32(1.0)),
+            data_in("питч", BgValue::F32(1.0)),
+        ];
+        const STOP_SOUND: &[BgPort] = &[EXEC_IN];
+        const SET_VOLUME: &[BgPort] = &[
+            EXEC_IN,
+            data_in("громкость", BgValue::F32(1.0)),
         ];
         const STOP_ANIM: &[BgPort] = &[
             EXEC_IN,
@@ -469,6 +494,9 @@ impl BgNodeKind {
             BgNodeKind::SetRootMotion => ROOT_MOTION,
             BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
             | BgNodeKind::SetIkTarget => TARGET_PORTS,
+            BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. } => PLAY_SOUND,
+            BgNodeKind::StopSound => STOP_SOUND,
+            BgNodeKind::SetVolume => SET_VOLUME,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
             | BgNodeKind::ConstantVec3 { .. } | BgNodeKind::ConstantEntity { .. }
             | BgNodeKind::GetVar { .. } | BgNodeKind::GetVarVec3 { .. }
@@ -530,7 +558,9 @@ impl BgNodeKind {
             | BgNodeKind::SetLayerWeight
             | BgNodeKind::SetRootMotion
             | BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
-            | BgNodeKind::SetIkTarget => NEXT,
+            | BgNodeKind::SetIkTarget
+            | BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. }
+            | BgNodeKind::StopSound | BgNodeKind::SetVolume => NEXT,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::GetVar { .. }
             | BgNodeKind::DeltaTime | BgNodeKind::Time => F32_VAL,
             BgNodeKind::ConstantBool { .. } => BOOL_VAL,
@@ -1306,6 +1336,30 @@ fn exec_node(
             let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
             world
                 .bg_set_ik_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
+            next!();
+        }
+        BgNodeKind::PlaySound { buffer } => {
+            let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let pitch = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
+            world.bg_play_sound(self_id, buffer, gain, pitch);
+            next!();
+        }
+        BgNodeKind::PlaySoundLoop { buffer } => {
+            let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let pitch = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
+            // Ключ источника стабилен: (сущность, нода) — повторный exec
+            // обновляет громкость/питч, не плодя источников.
+            let key = format!("bg:{self_id}:{node_id}");
+            world.bg_play_sound_loop(self_id, &key, buffer, gain, pitch);
+            next!();
+        }
+        BgNodeKind::StopSound => {
+            world.bg_stop_sound_loops(self_id);
+            next!();
+        }
+        BgNodeKind::SetVolume => {
+            let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
+            world.bg_set_sound_volume(self_id, gain);
             next!();
         }
     }
@@ -2091,6 +2145,40 @@ mod tests {
     ) {
         let ctx = BgCtx { dt, play_time: t, input, events };
         tick(world, id, plan, rt, &ctx);
+    }
+
+    /// Звуковые ноды (37b): round-trip через .geb бит-в-бит, граф
+    /// компилируется, кебаб-имена устойчивы.
+    #[test]
+    fn sound_nodes_round_trip_and_compile() {
+        let mut g = BehaviorGraph::new("озвучка");
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnStart },
+            BgNode {
+                id: 2,
+                pos: [160.0, 0.0],
+                kind: BgNodeKind::PlaySound { buffer: "assets/sounds/step.wav".into() },
+            },
+            BgNode {
+                id: 3,
+                pos: [160.0, 160.0],
+                kind: BgNodeKind::PlaySoundLoop { buffer: "procedural:hum".into() },
+            },
+            BgNode { id: 4, pos: [320.0, 160.0], kind: BgNodeKind::SetVolume },
+            BgNode { id: 5, pos: [480.0, 160.0], kind: BgNodeKind::StopSound },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 1, from_port: 0, to_node: 3, to_port: 0 },
+            BgEdge { from_node: 3, from_port: 0, to_node: 4, to_port: 0 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 5, to_port: 0 },
+        ];
+        assert!(g.compile().is_ok(), "граф звука компилируется");
+        let text = g.to_geb_string().unwrap();
+        assert!(text.contains("kind: play-sound"), "кебаб-имя one-shot: {text}");
+        assert!(text.contains("kind: play-sound-loop"), "кебаб-имя лупа");
+        let back = BehaviorGraph::from_geb_str(&text).unwrap();
+        assert_eq!(back, g, "ноды звука бит-в-бит");
     }
 
     /// OnUpdate → Translate: действие тикает каждый кадр, дельта из константы.

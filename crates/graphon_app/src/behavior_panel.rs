@@ -179,6 +179,8 @@ struct Events {
 /// Вьюер snarl: пины из портовой таблицы, палитра в контекстном меню.
 struct GraphViewer<'a> {
     events: &'a mut Events,
+    /// Ключи библиотеки звука на кадр (комбо звуковых нод, 37b).
+    buffers: Vec<String>,
 }
 
 impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
@@ -222,6 +224,8 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
             BgNodeKind::OnKey { .. }
                 | BgNodeKind::Delay { .. }
                 | BgNodeKind::SpawnObject { .. }
+                | BgNodeKind::PlaySound { .. }
+                | BgNodeKind::PlaySoundLoop { .. }
                 | BgNodeKind::SetVar { .. }
                 | BgNodeKind::GetVar { .. }
                 | BgNodeKind::Log { .. }
@@ -270,6 +274,23 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         egui::TextEdit::singleline(mesh).hint_text("procedural:cube"),
                     );
                     changed = true; // ввод пути — посимвольно; снапшоты схлопнутся
+                }
+                BgNodeKind::PlaySound { buffer } | BgNodeKind::PlaySoundLoop { buffer } => {
+                    // Комбо по библиотеке мира + ручной ввод (procedural:*,
+                    // свежий импорт, которого ещё нет в списке).
+                    egui::ComboBox::from_id_salt(("bg_buffer", node_id))
+                        .selected_text(buffer.as_str())
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            for key in &self.buffers {
+                                ui.selectable_value(buffer, key.clone(), key);
+                            }
+                        });
+                    ui.add_sized(
+                        [160.0, 18.0],
+                        egui::TextEdit::singleline(buffer).hint_text("assets/sounds/x.wav"),
+                    );
+                    changed = true; // ввод — посимвольно; снапшоты схлопнутся
                 }
                 BgNodeKind::SetVar { var } | BgNodeKind::GetVar { var } => {
                     ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(var).hint_text("имя"));
@@ -411,6 +432,10 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetAimTarget,
                 BgNodeKind::SetLookTarget,
                 BgNodeKind::SetIkTarget,
+                BgNodeKind::PlaySound { buffer: "procedural:ping".to_string() },
+                BgNodeKind::PlaySoundLoop { buffer: "procedural:hum".to_string() },
+                BgNodeKind::StopSound,
+                BgNodeKind::SetVolume,
                 BgNodeKind::SetVar { var: String::new() },
                 BgNodeKind::SetVarVec3 { var: String::new() },
                 BgNodeKind::Log { text: String::new() },
@@ -557,9 +582,10 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
     let mut changed = false;
     let mut save_requested = false;
 
+    let buffers = collect_buffer_keys(world);
     let dock_rect = if docked {
         crate::editor::docked_window_ui(&BEHAVIOR_SPEC, ui, true, true, |ui| {
-            body_ui(ui, panel, &mut changed, &mut save_requested)
+            body_ui(ui, panel, &mut changed, &mut save_requested, buffers.clone())
         })
     } else {
         let out = crate::editor::floating_window_ui(
@@ -568,7 +594,7 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
             open,
             false,
             format!("{} — {}", crate::editor::WIN_BEHAVIOR, panel.name),
-            |ui| body_ui(ui, panel, &mut changed, &mut save_requested),
+            |ui| body_ui(ui, panel, &mut changed, &mut save_requested, buffers.clone()),
         );
         open = out.open;
         if out.pin_dock_clicked {
@@ -602,6 +628,7 @@ fn body_ui(
     panel: &mut PanelState,
     changed: &mut bool,
     save_requested: &mut bool,
+    buffers: Vec<String>,
 ) {
     ui.horizontal(|ui| {
         ui.label("Имя:");
@@ -658,11 +685,18 @@ fn body_ui(
     }
     let style = SnarlStyle::default();
     let mut events = Events::default();
-    let mut viewer = GraphViewer { events: &mut events };
+    let mut viewer = GraphViewer { events: &mut events, buffers };
     panel.snarl.show(&mut viewer, &style, "behavior_graph", ui);
     if events.changed {
         *changed = true;
     }
+}
+
+/// Ключи библиотеки звука мира для комбо звуковых нод (37b).
+fn collect_buffer_keys(world: &World) -> Vec<String> {
+    (0..world.audio_buffers.len())
+        .map(|i| world.audio_buffers.asset(i).name.clone())
+        .collect()
 }
 
 #[cfg(test)]

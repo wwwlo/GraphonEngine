@@ -395,6 +395,10 @@ impl World {
         self.physics_accum = 0.0;
         self.play_bg.clear();
         self.play_events.clear();
+        // Звук поведений (37b): лупы гасятся исчезновением из кадра,
+        // несыгранные one-shot более не актуальны.
+        self.bg_sounds.clear();
+        self.play_sound_requests.clear();
         log::info!("play: стоп (восстановление из снимка — редактор)");
     }
 
@@ -622,6 +626,58 @@ impl World {
     // окна «Анимация», слой — 0 (база)..3; без аниматора — no-op ────
 
     /// Играть клип на слое аниматора сущности.
+    /// One-shot звук в точке сущности (37b): запрос уходит в очередь
+    /// мира, main дренит её в AudioSystem::play_oneshot после update.
+    pub(crate) fn bg_play_sound(&mut self, id: u64, buffer: &str, gain: f32, pitch: f32) {
+        let pos = self.bg_self_pos(id).unwrap_or(Vec3::ZERO);
+        self.play_sound_requests.push(PlaySoundRequest {
+            buffer: buffer.to_string(),
+            pos,
+            gain: gain.max(0.0),
+            pitch: pitch.max(0.01),
+        });
+    }
+
+    /// Луп-звук сущности (37b): upsert по ключу (сущность, нода).
+    /// Повторный exec обновляет громкость/питч; смена буфера пересоздаёт
+    /// запись — sync_emitters погасит старый источник и создаст новый.
+    pub(crate) fn bg_play_sound_loop(
+        &mut self,
+        id: u64,
+        key: &str,
+        buffer: &str,
+        gain: f32,
+        pitch: f32,
+    ) {
+        if let Some(s) = self.bg_sounds.iter_mut().find(|s| s.name == key) {
+            if s.buffer != buffer {
+                s.buffer = buffer.to_string();
+            }
+            s.gain = gain.max(0.0);
+            s.pitch = pitch.max(0.01);
+            return;
+        }
+        self.bg_sounds.push(BgSound {
+            name: key.to_string(),
+            buffer: buffer.to_string(),
+            owner: id,
+            gain: gain.max(0.0),
+            pitch: pitch.max(0.01),
+        });
+    }
+
+    /// Погасить все луп-звуки сущности (37b) — StopSound своей ноды/графа.
+    pub(crate) fn bg_stop_sound_loops(&mut self, id: u64) {
+        self.bg_sounds.retain(|s| s.owner != id);
+    }
+
+    /// Громкость всех луп-звуков сущности (37b) — SetVolume.
+    pub(crate) fn bg_set_sound_volume(&mut self, id: u64, gain: f32) {
+        for s in self.bg_sounds.iter_mut().filter(|s| s.owner == id) {
+            s.gain = gain.max(0.0);
+        }
+    }
+
     pub(crate) fn bg_play_anim(&mut self, id: u64, clip: usize, layer: usize, fade: f32) {
         let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
         let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };

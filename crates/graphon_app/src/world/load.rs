@@ -243,6 +243,8 @@ impl World {
             play_events: Vec::new(),
             play_cam: PlayCamera { pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
             emitters: scene.to_audio_emitters(),
+            bg_sounds: Vec::new(),
+            play_sound_requests: Vec::new(),
             particles_enabled: true,
             particles: scene.to_particles(),
             particle_sim: crate::particles::ParticleSimulator::default(),
