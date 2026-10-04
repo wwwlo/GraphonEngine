@@ -13,8 +13,8 @@ use graphon_render::shader_graph::{
     self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgPortVal, SgType, ShaderGraph,
 };
 
-use crate::editor::EditorSession;
 use crate::editor::windows::{DockSide, DockSpec};
+use crate::editor::EditorSession;
 use crate::world::World;
 
 const SHADER_SPEC: DockSpec = DockSpec {
@@ -109,15 +109,22 @@ impl PanelState {
     fn load_from(&mut self, g: ShaderGraph, rel: &str) {
         self.snarl = Snarl::new();
         for n in &g.nodes {
-            self.snarl.insert_node(egui::Pos2::new(n.pos[0], n.pos[1]), n.clone());
+            self.snarl
+                .insert_node(egui::Pos2::new(n.pos[0], n.pos[1]), n.clone());
         }
         for e in &g.edges {
             let from = match g.nodes.iter().position(|n| n.id == e.from_node) {
-                Some(i) => OutPinId { node: egui_snarl::NodeId(i), output: e.from_port as usize },
+                Some(i) => OutPinId {
+                    node: egui_snarl::NodeId(i),
+                    output: e.from_port as usize,
+                },
                 None => continue,
             };
             let to = match g.nodes.iter().position(|n| n.id == e.to_node) {
-                Some(i) => InPinId { node: egui_snarl::NodeId(i), input: e.to_port as usize },
+                Some(i) => InPinId {
+                    node: egui_snarl::NodeId(i),
+                    input: e.to_port as usize,
+                },
                 None => continue,
             };
             self.snarl.connect(from, to);
@@ -136,7 +143,12 @@ impl PanelState {
         let mut nodes: Vec<SgNode> = Vec::new();
         for (idx, (pos, n)) in self.snarl.nodes_pos().enumerate() {
             let _ = idx;
-            nodes.push(SgNode { id: n.id, pos: [pos.x, pos.y], kind: n.kind.clone(), defaults: n.defaults.clone() });
+            nodes.push(SgNode {
+                id: n.id,
+                pos: [pos.x, pos.y],
+                kind: n.kind.clone(),
+                defaults: n.defaults.clone(),
+            });
         }
         let mut edges: Vec<shader_graph::SgEdge> = Vec::new();
         for (from, to) in self.snarl.wires() {
@@ -190,13 +202,20 @@ impl PanelState {
     pub fn save(&self, world: &mut World) -> Result<String, String> {
         let g = self.model();
         let text = g.to_gsg_string().map_err(|e| e.to_string())?;
+        let is_fn = rel_sfx(self.loaded.as_deref()) == "gsf";
         let rel = match self.loaded.as_deref() {
             Some(rel) if !rel.is_empty() => rel.to_string(),
             _ => {
                 let safe: String = self
                     .name
                     .chars()
-                    .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                    .map(|c| {
+                        if c.is_alphanumeric() || c == '_' || c == '-' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
                     .collect();
                 format!("shader_graphs/{safe}.gsg")
             }
@@ -206,9 +225,18 @@ impl PanelState {
             std::fs::create_dir_all(dir).map_err(|e| format!("каталог: {e}"))?;
         }
         std::fs::write(&path, &text).map_err(|e| format!("запись: {e}"))?;
-        world.load_shader_graph(&rel)?;
+        if is_fn {
+            world.load_shader_function(&rel)?;
+        } else {
+            world.load_shader_graph(&rel)?;
+        }
         Ok(rel)
     }
+}
+
+/// Расширение rel-пути графа (SG19b): .gsf — функция.
+fn rel_sfx(rel: Option<&str>) -> &str {
+    rel.and_then(|r| r.rsplit('.').next()).unwrap_or("")
 }
 
 /// Экспорт сгенерированного WGSL (SG14c): рядом с .gsg появляется
@@ -262,10 +290,18 @@ fn out_type(node: &SgNode, port: u32) -> SgType {
         SgNodeKind::ConstantColor { .. } => SgType::Vec3,
         SgNodeKind::ConstantVec2 { .. } => SgType::Vec2,
         // Ширина выхода свизла = длина маски (валидность — на кодогене).
-        SgNodeKind::Swizzle { mask } => {
-            SgType::from_width(mask.chars().filter(|c| c.is_ascii_alphabetic()).count().max(1))
-        }
-        _ => node.kind.outputs().get(port as usize).copied().unwrap_or(SgType::Scalar),
+        SgNodeKind::Swizzle { mask } => SgType::from_width(
+            mask.chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .count()
+                .max(1),
+        ),
+        _ => node
+            .kind
+            .outputs()
+            .get(port as usize)
+            .copied()
+            .unwrap_or(SgType::Scalar),
     }
 }
 
@@ -355,16 +391,28 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         node.kind.output_count()
     }
 
-    fn show_input(&mut self, pin: &InPin, ui: &mut egui::Ui, snarl: &mut Snarl<SgNode>) -> impl SnarlPin + 'static {
+    fn show_input(
+        &mut self,
+        pin: &InPin,
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<SgNode>,
+    ) -> impl SnarlPin + 'static {
         let node_kind = snarl.get_node(pin.id.node).map(|n| n.kind.clone());
-        let port = node_kind.as_ref().and_then(|k| k.inputs().get(pin.id.input as usize).cloned());
+        let port = node_kind
+            .as_ref()
+            .and_then(|k| k.inputs().get(pin.id.input as usize).cloned());
         let ty = port.as_ref().map(|p| p.ty).unwrap_or(SgType::Scalar);
         let name = port.map(|p| p.name).unwrap_or_else(|| "?".to_string());
         ui.label(egui::RichText::new(name).small());
         pin_info(ty)
     }
 
-    fn show_output(&mut self, pin: &OutPin, ui: &mut egui::Ui, snarl: &mut Snarl<SgNode>) -> impl SnarlPin + 'static {
+    fn show_output(
+        &mut self,
+        pin: &OutPin,
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<SgNode>,
+    ) -> impl SnarlPin + 'static {
         let (name, ty) = match snarl.get_node(pin.id.node) {
             Some(node) => (
                 match node.kind {
@@ -402,8 +450,17 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         )
     }
 
-    fn show_body(&mut self, node_id: egui_snarl::NodeId, _inputs: &[InPin], _outputs: &[OutPin], ui: &mut egui::Ui, snarl: &mut Snarl<SgNode>) {
-        let Some(node) = snarl.get_node_mut(node_id) else { return };
+    fn show_body(
+        &mut self,
+        node_id: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<SgNode>,
+    ) {
+        let Some(node) = snarl.get_node_mut(node_id) else {
+            return;
+        };
         match &mut node.kind {
             SgNodeKind::ConstantScalar { value } => {
                 ui.add(egui::DragValue::new(value).speed(0.05));
@@ -428,8 +485,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
                 );
                 let key = path.trim();
-                let found =
-                    key.is_empty() || self.textures.iter().any(|n| n == key);
+                let found = key.is_empty() || self.textures.iter().any(|n| n == key);
                 if !found {
                     ui.colored_label(
                         egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
@@ -459,7 +515,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 // Маска свизла (SG13c): 1–4 символа xyzw; каждый индекс
                 // обязан быть в пределах ширины входа — это кодоген знает
                 // точнее, здесь только форма.
-                ui.add_sized([72.0, 18.0], egui::TextEdit::singleline(mask).hint_text("xyz"));
+                ui.add_sized(
+                    [72.0, 18.0],
+                    egui::TextEdit::singleline(mask).hint_text("xyz"),
+                );
                 let ok = !mask.is_empty()
                     && mask.chars().count() <= 4
                     && mask.chars().all(|c| matches!(c, 'x' | 'y' | 'z' | 'w'));
@@ -582,7 +641,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         ui.menu_button("Текстуры и экран", |ui| {
             for k in [
                 SgNodeKind::SampleTexture,
-                SgNodeKind::ConstantTexture { path: String::new() },
+                SgNodeKind::ConstantTexture {
+                    path: String::new(),
+                },
                 SgNodeKind::SampleNormal,
                 SgNodeKind::SceneColor,
                 SgNodeKind::SampleTextureLevel,
@@ -713,7 +774,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::CombineVec2,
                 SgNodeKind::CombineVec3,
                 SgNodeKind::CombineVec4,
-                SgNodeKind::Swizzle { mask: "xyz".to_string() },
+                SgNodeKind::Swizzle {
+                    mask: "xyz".to_string(),
+                },
                 SgNodeKind::Dpdx,
                 SgNodeKind::Dpdy,
                 SgNodeKind::Fwidth,
@@ -727,7 +790,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         ui.menu_button("Константы", |ui| {
             for k in [
                 SgNodeKind::ConstantScalar { value: 0.5 },
-                SgNodeKind::ConstantColor { value: [1.0, 1.0, 1.0] },
+                SgNodeKind::ConstantColor {
+                    value: [1.0, 1.0, 1.0],
+                },
                 SgNodeKind::ConstantVec2 { value: [0.0, 0.0] },
             ] {
                 if let Some(k) = pick(ui, k) {
@@ -762,6 +827,37 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 spawn = Some(k);
             }
         });
+        // Функции .gsf (SG19b): вход/выход — в редакторе функции,
+        // вызов — в surface-графах (сигнатура — в «Детали»).
+        ui.menu_button("Функции .gsf", |ui| {
+            if panel_kind == SgKind::Function {
+                if ui.button("Вход функции").clicked() {
+                    spawn = Some(SgNodeKind::FunctionInput {
+                        name: "arg".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    });
+                }
+                if ui.button("Функция (выход)").clicked() {
+                    spawn = Some(SgNodeKind::FunctionOutput {
+                        outputs: vec![shader_graph::SgFnPin {
+                            name: "out".into(),
+                            ty: "vec3f".into(),
+                            default: String::new(),
+                        }],
+                    });
+                }
+            } else if panel_kind == SgKind::Surface && ui.button("Вызов функции").clicked()
+            {
+                spawn = Some(SgNodeKind::FunctionCall {
+                    name: String::new(),
+                    uid: 0,
+                    path: String::new(),
+                    args: Vec::new(),
+                    rets: Vec::new(),
+                });
+            }
+        });
         // Параметры (SG8): по ноде на объявленное имя — тип из значения.
         // Переключатели — по статическим параметрам (SG11b).
         let statics: Vec<&shader_graph::SgParam> =
@@ -769,7 +865,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         if !statics.is_empty() {
             ui.menu_button("Переключатели", |ui| {
                 for p in statics {
-                    let k = SgNodeKind::StaticSwitch { name: p.name.clone() };
+                    let k = SgNodeKind::StaticSwitch {
+                        name: p.name.clone(),
+                    };
                     if let Some(k) = pick(ui, k) {
                         spawn = Some(k);
                     }
@@ -782,15 +880,15 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             }
             for p in self.params {
                 let k = match p.default {
-                    shader_graph::SgParamValue::Scalar(_) => {
-                        SgNodeKind::ParamScalar { name: p.name.clone() }
-                    }
-                    shader_graph::SgParamValue::Color(_) => {
-                        SgNodeKind::ParamColor { name: p.name.clone() }
-                    }
-                    shader_graph::SgParamValue::Texture(_) => {
-                        SgNodeKind::ParamTexture { name: p.name.clone() }
-                    }
+                    shader_graph::SgParamValue::Scalar(_) => SgNodeKind::ParamScalar {
+                        name: p.name.clone(),
+                    },
+                    shader_graph::SgParamValue::Color(_) => SgNodeKind::ParamColor {
+                        name: p.name.clone(),
+                    },
+                    shader_graph::SgParamValue::Texture(_) => SgNodeKind::ParamTexture {
+                        name: p.name.clone(),
+                    },
                 };
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -806,7 +904,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             SgKind::Post => &[SgNodeKind::PostOutput],
             SgKind::Compute => &[SgNodeKind::ComputeOutput],
             // Функция (SG19): выход в палитре — «Функция (выход)».
-            SgKind::Function => &[SgNodeKind::FunctionOutput { outputs: Vec::new() }],
+            SgKind::Function => &[SgNodeKind::FunctionOutput {
+                outputs: Vec::new(),
+            }],
         };
         for k in out_kinds {
             if let Some(x) = pick(ui, k.clone()) {
@@ -823,7 +923,14 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         true
     }
 
-    fn show_node_menu(&mut self, node: egui_snarl::NodeId, _inputs: &[InPin], _outputs: &[OutPin], ui: &mut egui::Ui, snarl: &mut Snarl<SgNode>) {
+    fn show_node_menu(
+        &mut self,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<SgNode>,
+    ) {
         if ui.button("Удалить").clicked() {
             ui.close();
             snarl.remove_node(node);
@@ -972,7 +1079,9 @@ fn show_instance_core(
         }
     }
     let panel = &mut session.shader_panel;
-    let Some(inst) = panel.instance.clone() else { return None };
+    let Some(inst) = panel.instance.clone() else {
+        return None;
+    };
     // Родительский граф в snarl — источник params и WGSL-просмотра.
     if panel.loaded.as_deref() != Some(inst.parent.path.as_str()) {
         panel.ensure_loaded(&inst.parent.path);
@@ -986,17 +1095,26 @@ fn show_instance_core(
     let title = format!("{} — {} (.gsm)", crate::editor::WIN_SHADER_GRAPH, name);
     let dock_rect = if docked {
         crate::editor::docked_window_ui(&SHADER_SPEC, ui, true, true, |ui| {
-            instance_body_ui(ui, world, panel, &inst, &mut save_requested, &mut open_parent)
+            instance_body_ui(
+                ui,
+                world,
+                panel,
+                &inst,
+                &mut save_requested,
+                &mut open_parent,
+            )
         })
     } else {
-        let out = crate::editor::floating_window_ui(
-            &SHADER_SPEC,
-            ui,
-            open,
-            false,
-            title,
-            |ui| instance_body_ui(ui, world, panel, &inst, &mut save_requested, &mut open_parent),
-        );
+        let out = crate::editor::floating_window_ui(&SHADER_SPEC, ui, open, false, title, |ui| {
+            instance_body_ui(
+                ui,
+                world,
+                panel,
+                &inst,
+                &mut save_requested,
+                &mut open_parent,
+            )
+        });
         open = out.open;
         if out.pin_dock_clicked {
             session.shader_editor_docked = true;
@@ -1025,7 +1143,11 @@ fn instance_body_ui(
 ) {
     ui.horizontal(|ui| {
         ui.label(format!("Родитель: {}", inst.parent.path));
-        if ui.button("Открыть граф →").on_hover_text("Править родительский .gsg в редакторе графа").clicked() {
+        if ui
+            .button("Открыть граф →")
+            .on_hover_text("Править родительский .gsg в редакторе графа")
+            .clicked()
+        {
             *open_parent = true;
         }
         ui.separator();
@@ -1089,7 +1211,9 @@ fn instance_body_ui(
     // WGSL родителя — до мутирующего займа instance (замыкание ScrollArea
     // читает panel иначе).
     let wgsl = panel.wgsl_open.then(|| panel.generated());
-    let Some(inst) = panel.instance.as_mut() else { return };
+    let Some(inst) = panel.instance.as_mut() else {
+        return;
+    };
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("gsm_params_grid")
             .num_columns(4)
@@ -1142,11 +1266,16 @@ fn instance_body_ui(
                         }
                         shader_graph::SgParamValue::Texture(current_path) => {
                             egui::ComboBox::new(format!("gsm_tex_{}", p.name), "")
-                                .selected_text(
-                                    if current_path.is_empty() { "нет" } else { &current_path },
-                                )
+                                .selected_text(if current_path.is_empty() {
+                                    "нет"
+                                } else {
+                                    &current_path
+                                })
                                 .show_ui(ui, |ui| {
-                                    if ui.selectable_label(current_path.is_empty(), "нет").clicked() {
+                                    if ui
+                                        .selectable_label(current_path.is_empty(), "нет")
+                                        .clicked()
+                                    {
                                         inst.params.insert(
                                             p.name.clone(),
                                             shader_graph::SgParamValue::Texture(String::new()),
@@ -1163,7 +1292,12 @@ fn instance_body_ui(
                                 });
                         }
                     }
-                    if overridden && ui.button("⟳").on_hover_text("Убрать оверрайд (значение родителя)").clicked() {
+                    if overridden
+                        && ui
+                            .button("⟳")
+                            .on_hover_text("Убрать оверрайд (значение родителя)")
+                            .clicked()
+                    {
                         inst.params.remove(&p.name);
                     } else if !overridden {
                         ui.label("");
@@ -1177,9 +1311,11 @@ fn instance_body_ui(
         .on_hover_text("Слои: дефолты корневого .gsg < цепочка .gsm < оверрайды сущности");
         if let Some((src, err)) = &wgsl {
             ui.separator();
-            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                ui.monospace(egui::RichText::new(src).small());
-            });
+            egui::ScrollArea::vertical()
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    ui.monospace(egui::RichText::new(src).small());
+                });
             if let Some(e) = err {
                 ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
             }
@@ -1195,8 +1331,12 @@ fn save_instance(
     previews: &crate::content_browser::PreviewStore,
     rel: &str,
 ) {
-    let Some(inst) = session.shader_panel.instance.clone() else { return };
-    let Ok(after) = inst.to_gsm_string() else { return };
+    let Some(inst) = session.shader_panel.instance.clone() else {
+        return;
+    };
+    let Ok(after) = inst.to_gsm_string() else {
+        return;
+    };
     let path = crate::gltf::resolve_asset_path(rel);
     let before = std::fs::read_to_string(&path).unwrap_or_default();
     if after == before {
@@ -1214,8 +1354,14 @@ fn save_instance(
     // Превью инстанса (ключ с хэшем оверрайдов) протухло.
     if let Some(uid) = world.material_instance_uid_of(rel) {
         let prefix = format!("sgpreview:{uid}:");
-        session.browser.thumbs.retain(|k, _| !k.starts_with(&prefix));
-        session.browser.pending_previews.retain(|k| !k.starts_with(&prefix));
+        session
+            .browser
+            .thumbs
+            .retain(|k, _| !k.starts_with(&prefix));
+        session
+            .browser
+            .pending_previews
+            .retain(|k| !k.starts_with(&prefix));
         let stale: Vec<String> = previews
             .lock()
             .unwrap()
@@ -1256,9 +1402,7 @@ fn params_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, chang
                     // Стат (SG11b): значение — часть структуры варианта.
                     if ui
                         .checkbox(&mut p.is_static, "стат")
-                        .on_hover_text(
-                            "статический: смена значения перекомпилирует вариант",
-                        )
+                        .on_hover_text("статический: смена значения перекомпилирует вариант")
                         .changed()
                     {
                         *changed = true;
@@ -1277,19 +1421,13 @@ fn params_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, chang
                             );
                             if ui.color_edit_button_srgba(&mut col).changed() {
                                 let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
-                                *c = [
-                                    lin(col.r()),
-                                    lin(col.g()),
-                                    lin(col.b()),
-                                    lin(col.a()),
-                                ];
+                                *c = [lin(col.r()), lin(col.g()), lin(col.b()), lin(col.a())];
                             }
                         }
                         shader_graph::SgParamValue::Texture(path) => {
                             ui.add_sized(
                                 [220.0, 18.0],
-                                egui::TextEdit::singleline(path)
-                                    .hint_text("assets/textures/x.png"),
+                                egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
                             );
                             let key = path.trim();
                             if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
@@ -1348,21 +1486,24 @@ fn params_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, chang
                     panel.params.push(shader_graph::SgParam {
                         name: next(&panel.params, "param"),
                         default: shader_graph::SgParamValue::Scalar(0.5),
-                     is_static: false });
+                        is_static: false,
+                    });
                     *changed = true;
                 }
                 if ui.button("+ цвет").clicked() {
                     panel.params.push(shader_graph::SgParam {
                         name: next(&panel.params, "param"),
                         default: shader_graph::SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
-                     is_static: false });
+                        is_static: false,
+                    });
                     *changed = true;
                 }
                 if ui.button("+ текстура").clicked() {
                     panel.params.push(shader_graph::SgParam {
                         name: next(&panel.params, "param"),
                         default: shader_graph::SgParamValue::Texture(String::new()),
-                     is_static: false });
+                        is_static: false,
+                    });
                     *changed = true;
                 }
                 ui.weak("лимит 16");
@@ -1405,9 +1546,11 @@ fn body_ui(
     });
     if panel.wgsl_open {
         let (src, err) = panel.generated();
-        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-            ui.monospace(egui::RichText::new(src).small());
-        });
+        egui::ScrollArea::vertical()
+            .max_height(180.0)
+            .show(ui, |ui| {
+                ui.monospace(egui::RichText::new(src).small());
+            });
         if let Some(e) = err {
             ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
         }
@@ -1460,18 +1603,15 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
         params: &panel.params,
     };
     panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
-    panel.selected = egui_snarl::ui::get_selected_nodes(
-        ui.make_persistent_id("shader_graph"),
-        ui.ctx(),
-    )
-    .into_iter()
-    .map(|n| n.0)
-    .collect();
+    panel.selected =
+        egui_snarl::ui::get_selected_nodes(ui.make_persistent_id("shader_graph"), ui.ctx())
+            .into_iter()
+            .map(|n| n.0)
+            .collect();
     if events.changed {
         *changed = true;
     }
 }
-
 
 #[cfg(test)]
 mod smoke_layout {

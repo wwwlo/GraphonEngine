@@ -73,7 +73,9 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
                     SgKind::Glass => SgNodeKind::GlassOutput,
                     SgKind::Post => SgNodeKind::PostOutput,
                     SgKind::Compute => SgNodeKind::ComputeOutput,
-                    SgKind::Function => SgNodeKind::FunctionOutput { outputs: Vec::new() },
+                    SgKind::Function => SgNodeKind::FunctionOutput {
+                        outputs: Vec::new(),
+                    },
                 };
                 let old: Vec<egui_snarl::NodeId> = panel
                     .snarl
@@ -102,7 +104,9 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
                     panel.snarl.remove_node(id);
                 }
                 let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
-                panel.snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], out_kind));
+                panel
+                    .snarl
+                    .insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], out_kind));
                 *changed = true;
             }
             ui.end_row();
@@ -209,17 +213,18 @@ fn details_node_ui(
     // Имена параметров по типам — до мутабельного заимствования snarl
     // (узлы Param*/StaticSwitch ссылаются только на существующие имена).
     let param_names = |f: &dyn Fn(&shader_graph::SgParam) -> bool| -> Vec<String> {
-        panel.params.iter().filter(|p| f(p)).map(|p| p.name.clone()).collect()
+        panel
+            .params
+            .iter()
+            .filter(|p| f(p))
+            .map(|p| p.name.clone())
+            .collect()
     };
-    let scalar_params = param_names(&|p| {
-        matches!(p.default, shader_graph::SgParamValue::Scalar(_))
-    });
-    let color_params = param_names(&|p| {
-        matches!(p.default, shader_graph::SgParamValue::Color(_))
-    });
-    let texture_params = param_names(&|p| {
-        matches!(p.default, shader_graph::SgParamValue::Texture(_))
-    });
+    let scalar_params =
+        param_names(&|p| matches!(p.default, shader_graph::SgParamValue::Scalar(_)));
+    let color_params = param_names(&|p| matches!(p.default, shader_graph::SgParamValue::Color(_)));
+    let texture_params =
+        param_names(&|p| matches!(p.default, shader_graph::SgParamValue::Texture(_)));
     let static_params = param_names(&|p| p.is_static);
 
     ui.strong(title);
@@ -228,11 +233,22 @@ fn details_node_ui(
     }
     ui.separator();
 
-    // ── Свойства ──
+    // ── Свойства ── (функциональные ноды (SG19b) — ниже, своими блоками)
+    let is_function_node = matches!(
+        panel.snarl.get_node(idx).map(|n| &n.kind),
+        Some(
+            SgNodeKind::FunctionCall { .. }
+                | SgNodeKind::FunctionInput { .. }
+                | SgNodeKind::FunctionOutput { .. }
+        )
+    );
     egui::CollapsingHeader::new("Свойства")
         .id_salt(("sg_details_props", node_id))
         .default_open(true)
         .show(ui, |ui| {
+            if is_function_node {
+                return;
+            }
             let Some(node) = panel.snarl.get_node_mut(idx) else {
                 return;
             };
@@ -357,7 +373,10 @@ fn details_node_ui(
                 }
                 SgNodeKind::Swizzle { mask } => {
                     if details_row(ui, "Маска", |ui| {
-                        ui.add_sized([72.0, 18.0], egui::TextEdit::singleline(mask).hint_text("xyz"))
+                        ui.add_sized(
+                            [72.0, 18.0],
+                            egui::TextEdit::singleline(mask).hint_text("xyz"),
+                        )
                     }) {
                         *changed = true;
                     }
@@ -396,6 +415,51 @@ fn details_node_ui(
                 }
             }
         });
+
+    // ── Функции (SG19b): вызов/вход/выход ──
+    match panel.snarl.get_node(idx).map(|n| n.kind.clone()) {
+        Some(SgNodeKind::FunctionCall { .. }) => {
+            egui::CollapsingHeader::new("Свойства функции")
+                .id_salt(("sg_details_fn", node_id))
+                .default_open(true)
+                .show(ui, |ui| {
+                    function_call_ui(ui, world, panel, idx, node_id, changed);
+                });
+        }
+        Some(SgNodeKind::FunctionInput { .. }) => {
+            egui::CollapsingHeader::new("Аргумент функции")
+                .id_salt(("sg_details_fnin", node_id))
+                .default_open(true)
+                .show(ui, |ui| {
+                    let Some(node) = panel.snarl.get_node_mut(idx) else {
+                        return;
+                    };
+                    let SgNodeKind::FunctionInput { name, ty, default } = &mut node.kind else {
+                        return;
+                    };
+                    if function_input_ui(ui, node_id, name, ty, default) {
+                        *changed = true;
+                    }
+                });
+        }
+        Some(SgNodeKind::FunctionOutput { .. }) => {
+            egui::CollapsingHeader::new("Выходные пины")
+                .id_salt(("sg_details_fnout", node_id))
+                .default_open(true)
+                .show(ui, |ui| {
+                    let Some(node) = panel.snarl.get_node_mut(idx) else {
+                        return;
+                    };
+                    let SgNodeKind::FunctionOutput { outputs } = &mut node.kind else {
+                        return;
+                    };
+                    if function_output_ui(ui, node_id, outputs) {
+                        *changed = true;
+                    }
+                });
+        }
+        _ => {}
+    }
 
     // ── Входы: подключение или редактируемый дефолт (аналог Default
     // Value в UE) ──
@@ -457,18 +521,16 @@ fn details_node_ui(
 
 /// Выбор имени параметра для узлов-параметров и переключателей: только
 /// существующие имена (чужое — «не объявлен» в кодогене). Возвращает changed.
-fn param_combo(
-    ui: &mut egui::Ui,
-    node_id: u64,
-    name: &mut String,
-    options: &[String],
-) -> bool {
+fn param_combo(ui: &mut egui::Ui, node_id: u64, name: &mut String, options: &[String]) -> bool {
     let mut changed = false;
     egui::ComboBox::from_id_salt(("sg_details_param", node_id))
         .selected_text(name.clone())
         .show_ui(ui, |ui| {
             for candidate in options {
-                if ui.selectable_value(name, candidate.clone(), candidate).changed() {
+                if ui
+                    .selectable_value(name, candidate.clone(), candidate)
+                    .changed()
+                {
                     changed = true;
                 }
             }
@@ -504,7 +566,10 @@ fn parse_literal(expr: &str) -> Option<Lit> {
     if parts.len() != width {
         return None;
     }
-    let vals: Vec<f32> = parts.iter().map(|p| p.parse::<f32>().ok()).collect::<Option<_>>()?;
+    let vals: Vec<f32> = parts
+        .iter()
+        .map(|p| p.parse::<f32>().ok())
+        .collect::<Option<_>>()?;
     Some(match width {
         2 => Lit::Vec2([vals[0], vals[1]]),
         3 => Lit::Vec3([vals[0], vals[1], vals[2]]),
@@ -759,9 +824,265 @@ mod tests {
         let t = frame_texts(&details_frame(&mut panel));
         assert!(t.contains("Поверхность (выход)"), "заголовок ноды: {t}");
         assert!(t.contains("Входы (6)"), "секция входов: {t}");
-        assert!(t.contains("✎"), "семантические дефолты — правка по «✎»: {t}");
+        assert!(
+            t.contains("✎"),
+            "семантические дефолты — правка по «✎»: {t}"
+        );
         assert!(t.contains("Сведения"), "сведения: {t}");
         // normal = "vec3f(0.0, 0.0, 1.0)" — литерал: типизированные поля.
         assert!(t.contains("vec3"), "подпись типа входа: {t}");
     }
+}
+
+// ─── Функции (SG19b): «Детали» вызова/входа/выхода ──────────────────────
+
+use graphon_render::shader_graph::SgFnPin;
+
+/// Выбор функции для вызова + обновление снапшота сигнатуры.
+#[allow(clippy::too_many_arguments)]
+fn function_call_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    panel: &mut PanelState,
+    idx: egui_snarl::NodeId,
+    node_id: u64,
+    changed: &mut bool,
+) {
+    let Some(node) = panel.snarl.get_node(idx) else {
+        return;
+    };
+    let SgNodeKind::FunctionCall {
+        name, uid, path, ..
+    } = node.kind.clone()
+    else {
+        return;
+    };
+    let (_name, uid, path) = (name.clone(), uid, path.clone());
+    let fns = world.shader_function_list();
+    if fns.is_empty() {
+        ui.weak("библиотека функций пуста (shader_graphs/functions/*.gsf)");
+        return;
+    }
+    let current = fns
+        .iter()
+        .position(|(_, u, _)| *u == uid && uid != 0)
+        .or_else(|| fns.iter().position(|(_, _, p)| p == &path));
+    ui.label("Функция");
+    let mut selected = current.unwrap_or(usize::MAX);
+    egui::ComboBox::from_id_salt(("sg_fn_pick", node_id))
+        .selected_text(
+            fns.get(selected)
+                .map(|(n, _, p)| format!("{n} ({p})"))
+                .unwrap_or_else(|| "<не выбрана>".into()),
+        )
+        .show_ui(ui, |ui| {
+            for (i, (n, u, p)) in fns.iter().enumerate() {
+                if ui
+                    .selectable_label(selected == i, format!("{n} ({p})"))
+                    .clicked()
+                {
+                    selected = i;
+                    if let Some(fg) = world.shader_functions.get(u) {
+                        let (new_args, new_rets) = fn_signature_of(&fg.graph);
+                        apply_signature(panel, idx, n, *u, p, new_args, new_rets);
+                        *changed = true;
+                    }
+                }
+            }
+        });
+    if ui.button("Обновить сигнатуру").clicked() {
+        let rel = if !path.is_empty() {
+            path.clone()
+        } else {
+            String::new()
+        };
+        let target = fns
+            .iter()
+            .find(|(_, u, p)| *u == uid || (!rel.is_empty() && p == &rel))
+            .map(|(_, u, p)| (*u, p.clone()));
+        if let Some((u, p)) = target {
+            if world.load_shader_function(&p).is_ok() {
+                if let Some(fg) = world.shader_functions.get(&u) {
+                    let (new_args, new_rets) = fn_signature_of(&fg.graph);
+                    let fname = fg.graph.name.clone();
+                    apply_signature(panel, idx, &fname, u, &p, new_args, new_rets);
+                    *changed = true;
+                }
+            }
+        }
+    }
+}
+
+/// (входы, выходы) функции из её FunctionInput/FunctionOutput нод.
+fn fn_signature_of(fg: &graphon_render::shader_graph::ShaderGraph) -> (Vec<SgFnPin>, Vec<SgFnPin>) {
+    let mut args: Vec<SgFnPin> = fg
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            graphon_render::shader_graph::SgNodeKind::FunctionInput { name, ty, default } => {
+                Some(SgFnPin {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    default: default.clone(),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    args.sort_by(|a, b| a.name.cmp(&b.name));
+    let rets = fg
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            graphon_render::shader_graph::SgNodeKind::FunctionOutput { outputs } => {
+                Some(outputs.clone())
+            }
+            _ => None,
+        })
+        .next()
+        .unwrap_or_default();
+    (args, rets)
+}
+
+/// Переписать пины вызова; рёбра за пределами новой сигнатуры — отвязать.
+#[allow(clippy::too_many_arguments)]
+fn apply_signature(
+    panel: &mut PanelState,
+    idx: egui_snarl::NodeId,
+    name: &str,
+    uid: u64,
+    path: &str,
+    args: Vec<SgFnPin>,
+    rets: Vec<SgFnPin>,
+) {
+    let args_n = args.len();
+    let rets_n = rets.len();
+    let (args_c, rets_c) = (args.clone(), rets.clone());
+    if let Some(node) = panel.snarl.get_node_mut(idx) {
+        node.kind = graphon_render::shader_graph::SgNodeKind::FunctionCall {
+            name: name.to_string(),
+            uid,
+            path: path.to_string(),
+            args: args_c,
+            rets: rets_c,
+        };
+    }
+    // Отвязать входы сверх нового числа и выходы сверх нового числа.
+    let stale_in: Vec<egui_snarl::InPinId> = panel
+        .snarl
+        .wires()
+        .filter(|(_, to)| to.node == idx && to.input as usize >= args_n)
+        .map(|(_, to)| to)
+        .collect();
+    for to in stale_in {
+        let srcs: Vec<egui_snarl::OutPinId> = panel
+            .snarl
+            .wires()
+            .filter(|(_f, t)| t == &to)
+            .map(|(f, _)| f)
+            .collect::<Vec<_>>();
+        for src in srcs {
+            panel.snarl.disconnect(src, to);
+        }
+    }
+    let stale_out: Vec<egui_snarl::OutPinId> = panel
+        .snarl
+        .wires()
+        .filter(|(from, _)| from.node == idx && from.output as usize >= rets_n)
+        .map(|(from, _)| from)
+        .collect();
+    for from in stale_out {
+        let remotes: Vec<egui_snarl::InPinId> = panel
+            .snarl
+            .wires()
+            .filter(|(f, _)| f == &from)
+            .map(|(_, t)| t)
+            .collect();
+        for t in remotes {
+            panel.snarl.disconnect(from, t);
+        }
+    }
+    // Снапшот дефолтов несуществующих портов больше не нужен.
+    if let Some(node) = panel.snarl.get_node_mut(idx) {
+        node.defaults
+            .retain(|k, _| args.iter().any(|a| &a.name == k) || rets.iter().any(|r| &r.name == k));
+    }
+}
+
+/// Редактор аргумента функции: имя/тип/дефолт.
+fn function_input_ui(
+    ui: &mut egui::Ui,
+    node_id: u64,
+    name: &mut String,
+    ty: &mut String,
+    default: &mut String,
+) -> bool {
+    let mut changed = false;
+    egui::Grid::new(("sg_fnin", node_id)).show(ui, |ui| {
+        ui.label("Имя");
+        if ui.text_edit_singleline(name).changed() {
+            changed = true;
+        }
+        ui.end_row();
+        ui.label("Тип");
+        if type_combo(egui::Id::new(("sg_fnty", node_id)), ui, ty) {
+            changed = true;
+        }
+        ui.end_row();
+        ui.label("Дефолт");
+        if ui.text_edit_singleline(default).changed() {
+            changed = true;
+        }
+        ui.end_row();
+    });
+    changed
+}
+
+/// Редактор пинов выхода функции: список (имя, тип) + добавление/удаление.
+fn function_output_ui(ui: &mut egui::Ui, node_id: u64, outputs: &mut Vec<SgFnPin>) -> bool {
+    let mut changed = false;
+    let mut remove: Option<usize> = None;
+    for (i, pin) in outputs.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            if ui.text_edit_singleline(&mut pin.name).changed() {
+                changed = true;
+            }
+            if type_combo(egui::Id::new(("sg_fnout", node_id, i)), ui, &mut pin.ty) {
+                changed = true;
+            }
+            if ui.button("✕").on_hover_text("убрать пин").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        outputs.remove(i);
+        changed = true;
+    }
+    if ui.button("+ пин").clicked() {
+        outputs.push(SgFnPin {
+            name: format!("out{}", outputs.len()),
+            ty: "vec3f".into(),
+            default: String::new(),
+        });
+        changed = true;
+    }
+    changed
+}
+
+/// Комбо WGSL-типов пинов функций.
+fn type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
+    const TYPES: &[&str] = &["f32", "vec2f", "vec3f", "vec4f", "bool", "i32", "u32"];
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(ty.clone())
+        .show_ui(ui, |ui| {
+            for t in TYPES {
+                if ui.selectable_label(ty == t, *t).clicked() {
+                    *ty = (*t).to_string();
+                    changed = true;
+                }
+            }
+        });
+    changed
 }

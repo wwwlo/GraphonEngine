@@ -135,14 +135,14 @@ impl World {
     /// обновляет граф по тому же uid. Путь нормализуется в rel-ключ
     /// («shader_graphs/x.gsg») — карта `shader_graph_paths` (SG7c).
     pub fn load_shader_graph(&mut self, path: &str) -> Result<u64, String> {
-        use crate::asset_ids::{MetaKind, ensure_uid};
+        use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::ShaderGraph)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let text = std::fs::read_to_string(&resolved)
-            .map_err(|e| format!("{path}: чтение: {e}"))?;
-        let graph = graphon_render::ShaderGraph::from_gsg_str(&text)
-            .map_err(|e| format!("{path}: {e}"))?;
+        let text =
+            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+        let graph =
+            graphon_render::ShaderGraph::from_gsg_str(&text).map_err(|e| format!("{path}: {e}"))?;
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
@@ -156,14 +156,14 @@ impl World {
     /// ошибка возвращается наружу (текст для модалки), старый ассет под
     /// тем же uid не затирается (хот-релоад битого файла не роняет материал).
     pub fn load_shader_code(&mut self, path: &str) -> Result<u64, String> {
-        use crate::asset_ids::{MetaKind, ensure_uid};
+        use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::ShaderCode)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let source = std::fs::read_to_string(&resolved)
-            .map_err(|e| format!("{path}: чтение: {e}"))?;
-        let kind = graphon_render::validate_shader_code(&source)
-            .map_err(|e| format!("{path}: {e}"))?;
+        let source =
+            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+        let kind =
+            graphon_render::validate_shader_code(&source).map_err(|e| format!("{path}: {e}"))?;
         self.shader_codes.insert(
             uid,
             ShaderCodeAsset {
@@ -180,16 +180,17 @@ impl World {
     /// перезагрузка сбрасывает кэши резолва и страниц (мердж оверрайдов
     /// изменился). Ошибка возвращается наружу, старый ассет не затирается.
     pub fn load_material_instance(&mut self, path: &str) -> Result<u64, String> {
-        use crate::asset_ids::{MetaKind, ensure_uid};
+        use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::MaterialInstance)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let text = std::fs::read_to_string(&resolved)
-            .map_err(|e| format!("{path}: чтение: {e}"))?;
+        let text =
+            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
         let inst = crate::material_instance::MaterialInstance::from_gsm_str(&text)
             .map_err(|e| format!("{path}: {e}"))?;
         self.material_instances.insert(uid, inst);
-        self.material_instance_paths.insert(uid, graph_rel_key(path));
+        self.material_instance_paths
+            .insert(uid, graph_rel_key(path));
         self.material_resolve_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
         self.touch();
@@ -200,20 +201,26 @@ impl World {
     /// загрузка (вотчер) обновляет тело — вариант потребителя пересоберётся
     /// через structure_key (тела функций — часть ключа).
     pub fn load_shader_function(&mut self, path: &str) -> Result<u64, String> {
-        use crate::asset_ids::{MetaKind, ensure_uid};
+        use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::ShaderFunction)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let text = std::fs::read_to_string(&resolved)
-            .map_err(|e| format!("{path}: чтение: {e}"))?;
-        let graph = graphon_render::ShaderGraph::from_gsg_str(&text)
-            .map_err(|e| format!("{path}: {e}"))?;
+        let text =
+            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+        let graph =
+            graphon_render::ShaderGraph::from_gsg_str(&text).map_err(|e| format!("{path}: {e}"))?;
         if graph.kind != graphon_render::SgKind::Function {
-            return Err(format!("{path}: ждётся kind: function, найден {:?}", graph.kind));
+            return Err(format!(
+                "{path}: ждётся kind: function, найден {:?}",
+                graph.kind
+            ));
         }
         self.shader_functions.insert(
             uid,
-            ShaderFunctionAsset { rel: graph_rel_key(path), graph },
+            ShaderFunctionAsset {
+                rel: graph_rel_key(path),
+                graph,
+            },
         );
         self.shader_function_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
@@ -235,6 +242,17 @@ impl World {
             .unwrap_or(0)
     }
 
+    /// Список функций (SG19b): (имя графа, uid, rel) — палитра/детали.
+    pub fn shader_function_list(&self) -> Vec<(String, u64, String)> {
+        let mut out: Vec<(String, u64, String)> = self
+            .shader_functions
+            .iter()
+            .map(|(uid, f)| (f.graph.name.clone(), *uid, f.rel.clone()))
+            .collect();
+        out.sort();
+        out
+    }
+
     /// Функции кадра (SG19): клоны .gsf для снапшота — резолвер кодогена.
     pub(crate) fn fn_frame_entries(&self) -> Vec<graphon_render::snapshot::SgFnGraph> {
         self.shader_functions
@@ -251,15 +269,14 @@ impl World {
     /// мердж оверрайдов «родитель заполняет только отсутствующее». None —
     /// uid не инстанс. Циклы и битые родители: warn + деградация к дефолтам
     /// (root_uid 0 → рендер дефолтной поверхности).
-    pub fn resolve_material(
-        &self,
-        uid: u64,
-    ) -> Option<crate::material_instance::ResolvedMaterial> {
+    pub fn resolve_material(&self, uid: u64) -> Option<crate::material_instance::ResolvedMaterial> {
         if let Some(hit) = self.material_resolve_cache.borrow().get(&uid) {
             return hit.clone();
         }
         let resolved = self.resolve_material_uncached(uid);
-        self.material_resolve_cache.borrow_mut().insert(uid, resolved.clone());
+        self.material_resolve_cache
+            .borrow_mut()
+            .insert(uid, resolved.clone());
         resolved
     }
 
@@ -286,10 +303,11 @@ impl World {
             let parent_uid = self.material_instance_parent_uid(inst);
             match parent_uid {
                 Some(p) if visited.contains(&p) => {
-                    log::warn!(
-                        "материал-инстанс: цикл цепочки parent у uid {uid} — дефолты"
-                    );
-                    return Some(ResolvedMaterial { root_uid: 0, merged });
+                    log::warn!("материал-инстанс: цикл цепочки parent у uid {uid} — дефолты");
+                    return Some(ResolvedMaterial {
+                        root_uid: 0,
+                        merged,
+                    });
                 }
                 Some(p) => {
                     visited.push(p);
@@ -300,7 +318,10 @@ impl World {
                         "материал-инстанс: родитель «{}» не резолвится (uid {uid}) — дефолты",
                         inst.parent.path
                     );
-                    return Some(ResolvedMaterial { root_uid: 0, merged });
+                    return Some(ResolvedMaterial {
+                        root_uid: 0,
+                        merged,
+                    });
                 }
             }
         };
@@ -389,12 +410,12 @@ impl World {
     /// Обновить граф в мире из текста (undo/redo SG6: Command::ShaderGraph).
     /// Путь — rel ассета; .meta даёт стабильный uid.
     pub fn store_shader_graph(&mut self, path: &str, text: &str) -> Result<u64, String> {
-        use crate::asset_ids::{MetaKind, ensure_uid};
+        use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::ShaderGraph)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let graph = graphon_render::ShaderGraph::from_gsg_str(text)
-            .map_err(|e| format!("{path}: {e}"))?;
+        let graph =
+            graphon_render::ShaderGraph::from_gsg_str(text).map_err(|e| format!("{path}: {e}"))?;
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
@@ -425,14 +446,15 @@ impl World {
     /// Command::MaterialInstance) — по образцу store_shader_graph: диск
     /// пишет вызывающий, мир получает распарсенный ассет под тем же uid.
     pub fn store_material_instance(&mut self, path: &str, text: &str) -> Result<u64, String> {
-        use crate::asset_ids::{MetaKind, ensure_uid};
+        use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::MaterialInstance)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
         let inst = crate::material_instance::MaterialInstance::from_gsm_str(text)
             .map_err(|e| format!("{path}: {e}"))?;
         self.material_instances.insert(uid, inst);
-        self.material_instance_paths.insert(uid, graph_rel_key(path));
+        self.material_instance_paths
+            .insert(uid, graph_rel_key(path));
         self.material_resolve_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
         self.touch();
@@ -476,11 +498,7 @@ impl World {
     }
 
     /// Оверрайды параметров пост-графа (SG9): пустая карта = дефолты.
-    pub fn set_post_sg_params(
-        &mut self,
-        uid: u64,
-        params: BTreeMap<String, SgParamValue>,
-    ) {
+    pub fn set_post_sg_params(&mut self, uid: u64, params: BTreeMap<String, SgParamValue>) {
         self.post_sg_params.insert(uid, params);
         self.touch();
     }
@@ -547,12 +565,7 @@ impl World {
             let statics_key = graphon_render::ShaderGraph::static_hash_of(&statics);
             let dynamic: BTreeMap<String, SgParamValue> = overrides
                 .iter()
-                .filter(|(k, _)| {
-                    baked
-                        .params
-                        .iter()
-                        .any(|p| !p.is_static && &p.name == *k)
-                })
+                .filter(|(k, _)| baked.params.iter().any(|p| !p.is_static && &p.name == *k))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let (params_page, missing, params_key) = {
@@ -563,12 +576,11 @@ impl World {
                 match cache.get(&(uid, oh)) {
                     Some((k, p, _)) => (*p, Vec::new(), *k),
                     None => {
-                        let (page, missing, key) =
-                            graphon_render::shader_graph::params_page(
-                                &baked,
-                                &mut |p| self.textures.id_of(p),
-                                &dynamic,
-                            );
+                        let (page, missing, key) = graphon_render::shader_graph::params_page(
+                            &baked,
+                            &mut |p| self.textures.id_of(p),
+                            &dynamic,
+                        );
                         cache.insert((uid, oh), (key, page, statics_key));
                         (page, missing, key)
                     }
@@ -599,13 +611,14 @@ impl World {
     /// раз на путь (extract каждый кадр). Слой инлайнится в WGSL — входит
     /// в structure_key варианта (значения Param*-параметров — нет, они едут
     /// в uniform-странице).
-    pub(crate) fn bake_graph(&self, g: &graphon_render::ShaderGraph) -> graphon_render::ShaderGraph {
+    pub(crate) fn bake_graph(
+        &self,
+        g: &graphon_render::ShaderGraph,
+    ) -> graphon_render::ShaderGraph {
         let mut baked = g.clone();
         let textures = self.textures.clone();
-        let missing = graphon_render::shader_graph::bake_textures(
-            &mut baked,
-            &mut |p| textures.id_of(p),
-        );
+        let missing =
+            graphon_render::shader_graph::bake_textures(&mut baked, &mut |p| textures.id_of(p));
         if !missing.is_empty() {
             let mut warned = self.warned_sg_textures.borrow_mut();
             for p in missing {
@@ -680,8 +693,8 @@ mod sg16_tests {
     impl TempInst {
         fn new(tag: &str) -> Self {
             use graphon_render::shader_graph::{SgNodeKind, SgParam, SgParamValue};
-            let root = std::env::temp_dir()
-                .join(format!("graphon_sg17_{}_{}", tag, std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("graphon_sg17_{}_{}", tag, std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
             let mut g = graphon_render::ShaderGraph::new_surface("корень");
@@ -690,8 +703,11 @@ mod sg16_tests {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
             });
-            g.nodes
-                .push(graphon_render::SgNode::new(2, [120.0, 40.0], SgNodeKind::ObjectAlbedo));
+            g.nodes.push(graphon_render::SgNode::new(
+                2,
+                [120.0, 40.0],
+                SgNodeKind::ObjectAlbedo,
+            ));
             g.edges.push(graphon_render::shader_graph::SgEdge {
                 from_node: 2,
                 from_port: 0,
@@ -758,7 +774,10 @@ mod sg16_tests {
         let code = world.shader_codes.get(&uid).expect("ассет в мире");
         assert_eq!(code.kind, graphon_render::SgKind::Surface);
         assert_eq!(world.shader_code_uid_of(&t.path), Some(uid));
-        assert_eq!(world.shader_kind_of(uid), Some(graphon_render::SgKind::Surface));
+        assert_eq!(
+            world.shader_kind_of(uid),
+            Some(graphon_render::SgKind::Surface)
+        );
         assert_eq!(
             world.shader_rel_of(uid).as_deref(),
             Some(code.rel.as_str()),
@@ -826,7 +845,10 @@ mod sg16_tests {
         let mut world = empty_world();
         world.apply_post_chain(&[post.path.clone(), surface.path.clone()]);
         assert_eq!(world.post_graph_uids.len(), 1, "только пост-класс");
-        assert_eq!(world.shader_code_uid_of(&post.path), Some(world.post_graph_uids[0]));
+        assert_eq!(
+            world.shader_code_uid_of(&post.path),
+            Some(world.post_graph_uids[0])
+        );
 
         world.apply_compute_stack(&[compute.path.clone(), surface.path.clone()]);
         assert_eq!(world.compute_graph_uids.len(), 1, "только compute-класс");
@@ -843,7 +865,10 @@ mod sg16_tests {
         let t = TempWgsl::new("watch", graphon_render::STARTER_SURFACE);
         let mut world = empty_world();
         let uid = world.load_shader_code(&t.path).unwrap();
-        assert_eq!(world.shader_codes[&uid].kind, graphon_render::SgKind::Surface);
+        assert_eq!(
+            world.shader_codes[&uid].kind,
+            graphon_render::SgKind::Surface
+        );
 
         std::fs::write(t.root.join("shader.wgsl"), graphon_render::STARTER_GLASS).unwrap();
         world
@@ -856,7 +881,10 @@ mod sg16_tests {
         );
 
         std::fs::write(t.root.join("shader.wgsl"), "fn broken(").unwrap();
-        assert!(world.reimport_asset_in(&t.root, &t.path).is_err(), "битая правка — Err");
+        assert!(
+            world.reimport_asset_in(&t.root, &t.path).is_err(),
+            "битая правка — Err"
+        );
         assert_eq!(
             world.shader_codes[&uid].kind,
             graphon_render::SgKind::Glass,
@@ -882,7 +910,8 @@ mod sg16_tests {
         let mid_path = t.write("mid.gsm", &mid);
 
         let mut leaf = MaterialInstance::new("leaf", 0, &mid_path);
-        leaf.params.insert("rough".into(), SgParamValue::Scalar(0.9));
+        leaf.params
+            .insert("rough".into(), SgParamValue::Scalar(0.9));
         let leaf_path = t.write("leaf.gsm", &leaf);
 
         let mid_uid = world.load_material_instance(&mid_path).unwrap();
@@ -955,10 +984,10 @@ mod sg16_tests {
 
         world.instances[0].instance.material.shader = iu;
         // Оверрайд сущности — различает страницы при равной цепочке.
-        world.instances[0].instance.sg_params.insert(
-            "tint".into(),
-            SgParamValue::Scalar(0.3),
-        );
+        world.instances[0]
+            .instance
+            .sg_params
+            .insert("tint".into(), SgParamValue::Scalar(0.3));
 
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
         let m = &snap.instances[0].material;
