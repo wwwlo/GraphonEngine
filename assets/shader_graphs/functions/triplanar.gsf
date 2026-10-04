@@ -1,0 +1,174 @@
+version: 2
+kind: function
+name: triplanar
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 40.0
+  kind: function-input
+  name: world_pos
+  ty: vec3f
+  default: ''
+- id: 2
+  pos:
+  - 40.0
+  - 160.0
+  kind: function-input
+  name: n
+  ty: vec3f
+  default: ''
+- id: 3
+  pos:
+  - 40.0
+  - 280.0
+  kind: function-input
+  name: layer
+  ty: i32
+  default: ''
+- id: 4
+  pos:
+  - 240.0
+  - 40.0
+  kind: power
+  defaults:
+    base: abs(n)
+- id: 5
+  pos:
+  - 40.0
+  - 400.0
+  kind: add
+  defaults:
+    a: (sg4_0.x + sg4_0.y)
+    b: sg4_0.z
+- id: 6
+  pos:
+  - 240.0
+  - 160.0
+  kind: sample-texture-layer
+  defaults:
+    uv: fract((vec2f(world_pos.z, world_pos.y) * 0.5))
+- id: 7
+  pos:
+  - 240.0
+  - 280.0
+  kind: sample-texture-layer
+  defaults:
+    uv: fract((vec2f(world_pos.x, world_pos.z) * 0.5))
+- id: 8
+  pos:
+  - 240.0
+  - 400.0
+  kind: sample-texture-layer
+  defaults:
+    uv: fract((vec2f(world_pos.x, world_pos.y) * 0.5))
+- id: 9
+  pos:
+  - 40.0
+  - 520.0
+  kind: function-call
+  name: grid_factor
+  uid: 0
+  path: shader_graphs/functions/grid_factor.gsf
+  args:
+  - name: uv
+    ty: vec2f
+    default: ''
+  rets:
+  - name: out
+    ty: f32
+    default: ''
+  defaults:
+    uv: vec2f(world_pos.z, world_pos.y)
+- id: 10
+  pos:
+  - 40.0
+  - 640.0
+  kind: function-call
+  name: grid_factor
+  uid: 0
+  path: shader_graphs/functions/grid_factor.gsf
+  args:
+  - name: uv
+    ty: vec2f
+    default: ''
+  rets:
+  - name: out
+    ty: f32
+    default: ''
+  defaults:
+    uv: vec2f(world_pos.x, world_pos.z)
+- id: 11
+  pos:
+  - 40.0
+  - 760.0
+  kind: function-call
+  name: grid_factor
+  uid: 0
+  path: shader_graphs/functions/grid_factor.gsf
+  args:
+  - name: uv
+    ty: vec2f
+    default: ''
+  rets:
+  - name: out
+    ty: f32
+    default: ''
+  defaults:
+    uv: vec2f(world_pos.x, world_pos.y)
+- id: 12
+  pos:
+  - 240.0
+  - 520.0
+  kind: divide
+  defaults:
+    a: (((sg6_0 * sg4_0.x) + (sg7_0 * sg4_0.y)) + (sg8_0 * sg4_0.z))
+- id: 13
+  pos:
+  - 240.0
+  - 640.0
+  kind: divide
+  defaults:
+    a: (((sg9_0 * sg4_0.x) + (sg10_0 * sg4_0.y)) + (sg11_0 * sg4_0.z))
+- id: 14
+  pos:
+  - 40.0
+  - 880.0
+  kind: function-output
+  outputs:
+  - name: col
+    ty: vec3f
+    default: ''
+  defaults:
+    col: (sg12_0 * sg13_0)
+- id: 15
+  pos:
+  - 40.0
+  - 1000.0
+  kind: constant-scalar
+  value: 4.0
+edges:
+- from_node: 15
+  from_port: 0
+  to_node: 4
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 6
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 8
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 13
+  to_port: 1

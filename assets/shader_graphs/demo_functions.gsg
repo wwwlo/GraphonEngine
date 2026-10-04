@@ -1,0 +1,63 @@
+version: 2
+kind: surface
+name: demo_functions
+nodes:
+- id: 1
+  pos:
+  - 640.0
+  - 160.0
+  kind: surface-output
+- id: 10
+  pos:
+  - 40.0
+  - 40.0
+  kind: world-pos
+- id: 11
+  pos:
+  - 40.0
+  - 200.0
+  kind: normal
+- id: 12
+  pos:
+  - 40.0
+  - 340.0
+  kind: material-layer
+- id: 13
+  pos:
+  - 320.0
+  - 120.0
+  kind: function-call
+  name: triplanar
+  uid: 0
+  path: shader_graphs/functions/triplanar.gsf
+  args:
+  - name: world_pos
+    ty: vec3f
+    default: ''
+  - name: n
+    ty: vec3f
+    default: ''
+  - name: layer
+    ty: i32
+    default: ''
+  rets:
+  - name: col
+    ty: vec3f
+    default: ''
+edges:
+- from_node: 10
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 12
+  from_port: 0
+  to_node: 13
+  to_port: 2
+- from_node: 13
+  from_port: 0
+  to_node: 1
+  to_port: 0

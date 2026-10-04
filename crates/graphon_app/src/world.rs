@@ -656,6 +656,7 @@ impl World {
         world.scene_load_error = load_error;
         world.asset_db = asset_db;
         world.apply_anim_env();
+        world.apply_shader_functions_env();
         world.apply_shader_graph_env();
         world.apply_post_graph_env();
         world.apply_compute_graph_env();

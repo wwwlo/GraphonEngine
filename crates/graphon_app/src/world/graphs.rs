@@ -130,6 +130,20 @@ impl World {
         }
     }
 
+    /// Смоук-хук функций (SG19): GRAPHON_SHADER_FUNCTIONS=п1.gsf,п2.gsf —
+    /// загрузка тел функций до графа-потребителя (смок/фототесты).
+    pub(crate) fn apply_shader_functions_env(&mut self) {
+        let Ok(list) = std::env::var("GRAPHON_SHADER_FUNCTIONS") else {
+            return;
+        };
+        for path in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            match self.load_shader_function(path) {
+                Ok(uid) => log::info!("GRAPHON_SHADER_FUNCTIONS: {path} (uid {uid})"),
+                Err(e) => log::warn!("GRAPHON_SHADER_FUNCTIONS: {path}: {e}"),
+            }
+        }
+    }
+
     /// Загрузка .gsg в мир (SG2): uid — из sidecar .meta (ensure_uid, единый
     /// с будущей ассетной интеграцией SG5). Повторная загрузка того же пути
     /// обновляет граф по тому же uid. Путь нормализуется в rel-ключ
