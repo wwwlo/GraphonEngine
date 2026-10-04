@@ -94,6 +94,10 @@ fn extract_defaults_sidecar(block: &str) -> (String, BTreeMap<(u64, String), Str
 /// Публичная точка входа: WGSL, порождённый кодогеном, → граф.
 pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
     let src = src.replace("\r\n", "\n");
+    // Vertex-стадия (SG18b): маркеры и тело между ними срезаются с ОБЕИХ
+    // сторон (и шаблона, и источника) — пока вершина не парсится, импорт
+    // сохраняет фрагментную часть графа.
+    let src = strip_vertex_blocks(&src);
     let (kind, block) = strip_template(&src)?;
     // Эпилог TBN дописывается кодогеном в конец surface-блока — снимаем.
     let block = if kind == SgKind::Surface {
@@ -115,6 +119,25 @@ pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
 
 // ─── Определение шаблона и снятие обёртки ────────────────────────────────
 
+/// Срезает vertex-спаны (SG18b): маркеры %SG_VS_BEGIN%/%SG_VS_END% и тело
+/// между ними — во всех vs-функциях шаблона или источника. Остаток — валидный
+/// код с пустыми строками на месте маркеров, одинаково для шаблона и
+/// генерата (см. replace_all_spans в кодогене).
+fn strip_vertex_blocks(src: &str) -> String {
+    let (b, e) = (shader_graph::SG_VS_BEGIN, shader_graph::SG_VS_END);
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let (Some(i), Some(j)) = (rest.find(b), rest.find(e)) {
+        if i >= j {
+            break;
+        }
+        out.push_str(&rest[..i]);
+        rest = &rest[j + e.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Суффикс с шадов-декларациями, вставленными после последнего #import —
 /// та же логика, что в generate_fragment.
 fn prefix_with_shadow(prefix: &str) -> String {
@@ -129,6 +152,8 @@ fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
     for kind in [SgKind::Surface, SgKind::Glass, SgKind::Post, SgKind::Compute] {
         let (tpl, _) = shader_graph::template_for(kind);
         let tpl = tpl.replace("\r\n", "\n");
+        // Vertex-спан шаблона срезается так же, как у источника (SG18b).
+        let tpl = strip_vertex_blocks(&tpl);
         let (Some(b), Some(e)) = (tpl.find(SG_BEGIN), tpl.find(SG_END)) else {
             continue;
         };

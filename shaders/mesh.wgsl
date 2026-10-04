@@ -69,22 +69,32 @@ struct VsOutGBuffer {
 fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     let oi = cull[ii];
     let object = instances[oi];
-    let world = object.model * vec4f(in.pos, 1.0);
+    // Vertex-стадия шейдер-графа (SG18b): кодоген вставляет между
+    // маркерами %SG_VS_BEGIN%/%SG_VS_END% смещения позиции/нормали/тангента
+    // (объектное пространство, после скина, до model-трансформа). Пустые
+    // маркеры = бит-в-бит прежняя геометрия.
+    var vs_pos = in.pos;
+    var vs_nrm = in.normal;
+    var vs_tan = in.tangent;
+    //%SG_VS_BEGIN%
+    //%SG_VS_END%
+    let world = object.model * vec4f(vs_pos, 1.0);
     var out: VsOutGBuffer;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
-    out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
-    out.tangent = normalize((object.normal_mat * vec4f(in.tangent, 0.0)).xyz);
+    out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
+    out.tangent = normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz);
     out.clip_now = out.pos;
-    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
     out.obj = oi;
     out.uv = in.uv;
     return out;
 }
 
-// Скин-вариант (этап 13c): та же схема, но позиция/нормаль/тангент сначала
-// прогоняются через палитру джойнтов (скорость — prev_model без скина:
-// root motion сцены честен, скелетное движение в velocity не входит).
+// Скин-вариант (этап 13c): позиция/нормаль/тангент сначала прогоняются
+// через палитру джойнтов, затем — vertex-стадия графа (SG18b); скорость —
+// prev_model БЕЗ скина и без деформации (root motion сцены честен,
+// скелетное движение в velocity не входит).
 @vertex
 fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     let oi = cull[ii];
@@ -92,15 +102,19 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
     // Палитра кадра: база инстанса в info.y (этап 13c).
     let base = u32(object.info.y);
     let skin = skin_matrix(base, in.joints, in.weights);
-    let skinned = skin * vec4f(in.pos, 1.0);
-    let world = object.model * skinned;
+    var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;
+    var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
+    var vs_tan = (skin * vec4f(in.tangent, 0.0)).xyz;
+    //%SG_VS_BEGIN%
+    //%SG_VS_END%
+    let world = object.model * vec4f(vs_pos, 1.0);
     var out: VsOutGBuffer;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
-    out.normal = normalize((object.normal_mat * (skin * vec4f(in.normal, 0.0))).xyz);
-    out.tangent = normalize((object.normal_mat * (skin * vec4f(in.tangent, 0.0))).xyz);
+    out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
+    out.tangent = normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz);
     out.clip_now = out.pos;
-    out.clip_prev = frame.prev_view_proj * object.prev_model * skinned;
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
     out.obj = oi;
     out.uv = in.uv;
     return out;

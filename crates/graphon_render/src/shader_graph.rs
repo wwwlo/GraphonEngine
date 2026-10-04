@@ -25,6 +25,12 @@ pub const SG_VERSION: u32 = 2;
 pub const SG_BEGIN: &str = "//%SG_BEGIN%";
 pub const SG_END: &str = "//%SG_END%";
 
+/// Маркеры заменяемого блока vertex-стадии (SG18b) — в ОБЕИХ vs-функциях
+/// mesh.wgsl (vs_mesh и vs_mesh_skinned); кодоген вставляет между ними
+/// вычисление смещений и операторы `vs_pos = vs_pos + …` и т.д.
+pub const SG_VS_BEGIN: &str = "//%SG_VS_BEGIN%";
+pub const SG_VS_END: &str = "//%SG_VS_END%";
+
 /// Эпилог surface-блока (SG7b): tangent-space нормаль графа → мир через
 /// screen-space TBN (cotangent frame по производным мировой позиции и UV).
 /// Читает sg_normal (порт normal выхода; (0,0,1) — «карты нет»), пишет
@@ -347,6 +353,9 @@ pub enum SgNodeKind {
     WorldPos,
     /// Мировая нормаль (in.normal).
     Normal,
+    /// Мировой тангент (in.tangent, SG18a): интерполяция вершинного тангента;
+    /// только surface-графы (у glass/decal входа тангента нет).
+    TangentWorld,
     /// Время сцены в секундах (frame.params.x).
     Time,
     /// Базовый альбедо материала (object.albedo.rgb).
@@ -357,6 +366,15 @@ pub enum SgNodeKind {
     ObjectMetalness,
     /// Интенсивность свечения материала (object.params.z).
     ObjectEmissive,
+
+    // ── Входы vertex-стадии (SG18b) ──
+    /// Позиция вершины (vs_pos): объектное пространство, после скина,
+    /// до model-трансформа и деформации графа.
+    VertexPosition,
+    /// Нормаль вершины (vs_nrm): объектное пространство, после скина.
+    VertexNormal,
+    /// Тангент вершины (vs_tan): объектное пространство, после скина.
+    VertexTangent,
 
     // ── Текстуры ──
     /// Сэмпл альбедо-слоя материала (object.info.w). Вход uv по умолчанию —
@@ -665,6 +683,10 @@ pub enum SgNodeKind {
     PostOutput,
     /// Результат compute-графа (SG15): vec4 пишется в chain_out по gid.
     ComputeOutput,
+    /// Выход vertex-стадии (SG18b, master stack как в Unity): пины —
+    /// смещения позиции/нормали/тангента в объектном пространстве.
+    /// Ровно одна нода при наличии, только surface-графы.
+    VertexOutput,
 }
 
 /// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
@@ -684,6 +706,10 @@ impl SgNodeKind {
             SgNodeKind::Uv => "UV",
             SgNodeKind::WorldPos => "Позиция (мир)",
             SgNodeKind::Normal => "Нормаль",
+            SgNodeKind::TangentWorld => "Тангент (мир)",
+            SgNodeKind::VertexPosition => "Позиция (объект)",
+            SgNodeKind::VertexNormal => "Нормаль (объект)",
+            SgNodeKind::VertexTangent => "Тангент (объект)",
             SgNodeKind::Time => "Время",
             SgNodeKind::ObjectAlbedo => "Цвет материала",
             SgNodeKind::ObjectRoughness => "Шероховатость материала",
@@ -801,6 +827,7 @@ impl SgNodeKind {
             SgNodeKind::GlassOutput => "Стекло (выход)",
             SgNodeKind::PostOutput => "Пост (выход)",
             SgNodeKind::ComputeOutput => "Compute (выход)",
+            SgNodeKind::VertexOutput => "Вершина (выход)",
         }
     }
 
@@ -1105,6 +1132,13 @@ impl SgNodeKind {
                 ty: SgType::Vec4,
                 default: "vec4f(1.0)",
             }],
+            // Vertex-стадия (SG18b): пины — СМЕЩЕНИЯ в объектном пространстве
+            // (как master stack в Unity), прибавляются к вершине после скина.
+            SgNodeKind::VertexOutput => &[
+                SgPort { name: "position", ty: SgType::Vec3, default: "vec3f(0.0)" },
+                SgPort { name: "normal", ty: SgType::Vec3, default: "vec3f(0.0)" },
+                SgPort { name: "tangent", ty: SgType::Vec3, default: "vec3f(0.0)" },
+            ],
             _ => &[],
         }
     }
@@ -1113,6 +1147,11 @@ impl SgNodeKind {
     pub fn outputs(&self) -> &'static [SgType] {        match self {
             SgNodeKind::Uv => &[SgType::Vec2],
             SgNodeKind::WorldPos | SgNodeKind::Normal | SgNodeKind::ObjectAlbedo => &[SgType::Vec3],
+            // Vertex-входы (SG18b) и мировой тангент — vec3.
+            SgNodeKind::TangentWorld
+            | SgNodeKind::VertexPosition
+            | SgNodeKind::VertexNormal
+            | SgNodeKind::VertexTangent => &[SgType::Vec3],
             SgNodeKind::Time
             | SgNodeKind::ObjectRoughness
             | SgNodeKind::ObjectMetalness
@@ -1193,6 +1232,7 @@ impl SgNodeKind {
             SgNodeKind::GlassOutput => &[],
             SgNodeKind::PostOutput => &[],
             SgNodeKind::ComputeOutput => &[],
+            SgNodeKind::VertexOutput => &[],
             // Арифметика и унарные — полиморфные, тип выводится при генерации.
             _ => &[SgType::Scalar],
         }
@@ -1258,6 +1298,84 @@ impl SgNodeKind {
         )
     }
 
+    /// Нода vertex-стадии (SG18b): в фрагментных цепочках запрещена —
+    /// vs_pos/vs_nrm/vs_tan живут только внутри vs-функций.
+    pub fn vertex_only(&self) -> bool {
+        matches!(
+            self,
+            SgNodeKind::VertexOutput
+                | SgNodeKind::VertexPosition
+                | SgNodeKind::VertexNormal
+                | SgNodeKind::VertexTangent
+        )
+    }
+
+    /// Нода допустима в vertex-цепочке (SG18b): только то, чей WGSL валиден
+    /// и осмыслен в vs-функции mesh.wgsl — `object`/`frame`/страница
+    /// параметров доступны всей модуле, производные (textureSample, dpdx)
+    /// в vertex запрещены WGSL, экранных ресурсов у vs нет.
+    pub fn vertex_allowed(&self) -> bool {
+        matches!(
+            self,
+            // Выход и входы стадии.
+            SgNodeKind::VertexOutput
+                | SgNodeKind::VertexPosition
+                | SgNodeKind::VertexNormal
+                | SgNodeKind::VertexTangent
+                // Материал, время и UV — читаются из object/frame/in, в vs есть.
+                | SgNodeKind::ObjectAlbedo
+                | SgNodeKind::ObjectRoughness
+                | SgNodeKind::ObjectMetalness
+                | SgNodeKind::ObjectEmissive
+                | SgNodeKind::Time
+                | SgNodeKind::Uv
+                // Константы и динамические параметры (uniform-страница SG8/17a).
+                | SgNodeKind::ConstantScalar { .. }
+                | SgNodeKind::ConstantColor { .. }
+                | SgNodeKind::ConstantVec2 { .. }
+                | SgNodeKind::ParamScalar { .. }
+                | SgNodeKind::ParamColor { .. }
+                // Переключатель (SG11b) — структурный, сам ресурсов не читает.
+                | SgNodeKind::StaticSwitch { .. }
+                // Цикл (SG12) — чистая управляющая конструкция.
+                | SgNodeKind::Loop { .. }
+        ) || self.pure_math()
+    }
+
+    /// Чистая математика/логика: не читает ни буферов, ни текстур — любой
+    /// стадии годится (SG18b).
+    fn pure_math(&self) -> bool {
+        !self.fragment_only() && !self.compute_only() && !self.vertex_only() && !matches!(
+            self,
+            // Служебные и не-математические варианты, не входящие в whitelist:
+            // SampleNormal и прочие текстуры уже покрыты fragment_only,
+            // тут — ноды, читающие экран/свет/камеру и параметры-текстуры.
+            // Uv в whitelist (in.uv есть и в vs); WorldPos/Normal —
+            // фрагментные поля VsOutGBuffer, в vs их нет.
+            SgNodeKind::SceneColor
+                | SgNodeKind::SceneDepth
+                | SgNodeKind::SampleTextureLevel
+                | SgNodeKind::TextureLoad
+                | SgNodeKind::TextureDimensions
+                | SgNodeKind::SunDirection
+                | SgNodeKind::SunColor
+                | SgNodeKind::AmbientSky
+                | SgNodeKind::AmbientGround
+                | SgNodeKind::CameraPos
+                | SgNodeKind::FovTan
+                | SgNodeKind::CameraAspect
+                | SgNodeKind::LinearDepth
+                | SgNodeKind::WorldFromDepth
+                | SgNodeKind::ViewFromDepth
+                | SgNodeKind::SkyRadiance
+                | SgNodeKind::ProjectToUv
+                | SgNodeKind::TangentNormalToWorld
+                | SgNodeKind::TangentWorld
+                | SgNodeKind::WorldPos
+                | SgNodeKind::Normal
+        )
+    }
+
     /// WGSL-выражение ноды с подставленными выражениями входов. `dom` —
     /// доминирующий тип входов (сплат литералов: pow требует совпадения).
     /// Категории — цепочка до первого попадания; ноды, эмитящиеся вне expr
@@ -1282,6 +1400,13 @@ impl SgNodeKind {
             SgNodeKind::Uv => "in.uv".into(),
             SgNodeKind::WorldPos => "in.world".into(),
             SgNodeKind::Normal => "in.normal".into(),
+            // Vertex-стадия (SG18b): локалы vs-функции (после скина,
+            // до деформации и model-трансформа).
+            SgNodeKind::VertexPosition => "vs_pos".into(),
+            SgNodeKind::VertexNormal => "vs_nrm".into(),
+            SgNodeKind::VertexTangent => "vs_tan".into(),
+            // Интерполяция вершинного тангента (SG18a); только surface.
+            SgNodeKind::TangentWorld => "in.tangent".into(),
             SgNodeKind::Time => "frame.params.x".into(),
             SgNodeKind::ObjectAlbedo => "object.albedo.rgb".into(),
             SgNodeKind::ObjectRoughness => "object.params.x".into(),
@@ -1922,6 +2047,10 @@ fn generate_fragment(
     out.push_str(&base[..begin]);
     out.push_str(&block);
     out.push_str(&base[end + SG_END.len()..]);
+    // Vertex-стадия (SG18b): один и тот же блок — в ОБЕИ vs-функции
+    // (vs_mesh и vs_mesh_skinned). Нет ноды VertexOutput — маркеры пусты.
+    let vblock = vertex_block(graph, statics, inline_consts)?;
+    out = replace_all_spans(&out, SG_VS_BEGIN, SG_VS_END, &vblock);
     // Параметры (SG8) и константы в странице (SG17a): var<uniform> обязан
     // жить на уровне модуля (блок маркеров — внутри функции), поэтому
     // декларация дописывается сверху. Графы без Param*-нод и констант
@@ -1939,6 +2068,24 @@ fn generate_fragment(
         out.insert_str(at, SG_SHADOW_DECLS);
     }
     Ok(out)
+}
+
+/// Заменяет содержимое ВСЕХ спанов `begin…end` на `block` (сами маркеры
+/// вырезаются, как и у фрагментного блока). Vertex-маркеры живут в двух
+/// vs-функциях — блок вставляется в обе.
+fn replace_all_spans(base: &str, begin: &str, end: &str, block: &str) -> String {
+    let mut out = String::with_capacity(base.len() + 2 * block.len());
+    let mut rest = base;
+    while let (Some(b), Some(e)) = (rest.find(begin), rest.find(end)) {
+        if b >= e {
+            break;
+        }
+        out.push_str(&rest[..b]);
+        out.push_str(block);
+        rest = &rest[e + end.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Декларация страницы параметров (SG8). Биндинг зависит от класса графа:
@@ -1985,14 +2132,87 @@ fn surface_block(
     statics: &BTreeMap<String, SgParamValue>,
     inline_consts: bool,
 ) -> Result<String, SgError> {
-    let ctx = Codegen::new(graph, statics, inline_consts)?;
+    let ctx = Codegen::new(graph, statics, inline_consts, SgStage::Fragment)?;
+    let mut lines = emit_body(
+        &ctx,
+        graph,
+        format!(
+            "    // Шейдер-граф «{}»: {} нод, {} связей (сгенерировано, не правится руками).",
+            graph.name,
+            ctx.reachable.len(),
+            graph.edges.len()
+        ),
+    )?;
+    // Финальные переменные (под маркерами их читает выход шаблона).
+    let out_id = ctx.output_id;
+    let final_names = template_for(graph.kind).1;
+    for (port, name) in ctx.node(out_id).kind.inputs().iter().zip(final_names) {
+        let expr = ctx.input_expr(out_id, port)?;
+        lines.push(format!("    let {name} = {expr};"));
+    }
+    let mut s = lines.join("\n");
+    s.push('\n');
+    if graph.kind == SgKind::Surface {
+        // Эпилог TBN (SG7b): n_view обязан определить и блок графа, и
+        // дефолтное тело шаблона (внутри маркеров).
+        s.push_str(SURFACE_EPILOGUE);
+    }
+    Ok(s)
+}
+
+/// Тело vertex-стадии (SG18b): смещения позиции/нормали/тангента. Вставляется
+/// в ОБЕ vs-функции mesh.wgsl между %SG_VS_BEGIN%/%SG_VS_END%; финалы —
+/// операторы `vs_* = vs_* + …`. Нет ноды VertexOutput — пустая строка
+/// (маркеры вырезаются, геометрия бит-в-бит прежняя).
+fn vertex_block(
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    inline_consts: bool,
+) -> Result<String, SgError> {
+    let Some(out_node) = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::VertexOutput))
+    else {
+        return Ok(String::new());
+    };
+    if graph.kind != SgKind::Surface {
+        return Err(SgError::NodeKindForbidden {
+            node: out_node.id,
+            reason: "vertex-стадия доступна только в surface-графах".into(),
+        });
+    }
+    let out_id = out_node.id;
+    let ctx = Codegen::new(graph, statics, inline_consts, SgStage::Vertex)?;
+    let mut lines = emit_body(
+        &ctx,
+        graph,
+        format!(
+            "    // Шейдер-граф «{}» — vertex-стадия: {} нод (сгенерировано, не правится руками).",
+            graph.name,
+            ctx.reachable.len()
+        ),
+    )?;
+    // Финальные операторы: смещение прибавляется к локалу vs-функции.
+    const VARS: [&str; 3] = ["vs_pos", "vs_nrm", "vs_tan"];
+    for (port, var) in ctx.node(out_id).kind.inputs().iter().zip(VARS) {
+        let expr = ctx.input_expr(out_id, port)?;
+        lines.push(format!("    {var} = {var} + {expr};"));
+    }
+    let mut s = lines.join("\n");
+    s.push('\n');
+    Ok(s)
+}
+
+/// Общий эмиттер тела блока (фрагмент и vertex, SG18b): шапка с именем
+/// графа, sidecar дефолтов пинов и Кана-эмиссия достижимого множества.
+fn emit_body<'g>(
+    ctx: &Codegen<'g>,
+    graph: &ShaderGraph,
+    header: String,
+) -> Result<Vec<String>, SgError> {
     let mut lines = Vec::new();
-    lines.push(format!(
-        "    // Шейдер-граф «{}»: {} нод, {} связей (сгенерировано, не правится руками).",
-        graph.name,
-        ctx.reachable.len(),
-        graph.edges.len()
-    ));
+    lines.push(header);
     // Sidecar переопределённых дефолтов пинов («Детали»): реверс-парсер
     // восстанавливает по ним точные значения, включая литералы, — в коде
     // литерал неотличим от константы-ноды, а комментарий однозначен.
@@ -2045,21 +2265,7 @@ fn surface_block(
             .unwrap();
         return Err(SgError::Cycle { node: stuck });
     }
-    // Финальные переменные (под маркерами их читает выход шаблона).
-    let out_id = ctx.output_id;
-    let final_names = template_for(graph.kind).1;
-    for (port, name) in ctx.node(out_id).kind.inputs().iter().zip(final_names) {
-        let expr = ctx.input_expr(out_id, port)?;
-        lines.push(format!("    let {name} = {expr};"));
-    }
-    let mut s = lines.join("\n");
-    s.push('\n');
-    if graph.kind == SgKind::Surface {
-        // Эпилог TBN (SG7b): n_view обязан определить и блок графа, и
-        // дефолтное тело шаблона (внутри маркеров).
-        s.push_str(SURFACE_EPILOGUE);
-    }
-    Ok(s)
+    Ok(lines)
 }
 
 /// Регион тела узла [`SgNodeKind::Loop`] (SG12): узлы, эмитящиеся внутри
@@ -2069,6 +2275,14 @@ struct LoopInfo {
     region: BTreeSet<u64>,
     /// Источники вне региона, от которых зависит тело: цикл ждёт их в Кана.
     external: BTreeSet<u64>,
+}
+
+/// Стадия кодогенерации (SG18b): фрагментный выход класса графа или
+/// vertex-стадия (смещения вершин).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SgStage {
+    Fragment,
+    Vertex,
 }
 
 /// Контекст кодогенерации одного графа.
@@ -2103,14 +2317,15 @@ impl<'g> Codegen<'g> {
         graph: &'g ShaderGraph,
         statics_checked: &BTreeMap<String, SgParamValue>,
         inline_consts: bool,
+        stage: SgStage,
     ) -> Result<Self, SgError> {
         let nodes: BTreeMap<u64, &SgNode> = graph.nodes.iter().map(|n| (n.id, n)).collect();
         let (params, statics) = Self::build_param_tables(graph, statics_checked)?;
-        let output_id = Self::find_output(graph)?;
+        let output_id = Self::find_output(graph, stage)?;
         let incoming = graph.incoming();
         let reachable = Self::collect_reachable(&nodes, &incoming, output_id, &statics)?;
         let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
-        Self::check_reachable(graph, &nodes, &reachable, &params)?;
+        Self::check_reachable(graph, &nodes, &reachable, &params, stage)?;
 
         // Константы в странице (SG17a): строки сразу после параметров,
         // порядок — по возрастанию id ([`ShaderGraph::buffered_consts`]).
@@ -2216,14 +2431,18 @@ impl<'g> Codegen<'g> {
         Ok((params, statics))
     }
 
-    /// Выходная нода — ровно одна по классу графа (Surface/Glass; Post — SG4).
-    fn find_output(graph: &ShaderGraph) -> Result<u64, SgError> {
-        // Выходная нода — по классу графа (Surface/Glass; Post — SG4).
-        let out_kind = match graph.kind {
-            SgKind::Surface => SgNodeKind::SurfaceOutput,
-            SgKind::Glass => SgNodeKind::GlassOutput,
-            SgKind::Post => SgNodeKind::PostOutput,
-            SgKind::Compute => SgNodeKind::ComputeOutput,
+    /// Выходная нода корневой стадии (SG18b): фрагментная — ровно одна по
+    /// классу графа; vertex-стадия — ровно одна нода VertexOutput (её
+    /// наличие проверяет vertex_block до вызова), только surface-графы.
+    fn find_output(graph: &ShaderGraph, stage: SgStage) -> Result<u64, SgError> {
+        let out_kind = match stage {
+            SgStage::Fragment => match graph.kind {
+                SgKind::Surface => SgNodeKind::SurfaceOutput,
+                SgKind::Glass => SgNodeKind::GlassOutput,
+                SgKind::Post => SgNodeKind::PostOutput,
+                SgKind::Compute => SgNodeKind::ComputeOutput,
+            },
+            SgStage::Vertex => SgNodeKind::VertexOutput,
         };
         let output_id = graph
             .nodes
@@ -2379,19 +2598,31 @@ impl<'g> Codegen<'g> {
         nodes: &BTreeMap<u64, &'g SgNode>,
         reachable: &BTreeSet<u64>,
         params: &[(&str, SgParamType)],
+        stage: SgStage,
     ) -> Result<(), SgError> {
         // Константы не проходят через out_expr (без let) — конечность
         // проверяем сканом достижимого множества. Узлы-параметры (SG8)
         // сверяются с таблицей: имя объявлено, тип совпадает.
         for &id in reachable {
             let kind = &nodes[&id].kind;
-            // Класс ноды против класса графа (SG15): фрагментные ресурсы
-            // в compute-шаблоне не биндятся и наоборот — ошибка здесь, а
-            // не невнятный текст naga на ровно том же месте.
-            let reason = if graph.kind == SgKind::Compute && kind.fragment_only() {
+            // Стадия/класс ноды против стадии кодогенерации (SG15/SG18b):
+            // ошибка здесь, а не невнятный текст naga на ровно том же месте.
+            let reason = if stage == SgStage::Vertex {
+                // Vertex-цепочка: строгий whitelist — производные (textureSample,
+                // dpdx) в vertex запрещены WGSL, экранных ресурсов у vs нет.
+                if kind.vertex_allowed() {
+                    None
+                } else {
+                    Some("нода недоступна в vertex-стадии (текстуры, освещение, экран — только фрагмент)".to_string())
+                }
+            } else if graph.kind == SgKind::Compute && kind.fragment_only() {
                 Some("нода недоступна в compute-графе".to_string())
             } else if graph.kind != SgKind::Compute && kind.compute_only() {
                 Some("нода доступна только в compute-графе".to_string())
+            } else if kind.vertex_only() {
+                Some("нода vertex-стадии — подключай её к «Вершина (выход)»".to_string())
+            } else if matches!(kind, SgNodeKind::TangentWorld) && graph.kind != SgKind::Surface {
+                Some("тангент (мир) есть только у surface-графов".to_string())
             } else {
                 None
             };
@@ -3753,6 +3984,161 @@ mod tests {
         );
     }
 
+    // ── Vertex-стадия (SG18b) ──
+
+    /// Волна по вершинам: блок генерируется в ОБЕ vs-функции (vs_pos/
+    /// vs_nrm/vs_tan), фрагментная часть не трогается, WGSL валиден.
+    #[test]
+    fn vertex_stage_wave_deforms_both_functions() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "волна".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::VertexPosition),
+                n(2, 0.0, 0.0, SgNodeKind::Time),
+                n(3, 0.0, 0.0, SgNodeKind::Add),
+                n(4, 0.0, 0.0, SgNodeKind::Sin),
+                n(5, 0.0, 0.0, SgNodeKind::VertexOutput),
+                n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 0), e(4, 0, 5, 0)],
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        // Оператор применения — в обеих vs-функциях, фрагмент чист.
+        assert_eq!(src.matches("vs_pos = vs_pos + sg4_0;").count(), 2);
+        assert!(src.contains("vs_nrm = vs_nrm + vec3f(0.0);"));
+        assert!(src.contains("vs_tan = vs_tan + vec3f(0.0);"));
+        assert!(src.contains("vertex-стадия"));
+        // Фрагментные финалы на месте.
+        assert!(src.contains("let sg_albedo = "));
+    }
+
+    /// Граф без ноды VertexOutput: вершинные маркеры вырезаны, операторов
+    /// смещения нет — геометрия бит-в-бит прежняя.
+    #[test]
+    fn no_vertex_output_leaves_markers_empty() {
+        let g = ShaderGraph::new_surface("legacy");
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(!src.contains(SG_VS_BEGIN) && !src.contains(SG_VS_END));
+        assert!(!src.contains("vs_pos = vs_pos +"));
+        assert!(src.contains("var vs_pos = in.pos;"));
+    }
+
+    /// Текстурная нода в vertex-цепочке — NodeKindForbidden (textureSample
+    /// в vertex запрещён WGSL).
+    #[test]
+    fn texture_in_vertex_chain_rejected() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "текстура в вершине".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::SampleTexture),
+                n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
+                n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0)],
+        };
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+            SgError::NodeKindForbidden { node: 1, .. }
+        ));
+    }
+
+    /// Нода vertex-стадии во фрагментной цепочке — запрещена: vs_pos живёт
+    /// только в vs-функциях.
+    #[test]
+    fn vertex_node_in_fragment_chain_rejected() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "вершина в фрагменте".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::VertexPosition),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0)],
+        };
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+            SgError::NodeKindForbidden { node: 1, .. }
+        ));
+    }
+
+    /// Две ноды VertexOutput — OutputCount; VertexOutput в post-графе —
+    /// NodeKindForbidden.
+    #[test]
+    fn vertex_output_count_and_kind_rules() {
+        let double = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "две вершины".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::VertexOutput),
+                n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
+                n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![],
+        };
+        assert_eq!(
+            fragment_source(MESH_WGSL, Some(&double)).unwrap_err(),
+            SgError::OutputCount { found: 2 }
+        );
+        let in_post = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Post,
+            name: "вершина в посте".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::VertexOutput),
+                n(2, 0.0, 0.0, SgNodeKind::PostOutput),
+            ],
+            edges: vec![],
+        };
+        assert!(matches!(
+            fragment_source(POST_WGSL, Some(&in_post)).unwrap_err(),
+            SgError::NodeKindForbidden { node: 1, .. }
+        ));
+    }
+
+    /// Тангент (мир) — только surface-графы; vertex-выход сериализуется
+    /// и меняет ключ структуры варианта.
+    #[test]
+    fn tangent_world_surface_only_and_serialization() {
+        let glass = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Glass,
+            name: "тангент в стекле".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::TangentWorld),
+                n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0)],
+        };
+        assert!(matches!(
+            fragment_source(GLASS_WGSL, Some(&glass)).unwrap_err(),
+            SgError::NodeKindForbidden { node: 1, .. }
+        ));
+
+        let mut g = ShaderGraph::new_surface("сериал");
+        g.nodes.push(n(9, 40.0, 40.0, SgNodeKind::VertexOutput));
+        let s = g.to_gsg_string().unwrap();
+        assert!(s.contains("kind: vertex-output"), "{s}");
+        let back = ShaderGraph::from_gsg_str(&s).unwrap();
+        assert!(back.nodes.iter().any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
+        // Ключ структуры чувствителен к vertex-части (варианты перекомпилируются).
+        let without = ShaderGraph::new_surface("сериал");
+        assert_ne!(g.structure_key(), without.structure_key());
+    }
+
     /// Ребро в несуществующий узел/порт — BadEdge, не паника.
     #[test]
     fn dangling_edge_is_error() {
@@ -4966,3 +5352,4 @@ mod tests {
         assert_ne!(a.structure_key(), b.structure_key());
     }
 }
+
