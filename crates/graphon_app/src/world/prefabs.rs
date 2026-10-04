@@ -331,7 +331,7 @@ impl World {
                 if buffers.id_of(wav).is_some() {
                     continue;
                 }
-                match graphon_audio::buffer::load_wav(wav) {
+                match graphon_audio::buffer::load_audio(wav) {
                     Ok(asset) => {
                         log::info!(
                             "звук «{}»: {:.2} сек, {} кан. (из префаба)",

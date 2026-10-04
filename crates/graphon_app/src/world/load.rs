@@ -72,7 +72,7 @@ impl World {
         // на свежей выгрузке) + WAV из сцены; неудачный файл — warn.
         let mut audio_buffers = graphon_audio::tone::procedural_library();
         for wav in scene.audio_buffer_refs() {
-            match graphon_audio::buffer::load_wav(wav) {
+            match graphon_audio::buffer::load_audio(wav) {
                 Ok(asset) => {
                     log::info!(
                         "звук «{}»: {:.2} сек, {} кан.",

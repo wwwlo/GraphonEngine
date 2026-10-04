@@ -270,7 +270,7 @@ impl World {
             log::info!("реимпорт {rel}: звук не загружен — обновлена запись");
             return Ok(());
         };
-        let asset = graphon_audio::buffer::load_wav(path)
+        let asset = graphon_audio::buffer::load_audio(path)
             .map_err(|e| format!("реимпорт {rel}: {e}"))?;
         Arc::make_mut(&mut self.audio_buffers).replace(
             &name,

@@ -208,7 +208,8 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "png" => Some(AssetKind::Texture),
         "ges" => Some(AssetKind::Scene),
         "gesp" => Some(AssetKind::Prefab),
-        "wav" => Some(AssetKind::Sound),
+        // Звук (37a): wav + сжатые ogg/mp3/flac.
+        "wav" | "ogg" | "mp3" | "flac" => Some(AssetKind::Sound),
         "gesk" => Some(AssetKind::Skeleton),
         "gsg" => Some(AssetKind::ShaderGraph),
         "gsm" => Some(AssetKind::MaterialInstance),
@@ -2040,7 +2041,7 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
         .add_filter(
             "Ассеты (glTF, blend, GEM, PNG, GES, WAV)",
-            &["gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav", "gsg", "geb", "wgsl"],
+            &["gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav", "ogg", "mp3", "flac", "gsg", "geb", "wgsl"],
         )
         .set_title("Импорт ассетов")
         .pick_files()
@@ -2187,9 +2188,9 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         // Сцена и префаб — только файл на диске (двойной клик грузит сцену;
         // спавн префабов — этап 14b).
         AssetKind::Scene | AssetKind::Prefab => {}
-        // Звук (этап 11d): декод в библиотеку мира (ключ = путь, как у
-        // текстур); битый WAV — файл остаётся на диске, в библиотеку не идёт.
-        AssetKind::Sound => match graphon_audio::buffer::load_wav(&dest) {
+        // Звук (этап 11d/37a): декод в библиотеку мира (ключ = путь, как
+        // у текстур); битый файл — остаётся на диске, в библиотеку не идёт.
+        AssetKind::Sound => match graphon_audio::buffer::load_audio(&dest) {
             Ok(asset) => {
                 log::info!(
                     "звук «{rel}»: {:.2} сек, {} кан.",
@@ -3226,6 +3227,10 @@ mod tests {
     fn classify_by_extension() {
         assert_eq!(classify("crystal.gltf"), Some(AssetKind::Mesh));
         assert_eq!(classify("w.wav"), Some(AssetKind::Sound), "WAV — звук (11d)");
+        // Сжатые форматы (37a) — тоже звук.
+        assert_eq!(classify("s.ogg"), Some(AssetKind::Sound));
+        assert_eq!(classify("s.mp3"), Some(AssetKind::Sound));
+        assert_eq!(classify("s.flac"), Some(AssetKind::Sound));
         assert_eq!(subdir_of(AssetKind::Sound), "sounds");
         assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
         assert_eq!(classify("scene.blend"), Some(AssetKind::Mesh), ".blend — меш (7c)");

@@ -92,6 +92,98 @@ impl AudioLibrary {
     }
 }
 
+/// Декодирование аудиофайла по расширению: WAV — hound (точные int-форматы),
+/// OGG/MP3/FLAC (и вообще всё, что распознаёт symphonia по контенту) —
+/// symphonia (этап 37a).
+pub fn load_audio(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
+    let path = path.as_ref();
+    let is_wav = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    if is_wav {
+        load_wav(path)
+    } else {
+        load_compressed(path)
+    }
+}
+
+/// Декодирование сжатых форматов через symphonia: контейнер/кодек
+/// определяются по содержимому (hint по расширению — только подсказка).
+fn load_compressed(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+    use symphonia::core::errors::Error as SymphoniaError;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let path = path.as_ref();
+    let name = path.to_string_lossy().replace('\\', "/");
+    let file = std::fs::File::open(path).map_err(|e| format!("{name}: {e}"))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| format!("{name}: контейнер не распознан: {e}"))?;
+    let mut format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(|| format!("{name}: нет аудиодорожки"))?
+        .clone();
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| format!("{name}: кодек: {e}"))?;
+
+    let mut samples: Vec<f32> = Vec::new();
+    let mut freq = 0u32;
+    let mut channels = 0u32;
+    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            // Конец потока symphonia сигнализирует EOF-ошибкой чтения.
+            Err(SymphoniaError::IoError(ref e))
+                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(e) => return Err(format!("{name}: чтение пакета: {e}")),
+        };
+        if packet.track_id() != track.id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(decoded) => {
+                let spec = *decoded.spec();
+                if freq == 0 {
+                    freq = spec.rate;
+                    channels = spec.channels.count() as u32;
+                }
+                // Буфер конвертации создаётся один раз по ёмкости первого
+                // пакета; copy_interleaved_ref умеет любой входной формат.
+                let buf = sample_buf
+                    .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+                buf.copy_interleaved_ref(decoded);
+                samples.extend_from_slice(buf.samples());
+            }
+            // Битый пакет — пропустить (как плееры), не падать.
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(e) => return Err(format!("{name}: декодирование: {e}")),
+        }
+    }
+    if samples.is_empty() {
+        return Err(format!("{name}: нет сэмплов"));
+    }
+    Ok(AudioAsset { name, samples, freq: freq.max(1), channels: channels.max(1) })
+}
+
 /// Декодирование WAV в f32. Поддержка: PCM 16/24/32-бит (int) и 32-бит
 /// float — остальное (8-бит беззнаковый, ADPCM и пр.) даёт внятную ошибку.
 pub fn load_wav(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
@@ -138,7 +230,7 @@ pub fn load_wav(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioLibrary, load_wav};
+    use super::{AudioLibrary, load_audio, load_wav};
     use std::path::PathBuf;
 
     /// push/id_of/version: ключи резолвятся, пере-импорт двигает поколение.
@@ -217,6 +309,39 @@ mod tests {
         assert_eq!(asset.channels, 2);
         assert_eq!(asset.samples, vec![0.5, -0.25]);
         let _ = std::fs::remove_file(&path_f32);
+    }
+
+    /// Сжатые форматы (37a): ogg/mp3/flac фикстуры декодируются в mono
+    /// 22050 Гц, длительность близка к исходным 0.25 c.
+    #[test]
+    fn compressed_formats_decode() {
+        for (name, bytes) in [
+            ("tone.ogg", include_bytes!("../tests/fixtures/tone.ogg").as_slice()),
+            ("tone.mp3", include_bytes!("../tests/fixtures/tone.mp3").as_slice()),
+            ("tone.flac", include_bytes!("../tests/fixtures/tone.flac").as_slice()),
+        ] {
+            let path = std::env::temp_dir().join(format!("graphon_audio_{name}"));
+            std::fs::write(&path, bytes).expect("фикстура записана");
+            let asset =
+                load_audio(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(asset.channels, 1, "{name}: mono");
+            assert_eq!(asset.freq, 22050, "{name}: частота");
+            assert!(!asset.samples.is_empty(), "{name}: есть сэмплы");
+            let d = asset.duration_secs();
+            assert!((0.2..=0.4).contains(&d), "{name}: длительность {d}");
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    /// load_audio: мусорный контент с аудио-расширением — внятная ошибка
+    /// распознавания контейнера, не паника.
+    #[test]
+    fn load_audio_garbage_is_readable_error() {
+        let path = std::env::temp_dir().join("graphon_audio_garbage.ogg");
+        std::fs::write(&path, "это не аудио вообще".as_bytes()).unwrap();
+        let err = load_audio(&path).unwrap_err();
+        assert!(err.contains("не распознан"), "{err}");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Неподдерживаемый формат (8-бит PCM) и битый файл — ошибки, не паника.

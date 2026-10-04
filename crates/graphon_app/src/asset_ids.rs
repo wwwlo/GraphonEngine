@@ -75,7 +75,8 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "png" => Some(MetaKind::Texture),
         "ges" => Some(MetaKind::Scene),
         "gesp" => Some(MetaKind::Prefab),
-        "wav" => Some(MetaKind::Sound),
+        // Звук (37a): wav + сжатые (symphonia декодирует по контенту).
+        "wav" | "ogg" | "mp3" | "flac" => Some(MetaKind::Sound),
         "gsg" => Some(MetaKind::ShaderGraph),
         "gsm" => Some(MetaKind::MaterialInstance),
         "geb" => Some(MetaKind::BehaviorGraph),
