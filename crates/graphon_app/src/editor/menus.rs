@@ -167,6 +167,18 @@ pub(crate) fn empty_menu(
         session.add_object(world, at_px, "plane");
         *chosen = true;
     }
+    if ui.button("Цилиндр").clicked() {
+        session.add_object(world, at_px, "cylinder");
+        *chosen = true;
+    }
+    if ui.button("Конус").clicked() {
+        session.add_object(world, at_px, "cone");
+        *chosen = true;
+    }
+    if ui.button("Тор").clicked() {
+        session.add_object(world, at_px, "torus");
+        *chosen = true;
+    }
     if ui.button("Пустышка").clicked() {
         session.add_group(world, at_px);
         *chosen = true;
