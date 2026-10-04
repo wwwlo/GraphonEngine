@@ -411,7 +411,12 @@ pub(crate) fn inspect_camera(
             rot_deg.y.to_radians(),
             rot_deg.z.to_radians(),
         );
-        after.transform = trs(pos, rot_rad, Vec3::ONE);
+        let pose = trs(pos, rot_rad, Vec3::ONE);
+        // Поза из инспектора — мировая (разбирается decompose_trs
+        // мирового transform); у корневой камеры local = мир. Parented-
+        // камеры (35c) переключат инспектор на локальную позу.
+        after.transform = pose;
+        after.local = pose;
     }
     if dirty_proj {
         // near/far связаны: near не может съесть far.

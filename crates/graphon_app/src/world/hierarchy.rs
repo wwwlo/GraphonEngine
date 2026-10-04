@@ -57,9 +57,19 @@ impl World {
         (p != g.id).then(|| ()).and_then(|_| self.world_transform_of(p))
     }
 
-    /// Композиция мировых трансформов иерархии (этап 10 + 14a): ссылка на
-    /// родителя — по стабильному id (переименования её не ломают).
-    /// instance.transform = мир_родителя × local (корни — local как есть).
+    /// Мировая матрица родителя камеры (35a): только объект/пустышка —
+    /// сама камера листом иерархии родителем быть не может.
+    pub(crate) fn camera_parent_world_of(&self, idx: usize) -> Option<Mat4> {
+        let c = self.cameras.get(idx)?;
+        let p = c.parent?;
+        (p != c.id).then(|| ()).and_then(|_| self.world_transform_of(p))
+    }
+
+    /// Композиция мировых трансформов иерархии (этап 10 + 14a + 35a):
+    /// ссылка на родителя — по стабильному id (переименования её не ломают).
+    /// instance.transform / transform = мир_родителя × local (корни — local
+    /// как есть); камеры — лист иерархии (родитель — объект/пустышка,
+    /// родителем камеры быть не может — их id в карте резолва отсутствуют).
     /// Вызывается после любой мутации трансформов/структуры; scene_version
     /// НЕ трогает — правки вызывают touch() сами, а update() гоняет это
     /// каждый кадр. prev детей считается от prev родителя (честная velocity
@@ -67,15 +77,18 @@ impl World {
     /// Прыгун пропускается — его transform/prev пишет update().
     /// Неизвестный родитель и циклы — корень с warn.
     pub fn recompute_hierarchy(&mut self) {
-        // Единая иерархия объектов И пустышек (этап 20): родители могут быть
-        // обоих видов, поэтому резолв идёт по плоскому списку узлов, а
-        // результаты пишутся обратно по kind. Владеющие копии — заёмы нет.
+        // Единая иерархия объектов, пустышек И камер (35a): родители могут
+        // быть обоих первых видов, поэтому резолв идёт по плоскому списку
+        // узлов, а результаты пишутся обратно по kind. Владеющие копии —
+        // заёмы нет. Камеры в by_id не попадают: родителем камеры быть
+        // не может (лист).
         #[derive(Clone, Copy)]
         enum H {
             Object(usize),
             Group(usize),
         }
         let n_obj = self.instances.len();
+        let n_groups = self.groups.len();
         let mut by_id: std::collections::HashMap<u64, H> = self
             .instances
             .iter()
@@ -116,6 +129,17 @@ impl World {
             prev0: g.prev_transform,
             hopper: false,
             name_log: g.name.clone(),
+        }));
+        // Камеры (35a): в общий проход как листья — их id в by_id не
+        // попадают, поэтому чьим-то родителем камера стать не может.
+        nodes.extend(self.cameras.iter().enumerate().map(|(_i, c)| Node {
+            id: c.id,
+            parent: c.parent,
+            local: c.local,
+            world0: c.transform,
+            prev0: c.transform,
+            hopper: false,
+            name_log: c.name.clone(),
         }));
         let total = nodes.len();
         let flat = |h: H| match h {
@@ -187,6 +211,10 @@ impl World {
             g.transform = worlds[n_obj + i];
             g.prev_transform = prevs[n_obj + i];
         }
+        // Камеры (35a): композированный мир; prev у камеры нет.
+        for (i, c) in self.cameras.iter_mut().enumerate() {
+            c.transform = worlds[n_obj + n_groups + i];
+        }
     }
 
     /// Мировой трансформ из правки редактора (гизмо, инспектор): переводится
@@ -214,13 +242,17 @@ impl World {
         self.recompute_hierarchy();
     }
 
-    /// То же для камеры (этап 21): корневая сущность — мировой трансформ
-    /// пишется как есть (иерархии нет).
+    /// То же для камеры (этап 21 → 35a): мировой трансформ переводится в
+    /// локальную систему родителя, recompute докомпонирует иерархию.
     pub fn set_camera_world_transform(&mut self, idx: usize, world_m: Mat4) {
+        let local = match self.camera_parent_world_of(idx) {
+            Some(pw) => pw.inverse() * world_m,
+            None => world_m,
+        };
         if let Some(c) = self.cameras.get_mut(idx) {
-            c.transform = world_m;
+            c.local = local;
         }
-        // recompute_hierarchy не нужен: камера в иерархии не участвует.
+        self.recompute_hierarchy();
     }
 
     /// Мульти-применение мировых трансформов (этап 25c): пачка правок
@@ -250,8 +282,12 @@ impl World {
                     }
                 }
                 EntitySlot::Camera(i) => {
+                    let local = match self.camera_parent_world_of(i) {
+                        Some(pw) => pw.inverse() * *m,
+                        None => *m,
+                    };
                     if let Some(c) = self.cameras.get_mut(i) {
-                        c.transform = *m;
+                        c.local = local;
                     }
                 }
                 // Не-мешевые сущности (этап 26): гизмо несёт чистый перенос —
@@ -305,14 +341,28 @@ impl World {
         self.reparent(g.id, parent)
     }
 
-    /// Единый reparent по стабильному id: источник и родитель — объект ИЛИ
-    /// пустышка (этап 20). Отказы: сам себе родитель, префаб-связанность
+    /// То же для камеры (35a): родитель — объект/пустышка, мировой
+    /// трансформ сохраняется.
+    pub fn set_parent_camera(&mut self, idx: usize, parent: Option<u64>) -> Result<(), String> {
+        let Some(c) = self.cameras.get(idx) else {
+            return Err("индекс вне сцены".into());
+        };
+        self.reparent(c.id, parent)
+    }
+
+    /// Единый reparent по стабильному id: источник — объект, пустышка ИЛИ
+    /// камера (35a); родитель — только объект/пустышка (камера — лист).
+    /// Отказы: сам себе родитель, камера в роли родителя, префаб-связанность
     /// любой из сторон, цикл (новый родитель — потомок источника).
     pub(crate) fn reparent(&mut self, id: u64, parent: Option<u64>) -> Result<(), String> {
         let is_object = self.index_of_id(id).is_some();
+        let is_camera = !is_object && self.cameras.iter().any(|c| c.id == id);
         let (name, world) = if is_object {
             let o = &self.instances[self.index_of_id(id).expect("проверено")];
             (o.name.clone(), o.instance.transform)
+        } else if is_camera {
+            let c = self.cameras.iter().find(|c| c.id == id).expect("проверено");
+            (c.name.clone(), c.transform)
         } else {
             match self.groups.iter().find(|g| g.id == id) {
                 Some(g) => (g.name.clone(), g.transform),
@@ -321,6 +371,10 @@ impl World {
         };
         if parent == Some(id) {
             return Err("узел не может быть родителем самому себе".into());
+        }
+        // Камера — лист иерархии (35a): родителем быть не может.
+        if parent.is_some_and(|p| self.cameras.iter().any(|c| c.id == p)) {
+            return Err("камера не может быть родителем — только объект или пустышка".into());
         }
         // Префаб-инстансы (14b): структура шаблона не переприкрепляется —
         // только патчи/revert (reparent-патча в 14b нет).
@@ -357,6 +411,17 @@ impl World {
             let idx = self.index_of_id(id).expect("проверено");
             self.instances[idx].parent = parent;
             self.instances[idx].local = match self.parent_world_of(idx) {
+                Some(pw) => pw.inverse() * world,
+                None => world,
+            };
+        } else if is_camera {
+            let idx = self
+                .cameras
+                .iter()
+                .position(|c| c.id == id)
+                .expect("проверено");
+            self.cameras[idx].parent = parent;
+            self.cameras[idx].local = match self.camera_parent_world_of(idx) {
                 Some(pw) => pw.inverse() * world,
                 None => world,
             };

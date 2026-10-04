@@ -63,10 +63,13 @@ impl EditorSession {
         let dir = (world.camera_target - pos).normalize_or_zero();
         let yaw = dir.z.atan2(dir.x);
         let pitch = dir.y.clamp(-1.0, 1.0).asin();
+        let pose = trs(pos, vec3(pitch, yaw, 0.0), Vec3::ONE);
         let node = CameraNode {
             id: crate::scene::new_scene_id(),
             name: "Камера".to_string(),
-            transform: trs(pos, vec3(pitch, yaw, 0.0), Vec3::ONE),
+            parent: None,
+            local: pose,
+            transform: pose,
             fov: crate::scene::DEFAULT_CAM_FOV,
             near: crate::scene::DEFAULT_CAM_NEAR,
             far: crate::scene::DEFAULT_CAM_FAR,

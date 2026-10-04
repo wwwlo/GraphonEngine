@@ -265,14 +265,18 @@ impl EditorSession {
                     last_slot = Some(EntitySlot::Group(idx));
                 }
                 CopiedEntity::Camera(c) => {
+                    let pose = trs(
+                        vec3(c.pos[0] + 0.6, c.pos[1], c.pos[2] + 0.6),
+                        vec3(c.rot_x, c.rot_y, c.rot_z),
+                        Vec3::ONE,
+                    );
                     let node = CameraNode {
                         id: crate::scene::new_scene_id(),
                         name: format!("{} (копия)", c.name),
-                        transform: trs(
-                            vec3(c.pos[0] + 0.6, c.pos[1], c.pos[2] + 0.6),
-                            vec3(c.rot_x, c.rot_y, c.rot_z),
-                            Vec3::ONE,
-                        ),
+                        // Копия — корневая (как у объектов).
+                        parent: None,
+                        local: pose,
+                        transform: pose,
                         fov: c.fov,
                         near: c.near,
                         far: c.far,

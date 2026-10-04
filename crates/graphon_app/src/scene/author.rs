@@ -192,14 +192,21 @@ impl SceneData {
             .collect()
     }
 
-    /// Камеры мира из авторских записей (этап 21): TRS-сборка мирового
-    /// трансформа тем же `trs()`.
+    /// Камеры мира из авторских записей (этап 21 → 35a): TRS-сборка
+    /// локального трансформа тем же `trs()`; мировой докомпонирует
+    /// recompute_hierarchy (у корней local = мировой — как было).
     pub fn to_cameras(&self) -> Vec<crate::world::CameraNode> {
         self.cameras
             .iter()
             .map(|c| crate::world::CameraNode {
                 id: c.id,
                 name: c.name.clone(),
+                parent: c.parent.filter(|p| *p != c.id),
+                local: trs(
+                    vec3(c.pos[0], c.pos[1], c.pos[2]),
+                    vec3(c.rot_x, c.rot_y, c.rot_z),
+                    Vec3::ONE,
+                ),
                 transform: trs(
                     vec3(c.pos[0], c.pos[1], c.pos[2]),
                     vec3(c.rot_x, c.rot_y, c.rot_z),
@@ -662,13 +669,15 @@ pub(crate) fn physics_to_body(g: GesPhysics) -> graphon_physics::BodyParams {
     }
 }
 
-/// Авторская запись камеры мира (этап 21): TRS-декомпозиция мирового
-/// трансформа (камера — корневая сущность, родителя нет).
+/// Авторская запись камеры мира (этап 21 → 35a): TRS-декомпозиция
+/// ЛОКАЛЬНОГО трансформа (иерархия: сохраняется относительная поза,
+/// мировую докомпонирует recompute_hierarchy).
 pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
-    let (pos, rot, _) = decompose_trs(c.transform);
+    let (pos, rot, _) = decompose_trs(c.local);
     SceneCameraNode {
         id: c.id,
         name: c.name.clone(),
+        parent: c.parent.filter(|p| *p != c.id),
         pos: [pos.x, pos.y, pos.z],
         rot_x: rot.x,
         rot_y: rot.y,

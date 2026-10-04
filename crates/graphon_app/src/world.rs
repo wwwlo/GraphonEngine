@@ -151,15 +151,23 @@ pub struct GroupNode {
     pub prev_transform: Mat4,
 }
 
-/// Камера мира (этап 21a): игровая камера сцены — поза (мировая матрица,
-/// камера — корневая сущность без иерархии), проекция и поведение Play.
-/// Не рендерится; в файл пишется нодой kind: camera (scene::SceneCameraNode).
+/// Камера мира (этап 21a): игровая камера сцены — поза, проекция и
+/// поведение Play. С этапа 35a — лист иерархии как у Unity/Unigine:
+/// parent — объект/пустышка (камера едет вместе с хозяином), ребёнком
+/// камеры никто быть не может. Не рендерится; в файл пишется нодой
+/// kind: camera (scene::SceneCameraNode).
 #[derive(Clone, PartialEq, Debug)]
 pub struct CameraNode {
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
     pub id: u64,
     pub name: String,
-    /// Мировой трансформ: взгляд вдоль −Z (look_at-конвенция).
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. Камера — лист:
+    /// родителем сама быть не может (reparent-валидация).
+    pub parent: Option<u64>,
+    /// Локальный трансформ (относительно родителя; у корней = мировой):
+    /// взгляд вдоль −Z (look_at-конвенция).
+    pub local: Mat4,
+    /// Композированный мир (recompute_hierarchy); читают extract/гизмо.
     pub transform: Mat4,
     /// Вертикальный FOV, градусы.
     pub fov: f32,
@@ -738,6 +746,7 @@ mod tests {
         s.cameras.push(SceneCameraNode {
             id: 100,
             name: "Главная".into(),
+            parent: None,
             pos: [2.0, 1.7, 5.0],
             rot_x: 0.0,
             rot_y: 0.5,
@@ -1067,6 +1076,7 @@ mod tests {
         s.cameras.push(crate::scene::SceneCameraNode {
             id: 300,
             name: "Слежение".into(),
+            parent: None,
             pos: [0.0; 3],
             rot_x: 0.0,
             rot_y: 0.0,
@@ -1115,6 +1125,110 @@ mod tests {
         assert!((eye.x - target.x).abs() < 1e-3, "eye.x = target.x");
         assert!((eye.y - (target.y + 2.0)).abs() < 1e-3, "eye.y = target.y+2");
         assert!((eye.z - (target.z + 4.0)).abs() < 1e-3, "eye.z = target.z+4");
+    }
+
+    // ─── 35a: камеры в иерархии ──────────────────────────────────────────
+
+    /// Камера-лист: parent — пустышка; мировая = мир_родителя × local,
+    /// перенос родителя едет камерой на тот же дельта.
+    #[test]
+    fn camera_parented_follows_group() {
+        let mut s = scene_with_camera();
+        s.groups.push(crate::scene::SceneGroup {
+            id: 500,
+            name: "Крепление".into(),
+            pos: [4.0, 2.0, -3.0],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            parent: None,
+        });
+        s.cameras[0].parent = Some(500);
+        let mut world = World::from_scene(&s);
+        let cam_idx = world.cameras.iter().position(|c| c.id == 100).unwrap();
+        let gidx = world.groups.iter().position(|g| g.id == 500).unwrap();
+        // Композ: мировая камеры собирается от родителя.
+        let parent_world = world.groups[gidx].transform;
+        assert_eq!(
+            world.cameras[cam_idx].transform,
+            parent_world * world.cameras[cam_idx].local,
+            "мировая камеры = мир_родителя × local"
+        );
+        // Родитель уехал — камера на тот же дельта.
+        let cam_before = world.cameras[cam_idx].transform.w_axis.truncate();
+        let parent_before = world.groups[gidx].transform.w_axis.truncate();
+        world.groups[gidx].local =
+            glam::Mat4::from_translation(vec3(2.0, 1.0, -1.0)) * world.groups[gidx].local;
+        world.recompute_hierarchy();
+        let dp = world.groups[gidx].transform.w_axis.truncate() - parent_before;
+        let dc = world.cameras[cam_idx].transform.w_axis.truncate() - cam_before;
+        assert!(dc.abs_diff_eq(dp, 1e-4), "камера едет с родителем: {dc:?} против {dp:?}");
+    }
+
+    /// attach/detach камеры сохраняет мировую позу: local = мир_родителя⁻¹
+    /// × мир на attach, мировая восстанавливается на detach.
+    #[test]
+    fn camera_reparent_keeps_world_pose() {
+        let mut s = scene_with_camera();
+        s.groups.push(crate::scene::SceneGroup {
+            id: 500,
+            name: "Крепление".into(),
+            pos: [10.0, 3.0, -2.0],
+            rot_x: 0.0,
+            rot_y: 0.7,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            parent: None,
+        });
+        let mut world = World::from_scene(&s);
+        let before = world.cameras[0].transform;
+        world.set_parent_camera(0, Some(500)).expect("attach камеры");
+        assert_eq!(world.cameras[0].parent, Some(500));
+        assert!(
+            world.cameras[0].transform.abs_diff_eq(before, 1e-4),
+            "мировая поза сохранена при attach"
+        );
+        // Прикреплённая камера уезжает вместе с родителем.
+        let gidx = world.groups.iter().position(|g| g.id == 500).unwrap();
+        world.groups[gidx].local =
+            glam::Mat4::from_translation(vec3(-4.0, 1.0, 2.0)) * world.groups[gidx].local;
+        world.recompute_hierarchy();
+        let moved = world.cameras[0].transform;
+        assert!(
+            (moved.w_axis.truncate() - before.w_axis.truncate()).length() > 1.0,
+            "камера уехала с родителем"
+        );
+        world.set_parent_camera(0, None).expect("detach камеры");
+        assert_eq!(world.cameras[0].parent, None);
+        assert!(
+            world.cameras[0].transform.abs_diff_eq(moved, 1e-4),
+            "detach сохранил мировую позу"
+        );
+    }
+
+    /// Камера — лист иерархии: родителем камеры не может стать никто
+    /// (ни объект, ни другая камера).
+    #[test]
+    fn camera_cannot_be_parent() {
+        let mut world = World::from_scene(&scene_with_camera());
+        world.cameras.push(crate::world::CameraNode {
+            id: 200,
+            name: "Вторая".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            transform: glam::Mat4::IDENTITY,
+            fov: 50.0,
+            near: 0.1,
+            far: 80.0,
+            fly: false,
+            speed: 6.0,
+            sensitivity: 2.2,
+        });
+        let obj_idx = world.index_of_name("Глиняный куб").unwrap();
+        let err = world.set_parent(obj_idx, Some(200)).unwrap_err();
+        assert!(err.contains("родителем"), "{err}");
+        assert!(world.set_parent_camera(1, Some(100)).is_err(), "камера на камеру — отказ");
     }
 
     /// EventBus (23b): столкновение доходит до скриптов — OnCollision

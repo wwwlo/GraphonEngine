@@ -141,11 +141,15 @@ pub struct SceneGroup {
 
 /// Камера сцены (этап 21a): позиция + Эйлеров поворот (YXZ) — куда смотрит
 /// Play. Параметры проекции и флаг «летящей» камеры (поведение Play —
-/// WASD+мышь). Без parent: корневая сущность, иерархия камерам не нужна.
+/// WASD+мышь). С этапа 35a поза — ЛОКАЛЬНАЯ: parent — объект/пустышка
+/// (камера — лист иерархии, как у Unity/Unigine), у корней local = мировой.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneCameraNode {
     pub id: u64,
     pub name: String,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. В файле
+    /// выражается вложенностью ноды (как у объектов).
+    pub parent: Option<u64>,
     pub pos: [f32; 3],
     pub rot_x: f32,
     pub rot_y: f32,

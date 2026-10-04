@@ -324,9 +324,11 @@ impl SceneData {
                 ));
             }
         }
-        // Камеры (этап 21): корневые ноды kind: camera.
+        // Камеры (этап 21 → 35a): корневые ноды kind: camera; с родителем —
+        // вкладываются в меш-ноду/пустышку (иерархия камер — лист). Ненайденный
+        // родитель — корень с warn (поза уже локальная: у корней local = мир).
         for c in &self.cameras {
-            nodes.push(GesNode {
+            let node = GesNode {
                 id: c.id,
                 name: c.name.clone(),
                 kind: GesKind::Camera,
@@ -357,7 +359,20 @@ impl SceneData {
                 }),
                 instance: None,
                 children: Vec::new(),
-            });
+            };
+            let mut node = Some(node);
+            if let Some(pid) = c.parent.filter(|p| *p != c.id) {
+                match find_attach_host_mut(&mut nodes, pid) {
+                    Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                    None => log::warn!(
+                        "сцена: камера «{}» — родитель id {pid} не найден, нода уйдёт в корень",
+                        c.name
+                    ),
+                }
+            }
+            if let Some(node) = node {
+                nodes.push(node);
+            }
         }
         // Свет и декали — корневые ноды.
         for l in &self.lights {
@@ -963,11 +978,11 @@ pub(crate) fn walk_nodes(
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
             }
             GesKind::Camera => {
-                // Камера (этап 21): поза — сырой локальный TRS ноды (как у
-                // объектов — без прохода через decompose, чтобы round-trip
-                // был бит-в-бит). Камеры корневые; при вложенности в файле
-                // берётся локальная поза (иерархии у камер нет). Поведение
-                // Play — в payload.
+                // Камера (этап 21 → 35a): поза — сырой локальный TRS ноды
+                // (как у объектов — без прохода через decompose, чтобы
+                // round-trip был бит-в-бит). Вложенность — parent-id
+                // (камера — лист иерархии, родитель — меш/пустышка).
+                // Поведение Play — в payload.
                 let g = n.camera.clone().unwrap_or_else(|| {
                     let message = format!("сцена: камера «{name}» без раздела camera — дефолты");
                     log::warn!("{message}");
@@ -977,6 +992,7 @@ pub(crate) fn walk_nodes(
                 out.cameras.push(SceneCameraNode {
                     id,
                     name,
+                    parent: parent_obj.filter(|p| *p != id),
                     pos: t.pos,
                     rot_x: t.rot_x,
                     rot_y: t.rot_y,

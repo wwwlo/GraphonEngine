@@ -415,6 +415,7 @@ mod tests {
         s.cameras.push(SceneCameraNode {
             id: 100,
             name: "Главная".into(),
+            parent: None,
             pos: [2.0, 1.7, 5.0],
             rot_x: -0.1,
             rot_y: 0.5,
@@ -450,6 +451,7 @@ mod tests {
         scene.cameras.push(SceneCameraNode {
             id: 101,
             name: "Кат-сцена".into(),
+            parent: None,
             pos: [0.0; 3],
             rot_x: 0.0,
             rot_y: 0.0,
@@ -466,6 +468,30 @@ mod tests {
         // Round-trip без потерь.
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.cameras, scene.cameras);
+    }
+
+    /// Вложенная камера (35a): parent-id переживает round-trip нодой-ребёнком
+    /// меш-ноды/пустышки, локальная поза бит-в-бит.
+    #[test]
+    fn camera_parent_round_trips_through_ges() {
+        let mut scene = scene_with_camera();
+        scene.groups.push(crate::scene::SceneGroup {
+            id: 500,
+            name: "Крепление".into(),
+            pos: [1.0, 2.0, 3.0],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            parent: None,
+        });
+        scene.cameras[0].parent = Some(500);
+        let text = scene.to_ges_string(None).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.cameras, scene.cameras, "вложенная камера бит-в-бит");
+        assert_eq!(back.cameras[0].parent, Some(500), "parent восстановлен");
+        let text2 = back.to_ges_string(None).unwrap();
+        assert_eq!(text, text2, "писатель детерминирован");
     }
 
     /// Физика (этап 22): payload round-trip бит-в-бит; дефолтные поля не
