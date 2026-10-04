@@ -716,8 +716,26 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
         return Err(format!("импорт графа {rel}: файла нет"));
     }
     let text = std::fs::read_to_string(&source).map_err(|e| format!("импорт графа {rel}: {e}"))?;
-    let (mut graph, fn_graphs) = graphon_render::shader_graph_import::wgsl_to_graph_full(&text)
-        .map_err(|e| format!("импорт графа {rel}: {e}"))?;
+    // SG19c: сперва кодоген-вывод (round-trip), при NotTemplate — рукописный
+    // шейдер по контракту SG16 (функции исходника → .gsf «ищи-создавай»).
+    let (mut graph, fn_graphs) =
+        match graphon_render::shader_graph_import::wgsl_to_graph_full(&text) {
+            Ok(r) => r,
+            Err(e)
+                if matches!(
+                    e,
+                    graphon_render::shader_graph_import::SgImportError::NotTemplate
+                ) =>
+            {
+                let stem = source
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("импорт");
+                graphon_render::shader_graph_import::handwritten_to_graph(&text, stem)
+                    .map_err(|e| format!("импорт графа {rel}: {e}"))?
+            }
+            Err(e) => return Err(format!("импорт графа {rel}: {e}")),
+        };
     // Функции (SG19): каждое тело — .gsf в shader_graphs/functions/;
     // существующая библиотека ищется по имени графа, отсутствующая
     // создаётся. Пины вызовов переписываются на реальные (uid, путь).

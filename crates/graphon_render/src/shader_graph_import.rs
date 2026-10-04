@@ -126,6 +126,83 @@ fn fn_pin(name: &str, ty: &str) -> crate::shader_graph::SgFnPin {
     }
 }
 
+/// Число аргументов «математической» ноды кодогена (SG19c): вызовы с такими
+/// именами извлекаются из выражений в узлы (а не в override-строки) — типы
+/// текут через рёбра, полиморфный сплат работает.
+fn codegen_fn_arity(name: &str) -> Option<usize> {
+    const UNARY: &[&str] = &[
+        "sqrt",
+        "exp",
+        "exp2",
+        "log",
+        "log2",
+        "inverseSqrt",
+        "sign",
+        "ceil",
+        "round",
+        "trunc",
+        "fract",
+        "floor",
+        "sin",
+        "cos",
+        "tan",
+        "normalize",
+        "saturate",
+        "abs",
+        "length",
+        "dpdx",
+        "dpdy",
+        "fwidth",
+        "oneMinus",
+        "hash12",
+        "linear_depth",
+        "oct_decode",
+        "oct_normal_world",
+        "tonemap_aces",
+        "apply_grade",
+    ];
+    const BINARY: &[&str] = &[
+        "min",
+        "max",
+        "pow",
+        "step",
+        "dot",
+        "distance",
+        "atan2",
+        "reflect",
+        "edge_fade",
+        "point_light_falloff",
+        "world_pos",
+        "view_pos",
+        "fresnel_schlick",
+        "apply_vignette",
+    ];
+    const TERNARY: &[&str] = &[
+        "mix",
+        "smoothstep",
+        "clamp",
+        "project_to_uv",
+        "sky_radiance",
+    ];
+    if UNARY.contains(&name) {
+        Some(1)
+    } else if BINARY.contains(&name) {
+        Some(2)
+    } else if TERNARY.contains(&name) {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+/// Число аргументов верхнеуровневого вызова (для предиката match_let).
+fn rhs_call_arity(r: &Rhs) -> usize {
+    match r {
+        Rhs::Call(_, a) => a.len(),
+        _ => 0,
+    }
+}
+
 /// Верхнеуровневое разбиение по запятым (со скобочной глубиной).
 fn split_top_commas(s: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -271,9 +348,18 @@ fn extract_fn_defs(src: &str) -> (String, Vec<FnDef>) {
 }
 
 /// Тело функции → граф .gsf: FunctionInput на параметр (id 1..=N), тело
-/// тем же словарём нод, FunctionOutput с рёбрами из return'ов.
-fn fn_body_to_graph(def: &FnDef) -> Result<ShaderGraph, SgImportError> {
+/// тем же словарём нод, FunctionOutput с рёбрами из return'ов. `consts` —
+/// константы рукописного исходника (SG19c), видимые телу.
+fn fn_body_to_graph(
+    def: &FnDef,
+    consts: &BTreeMap<String, f32>,
+    all_defs: &BTreeMap<String, FnDef>,
+) -> Result<ShaderGraph, SgImportError> {
     let mut bp = BlockParse::new();
+    bp.consts = consts.clone();
+    for (n, d) in all_defs {
+        bp.fn_defs.insert(n.clone(), d.clone());
+    }
     for (i, (aname, aty)) in def.params.iter().enumerate() {
         let id = i as u64 + 1;
         bp.nodes.push((
@@ -306,13 +392,17 @@ pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
 pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), SgImportError> {
     let full = src.replace("\r\n", "\n");
     let (cut, defs) = extract_fn_defs(&full);
+    let defs_map: BTreeMap<String, FnDef> =
+        defs.iter().map(|d| (d.name.clone(), d.clone())).collect();
     let fns = {
         let mut map = std::collections::HashMap::new();
         for d in &defs {
             map.insert(
                 (0u64, format!("fn:{}", d.name)),
-                fn_body_to_graph(d).map_err(|e| SgImportError::Inconsistent {
-                    reason: format!("функция «{}»: {e}", d.name),
+                fn_body_to_graph(d, &BTreeMap::new(), &defs_map).map_err(|e| {
+                    SgImportError::Inconsistent {
+                        reason: format!("функция «{}»: {e}", d.name),
+                    }
                 })?,
             );
         }
@@ -361,7 +451,7 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
     g.name = name;
     let fn_graphs = defs
         .iter()
-        .map(fn_body_to_graph)
+        .map(|d| fn_body_to_graph(d, &BTreeMap::new(), &defs_map))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((g, fn_graphs))
 }
@@ -893,6 +983,11 @@ struct BlockParse {
     /// Отложенные вызовы функций: let sg{ID}_c = sg_fn_x(…) — узел строится
     /// по первому чтению поля sg{ID}_c.{pin}.
     pending_calls: BTreeMap<u64, (String, Vec<Rhs>)>,
+    /// Константы рукописного шейдера (SG19c): имя → значение (f32).
+    consts: BTreeMap<String, f32>,
+    /// Локальные let-переменные рукописного кода: имя → синтетический id.
+    locals: BTreeMap<String, u64>,
+    next_local: u64,
     line: usize,
 }
 
@@ -909,6 +1004,9 @@ impl BlockParse {
             fn_defs: BTreeMap::new(),
             fn_args: BTreeMap::new(),
             pending_calls: BTreeMap::new(),
+            consts: BTreeMap::new(),
+            locals: BTreeMap::new(),
+            next_local: 1,
             line: 0,
         }
     }
@@ -1012,38 +1110,49 @@ impl BlockParse {
             // дважды (vec2f(vec2f(...))) — round-trip расходится.
             Rhs::Ctor(name, args) if name == "vec2f" && args.len() == 2 => {
                 let mut c = [0.0f32; 2];
+                let mut all_lit = true;
                 for (i, a) in args.iter().enumerate() {
                     let Rhs::Lit(t) = a else {
-                        return self.err(format!(
-                            "вектор из не-литералов «{}» — собери нодой",
-                            r.render()
-                        ));
+                        // Не-литералы (рукописный код, SG19c) — дословно в
+                        // переопределение пина: узел Combine восстановит их
+                        // только в редакторе, кодоген честно перепечатает.
+                        all_lit = false;
+                        break;
                     };
                     c[i] = t.parse().unwrap_or(0.0);
                     if fmt_f32(c[i]) != *t {
                         return self.err(format!("неканонический литерал «{t}»"));
                     }
                 }
-                Ok(PortVal::ConstVec2(c))
+                if all_lit {
+                    Ok(PortVal::ConstVec2(c))
+                } else {
+                    Ok(PortVal::Override(r.render()))
+                }
             }
             Rhs::Ctor(name, args) if name == "vec3f" && args.len() == 3 => {
                 let mut c = [0.0f32; 3];
+                let mut all_lit = true;
                 for (i, a) in args.iter().enumerate() {
-                    let Rhs::Lit(s) = a else {
-                        return self.err(format!(
-                            "вектор из не-литералов «{}» — собери нодой",
-                            r.render()
-                        ));
+                    let Rhs::Lit(t) = a else {
+                        all_lit = false;
+                        break;
                     };
-                    c[i] = s.parse().unwrap_or(0.0);
-                    if fmt_f32(c[i]) != *s {
-                        return self.err(format!("неканонический литерал «{s}»"));
+                    c[i] = t.parse().unwrap_or(0.0);
+                    if fmt_f32(c[i]) != *t {
+                        return self.err(format!("неканонический литерал «{t}»"));
                     }
                 }
-                Ok(PortVal::ConstColor(c))
+                if all_lit {
+                    Ok(PortVal::ConstColor(c))
+                } else {
+                    Ok(PortVal::Override(r.render()))
+                }
             }
             // Аргумент функции (SG19, тело .gsf): ребро на FunctionInput.
             Rhs::Raw(s) if self.fn_args.contains_key(s) => Ok(PortVal::Edge(self.fn_args[s].0, 0)),
+            // Константа рукописного шейдера (SG19c): const NAME = lit.
+            Rhs::Raw(s) if self.consts.contains_key(s) => Ok(PortVal::ConstScalar(self.consts[s])),
             // Не ссылка, не литерал, не дефолт — выражение, которым нода
             // переопределила дефолт пина («Детали»): уезжает дословно.
             other => Ok(PortVal::Override(other.render())),
@@ -1192,6 +1301,103 @@ impl BlockParse {
         Ok(())
     }
 
+    /// Извлечение ВЛОЖЕННЫХ вызовов функций (SG19c): `a * triplanar(…)` —
+    /// вызов становится собственным узлом, в дереве остаётся ссылка.
+    /// Вызов верхнего уровня не трогается — его разбирает match_let с id lhs.
+    fn extract_calls(&mut self, r: &mut Rhs) -> Result<(), SgImportError> {
+        self.extract_calls_inner(r, false, false)
+    }
+
+    /// `top` — верхний вызов не трогается (его строит match_let с id lhs);
+    /// `wrapper` — мы внутри служебной обёртки кодогена (u32(max(…)),
+    /// textureLoad-формы): математику там извлекать нельзя — формы точные.
+    fn extract_calls_inner(
+        &mut self,
+        r: &mut Rhs,
+        top: bool,
+        wrapper: bool,
+    ) -> Result<(), SgImportError> {
+        match r {
+            Rhs::Call(name, args) => {
+                let inner_wrapper =
+                    wrapper || matches!(name.as_str(), "u32" | "i32" | "f32" | "textureLoad" | "textureSample" | "textureSampleLevel");
+                for a in args.iter_mut() {
+                    self.extract_calls_inner(a, false, inner_wrapper)?;
+                }
+                if top || wrapper {
+                    return Ok(());
+                }
+                if self.fn_defs.contains_key(name) {
+                    let m = self.fn_call_matched(name, args, 0, None)?;
+                    let id = self.next_local;
+                    self.next_local += 1;
+                    self.outs.insert((id, m.out_port), m.out_ty);
+                    self.nodes.push((id, m.kind, m.in_ports));
+                    *r = Rhs::Ref(id, m.out_port);
+                } else if codegen_fn_arity(name) == Some(args.len()) {
+                    // Математическая нода кодогена — match_let строит её сам.
+                    let m = match_let(self, r)?;
+                    let id = self.next_local;
+                    self.next_local += 1;
+                    self.outs.insert((id, m.out_port), m.out_ty);
+                    self.nodes.push((id, m.kind, m.in_ports));
+                    *r = Rhs::Ref(id, m.out_port);
+                }
+                Ok(())
+            }
+            Rhs::Ctor(_, args) => {
+                for a in args.iter_mut() {
+                    self.extract_calls_inner(a, false, wrapper)?;
+                }
+                Ok(())
+            }
+            Rhs::Bin(_, a, b) => {
+                self.extract_calls_inner(a, false, wrapper)?;
+                self.extract_calls_inner(b, false, wrapper)
+            }
+            Rhs::Not(x) => self.extract_calls_inner(x, false, wrapper),
+            Rhs::Comp(e, _) => self.extract_calls_inner(e, false, wrapper),
+            _ => Ok(()),
+        }
+    }
+
+    /// Подстановка локальных let-переменных (SG19c): Raw/Comp-цепочки с
+    /// головой-локалом → ссылка на синтетический узел.
+    fn resolve_locals(&self, r: &Rhs) -> Rhs {
+        match r {
+            Rhs::Raw(name) => {
+                if let Some(id) = self.locals.get(name) {
+                    Rhs::Ref(*id, 0)
+                } else if let Some(v) = self.consts.get(name) {
+                    // Константа рукописного шейдера → литерал (в override
+                    // выражениях иначе останется неизвестный идентификатор).
+                    Rhs::Lit(crate::shader_graph::fmt_f32_public(*v))
+                } else {
+                    r.clone()
+                }
+            }
+            Rhs::Comp(e, c) => {
+                let head = self.resolve_locals(e);
+                Rhs::Comp(Box::new(head), c.clone())
+            }
+            Rhs::Call(name, args) => Rhs::Call(
+                name.clone(),
+                args.iter().map(|a| self.resolve_locals(a)).collect(),
+            ),
+            Rhs::Bin(op, a, b) => Rhs::Bin(
+                op.clone(),
+                Box::new(self.resolve_locals(a)),
+                Box::new(self.resolve_locals(b)),
+            ),
+            Rhs::Not(x) => Rhs::Not(Box::new(self.resolve_locals(x))),
+            Rhs::Ctor(name, args) => Rhs::Ctor(
+                name.clone(),
+                args.iter().map(|a| self.resolve_locals(a)).collect(),
+            ),
+            _ => r.clone(),
+        }
+    }
+
     /// let sg{id}_{порт} = rhs; — мерж нод с несколькими выходами по id.
     fn parse_let(&mut self, lhs: &str, rhs_src: &str) -> Result<(), SgImportError> {
         // Temp-вызов функции (SG19): `let sg{ID}_c = sg_fn_x(args);` —
@@ -1212,13 +1418,27 @@ impl BlockParse {
                 }
             }
         }
-        let (id, port) = parse_sg_ref(lhs).ok_or(SgImportError::Inconsistent {
-            reason: format!("lhs «{lhs}»"),
+        // Голое имя let (рукописный код, SG19c) → синтетический sg-узел.
+        let lhs_eff = if parse_sg_ref(lhs).is_none() {
+            let id = self.next_local;
+            self.next_local += 1;
+            self.locals.insert(lhs.to_string(), id);
+            format!("sg{id}_0")
+        } else {
+            lhs.to_string()
+        };
+        let (id, port) = parse_sg_ref(&lhs_eff).ok_or(SgImportError::Inconsistent {
+            reason: format!("lhs «{lhs_eff}»"),
         })?;
-        let rhs = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
+        let rhs_raw = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
             line: self.line,
             text: format!("{rhs_src} — {e}"),
         })?;
+        let mut rhs = self.resolve_locals(&rhs_raw);
+        // Вложенные вызовы — отдельные узлы; верхнеуровневый остаётся
+        // match_let'у (там id lhs и мерж много-выходных).
+        let top_is_fn = matches!(&rhs, Rhs::Call(n, _) if self.fn_defs.contains_key(n) || codegen_fn_arity(n).is_some());
+        self.extract_calls_inner(&mut rhs, top_is_fn, false)?;
         // Чтение поля temp-вызова: `let sg{ID}_{i} = sg{ID}_c.{pin};` (SG19).
         if let Rhs::Raw(s) = &rhs {
             if let Some((head, field)) = s.split_once('.') {
@@ -1340,6 +1560,7 @@ impl BlockParse {
     /// Тело функции .gsf (SG19): let/var-строки, без финалов шаблона
     /// (return'ы вынул extract_fn_defs).
     fn parse_fn_body(&mut self, def: &FnDef) -> Result<(), SgImportError> {
+        self.next_local = def.params.len() as u64 + 1;
         let (clean, side) = crate::shader_graph_import::extract_defaults_sidecar(&def.body);
         for (k, v) in side {
             self.defaults_side.insert(k, v);
@@ -1376,7 +1597,9 @@ impl BlockParse {
                 line: self.line,
                 text: format!("{e} — {err}"),
             })?;
-            self.finals.push(rhs);
+            let mut rr = self.resolve_locals(&rhs);
+            self.extract_calls(&mut rr)?;
+            self.finals.push(rr);
         }
         Ok(())
     }
@@ -2418,6 +2641,23 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
         if let Some(base) = name.strip_prefix("sg_fn_") {
             return im.fn_call_matched(base, &args, 0, None);
         }
+        // Слой материала (SG19c): let X = i32(object.info.w + 0.5);
+        if name == "i32"
+            && args.len() == 1
+            && args[0].render().replace(' ', "") == "(object.info.w+0.5)"
+        {
+            return Ok(Matched {
+                kind: SgNodeKind::MaterialLayer,
+                in_ports: Vec::new(),
+                out_port: 0,
+                out_ty: (false, 1),
+            });
+        }
+        // Вызов функции рукописного шейдера (SG19c): имя без префикса —
+        // поиск в определениях исходника (triplanar(…) и т.п.).
+        if im.fn_defs.contains_key(name) {
+            return im.fn_call_matched(name, &args, 0, None);
+        }
         return im.err(r.render());
     }
     // Биномы: 1−x, mod, Френель, Remap, сравнения, логика, арифметика.
@@ -2725,6 +2965,18 @@ fn texture_family(
             }
         }
         return im.err(layer.render());
+    } else if matches!(layer, Rhs::Raw(_)) || matches!(layer, Rhs::Ref(..)) {
+        let bound = im.bind_slot(layer, "0", false)?;
+        return Ok(Matched {
+            kind: SgNodeKind::SampleTextureLayer,
+            in_ports: vec![uv, bound],
+            out_port,
+            out_ty: if out_port == 0 {
+                (false, 3)
+            } else {
+                (false, 1)
+            },
+        });
     } else if let Rhs::Lit(l) = layer {
         let layer_num: u32 = l.parse().unwrap_or(0);
         if layer_num == 0 {
@@ -2968,6 +3220,616 @@ fn layout(g: &mut ShaderGraph) {
                 n.pos = [40.0 + layer as f32 * 200.0, 40.0 + row as f32 * 120.0];
             }
         }
+    }
+}
+
+// ─── Рукописные .wgsl (SG19c): скелет SG16 → граф ────────────────────────
+
+/// Импорт рукописного шейдера по контракту SG16 (эталон — starter_surface):
+/// байнды/структуры каноничны, вершина — тонкая обёртка над хелпером без
+/// деформаций, фрагмент — стейтменты в словарь нод, хвост GBufferOut —
+/// канонический (меняются только выражения). Тела пользовательских fn
+/// → графы .gsf (вызовы ищутся/создаются прикладным слоем).
+/// Непредставимое — [`SgImportError::UnsupportedConstruct`] с текстом.
+pub fn handwritten_to_graph(
+    src: &str,
+    name: &str,
+) -> Result<(ShaderGraph, Vec<ShaderGraph>), SgImportError> {
+    let full = src.replace("\r\n", "\n");
+    let lines: Vec<&str> = full.lines().collect();
+    let mut consts: BTreeMap<String, f32> = BTreeMap::new();
+    let mut defs: Vec<FnDef> = Vec::new();
+    let mut fs_body: Option<(usize, Vec<String>)> = None; // (строка 1-based, стейтменты)
+    let mut vertex_helper_seen = false;
+    let mut i = 0usize;
+    while i < lines.len() {
+        let t = lines[i].trim_start();
+        self_line(&lines, i)?;
+        if t.is_empty() || t.starts_with("//") || t.starts_with("#import") {
+            i += 1;
+            continue;
+        }
+        // Тело фрагмента — раньше общего «fn » (это тоже fn).
+        if t.starts_with("fn fs_gbuffer") || t.starts_with("fn fs_post") {
+            let (_, body) = collect_block_body(&lines, i);
+            fs_body = Some((i + 1, body));
+            i = skip_block(&lines, i, "{", "}");
+            continue;
+        }
+        // Константы: const NAME = float;
+        if let Some(rest) = t.strip_prefix("const ") {
+            let Some((n, v)) = rest.strip_suffix(';').and_then(|r| r.split_once(" = ")) else {
+                return line_err(&lines, i, t);
+            };
+            let val: f32 = v
+                .trim()
+                .parse()
+                .map_err(|_| SgImportError::UnsupportedConstruct {
+                    line: i + 1,
+                    text: format!("константа «{t}» — не float-литерал"),
+                })?;
+            consts.insert(n.trim().to_string(), val);
+            i += 1;
+            continue;
+        }
+        // Структуры и байнды — канонический договор, до содержимого не смотрим.
+        if t.starts_with("struct ") {
+            i = skip_block(&lines, i, "{", "};");
+            continue;
+        }
+        if t.starts_with("@group") {
+            i += 1;
+            continue;
+        }
+        // Вершинные входы/выходы функций шаблона.
+        if t.starts_with("fn skin_matrix") {
+            i = skip_block(&lines, i, "{", "}");
+            continue;
+        }
+        if t.starts_with("@vertex") {
+            // @vertex / fn vs_*: тонкая обёртка над хелпером.
+            i += 1;
+            continue;
+        }
+        if t.starts_with("fn vs_mesh") {
+            check_vs_wrapper(&lines, i)?;
+            i = skip_block(&lines, i, "{", "}");
+            continue;
+        }
+        // Вершинный хелпер (принимает VsIn/VsInSkin, возвращает VsOutGBuffer)
+        // — каноническое тело без деформаций.
+        if t.starts_with("fn ") {
+            let paren = t.find('(').unwrap_or(0);
+            let arrow = t.find(") -> ");
+            let is_vertex_helper = arrow
+                .map(|a| t[a + 5..].trim().starts_with("VsOutGBuffer"))
+                .unwrap_or(false)
+                && t[paren..].contains("in: VsIn");
+            if is_vertex_helper {
+                check_vertex_helper(&lines, i)?;
+                vertex_helper_seen = true;
+                i = skip_block(&lines, i, "{", "}");
+                continue;
+            }
+            // Пользовательская функция → FnDef (тело без return'ов).
+            let def = parse_handwritten_fn(&lines, i)?;
+            i = def.1;
+            defs.push(def.0);
+            continue;
+        }
+        if t.starts_with("@fragment") {
+            i += 1;
+            continue;
+        }
+        return line_err(&lines, i, t);
+    }
+    let Some((fs_line, body)) = fs_body else {
+        return Err(SgImportError::UnsupportedConstruct {
+            line: lines.len(),
+            text: "не найден fs_gbuffer — файл не по контракту SG16".into(),
+        });
+    };
+    if !vertex_helper_seen {
+        return Err(SgImportError::UnsupportedConstruct {
+            line: lines.len(),
+            text: "не найден вершинный хелпер (fn …(in: VsIn…) -> VsOutGBuffer)".into(),
+        });
+    }
+    // Определения функций — общий словарь (вложенные вызовы резолвятся).
+    let defs_map: BTreeMap<String, FnDef> =
+        defs.iter().map(|d| (d.name.clone(), d.clone())).collect();
+
+    // Фрагмент: let'ы → ноды; хвост GBufferOut → финалы выхода.
+    let mut bp = BlockParse::new();
+    bp.consts = consts.clone();
+    for (n, d) in &defs_map {
+        bp.fn_defs.insert(n.clone(), d.clone());
+    }
+    let finals = parse_fs_body(&mut bp, fs_line, &body)?;
+    let mut g = bp.assemble_handwritten(&finals)?;
+    g.name = name.to_string();
+    layout(&mut g);
+    // Тела функций (порядок исходника).
+    let fn_graphs = defs
+        .iter()
+        .map(|d| fn_body_to_graph(d, &consts, &defs_map))
+        .collect::<Result<Vec<_>, _>>()?;
+    for fg in &fn_graphs {
+        // Имя графа-функции = имя fn (санитизация — на кодогене).
+        if fg.nodes.is_empty() {
+            return Err(SgImportError::Inconsistent {
+                reason: format!("функция «{}»: пустое тело", fg.name),
+            });
+        }
+    }
+    Ok((g, fn_graphs))
+}
+
+fn self_line(_lines: &[&str], _i: usize) -> Result<(), SgImportError> {
+    Ok(())
+}
+
+fn line_err(
+    lines: &[&str],
+    i: usize,
+    t: &str,
+) -> Result<(ShaderGraph, Vec<ShaderGraph>), SgImportError> {
+    let _ = lines;
+    Err(SgImportError::UnsupportedConstruct {
+        line: i + 1,
+        text: format!("рукописный импорт: «{t}»"),
+    })
+}
+
+/// Смещение строки за блок, открывающийся `open` и заканчивающийся `close`
+/// (оба — в первых непробельных символах строки).
+fn skip_block(lines: &[&str], start: usize, open: &str, close: &str) -> usize {
+    let mut depth = 0usize;
+    let mut started = false;
+    let mut i = start;
+    while i < lines.len() {
+        let t = lines[i].trim_end();
+        if t.contains(open) {
+            started = true;
+        }
+        depth += t.matches(open).count();
+        depth = depth.saturating_sub(t.matches(close).count());
+        if started && depth == 0 {
+            return i + 1;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Стейтменты тела блока (без скобок), с номером первой строки.
+fn collect_block_body(lines: &[&str], start: usize) -> (usize, Vec<String>) {
+    let mut body = Vec::new();
+    let mut i = start;
+    // до строки с {
+    while i < lines.len() && !lines[i].contains('{') {
+        i += 1;
+    }
+    let first = i + 1;
+    i += 1;
+    let mut depth = 1usize;
+    while i < lines.len() && depth > 0 {
+        let t = lines[i];
+        depth += t.matches('{').count();
+        depth = depth.saturating_sub(t.matches('}').count());
+        if depth == 0 {
+            break;
+        }
+        body.push(t.to_string());
+        i += 1;
+    }
+    (first, body)
+}
+
+/// Сигнатура fn: (имя, [(параметр, тип)], возврат).
+fn fn_signature(t: &str) -> Option<(String, Vec<(String, String)>, String)> {
+    let rest = t.strip_prefix("fn ")?;
+    let paren = rest.find('(')?;
+    let name = rest[..paren].trim().to_string();
+    let arrow = rest.find(") -> ")?;
+    let args = split_top_commas(&rest[paren + 1..arrow])
+        .into_iter()
+        .filter_map(|a| {
+            a.split_once(": ")
+                .map(|(n, ty)| (n.trim().to_string(), ty.trim().to_string()))
+        })
+        .collect();
+    let ret = rest[arrow + 5..].split('{').next()?.trim().to_string();
+    Some((name, args, ret))
+}
+
+/// Пользовательская функция рукописного шейдера → FnDef + индекс за блоком.
+fn parse_handwritten_fn(lines: &[&str], start: usize) -> Result<(FnDef, usize), SgImportError> {
+    let t = lines[start].trim_start();
+    let Some((name, args, ret)) = fn_signature(t) else {
+        return Err(SgImportError::UnsupportedConstruct {
+            line: start + 1,
+            text: format!("функция: «{t}»"),
+        });
+    };
+    let (_, body) = collect_block_body(lines, start);
+    let end = skip_block(lines, start, "{", "}");
+    let mut body_lines: Vec<String> = Vec::new();
+    let mut rets_expr: Vec<String> = Vec::new();
+    let mut sidecar: Vec<String> = Vec::new();
+    for l in body {
+        let lt = l.trim();
+        if lt.is_empty() || lt.starts_with("//") {
+            continue;
+        }
+        if let Some(e) = lt.strip_prefix("return ").and_then(|e| e.strip_suffix(';')) {
+            rets_expr.push(e.trim().to_string());
+        } else if lt.starts_with("var ") {
+            return Err(SgImportError::UnsupportedConstruct {
+                line: start + 1,
+                text: format!(
+                    "функция «{name}»: var-стейтменты не представимы нодами \
+                     (перепиши через let или перенеси в редактор графа)"
+                ),
+            });
+        } else if lt.starts_with("for ") || lt.starts_with("if ") || lt.starts_with("loop ") {
+            return Err(SgImportError::UnsupportedConstruct {
+                line: start + 1,
+                text: format!("функция «{name}»: {lt} не представим нодами"),
+            });
+        } else if lt.starts_with("// graphon-default:") {
+            sidecar.push(l.to_string());
+        } else {
+            body_lines.push(l.to_string());
+        }
+    }
+    if rets_expr.len() != 1 {
+        return Err(SgImportError::UnsupportedConstruct {
+            line: start + 1,
+            text: format!(
+                "функция «{name}»: ждётся один return, найдено {}",
+                rets_expr.len()
+            ),
+        });
+    }
+    let mut body_text = sidecar.join("\n");
+    if !body_text.is_empty() {
+        body_text.push('\n');
+    }
+    body_text.push_str(&body_lines.join("\n"));
+    Ok((
+        FnDef {
+            name,
+            params: args,
+            rets: vec![fn_pin("out", &ret)],
+            body: body_text,
+            rets_expr,
+        },
+        end,
+    ))
+}
+
+/// Тонкая обёртка vs_mesh/vs_mesh_skinned: только канонические строки и
+/// вызов вершинного хелпера.
+fn check_vs_wrapper(lines: &[&str], start: usize) -> Result<(), SgImportError> {
+    let (_, body) = collect_block_body(lines, start);
+    for l in body {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with("//") {
+            continue;
+        }
+        let canonical = t == "let oi = cull[ii];"
+            || t == "let object = instances[oi];"
+            || (t.starts_with("return ") && t.contains("(in, ii)"));
+        if !canonical {
+            return Err(SgImportError::UnsupportedConstruct {
+                line: start + 1,
+                text: format!(
+                    "vs_*: «{t}» — деформация вершины не представима графом \
+                     (перемести её в шейдер-граф, vertex-стадию)"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Каноническое тело вершинного хелпера (стартер/примеры): трансформы и
+/// заполнение VsOutGBuffer без смещений.
+fn check_vertex_helper(lines: &[&str], start: usize) -> Result<(), SgImportError> {
+    const CANONICAL: &[&str] = &[
+        "let oi = cull[ii];",
+        "let object = instances[oi];",
+        "let base = u32(object.info.y);",
+        "let skin = skin_matrix(base, in.joints, in.weights);",
+        "var vs_pos = in.pos;",
+        "var vs_nrm = in.normal;",
+        "var vs_tan = in.tangent;",
+        "var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;",
+        "var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;",
+        "var vs_tan = (skin * vec4f(in.tangent, 0.0)).xyz;",
+        "let world = object.model * vec4f(vs_pos, 1.0);",
+        "let world = object.model * vec4f(in.pos, 1.0);",
+        "out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);",
+        "out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);",
+        "var out: VsOutGBuffer;",
+        "out.pos = frame.view_proj * world;",
+        "out.world = world.xyz;",
+        "out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);",
+        "out.tangent = normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz);",
+        "out.clip_now = out.pos;",
+        "out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);",
+        "out.obj = oi;",
+        "out.uv = in.uv;",
+        "return out;",
+    ];
+    let (_, body) = collect_block_body(lines, start);
+    for l in body {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with("//") {
+            continue;
+        }
+        if !CANONICAL.contains(&t) {
+            return Err(SgImportError::UnsupportedConstruct {
+                line: start + 1,
+                text: format!(
+                    "вершинный хелпер: «{t}» — не канонический стейтмент \
+                     (смещения вершины делай vertex-стадией шейдер-графа)"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Фрагмент: let'ы → ноды, канонический хвост GBufferOut → финалы
+/// (albedo, rough, metal, emissive, normal, shading_model).
+fn parse_fs_body(
+    bp: &mut BlockParse,
+    line0: usize,
+    body: &[String],
+) -> Result<[Option<Rhs>; 6], SgImportError> {
+    let mut finals: [Option<Rhs>; 6] = [None, None, None, None, None, None];
+    for (k, l) in body.iter().enumerate() {
+        let t = l.trim();
+        bp.line = line0 + k;
+        if t.is_empty() || t.starts_with("//") || t == "var out: GBufferOut;" || t == "return out;"
+        {
+            continue;
+        }
+        // Канонический velocity — в шаблоне, узлов не требует.
+        if t == "let ndc_now = in.clip_now.xy / in.clip_now.w;"
+            || t == "let ndc_prev = in.clip_prev.xy / in.clip_prev.w;"
+        {
+            continue;
+        }
+        if t == "let object = instances[in.obj];" {
+            continue;
+        }
+        // n_view: единственный источник нормали графа.
+        if let Some(inner) = t
+            .strip_prefix("let n_view = (frame.view * vec4f(")
+            .and_then(|r| {
+                r.strip_suffix(")).xyz;")
+                    .map(|r| r.strip_suffix(", 0.0"))
+                    .flatten()
+            })
+        {
+            finals[4] =
+                Some(
+                    parse_rhs(inner).map_err(|e| SgImportError::UnsupportedConstruct {
+                        line: bp.line,
+                        text: format!("{inner} — {e}"),
+                    })?,
+                );
+            continue;
+        }
+        // Хвост GBufferOut (канонические формы, выражения — любые).
+        if let Some(e) = t
+            .strip_prefix("out.light = vec4f(")
+            .and_then(|r| r.strip_suffix(", 1.0);"))
+        {
+            finals[3] = Some(bp_rhs(bp, e)?);
+            continue;
+        }
+        if let Some(e) = t
+            .strip_prefix("out.gbuffer0 = vec4f(")
+            .and_then(|r| r.strip_suffix(", 1.0);"))
+        {
+            finals[0] = Some(bp_rhs(bp, e)?);
+            continue;
+        }
+        // gbuffer1 = vec4f(oct_encode(NV), ROUGH, 1.0) — канонический вид
+        // нормали (view). NV: normalize(n_view) — шапка из let n_view;
+        // (frame.view * vec4f(X, 0.0)).xyz (± normalize) — нормаль X.
+        if let Some(rest) = t
+            .strip_prefix("out.gbuffer1 = vec4f(")
+            .and_then(|r| r.strip_suffix(", 1.0);"))
+        {
+            let parts = split_top_commas(rest);
+            if parts.len() != 2 || !parts[0].starts_with("oct_encode(") || !parts[0].ends_with(')')
+            {
+                return line_err_fs(bp, t);
+            }
+            let nv = &parts[0]["oct_encode(".len()..parts[0].len() - 1];
+            let nv_trim = nv.trim();
+            if nv_trim != "normalize(n_view)" {
+                // Инлайн-форма: вытащить X из (frame.view * vec4f(X, 0.0)).xyz.
+                let inner = nv_trim
+                    .strip_prefix("normalize(")
+                    .and_then(|r| r.strip_suffix(')'))
+                    .unwrap_or(nv_trim);
+                let Some(x) = inner
+                    .strip_prefix("(frame.view * vec4f(")
+                    .and_then(|r| r.strip_suffix(", 0.0)).xyz"))
+                else {
+                    return line_err_fs(bp, t);
+                };
+                finals[4] = Some(bp_rhs(bp, x.trim())?);
+            }
+            finals[1] = Some(bp_rhs(bp, parts[1].trim())?);
+            continue;
+        }
+        // gbuffer2 = vec4f(clamp(M, 0.0, 1.0), 0.04, SHADING, 1.0);
+        // SHADING — «SM * 0.5» или «0.0».
+        if let Some(rest) = t
+            .strip_prefix("out.gbuffer2 = vec4f(")
+            .and_then(|r| r.strip_suffix(");"))
+        {
+            let parts = split_top_commas(rest);
+            if parts.len() != 4 || parts[1].trim() != "0.04" || parts[3].trim() != "1.0" {
+                return line_err_fs(bp, t);
+            }
+            let Some(m) = parts[0]
+                .trim()
+                .strip_prefix("clamp(")
+                .and_then(|r| r.strip_suffix(", 0.0, 1.0)"))
+            else {
+                return line_err_fs(bp, t);
+            };
+            finals[2] = Some(bp_rhs(bp, m.trim())?);
+            let sm = parts[2].trim();
+            let sm = sm.strip_suffix(" * 0.5").unwrap_or(sm).trim();
+            if sm != "0.0" {
+                finals[5] = Some(bp_rhs(bp, sm)?);
+            }
+            continue;
+        }
+        if t == "out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);"
+            || t == "out.mask = vec4u(0u);"
+        {
+            continue;
+        }
+        // Обычный let/var — нода (var без последующих +=; присваивание
+        // создало бы второй узел того же имени — не представимо).
+        if let Some(rest) = t.strip_prefix("let ").or_else(|| t.strip_prefix("var ")) {
+            let Some((lhs, rhs_src)) = rest.split_once(" = ") else {
+                return line_err_fs(bp, t);
+            };
+            let Some(rhs_src) = rhs_src.strip_suffix(';') else {
+                return line_err_fs(bp, t);
+            };
+            if t.starts_with("var ") && bp.locals.contains_key(lhs.trim()) {
+                return line_err_fs(bp, t);
+            }
+            bp.parse_let(lhs.trim(), rhs_src)
+                .map_err(|e| SgImportError::UnsupportedConstruct {
+                    line: bp.line,
+                    text: format!("«{t}» — {}", e_text(&e)),
+                })?;
+            continue;
+        }
+        return line_err_fs(bp, t);
+    }
+    Ok(finals)
+}
+
+fn bp_rhs(bp: &mut BlockParse, e: &str) -> Result<Rhs, SgImportError> {
+    parse_rhs(e).map_err(|err| SgImportError::UnsupportedConstruct {
+        line: bp.line,
+        text: format!("{e} — {err}"),
+    })
+}
+
+fn line_err_fs(bp: &BlockParse, t: &str) -> Result<[Option<Rhs>; 6], SgImportError> {
+    Err(SgImportError::UnsupportedConstruct {
+        line: bp.line,
+        text: format!("fs_gbuffer: «{t}» — не канонический стейтмент"),
+    })
+}
+
+fn e_text(e: &SgImportError) -> String {
+    e.to_string()
+}
+
+impl BlockParse {
+    /// Сборка рукописного графа: ноды + SurfaceOutput из финалов
+    /// (None — дефолт порта). Константы-ноды и рёбра — общий хвост.
+    fn assemble_handwritten(
+        &mut self,
+        finals: &[Option<Rhs>; 6],
+    ) -> Result<ShaderGraph, SgImportError> {
+        let mut nodes = std::mem::take(&mut self.nodes);
+        let output_id = nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1;
+        for (id, kind, ports) in nodes.iter_mut() {
+            for (pi, port) in kind.inputs().iter().enumerate() {
+                if let Some(expr) = self.defaults_side.get(&(*id, port.name.to_string())) {
+                    ports[pi] = PortVal::Override(expr.clone());
+                }
+            }
+        }
+        let out_ports = SgNodeKind::SurfaceOutput.inputs();
+        let mut out_vals: Vec<PortVal> = Vec::new();
+        for (i, p) in out_ports.iter().enumerate() {
+            match &finals[i] {
+                Some(rhs) => {
+                    let mut r = self.resolve_locals(rhs);
+                    self.extract_calls(&mut r)?;
+                    out_vals.push(self.bind_slot(&r, &p.default, p.ty.is_bool())?)
+                }
+                None => out_vals.push(PortVal::Free),
+            }
+        }
+        nodes.push((output_id, SgNodeKind::SurfaceOutput, out_vals));
+        let mut edges: Vec<SgEdge> = Vec::new();
+        let mut next_id = output_id + 1;
+        let mut consts_nodes: Vec<(u64, SgNodeKind, Vec<PortVal>)> = Vec::new();
+        let mut node_defaults: BTreeMap<u64, BTreeMap<String, String>> = BTreeMap::new();
+        for (id, kind, ports) in nodes.iter_mut() {
+            for (pi, pv) in ports.iter_mut().enumerate() {
+                let (ckind, val): (SgNodeKind, u32) = match &*pv {
+                    PortVal::Edge(n, p) => {
+                        edges.push(SgEdge {
+                            from_node: *n,
+                            from_port: *p,
+                            to_node: *id,
+                            to_port: pi as u32,
+                        });
+                        continue;
+                    }
+                    PortVal::ConstScalar(v) => (SgNodeKind::ConstantScalar { value: *v }, 0),
+                    PortVal::ConstColor(c) => (SgNodeKind::ConstantColor { value: *c }, 0),
+                    PortVal::ConstVec2(c) => (SgNodeKind::ConstantVec2 { value: *c }, 0),
+                    PortVal::Override(expr) => {
+                        if let Some(port) = kind.inputs().get(pi) {
+                            node_defaults
+                                .entry(*id)
+                                .or_default()
+                                .insert(port.name.to_string(), expr.clone());
+                        }
+                        continue;
+                    }
+                    PortVal::Free => continue,
+                };
+                let cid = next_id;
+                next_id += 1;
+                consts_nodes.push((cid, ckind, Vec::new()));
+                edges.push(SgEdge {
+                    from_node: cid,
+                    from_port: val,
+                    to_node: *id,
+                    to_port: pi as u32,
+                });
+                *pv = PortVal::Edge(cid, 0);
+            }
+        }
+        nodes.extend(consts_nodes);
+        Ok(ShaderGraph {
+            version: crate::shader_graph::SG_VERSION,
+            kind: SgKind::Surface,
+            name: String::new(),
+            params: Vec::new(),
+            nodes: nodes
+                .into_iter()
+                .map(|(id, kind, _ports)| crate::shader_graph::SgNode {
+                    id,
+                    pos: [40.0, 40.0],
+                    kind,
+                    defaults: node_defaults.remove(&id).unwrap_or_default(),
+                })
+                .collect(),
+            edges,
+        })
     }
 }
 
@@ -3389,6 +4251,59 @@ mod tests {
             ],
             edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 0)],
         }
+    }
+
+    #[test]
+    fn sg19_handwritten_triplanar_import() {
+        use crate::shader_graph::{validate_wgsl, FnMap};
+        let src =
+            include_str!("../../../assets/shader_graphs/examples/example_triplanar_surface.wgsl");
+        let (g, fns) = handwritten_to_graph(src, "triplanar_demo").unwrap();
+        // Трипланар: grid_factor + triplanar, вызов в fs.
+        assert_eq!(
+            fns.len(),
+            2,
+            "тела функций: {}",
+            fns.iter()
+                .map(|f| f.name.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert!(fns.iter().any(|f| f.name == "grid_factor"));
+        assert!(fns.iter().any(|f| f.name == "triplanar"));
+        let call = g
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::FunctionCall { .. }))
+            .expect("вызов triplanar восстановлен");
+        match &call.kind {
+            SgNodeKind::FunctionCall {
+                name, args, rets, ..
+            } => {
+                assert_eq!(name, "triplanar");
+                assert_eq!(args.len(), 3);
+                assert_eq!(args[2].ty, "i32");
+                assert_eq!(rets[0].ty, "vec3f");
+            }
+            _ => unreachable!(),
+        }
+        // Вложенный вызов: тело triplanar зовёт grid_factor.
+        let tri = fns.iter().find(|f| f.name == "triplanar").unwrap();
+        assert!(tri.nodes.iter().any(
+            |n| matches!(&n.kind, SgNodeKind::FunctionCall { name, .. } if name == "grid_factor")
+        ));
+        // Сэмплы с явным слоем (аргумент функции).
+        assert!(tri
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::SampleTextureLayer)));
+        // Генерация с телами валидна (naga).
+        let mut map = FnMap(std::collections::HashMap::new());
+        for f in &fns {
+            map.0.insert((0, format!("fn:{}", f.name)), f.clone());
+        }
+        let src2 = fragment_source_export(crate::shader_graph::MESH_WGSL, &g, &map).unwrap();
+        validate_wgsl(&src2).unwrap_or_else(|e| panic!("regen: {e}"));
     }
 
     #[test]

@@ -112,7 +112,9 @@ pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
         // Функция (SG19) рендерится только через вызов (FunctionCall);
         // верхнеуровневого шаблона у неё нет.
         SgKind::Function => {
-            panic!("template_for(Function): у функции нет своего шаблона — эмиссия через FunctionCall")
+            panic!(
+                "template_for(Function): у функции нет своего шаблона — эмиссия через FunctionCall"
+            )
         }
     }
 }
@@ -180,7 +182,10 @@ impl SgType {
 
     /// Булев ли тип (сравнения/логика; со float не смешивается).
     pub fn is_bool(self) -> bool {
-        matches!(self, SgType::Bool | SgType::BoolVec2 | SgType::BoolVec3 | SgType::BoolVec4)
+        matches!(
+            self,
+            SgType::Bool | SgType::BoolVec2 | SgType::BoolVec3 | SgType::BoolVec4
+        )
     }
 }
 
@@ -427,7 +432,11 @@ pub struct SgPortVal {
 
 impl SgPortVal {
     fn from_static(p: &SgPort) -> Self {
-        SgPortVal { name: p.name.to_string(), ty: p.ty, default: p.default.to_string() }
+        SgPortVal {
+            name: p.name.to_string(),
+            ty: p.ty,
+            default: p.default.to_string(),
+        }
     }
 }
 
@@ -470,6 +479,13 @@ pub enum SgNodeKind {
     /// Сэмпл альбедо-слоя материала (object.info.w). Вход uv по умолчанию —
     /// UV меша; выходы rgb (vec3, линейный после sRGB-декода) и alpha.
     SampleTexture,
+    /// Сэмпл с ЯВНЫМ слоем (SG19): второй вход уходит в textureSample
+    /// дословно (i32-выражение) — функции .gsf с параметром-слоем
+    /// (трипланар и т.п.). Дефолт — слой материала.
+    SampleTextureLayer,
+    /// Слой материала как скаляр (SG19): i32(object.info.w + 0.5) —
+    /// аргумент функций, сэмплирующих слой самани.
+    MaterialLayer,
     /// Текстура по пути ассета (SG7a): при сборке кадра `World::extract`
     /// переписывает ноду в [`SgNodeKind::BakedTexture`] — слой библиотеки
     /// становится константой WGSL. Ключ — как у материалов
@@ -847,6 +863,8 @@ impl SgNodeKind {
             SgNodeKind::ObjectMetalness => "Металличность материала",
             SgNodeKind::ObjectEmissive => "Свечение материала",
             SgNodeKind::SampleTexture => "Образец текстуры",
+            SgNodeKind::SampleTextureLayer => "Образец текстуры (слой)",
+            SgNodeKind::MaterialLayer => "Слой материала",
             SgNodeKind::ConstantTexture { .. } => "Текстура (путь)",
             SgNodeKind::BakedTexture { .. } => "Текстура (слой)",
             SgNodeKind::SampleNormal => "Нормал-карта",
@@ -979,7 +997,11 @@ impl SgNodeKind {
                     } else {
                         p.default.clone()
                     };
-                    SgPortVal { name: p.name.clone(), ty, default }
+                    SgPortVal {
+                        name: p.name.clone(),
+                        ty,
+                        default,
+                    }
                 })
                 .collect(),
             // Выход функции: возвращаемые пины (непоключённый — ноль типа).
@@ -987,10 +1009,17 @@ impl SgNodeKind {
                 .iter()
                 .map(|p| {
                     let ty = p.sg_type();
-                    SgPortVal { name: p.name.clone(), ty, default: zero_expr(ty) }
+                    SgPortVal {
+                        name: p.name.clone(),
+                        ty,
+                        default: zero_expr(ty),
+                    }
                 })
                 .collect(),
-            _ => Self::static_inputs(self).iter().map(SgPortVal::from_static).collect(),
+            _ => Self::static_inputs(self)
+                .iter()
+                .map(SgPortVal::from_static)
+                .collect(),
         }
     }
 
@@ -1015,14 +1044,35 @@ impl SgNodeKind {
                 ty: SgType::Vec2,
                 default: "in.uv",
             }],
+            SgNodeKind::SampleTextureLayer => &[
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
+                // Уходит в textureSample дословно (i32-выражение, SG19).
+                SgPort {
+                    name: "layer",
+                    ty: SgType::Scalar,
+                    default: "i32(object.info.w + 0.5)",
+                },
+            ],
             SgNodeKind::SceneColor | SgNodeKind::SceneDepth => &[SgPort {
                 name: "uv",
                 ty: SgType::Vec2,
                 default: "in.uv",
             }],
             SgNodeKind::SampleTextureLevel => &[
-                SgPort { name: "uv", ty: SgType::Vec2, default: "in.uv" },
-                SgPort { name: "level", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
+                SgPort {
+                    name: "level",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::TextureLoad => &[SgPort {
                 name: "uv",
@@ -1032,12 +1082,22 @@ impl SgNodeKind {
             // TextureDimensions — без входов (размер scene_color).
             // Compute (SG15b): пиксельные входы — f32-vec2, конверсия vec2i
             // внутри ноды; дефолт — пиксель вызова (валиден в cs_main).
-            SgNodeKind::DepthLoad | SgNodeKind::Gbuffer1Load | SgNodeKind::ChainLoad => &[
-                SgPort { name: "pix", ty: SgType::Vec2, default: "vec2f(gid.xy)" },
-            ],
+            SgNodeKind::DepthLoad | SgNodeKind::Gbuffer1Load | SgNodeKind::ChainLoad => &[SgPort {
+                name: "pix",
+                ty: SgType::Vec2,
+                default: "vec2f(gid.xy)",
+            }],
             SgNodeKind::PyramidLoad => &[
-                SgPort { name: "pix", ty: SgType::Vec2, default: "vec2f(gid.xy)" },
-                SgPort { name: "level", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "pix",
+                    ty: SgType::Vec2,
+                    default: "vec2f(gid.xy)",
+                },
+                SgPort {
+                    name: "level",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::LinearDepth => &[SgPort {
                 name: "depth",
@@ -1050,59 +1110,183 @@ impl SgNodeKind {
             | SgNodeKind::Divide
             | SgNodeKind::Min
             | SgNodeKind::Max => &[
-                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "b", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "a",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::Power => &[
-                SgPort { name: "base", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "exp", ty: SgType::Scalar, default: "2.0" },
+                SgPort {
+                    name: "base",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "exp",
+                    ty: SgType::Scalar,
+                    default: "2.0",
+                },
             ],
             SgNodeKind::Lerp => &[
-                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "b", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "t", ty: SgType::Scalar, default: "0.5" },
+                SgPort {
+                    name: "a",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "t",
+                    ty: SgType::Scalar,
+                    default: "0.5",
+                },
             ],
             SgNodeKind::SmoothStep => &[
-                SgPort { name: "edge0", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "edge1", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "edge0",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "edge1",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "x",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::Remap => &[
-                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "in_min", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "in_max", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "out_min", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "out_max", ty: SgType::Scalar, default: "1.0" },
+                SgPort {
+                    name: "x",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "in_min",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "in_max",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "out_min",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "out_max",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
             ],
             SgNodeKind::Clamp => &[
-                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "min", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "max", ty: SgType::Scalar, default: "1.0" },
+                SgPort {
+                    name: "x",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "min",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "max",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
             ],
             SgNodeKind::Mod => &[
-                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "b", ty: SgType::Scalar, default: "1.0" },
+                SgPort {
+                    name: "a",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
             ],
             SgNodeKind::Atan2 => &[
-                SgPort { name: "y", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "y",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "x",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::Distance => &[
-                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "b", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "a",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::Compare { .. } => &[
-                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "b", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "a",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::Select => &[
-                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "b", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "cond", ty: SgType::Bool, default: "false" },
+                SgPort {
+                    name: "a",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "cond",
+                    ty: SgType::Bool,
+                    default: "false",
+                },
             ],
             SgNodeKind::And | SgNodeKind::Or => &[
-                SgPort { name: "a", ty: SgType::Bool, default: "true" },
-                SgPort { name: "b", ty: SgType::Bool, default: "true" },
+                SgPort {
+                    name: "a",
+                    ty: SgType::Bool,
+                    default: "true",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Bool,
+                    default: "true",
+                },
             ],
             SgNodeKind::Not | SgNodeKind::Any | SgNodeKind::All => &[SgPort {
                 name: "x",
@@ -1136,12 +1320,28 @@ impl SgNodeKind {
             | SgNodeKind::Normalize
             | SgNodeKind::Length => SCALAR_IN,
             SgNodeKind::Step => &[
-                SgPort { name: "edge", ty: SgType::Scalar, default: "0.5" },
-                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "edge",
+                    ty: SgType::Scalar,
+                    default: "0.5",
+                },
+                SgPort {
+                    name: "x",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::Dot => &[
-                SgPort { name: "a", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "b", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "a",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::Luminance => &[SgPort {
                 name: "c",
@@ -1149,12 +1349,28 @@ impl SgNodeKind {
                 default: "vec3f(0.0)",
             }],
             SgNodeKind::Cross | SgNodeKind::Reflect => &[
-                SgPort { name: "a", ty: SgType::Vec3, default: "vec3f(0.0)" },
-                SgPort { name: "b", ty: SgType::Vec3, default: "vec3f(0.0, 0.0, 1.0)" },
+                SgPort {
+                    name: "a",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0)",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0, 0.0, 1.0)",
+                },
             ],
             SgNodeKind::Fresnel => &[
-                SgPort { name: "cos_theta", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "f0", ty: SgType::Scalar, default: "0.04" },
+                SgPort {
+                    name: "cos_theta",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "f0",
+                    ty: SgType::Scalar,
+                    default: "0.04",
+                },
             ],
             SgNodeKind::TangentNormalToWorld => &[SgPort {
                 name: "normal",
@@ -1162,8 +1378,16 @@ impl SgNodeKind {
                 default: "vec3f(0.0, 0.0, 1.0)",
             }],
             SgNodeKind::StaticSwitch { .. } => &[
-                SgPort { name: "true", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "false", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "true",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "false",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::PointLightByIndex => &[SgPort {
                 name: "index",
@@ -1176,8 +1400,16 @@ impl SgNodeKind {
                 default: "in.world",
             }],
             SgNodeKind::WorldFromDepth | SgNodeKind::ViewFromDepth => &[
-                SgPort { name: "uv", ty: SgType::Vec2, default: "in.uv" },
-                SgPort { name: "depth", ty: SgType::Scalar, default: "0.5" },
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
+                SgPort {
+                    name: "depth",
+                    ty: SgType::Scalar,
+                    default: "0.5",
+                },
             ],
             SgNodeKind::ProjectToUv => &[SgPort {
                 name: "view_p",
@@ -1185,8 +1417,16 @@ impl SgNodeKind {
                 default: "vec3f(0.0)",
             }],
             SgNodeKind::EdgeFade => &[
-                SgPort { name: "uv", ty: SgType::Vec2, default: "in.uv" },
-                SgPort { name: "k", ty: SgType::Scalar, default: "8.0" },
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
+                SgPort {
+                    name: "k",
+                    ty: SgType::Scalar,
+                    default: "8.0",
+                },
             ],
             SgNodeKind::Hash12 => &[SgPort {
                 name: "p",
@@ -1194,8 +1434,16 @@ impl SgNodeKind {
                 default: "in.uv",
             }],
             SgNodeKind::SkyRadiance => &[
-                SgPort { name: "dir", ty: SgType::Vec3, default: "vec3f(0.0, 1.0, 0.0)" },
-                SgPort { name: "sun_scale", ty: SgType::Scalar, default: "1.0" },
+                SgPort {
+                    name: "dir",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0, 1.0, 0.0)",
+                },
+                SgPort {
+                    name: "sun_scale",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
             ],
             SgNodeKind::OctDecode | SgNodeKind::OctNormalWorld => &[SgPort {
                 name: "enc",
@@ -1203,12 +1451,28 @@ impl SgNodeKind {
                 default: "vec2f(0.5)",
             }],
             SgNodeKind::PointLightFalloff => &[
-                SgPort { name: "dist", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "radius", ty: SgType::Scalar, default: "4.0" },
+                SgPort {
+                    name: "dist",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "radius",
+                    ty: SgType::Scalar,
+                    default: "4.0",
+                },
             ],
             SgNodeKind::FresnelSchlickVec => &[
-                SgPort { name: "cos_theta", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "f0", ty: SgType::Vec3, default: "vec3f(0.04)" },
+                SgPort {
+                    name: "cos_theta",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "f0",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.04)",
+                },
             ],
             SgNodeKind::AcesTonemap | SgNodeKind::Grade => &[SgPort {
                 name: "color",
@@ -1216,13 +1480,33 @@ impl SgNodeKind {
                 default: "vec3f(1.0)",
             }],
             SgNodeKind::Vignette => &[
-                SgPort { name: "color", ty: SgType::Vec3, default: "vec3f(1.0)" },
-                SgPort { name: "uv", ty: SgType::Vec2, default: "in.uv" },
+                SgPort {
+                    name: "color",
+                    ty: SgType::Vec3,
+                    default: "vec3f(1.0)",
+                },
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
             ],
             SgNodeKind::Loop { .. } => &[
-                SgPort { name: "count", ty: SgType::Scalar, default: "1.0" },
-                SgPort { name: "init", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "body", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "count",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                SgPort {
+                    name: "init",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "body",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::SplitVec2 => &[SgPort {
                 name: "v",
@@ -1236,19 +1520,55 @@ impl SgNodeKind {
                 default: "vec4f(0.0)",
             }],
             SgNodeKind::CombineVec3 => &[
-                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "y", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "z", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "x",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "y",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "z",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::CombineVec2 => &[
-                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "y", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "x",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "y",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::CombineVec4 => &[
-                SgPort { name: "x", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "y", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "z", ty: SgType::Scalar, default: "0.0" },
-                SgPort { name: "w", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "x",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "y",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "z",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "w",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             // Вход свизла — vec2/3/4; объявлен vec2 (частый кейс — UV),
             // панель пускает vec3/vec4 мимо строгой таблицы.
@@ -1263,21 +1583,45 @@ impl SgNodeKind {
                 default: "in.uv",
             }],
             SgNodeKind::SurfaceOutput => &[
-                SgPort { name: "base_color", ty: SgType::Vec3, default: "object.albedo.rgb" },
-                SgPort { name: "roughness", ty: SgType::Scalar, default: "object.params.x" },
-                SgPort { name: "metallic", ty: SgType::Scalar, default: "object.params.y" },
+                SgPort {
+                    name: "base_color",
+                    ty: SgType::Vec3,
+                    default: "object.albedo.rgb",
+                },
+                SgPort {
+                    name: "roughness",
+                    ty: SgType::Scalar,
+                    default: "object.params.x",
+                },
+                SgPort {
+                    name: "metallic",
+                    ty: SgType::Scalar,
+                    default: "object.params.y",
+                },
                 // Особый случай: дефолт ссылается на уже сгенерированный
                 // sg_albedo (эмитится строкой раньше) — семантика дефолтного
                 // пути «albedo × интенсивность» сохраняется.
-                SgPort { name: "emissive", ty: SgType::Vec3, default: "sg_albedo * object.params.z" },
+                SgPort {
+                    name: "emissive",
+                    ty: SgType::Vec3,
+                    default: "sg_albedo * object.params.z",
+                },
                 // Нормал-карта (SG7b): tangent-space, (0,0,1) — геометрическая
                 // нормаль (epilogue select возвращает бит-в-бит прежний путь).
-                SgPort { name: "normal", ty: SgType::Vec3, default: "vec3f(0.0, 0.0, 1.0)" },
+                SgPort {
+                    name: "normal",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0, 0.0, 1.0)",
+                },
                 // Кастомное освещение (SG12): 0 — стандартный deferred-свет;
                 // 1 — граф сам посчитал прямой свет в emissive (light-пасс
                 // пропустит солнце/точечные/ambient); 2 — гасится и GI.
                 // Пишется в канал shading model gbuffer2.b (код ×0.5).
-                SgPort { name: "custom_lighting", ty: SgType::Scalar, default: "0.0" },
+                SgPort {
+                    name: "custom_lighting",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::GlassOutput => &[SgPort {
                 name: "tint",
@@ -1297,9 +1641,21 @@ impl SgNodeKind {
             // Vertex-стадия (SG18b): пины — СМЕЩЕНИЯ в объектном пространстве
             // (как master stack в Unity), прибавляются к вершине после скина.
             SgNodeKind::VertexOutput => &[
-                SgPort { name: "position", ty: SgType::Vec3, default: "vec3f(0.0)" },
-                SgPort { name: "normal", ty: SgType::Vec3, default: "vec3f(0.0)" },
-                SgPort { name: "tangent", ty: SgType::Vec3, default: "vec3f(0.0)" },
+                SgPort {
+                    name: "position",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0)",
+                },
+                SgPort {
+                    name: "normal",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0)",
+                },
+                SgPort {
+                    name: "tangent",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0)",
+                },
             ],
             _ => &[],
         }
@@ -1316,7 +1672,8 @@ impl SgNodeKind {
     }
 
     /// Статическая таблица выходов (без owned-пинов функций, SG19).
-    fn static_outputs(&self) -> &'static [SgType] {        match self {
+    fn static_outputs(&self) -> &'static [SgType] {
+        match self {
             SgNodeKind::Uv => &[SgType::Vec2],
             SgNodeKind::WorldPos | SgNodeKind::Normal | SgNodeKind::ObjectAlbedo => &[SgType::Vec3],
             // Vertex-входы (SG18b) и мировой тангент — vec3.
@@ -1330,7 +1687,9 @@ impl SgNodeKind {
             | SgNodeKind::ObjectEmissive => &[SgType::Scalar],
             SgNodeKind::SampleTexture
             | SgNodeKind::ConstantTexture { .. }
-            | SgNodeKind::BakedTexture { .. } => &[SgType::Vec3, SgType::Scalar],
+            | SgNodeKind::BakedTexture { .. }
+            | SgNodeKind::SampleTextureLayer => &[SgType::Vec3, SgType::Scalar],
+            SgNodeKind::MaterialLayer => &[SgType::Scalar],
             SgNodeKind::SampleNormal => &[SgType::Vec3],
             SgNodeKind::SceneColor => &[SgType::Vec3],
             // Линейная глубина — скаляр (полиморфная арифметика с ней
@@ -1379,9 +1738,9 @@ impl SgNodeKind {
             | SgNodeKind::Grade
             | SgNodeKind::Vignette => &[SgType::Vec3],
             SgNodeKind::ProjectToUv => &[SgType::Vec2],
-            SgNodeKind::EdgeFade
-            | SgNodeKind::Hash12
-            | SgNodeKind::PointLightFalloff => &[SgType::Scalar],
+            SgNodeKind::EdgeFade | SgNodeKind::Hash12 | SgNodeKind::PointLightFalloff => {
+                &[SgType::Scalar]
+            }
             // Булевы (SG13b): плейсхолдер для панели — реальная ширина
             // выводится кодогеном из входов (Codegen::out_type).
             SgNodeKind::Compare { .. }
@@ -1437,6 +1796,8 @@ impl SgNodeKind {
                 | SgNodeKind::ObjectMetalness
                 | SgNodeKind::ObjectEmissive
                 | SgNodeKind::SampleTexture
+                | SgNodeKind::SampleTextureLayer
+                | SgNodeKind::MaterialLayer
                 | SgNodeKind::ConstantTexture { .. }
                 | SgNodeKind::BakedTexture { .. }
                 | SgNodeKind::SampleNormal
@@ -1523,35 +1884,38 @@ impl SgNodeKind {
     /// Чистая математика/логика: не читает ни буферов, ни текстур — любой
     /// стадии годится (SG18b).
     fn pure_math(&self) -> bool {
-        !self.fragment_only() && !self.compute_only() && !self.vertex_only() && !matches!(
-            self,
-            // Служебные и не-математические варианты, не входящие в whitelist:
-            // SampleNormal и прочие текстуры уже покрыты fragment_only,
-            // тут — ноды, читающие экран/свет/камеру и параметры-текстуры.
-            // Uv в whitelist (in.uv есть и в vs); WorldPos/Normal —
-            // фрагментные поля VsOutGBuffer, в vs их нет.
-            SgNodeKind::SceneColor
-                | SgNodeKind::SceneDepth
-                | SgNodeKind::SampleTextureLevel
-                | SgNodeKind::TextureLoad
-                | SgNodeKind::TextureDimensions
-                | SgNodeKind::SunDirection
-                | SgNodeKind::SunColor
-                | SgNodeKind::AmbientSky
-                | SgNodeKind::AmbientGround
-                | SgNodeKind::CameraPos
-                | SgNodeKind::FovTan
-                | SgNodeKind::CameraAspect
-                | SgNodeKind::LinearDepth
-                | SgNodeKind::WorldFromDepth
-                | SgNodeKind::ViewFromDepth
-                | SgNodeKind::SkyRadiance
-                | SgNodeKind::ProjectToUv
-                | SgNodeKind::TangentNormalToWorld
-                | SgNodeKind::TangentWorld
-                | SgNodeKind::WorldPos
-                | SgNodeKind::Normal
-        )
+        !self.fragment_only()
+            && !self.compute_only()
+            && !self.vertex_only()
+            && !matches!(
+                self,
+                // Служебные и не-математические варианты, не входящие в whitelist:
+                // SampleNormal и прочие текстуры уже покрыты fragment_only,
+                // тут — ноды, читающие экран/свет/камеру и параметры-текстуры.
+                // Uv в whitelist (in.uv есть и в vs); WorldPos/Normal —
+                // фрагментные поля VsOutGBuffer, в vs их нет.
+                SgNodeKind::SceneColor
+                    | SgNodeKind::SceneDepth
+                    | SgNodeKind::SampleTextureLevel
+                    | SgNodeKind::TextureLoad
+                    | SgNodeKind::TextureDimensions
+                    | SgNodeKind::SunDirection
+                    | SgNodeKind::SunColor
+                    | SgNodeKind::AmbientSky
+                    | SgNodeKind::AmbientGround
+                    | SgNodeKind::CameraPos
+                    | SgNodeKind::FovTan
+                    | SgNodeKind::CameraAspect
+                    | SgNodeKind::LinearDepth
+                    | SgNodeKind::WorldFromDepth
+                    | SgNodeKind::ViewFromDepth
+                    | SgNodeKind::SkyRadiance
+                    | SgNodeKind::ProjectToUv
+                    | SgNodeKind::TangentNormalToWorld
+                    | SgNodeKind::TangentWorld
+                    | SgNodeKind::WorldPos
+                    | SgNodeKind::Normal
+            )
     }
 
     /// WGSL-выражение ноды с подставленными выражениями входов. `dom` —
@@ -1643,6 +2007,22 @@ impl SgNodeKind {
                     _ => format!("{sample}.a"),
                 }
             }
+            // Слой — дословно (i32-выражение: ребро от FunctionInput i32
+            // или дефолт «слой материала»; скаляр-константа даёт naga-ошибку
+            // — тип честно проверяется на компиляции).
+            SgNodeKind::SampleTextureLayer => {
+                // Только surface-шаблон (material_tex/material_sampler);
+                // слой — дословно (FunctionInput i32 или дефолт материала).
+                let sample = format!(
+                    "textureSample(material_tex, material_sampler, {}, {})",
+                    ins[0], ins[1]
+                );
+                match out {
+                    0 => format!("{sample}.rgb"),
+                    _ => format!("{sample}.a"),
+                }
+            }
+            SgNodeKind::MaterialLayer => "i32(object.info.w + 0.5)".to_string(),
             SgNodeKind::SampleNormal => {
                 // Массив sRGB: декод уже съел гамму — pow(1/2.2) возвращает
                 // закодированный байт, *2−1 → tangent-space [-1,1].
@@ -1681,11 +2061,9 @@ impl SgNodeKind {
                 fmt_f32(value[1]),
                 fmt_f32(value[2])
             ),
-            SgNodeKind::ConstantVec2 { value } => format!(
-                "vec2f({}, {})",
-                fmt_f32(value[0]),
-                fmt_f32(value[1])
-            ),
+            SgNodeKind::ConstantVec2 { value } => {
+                format!("vec2f({}, {})", fmt_f32(value[0]), fmt_f32(value[1]))
+            }
             _ => return None,
         })
     }
@@ -1851,7 +2229,12 @@ pub struct SgNode {
 impl SgNode {
     /// Новый узел без переопределённых дефолтов входов.
     pub fn new(id: u64, pos: [f32; 2], kind: SgNodeKind) -> Self {
-        SgNode { id, pos, kind, defaults: BTreeMap::new() }
+        SgNode {
+            id,
+            pos,
+            kind,
+            defaults: BTreeMap::new(),
+        }
     }
 }
 
@@ -1979,7 +2362,10 @@ impl ShaderGraph {
         let slotted: BTreeSet<u64> = if self.kind == SgKind::Function {
             BTreeSet::new()
         } else {
-            self.buffered_consts().into_iter().map(|(id, ..)| id).collect()
+            self.buffered_consts()
+                .into_iter()
+                .map(|(id, ..)| id)
+                .collect()
         };
         for n in &mut g.nodes {
             if !slotted.contains(&n.id) {
@@ -2025,9 +2411,7 @@ impl ShaderGraph {
             .nodes
             .iter()
             .filter_map(|n| match &n.kind {
-                SgNodeKind::ConstantScalar { value } => {
-                    Some((n.id, "x", [*value, 0.0, 0.0, 0.0]))
-                }
+                SgNodeKind::ConstantScalar { value } => Some((n.id, "x", [*value, 0.0, 0.0, 0.0])),
                 SgNodeKind::ConstantColor { value } => {
                     Some((n.id, "rgb", [value[0], value[1], value[2], 0.0]))
                 }
@@ -2127,7 +2511,12 @@ pub enum SgError {
     /// Цикл в графе — кодогенерация невозможна.
     Cycle { node: u64 },
     /// Тип входа не согласован с доминирующим типом ноды.
-    TypeMismatch { node: u64, port: String, want: SgType, got: SgType },
+    TypeMismatch {
+        node: u64,
+        port: String,
+        want: SgType,
+        got: SgType,
+    },
     /// Ребро ссылается на несуществующий узел или порт.
     BadEdge { edge: SgEdge },
     /// Выходных нод не ровно одна.
@@ -2137,7 +2526,11 @@ pub enum SgError {
     /// Секция params некорректна: дубль имени, превышен лимит, NaN-дефолт.
     BadParams { reason: String },
     /// Узел-параметр ссылается на неописанное имя или не тот тип.
-    BadParam { node: u64, name: String, reason: String },
+    BadParam {
+        node: u64,
+        name: String,
+        reason: String,
+    },
     /// Узел тела Loop потребляется снаружи цикла (SG12): тело эмитится
     /// внутри for-блока — внешний читатель видел бы let вне скоупа.
     LoopBodyLeak { node: u64, loop_node: u64 },
@@ -2148,7 +2541,11 @@ pub enum SgError {
     LoopNested { node: u64 },
     /// Свизл (SG13c): маска не из xyzw / длиннее 4 / компонента за шириной
     /// входа.
-    BadSwizzle { node: u64, mask: String, reason: String },
+    BadSwizzle {
+        node: u64,
+        mask: String,
+        reason: String,
+    },
     /// Нода недоступна в классе графа (SG15): compute-шаблон не биндит
     /// фрагментные ресурсы (и наоборот), производные в compute запрещены.
     NodeKindForbidden { node: u64, reason: String },
@@ -2165,8 +2562,16 @@ impl fmt::Display for SgError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SgError::Cycle { node } => write!(f, "цикл в графе через узел {node}"),
-            SgError::TypeMismatch { node, port, want, got } => {
-                write!(f, "узел {node}, вход «{port}»: ожидается {want}, приходит {got}")
+            SgError::TypeMismatch {
+                node,
+                port,
+                want,
+                got,
+            } => {
+                write!(
+                    f,
+                    "узел {node}, вход «{port}»: ожидается {want}, приходит {got}"
+                )
             }
             SgError::BadEdge { edge } => write!(
                 f,
@@ -2174,7 +2579,10 @@ impl fmt::Display for SgError {
                 edge.from_node, edge.from_port, edge.to_node, edge.to_port
             ),
             SgError::OutputCount { found } => {
-                write!(f, "выходных нод (по классу графа) должно быть ровно одна, найдено {found}")
+                write!(
+                    f,
+                    "выходных нод (по классу графа) должно быть ровно одна, найдено {found}"
+                )
             }
             SgError::BadConstant { node } => {
                 write!(f, "узел {node}: константа NaN/∞ недопустима")
@@ -2248,7 +2656,13 @@ impl SgFnSource for FnMap {
 pub(crate) fn sanitize_fn_name(name: &str) -> String {
     let mut s: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
         .collect();
     if s.is_empty() {
         s.push_str("fn");
@@ -2257,6 +2671,11 @@ pub(crate) fn sanitize_fn_name(name: &str) -> String {
         s.insert(0, '_');
     }
     s
+}
+
+/// Публичная обёртка (импортёр рукописных шейдеров, SG19c).
+pub fn fmt_f32_public(v: f32) -> String {
+    fmt_f32(v)
 }
 
 /// Человекочитаемое имя f32 для WGSL-литерала («3» → «3.0»).
@@ -2270,6 +2689,36 @@ pub(crate) fn fmt_f32(v: f32) -> String {
     } else {
         format!("{s}.0")
     }
+}
+
+/// Ссылки sg{id}_{порт} в WGSL-выражении (достижимость переопределений
+/// дефолтов пинов, SG19c).
+pub(crate) fn scan_sg_refs(expr: &str) -> Vec<u64> {
+    let b = expr.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < b.len() {
+        if b[i] == b's' && b[i + 1] == b'g' && b.get(i + 2).is_some_and(|c| c.is_ascii_digit()) {
+            let mut j = i + 2;
+            while b.get(j).is_some_and(|c| c.is_ascii_digit()) {
+                j += 1;
+            }
+            if b.get(j) == Some(&b'_') {
+                let id_end = j;
+                j += 1;
+                while b.get(j).is_some_and(|c| c.is_ascii_digit()) {
+                    j += 1;
+                }
+                if let Ok(id) = expr[i + 2..id_end].parse::<u64>() {
+                    out.push(id);
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Слат скаляра к векторному типу: WGSL не плюёт типы в `+`/`-` сам.
@@ -2288,7 +2737,13 @@ fn splat(expr: &str, from: SgType, to: SgType) -> String {
 pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String, SgError> {
     match graph {
         None => Ok(base.to_string()),
-        Some(g) => generate_fragment(base, g, &g.resolve_statics(&BTreeMap::new()), false, &NoFnSource),
+        Some(g) => generate_fragment(
+            base,
+            g,
+            &g.resolve_statics(&BTreeMap::new()),
+            false,
+            &NoFnSource,
+        ),
     }
 }
 
@@ -2312,7 +2767,13 @@ pub fn fragment_source_export(
     graph: &ShaderGraph,
     fns: &dyn SgFnSource,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, &graph.resolve_statics(&BTreeMap::new()), true, fns)
+    generate_fragment(
+        base,
+        graph,
+        &graph.resolve_statics(&BTreeMap::new()),
+        true,
+        fns,
+    )
 }
 
 /// План функций графа (SG19): все вызовы (включая вложенные — из тел
@@ -2325,10 +2786,7 @@ struct FnPlan {
     order: Vec<(String, u64, String)>,
 }
 
-fn plan_functions(
-    root: &ShaderGraph,
-    fns: &dyn SgFnSource,
-) -> Result<FnPlan, SgError> {
+fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, SgError> {
     let mut names = HashMap::new();
     let mut order = Vec::new();
     let mut used: BTreeSet<String> = BTreeSet::new();
@@ -2353,7 +2811,10 @@ fn visit_graph(
         .collect();
     calls.sort_by_key(|n| n.id);
     for n in calls {
-        let SgNodeKind::FunctionCall { name, uid, path, .. } = &n.kind else {
+        let SgNodeKind::FunctionCall {
+            name, uid, path, ..
+        } = &n.kind
+        else {
             continue;
         };
         let key = (*uid, path.clone());
@@ -2365,7 +2826,10 @@ fn visit_graph(
             continue;
         }
         let Some(fg) = fns.resolve_fn(*uid, path) else {
-            return Err(SgError::FnMissing { node: n.id, path: path.clone() });
+            return Err(SgError::FnMissing {
+                node: n.id,
+                path: path.clone(),
+            });
         };
         // Имя: от имени графа-функции (name ноды — фолбэк), уникальное.
         let base = sanitize_fn_name(if fg.name.is_empty() { name } else { &fg.name });
@@ -2409,7 +2873,10 @@ fn fn_def(
         });
     };
     if outputs.is_empty() {
-        return Err(SgError::BadFunction { node: out_id, reason: "у функции нет выходных пинов".into() });
+        return Err(SgError::BadFunction {
+            node: out_id,
+            reason: "у функции нет выходных пинов".into(),
+        });
     }
     // Аргументы: все FunctionInput .gsf по возрастанию id (канонический
     // порядок = порядок параметров).
@@ -2420,13 +2887,42 @@ fn fn_def(
         .collect();
     // Валидация имён аргументов: идентификатор, не занят глобалами.
     const RESERVED: &[&str] = &[
-        "fn", "var", "let", "const", "return", "struct", "if", "else", "for", "while", "loop",
-        "in", "out", "frame", "object", "instance", "gid", "material_tex", "material_sampler",
-        "sg_params", "scene_color", "linear_sampler", "true", "false", "self", "type", "as",
+        "fn",
+        "var",
+        "let",
+        "const",
+        "return",
+        "struct",
+        "if",
+        "else",
+        "for",
+        "while",
+        "loop",
+        "in",
+        "out",
+        "frame",
+        "object",
+        "instance",
+        "gid",
+        "material_tex",
+        "material_sampler",
+        "sg_params",
+        "scene_color",
+        "linear_sampler",
+        "true",
+        "false",
+        "self",
+        "type",
+        "as",
     ];
     for a in &args {
-        let SgNodeKind::FunctionInput { name, .. } = &a.kind else { continue };
-        if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        let SgNodeKind::FunctionInput { name, .. } = &a.kind else {
+            continue;
+        };
+        if !name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
             || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             return Err(SgError::BadFunction {
@@ -2469,7 +2965,10 @@ fn fn_def(
         path,
         args.len()
     ));
-    text.push_str(&format!("fn sg_fn_{fname}({}) -> {ret} {{\n", sig.join(", ")));
+    text.push_str(&format!(
+        "fn sg_fn_{fname}({}) -> {ret} {{\n",
+        sig.join(", ")
+    ));
     let mut lines = emit_body(
         &ctx,
         g,
@@ -2517,9 +3016,7 @@ fn generate_fragment(
     let begin = base
         .find(SG_BEGIN)
         .expect("mesh.wgsl: нет маркера %SG_BEGIN%");
-    let end = base
-        .find(SG_END)
-        .expect("mesh.wgsl: нет маркера %SG_END%");
+    let end = base.find(SG_END).expect("mesh.wgsl: нет маркера %SG_END%");
     assert!(begin < end, "mesh.wgsl: маркеры %SG_*% перепутаны");
 
     // Функции (SG19): тела всех вызовов (включая вложенные) до блока.
@@ -2527,10 +3024,20 @@ fn generate_fragment(
     let mut fn_defs = String::new();
     for (fname, uid, path) in &plan.order {
         let Some(fg) = fns.resolve_fn(*uid, path) else {
-            return Err(SgError::FnMissing { node: 0, path: path.clone() });
+            return Err(SgError::FnMissing {
+                node: 0,
+                path: path.clone(),
+            });
         };
         fn_defs.push_str(&fn_def(
-            fname, *uid, path, fg, statics, inline_consts, fns, &plan.names,
+            fname,
+            *uid,
+            path,
+            fg,
+            statics,
+            inline_consts,
+            fns,
+            &plan.names,
         )?);
     }
 
@@ -2553,10 +3060,15 @@ fn generate_fragment(
     // Тени (SG12c) + тела функций (SG19): оба фрагмента встают после
     // раскрытия #import; функции ПОСЛЕ теневых деклараций — тело функции
     // может звать sg_custom_shadow.
-    let has_shadow = graph.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
+    let has_shadow = graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
         || plan.order.iter().any(|(_, uid, path)| {
             fns.resolve_fn(*uid, path).is_some_and(|fg| {
-                fg.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
+                fg.nodes
+                    .iter()
+                    .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
             })
         });
     if has_shadow || !fn_defs.is_empty() {
@@ -2746,15 +3258,25 @@ fn emit_body<'g>(
             for nid in ctx.loops[&id].region.iter() {
                 emitted.insert(*nid);
             }
-        } else if let SgNodeKind::FunctionCall { name, uid, path, args, rets } = &node.kind {
+        } else if let SgNodeKind::FunctionCall {
+            name,
+            uid,
+            path,
+            args,
+            rets,
+        } = &node.kind
+        {
             // Вызов функции (SG19): один вызов на ноду — `let sg{id}_c =
             // sg_fn_x(args);` + разбор полей по портам (несколько выходов),
             // единственный выход — сразу в let sg{id}_0.
             let _ = name;
-            let fname = ctx
-                .fn_names
-                .get(&(*uid, path.clone()))
-                .ok_or_else(|| SgError::FnMissing { node: id, path: path.clone() })?;
+            let fname =
+                ctx.fn_names
+                    .get(&(*uid, path.clone()))
+                    .ok_or_else(|| SgError::FnMissing {
+                        node: id,
+                        path: path.clone(),
+                    })?;
             let mut argv = Vec::with_capacity(args.len());
             for p in node.kind.inputs().iter() {
                 argv.push(ctx.input_expr(id, p)?);
@@ -2853,7 +3375,13 @@ impl<'g> Codegen<'g> {
         inline_consts: bool,
         stage: SgStage,
     ) -> Result<Self, SgError> {
-        Self::new_with_fns(graph, statics_checked, inline_consts, stage, &HashMap::new())
+        Self::new_with_fns(
+            graph,
+            statics_checked,
+            inline_consts,
+            stage,
+            &HashMap::new(),
+        )
     }
 
     fn new_with_fns(
@@ -2986,7 +3514,9 @@ impl<'g> Codegen<'g> {
                 SgKind::Glass => SgNodeKind::GlassOutput,
                 SgKind::Post => SgNodeKind::PostOutput,
                 SgKind::Compute => SgNodeKind::ComputeOutput,
-                SgKind::Function => SgNodeKind::FunctionOutput { outputs: Vec::new() },
+                SgKind::Function => SgNodeKind::FunctionOutput {
+                    outputs: Vec::new(),
+                },
             },
             SgStage::Vertex => SgNodeKind::VertexOutput,
         };
@@ -2997,7 +3527,9 @@ impl<'g> Codegen<'g> {
             .map(|n| n.id)
             .collect::<Vec<_>>();
         if output_id.len() != 1 {
-            return Err(SgError::OutputCount { found: output_id.len() });
+            return Err(SgError::OutputCount {
+                found: output_id.len(),
+            });
         }
         let output_id = output_id[0];
         Ok(output_id)
@@ -3011,7 +3543,6 @@ impl<'g> Codegen<'g> {
         output_id: u64,
         statics: &BTreeMap<String, f32>,
     ) -> Result<BTreeSet<u64>, SgError> {
-
         // Валидность рёбер + достижимость (обратный DFS от выхода).
         let mut reachable = BTreeSet::new();
         let mut stack = vec![output_id];
@@ -3042,6 +3573,16 @@ impl<'g> Codegen<'g> {
                     stack.push(e.from_node);
                 }
             }
+            // Переопределения дефолтов пинов (SG19c): финалы-выражения
+            // рукописных функций ссылаются на узлы sg{d}_{p} — их
+            // зависимости тоже достижимы (шаблонные дефолты глобальны).
+            for expr in nodes[&id].defaults.values() {
+                for dep in scan_sg_refs(expr) {
+                    if nodes.contains_key(&dep) {
+                        stack.push(dep);
+                    }
+                }
+            }
         }
         Ok(reachable)
     }
@@ -3060,6 +3601,13 @@ impl<'g> Codegen<'g> {
             for (port_idx, _port) in kind.inputs().iter().enumerate() {
                 if let Some(e) = incoming.get(&(id, port_idx as u32)) {
                     dependents.entry(e.from_node).or_default().push(id);
+                }
+            }
+            // Дефолт-зависимости (SG19c): override-выражения ссылаются на
+            // узлы — источник должен эмититься раньше потребителя.
+            for dep in nodes[&id].defaults.values().flat_map(|e| scan_sg_refs(e)) {
+                if reachable.contains(&dep) {
+                    dependents.entry(dep).or_default().push(id);
                 }
             }
         }
@@ -3103,7 +3651,10 @@ impl<'g> Codegen<'g> {
                 }
                 for &dep in dependents.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
                     if dep != loop_id && !region.contains(&dep) {
-                        return Err(SgError::LoopBodyLeak { node: id, loop_node: loop_id });
+                        return Err(SgError::LoopBodyLeak {
+                            node: id,
+                            loop_node: loop_id,
+                        });
                     }
                 }
             }
@@ -3111,11 +3662,11 @@ impl<'g> Codegen<'g> {
             for &id in reachable {
                 for (port_idx, _port) in nodes[&id].kind.inputs().iter().enumerate() {
                     if let Some(e2) = incoming.get(&(id, port_idx as u32)) {
-                        if e2.from_node == loop_id
-                            && e2.from_port == 1
-                            && !region.contains(&id)
-                        {
-                            return Err(SgError::LoopIndexLeak { node: id, loop_node: loop_id });
+                        if e2.from_node == loop_id && e2.from_port == 1 && !region.contains(&id) {
+                            return Err(SgError::LoopIndexLeak {
+                                node: id,
+                                loop_node: loop_id,
+                            });
                         }
                     }
                 }
@@ -3128,7 +3679,10 @@ impl<'g> Codegen<'g> {
             for &ext in &info.external {
                 for (&other, other_info) in &loops {
                     if other != loop_id && other_info.region.contains(&ext) {
-                        return Err(SgError::LoopBodyLeak { node: ext, loop_node: other });
+                        return Err(SgError::LoopBodyLeak {
+                            node: ext,
+                            loop_node: other,
+                        });
                     }
                 }
             }
@@ -3292,7 +3846,7 @@ impl<'g> Codegen<'g> {
             }
             _ => None,
         };
-        kind.inputs().iter().enumerate().all(|(port_idx, _)| {
+        let edges_ok = kind.inputs().iter().enumerate().all(|(port_idx, _)| {
             if dead_port == Some(port_idx) {
                 return true;
             }
@@ -3300,11 +3854,22 @@ impl<'g> Codegen<'g> {
                 Some(e) => done.contains(&e.from_node),
                 None => true,
             }
-        })
+        });
+        // Переопределения дефолтов (SG19c): выражения ссылаются на узлы
+        // sg{d}_{p} — они тоже зависимости порядка эмиссии.
+        let defaults_ok = self.nodes[&id]
+            .defaults
+            .values()
+            .flat_map(|e| scan_sg_refs(e))
+            .all(|dep| done.contains(&dep));
+        edges_ok && defaults_ok
     }
 
     fn dependents(&self, id: u64) -> &[u64] {
-        self.dependents.get(&id).map(|v| v.as_slice()).unwrap_or(&[])
+        self.dependents
+            .get(&id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 
     /// Тип выхода (узел, порт) с учётом полиморфных нод.
@@ -3347,15 +3912,21 @@ impl<'g> Codegen<'g> {
             SgNodeKind::Any | SgNodeKind::All => SgType::Bool,
             // Свизл (SG13c): ширина выхода = длина маски (валидность маски —
             // в out_expr; здесь только ширина, битые маски дают Scalar).
-            SgNodeKind::Swizzle { mask } => {
-                SgType::from_width(mask.chars().filter(|c| c.is_ascii_alphabetic()).count().max(1))
-            }
+            SgNodeKind::Swizzle { mask } => SgType::from_width(
+                mask.chars()
+                    .filter(|c| c.is_ascii_alphabetic())
+                    .count()
+                    .max(1),
+            ),
             // SG12: у Loop out = доминирующий тип init/body (index — скаляр).
             SgNodeKind::Loop { .. } => {
                 if port == 0 {
                     let mut w = 1;
                     for p in [1usize, 2] {
-                        w = w.max(self.input_type(id, p as u32, &node.kind.inputs()[p]).width());
+                        w = w.max(
+                            self.input_type(id, p as u32, &node.kind.inputs()[p])
+                                .width(),
+                        );
                     }
                     SgType::from_width(w)
                 } else {
@@ -3450,7 +4021,12 @@ impl<'g> Codegen<'g> {
     /// типа порта; вектор несовместимого типа — ошибка. Полиморфные ноды
     /// сплатятся позже, до доминирующего типа (см. [`Codegen::out_expr`]).
     fn input_expr(&self, id: u64, port: &SgPortVal) -> Result<String, SgError> {
-        let port_idx = self.node(id).kind.inputs().iter().position(|p| p.name == port.name)
+        let port_idx = self
+            .node(id)
+            .kind
+            .inputs()
+            .iter()
+            .position(|p| p.name == port.name)
             .expect("input_expr: порт есть в таблице") as u32;
         match self.incoming.get(&(id, port_idx)) {
             Some(e) => {
@@ -3474,7 +4050,12 @@ impl<'g> Codegen<'g> {
                 if got == SgType::Scalar && port.ty != SgType::Scalar {
                     return Ok(splat(&src, got, port.ty));
                 }
-                Err(SgError::TypeMismatch { node: id, port: port.name.clone(), want: port.ty, got })
+                Err(SgError::TypeMismatch {
+                    node: id,
+                    port: port.name.clone(),
+                    want: port.ty,
+                    got,
+                })
             }
             None => Ok(self.input_default(id, port)),
         }
@@ -3598,7 +4179,11 @@ impl<'g> Codegen<'g> {
                 if a_t.is_bool() || b_t.is_bool() {
                     return Err(SgError::TypeMismatch {
                         node: id,
-                        port: if a_t.is_bool() { "a".to_string() } else { "b".to_string() },
+                        port: if a_t.is_bool() {
+                            "a".to_string()
+                        } else {
+                            "b".to_string()
+                        },
                         want: SgType::Scalar,
                         got: if a_t.is_bool() { a_t } else { b_t },
                     });
@@ -3615,7 +4200,11 @@ impl<'g> Codegen<'g> {
                 if a_t.is_bool() || b_t.is_bool() {
                     return Err(SgError::TypeMismatch {
                         node: id,
-                        port: if a_t.is_bool() { "a".to_string() } else { "b".to_string() },
+                        port: if a_t.is_bool() {
+                            "a".to_string()
+                        } else {
+                            "b".to_string()
+                        },
                         want: SgType::Scalar,
                         got: if a_t.is_bool() { a_t } else { b_t },
                     });
@@ -3642,7 +4231,11 @@ impl<'g> Codegen<'g> {
                 if !a_t.is_bool() || !b_t.is_bool() {
                     return Err(SgError::TypeMismatch {
                         node: id,
-                        port: if a_t.is_bool() { "b".to_string() } else { "a".to_string() },
+                        port: if a_t.is_bool() {
+                            "b".to_string()
+                        } else {
+                            "a".to_string()
+                        },
                         want: SgType::Bool,
                         got: if a_t.is_bool() { b_t } else { a_t },
                     });
@@ -3650,7 +4243,11 @@ impl<'g> Codegen<'g> {
                 let dom_b = SgType::bool_of(a_t.width().max(b_t.width()));
                 let a = splat(&self.raw_input(id, 0)?, a_t, dom_b);
                 let b = splat(&self.raw_input(id, 1)?, b_t, dom_b);
-                let op = if matches!(&node.kind, SgNodeKind::And) { "&&" } else { "||" };
+                let op = if matches!(&node.kind, SgNodeKind::And) {
+                    "&&"
+                } else {
+                    "||"
+                };
                 return Ok(format!("({a} {op} {b})"));
             }
             SgNodeKind::Not => {
@@ -3713,7 +4310,11 @@ impl<'g> Codegen<'g> {
             // Полиморфные ноды: скаляры сплатятся до доминирующего типа
             // (для + и − WGSL требует совпадения типов; для * и / — безвредно).
             let t = self.input_type(id, self.port_index(id, &p.name) as u32, &p);
-            ins.push(if poly { splat(&expr, t, dominant) } else { expr });
+            ins.push(if poly {
+                splat(&expr, t, dominant)
+            } else {
+                expr
+            });
         }
         Ok(node.kind.expr(&ins, out_port, dominant))
     }
@@ -3743,13 +4344,14 @@ impl<'g> Codegen<'g> {
     /// Индекс строки uniform-страницы параметра (позиция в сортированной
     /// таблице; имя и тип уже проверены в [`Codegen::new`]).
     fn param_slot(&self, name: &str, id: u64) -> Result<usize, SgError> {
-        self.params.iter().position(|(n, _)| *n == name).ok_or_else(|| {
-            SgError::BadParam {
+        self.params
+            .iter()
+            .position(|(n, _)| *n == name)
+            .ok_or_else(|| SgError::BadParam {
                 node: id,
                 name: name.to_string(),
                 reason: "не объявлен в таблице params".into(),
-            }
-        })
+            })
     }
 
     /// Чтение константы из uniform-страницы (SG17a): None — нода не в
@@ -3772,7 +4374,10 @@ impl<'g> Codegen<'g> {
         // Доминирующий тип аккумулятора — самый широкий из init/body.
         let mut w = 1;
         for p in [1usize, 2] {
-            w = w.max(self.input_type(id, p as u32, &node.kind.inputs()[p]).width());
+            w = w.max(
+                self.input_type(id, p as u32, &node.kind.inputs()[p])
+                    .width(),
+            );
         }
         let dom = SgType::from_width(w);
         // count — строгий скаляр (ошибка типа вместо мусорного WGSL).
@@ -3888,11 +4493,7 @@ fn validate_swizzle(node: u64, mask: &str, input: SgType) -> Result<(), SgError>
             return Err(SgError::BadSwizzle {
                 node,
                 mask: mask.to_string(),
-                reason: format!(
-                    "компонента '{}' за шириной входа {}",
-                    c,
-                    input.wgsl_name()
-                ),
+                reason: format!("компонента '{}' за шириной входа {}", c, input.wgsl_name()),
             });
         }
     }
@@ -3989,7 +4590,12 @@ mod tests {
     }
 
     fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
-        SgEdge { from_node, from_port, to_node, to_port }
+        SgEdge {
+            from_node,
+            from_port,
+            to_node,
+            to_port,
+        }
     }
 
     /// Без графа источник возвращается байт-в-байт (дефолтный путь не трогаем).
@@ -4019,7 +4625,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "демо".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 40.0, 40.0, SgNodeKind::ObjectAlbedo),
                 n(2, 40.0, 160.0, SgNodeKind::SampleTexture),
@@ -4041,8 +4647,8 @@ mod tests {
                 e(13, 0, 5, 0), // uv.x
                 e(6, 0, 5, 1),
                 e(5, 0, 7, 0),
-                e(3, 0, 8, 0),  // base_color
-                e(7, 0, 8, 1),  // roughness
+                e(3, 0, 8, 0), // base_color
+                e(7, 0, 8, 1), // roughness
                 e(9, 0, 10, 0),
                 e(10, 0, 11, 0),
                 e(11, 0, 8, 3), // emissive
@@ -4065,7 +4671,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "ромб".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
                 n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
@@ -4100,7 +4706,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "сплат".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
                 n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.5 }),
@@ -4121,7 +4727,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "ошибка".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -4131,7 +4737,12 @@ mod tests {
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert_eq!(
             err,
-            SgError::TypeMismatch { node: 2, port: "roughness".into(), want: SgType::Scalar, got: SgType::Vec3 }
+            SgError::TypeMismatch {
+                node: 2,
+                port: "roughness".into(),
+                want: SgType::Scalar,
+                got: SgType::Vec3
+            }
         );
     }
 
@@ -4142,17 +4753,13 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "цикл".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::Multiply),
                 n(2, 0.0, 0.0, SgNodeKind::Multiply),
                 n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
-            edges: vec![
-                e(1, 0, 2, 0),
-                e(2, 0, 1, 1),
-                e(1, 0, 3, 0),
-            ],
+            edges: vec![e(1, 0, 2, 0), e(2, 0, 1, 1), e(1, 0, 3, 0)],
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert_eq!(err, SgError::Cycle { node: 1 });
@@ -4204,9 +4811,9 @@ mod tests {
         validate_wgsl(&src).unwrap();
         assert!(src.contains("let sg2_0 = sqrt(sg1_0);"));
         assert!(src.contains("let sg6_0 = distance(sg5_0, sg5_1);"));
-        assert!(src.contains(
-            "let sg10_0 = clamp(sg7_0, sg_params.data[16].x, sg_params.data[17].x);"
-        ));
+        assert!(
+            src.contains("let sg10_0 = clamp(sg7_0, sg_params.data[16].x, sg_params.data[17].x);")
+        );
         assert!(src.contains("let sg11_0 = atan2(sg7_0, sg10_0);"));
         assert!(src.contains(
             "let sg12_0 = (sg11_0 - sg_params.data[17].x * floor(sg11_0 / sg_params.data[17].x));"
@@ -4225,7 +4832,14 @@ mod tests {
             params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
-                n(2, 0.0, 0.0, SgNodeKind::Compare { op: SgCmp::NotEqual }),
+                n(
+                    2,
+                    0.0,
+                    0.0,
+                    SgNodeKind::Compare {
+                        op: SgCmp::NotEqual,
+                    },
+                ),
                 n(3, 0.0, 0.0, SgNodeKind::Any),
                 n(4, 0.0, 0.0, SgNodeKind::Select),
                 n(5, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.05; 3] }),
@@ -4249,7 +4863,7 @@ mod tests {
                 e(3, 0, 4, 2), // cond
                 e(4, 0, 6, 0), // base_color
                 e(7, 0, 9, 0),
-                e(8, 0, 9, 1),  // time < 0.5
+                e(8, 0, 9, 1), // time < 0.5
                 e(7, 0, 10, 0),
                 e(11, 0, 10, 1), // time > 0.2
                 e(9, 0, 12, 0),
@@ -4267,9 +4881,8 @@ mod tests {
         assert!(src.contains("let sg4_0 = select(sg1_0, sg_params.data[16].rgb, sg3_0);"));
         assert!(src.contains("let sg9_0 = (sg7_0 < sg_params.data[17].x);"));
         assert!(src.contains("let sg12_0 = (sg9_0 || sg10_0);"));
-        assert!(src.contains(
-            "let sg15_0 = select(sg_params.data[19].x, sg_params.data[20].x, sg12_0);"
-        ));
+        assert!(src
+            .contains("let sg15_0 = select(sg_params.data[19].x, sg_params.data[20].x, sg12_0);"));
     }
 
     /// SG13b: any/all на скалярном bool невозможен (WGSL требует вектор) —
@@ -4297,7 +4910,7 @@ mod tests {
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)),
-            Err(SgError::TypeMismatch { node: 4, port, .. }) if port == "x" 
+            Err(SgError::TypeMismatch { node: 4, port, .. }) if port == "x"
         ));
     }
 
@@ -4487,12 +5100,7 @@ mod tests {
                 n(4, 0.0, 0.0, SgNodeKind::Vignette),
                 n(5, 0.0, 0.0, SgNodeKind::PostOutput),
             ],
-            edges: vec![
-                e(1, 0, 2, 0),
-                e(2, 0, 3, 0),
-                e(3, 0, 4, 0),
-                e(4, 0, 5, 0),
-            ],
+            edges: vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(3, 0, 4, 0), e(4, 0, 5, 0)],
         };
         let psrc = fragment_source(post_tpl, Some(&post)).unwrap();
         validate_wgsl(&psrc).unwrap();
@@ -4544,7 +5152,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "двойной".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -4706,7 +5314,10 @@ mod tests {
         let s = g.to_gsg_string().unwrap();
         assert!(s.contains("kind: vertex-output"), "{s}");
         let back = ShaderGraph::from_gsg_str(&s).unwrap();
-        assert!(back.nodes.iter().any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
+        assert!(back
+            .nodes
+            .iter()
+            .any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
         // Ключ структуры чувствителен к vertex-части (варианты перекомпилируются).
         let without = ShaderGraph::new_surface("сериал");
         assert_ne!(g.structure_key(), without.structure_key());
@@ -4719,7 +5330,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "висячий".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
             edges: vec![e(99, 0, 1, 0)],
         };
@@ -4734,7 +5345,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "nan".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: f32::NAN }),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -4773,9 +5384,16 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "round: trip".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
-                n(7, 12.5, -3.0, SgNodeKind::ConstantColor { value: [1.0, 0.5, 0.25] }),
+                n(
+                    7,
+                    12.5,
+                    -3.0,
+                    SgNodeKind::ConstantColor {
+                        value: [1.0, 0.5, 0.25],
+                    },
+                ),
                 n(2, 0.0, 0.0, SgNodeKind::CombineVec3),
                 n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
@@ -4803,9 +5421,12 @@ mod tests {
     #[test]
     fn codegen_wgsl_golden() {
         fn norm(s: &str) -> String {
-            s.replace("
+            s.replace(
+                "
 ", "
-").replace('\u{0d}', "\n")
+",
+            )
+            .replace('\u{0d}', "\n")
         }
         let g = ShaderGraph {
             version: SG_VERSION,
@@ -4942,8 +5563,7 @@ mod tests {
         validate_wgsl(&src).unwrap();
         assert!(src.contains("let sg1_0 = vec2f(gid.xy);"));
         assert!(src.contains("let sg2_0 = textureLoad(g_depth, vec2i(sg1_0), 0);"));
-        assert!(src
-            .contains("let sg3_0 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).xyz;"));
+        assert!(src.contains("let sg3_0 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).xyz;"));
         assert!(src.contains("let sg3_1 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).w;"));
         assert!(src.contains(
             "let sg5_0 = textureLoad(g_depth_pyramid, vec2i(sg1_0), u32(max(sg_params.data[16].x, 0.0))).x;"
@@ -4952,7 +5572,8 @@ mod tests {
         assert!(src.contains("let sg7_0 = textureLoad(chain_in, vec2i(sg1_0), 0);"));
         // ScreenSize в compute читает глубину, а не scene_color (SG15b).
         let mut g2 = g.clone();
-        g2.nodes.push(n(14, 0.0, 0.0, SgNodeKind::TextureDimensions));
+        g2.nodes
+            .push(n(14, 0.0, 0.0, SgNodeKind::TextureDimensions));
         g2.nodes.push(n(15, 0.0, 0.0, SgNodeKind::Multiply));
         g2.nodes.push(n(16, 0.0, 0.0, SgNodeKind::SplitVec2));
         g2.edges.push(e(14, 0, 15, 0));
@@ -5017,7 +5638,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Glass,
             name: "стекло".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
                 n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
@@ -5041,7 +5662,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Glass,
             name: "перепутал".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
             edges: vec![],
         };
@@ -5059,7 +5680,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Post,
             name: "пост".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::PostOutput)],
             edges: vec![],
         };
@@ -5073,7 +5694,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Post,
             name: "пульс".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::SceneColor),
                 n(2, 0.0, 0.0, SgNodeKind::Time),
@@ -5117,9 +5738,16 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "текстура".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
-                n(1, 0.0, 0.0, SgNodeKind::ConstantTexture { path: "assets/textures/grid.png".into() }),
+                n(
+                    1,
+                    0.0,
+                    0.0,
+                    SgNodeKind::ConstantTexture {
+                        path: "assets/textures/grid.png".into(),
+                    },
+                ),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
@@ -5128,7 +5756,10 @@ mod tests {
             (p == "assets/textures/grid.png").then_some(3)
         });
         assert!(missing.is_empty());
-        assert!(matches!(g.nodes[0].kind, SgNodeKind::BakedTexture { layer: 3 }));
+        assert!(matches!(
+            g.nodes[0].kind,
+            SgNodeKind::BakedTexture { layer: 3 }
+        ));
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
         assert!(src.contains("textureSample(material_tex, material_sampler, in.uv, 3).rgb"));
@@ -5144,9 +5775,16 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "мимо".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
-                n(1, 0.0, 0.0, SgNodeKind::ConstantTexture { path: "assets/textures/нет.png".into() }),
+                n(
+                    1,
+                    0.0,
+                    0.0,
+                    SgNodeKind::ConstantTexture {
+                        path: "assets/textures/нет.png".into(),
+                    },
+                ),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
@@ -5166,7 +5804,7 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "рельеф".into(),
-    params: Vec::new(),
+            params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::SampleNormal),
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -5180,7 +5818,9 @@ mod tests {
         assert!(src.contains("select(in.normal, sg_n_world"));
         // Незапечённый ConstantTexture (панель до extract) валиден: белый слой.
         let mut g2 = g.clone();
-        g2.nodes[0].kind = SgNodeKind::ConstantTexture { path: "x.png".into() };
+        g2.nodes[0].kind = SgNodeKind::ConstantTexture {
+            path: "x.png".into(),
+        };
         validate_wgsl(&fragment_source(MESH_WGSL, Some(&g2)).unwrap()).unwrap();
     }
 
@@ -5204,13 +5844,39 @@ mod tests {
             kind: SgKind::Surface,
             name: "параметры".into(),
             params: vec![
-                SgParam { name: "tint".into(), default: SgParamValue::Color([1.0, 0.5, 0.5, 1.0]) , is_static: false },
-                SgParam { name: "scale".into(), default: SgParamValue::Scalar(4.0) , is_static: false },
-                SgParam { name: "tex".into(), default: SgParamValue::Texture("assets/textures/grid.png".into()) , is_static: false },
+                SgParam {
+                    name: "tint".into(),
+                    default: SgParamValue::Color([1.0, 0.5, 0.5, 1.0]),
+                    is_static: false,
+                },
+                SgParam {
+                    name: "scale".into(),
+                    default: SgParamValue::Scalar(4.0),
+                    is_static: false,
+                },
+                SgParam {
+                    name: "tex".into(),
+                    default: SgParamValue::Texture("assets/textures/grid.png".into()),
+                    is_static: false,
+                },
             ],
             nodes: vec![
-                n(1, 0.0, 0.0, SgNodeKind::ParamColor { name: "tint".into() }),
-                n(2, 0.0, 0.0, SgNodeKind::ParamScalar { name: "scale".into() }),
+                n(
+                    1,
+                    0.0,
+                    0.0,
+                    SgNodeKind::ParamColor {
+                        name: "tint".into(),
+                    },
+                ),
+                n(
+                    2,
+                    0.0,
+                    0.0,
+                    SgNodeKind::ParamScalar {
+                        name: "scale".into(),
+                    },
+                ),
                 n(3, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into() }),
                 n(4, 0.0, 0.0, SgNodeKind::Multiply),
                 n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -5249,21 +5915,38 @@ mod tests {
             version: SG_VERSION,
             kind: SgKind::Surface,
             name: "ключ".into(),
-            params: vec![SgParam { name: name.into(), default: SgParamValue::Color(tint) , is_static: false }],
-            nodes: vec![n(1, 0.0, 0.0, SgNodeKind::ParamColor { name: name.into() }), n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
+            params: vec![SgParam {
+                name: name.into(),
+                default: SgParamValue::Color(tint),
+                is_static: false,
+            }],
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ParamColor { name: name.into() }),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
             edges: vec![e(1, 0, 2, 0)],
         };
         let a = mk([1.0, 0.0, 0.0, 1.0], "tint");
         let b = mk([0.0, 1.0, 0.0, 0.5], "tint");
-        assert_eq!(a.structure_key(), b.structure_key(), "смена дефолта — не структура");
+        assert_eq!(
+            a.structure_key(),
+            b.structure_key(),
+            "смена дефолта — не структура"
+        );
         let c = mk([1.0, 0.0, 0.0, 1.0], "оттенок");
-        assert_ne!(a.structure_key(), c.structure_key(), "переименование — структура");
+        assert_ne!(
+            a.structure_key(),
+            c.structure_key(),
+            "переименование — структура"
+        );
         // Запечённый слой остаётся структурным (инлайнится в код WGSL).
         let mut d = ShaderGraph::new_surface("слой");
-        d.nodes.push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3 }));
+        d.nodes
+            .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3 }));
         let mut e5 = d.clone();
         e5.nodes.pop();
-        e5.nodes.push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5 }));
+        e5.nodes
+            .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5 }));
         assert_ne!(d.structure_key(), e5.structure_key());
     }
 
@@ -5296,7 +5979,10 @@ mod tests {
         // Слоты по возрастанию id: n2 → 16, n6 → 17.
         let g = mk(8.0);
         assert_eq!(
-            g.buffered_consts().iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+            g.buffered_consts()
+                .iter()
+                .map(|(id, ..)| *id)
+                .collect::<Vec<_>>(),
             vec![2, 6]
         );
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -5319,11 +6005,19 @@ mod tests {
     /// инлайн-фолбэком и остаются структурными.
     #[test]
     fn consts_over_limit_fall_back_to_inline() {
-        let mut nodes = vec![n(100, 0.0, 0.0, SgNodeKind::ObjectAlbedo), n(200, 0.0, 0.0, SgNodeKind::SurfaceOutput)];
+        let mut nodes = vec![
+            n(100, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(200, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ];
         let mut edges = vec![e(100, 0, 200, 0)];
         // 17 констант с id 1..=17; питает roughness первая и последняя.
         for i in 1..=17u64 {
-            nodes.push(n(i, 0.0, 0.0, SgNodeKind::ConstantScalar { value: i as f32 }));
+            nodes.push(n(
+                i,
+                0.0,
+                0.0,
+                SgNodeKind::ConstantScalar { value: i as f32 },
+            ));
         }
         edges.push(e(1, 0, 200, 1));
         edges.push(e(17, 0, 200, 2));
@@ -5363,7 +6057,14 @@ mod tests {
             params: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
-                n(2, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.2, 0.4, 0.6] }),
+                n(
+                    2,
+                    0.0,
+                    0.0,
+                    SgNodeKind::ConstantColor {
+                        value: [0.2, 0.4, 0.6],
+                    },
+                ),
                 n(3, 0.0, 0.0, SgNodeKind::Multiply),
                 n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
@@ -5388,7 +6089,14 @@ mod tests {
     #[test]
     fn param_validation_errors() {
         let mut g = ShaderGraph::new_surface("мимо");
-        g.nodes.push(n(9, 0.0, 0.0, SgNodeKind::ParamScalar { name: "нет".into() }));
+        g.nodes.push(n(
+            9,
+            0.0,
+            0.0,
+            SgNodeKind::ParamScalar {
+                name: "нет".into()
+            },
+        ));
         g.edges.push(e(9, 0, 1, 1));
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -5396,8 +6104,13 @@ mod tests {
         ));
         // Объявлен цветом, узел ждёт скаляр.
         let mut g2 = ShaderGraph::new_surface("не тот тип");
-        g2.params.push(SgParam { name: "x".into(), default: SgParamValue::Color([0.0; 4]) , is_static: false });
-        g2.nodes.push(n(9, 0.0, 0.0, SgNodeKind::ParamScalar { name: "x".into() }));
+        g2.params.push(SgParam {
+            name: "x".into(),
+            default: SgParamValue::Color([0.0; 4]),
+            is_static: false,
+        });
+        g2.nodes
+            .push(n(9, 0.0, 0.0, SgNodeKind::ParamScalar { name: "x".into() }));
         g2.edges.push(e(9, 0, 1, 1));
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g2)).unwrap_err(),
@@ -5406,7 +6119,11 @@ mod tests {
         // Лимит страницы.
         let mut g3 = ShaderGraph::new_surface("много");
         for i in 0..MAX_SG_PARAMS + 1 {
-            g3.params.push(SgParam { name: format!("p{i}"), default: SgParamValue::Scalar(0.0) , is_static: false });
+            g3.params.push(SgParam {
+                name: format!("p{i}"),
+                default: SgParamValue::Scalar(0.0),
+                is_static: false,
+            });
         }
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g3)).unwrap_err(),
@@ -5423,9 +6140,21 @@ mod tests {
             kind: SgKind::Surface,
             name: "страница".into(),
             params: vec![
-                SgParam { name: "zeta".into(), default: SgParamValue::Scalar(1.0) , is_static: false },
-                SgParam { name: "alpha".into(), default: SgParamValue::Texture("assets/t.png".into()) , is_static: false },
-                SgParam { name: "mid".into(), default: SgParamValue::Color([0.1, 0.2, 0.3, 0.4]) , is_static: false },
+                SgParam {
+                    name: "zeta".into(),
+                    default: SgParamValue::Scalar(1.0),
+                    is_static: false,
+                },
+                SgParam {
+                    name: "alpha".into(),
+                    default: SgParamValue::Texture("assets/t.png".into()),
+                    is_static: false,
+                },
+                SgParam {
+                    name: "mid".into(),
+                    default: SgParamValue::Color([0.1, 0.2, 0.3, 0.4]),
+                    is_static: false,
+                },
             ],
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
             edges: vec![],
@@ -5538,7 +6267,14 @@ mod tests {
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::Time),
                 n(2, 0.0, 0.0, SgNodeKind::Sin),
-                n(3, 0.0, 0.0, SgNodeKind::StaticSwitch { name: "detail".into() }),
+                n(
+                    3,
+                    0.0,
+                    0.0,
+                    SgNodeKind::StaticSwitch {
+                        name: "detail".into(),
+                    },
+                ),
                 n(4, 0.0, 0.0, SgNodeKind::ObjectRoughness),
                 n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
@@ -5565,24 +6301,31 @@ mod tests {
         let src_on = fragment_source(MESH_WGSL, Some(&on)).unwrap();
         validate_wgsl(&src_on).unwrap();
         let line_on = src_on.lines().find(|l| l.contains("let sg3_0")).unwrap();
-        assert!(line_on.contains("sg2_0"), "выбрана true-ветка, факт: {line_on}");
-        assert!(!src_on.contains("object.params.x"), "мёртвая ветка не читает материал");
+        assert!(
+            line_on.contains("sg2_0"),
+            "выбрана true-ветка, факт: {line_on}"
+        );
+        assert!(
+            !src_on.contains("object.params.x"),
+            "мёртвая ветка не читает материал"
+        );
         // Значение стата — структура: ключи различаются, дефолтная динамика — нет.
         assert_ne!(on.structure_key(), off.structure_key());
         // Оверрайд стата через fragment_source_with: тот же граф, другой код.
         let mut over = std::collections::BTreeMap::new();
         over.insert("detail".to_string(), SgParamValue::Scalar(1.0));
-        let src_over =
-            fragment_source_with(MESH_WGSL, &off, &over, &NoFnSource).unwrap();
-        assert!(src_over.contains("let sg3_0 = sg2_0;"), "оверрайд стата сработал");
+        let src_over = fragment_source_with(MESH_WGSL, &off, &over, &NoFnSource).unwrap();
+        assert!(
+            src_over.contains("let sg3_0 = sg2_0;"),
+            "оверрайд стата сработал"
+        );
     }
 
     /// SG12a: порт custom_lighting — дефолт 0.0 (бит-в-бит стандартный
     /// свет), константа 2.0 доезжает в let sg_shading_model.
     #[test]
     fn custom_lighting_port_and_shading_model() {
-        let src =
-            fragment_source(MESH_WGSL, Some(&ShaderGraph::new_surface("пустой"))).unwrap();
+        let src = fragment_source(MESH_WGSL, Some(&ShaderGraph::new_surface("пустой"))).unwrap();
         validate_wgsl(&src).unwrap();
         assert!(src.contains("let sg_shading_model = 0.0;"));
         let g = ShaderGraph {
@@ -5652,7 +6395,14 @@ mod tests {
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::NumPointLights),
                 n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
-                n(3, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.0, 0.0, 0.0] }),
+                n(
+                    3,
+                    0.0,
+                    0.0,
+                    SgNodeKind::ConstantColor {
+                        value: [0.0, 0.0, 0.0],
+                    },
+                ),
                 n(4, 0.0, 0.0, SgNodeKind::PointLightByIndex),
                 n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
@@ -5667,14 +6417,10 @@ mod tests {
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
         assert!(src.contains("var sg2_acc = sg_params.data[16].rgb;"));
-        assert!(src.contains(
-            "for (var sg2_i = 0u; sg2_i < u32(max(sg1_0, 0.0)); sg2_i++) {"
-        ));
+        assert!(src.contains("for (var sg2_i = 0u; sg2_i < u32(max(sg1_0, 0.0)); sg2_i++) {"));
         // Тело — внутри цикла: PointLightByIndex читает point_lights по
         // переменной цикла (u32(max(f32(sg2_i), 0.0)) — кламп отрицательных).
-        assert!(src.contains(
-            "let sg4_2 = point_lights[u32(max(f32(sg2_i), 0.0))].color.rgb;"
-        ));
+        assert!(src.contains("let sg4_2 = point_lights[u32(max(f32(sg2_i), 0.0))].color.rgb;"));
         assert!(src.contains("sg2_acc = (sg2_acc + sg4_2);"));
         assert!(src.contains("let sg2_0 = sg2_acc;"));
         assert!(src.contains("let sg_emissive = sg2_0;"));
@@ -5740,7 +6486,10 @@ mod tests {
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
-            SgError::LoopBodyLeak { node: 4, loop_node: 2 }
+            SgError::LoopBodyLeak {
+                node: 4,
+                loop_node: 2
+            }
         );
     }
 
@@ -5756,7 +6505,14 @@ mod tests {
                 n(1, 0.0, 0.0, SgNodeKind::NumPointLights),
                 n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
                 n(3, 0.0, 0.0, SgNodeKind::PointLightByIndex),
-                n(4, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.0, 0.0, 0.0] }),
+                n(
+                    4,
+                    0.0,
+                    0.0,
+                    SgNodeKind::ConstantColor {
+                        value: [0.0, 0.0, 0.0],
+                    },
+                ),
                 n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![
@@ -5770,7 +6526,10 @@ mod tests {
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
-            SgError::LoopIndexLeak { node: 5, loop_node: 2 }
+            SgError::LoopIndexLeak {
+                node: 5,
+                loop_node: 2
+            }
         );
     }
 
@@ -5786,7 +6545,14 @@ mod tests {
                 n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
                 n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
                 n(3, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
-                n(4, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.0, 0.0, 0.0] }),
+                n(
+                    4,
+                    0.0,
+                    0.0,
+                    SgNodeKind::ConstantColor {
+                        value: [0.0, 0.0, 0.0],
+                    },
+                ),
                 n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![
@@ -5866,8 +6632,7 @@ mod tests {
             let template = template_for(g.kind).0;
             let src = fragment_source(template, Some(&g))
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            validate_wgsl(&src)
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            validate_wgsl(&src).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             checked += 1;
         }
         assert!(checked >= 3, "демо-ассеты .gsg пропали ({checked})");
@@ -5946,8 +6711,13 @@ mod tests {
                 default: "vec3f(1.0)".into(),
             },
         ));
-        g.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::ConstantScalar { value: scale }));
-        g.nodes.push(SgNode::new(3, [440.0, 40.0], SgNodeKind::Multiply));
+        g.nodes.push(SgNode::new(
+            2,
+            [240.0, 40.0],
+            SgNodeKind::ConstantScalar { value: scale },
+        ));
+        g.nodes
+            .push(SgNode::new(3, [440.0, 40.0], SgNodeKind::Multiply));
         g.nodes.push(SgNode::new(
             4,
             [640.0, 40.0],
@@ -5959,16 +6729,32 @@ mod tests {
                 }],
             },
         ));
-        g.edges.push(SgEdge { from_node: 1, from_port: 0, to_node: 3, to_port: 0 });
-        g.edges.push(SgEdge { from_node: 2, from_port: 0, to_node: 3, to_port: 1 });
-        g.edges.push(SgEdge { from_node: 3, from_port: 0, to_node: 4, to_port: 0 });
+        g.edges.push(SgEdge {
+            from_node: 1,
+            from_port: 0,
+            to_node: 3,
+            to_port: 0,
+        });
+        g.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 3,
+            to_port: 1,
+        });
+        g.edges.push(SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 4,
+            to_port: 0,
+        });
         g
     }
 
     /// Surface-граф: альбедо = вызов tint(WorldPos).
     fn caller_graph() -> ShaderGraph {
         let mut g = ShaderGraph::new_surface("потребитель");
-        g.nodes.push(SgNode::new(10, [40.0, 240.0], SgNodeKind::WorldPos));
+        g.nodes
+            .push(SgNode::new(10, [40.0, 240.0], SgNodeKind::WorldPos));
         g.nodes.push(SgNode::new(
             11,
             [240.0, 240.0],
@@ -5989,8 +6775,18 @@ mod tests {
             },
         ));
         let out_id = g.nodes[0].id;
-        g.edges.push(SgEdge { from_node: 10, from_port: 0, to_node: 11, to_port: 0 });
-        g.edges.push(SgEdge { from_node: 11, from_port: 0, to_node: out_id, to_port: 0 });
+        g.edges.push(SgEdge {
+            from_node: 10,
+            from_port: 0,
+            to_node: 11,
+            to_port: 0,
+        });
+        g.edges.push(SgEdge {
+            from_node: 11,
+            from_port: 0,
+            to_node: out_id,
+            to_port: 0,
+        });
         g
     }
 
@@ -6013,10 +6809,16 @@ mod tests {
             &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, fn_g)]),
         )
         .unwrap();
-        assert!(src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"), "сигнатура fn: {src}");
+        assert!(
+            src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"),
+            "сигнатура fn: {src}"
+        );
         assert!(src.contains("return sg3_0;"), "return тела функции");
         assert!(src.contains("sg_fn_tint(sg10_0)"), "точка вызова");
-        assert!(src.contains("let sg11_0 = sg_fn_tint(sg10_0);"), "let вызова");
+        assert!(
+            src.contains("let sg11_0 = sg_fn_tint(sg10_0);"),
+            "let вызова"
+        );
         validate_wgsl(&src).unwrap();
     }
 
@@ -6050,7 +6852,12 @@ mod tests {
                 }],
             },
         ));
-        fn_g.edges.push(SgEdge { from_node: 5, from_port: 0, to_node: 4, to_port: 0 });
+        fn_g.edges.push(SgEdge {
+            from_node: 5,
+            from_port: 0,
+            to_node: 4,
+            to_port: 0,
+        });
         let g = caller_graph();
         let err = fragment_source_with(
             MESH_WGSL,
@@ -6102,12 +6909,21 @@ mod tests {
                 }],
             },
         ));
-        g.edges.push(SgEdge { from_node: 10, from_port: 0, to_node: g.nodes[0].id, to_port: 0 });
+        g.edges.push(SgEdge {
+            from_node: 10,
+            from_port: 0,
+            to_node: g.nodes[0].id,
+            to_port: 0,
+        });
         let err = fragment_source_with(
             GLASS_WGSL,
             &g,
             &BTreeMap::new(),
-            &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, triplanar_like_fn(2.0))]),
+            &fn_map(vec![(
+                "shader_graphs/functions/tint.gsf",
+                77,
+                triplanar_like_fn(2.0),
+            )]),
         )
         .unwrap_err();
         assert!(matches!(err, SgError::BadFunction { .. }), "{err}");
@@ -6126,7 +6942,13 @@ mod tests {
             .find(|n| matches!(n.kind, SgNodeKind::FunctionCall { .. }))
             .unwrap();
         match &call.kind {
-            SgNodeKind::FunctionCall { name, uid, path, args, rets } => {
+            SgNodeKind::FunctionCall {
+                name,
+                uid,
+                path,
+                args,
+                rets,
+            } => {
                 assert_eq!(name, "tint");
                 assert_eq!(*uid, 77);
                 assert_eq!(path, "shader_graphs/functions/tint.gsf");
@@ -6164,27 +6986,48 @@ mod tests {
                 default: "vec3f(0.0)".into(),
             },
         ));
-        fn_g.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::SplitVec3));
+        fn_g.nodes
+            .push(SgNode::new(2, [240.0, 40.0], SgNodeKind::SplitVec3));
         fn_g.nodes.push(SgNode::new(
             3,
             [440.0, 40.0],
             SgNodeKind::FunctionOutput {
                 outputs: vec![
-                    SgFnPin { name: "x".into(), ty: "f32".into(), default: String::new() },
-                    SgFnPin { name: "yz_avg".into(), ty: "f32".into(), default: String::new() },
+                    SgFnPin {
+                        name: "x".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "yz_avg".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
                 ],
             },
         ));
-        fn_g.edges.push(SgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 });
-        fn_g.edges.push(SgEdge { from_node: 2, from_port: 0, to_node: 3, to_port: 0 });
-        fn_g.edges.push(SgEdge { from_node: 2, from_port: 1, to_node: 3, to_port: 1 });
+        fn_g.edges.push(SgEdge {
+            from_node: 1,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        });
+        fn_g.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 3,
+            to_port: 0,
+        });
+        fn_g.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 1,
+            to_node: 3,
+            to_port: 1,
+        });
         // Потребитель: скалярный выход 1 → roughness.
         let mut g = ShaderGraph::new_surface("мульти");
-        g.nodes.push(SgNode::new(
-            10,
-            [40.0, 240.0],
-            SgNodeKind::WorldPos,
-        ));
+        g.nodes
+            .push(SgNode::new(10, [40.0, 240.0], SgNodeKind::WorldPos));
         g.nodes.push(SgNode::new(
             11,
             [240.0, 240.0],
@@ -6198,14 +7041,32 @@ mod tests {
                     default: "vec3f(0.0)".into(),
                 }],
                 rets: vec![
-                    SgFnPin { name: "x".into(), ty: "f32".into(), default: String::new() },
-                    SgFnPin { name: "yz_avg".into(), ty: "f32".into(), default: String::new() },
+                    SgFnPin {
+                        name: "x".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "yz_avg".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
                 ],
             },
         ));
         let out_id = g.nodes[0].id;
-        g.edges.push(SgEdge { from_node: 10, from_port: 0, to_node: 11, to_port: 0 });
-        g.edges.push(SgEdge { from_node: 11, from_port: 1, to_node: out_id, to_port: 1 });
+        g.edges.push(SgEdge {
+            from_node: 10,
+            from_port: 0,
+            to_node: 11,
+            to_port: 0,
+        });
+        g.edges.push(SgEdge {
+            from_node: 11,
+            from_port: 1,
+            to_node: out_id,
+            to_port: 1,
+        });
         let src = fragment_source_with(
             MESH_WGSL,
             &g,
@@ -6213,12 +7074,20 @@ mod tests {
             &fn_map(vec![("shader_graphs/functions/splitter.gsf", 78, fn_g)]),
         )
         .unwrap();
-        assert!(src.contains("struct SgFnOut_splitter {"), "структура: {src}");
+        assert!(
+            src.contains("struct SgFnOut_splitter {"),
+            "структура: {src}"
+        );
         assert!(src.contains("x: f32,"));
         assert!(src.contains("return SgFnOut_splitter(sg2_0, sg2_1);"));
-        assert!(src.contains("let sg11_c = sg_fn_splitter(sg10_0);"), "один вызов в temp");
-        assert!(src.contains("let sg11_1 = sg11_c.yz_avg;"), "поля по портам");
+        assert!(
+            src.contains("let sg11_c = sg_fn_splitter(sg10_0);"),
+            "один вызов в temp"
+        );
+        assert!(
+            src.contains("let sg11_1 = sg11_c.yz_avg;"),
+            "поля по портам"
+        );
         validate_wgsl(&src).unwrap();
     }
 }
-
