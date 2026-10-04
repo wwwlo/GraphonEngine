@@ -55,6 +55,9 @@ pub struct EditorSession {
     /// GRAPHON_ICONS=0 выключает показ (A/B-смоуки).
     pub show_icons: bool,
     pub show_icon_labels: bool,
+    /// Фрустумы камер в вьюпорте (35d): проволочные пирамиды как в Unity
+    /// Scene view; тумблер в футере «Иерархии».
+    pub show_camera_frustums: bool,
     /// Хит-прямоугольники значков прошлого кадра (физ. px → слот):
     /// заполняет icons_ui, читает finish_click ДО пробы по мешам.
     pub icon_hits: Vec<(egui::Rect, EntitySlot)>,

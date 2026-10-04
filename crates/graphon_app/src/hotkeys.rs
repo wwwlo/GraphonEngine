@@ -155,6 +155,22 @@ impl App {
                             );
                         }
                     }
+                    PhysicalKey::Code(KeyCode::KeyE) => {
+                        // Смотреть через камеру (35c): тоггл просмотра —
+                        // активная камера Play (или первая), повтор — назад
+                        // к редакторской.
+                        if self.world.view_camera.is_some() {
+                            self.world.view_camera = None;
+                            log::info!("вьюпорт: редакторская камера");
+                        } else if let Some(c) = self.world.play_source_camera() {
+                            let id = c.id;
+                            let name = c.name.clone();
+                            self.world.view_camera = Some(id);
+                            log::info!("вьюпорт: смотрю через «{name}»");
+                        } else {
+                            log::info!("в сцене нет камер — смотреть не через что");
+                        }
+                    }
                     PhysicalKey::Code(KeyCode::KeyG) => {
                         // Шейдер-граф (SG6): редактор узлов.
                         if let Some(editor) = &mut self.editor {

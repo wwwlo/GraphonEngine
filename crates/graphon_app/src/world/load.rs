@@ -195,6 +195,7 @@ impl World {
                 }
                 cams
             },
+            view_camera: None,
             playing: false,
             play_bg: Vec::new(),
             play_time_s: 0.0,
@@ -256,6 +257,7 @@ impl World {
             post_sg_params: HashMap::new(),
             compute_graph_uids: Vec::new(),
             compute_sg_params: HashMap::new(),
+            last_view_source: std::cell::Cell::new((false, None)),
             warned_sg_textures: std::cell::RefCell::new(std::collections::HashSet::new()),
             sg_param_cache: std::cell::RefCell::new(HashMap::new()),
             material_resolve_cache: std::cell::RefCell::new(HashMap::new()),

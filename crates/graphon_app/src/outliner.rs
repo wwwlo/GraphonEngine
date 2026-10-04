@@ -89,11 +89,13 @@ fn mesh_kind(mesh: &str) -> MeshKind {
     }
 }
 
-/// Узел дерева аутлайнера: объект или пустышка (этап 20).
+/// Узел дерева аутлайнера: объект, пустышка (этап 20) или камера
+/// (35c — камера-лист иерархии, вкладывается под объект/пустышку).
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum OutNode {
     Object(usize),
     Group(usize),
+    Camera(usize),
 }
 
 /// Плоский список узлов дерева (объекты, затем пустышки).
@@ -300,6 +302,10 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     for (i, g) in world.groups.iter().enumerate() {
         flat.push(FlatNode { node: OutNode::Group(i), id: g.id, parent: g.parent });
     }
+    // Камеры (35c): в общем дереве под родителями (лист иерархии).
+    for (i, c) in world.cameras.iter().enumerate() {
+        flat.push(FlatNode { node: OutNode::Camera(i), id: c.id, parent: c.parent });
+    }
     let (roots, children) = build_tree(&flat);
     let query = session.outliner.search.trim().to_lowercase();
     let searching = !query.is_empty();
@@ -308,19 +314,6 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for &r in &roots {
                 draw_node(ui, world, session, &flat, &children, r, 0, &query, searching);
-            }
-            // Камеры (этап 21): корневые сущности вне иерархии —
-            // отдельным списком под деревом. Имена снимаются до
-            // мутабельного заёма world в draw_camera_row.
-            let camera_names: Vec<(usize, String)> = world
-                .cameras
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| matches_filter(&c.name, &query))
-                .map(|(i, c)| (i, c.name.clone()))
-                .collect();
-            for (ci, _) in camera_names {
-                draw_camera_row(ui, world, session, ci);
             }
             // Пустое место под деревом: клик — снять выделение.
             // (Дроп сюда = открепление: строка-источник получает
@@ -371,6 +364,15 @@ fn draw_node(
                 g.id,
             )
         }
+        OutNode::Camera(ci) => {
+            let c = &world.cameras[ci];
+            (
+                c.name.clone(),
+                None,
+                session.selected_camera == Some(ci) || session.extra_selected.contains(&c.id),
+                c.id,
+            )
+        }
     };
     let has_children = !children[fi].is_empty();
     let expanded = searching || session.outliner.expanded.contains(&name);
@@ -390,17 +392,27 @@ fn draw_node(
                 }
             }
         }
-        // Иконка: тип меша или окружность-пустышка.
+        // Иконка: тип меша, камера (35c) или окружность-пустышка.
         let (ic, _) = ui.allocate_exact_size(vec2(14.0, ROW_H), Sense::hover());
-        match kind {
-            Some(k) => paint_kind(ui.painter(), ic, k),
-            None => {
-                let c = ic.center();
-                ui.painter().circle_stroke(
-                    c,
-                    4.0,
-                    Stroke::new(1.5, egui::Color32::from_rgb(0xc8, 0xcb, 0xd0)),
-                );
+        if let OutNode::Camera(_) = node {
+            let c = ic.center();
+            ui.painter().rect_filled(
+                Rect::from_center_size(c, vec2(9.0, 7.0)),
+                1.5,
+                egui::Color32::from_rgb(0xc8, 0xcb, 0xd0),
+            );
+            ui.painter().circle_filled(c + vec2(6.5, 0.0), 2.5, NODE_COLOR);
+        } else {
+            match kind {
+                Some(k) => paint_kind(ui.painter(), ic, k),
+                None => {
+                    let c = ic.center();
+                    ui.painter().circle_stroke(
+                        c,
+                        4.0,
+                        Stroke::new(1.5, egui::Color32::from_rgb(0xc8, 0xcb, 0xd0)),
+                    );
+                }
             }
         }
         // Строка выбора. Shift-клик (этап 24e/25a) — мультиселект любых
@@ -426,6 +438,14 @@ fn draw_node(
                         session.extra_selected.clear();
                     }
                 }
+                OutNode::Camera(ci) => {
+                    if shift {
+                        session.toggle_extra_id(world, id);
+                    } else {
+                        session.select_entity_slot(EntitySlot::Camera(ci));
+                        session.extra_selected.clear();
+                    }
+                }
             }
         }
         // Бейдж префаб-инстанса (14b): ромб перед именем связи.
@@ -436,6 +456,26 @@ fn draw_node(
                     .small(),
             )
             .on_hover_text("сущность префаб-инстанса");
+        }
+        // Кнопки камеры (35c): ▶ — активная в Play (Main Camera), 👁 —
+        // смотреть через камеру (вьюпорт Edit-режима).
+        if let OutNode::Camera(ci) = node {
+            let active = world.cameras[ci].active;
+            if ui
+                .selectable_label(active, "▶")
+                .on_hover_text("Активная камера Play (Main Camera)")
+                .clicked()
+            {
+                world.set_active_camera(if active { None } else { Some(ci) });
+            }
+            let viewed = world.view_camera == Some(world.cameras[ci].id);
+            if ui
+                .selectable_label(viewed, "👁")
+                .on_hover_text("Смотреть через камеру (навигация редактора выключит)")
+                .clicked()
+            {
+                world.view_camera = if viewed { None } else { Some(world.cameras[ci].id) };
+            }
         }
         // Глаз видимости (этап 24c, только объекты): клик — toggle
         // enabled, undo одной командой (глаз дублируется чекбоксом
@@ -462,69 +502,6 @@ fn draw_node(
             draw_node(ui, world, session, flat, children, c, depth + 1, query, searching);
         }
     }
-}
-
-/// Строка камеры (этап 21): иконка-камера, имя, выбор, контекстное меню
-/// (камеры вне иерархии — драг/дроп не нужен).
-fn draw_camera_row(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    ci: usize,
-) {
-    let (name, id, selected) = match world.cameras.get(ci) {
-        Some(c) => (
-            c.name.clone(),
-            c.id,
-            session.selected_camera == Some(ci) || session.extra_selected.contains(&c.id),
-        ),
-        None => return,
-    };
-    ui.horizontal(|ui| {
-        // Иконка-камера: корпус + объектив.
-        let (ic, _) = ui.allocate_exact_size(vec2(14.0, ROW_H), Sense::hover());
-        let c = ic.center();
-        ui.painter().rect_filled(
-            Rect::from_center_size(c, vec2(9.0, 7.0)),
-            1.5,
-            egui::Color32::from_rgb(0xc8, 0xcb, 0xd0),
-        );
-        ui.painter().circle_filled(
-            c + vec2(6.5, 0.0),
-            2.5,
-            NODE_COLOR,
-        );
-        // Shift-клик (этап 25a) — камеры в общий мультиселект.
-        let label = ui.selectable_label(selected, &name);
-        if label.clicked() {
-            if ui.input(|i| i.modifiers.shift) {
-                session.toggle_extra_id(world, id);
-            } else {
-                session.select_entity_slot(EntitySlot::Camera(ci));
-                session.extra_selected.clear();
-            }
-        }
-        if ui
-            .selectable_label(false, "▶")
-            .on_hover_text("Сделать активной в Play (флаг fly)")
-            .clicked()
-        {
-            // Активность Play = флаг fly: клик переносит его на эту камеру.
-            for (i, cam) in world.cameras.iter_mut().enumerate() {
-                cam.fly = i == ci;
-            }
-            world.touch();
-        }
-        label.context_menu(|ui| {
-            ui.label(egui::RichText::new(format!("«{name}» (id {id})")).weak());
-            ui.separator();
-            if ui.button("Удалить").clicked() {
-                session.select_entity_slot(EntitySlot::Camera(ci));
-                session.delete_selected(world);
-                ui.close();
-            }
-        });
-    });
 }
 
 /// Драг строки (груз = узел), подсветка цели дропа, дроп и меню.
@@ -559,6 +536,7 @@ fn row_drag_and_menu(
                 let res = match src {
                     OutNode::Object(i) => world.set_parent(i, parent),
                     OutNode::Group(i) => world.set_parent_group(i, parent),
+                    OutNode::Camera(i) => world.set_parent_camera(i, parent),
                 };
                 let ok = res.is_ok();
                 if let Err(e) = res {
@@ -600,6 +578,7 @@ fn row_drag_and_menu(
                 let slot = world.slot_of(match node {
                     OutNode::Object(_) => crate::world::EntityId::Object(id),
                     OutNode::Group(_) => crate::world::EntityId::Group(id),
+                    OutNode::Camera(_) => crate::world::EntityId::Camera(id),
                 });
                 if let Some(slot) = slot {
                     session.revert_entity(world, slot);
@@ -628,9 +607,22 @@ fn row_drag_and_menu(
             (None, Some(g)) if g < world.groups.len() => Some(world.groups[g].id),
             _ => None,
         };
+        // Камера (35c): активная в Play и просмотр — темой меню.
+        if let OutNode::Camera(ci) = node {
+            let mut active = world.cameras[ci].active;
+            let mut viewed = world.view_camera == Some(world.cameras[ci].id);
+            if ui.checkbox(&mut active, "Активная в Play").changed() {
+                world.set_active_camera(if active { Some(ci) } else { None });
+            }
+            if ui.checkbox(&mut viewed, "Смотреть через камеру").changed() {
+                world.view_camera = if viewed { Some(id) } else { None };
+            }
+            ui.separator();
+        }
         let parent_now = match node {
             OutNode::Object(i) => world.instances[i].parent,
             OutNode::Group(i) => world.groups[i].parent,
+            OutNode::Camera(i) => world.cameras[i].parent,
         };
         if ui
             .add_enabled(
@@ -664,6 +656,7 @@ fn node_name(world: &World, id: u64) -> String {
         .find(|o| o.id == id)
         .map(|o| o.name.clone())
         .or_else(|| world.groups.iter().find(|g| g.id == id).map(|g| g.name.clone()))
+        .or_else(|| world.cameras.iter().find(|c| c.id == id).map(|c| c.name.clone()))
         .unwrap_or_else(|| format!("id {id}"))
 }
 
@@ -672,6 +665,7 @@ fn reparent_node(world: &mut World, src: OutNode, parent: Option<u64>) -> bool {
     let res = match src {
         OutNode::Object(i) => world.set_parent(i, parent),
         OutNode::Group(i) => world.set_parent_group(i, parent),
+        OutNode::Camera(i) => world.set_parent_camera(i, parent),
     };
     if let Err(e) = res {
         log::warn!("{e}");

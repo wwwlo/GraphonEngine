@@ -304,6 +304,9 @@ impl World {
     /// правды, чтобы probe() видела ровно ту же камеру, что и кадр.
     /// В Play (этап 21c) — игровая камера: поза из [`World::play_cam`],
     /// проекция из активной камеры-сущности (дефолты без неё).
+    /// В Edit — «смотреть через камеру» (35c): view_camera указывает на
+    /// камеру-сущность — поза и проекция её; иначе редакторская (орбита/
+    /// свободная) с переданными fov/near/far.
     pub(crate) fn camera(
         &self,
         aspect_ratio: f32,
@@ -327,6 +330,23 @@ impl World {
             );
             return (self.play_cam.pos, v, proj);
         }
+        // Смотреть через камеру сцены (35c): поза ноды (взгляд вдоль −Z),
+        // проекция — её fov/near/far. Несуществующий id — редакторская.
+        if let Some(vid) = self.view_camera {
+            if let Some(c) = self.cameras.iter().find(|c| c.id == vid) {
+                let position = c.transform.w_axis.truncate();
+                let f = -c.transform.z_axis.truncate();
+                let f = if f.length_squared() > 1e-8 { f.normalize() } else { Vec3::NEG_Z };
+                let v = glam::camera::rh::view::look_at_mat4(position, position + f, Vec3::Y);
+                let proj = glam::camera::rh::proj::directx::perspective(
+                    c.fov.to_radians(),
+                    aspect_ratio,
+                    c.near,
+                    c.far,
+                );
+                return (position, v, proj);
+            }
+        }
         let (position, view) = if self.free_cam {
             let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
             let v = glam::camera::rh::view::look_at_mat4(
@@ -346,6 +366,22 @@ impl World {
         };
         let proj = glam::camera::rh::proj::directx::perspective(fov_deg.to_radians(), aspect_ratio, near, far);
         (position, view, proj)
+    }
+
+    /// Параметры проекции ТЕКУЩЕГО источника вида (35c): игра — активная
+    /// камера, просмотр — камера-сущность, иначе дефолты редактора. Пикинг
+    /// гизмо и аудио-слушатель обязаны брать отсюда — иначе при просмотре
+    /// через камеру лучи клика разъедутся с картинкой.
+    pub fn view_params(&self) -> (f32, f32, f32) {
+        if self.playing {
+            return self.play_view_params();
+        }
+        if let Some(vid) = self.view_camera {
+            if let Some(c) = self.cameras.iter().find(|c| c.id == vid) {
+                return (c.fov, c.near, c.far);
+            }
+        }
+        (FOV_DEG, NEAR, FAR)
     }
 
     /// Параметры проекции Play: активная камера-сущность или дефолты кадра.

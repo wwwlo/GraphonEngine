@@ -658,7 +658,8 @@ fn gizmo_start_drag(
     // Для кольца нужен стартовый угол указателя в базисе плоскости;
     // луч мимо плоскости — драг не начинается.
     let start = pointer.and_then(|p| {
-        let (ro, rd) = world.screen_ray((p.x, p.y), screen, FOV_DEG, NEAR, FAR);
+        let (fov, near, far) = world.view_params();
+        let (ro, rd) = world.screen_ray((p.x, p.y), screen, fov, near, far);
         plane_angle(ro, rd, origin, handle.axis())
     });
     if handle.is_rot() && start.is_none() {
@@ -832,7 +833,8 @@ pub(crate) fn gizmo_ui(
     // Move-only типы (этап 26): только стрелки переноса и квад XZ.
     let move_only = node.move_only();
 
-    let (_, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
+    let (fov, near, far) = world.view_params();
+    let (_, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
 
     // Фазы кадра: проекция ручек → хит-тест → отрисовка → драг-машина.
@@ -889,8 +891,9 @@ pub(crate) fn gizmo_ui(
                 }
                 if resp.dragged() {
                     if let (Some(d), Some(p)) = (session.gizmo_drag.as_mut(), pointer) {
+                        let (fov, near, far) = world.view_params();
                         let (ro, rd) =
-                            world.screen_ray((p.x, p.y), (w as u32, h as u32), FOV_DEG, NEAR, FAR);
+                            world.screen_ray((p.x, p.y), (w as u32, h as u32), fov, near, far);
                         let frame = DragFrame {
                             ro,
                             rd,

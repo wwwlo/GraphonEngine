@@ -235,6 +235,11 @@ impl Default for PostSettingsSnapshot {
 pub struct RenderSnapshot {
     pub time_s: f32,
     pub camera: CameraSnapshot,
+    /// Смена источника вида (35c): редакторская камера ↔ смотреть через
+    /// камеру сцены ↔ Play. Рендер сбрасывает prev_view_proj/prev_csm —
+    /// история TAA описывает другой ракурс (PT сбрасывает сам ключ по
+    /// camera.view в PathTrace-режиме).
+    pub reset_history: bool,
     /// Библиотека мешей сцены (этап 7): Arc — клонирование дешёвое, рендер
     /// лениво заливает GPU-буферы новых мешей.
     pub meshes: Arc<MeshLibrary>,

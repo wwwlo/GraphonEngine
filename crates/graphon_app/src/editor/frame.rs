@@ -142,6 +142,7 @@ impl EditorUi {
                 // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
                 show_icons: std::env::var("GRAPHON_ICONS").as_deref() != Ok("0"),
                 show_icon_labels: false,
+                show_camera_frustums: true,
                 anim_object: None,
                 anim_fade: 0.4,
                 anim_events_clip: None,

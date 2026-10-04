@@ -70,18 +70,13 @@ impl World {
 
     /// Аудио-снимок кадра (этап 11): слушатель из камеры кадра — та же
     /// точка зрения, что у extract (probe/гизмо/звук видят один мир).
-    /// Направление взгляда считается теми же данными, что в `camera()` —
-    /// колонки view-матрицы не читаем (вектор взгляда живёт в её ТРЕТЬЕЙ
-    /// СТРОКЕ, ловушка). Эмиттеры добавит sync 11b; настройки по умолчанию до 11c.
+    /// Взгляд — третья СТРОКА view-матрицы (колонку читать нельзя — ловушка);
+    /// проекция — текущий источник вида (35c: просмотр через камеру сцены
+    /// тоже крутит слушателем).
     pub fn audio_frame(&self) -> graphon_audio::AudioFrame {
-        let (position, _, _) = self.camera(1.0, FOV_DEG, NEAR, FAR);
-        let forward = if self.playing {
-            camera_dir(self.play_cam.yaw, self.play_cam.pitch)
-        } else if self.free_cam {
-            camera_dir(self.free_cam_yaw, self.free_cam_pitch)
-        } else {
-            (self.camera_target - position).normalize_or_zero()
-        };
+        let (fov, near, far) = self.view_params();
+        let (position, view, _) = self.camera(1.0, fov, near, far);
+        let forward = -view.row(2).truncate();
         let mut frame = graphon_audio::AudioFrame {
             listener_pos: position,
             listener_forward: forward,
@@ -120,6 +115,20 @@ impl World {
     /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
     pub fn extract(&self, aspect_ratio: f32, fov_deg: f32, near: f32, far: f32) -> RenderSnapshot {
         let (position, view, proj) = self.camera(aspect_ratio, fov_deg, near, far);
+
+        // Смена источника вида (35c): редакторская ↔ смотреть через камеру ↔
+        // Play — история TAA/CSM прошлого ракурса невалидна, рендер начнёт
+        // кадр как первый (prev_view_proj/prev_csm = None).
+        let source = (
+            self.playing,
+            if self.playing {
+                self.play_source_camera_id()
+            } else {
+                self.view_camera
+            },
+        );
+        let reset_history = source != self.last_view_source.get();
+        self.last_view_source.set(source);
 
         // Палитра скиннинга кадра (этап 13d): блок joint-матриц на каждый
         // скин-инстанс, base — в skin_base инстанса. Аниматор отсутствует
@@ -178,6 +187,7 @@ impl World {
 
         RenderSnapshot {
             time_s: self.time_s,
+            reset_history,
             meshes: self.meshes.clone(),
             textures: self.textures.clone(),
             camera: CameraSnapshot {

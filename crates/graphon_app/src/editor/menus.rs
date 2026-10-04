@@ -89,6 +89,8 @@ pub(crate) fn entity_menu(
     let node = match slot {
         EntitySlot::Object(i) => world.instances.get(i).map(|o| (o.id, o.parent)),
         EntitySlot::Group(i) => world.groups.get(i).map(|g| (g.id, g.parent)),
+        // Камера (35c): лист иерархии — прикрепляется, но не принимает детей.
+        EntitySlot::Camera(i) => world.cameras.get(i).map(|c| (c.id, c.parent)),
         _ => None,
     };
     if let Some((id, parent)) = node {
@@ -100,6 +102,7 @@ pub(crate) fn entity_menu(
             let res = match slot {
                 EntitySlot::Object(i) => world.set_parent(i, anchor),
                 EntitySlot::Group(i) => world.set_parent_group(i, anchor),
+                EntitySlot::Camera(i) => world.set_parent_camera(i, anchor),
                 _ => Ok(()),
             };
             if let Err(e) = &res {

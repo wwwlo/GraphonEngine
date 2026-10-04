@@ -338,7 +338,9 @@ pub(crate) fn inspect_camera(
     let Some(c) = world.cameras.get(ci) else { return };
     let before = c.clone();
     let name = before.name.clone();
-    let (mut pos, rot, _) = decompose_trs(before.transform);
+    // Поза в инспекторе — ЛОКАЛЬНАЯ (35c: камера — лист иерархии, правится
+    // относительно родителя; мировую пересобирает recompute_hierarchy).
+    let (mut pos, rot, _) = decompose_trs(before.local);
     let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
     let mut fov = before.fov;
     let mut near = before.near;
@@ -346,6 +348,8 @@ pub(crate) fn inspect_camera(
     let mut fly = before.fly;
     let mut speed = before.speed;
     let mut sensitivity = before.sensitivity;
+    let mut active = before.active;
+    let mut behavior = before.behavior_graph;
 
     let mut dirty_name = false;
     let mut dirty_transform = false;
@@ -357,6 +361,60 @@ pub(crate) fn inspect_camera(
     dirty_name |= name_edit_ui(ui, &mut name_edit);
     type_id_rows_ui(ui, type_label_of(EntitySlot::Camera(ci)), before.id);
     ui.add_space(4.0);
+
+    // Кнопки режима (35c): немедленные — не через after/set_entity.
+    ui.horizontal(|ui| {
+        let viewed = world.view_camera == Some(before.id);
+        if ui
+            .selectable_label(viewed, if viewed { "◉ Смотрю через камеру" } else { "👁 Смотреть через камеру" })
+            .on_hover_text("Вьюпорт рендерит из этой камеры (Edit-режим)")
+            .clicked()
+        {
+            world.view_camera = if viewed { None } else { Some(before.id) };
+        }
+    });
+    // Родитель (35c): объект/пустышка или «Без родителя». Смена —
+    // set_parent_camera (мировая поза сохраняется, как attach у объектов).
+    let parent_combo = egui::ComboBox::from_id_salt("cam_parent")
+        .width(ui.available_width() - 74.0)
+        .selected_text(match before.parent {
+            None => "Без родителя".to_string(),
+            Some(p) => world
+                .instances
+                .iter()
+                .find(|o| o.id == p)
+                .map(|o| o.name.clone())
+                .or_else(|| world.groups.iter().find(|g| g.id == p).map(|g| g.name.clone()))
+                .unwrap_or_else(|| format!("id {p}")),
+        });
+    let mut new_parent = before.parent;
+    parent_combo.show_ui(ui, |ui| {
+        if ui.selectable_label(before.parent.is_none(), "Без родителя").clicked() {
+            new_parent = None;
+        }
+        for o in world.instances.iter() {
+            if o.id == before.id {
+                continue;
+            }
+            if ui.selectable_label(before.parent == Some(o.id), &o.name).clicked() {
+                new_parent = Some(o.id);
+            }
+        }
+        for g in world.groups.iter() {
+            if ui.selectable_label(before.parent == Some(g.id), &g.name).clicked() {
+                new_parent = Some(g.id);
+            }
+        }
+    });
+    if new_parent != before.parent {
+        let _ = world.set_parent_camera(ci, new_parent);
+        return; // кадр с новой структурой — следующая перерисует поля
+    }
+    // Активная камера Play (35b) — эксклюзивно, немедленно.
+    if ui.checkbox(&mut active, "Активная в Play (Main Camera)").changed() {
+        world.set_active_camera(if active { Some(ci) } else { None });
+        return;
+    }
 
     let mut paste = false;
     section_ui(ui, "cam_transform", "Трансформ", |ui| {
@@ -398,7 +456,72 @@ pub(crate) fn inspect_camera(
         }
     });
 
-    if !dirty_name && !dirty_transform && !dirty_proj && !dirty_fly {
+    // Скрипт камеры (35b): назначается DnD .geb из браузера на выделенную
+    // камеру; здесь — статус, «Граф…», «Снять» и оверрайды параметров.
+    let mut dirty_script = false;
+    let mut params = before.script_params.clone();
+    section_ui(ui, "cam_script", "Скрипт", |ui| {
+        match behavior {
+            None => {
+                ui.label("нет (DnD .geb из браузера)");
+            }
+            Some(uid) => {
+                let path = world
+                    .assets
+                    .path_of(uid)
+                    .unwrap_or("<не в реестре>")
+                    .to_string();
+                ui.label(path);
+                if ui.small_button("Снять").clicked() {
+                    behavior = None;
+                    dirty_script = true;
+                }
+                if ui.small_button("Граф…").clicked() {
+                    if let Some(rel) = world.behavior_graph_paths.get(&uid).cloned() {
+                        session.behavior_editing = Some(rel);
+                        session.behavior_editor_open = true;
+                    }
+                }
+                // Оверрайды переменных графа (34d-паттерн): пишутся только
+                // отличия от стартовых значений .geb.
+                if let Some(g) = world.behavior_graphs.get(&uid) {
+                    for v in &g.vars {
+                        let current = params.get(&v.name).copied().unwrap_or(v.value);
+                        let mut value = current;
+                        ui.horizontal(|ui| {
+                            ui.label(&v.name);
+                            match &mut value {
+                                crate::behavior_graph::BgValue::F32(x) => {
+                                    ui.add(egui::DragValue::new(x).speed(0.05));
+                                }
+                                crate::behavior_graph::BgValue::Vec3(arr) => {
+                                    for c in arr {
+                                        ui.add_sized([64.0, 18.0], egui::DragValue::new(c).speed(0.05));
+                                    }
+                                }
+                                crate::behavior_graph::BgValue::Bool(b) => {
+                                    ui.checkbox(b, "");
+                                }
+                                crate::behavior_graph::BgValue::Entity(_) => {
+                                    ui.label("(сущность)");
+                                }
+                            }
+                        });
+                        if value != current {
+                            if value == v.value {
+                                params.remove(&v.name);
+                            } else {
+                                params.insert(v.name.clone(), value);
+                            }
+                            dirty_script = true;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    if !dirty_name && !dirty_transform && !dirty_proj && !dirty_fly && !dirty_script {
         return;
     }
     let mut after = before.clone();
@@ -411,12 +534,13 @@ pub(crate) fn inspect_camera(
             rot_deg.y.to_radians(),
             rot_deg.z.to_radians(),
         );
-        let pose = trs(pos, rot_rad, Vec3::ONE);
-        // Поза из инспектора — мировая (разбирается decompose_trs
-        // мирового transform); у корневой камеры local = мир. Parented-
-        // камеры (35c) переключат инспектор на локальную позу.
-        after.transform = pose;
-        after.local = pose;
+        let local = trs(pos, rot_rad, Vec3::ONE);
+        // Мировую пересобираем сразу (extract/гизмо читают transform до
+        // ближайшего update): мир = мир_родителя × local.
+        after.local = local;
+        after.transform = world
+            .camera_parent_world_of(ci)
+            .map_or(local, |pw| pw * local);
     }
     if dirty_proj {
         // near/far связаны: near не может съесть far.
@@ -428,6 +552,10 @@ pub(crate) fn inspect_camera(
         after.fly = fly;
         after.speed = speed;
         after.sensitivity = sensitivity;
+    }
+    if dirty_script {
+        after.behavior_graph = behavior;
+        after.script_params = params;
     }
     let slot = EntitySlot::Camera(ci);
     let Some(before_v) = world.get_entity(slot) else { return };

@@ -270,7 +270,8 @@ impl App {
         let pixel = self
             .cursor_pos
             .map_or((w as f32 * 0.5, h as f32 * 0.5), |(x, y)| (x as f32, y as f32));
-        let probe = self.world.probe(pixel, (w, h), FOV_DEG, NEAR, FAR);
+        let (pfov, pnear, pfar) = self.world.view_params();
+        let probe = self.world.probe(pixel, (w, h), pfov, pnear, pfar);
         if probe.hit {
             log::info!(
                 "проба → [{}] world({:.2}, {:.2}, {:.2}) abs({:.2}, {:.2}, {:.2}) obj({:.2}, {:.2}, {:.2}) px({}, {}) clip({:.3}, {:.3}, {:.3})",
@@ -379,7 +380,13 @@ impl App {
         // Свободная камера редактора: дельта мыши → взгляд, WASD → полёт.
         // Ввод применяется только при активном захвате курсора. В Play
         // ввод уходит в мир ДО update (см. выше) — здесь только редактор.
+        // Взгляд через камеру сцены (35c) навигация выключает: пользователь
+        // «взял управление» — возврат к редакторской камере.
         if !self.world.playing && self.grab != Grab::None {
+            if self.world.view_camera.is_some() {
+                self.world.view_camera = None;
+                log::info!("вьюпорт: навигация вернула редакторскую камеру");
+            }
             let (dx, dy) = self.mouse_delta;
             self.mouse_delta = (0.0, 0.0);
             self.world.rotate_camera(
@@ -468,7 +475,10 @@ impl App {
         // этап 11b. Отсутствие устройства уже учтено внутри (холостой режим).
         self.audio.update(&self.world.audio_frame());
 
-        let mut snapshot = self.world.extract(aspect, FOV_DEG, NEAR, FAR);
+        // Параметры проекции — текущий источник вида (35c: просмотр через
+        // камеру сцены / Play).
+        let (vfov, vnear, vfar) = self.world.view_params();
+        let mut snapshot = self.world.extract(aspect, vfov, vnear, vfar);
         // Выделение редактора живёт в EditorSession — в снапшот на кадр.
         // Мультиподсветка (этап 25c): якорь + все выделенные объекты
         // (пустышки/камеры не рендерятся — хулла у них нет).
@@ -667,12 +677,13 @@ impl App {
                 return;
             }
         }
+        let (pfov, pnear, pfar) = self.world.view_params();
         let probe = self.world.probe(
             click,
             (size.width, size.height),
-            FOV_DEG,
-            NEAR,
-            FAR,
+            pfov,
+            pnear,
+            pfar,
         );
         let selected = probe.hit.then_some(probe.object_index);
         if let Some(editor) = &mut self.editor {

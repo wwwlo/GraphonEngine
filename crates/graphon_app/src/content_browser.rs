@@ -1933,18 +1933,35 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         AssetKind::ShaderCode => {
             assign_shader_code_to_selected(world, session, &drag.key, &drag.label);
         }
-        // Визуальный скрипт (23b): назначить выделенному объекту.
+        // Визуальный скрипт (23b): назначить выделенному объекту или
+        // камере (35b).
         AssetKind::BehaviorGraph => {
-            let Some(instance) = session.selected else {
-                log::info!("скрипт назначается выделенному объекту — выделения нет");
-                return;
-            };
-            match world.load_behavior_graph(&drag.key) {
-                Ok(uid) => {
-                    session.assign_behavior(world, instance, Some(uid));
-                    log::info!("скрипт «{}» назначен инстансу {instance}", drag.label);
+            if let Some(instance) = session.selected {
+                match world.load_behavior_graph(&drag.key) {
+                    Ok(uid) => {
+                        session.assign_behavior(world, instance, Some(uid));
+                        log::info!("скрипт «{}» назначен инстансу {instance}", drag.label);
+                    }
+                    Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
                 }
-                Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
+            } else if let Some(ci) = session.selected_camera {
+                match world.load_behavior_graph(&drag.key) {
+                    Ok(uid) => {
+                        let slot = crate::world::EntitySlot::Camera(ci);
+                        let before_v = world.get_entity(slot);
+                        if let Some(c) = world.cameras.get_mut(ci) {
+                            c.behavior_graph = Some(uid);
+                        }
+                        world.touch();
+                        if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                            session.push_entity_edit(world, slot, b, a);
+                        }
+                        log::info!("скрипт «{}» назначен камере", drag.label);
+                    }
+                    Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
+                }
+            } else {
+                log::info!("скрипт назначается выделенному объекту или камере — выделения нет");
             }
         }
         // Функция (SG19): на объект не назначается — она подключается нодой

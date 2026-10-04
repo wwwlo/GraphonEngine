@@ -404,6 +404,11 @@ pub struct World {
     /// Камеры сцены (этап 21a): Play рендерит из активной — первая
     /// «летающая» (fly), иначе первая в списке; без камер — редакторская.
     pub cameras: Vec<CameraNode>,
+    /// Смотреть через камеру сцены (35c, Edit-режим — как «render through
+    /// camera» Unigine): вьюпорт рендерит из этой камеры-сущности (её
+    /// fov/near/far). None — редакторская камера. Навигация редактора
+    /// (RMB/WASD) автоматически выключает просмотр.
+    pub view_camera: Option<u64>,
     /// Режим Play (этап 21c): сцена тикает как игра, рендер из игровой
     /// камеры, редакторский ввод отключён (Esc/F5 — выход). Правки мира
     /// при выходе откатываются снимком [`World::snapshot`].
@@ -472,6 +477,10 @@ pub struct World {
     pub compute_graph_uids: Vec<u64>,
     /// Оверрайды параметров compute-графов (SG9): uid → значения.
     pub compute_sg_params: HashMap<u64, BTreeMap<String, SgParamValue>>,
+    /// Источник вида прошлого кадра (35c): (playing, камера id). Смена —
+    /// RenderSnapshot.reset_history: рендер сбрасывает prev_view_proj/
+    /// prev_csm (история TAA описывает другой ракурс).
+    last_view_source: std::cell::Cell<(bool, Option<u64>)>,
     /// Раз предупреждённые пути ConstantTexture (SG7a): extract каждый кадр,
     /// warn без дедупа заливал бы лог.
     /// Оверрайды параметров пост-графов (SG9): uid → карта значений.
@@ -1373,6 +1382,43 @@ mod tests {
             (node_pos - eye).length() < 1e-3,
             "нода камеры = play_cam ({node_pos:?} против {eye:?})"
         );
+    }
+
+    /// Смотреть через камеру (35c): camera()/view_params() отдают позу и
+    /// проекцию камеры-сущности; смена источника вида ставит reset_history
+    /// в extract (сброс TAA/CSM-истории на рендере).
+    #[test]
+    fn view_through_camera_and_reset_flag() {
+        use super::{FAR, FOV_DEG, NEAR};
+        let mut world = World::from_scene(&scene_with_camera());
+        // Редакторская по умолчанию.
+        assert_eq!(world.view_params(), (FOV_DEG, NEAR, FAR));
+        world.view_camera = Some(100);
+        // Параметры вида — от камеры-сущности (fov 60, near 0.2, far 100).
+        assert_eq!(world.view_params(), (60.0, 0.2, 100.0));
+        let (eye, view, proj) = world.camera(1.6, FOV_DEG, NEAR, FAR);
+        let node_pos = world.cameras[0].transform.w_axis.truncate();
+        assert!(eye.abs_diff_eq(node_pos, 1e-4), "глаз в камере-сущности");
+        // Взгляд — вдоль −Z ноды: третья строка view (та же конвенция, что
+        // у аудио-слушателя).
+        let f_expected = -world.cameras[0].transform.z_axis.truncate().normalize_or_zero();
+        let f_view = -view.row(2).truncate();
+        assert!(f_view.abs_diff_eq(f_expected, 1e-4), "view смотрит по ноде");
+        // Проекция с fov сущности: y_scale = 1/tan(fov/2).
+        let y_expected = 1.0 / (60f32.to_radians() * 0.5).tan();
+        assert!((proj.y_axis.y - y_expected).abs() < 1e-3, "fov сущности в proj");
+        // Несуществующий id — тихий откат к редакторской камере.
+        world.view_camera = Some(999);
+        assert_eq!(world.view_params(), (FOV_DEG, NEAR, FAR));
+        world.view_camera = Some(100);
+        // extract: смена источника — reset, повтор — нет, возврат — reset.
+        let s1 = world.extract(1.6, 60.0, 0.2, 100.0);
+        assert!(s1.reset_history, "смена источника вида — reset");
+        let s2 = world.extract(1.6, 60.0, 0.2, 100.0);
+        assert!(!s2.reset_history, "без смены история живёт");
+        world.view_camera = None;
+        let s3 = world.extract(1.6, FOV_DEG, NEAR, FAR);
+        assert!(s3.reset_history, "возврат к редакторской — reset");
     }
 
     /// EventBus (23b): столкновение доходит до скриптов — OnCollision

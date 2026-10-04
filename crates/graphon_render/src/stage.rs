@@ -786,6 +786,7 @@ impl Renderer {
         material.roughness = 0.5;
         material.shader = uid;
         let snapshot = RenderSnapshot {
+            reset_history: false,
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
             time_s: 0.0,
@@ -928,6 +929,14 @@ impl Renderer {
                 snapshot.instances.len()
             );
             self.warned_instances = true;
+        }
+
+        // Смена источника вида (35c): история TAA/CSM прошлого ракурса
+        // невалидна — кадр начинается как первый (PT сбросит свой ключ сам
+        // по camera.view в PathTrace-режиме).
+        if snapshot.reset_history {
+            self.prev_view_proj = None;
+            self.prev_csm = None;
         }
 
         // --- CPU-подготовка uniform'ов -----------------------------------
@@ -1652,6 +1661,7 @@ mod pt_scene_tests {
             ..Default::default()
         };
         RenderSnapshot {
+            reset_history: false,
             time_s: 0.0,
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
