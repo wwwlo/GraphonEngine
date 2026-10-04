@@ -24,6 +24,25 @@ pub(crate) fn camera_dir(yaw: f32, pitch: f32) -> Vec3 {
     )
 }
 
+/// Матрица камеры из yaw/pitch (camera_dir-конвенция, yaw от +X): взгляд
+/// вдоль camera_dir, up — мировой Y. Базис собирается по колонкам
+/// (z = −forward), поэтому decompose из start_play (yaw = atan2(f.z, f.x),
+/// pitch = asin(f.y)) восстанавливает ровно те же углы. Тангаж клампится
+/// до ±89° у вызывающих — горизонтальная составляющая не вырождена.
+pub(crate) fn camera_basis(pos: Vec3, yaw: f32, pitch: f32) -> Mat4 {
+    let f = camera_dir(yaw, pitch);
+    let r = vec3(-f.z, 0.0, f.x);
+    let r = if r.length_squared() > 1e-8 { r.normalize() } else { Vec3::X };
+    let z = -f;
+    let y = z.cross(r);
+    Mat4::from_cols(
+        r.extend(0.0),
+        y.extend(0.0),
+        z.extend(0.0),
+        pos.extend(1.0),
+    )
+}
+
 
 /// Направление НА солнце из азимута и высоты (градусы). Конвенция сцены
 /// (world.rs/new комментарий): +X — восток, +Z — юг; азимут — от севера по
@@ -337,8 +356,28 @@ impl World {
         }
     }
 
-    /// Активная камера Play: первая «летающая» (fly), иначе первая вообще.
+    /// Активная камера Play (35b): явная active, иначе первая «летающая»
+    /// (fly — миграция старых сцен без active), иначе первая вообще.
     pub fn play_source_camera(&self) -> Option<&CameraNode> {
-        self.cameras.iter().find(|c| c.fly).or_else(|| self.cameras.first())
+        self.cameras
+            .iter()
+            .find(|c| c.active)
+            .or_else(|| self.cameras.iter().find(|c| c.fly))
+            .or_else(|| self.cameras.first())
+    }
+
+    /// id активной камеры Play (write-through позы, UI).
+    pub fn play_source_camera_id(&self) -> Option<u64> {
+        self.play_source_camera().map(|c| c.id)
+    }
+
+    /// Эксклюзивная установка активной камеры (35b, «Main Camera» Unity):
+    /// у прочих active снимается. None — снять со всех (выбор вернётся к
+    /// правилу «первая fly»).
+    pub fn set_active_camera(&mut self, idx: Option<usize>) {
+        for (i, c) in self.cameras.iter_mut().enumerate() {
+            c.active = Some(i) == idx;
+        }
+        self.touch();
     }
 }

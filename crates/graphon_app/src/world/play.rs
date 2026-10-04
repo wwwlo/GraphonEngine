@@ -5,6 +5,14 @@
 
 use super::*;
 
+/// Куда пишется поза камеры-сущности из скрипта (35b): активная камера
+/// Play живёт в play_cam (её пишет и fly-полёт, и camera-look-at) —
+/// самооперации активной едут туда; прочие камеры мутируются как ноды.
+enum BgCamPose<'a> {
+    Active(&'a mut PlayCamera),
+    Node(usize),
+}
+
 impl World {
     /// Шаг симуляции: орбита камеры, орбита тёплого света, прыжки куба.
     /// На паузе время и анимации заморожены — кадр рендерится как есть.
@@ -166,6 +174,13 @@ impl World {
         // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
         // каждый кадр (prev детей честно считается от prev родителя).
         self.recompute_hierarchy();
+        // Write-through позы Play в активную камеру-сущность (35b, как в
+        // Unity/Unigine: поведение двигает ноду камеры — она видна в
+        // аутлайнере/иконках во время Play). Stop откатит снимком: cameras
+        // в WorldSnapshot.
+        if self.playing {
+            self.sync_play_camera_to_node();
+        }
     }
 
     /// Шаг физической симуляции Play (этап 22): аккумулятор фиксированного
@@ -298,7 +313,19 @@ impl World {
             .iter()
             .map(|o| (o.id, o.enabled, o.behavior_graph, o.script_params.clone()))
             .collect();
-        for (id, enabled, uid, params) in assigned {
+        // Скрипты камер (35b): у камер нет enabled — назначенный .geb живёт
+        // всегда; поза активной камеры пишется обратно в ноду (write-through).
+        let cam_assigned: Vec<(
+            u64,
+            bool,
+            Option<u64>,
+            std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+        )> = self
+            .cameras
+            .iter()
+            .map(|c| (c.id, true, c.behavior_graph, c.script_params.clone()))
+            .collect();
+        for (id, enabled, uid, params) in assigned.into_iter().chain(cam_assigned) {
             let Some(uid) = uid else { continue };
             if !enabled {
                 continue;
@@ -385,12 +412,15 @@ impl World {
             let Some(idx) = self.play_bg.iter().position(|p| p.entity == entity) else {
                 continue;
             };
-            let Some(obj) = self.instances.iter().find(|o| o.id == entity) else {
+            // Сущность-скрипт — объект ИЛИ камера (35b: скрипты на камерах).
+            let is_camera = self.cameras.iter().any(|c| c.id == entity);
+            let obj = self.instances.iter().find(|o| o.id == entity);
+            if obj.is_none() && !is_camera {
                 // Сущность уничтожена чужим скриптом — хвост не нужен.
                 self.play_bg.remove(idx);
                 continue;
-            };
-            if !obj.enabled {
+            }
+            if !is_camera && !obj.map_or(false, |o| o.enabled) {
                 continue;
             }
             // borrow: entry вынимается — tick требует &mut World целиком.
@@ -406,7 +436,9 @@ impl World {
             crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &ctx);
             self.play_events = events;
             // Уничтоженный сам себя (Destroy своя) — запись не возвращается.
-            if self.instances.iter().any(|o| o.id == entity) {
+            let alive = self.instances.iter().any(|o| o.id == entity)
+                || self.cameras.iter().any(|c| c.id == entity);
+            if alive {
                 self.play_bg.push(entry);
             }
         }
@@ -415,17 +447,58 @@ impl World {
 
     // ─── API скриптов (этап 23b): мутации из behavior_graph::tick ──────────
 
+    fn bg_camera_pose(&mut self, id: u64) -> Option<BgCamPose<'_>> {
+        if !self.cameras.iter().any(|c| c.id == id) {
+            return None;
+        }
+        if self.playing && self.play_source_camera_id() == Some(id) {
+            return Some(BgCamPose::Active(&mut self.play_cam));
+        }
+        let idx = self.cameras.iter().position(|c| c.id == id)?;
+        Some(BgCamPose::Node(idx))
+    }
+
     /// Позиция сущности (SpawnObject без входа позиции).
     pub(crate) fn bg_self_pos(&self, id: u64) -> Option<Vec3> {
-        self.instances
+        if let Some(o) = self.instances.iter().find(|o| o.id == id) {
+            return Some(o.instance.transform.w_axis.truncate());
+        }
+        // Камера-сущность (35b): активная в Play — живая поза play_cam.
+        if self.playing && self.play_source_camera_id() == Some(id) {
+            return Some(self.play_cam.pos);
+        }
+        self.cameras
             .iter()
-            .find(|o| o.id == id)
-            .map(|o| o.instance.transform.w_axis.truncate())
+            .find(|c| c.id == id)
+            .map(|c| c.transform.w_axis.truncate())
     }
 
     /// Сдвиг сущности в мире (delta к позиции; масштаб, как у авторских
-    /// поведений, — 1: trs-пересборка от decompose).
+    /// поведений, — 1: trs-пересборка от decompose). Камеры (35b): активная
+    /// — в play_cam, прочие — мировая поза ноды (local через инверс
+    /// родителя; recompute_hierarchy в конце кадра докомпонирует).
     pub(crate) fn bg_translate(&mut self, id: u64, delta: Vec3) {
+        match self.bg_camera_pose(id) {
+            Some(BgCamPose::Active(p)) => {
+                p.pos += delta;
+                return;
+            }
+            Some(BgCamPose::Node(idx)) => {
+                let c = &self.cameras[idx];
+                let pos = c.transform.w_axis.truncate();
+                let rot = decompose_trs_of(&c.transform);
+                let world_m = trs(pos + delta, rot, Vec3::ONE);
+                let local = match self.camera_parent_world_of(idx) {
+                    Some(pw) => pw.inverse() * world_m,
+                    None => world_m,
+                };
+                let c = &mut self.cameras[idx];
+                c.local = local;
+                c.transform = world_m;
+                return;
+            }
+            None => {}
+        }
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
         let pos = o.instance.transform.w_axis.truncate();
         let rot = decompose_trs_of(&o.instance.transform);
@@ -436,8 +509,33 @@ impl World {
     }
 
     /// Поворот сущности (дельта Эйлера YXZ, ГРАДУСЫ/с × dt — единицы
-    /// шаблона rotate.geb).
+    /// шаблона rotate.geb). Камера (35b): только нода — yaw/pitch активной
+    /// камеры живут в play_cam (camera-look-at), эйлеров дельта к ней не
+    /// применяется.
     pub(crate) fn bg_rotate(&mut self, id: u64, degrees: Vec3) {
+        match self.bg_camera_pose(id) {
+            Some(BgCamPose::Active(_)) => return,
+            Some(BgCamPose::Node(idx)) => {
+                let c = &self.cameras[idx];
+                let pos = c.transform.w_axis.truncate();
+                let mut rot = decompose_trs_of(&c.transform);
+                rot += vec3(
+                    degrees.x.to_radians(),
+                    degrees.y.to_radians(),
+                    degrees.z.to_radians(),
+                );
+                let world_m = trs(pos, rot, Vec3::ONE);
+                let local = match self.camera_parent_world_of(idx) {
+                    Some(pw) => pw.inverse() * world_m,
+                    None => world_m,
+                };
+                let c = &mut self.cameras[idx];
+                c.local = local;
+                c.transform = world_m;
+                return;
+            }
+            None => {}
+        }
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
         let pos = o.instance.transform.w_axis.truncate();
         let mut rot = decompose_trs_of(&o.instance.transform);
@@ -460,7 +558,27 @@ impl World {
     }
 
     /// Телепорт сущности в точку (SetPosition; масштаб — 1: trs-пересборка).
+    /// Камеры (35b): активная — в play_cam, прочие — мировая поза ноды.
     pub(crate) fn bg_set_position(&mut self, id: u64, pos: Vec3) {
+        match self.bg_camera_pose(id) {
+            Some(BgCamPose::Active(p)) => {
+                p.pos = pos;
+                return;
+            }
+            Some(BgCamPose::Node(idx)) => {
+                let rot = decompose_trs_of(&self.cameras[idx].transform);
+                let world_m = trs(pos, rot, Vec3::ONE);
+                let local = match self.camera_parent_world_of(idx) {
+                    Some(pw) => pw.inverse() * world_m,
+                    None => world_m,
+                };
+                let c = &mut self.cameras[idx];
+                c.local = local;
+                c.transform = world_m;
+                return;
+            }
+            None => {}
+        }
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
         let rot = decompose_trs_of(&o.instance.transform);
         let m = trs(pos, rot, Vec3::ONE);
@@ -602,6 +720,8 @@ impl World {
                 g.parent = None;
             }
         }
+        // Камеры-дети (35a): хозяин удалён — в корни, мировая запекается.
+        self.detach_camera_children(id);
         if let Some(phys) = self.play_physics.as_mut() {
             phys.remove_body(id);
         }
@@ -645,8 +765,8 @@ impl World {
     /// Шаг Play: поведение активной камеры из [`InputState`] (этап 21d —
     /// первая «летающая» камера). Взгляд едет только от накопленных дельт
     /// мыши (их копит main.rs при захвате курсора), оси — от клавиш.
-    /// Сущности-камеры в Play не мутируются: Stop откатит мир снимком,
-    /// камера останется там, где её поставили в редакторе.
+    /// С 35b поза в конце кадра уезжает в активную камеру-сущность
+    /// ([`World::sync_play_camera_to_node`]): Stop откатит мир снимком.
     pub fn play_update(&mut self, input: &crate::input::InputState, dt: f32) {
         if !self.playing {
             return;
@@ -680,6 +800,23 @@ impl World {
     /// Чувствительность Play-камеры без сущности (rad/px) — как у
     /// редакторской свободной камеры.
     const PLAY_CAM_SENS: f32 = 0.0022;
+
+    /// Поза play_cam → активная камера-сущность (35b, write-through):
+    /// мировой базис из yaw/pitch (camera_basis — согласован с decompose
+    /// start_play), local — через инверс родителя. Дети у камеры невозможны
+    /// (лист иерархии) — recompute не нужен.
+    pub(crate) fn sync_play_camera_to_node(&mut self) {
+        let Some(src_id) = self.play_source_camera_id() else { return };
+        let Some(idx) = self.cameras.iter().position(|c| c.id == src_id) else { return };
+        let world_m = camera_basis(self.play_cam.pos, self.play_cam.yaw, self.play_cam.pitch);
+        let local = match self.camera_parent_world_of(idx) {
+            Some(pw) => pw.inverse() * world_m,
+            None => world_m,
+        };
+        let c = &mut self.cameras[idx];
+        c.local = local;
+        c.transform = world_m;
+    }
 
     /// Полный снимок мутируемого контента мира (On Play): правки Play —
     /// трансформы, симуляции, время — откатываются [`World::restore`] на

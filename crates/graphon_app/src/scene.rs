@@ -426,6 +426,9 @@ mod tests {
             fly: true,
             speed: 8.0,
             sensitivity: 3.0,
+            active: false,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
         });
         s
     }
@@ -462,6 +465,9 @@ mod tests {
             fly: false,
             speed: DEFAULT_CAM_SPEED,
             sensitivity: DEFAULT_CAM_SENSITIVITY,
+            active: false,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(!text.contains("fly:"), "fly=false не пишется: {text}");
@@ -492,6 +498,38 @@ mod tests {
         assert_eq!(back.cameras[0].parent, Some(500), "parent восстановлен");
         let text2 = back.to_ges_string(None).unwrap();
         assert_eq!(text, text2, "писатель детерминирован");
+    }
+
+    /// Поведение камеры в файле (35b): .geb-путь, script_params и active
+    /// переживают round-trip; флаги false/None не пишутся.
+    #[test]
+    fn camera_behavior_round_trips_through_ges() {
+        use crate::behavior_graph::BgValue;
+        let mut scene = scene_with_camera();
+        scene.cameras[0].behavior_graph = Some("behaviors/follow_player.geb".into());
+        scene.cameras[0]
+            .script_params
+            .insert("offset".into(), BgValue::Vec3([0.0, 2.0, 4.0]));
+        scene.cameras[0].active = true;
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("follow_player.geb"), "путь скрипта в файле: {text}");
+        assert!(text.contains("active: true"), "active пишется: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        // asset_key без реестра нормализует путь под корень (как у объектов) —
+        // сверяем поля по одному: путь ends_with, остальное бит-в-бит.
+        let back_cam = &back.cameras[0];
+        assert_eq!(back_cam.id, scene.cameras[0].id);
+        assert_eq!(back_cam.script_params, scene.cameras[0].script_params);
+        assert!(back_cam.active);
+        let path = back_cam.behavior_graph.as_deref().unwrap_or_default();
+        assert!(path.ends_with("behaviors/follow_player.geb"), "ссылка испорчена: {path}");
+        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        // Не-активная камера без скрипта не тянет новые поля в файл.
+        let mut plain = scene_with_camera();
+        plain.cameras[0].active = false;
+        let plain_text = plain.to_ges_string(None).unwrap();
+        assert!(!plain_text.contains("active:"), "active=false не пишется");
+        assert!(!plain_text.contains("script_params:"), "пустые параметры не пишутся");
     }
 
     /// Физика (этап 22): payload round-trip бит-в-бит; дефолтные поля не

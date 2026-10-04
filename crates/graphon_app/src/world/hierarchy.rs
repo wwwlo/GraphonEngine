@@ -324,6 +324,17 @@ impl World {
         self.recompute_hierarchy();
     }
 
+    /// Отвязка камер-детей удаляемого объекта/пустышки (35a): мировая
+    /// запекается в local, parent сбрасывается — камера остаётся на месте.
+    pub(crate) fn detach_camera_children(&mut self, id: u64) {
+        for c in &mut self.cameras {
+            if c.parent == Some(id) {
+                c.local = c.transform;
+                c.parent = None;
+            }
+        }
+    }
+
     /// Смена родителя объекта (attach/detach, этап 10 + 14a): мировой
     /// трансформ СОХРАНЯЕТСЯ. Родитель — стабильный id объекта/пустышки.
     pub fn set_parent(&mut self, idx: usize, parent: Option<u64>) -> Result<(), String> {

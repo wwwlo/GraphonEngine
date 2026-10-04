@@ -87,7 +87,8 @@ impl World {
         }
         let audio_buffers = Arc::new(audio_buffers);
         // Визуальные скрипты (23b): прогрузка до построения мира — uid
-        // и граф едут в инстансы и в реестры вместе.
+        // и граф едут в инстансы и в реестры вместе. Скрипты камер —
+        // в том же списке (35b): резолв по id камеры ниже.
         let mut bg_loaded: Vec<(u64, u64, String, crate::behavior_graph::BehaviorGraph)> =
             Vec::new();
         for o in &scene.objects {
@@ -95,6 +96,13 @@ impl World {
             match crate::behavior_graph::load_asset(path) {
                 Ok((uid, g)) => bg_loaded.push((o.id, uid, graph_rel_key(path), g)),
                 Err(e) => log::warn!("скрипт «{path}»: {e}"),
+            }
+        }
+        for c in &scene.cameras {
+            let Some(path) = &c.behavior_graph else { continue };
+            match crate::behavior_graph::load_asset(path) {
+                Ok((uid, g)) => bg_loaded.push((c.id, uid, graph_rel_key(path), g)),
+                Err(e) => log::warn!("скрипт камеры «{path}»: {e}"),
             }
         }
         // Мировые матрицы узлов для прямых ссылок (BL2): геометрия в
@@ -176,7 +184,17 @@ impl World {
                     }
                 })
                 .collect(),
-            cameras: scene.to_cameras(),
+            cameras: {
+                let mut cams = scene.to_cameras();
+                // Скрипты камер (35b): uid из общего списка bg_loaded по id.
+                for c in &mut cams {
+                    c.behavior_graph = bg_loaded
+                        .iter()
+                        .find(|(oid, _, _, _)| *oid == c.id)
+                        .map(|(_, uid, _, _)| *uid);
+                }
+                cams
+            },
             playing: false,
             play_bg: Vec::new(),
             play_time_s: 0.0,

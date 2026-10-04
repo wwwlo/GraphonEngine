@@ -218,6 +218,11 @@ impl SceneData {
                 fly: c.fly,
                 speed: c.speed,
                 sensitivity: c.sensitivity,
+                active: c.active,
+                // uid резолвится в load.rs (общий список bg_loaded со
+                // скриптами объектов).
+                behavior_graph: None,
+                script_params: c.script_params.clone(),
             })
             .collect()
     }
@@ -326,12 +331,10 @@ impl SceneData {
                 .filter(|&i| !world.is_prefab_linked(EntityId::Group(world.groups[i].id)))
                 .map(|i| author_group(world, i).expect("индекс из диапазона"))
                 .collect(),
-            // Камеры (этап 21): transform уже мировой (корневая сущность).
-            cameras: world
-                .cameras
-                .iter()
-                .filter(|c| !world.is_prefab_linked(EntityId::Camera(c.id)))
-                .map(author_camera)
+            // Камеры (этап 21 → 35b): local (иерархия) + behavior uid → путь.
+            cameras: (0..world.cameras.len())
+                .filter(|&i| !world.is_prefab_linked(EntityId::Camera(world.cameras[i].id)))
+                .map(|i| author_camera_with_world(world, i).expect("индекс из диапазона"))
                 .collect(),
             // Физика (этап 22): гравитация сцены.
             physics: ScenePhysicsSettings { gravity: [
@@ -500,6 +503,13 @@ pub(crate) fn root_transform(world: &World, instance_id: u64) -> GesTransform {
     }
 }
 
+/// Обратный поиск rel-пути .geb по uid (35b): авторинг живых назначений —
+/// редактор хранит uid, файл — путь ассета.
+pub(crate) fn behavior_key_of(world: &World, uid: Option<u64>) -> Option<String> {
+    let uid = uid?;
+    world.behavior_graph_paths.get(&uid).cloned()
+}
+
 /// Авторская запись объекта мира (idx в instances): TRS-декомпозиция
 /// локального трансформа, материал, ссылка на меш. None — индекс вне сцены.
 pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
@@ -544,7 +554,9 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         transparent: o.instance.transparent,
         script_params: o.script_params.clone(),
         physics: o.physics.map(body_to_physics),
-        behavior_graph: None,
+        // 35b: живые назначения .geb сохраняются (uid → rel-путь) — раньше
+        // behavior_graph терялся при Ctrl+S (писался None).
+        behavior_graph: behavior_key_of(world, o.behavior_graph),
         enabled: o.enabled,
         // Стартовые слои = текущий плейбек (этап 31c): Ctrl+S сохраняет то,
         // что играет; без аниматора — None (при загрузке автоплей клипа 0).
@@ -688,7 +700,19 @@ pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
         fly: c.fly,
         speed: c.speed,
         sensitivity: c.sensitivity,
+        active: c.active,
+        behavior_graph: None, // uid → путь дописывает from_world (нужен world)
+        script_params: c.script_params.clone(),
     }
+}
+
+/// Авторская запись камеры с дополнениями, требующими весь мир (35b):
+/// обратный поиск rel-пути назначенного .geb по uid.
+pub(crate) fn author_camera_with_world(world: &World, idx: usize) -> Option<SceneCameraNode> {
+    let c = world.cameras.get(idx)?;
+    let mut scene = author_camera(c);
+    scene.behavior_graph = behavior_key_of(world, c.behavior_graph);
+    Some(scene)
 }
 
 

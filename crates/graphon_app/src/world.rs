@@ -179,6 +179,14 @@ pub struct CameraNode {
     pub speed: f32,
     /// Чувствительность мыши, rad/px × 1000.
     pub sensitivity: f32,
+    /// Активная камера Play (35b, эксклюзивно — как «Main Camera» Unity):
+    /// рендер Play идёт из неё. False у всех — откат к правилу «первая fly».
+    pub active: bool,
+    /// Назначенный визуальный скрипт (.geb, uid — как у объектов, 35b):
+    /// тикается в Play; поза активной камеры пишется обратно в ноду.
+    pub behavior_graph: Option<u64>,
+    /// Параметры скрипта (BgRuntime) — как у объектов.
+    pub script_params: BTreeMap<String, crate::behavior_graph::BgValue>,
 }
 
 /// Поза игровой камеры в Play (этап 21c): yaw/pitch как у свободной камеры
@@ -757,6 +765,9 @@ mod tests {
             fly: true,
             speed: 8.0,
             sensitivity: 3.0,
+            active: false,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
         });
         s
     }
@@ -1087,6 +1098,9 @@ mod tests {
             fly: true,
             speed: 6.0,
             sensitivity: 2.2,
+            active: false,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
         });
         let mut world = World::from_scene(&s);
         // follow-граф за глиняным кубом (id 2).
@@ -1224,11 +1238,141 @@ mod tests {
             fly: false,
             speed: 6.0,
             sensitivity: 2.2,
+            active: false,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
         });
         let obj_idx = world.index_of_name("Глиняный куб").unwrap();
         let err = world.set_parent(obj_idx, Some(200)).unwrap_err();
         assert!(err.contains("родителем"), "{err}");
         assert!(world.set_parent_camera(1, Some(100)).is_err(), "камера на камеру — отказ");
+    }
+
+    /// Активная камера (35b): явная active побеждает «первую fly» (миграция
+    /// старых сцен), set_active_camera эксклюзивна, None возвращает откат.
+    #[test]
+    fn active_camera_selection_and_exclusive_flag() {
+        let mut s = scene_with_camera(); // камера 100: fly, не active
+        // Миграция: без active выбор — первая «летающая».
+        assert_eq!(World::from_scene(&s).play_source_camera().unwrap().id, 100);
+        s.cameras.push(SceneCameraNode {
+            id: 200,
+            name: "Кат-сцена".into(),
+            parent: None,
+            pos: [1.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            fov: 60.0,
+            near: 0.1,
+            far: 100.0,
+            fly: false,
+            speed: 6.0,
+            sensitivity: 2.2,
+            active: true,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
+        });
+        let mut world = World::from_scene(&s);
+        assert_eq!(world.play_source_camera().unwrap().id, 200, "active побеждает");
+        world.set_active_camera(Some(0));
+        assert!(world.cameras[0].active, "эксклюзив: новая активная");
+        assert!(!world.cameras[1].active, "эксклюзив: у прочих снята");
+        assert_eq!(world.play_source_camera().unwrap().id, 100);
+        world.set_active_camera(None);
+        assert!(!world.cameras[0].active && !world.cameras[1].active);
+        // Без active выбор возвращается к «первая fly».
+        assert_eq!(world.play_source_camera().unwrap().id, 100);
+    }
+
+    /// Write-through (35b): полёт в Play мутирует и play_cam, и ноду
+    /// активной камеры; Stop + restore возвращает камеру на место.
+    #[test]
+    fn play_writes_camera_pose_through_to_node() {
+        let mut world = World::from_scene(&scene_with_camera());
+        let snap = world.snapshot();
+        world.start_play();
+        let start = world.cameras[0].transform;
+        let start_pos = start.w_axis.truncate();
+        // Полёт вперёд 0.5 c на скорости камеры (8) → 4 юнита по взгляду.
+        let mut input = crate::input::InputState::default();
+        input.move_forward = 1.0;
+        world.play_update(&input, 0.5);
+        world.update(1.0 / 60.0);
+        let now = world.cameras[0].transform;
+        let dist = (now.w_axis.truncate() - start_pos).length();
+        assert!(dist > 1.0, "нода камеры уехала в Play (write-through): {dist}");
+        // Направление — вдоль взгляда ноды (forward = −Z мировой).
+        let f = -now.z_axis.truncate();
+        let expected = start_pos + f.normalize_or_zero() * 8.0 * 0.5;
+        assert!(
+            now.w_axis.truncate().abs_diff_eq(expected, 0.05),
+            "ездит вдоль взгляда: {:?} против {:?}",
+            now.w_axis.truncate(),
+            expected
+        );
+        // Позиция ноды совпадает с play_cam (источник истины позы Play).
+        let f2 = world.play_cam.pos - now.w_axis.truncate();
+        assert!(f2.length() < 1e-3, "позиция ноды = play_cam.pos");
+        world.stop_play();
+        world.restore(snap);
+        assert!(
+            world.cameras[0].transform.abs_diff_eq(start, 1e-4),
+            "Stop вернул камеру на место"
+        );
+    }
+
+    /// Скрипт на камере-сущности (35b — починка потерянного follow_player
+    /// из .ges): on-update → camera-look-at ведёт и play_cam, и ноду камеры
+    /// (write-through в конце кадра).
+    #[test]
+    fn behavior_on_camera_drives_node() {
+        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BgValue, BehaviorGraph, BgVar};
+        let mut world = World::from_scene(&scene_with_camera());
+        // follow-граф за глиняным кубом (id 2) — НА камере (id 100).
+        let mut g = BehaviorGraph::new("follow-cam");
+        g.vars = vec![BgVar { name: "offset".into(), value: BgValue::Vec3([0.0, 3.0, 6.0]) }];
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
+            BgNode { id: 2, pos: [220.0, 0.0], kind: BgNodeKind::CameraLookAt },
+            BgNode { id: 3, pos: [440.0, 0.0], kind: BgNodeKind::Vec3Add },
+            BgNode { id: 4, pos: [640.0, 0.0], kind: BgNodeKind::GetPosition },
+            BgNode { id: 5, pos: [640.0, 160.0], kind: BgNodeKind::ConstantEntity { value: 2 } },
+            BgNode {
+                id: 6,
+                pos: [440.0, 160.0],
+                kind: BgNodeKind::GetVarVec3 { var: "offset".into() },
+            },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 5, from_port: 0, to_node: 4, to_port: 0 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
+            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 1 },
+            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 2, to_port: 2 },
+        ];
+        world.behavior_graphs.insert(9, g);
+        world.cameras[0].behavior_graph = Some(9);
+        world.start_play();
+        world.update(1.0 / 60.0);
+        let target = world
+            .instances
+            .iter()
+            .find(|o| o.id == 2)
+            .expect("глиняный куб")
+            .instance
+            .transform
+            .w_axis
+            .truncate();
+        let eye = world.play_cam.pos;
+        assert!((eye.y - (target.y + 3.0)).abs() < 1e-3, "play_cam за целью: {eye:?}");
+        // Write-through: нода камеры стоит в play_cam.
+        let node_pos = world.cameras[0].transform.w_axis.truncate();
+        assert!(
+            (node_pos - eye).length() < 1e-3,
+            "нода камеры = play_cam ({node_pos:?} против {eye:?})"
+        );
     }
 
     /// EventBus (23b): столкновение доходит до скриптов — OnCollision

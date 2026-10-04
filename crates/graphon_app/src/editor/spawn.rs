@@ -59,11 +59,13 @@ impl EditorSession {
             .unwrap_or_else(|| world.camera_target);
         let pos = vec3(ground.x, 1.7, ground.z);
         // Взгляд на цель редакторской камеры — новая камера сразу смотрит
-        // «на сцену», а не в горизонт.
+        // «на сцену», а не в горизонт. Базис из yaw/pitch (camera_basis —
+        // конвенция atan2(z,x), согласована с decompose Play); trs с этими
+        // углами смотрел мимо цели (35b).
         let dir = (world.camera_target - pos).normalize_or_zero();
         let yaw = dir.z.atan2(dir.x);
         let pitch = dir.y.clamp(-1.0, 1.0).asin();
-        let pose = trs(pos, vec3(pitch, yaw, 0.0), Vec3::ONE);
+        let pose = camera_basis(pos, yaw, pitch);
         let node = CameraNode {
             id: crate::scene::new_scene_id(),
             name: "Камера".to_string(),
@@ -76,6 +78,11 @@ impl EditorSession {
             fly: true,
             speed: crate::scene::DEFAULT_CAM_SPEED,
             sensitivity: crate::scene::DEFAULT_CAM_SENSITIVITY,
+            // Новая камера не претендует на Main (правило «первая fly»
+            // работает); явная активность — через аутлайнер/инспектор.
+            active: false,
+            behavior_graph: None,
+            script_params: BTreeMap::new(),
         };
         let idx = world.cameras.len();
         world.cameras.push(node.clone());

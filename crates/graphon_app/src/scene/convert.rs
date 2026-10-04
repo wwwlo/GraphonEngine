@@ -340,8 +340,8 @@ impl SceneData {
                     scale: [1.0; 3],
                 },
                 physics: None,
-                script_params: std::collections::BTreeMap::new(),
-                behavior_graph: None,
+                script_params: c.script_params.clone(),
+                behavior_graph: c.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: true,
                 animation: None,
                 mesh: None,
@@ -354,6 +354,7 @@ impl SceneData {
                     near: c.near,
                     far: c.far,
                     fly: c.fly,
+                    active: c.active,
                     speed: c.speed,
                     sensitivity: c.sensitivity,
                 }),
@@ -1003,6 +1004,12 @@ pub(crate) fn walk_nodes(
                     fly: g.fly,
                     speed: g.speed,
                     sensitivity: g.sensitivity,
+                    active: g.active,
+                    behavior_graph: n
+                        .behavior_graph
+                        .as_ref()
+                        .map(|t| asset_key_into(reg, t, &mut out.warnings)),
+                    script_params: n.script_params.clone(),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
             }

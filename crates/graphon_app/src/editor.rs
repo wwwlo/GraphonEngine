@@ -33,8 +33,8 @@ use crate::outliner::Outliner;
 use crate::scene::{GesPatch, GesRef, SceneData, decompose_trs};
 use crate::world::{
     FAR, FOV_DEG, NEAR, AudioEmitter, CameraNode, EntitySlot, EntityValue, GroupNode,
-    MeshInstance, ParticlesNode, PointLight, PrefabInstance, World, WorldObject, sun_angles,
-    sun_dir_from_angles, trs,
+    MeshInstance, ParticlesNode, PointLight, PrefabInstance, World, WorldObject, camera_basis,
+    sun_angles, sun_dir_from_angles, trs,
 };
 
 

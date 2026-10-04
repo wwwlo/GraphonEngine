@@ -164,6 +164,12 @@ pub struct SceneCameraNode {
     pub speed: f32,
     /// Чувствительность мыши (радиан на пиксель × 100).
     pub sensitivity: f32,
+    /// Активная камера Play (35b) — эксклюзивно, как «Main Camera» Unity.
+    pub active: bool,
+    /// Визуальный скрипт .geb (путь ассета — как у объектов, 35b).
+    pub behavior_graph: Option<String>,
+    /// Параметры скрипта — как у объектов.
+    pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
 }
 
 /// Дефолты полей камеры в файле (skip_serializing_if по значению).
@@ -734,6 +740,9 @@ pub struct GesCamera {
     /// статичная точка зрения, например кат-сцена).
     #[serde(default, skip_serializing_if = "is_false")]
     pub fly: bool,
+    /// Активная камера Play (35b, эксклюзивно). false не пишется.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub active: bool,
     #[serde(default = "default_cam_speed")]
     pub speed: f32,
     #[serde(default = "default_cam_sensitivity")]
@@ -747,6 +756,7 @@ impl Default for GesCamera {
             near: default_cam_near(),
             far: default_cam_far(),
             fly: false,
+            active: false,
             speed: default_cam_speed(),
             sensitivity: default_cam_sensitivity(),
         }
