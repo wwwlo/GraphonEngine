@@ -1421,6 +1421,35 @@ mod tests {
         assert!(s3.reset_history, "возврат к редакторской — reset");
     }
 
+    /// Демо-сцена test_play.ges (35): скрипт камеры загружается из .ges
+    /// (раньше from_ges его терял), активная камера выбирается, вложенная
+    /// камера — ребёнок игрока с композом от него.
+    #[test]
+    fn test_play_scene_loads_camera_features() {
+        // Реальная демо-сцена: cwd cargo test — каталог крейта, ассеты —
+        // от корня репозитория. chdir процесс-глобальный, но реальные
+        // файлы читает только этот тест — гонок нет.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::env::set_current_dir(&root).expect("cwd корня репозитория");
+        let assets = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+        let (world, error) = World::load_initial("assets/scenes/test_play.ges", &assets);
+        assert!(error.is_none(), "{error:?}");
+        // Активная — «Следящая камера» (id 100), скрипт follow_player жив.
+        let src = world.play_source_camera().expect("камера есть");
+        assert_eq!(src.id, 100, "active из файла побеждает");
+        assert!(src.active);
+        assert!(src.behavior_graph.is_some(), "скрипт камеры загружен");
+        // Вложенная (id 101) — ребёнок игрока (id 40); мировая = игрок × local.
+        let cam = world.cameras.iter().find(|c| c.id == 101).expect("вложенная камера");
+        assert_eq!(cam.parent, Some(40));
+        let player = world.instances.iter().find(|o| o.id == 40).unwrap();
+        assert_eq!(
+            cam.transform,
+            player.instance.transform * cam.local,
+            "композ от игрока"
+        );
+    }
+
     /// EventBus (23b): столкновение доходит до скриптов — OnCollision
     /// активируется от шины кадра. Шина живёт ОДИН кадр: потребитель —
     /// визуальные скрипты, после их тика она чистится.

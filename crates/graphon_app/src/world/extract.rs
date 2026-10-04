@@ -46,18 +46,37 @@ impl World {
     /// forward из геометрии взгляда (направление живёт в ТРЕТЬЕЙ СТРОКЕ
     /// view-матрицы — читаем из тех же данных, что `camera()`).
     pub(crate) fn view_basis(&self) -> crate::particles::ViewBasis {
+        // Источник вида — тот же, что у кадра (35c: просмотр через камеру
+        // сцены тоже крутил бы билборды частиц).
         let (eye, forward) = if self.playing {
             (self.play_cam.pos, camera_dir(self.play_cam.yaw, self.play_cam.pitch))
-        } else if self.free_cam {
-            let eye = self.free_cam_pos;
-            (eye, camera_dir(self.free_cam_yaw, self.free_cam_pitch))
+        } else if let Some(vid) = self.view_camera {
+            self.cameras
+                .iter()
+                .find(|c| c.id == vid)
+                .map(|c| {
+                    let f = -c.transform.z_axis.truncate();
+                    (c.transform.w_axis.truncate(),
+                     if f.length_squared() > 1e-8 { f.normalize() } else { Vec3::NEG_Z })
+                })
+                .unwrap_or_else(|| self.editor_view_basis())
         } else {
-            let eye = self.camera_position();
-            (eye, (self.camera_target - eye).normalize_or_zero())
+            self.editor_view_basis()
         };
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
         crate::particles::ViewBasis { eye, forward, right, up }
+    }
+
+    /// Редакторский базис (орбита или свободная камера) — бывшее тело
+    /// view_basis.
+    fn editor_view_basis(&self) -> (Vec3, Vec3) {
+        if self.free_cam {
+            (self.free_cam_pos, camera_dir(self.free_cam_yaw, self.free_cam_pitch))
+        } else {
+            let eye = self.camera_position();
+            (eye, (self.camera_target - eye).normalize_or_zero())
+        }
     }
 
     /// Кадр частиц последнего шага update() (диагностика/панель: счётчик

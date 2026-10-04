@@ -12,7 +12,7 @@
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::editor::EditorSession;
-use crate::world::{EntitySlot, World, FAR, FOV_DEG, NEAR};
+use crate::world::{EntitySlot, World};
 
 /// Сторона значка (points, egui-координаты).
 const ICON_SIZE_PT: f32 = 15.0;
@@ -160,7 +160,10 @@ struct PlacedIcon {
 /// Проекция и сортировка дальние→ближние (чистая функция, тестируется
 /// без egui-контекста). Значки за камерой отсекаются в `to_screen`.
 fn place_icons(world: &World, w: f32, h: f32) -> Vec<PlacedIcon> {
-    let (eye, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
+    // Параметры текущего источника вида (35c): при просмотре через камеру
+    // сцены значки проецируются её камерой, а не редакторской.
+    let (fov, near, far) = world.view_params();
+    let (eye, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
     let mut out: Vec<PlacedIcon> = collect_icons(world)
         .into_iter()
@@ -395,6 +398,115 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
             p.circle_filled(egui::pos2(c.x + 4.0, c.y), 1.5, color);
         }
     }
+}
+
+/// ─── Фрустумы камер (35d) ────────────────────────────────────────────────
+
+/// Дальность проволочного фрустума: четверть реального far (читаемость —
+/// у far 80–120 пирамида закрыла бы полэкрана), но не ближе near + 1.5.
+fn frustum_far_cap(c: &crate::world::CameraNode) -> f32 {
+    (c.near + (c.far - c.near) * 0.22).clamp(c.near + 1.5, c.far)
+}
+
+/// 8 вершин пирамиды в пикселях экрана (порядок: near 0..3, far 4..7).
+/// None — хоть одна вершина за камерой: частично ушедший за спину
+/// фрустум не рисуем (линии рвались бы через экран; значки ведут так же).
+fn frustum_points(
+    m: &glam::Mat4,
+    fov: f32,
+    aspect: f32,
+    near: f32,
+    far_cap: f32,
+    vp: glam::Mat4,
+    w: f32,
+    h: f32,
+) -> Option<[egui::Pos2; 8]> {
+    let half_tan = (fov * 0.5).to_radians().tan();
+    let corner = |d: f32, sx: f32, sy: f32| {
+        let hw = half_tan * d * aspect;
+        let hh = half_tan * d;
+        m.transform_point3(glam::vec3(sx * hw, sy * hh, -d))
+    };
+    let world_pts = [
+        corner(near, -1.0, -1.0),
+        corner(near, 1.0, -1.0),
+        corner(near, 1.0, 1.0),
+        corner(near, -1.0, 1.0),
+        corner(far_cap, -1.0, -1.0),
+        corner(far_cap, 1.0, -1.0),
+        corner(far_cap, 1.0, 1.0),
+        corner(far_cap, -1.0, 1.0),
+    ];
+    let mut out = [egui::Pos2::ZERO; 8];
+    for (i, p) in world_pts.iter().enumerate() {
+        out[i] = crate::editor::to_screen(vp, w, h, *p)?;
+    }
+    Some(out)
+}
+
+/// Проволочные фрустумы камер сцены в Edit-режиме — как в Unity Scene
+/// view: пирамида от позы камеры (взгляд вдоль −Z), ближний прямоугольник
+/// по near, дальний по укороченному far. Выделенная — белая и толще,
+/// активная (Play) — жёлтая метка-уголок. Слой сквозной
+/// (interactable=false): клики не глотает, выбор — строкой «Иерархии».
+pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
+    if !session.show_camera_frustums || world.playing || world.cameras.is_empty() {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
+    let w = screen.width() * ppp;
+    let h = screen.height() * ppp;
+    // Проекция — текущим источником вида (35c): при просмотре через камеру
+    // фрустумы рисуются её камерой, как картинку видит пользователь.
+    let (fov, near, far) = world.view_params();
+    let (_, view, proj) = world.camera(w / h, fov, near, far);
+    let vp = proj * view;
+    egui::Area::new(egui::Id::new("camera_frustums"))
+        .fixed_pos(screen.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let painter = ui.painter_at(screen);
+            for (i, c) in world.cameras.iter().enumerate() {
+                let pts = match frustum_points(
+                    &c.transform,
+                    c.fov,
+                    w / h,
+                    c.near,
+                    frustum_far_cap(c),
+                    vp,
+                    w,
+                    h,
+                ) {
+                    Some(p) => p,
+                    None => continue,
+                };
+                let selected = session.selected_camera == Some(i);
+                let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
+                let alpha = if selected { 255 } else { 170 };
+                let color = if selected {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+                } else {
+                    // Фирменный фиолетовый значка камеры.
+                    Color32::from_rgba_unmultiplied(0xb0, 0x7c, 0xff, alpha)
+                };
+                let stroke = Stroke::new(stroke_w, color);
+                // Ближний и дальний прямоугольники + 4 боковых ребра.
+                for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4)] {
+                    painter.line_segment([pts[a], pts[b]], stroke);
+                }
+                for i in 0..4 {
+                    painter.line_segment([pts[i], pts[i + 4]], stroke);
+                }
+                // Маркер активной камеры Play — жёлтый «характер взгляда»
+                // на ближней плоскости.
+                if c.active {
+                    let a = Color32::from_rgba_unmultiplied(255, 210, 80, 220);
+                    painter.line_segment([pts[0], pts[2]], Stroke::new(stroke_w, a));
+                    painter.line_segment([pts[1], pts[3]], Stroke::new(stroke_w, a));
+                }
+            }
+        });
 }
 
 #[cfg(test)]

@@ -270,6 +270,8 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             }
         });
         ui.horizontal(|ui| {
+            // Фрустумы камер (35d) — как в Unity Scene view.
+            ui.checkbox(&mut session.show_camera_frustums, "Фрустумы камер");
             let has_sel = session.selected.is_some()
                 || session.selected_group.is_some()
                 || session.selected_camera.is_some();

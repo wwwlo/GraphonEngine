@@ -156,7 +156,18 @@ nodes:
       source: { path: "procedural:cube" }
       material: { albedo: [0.95, 0.85, 0.3], roughness: 0.5 }
     behavior_graph: { path: "behaviors/fps_controller.geb" }
-  # Камера следует за игроком.
+    # Вложенная камера (35a): ребёнок игрока — едет с ним в иерархии.
+    # Не активная и не летящая — пример привязки; смотреть через неё — 👁
+    # в «Иерархии» или Ctrl+E.
+    children:
+      - id: 101
+        name: "Камера на игроке"
+        kind: camera
+        transform: { pos: [0.0, 1.2, 3.0] }
+        camera:
+          fov: 70.0
+  # Камера следует за игроком: поведение .geb на камере (35b) + активная
+  # (35b) — Play рендерит из неё.
   - id: 100
     name: "Следящая камера"
     kind: camera
@@ -165,4 +176,5 @@ nodes:
       fov: 55.0
       near: 0.1
       far: 120.0
+      active: true
     behavior_graph: { path: "behaviors/follow_player.geb" }
