@@ -81,42 +81,271 @@ fn extract_defaults_sidecar(block: &str) -> (String, BTreeMap<(u64, String), Str
         let Some((id_str, tail)) = rest.split_once(' ') else {
             continue;
         };
-        let (Ok(id), Some((port, expr))) = (id_str.parse::<u64>(), tail.split_once(" = "))
-        else {
+        let (Ok(id), Some((port, expr))) = (id_str.parse::<u64>(), tail.split_once(" = ")) else {
             continue;
         };
         side.insert((id, port.trim().to_string()), expr.trim().to_string());
     }
-    (kept.join("
-"), side)
+    (
+        kept.join(
+            "
+",
+        ),
+        side,
+    )
+}
+
+// ─── Функции (SG19): fn sg_fn_* ↔ графы .gsf ─────────────────────────────
+
+/// Разобранная функция из сгенерированного кода: сигнатура + тело.
+#[derive(Clone, Debug)]
+pub struct FnDef {
+    /// Имя после префикса `sg_fn_` (санитизированное).
+    pub name: String,
+    /// Параметры: (имя, WGSL-тип).
+    pub params: Vec<(String, String)>,
+    /// Возвращаемые пины: один («out») или поля return-структуры.
+    pub rets: Vec<crate::shader_graph::SgFnPin>,
+    /// Строки тела (let/var, без return).
+    pub body: String,
+    /// Выражения return (одно; для структуры — позиционные аргументы ctor).
+    pub rets_expr: Vec<String>,
+}
+
+/// Тип порта-пина (bool, ширина) из WGSL-имени типа.
+fn pin_ty(ty: &str) -> Ty {
+    let t = crate::shader_graph::sg_type_of_wgsl_public(ty);
+    (t.is_bool(), t.width() as u8)
+}
+
+fn fn_pin(name: &str, ty: &str) -> crate::shader_graph::SgFnPin {
+    crate::shader_graph::SgFnPin {
+        name: name.to_string(),
+        ty: ty.to_string(),
+        default: String::new(),
+    }
+}
+
+/// Верхнеуровневое разбиение по запятым (со скобочной глубиной).
+fn split_top_commas(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for c in s.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(c);
+            }
+            ',' if depth == 0 => {
+                out.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+/// Вырезает из источника блок вставки функций (SG19): `// Функция «…»`
+/// + `fn sg_fn_*` (и их return-структуры) — один непрерывный спан после
+/// последнего #import. Вырезается байт-в-байт, чтобы суффикс/префикс
+/// шаблона сошлись; определения разбираются из того же спана.
+fn extract_fn_defs(src: &str) -> (String, Vec<FnDef>) {
+    let Some(defs_start) = src.find("// Функция «") else {
+        return (src.to_string(), Vec::new());
+    };
+    let lines: Vec<&str> = src.lines().collect();
+    let mut structs: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut defs: Vec<FnDef> = Vec::new();
+    let mut defs_end = None;
+    let mut i = 0usize;
+    // Смещение начала каждой строки в байтах.
+    let mut off = 0usize;
+    let mut offs = Vec::with_capacity(lines.len() + 1);
+    for l in &lines {
+        offs.push(off);
+        off += l.len() + 1;
+    }
+    offs.push(off);
+    while i < lines.len() {
+        let tt = lines[i].trim_start();
+        if let Some(rest) = tt.strip_prefix("struct SgFnOut_") {
+            if let Some(name) = rest.strip_suffix(" {") {
+                let mut fields = Vec::new();
+                i += 1;
+                while i < lines.len() {
+                    let f = lines[i].trim();
+                    if f == "}" {
+                        break;
+                    }
+                    if let Some((n, ty)) = f.strip_suffix(',').and_then(|f| f.split_once(": ")) {
+                        fields.push((n.trim().to_string(), ty.trim().to_string()));
+                    }
+                    i += 1;
+                }
+                structs.insert(name.to_string(), fields);
+                i += 1;
+                continue;
+            }
+        }
+        if let Some(rest) = tt.strip_prefix("fn sg_fn_") {
+            let Some(paren) = rest.find('(') else {
+                i += 1;
+                continue;
+            };
+            let name = rest[..paren].to_string();
+            let Some(arrow) = rest.find(") -> ") else {
+                i += 1;
+                continue;
+            };
+            let args: Vec<(String, String)> = split_top_commas(&rest[paren + 1..arrow])
+                .into_iter()
+                .filter_map(|a| {
+                    a.split_once(": ")
+                        .map(|(n, ty)| (n.trim().to_string(), ty.trim().to_string()))
+                })
+                .collect();
+            let Some(ret) = rest[arrow + 5..].strip_suffix(" {") else {
+                i += 1;
+                continue;
+            };
+            let ret = ret.trim();
+            let mut body_lines: Vec<String> = Vec::new();
+            let mut rets_expr: Vec<String> = Vec::new();
+            let mut sidecar: Vec<String> = Vec::new();
+            i += 1;
+            while i < lines.len() {
+                let l = lines[i];
+                let lt = l.trim();
+                if lt == "}" {
+                    break;
+                }
+                if let Some(expr) = lt.strip_prefix("return ").and_then(|e| e.strip_suffix(';')) {
+                    rets_expr.push(expr.trim().to_string());
+                } else if lt.starts_with("// graphon-default:") {
+                    sidecar.push(l.to_string());
+                } else if !lt.is_empty() && !lt.starts_with("//") {
+                    body_lines.push(l.to_string());
+                }
+                i += 1;
+            }
+            // Конец спана: после фигурной скобки последней функции и её пустых строк.
+            i += 1;
+            while lines.get(i).is_some_and(|l| l.trim().is_empty()) {
+                i += 1;
+            }
+            defs_end = offs.get(i).copied();
+            let rets = match structs.get(ret) {
+                Some(fields) => fields.iter().map(|(n, ty)| fn_pin(n, ty)).collect(),
+                None => vec![fn_pin("out", ret)],
+            };
+            let mut body = sidecar.join("\n");
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(&body_lines.join("\n"));
+            defs.push(FnDef {
+                name,
+                params: args,
+                rets,
+                body,
+                rets_expr,
+            });
+            continue;
+        }
+        i += 1;
+    }
+    let Some(defs_end) = defs_end else {
+        return (src.to_string(), defs);
+    };
+    let out = format!("{}{}", &src[..defs_start], &src[defs_end..]);
+    (out, defs)
+}
+
+/// Тело функции → граф .gsf: FunctionInput на параметр (id 1..=N), тело
+/// тем же словарём нод, FunctionOutput с рёбрами из return'ов.
+fn fn_body_to_graph(def: &FnDef) -> Result<ShaderGraph, SgImportError> {
+    let mut bp = BlockParse::new();
+    for (i, (aname, aty)) in def.params.iter().enumerate() {
+        let id = i as u64 + 1;
+        bp.nodes.push((
+            id,
+            SgNodeKind::FunctionInput {
+                name: aname.clone(),
+                ty: aty.clone(),
+                default: String::new(),
+            },
+            Vec::new(),
+        ));
+        bp.outs.insert((id, 0), pin_ty(aty));
+        bp.fn_args.insert(aname.clone(), (id, aty.clone()));
+    }
+    bp.parse_fn_body(def)?;
+    let mut g = bp.assemble_function(def)?;
+    g.name = def.name.clone();
+    shader_graph_layout(&mut g);
+    Ok(g)
 }
 
 /// Публичная точка входа: WGSL, порождённый кодогеном, → граф.
 pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
+    wgsl_to_graph_full(src).map(|(g, _)| g)
+}
+
+/// То же с телами функций (SG19): (граф, .gsf-графы в порядке определений).
+/// Пины FunctionCall при импорте: uid=0, path = «fn:имя» — прикладной слой
+/// (крэйт app) резолвит по библиотеке или создаёт .gsf.
+pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), SgImportError> {
     let full = src.replace("\r\n", "\n");
+    let (cut, defs) = extract_fn_defs(&full);
+    let fns = {
+        let mut map = std::collections::HashMap::new();
+        for d in &defs {
+            map.insert(
+                (0u64, format!("fn:{}", d.name)),
+                fn_body_to_graph(d).map_err(|e| SgImportError::Inconsistent {
+                    reason: format!("функция «{}»: {e}", d.name),
+                })?,
+            );
+        }
+        crate::shader_graph::FnMap(map)
+    };
     // Vertex-стадия (SG18c): в сгенерированном коде вершинных маркеров уже
     // нет — блок ищется по якорям шаблона (текст до маркера и первые строки
     // после него; блок одинаков в обеих vs-функциях). Для сопоставления
     // обёртки шаблона текст блока вырезается из источника; verify сверяется
     // с ПОЛНЫМ источником.
     let tpl_lf = shader_graph::MESH_WGSL.replace("\r\n", "\n");
-    let vblock = extract_vertex_block(&full, &tpl_lf).filter(|s| !s.trim().is_empty());
+    let vblock = extract_vertex_block(&cut, &tpl_lf).filter(|s| !s.trim().is_empty());
     let stripped = match &vblock {
-        Some(vb) => full.replace(vb.as_str(), ""),
-        None => full.clone(),
+        Some(vb) => cut.replace(vb.as_str(), ""),
+        None => cut.clone(),
     };
     let (kind, block) = strip_template(&stripped)?;
     // Эпилог TBN дописывается кодогеном в конец surface-блока — снимаем.
     let block = if kind == SgKind::Surface {
-        block.strip_suffix(SURFACE_EPILOGUE).ok_or(SgImportError::Inconsistent {
-            reason: "нет эпилога TBN в surface-блоке".into(),
-        })?
+        block
+            .strip_suffix(SURFACE_EPILOGUE)
+            .ok_or(SgImportError::Inconsistent {
+                reason: "нет эпилога TBN в surface-блоке".into(),
+            })?
     } else {
         block
     };
     let (block, defaults_side) = extract_defaults_sidecar(block);
     let mut bp = BlockParse::new();
     bp.defaults_side = defaults_side;
+    for d in &defs {
+        bp.fn_defs.insert(d.name.clone(), d.clone());
+    }
     let name = bp.parse_block(kind, &block)?;
     if let Some(vb) = &vblock {
         // Sidecar vertex-блока — в общую карту (пины VertexOutput и общие
@@ -128,9 +357,13 @@ pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
         bp.parse_vertex_block(&vb)?;
     }
     let mut g = bp.assemble(kind)?;
-    verify(kind, &g, &full)?;
+    verify(kind, &g, &full, &fns)?;
     g.name = name;
-    Ok(g)
+    let fn_graphs = defs
+        .iter()
+        .map(fn_body_to_graph)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((g, fn_graphs))
 }
 
 // ─── Определение шаблона и снятие обёртки ────────────────────────────────
@@ -190,7 +423,12 @@ fn prefix_with_shadow(prefix: &str) -> String {
 }
 
 fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
-    for kind in [SgKind::Surface, SgKind::Glass, SgKind::Post, SgKind::Compute] {
+    for kind in [
+        SgKind::Surface,
+        SgKind::Glass,
+        SgKind::Post,
+        SgKind::Compute,
+    ] {
         let (tpl, _) = shader_graph::template_for(kind);
         let tpl = tpl.replace("\r\n", "\n");
         // Vertex-спан шаблона срезается так же, как у источника (SG18b).
@@ -212,6 +450,10 @@ fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
                 if let Some(block) = rest.strip_suffix(suffix) {
                     return Ok((kind, block));
                 }
+                eprintln!(
+                    "strip: prefix OK, суффикс не сошёл; хвост src: {:?}",
+                    &src[src.len().saturating_sub(160)..]
+                );
             }
         }
     }
@@ -584,7 +826,10 @@ impl<'t> P<'t> {
 
 fn parse_rhs(s: &str) -> Result<Rhs, String> {
     let toks = lex(s)?;
-    let mut p = P { toks: &toks, pos: 0 };
+    let mut p = P {
+        toks: &toks,
+        pos: 0,
+    };
     let e = p.expr()?;
     if p.pos != toks.len() {
         return Err("лишний текст после выражения".into());
@@ -641,6 +886,13 @@ struct BlockParse {
     /// Применяется после разбора — sidecar авторитетнее словаря (литерал
     /// в коде неотличим от константы-ноды, комментарий однозначен).
     defaults_side: BTreeMap<(u64, String), String>,
+    /// Определения функций блока (SG19): санитизированное имя → def.
+    fn_defs: BTreeMap<String, FnDef>,
+    /// Аргументы текущей функции (парсинг тела .gsf): имя → (узел, тип).
+    fn_args: BTreeMap<String, (u64, String)>,
+    /// Отложенные вызовы функций: let sg{ID}_c = sg_fn_x(…) — узел строится
+    /// по первому чтению поля sg{ID}_c.{pin}.
+    pending_calls: BTreeMap<u64, (String, Vec<Rhs>)>,
     line: usize,
 }
 
@@ -654,6 +906,9 @@ impl BlockParse {
             finals: Vec::new(),
             vertex_finals: Vec::new(),
             defaults_side: BTreeMap::new(),
+            fn_defs: BTreeMap::new(),
+            fn_args: BTreeMap::new(),
+            pending_calls: BTreeMap::new(),
             line: 0,
         }
     }
@@ -685,19 +940,20 @@ impl BlockParse {
                 let (n, p) = self.resolve(*n, *p);
                 self.ty_of(n, p)
             }
-            Rhs::Call(name, args) if name == "f32" && args.len() == 1 => {
-                match &args[0] {
-                    Rhs::Raw(s) if parse_loop_index(s).is_some() => (false, 1),
-                    Rhs::Ref(n, 1) => {
-                        let (rn, _) = self.resolve(*n, 1);
-                        self.ty_of(rn, 1)
-                    }
-                    _ => (false, 1),
+            Rhs::Call(name, args) if name == "f32" && args.len() == 1 => match &args[0] {
+                Rhs::Raw(s) if parse_loop_index(s).is_some() => (false, 1),
+                Rhs::Ref(n, 1) => {
+                    let (rn, _) = self.resolve(*n, 1);
+                    self.ty_of(rn, 1)
                 }
-            }
+                _ => (false, 1),
+            },
             Rhs::Lit(_) => (false, 1),
             Rhs::BoolLit(_) => (true, 1),
-            Rhs::Raw(s) => (false, raw_width(s)),
+            Rhs::Raw(s) => match self.fn_args.get(s) {
+                Some((_, ty)) => pin_ty(ty),
+                None => (false, raw_width(s)),
+            },
             Rhs::Comp(_, c) => (false, c.len() as u8),
             Rhs::Ctor(name, _) => (
                 name.contains("bool"),
@@ -717,9 +973,7 @@ impl BlockParse {
     fn bind_slot(&self, r: &Rhs, default: &str, is_bool: bool) -> Result<PortVal, SgImportError> {
         // Нормализация без пробелов и скобок: дефолты вида
         // «sg_albedo * object.params.z» приходят деревом с лишними скобками.
-        let norm = |s: &str| {
-            s.replace(' ', "").replace('(', "").replace(')', "")
-        };
+        let norm = |s: &str| s.replace(' ', "").replace('(', "").replace(')', "");
         if norm(&r.render()) == norm(default) {
             return Ok(PortVal::Free);
         }
@@ -788,6 +1042,8 @@ impl BlockParse {
                 }
                 Ok(PortVal::ConstColor(c))
             }
+            // Аргумент функции (SG19, тело .gsf): ребро на FunctionInput.
+            Rhs::Raw(s) if self.fn_args.contains_key(s) => Ok(PortVal::Edge(self.fn_args[s].0, 0)),
             // Не ссылка, не литерал, не дефолт — выражение, которым нода
             // переопределила дефолт пина («Детали»): уезжает дословно.
             other => Ok(PortVal::Override(other.render())),
@@ -833,19 +1089,15 @@ impl BlockParse {
                 };
                 // Финальный let (sg_albedo и т.п.) — не sg{id}_{порт}.
                 if parse_sg_ref(lhs).is_none() {
-                    let want = final_names
-                        .get(final_idx)
-                        .copied()
-                        .unwrap_or("<лишний>");
+                    let want = final_names.get(final_idx).copied().unwrap_or("<лишний>");
                     if lhs != want {
                         return self.err(t.to_string());
                     }
-                    let rhs = parse_rhs(rhs_src).map_err(|e| {
-                        SgImportError::UnsupportedConstruct {
+                    let rhs =
+                        parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
                             line: self.line,
                             text: format!("{rhs_src} — {e}"),
-                        }
-                    })?;
+                        })?;
                     self.finals.push(rhs);
                     final_idx += 1;
                     in_finals = true;
@@ -877,7 +1129,10 @@ impl BlockParse {
         const VARS: [&str; 3] = ["vs_pos", "vs_nrm", "vs_tan"];
         let lines: Vec<&str> = block.lines().collect();
         let mut i = 0;
-        if lines.first().map_or(false, |l| l.trim_start().starts_with("//")) {
+        if lines
+            .first()
+            .map_or(false, |l| l.trim_start().starts_with("//"))
+        {
             i = 1; // шапка «// Шейдер-граф … — vertex-стадия …»
         }
         while i < lines.len() {
@@ -939,12 +1194,57 @@ impl BlockParse {
 
     /// let sg{id}_{порт} = rhs; — мерж нод с несколькими выходами по id.
     fn parse_let(&mut self, lhs: &str, rhs_src: &str) -> Result<(), SgImportError> {
-        let (id, port) =
-            parse_sg_ref(lhs).ok_or(SgImportError::Inconsistent { reason: format!("lhs «{lhs}»") })?;
+        // Temp-вызов функции (SG19): `let sg{ID}_c = sg_fn_x(args);` —
+        // запоминается, узел строится первым чтением `sg{ID}_c.{pin}`.
+        if lhs.starts_with("sg") && lhs.ends_with("_c") {
+            if let Ok(id) = lhs[2..lhs.len() - 2].parse::<u64>() {
+                let rhs = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
+                    line: self.line,
+                    text: format!("{rhs_src} — {e}"),
+                })?;
+                match rhs {
+                    Rhs::Call(name, args) if name.starts_with("sg_fn_") => {
+                        self.pending_calls
+                            .insert(id, (name["sg_fn_".len()..].to_string(), args));
+                        return Ok(());
+                    }
+                    other => return self.err(other.render()),
+                }
+            }
+        }
+        let (id, port) = parse_sg_ref(lhs).ok_or(SgImportError::Inconsistent {
+            reason: format!("lhs «{lhs}»"),
+        })?;
         let rhs = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
             line: self.line,
             text: format!("{rhs_src} — {e}"),
         })?;
+        // Чтение поля temp-вызова: `let sg{ID}_{i} = sg{ID}_c.{pin};` (SG19).
+        if let Rhs::Raw(s) = &rhs {
+            if let Some((head, field)) = s.split_once('.') {
+                if head.starts_with("sg") && head.ends_with("_c") {
+                    if let Ok(cid) = head[2..head.len() - 2].parse::<u64>() {
+                        if let Some((fname, args)) = self.pending_calls.get(&cid).cloned() {
+                            let m = self.fn_call_matched(&fname, &args, port, Some(field))?;
+                            self.outs.insert((id, m.out_port), m.out_ty);
+                            if let Some(node) = self.nodes.iter_mut().find(|(nid, _, _)| *nid == id)
+                            {
+                                if std::mem::discriminant(&node.1)
+                                    != std::mem::discriminant(&m.kind)
+                                {
+                                    return Err(SgImportError::Inconsistent {
+                                        reason: format!("узел {id} уже разобран другим видом"),
+                                    });
+                                }
+                            } else {
+                                self.nodes.push((id, m.kind, m.in_ports));
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
         // Ссылка целиком — алиас свёрнутого StaticSwitch: узел не создаётся.
         if let Rhs::Ref(n, p) = &rhs {
             let target = self.resolve(*n, *p);
@@ -984,6 +1284,207 @@ impl BlockParse {
         Ok(())
     }
 
+    /// Нода вызова функции (SG19): снапшот пинов из определения, входы —
+    /// bind_slot аргументов. Для чтения поля (`sg{ID}_c.{pin}`) `field`
+    /// задаёт ожидаемый выход; для прямого вызова — None (единственный).
+    fn fn_call_matched(
+        &self,
+        base: &str,
+        args: &[Rhs],
+        out_port: u32,
+        field: Option<&str>,
+    ) -> Result<Matched, SgImportError> {
+        let def = self.fn_defs.get(base).ok_or(SgImportError::Inconsistent {
+            reason: format!("функция «{base}» не найдена среди определений"),
+        })?;
+        if args.len() != def.params.len() {
+            return Err(SgImportError::Inconsistent {
+                reason: format!(
+                    "функция «{base}»: аргументов {}, в вызове {}",
+                    def.params.len(),
+                    args.len()
+                ),
+            });
+        }
+        let mut in_ports = Vec::new();
+        for (a, (_, pty)) in args.iter().zip(&def.params) {
+            let is_bool = pty.contains("bool");
+            in_ports.push(self.bind_slot(a, "", is_bool)?);
+        }
+        let kind = SgNodeKind::FunctionCall {
+            name: base.to_string(),
+            uid: 0,
+            path: format!("fn:{base}"),
+            args: def.params.iter().map(|(n, t)| fn_pin(n, t)).collect(),
+            rets: def.rets.clone(),
+        };
+        let (out_port, out_ty) = match field {
+            Some(f) => {
+                let idx = def.rets.iter().position(|p| p.name == f).ok_or(
+                    SgImportError::Inconsistent {
+                        reason: format!("функция «{base}»: нет выхода «{f}»"),
+                    },
+                )?;
+                (idx as u32, pin_ty(&def.rets[idx].ty))
+            }
+            None => (out_port, pin_ty(&def.rets[0].ty)),
+        };
+        Ok(Matched {
+            kind,
+            in_ports,
+            out_port,
+            out_ty,
+        })
+    }
+
+    /// Тело функции .gsf (SG19): let/var-строки, без финалов шаблона
+    /// (return'ы вынул extract_fn_defs).
+    fn parse_fn_body(&mut self, def: &FnDef) -> Result<(), SgImportError> {
+        let (clean, side) = crate::shader_graph_import::extract_defaults_sidecar(&def.body);
+        for (k, v) in side {
+            self.defaults_side.insert(k, v);
+        }
+        let lines: Vec<&str> = clean.lines().collect();
+        let mut i = 0;
+        while i < lines.len() {
+            let t = lines[i].trim_start();
+            self.line = i + 1;
+            if t.is_empty() || t.starts_with("//") {
+                i += 1;
+                continue;
+            }
+            if t.starts_with("var sg") && t.contains("_acc = ") {
+                i = self.parse_loop(&lines, i)?;
+                continue;
+            }
+            if let Some(rest) = t.strip_prefix("let ") {
+                let Some((lhs, rhs_src)) = rest.split_once(" = ") else {
+                    return self.err(t.to_string());
+                };
+                let Some(rhs_src) = rhs_src.strip_suffix(';') else {
+                    return self.err(t.to_string());
+                };
+                self.parse_let(lhs, rhs_src)?;
+                i += 1;
+                continue;
+            }
+            return self.err(t.to_string());
+        }
+        // return'ы (вынуты extract_fn_defs) — финалы функции.
+        for e in &def.rets_expr {
+            let rhs = parse_rhs(e).map_err(|err| SgImportError::UnsupportedConstruct {
+                line: self.line,
+                text: format!("{e} — {err}"),
+            })?;
+            self.finals.push(rhs);
+        }
+        Ok(())
+    }
+
+    /// Сборка графа-функции .gsf (SG19): как [`Self::assemble`], но выход —
+    /// нода FunctionOutput с пинами определения, финалы — return'ы.
+    fn assemble_function(&mut self, def: &FnDef) -> Result<ShaderGraph, SgImportError> {
+        let mut nodes = std::mem::take(&mut self.nodes);
+        let output_id = nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1;
+        // Sidecar приоритетен (как в assemble).
+        for (id, kind, ports) in nodes.iter_mut() {
+            for (pi, port) in kind.inputs().iter().enumerate() {
+                if let Some(expr) = self.defaults_side.get(&(*id, port.name.to_string())) {
+                    ports[pi] = PortVal::Override(expr.clone());
+                }
+            }
+        }
+        if self.finals.len() != def.rets_expr.len() || self.finals.is_empty() {
+            return Err(SgImportError::Inconsistent {
+                reason: format!(
+                    "функция «{}»: return'ов {}, ждётся {}",
+                    def.name,
+                    self.finals.len(),
+                    def.rets_expr.len()
+                ),
+            });
+        }
+        let mut out_vals: Vec<PortVal> = Vec::new();
+        for (i, rhs) in self.finals.iter().enumerate() {
+            let pin = &def.rets[i];
+            let ty = pin.sg_type();
+            out_vals.push(self.bind_slot(
+                rhs,
+                &crate::shader_graph::zero_expr_public(ty),
+                ty.is_bool(),
+            )?);
+        }
+        nodes.push((
+            output_id,
+            SgNodeKind::FunctionOutput {
+                outputs: def.rets.clone(),
+            },
+            out_vals,
+        ));
+        // Константы-ноды под инлайн-литералы + рёбра (общий хвост assemble).
+        let mut edges: Vec<SgEdge> = Vec::new();
+        let mut next_id = output_id + 1;
+        let mut consts: Vec<(u64, SgNodeKind, Vec<PortVal>)> = Vec::new();
+        let mut node_defaults: BTreeMap<u64, BTreeMap<String, String>> = BTreeMap::new();
+        for (id, kind, ports) in nodes.iter_mut() {
+            for (pi, pv) in ports.iter_mut().enumerate() {
+                let (ckind, val): (SgNodeKind, u32) = match &*pv {
+                    PortVal::Edge(n, p) => {
+                        edges.push(SgEdge {
+                            from_node: *n,
+                            from_port: *p,
+                            to_node: *id,
+                            to_port: pi as u32,
+                        });
+                        continue;
+                    }
+                    PortVal::ConstScalar(v) => (SgNodeKind::ConstantScalar { value: *v }, 0),
+                    PortVal::ConstColor(c) => (SgNodeKind::ConstantColor { value: *c }, 0),
+                    PortVal::ConstVec2(c) => (SgNodeKind::ConstantVec2 { value: *c }, 0),
+                    PortVal::Override(expr) => {
+                        if let Some(port) = kind.inputs().get(pi) {
+                            node_defaults
+                                .entry(*id)
+                                .or_default()
+                                .insert(port.name.to_string(), expr.clone());
+                        }
+                        continue;
+                    }
+                    PortVal::Free => continue,
+                };
+                let cid = next_id;
+                next_id += 1;
+                consts.push((cid, ckind, Vec::new()));
+                edges.push(SgEdge {
+                    from_node: cid,
+                    from_port: val,
+                    to_node: *id,
+                    to_port: pi as u32,
+                });
+                *pv = PortVal::Edge(cid, 0);
+            }
+        }
+        nodes.extend(consts);
+        let mut g = ShaderGraph {
+            version: crate::shader_graph::SG_VERSION,
+            kind: SgKind::Function,
+            name: String::new(),
+            params: Vec::new(),
+            nodes: nodes
+                .into_iter()
+                .map(|(id, kind, _ports)| crate::shader_graph::SgNode {
+                    id,
+                    pos: [40.0, 40.0],
+                    kind,
+                    defaults: node_defaults.remove(&id).unwrap_or_default(),
+                })
+                .collect(),
+            edges,
+        };
+        layout(&mut g);
+        Ok(g)
+    }
+
     /// Блок цикла (SG12). Возвращает индекс строки ПОСЛЕ закрывающего let.
     fn parse_loop(&mut self, lines: &[&str], start: usize) -> Result<usize, SgImportError> {
         // var sg{id}_acc = INIT;
@@ -994,7 +1495,10 @@ impl BlockParse {
         let Some(init_src) = init_src.strip_suffix(';') else {
             return self.err(t.to_string());
         };
-        let Some(id_str) = lhs.strip_prefix("var sg").and_then(|s| s.strip_suffix("_acc")) else {
+        let Some(id_str) = lhs
+            .strip_prefix("var sg")
+            .and_then(|s| s.strip_suffix("_acc"))
+        else {
             return self.err(t.to_string());
         };
         let id: u64 = id_str.parse().map_err(|_| SgImportError::Inconsistent {
@@ -1017,11 +1521,9 @@ impl BlockParse {
         let Some(q) = rest.rfind(", 0.0))") else {
             return self.err(fl.to_string());
         };
-        let count_rhs = parse_rhs(&rest[..q]).map_err(|e| {
-            SgImportError::UnsupportedConstruct {
-                line: self.line,
-                text: format!("{} — {e}", &rest[..q]),
-            }
+        let count_rhs = parse_rhs(&rest[..q]).map_err(|e| SgImportError::UnsupportedConstruct {
+            line: self.line,
+            text: format!("{} — {e}", &rest[..q]),
         })?;
         // Индекс цикла доступен телу: (id, 1) — скаляр.
         self.outs.insert((id, 1), (false, 1));
@@ -1030,13 +1532,14 @@ impl BlockParse {
         let fold_line;
         loop {
             let Some(l) = lines.get(i) else {
-                return Err(SgImportError::Inconsistent { reason: "обрыв тела цикла".into() });
+                return Err(SgImportError::Inconsistent {
+                    reason: "обрыв тела цикла".into(),
+                });
             };
             let t = l.trim_start();
             self.line = i + 1;
             if t.starts_with("let ") {
-                let Some((lhs, rhs_src)) = t.strip_prefix("let ").unwrap().split_once(" = ")
-                else {
+                let Some((lhs, rhs_src)) = t.strip_prefix("let ").unwrap().split_once(" = ") else {
                     return self.err(t.to_string());
                 };
                 let Some(rhs_src) = rhs_src.strip_suffix(';') else {
@@ -1054,23 +1557,31 @@ impl BlockParse {
             return self.err(t.to_string());
         }
         let Some(close) = lines.get(i) else {
-            return Err(SgImportError::Inconsistent { reason: "нет закрытия цикла".into() });
+            return Err(SgImportError::Inconsistent {
+                reason: "нет закрытия цикла".into(),
+            });
         };
         if close.trim() != "}" {
             return self.err(close.to_string());
         }
         let Some(final_line) = lines.get(i + 1) else {
-            return Err(SgImportError::Inconsistent { reason: "нет let цикла".into() });
+            return Err(SgImportError::Inconsistent {
+                reason: "нет let цикла".into(),
+            });
         };
         if final_line.trim() != format!("let sg{id}_0 = sg{id}_acc;") {
             return self.err(final_line.to_string());
         }
         // Свёртка: (acc + body) | min(acc, body) | max(acc, body).
         let Some((_, fold_src)) = fold_line.split_once(" = ") else {
-            return Err(SgImportError::Inconsistent { reason: "строка свёртки".into() });
+            return Err(SgImportError::Inconsistent {
+                reason: "строка свёртки".into(),
+            });
         };
         let Some(fold_src) = fold_src.strip_suffix(';') else {
-            return Err(SgImportError::Inconsistent { reason: "строка свёртки".into() });
+            return Err(SgImportError::Inconsistent {
+                reason: "строка свёртки".into(),
+            });
         };
         let fr = parse_rhs(fold_src).map_err(|e| SgImportError::UnsupportedConstruct {
             line: self.line,
@@ -1078,12 +1589,20 @@ impl BlockParse {
         })?;
         let acc_name = format!("sg{id}_acc");
         let (fold, body_rhs) = match fr {
-            Rhs::Bin(op, acc, body) if op == "+" && acc.render() == acc_name => (SgFold::Add, *body),
+            Rhs::Bin(op, acc, body) if op == "+" && acc.render() == acc_name => {
+                (SgFold::Add, *body)
+            }
             Rhs::Call(op, args)
-                if args.len() == 2 && args[0].render() == acc_name && (op == "min" || op == "max") =>
+                if args.len() == 2
+                    && args[0].render() == acc_name
+                    && (op == "min" || op == "max") =>
             {
                 (
-                    if op == "min" { SgFold::Min } else { SgFold::Max },
+                    if op == "min" {
+                        SgFold::Min
+                    } else {
+                        SgFold::Max
+                    },
                     args[1].clone(),
                 )
             }
@@ -1096,7 +1615,8 @@ impl BlockParse {
         let count = self.bind_slot(&count_rhs, "1.0", false)?;
         let init = self.bind_slot(&init_rhs, "0.0", false)?;
         let body = self.bind_slot(&body_rhs, "0.0", false)?;
-        self.nodes.push((id, SgNodeKind::Loop { fold }, vec![count, init, body]));
+        self.nodes
+            .push((id, SgNodeKind::Loop { fold }, vec![count, init, body]));
         Ok(i + 2)
     }
 
@@ -1108,7 +1628,9 @@ impl BlockParse {
             SgKind::Post => SgNodeKind::PostOutput,
             SgKind::Compute => SgNodeKind::ComputeOutput,
             // .gsf (SG19) шаблонным путём не импортируется.
-            SgKind::Function => SgNodeKind::FunctionOutput { outputs: Vec::new() },
+            SgKind::Function => SgNodeKind::FunctionOutput {
+                outputs: Vec::new(),
+            },
         };
         let mut nodes = std::mem::take(&mut self.nodes);
         let output_id = nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1;
@@ -1282,8 +1804,13 @@ fn param_name(slot: &str) -> String {
 fn raw_width(raw: &str) -> u8 {
     match raw {
         "in.uv" => 2,
-        "in.world" | "in.normal" | "object.albedo.rgb" | "frame.sun_dir.xyz"
-        | "frame.sun_color.rgb" | "frame.ambient_sky.rgb" | "frame.ambient_ground.rgb"
+        "in.world"
+        | "in.normal"
+        | "object.albedo.rgb"
+        | "frame.sun_dir.xyz"
+        | "frame.sun_color.rgb"
+        | "frame.ambient_sky.rgb"
+        | "frame.ambient_ground.rgb"
         | "frame.camera_pos.xyz" => 3,
         _ => 1,
     }
@@ -1398,7 +1925,12 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
         } else {
             (SgNodeKind::Any, vec![PortVal::Free])
         };
-        return Ok(Matched { kind, in_ports, out_port: 0, out_ty: (true, 1) });
+        return Ok(Matched {
+            kind,
+            in_ports,
+            out_port: 0,
+            out_ty: (true, 1),
+        });
     }
     // Сырые атрибуты (путь парсер собирает через Comp) — входные ноды.
     if let Some(s) = flatten_raw(r) {
@@ -1423,9 +1955,31 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             "frame.fog.z" => (SgNodeKind::FovTan, 1),
             "frame.misc.z" => (SgNodeKind::CameraAspect, 1),
             "frame.params.w" => (SgNodeKind::NumPointLights, 1),
-            _ => return im.err(s.clone()),
+            _ => {
+                // Аргумент функции как источник (SG19, тело .gsf):
+                // `let sg{id}_0 = wp;` — нода FunctionInput уже стоит в графе.
+                if let Some((_, ty)) = im.fn_args.get(s.as_str()) {
+                    let kind = SgNodeKind::FunctionInput {
+                        name: s.clone(),
+                        ty: ty.clone(),
+                        default: String::new(),
+                    };
+                    return Ok(Matched {
+                        kind,
+                        in_ports: Vec::new(),
+                        out_port: 0,
+                        out_ty: pin_ty(ty),
+                    });
+                }
+                return im.err(s.clone());
+            }
         };
-        return Ok(Matched { kind, in_ports: Vec::new(), out_port: 0, out_ty: (false, w) });
+        return Ok(Matched {
+            kind,
+            in_ports: Vec::new(),
+            out_port: 0,
+            out_ty: (false, w),
+        });
     }
     // Цвет солнца: (frame.sun_color.rgb * frame.sun_dir.w) — пути парсер
     // собирает как цепочки Comp, сплющиваем.
@@ -1477,19 +2031,29 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                         "w" => 1,
                         _ => return im.err(format!("свизл «{mask}» у GBuffer1")),
                     };
-                    let Some(pix) = pixel_arg(args) else { return im.err(r.render()) };
+                    let Some(pix) = pixel_arg(args) else {
+                        return im.err(r.render());
+                    };
                     let pix = im.bind_slot(pix, "vec2f(gid.xy)", false)?;
                     return Ok(Matched {
                         kind: SgNodeKind::Gbuffer1Load,
                         in_ports: vec![pix],
                         out_port,
-                        out_ty: if out_port == 0 { (false, 3) } else { (false, 1) },
+                        out_ty: if out_port == 0 {
+                            (false, 3)
+                        } else {
+                            (false, 1)
+                        },
                     });
                 }
                 if args[0].render() == "g_depth_pyramid" && mask == "x" {
-                    let Some(pix) = pixel_arg(args) else { return im.err(r.render()) };
+                    let Some(pix) = pixel_arg(args) else {
+                        return im.err(r.render());
+                    };
                     let pix = im.bind_slot(pix, "vec2f(gid.xy)", false)?;
-                    let Some(level) = pyramid_level(args) else { return im.err(r.render()) };
+                    let Some(level) = pyramid_level(args) else {
+                        return im.err(r.render());
+                    };
                     let level = im.bind_slot(&level, "0.0", false)?;
                     return Ok(Matched {
                         kind: SgNodeKind::PyramidLoad,
@@ -1511,7 +2075,12 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                     _ => SgNodeKind::SplitVec4,
                 };
                 let out_port = "xyzw".find(mask).unwrap_or(0) as u32;
-                return Ok(Matched { kind, in_ports, out_port, out_ty: (false, 1) });
+                return Ok(Matched {
+                    kind,
+                    in_ports,
+                    out_port,
+                    out_ty: (false, 1),
+                });
             }
             return Ok(Matched {
                 kind: SgNodeKind::Swizzle { mask: mask.clone() },
@@ -1561,17 +2130,22 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                     "chain_in" => (SgNodeKind::ChainLoad, 4),
                     _ => return im.err(r.render()),
                 };
-                let Some(pix) = pixel_arg(args) else { return im.err(r.render()) };
+                let Some(pix) = pixel_arg(args) else {
+                    return im.err(r.render());
+                };
                 let pix = im.bind_slot(pix, "vec2f(gid.xy)", false)?;
-                return Ok(Matched { kind, in_ports: vec![pix], out_port: 0, out_ty: (false, w) });
+                return Ok(Matched {
+                    kind,
+                    in_ports: vec![pix],
+                    out_port: 0,
+                    out_ty: (false, w),
+                });
             }
         }
         // Число уровней пирамиды (SG15b).
         if name == "f32" && args.len() == 1 {
             if let Rhs::Call(n2, a2) = &args[0] {
-                if n2 == "textureNumLevels"
-                    && a2.len() == 1
-                    && a2[0].render() == "g_depth_pyramid"
+                if n2 == "textureNumLevels" && a2.len() == 1 && a2[0].render() == "g_depth_pyramid"
                 {
                     return Ok(Matched {
                         kind: SgNodeKind::TextureLevels,
@@ -1629,7 +2203,12 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             in_ports.push(im.bind_slot(a, "0.0", false)?);
         }
         let _ = names;
-        return Ok(Matched { kind, in_ports, out_port: 0, out_ty: (false, w) });
+        return Ok(Matched {
+            kind,
+            in_ports,
+            out_port: 0,
+            out_ty: (false, w),
+        });
     }
     // SampleNormal (точная форма).
     if let Rhs::Call(name, args) = r {
@@ -1660,7 +2239,11 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             }
             let x = im.bind_slot(&args[0], "false", true)?;
             return Ok(Matched {
-                kind: if name == "any" { SgNodeKind::Any } else { SgNodeKind::All },
+                kind: if name == "any" {
+                    SgNodeKind::Any
+                } else {
+                    SgNodeKind::All
+                },
                 in_ports: vec![x],
                 out_port: 0,
                 out_ty: (true, 1),
@@ -1671,7 +2254,9 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
         if name == "sg_param_x" && args.len() == 1 {
             if let Rhs::Lit(slot) = &args[0] {
                 return Ok(Matched {
-                    kind: SgNodeKind::ParamScalar { name: param_name(slot) },
+                    kind: SgNodeKind::ParamScalar {
+                        name: param_name(slot),
+                    },
                     in_ports: Vec::new(),
                     out_port: 0,
                     out_ty: (false, 1),
@@ -1681,7 +2266,9 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
         if name == "sg_param_rgb" && args.len() == 1 {
             if let Rhs::Lit(slot) = &args[0] {
                 return Ok(Matched {
-                    kind: SgNodeKind::ParamColor { name: param_name(slot) },
+                    kind: SgNodeKind::ParamColor {
+                        name: param_name(slot),
+                    },
                     in_ports: Vec::new(),
                     out_port: 0,
                     out_ty: (false, 3),
@@ -1790,7 +2377,10 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                     in_ports.push(bound);
                 }
                 let out_ty = if poly {
-                    if matches!(k, SgNodeKind::Dot | SgNodeKind::Distance | SgNodeKind::Length) {
+                    if matches!(
+                        k,
+                        SgNodeKind::Dot | SgNodeKind::Distance | SgNodeKind::Length
+                    ) {
                         (false, 1)
                     } else {
                         dom
@@ -1823,6 +2413,10 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                     out_ty,
                 });
             }
+        }
+        // Вызов функции (SG19): единственный выход — сразу let sg{id}_0.
+        if let Some(base) = name.strip_prefix("sg_fn_") {
+            return im.fn_call_matched(base, &args, 0, None);
         }
         return im.err(r.render());
     }
@@ -1892,7 +2486,11 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             let pa = im.bind_slot(unwrap_to(a, dom.1, true), "true", true)?;
             let pb = im.bind_slot(unwrap_to(b, dom.1, true), "true", true)?;
             return Ok(Matched {
-                kind: if op == "&&" { SgNodeKind::And } else { SgNodeKind::Or },
+                kind: if op == "&&" {
+                    SgNodeKind::And
+                } else {
+                    SgNodeKind::Or
+                },
                 in_ports: vec![pa, pb],
                 out_port: 0,
                 out_ty: dom,
@@ -1908,7 +2506,12 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
         let dom = dom_of(im, &[a, b]);
         let pa = im.bind_slot(unwrap_to(a, dom.1, false), "0.0", false)?;
         let pb = im.bind_slot(unwrap_to(b, dom.1, false), "0.0", false)?;
-        return Ok(Matched { kind, in_ports: vec![pa, pb], out_port: 0, out_ty: dom });
+        return Ok(Matched {
+            kind,
+            in_ports: vec![pa, pb],
+            out_port: 0,
+            out_ty: dom,
+        });
     }
     if let Rhs::Not(x) = r {
         let t = im.slot_ty(x);
@@ -1925,23 +2528,33 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
 
 /// SampleNormal: normalize(pow(sample.rgb, vec3f(0.4545…)) * 2.0 − vec3f(1.0)).
 fn match_sample_normal(im: &mut BlockParse, arg: &Rhs) -> Result<Option<Matched>, SgImportError> {
-    let Rhs::Bin(op, a, b) = arg else { return Ok(None) };
+    let Rhs::Bin(op, a, b) = arg else {
+        return Ok(None);
+    };
     if op != "*" {
         return Ok(None);
     }
-    let Rhs::Bin(op2, c, d) = &**b else { return Ok(None) };
+    let Rhs::Bin(op2, c, d) = &**b else {
+        return Ok(None);
+    };
     if op2 != "-" || c.render() != "2.0" || d.render() != "vec3f(1.0)" {
         return Ok(None);
     }
-    let Rhs::Call(p, pa) = &**a else { return Ok(None) };
+    let Rhs::Call(p, pa) = &**a else {
+        return Ok(None);
+    };
     if p != "pow" || pa.len() != 2 || pa[1].render() != "vec3f(0.4545454545454545)" {
         return Ok(None);
     }
-    let Rhs::Comp(s, m) = &pa[0] else { return Ok(None) };
+    let Rhs::Comp(s, m) = &pa[0] else {
+        return Ok(None);
+    };
     if m != "rgb" {
         return Ok(None);
     }
-    let Rhs::Call(ts, ta) = &**s else { return Ok(None) };
+    let Rhs::Call(ts, ta) = &**s else {
+        return Ok(None);
+    };
     if ts != "textureSample" || ta.len() != 4 {
         return Ok(None);
     }
@@ -2092,13 +2705,18 @@ fn texture_family(
                     if let Rhs::Call(pn, pa) = &**p {
                         if pn == "sg_param_x" && pa.len() == 1 {
                             if let Rhs::Lit(slot) = &pa[0] {
-                                let kind =
-                                    SgNodeKind::ParamTexture { name: param_name(slot) };
+                                let kind = SgNodeKind::ParamTexture {
+                                    name: param_name(slot),
+                                };
                                 return Ok(Matched {
                                     kind,
                                     in_ports: vec![uv],
                                     out_port,
-                                    out_ty: if out_port == 0 { (false, 3) } else { (false, 1) },
+                                    out_ty: if out_port == 0 {
+                                        (false, 3)
+                                    } else {
+                                        (false, 1)
+                                    },
                                 });
                             }
                         }
@@ -2112,7 +2730,9 @@ fn texture_family(
         if layer_num == 0 {
             // Незапечённая ConstantTexture (белый слой 0) и BakedTexture{0}
             // дают один и тот же код — восстанавливаем сериализуемую.
-            SgNodeKind::ConstantTexture { path: String::new() }
+            SgNodeKind::ConstantTexture {
+                path: String::new(),
+            }
         } else {
             SgNodeKind::BakedTexture { layer: layer_num }
         }
@@ -2123,23 +2743,33 @@ fn texture_family(
         kind,
         in_ports: vec![uv],
         out_port,
-        out_ty: if out_port == 0 { (false, 3) } else { (false, 1) },
+        out_ty: if out_port == 0 {
+            (false, 3)
+        } else {
+            (false, 1)
+        },
     })
 }
 
 /// vec2i(X) внутри compute-textureLoad (SG15b): X или None.
 fn pixel_arg(load_args: &[Rhs]) -> Option<&Rhs> {
-    let Rhs::Ctor(ct, ca) = &load_args[1] else { return None };
+    let Rhs::Ctor(ct, ca) = &load_args[1] else {
+        return None;
+    };
     (ct == "vec2i" && ca.len() == 1).then(|| &ca[0])
 }
 
 /// Уровень мипа из textureLoad(g_depth_pyramid, vec2i(P), u32(max(L, 0.0))).
 fn pyramid_level(load_args: &[Rhs]) -> Option<Rhs> {
-    let Rhs::Call(n, a) = &load_args[2] else { return None };
+    let Rhs::Call(n, a) = &load_args[2] else {
+        return None;
+    };
     if n != "u32" || a.len() != 1 {
         return None;
     }
-    let Rhs::Call(n2, a2) = &a[0] else { return None };
+    let Rhs::Call(n2, a2) = &a[0] else {
+        return None;
+    };
     if n2 != "max" || a2.len() != 2 || a2[1].render() != "0.0" {
         return None;
     }
@@ -2157,15 +2787,21 @@ fn depth_load_uv(r: &Rhs) -> Option<Rhs> {
         },
         _ => return None,
     };
-    let Rhs::Ctor(ct, ca) = &load[1] else { return None };
+    let Rhs::Ctor(ct, ca) = &load[1] else {
+        return None;
+    };
     if ct != "vec2i" || ca.len() != 1 {
         return None;
     }
-    let Rhs::Bin(mop, uv, dims) = &ca[0] else { return None };
+    let Rhs::Bin(mop, uv, dims) = &ca[0] else {
+        return None;
+    };
     if mop != "*" {
         return None;
     }
-    let Rhs::Ctor(dt, da) = &**dims else { return None };
+    let Rhs::Ctor(dt, da) = &**dims else {
+        return None;
+    };
     if dt != "vec2f" || da.len() != 1 || da[0].render() != "textureDimensions(g_depth)" {
         return None;
     }
@@ -2178,8 +2814,11 @@ fn depth_load_uv(r: &Rhs) -> Option<Rhs> {
 fn fixed_out(k: &SgNodeKind) -> Ty {
     match k {
         SgNodeKind::Cross | SgNodeKind::Reflect => (false, 3),
-        SgNodeKind::WorldFromDepth | SgNodeKind::ViewFromDepth | SgNodeKind::SkyRadiance
-        | SgNodeKind::FresnelSchlickVec | SgNodeKind::Vignette => (false, 3),
+        SgNodeKind::WorldFromDepth
+        | SgNodeKind::ViewFromDepth
+        | SgNodeKind::SkyRadiance
+        | SgNodeKind::FresnelSchlickVec
+        | SgNodeKind::Vignette => (false, 3),
         _ => (false, 1),
     }
 }
@@ -2188,9 +2827,15 @@ fn fixed_out(k: &SgNodeKind) -> Ty {
 
 /// Строка-алиас свёрнутого StaticSwitch: `let sgA_0 = sgB_C;`.
 fn is_alias_line(l: &str) -> bool {
-    let Some(rest) = l.trim().strip_prefix("let ") else { return false };
-    let Some((lhs, rhs)) = rest.split_once(" = ") else { return false };
-    let Some(rhs) = rhs.strip_suffix(';') else { return false };
+    let Some(rest) = l.trim().strip_prefix("let ") else {
+        return false;
+    };
+    let Some((lhs, rhs)) = rest.split_once(" = ") else {
+        return false;
+    };
+    let Some(rhs) = rhs.strip_suffix(';') else {
+        return false;
+    };
     parse_sg_ref(lhs).is_some() && parse_sg_ref(rhs).is_some()
 }
 
@@ -2200,17 +2845,33 @@ fn normalize(s: &str) -> String {
         // Sidecar дефолтов пинов: у экспорта и регенерации он одинаков;
         // протухшие строки (узел удалён руками) не должны ронять импорт.
         .filter(|l| !l.trim_start().starts_with("// graphon-default:"))
-        .map(|l| if l.trim_start().starts_with("// Шейдер-граф") { "// SG" } else { l })
+        // Шапки графов и функций (SG19): имя/путь не структурны — при
+        // импорте путь вызова «fn:имя» отличается от реального .gsf.
+        .map(|l| {
+            let t = l.trim_start();
+            if t.starts_with("// Шейдер-граф")
+                || t.starts_with("// Функция ")
+                || t.starts_with("// Тело функции")
+            {
+                "// SG"
+            } else {
+                l
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn verify(kind: SgKind, g: &ShaderGraph, src: &str) -> Result<(), SgImportError> {
+fn verify(
+    kind: SgKind,
+    g: &ShaderGraph,
+    src: &str,
+    fns: &dyn shader_graph::SgFnSource,
+) -> Result<(), SgImportError> {
     let (tpl, _) = shader_graph::template_for(kind);
     // Регенерация экспортным путём (SG17a): импорт работает с кодом
     // «Экспорт в .wgsl», где константы-слоты инлайнятся литералами.
-    let regenerated =
-        shader_graph::fragment_source_export(tpl, g, &shader_graph::NoFnSource).map_err(|e| {
+    let regenerated = shader_graph::fragment_source_export(tpl, g, fns).map_err(|e| {
         SgImportError::Inconsistent {
             reason: format!("регенерация: {e}"),
         }
@@ -2219,24 +2880,40 @@ fn verify(kind: SgKind, g: &ShaderGraph, src: &str) -> Result<(), SgImportError>
     // а константные ноды (инлайнятся без let) в коде ids не оставляют —
     // их восстановленные id сдвигают порядок, не содержимое.
     let mut a: Vec<String> = normalize(src).lines().map(str::to_string).collect();
-    let mut b: Vec<String> = normalize(&regenerated).lines().map(str::to_string).collect();
+    let mut b: Vec<String> = normalize(&regenerated)
+        .lines()
+        .map(str::to_string)
+        .collect();
     a.sort();
     b.sort();
     if a != b {
-        let diff = a
-            .iter()
-            .zip(b.iter())
-            .find(|(x, y)| x != y)
-            .map_or(
-                format!("строк: {} ↔ {}", a.len(), b.len()),
-                |(x, y)| format!("«{x}» ↔ «{y}»"),
-            );
+        let pairs: Vec<String> = (0..3)
+            .filter_map(|i| {
+                let (x, y) = (a.get(i), b.get(i));
+                match (x, y) {
+                    (Some(x), Some(y)) if x != y => Some(format!("«{x}» ↔ «{y}»")),
+                    (Some(x), None) => Some(format!("лишняя в src: «{x}»")),
+                    (None, Some(y)) => Some(format!("нет в src: «{y}»")),
+                    _ => None,
+                }
+            })
+            .collect();
+        let diff = if pairs.is_empty() {
+            format!("строк: {} ↔ {}", a.len(), b.len())
+        } else {
+            pairs.join(" | ")
+        };
         return Err(SgImportError::Inconsistent { reason: diff });
     }
     Ok(())
 }
 
 // ─── Авто-раскладка ──────────────────────────────────────────────────────
+
+/// Слои по длиннейшему пути от источников: x = глубина, y = порядок в слое.
+pub fn shader_graph_layout(g: &mut ShaderGraph) {
+    layout(g)
+}
 
 /// Слои по длиннейшему пути от источников: x = глубина, y = порядок в слое.
 fn layout(g: &mut ShaderGraph) {
@@ -2320,7 +2997,12 @@ mod tests {
             defaults: Default::default(),
         };
         let e = |from_node: u64, from_port: u32, to_node: u64, to_port: u32| {
-            crate::shader_graph::SgEdge { from_node, from_port, to_node, to_port }
+            crate::shader_graph::SgEdge {
+                from_node,
+                from_port,
+                to_node,
+                to_port,
+            }
         };
         let g = crate::shader_graph::ShaderGraph {
             version: crate::shader_graph::SG_VERSION,
@@ -2345,7 +3027,12 @@ mod tests {
                 e(2, 0, 6, 1),
             ],
         };
-        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g, &shader_graph::NoFnSource).unwrap();
+        let src = fragment_source_export(
+            crate::shader_graph::MESH_WGSL,
+            &g,
+            &shader_graph::NoFnSource,
+        )
+        .unwrap();
         let back = wgsl_to_graph(&src).unwrap();
         let vout = back
             .nodes
@@ -2362,8 +3049,12 @@ mod tests {
             .iter()
             .any(|x| x.to_node == vout.id && x.to_port != 0));
         // Полная регенерация — то же множество строк, что у исходника.
-        let regenerated =
-            fragment_source_export(crate::shader_graph::MESH_WGSL, &back, &shader_graph::NoFnSource).unwrap();
+        let regenerated = fragment_source_export(
+            crate::shader_graph::MESH_WGSL,
+            &back,
+            &shader_graph::NoFnSource,
+        )
+        .unwrap();
         assert_eq!(
             sorted_norm(&src),
             sorted_norm(&regenerated),
@@ -2377,9 +3068,17 @@ mod tests {
     #[test]
     fn no_vertex_markers_no_vertex_output() {
         let g = crate::shader_graph::ShaderGraph::new_surface("без вершины");
-        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g, &shader_graph::NoFnSource).unwrap();
+        let src = fragment_source_export(
+            crate::shader_graph::MESH_WGSL,
+            &g,
+            &shader_graph::NoFnSource,
+        )
+        .unwrap();
         let back = wgsl_to_graph(&src).unwrap();
-        assert!(!back.nodes.iter().any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
+        assert!(!back
+            .nodes
+            .iter()
+            .any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
     }
 
     /// ГЛАВНЫЙ: round-trip всех ассетов репозитория — generate → import →
@@ -2407,9 +3106,12 @@ mod tests {
             let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
             let imported = match wgsl_to_graph(&src) {
                 Ok(g) => g,
-                Err(e) => panic!("{}: {e}
+                Err(e) => panic!(
+                    "{}: {e}
 --- wgsl ---
-{src}", path.display()),
+{src}",
+                    path.display()
+                ),
             };
             let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
             assert_eq!(
@@ -2467,9 +3169,11 @@ mod tests {
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         let imported = match wgsl_to_graph(&src) {
             Ok(g) => g,
-            Err(e) => panic!("{e}
+            Err(e) => panic!(
+                "{e}
 --- wgsl ---
-{src}"),
+{src}"
+            ),
         };
         let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
         assert_eq!(sorted_norm(&src), sorted_norm(&back));
@@ -2523,9 +3227,11 @@ mod tests {
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         let imported = match wgsl_to_graph(&src) {
             Ok(g) => g,
-            Err(e) => panic!("{e}
+            Err(e) => panic!(
+                "{e}
 --- wgsl ---
-{src}"),
+{src}"
+            ),
         };
         assert_eq!(imported.kind, SgKind::Compute);
         let kinds: Vec<String> = imported
@@ -2567,8 +3273,12 @@ mod tests {
 ";
         let src = tpl.replacen(
             crate::shader_graph::SG_BEGIN,
-            &format!("{}
-{}", crate::shader_graph::SG_BEGIN, block),
+            &format!(
+                "{}
+{}",
+                crate::shader_graph::SG_BEGIN,
+                block
+            ),
             1,
         );
         let err = wgsl_to_graph(&src).unwrap_err();
@@ -2582,7 +3292,12 @@ mod tests {
         SgNode::new(id, [x, y], kind)
     }
     fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
-        SgEdge { from_node, from_port, to_node, to_port }
+        SgEdge {
+            from_node,
+            from_port,
+            to_node,
+            to_port,
+        }
     }
 
     /// Цикл граф↔код сохраняет переопределения дефолтов пинов («Детали»):
@@ -2626,6 +3341,156 @@ mod tests {
         let src2 = fragment_source_export(tpl, &back, &shader_graph::NoFnSource).unwrap();
         assert_eq!(src2, src);
     }
+    // ── SG19: round-trip функций ─────────────────────────────────────────
+
+    /// .gsf «tint»: вход c (vec3f) × 2.0 → col (vec3f).
+    fn tint_fn() -> ShaderGraph {
+        let n = |id: u64, kind: SgNodeKind| crate::shader_graph::SgNode {
+            id,
+            pos: [0.0, 0.0],
+            kind,
+            defaults: Default::default(),
+        };
+        let e = |from_node: u64, from_port: u32, to_node: u64, to_port: u32| {
+            crate::shader_graph::SgEdge {
+                from_node,
+                from_port,
+                to_node,
+                to_port,
+            }
+        };
+        let pin = |name: &str, ty: &str| crate::shader_graph::SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: String::new(),
+        };
+        ShaderGraph {
+            version: shader_graph::SG_VERSION,
+            kind: SgKind::Function,
+            name: "tint".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(
+                    1,
+                    SgNodeKind::FunctionInput {
+                        name: "c".into(),
+                        ty: "vec3f".into(),
+                        default: "vec3f(1.0)".into(),
+                    },
+                ),
+                n(2, SgNodeKind::ConstantScalar { value: 2.0 }),
+                n(3, SgNodeKind::Multiply),
+                n(
+                    4,
+                    SgNodeKind::FunctionOutput {
+                        outputs: vec![pin("col", "vec3f")],
+                    },
+                ),
+            ],
+            edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 0)],
+        }
+    }
+
+    #[test]
+    fn sg19_function_roundtrip() {
+        use crate::shader_graph::{FnMap, SgFnPin};
+        let g_src = ShaderGraph {
+            version: shader_graph::SG_VERSION,
+            kind: SgKind::Surface,
+            name: "потребитель".into(),
+            params: Vec::new(),
+            nodes: vec![
+                crate::shader_graph::SgNode::new(10, [0.0, 0.0], SgNodeKind::WorldPos),
+                crate::shader_graph::SgNode::new(
+                    11,
+                    [0.0, 0.0],
+                    SgNodeKind::FunctionCall {
+                        name: "tint".into(),
+                        uid: 77,
+                        path: "shader_graphs/functions/tint.gsf".into(),
+                        args: vec![SgFnPin {
+                            name: "c".into(),
+                            ty: "vec3f".into(),
+                            default: "vec3f(1.0)".into(),
+                        }],
+                        rets: vec![SgFnPin {
+                            name: "col".into(),
+                            ty: "vec3f".into(),
+                            default: String::new(),
+                        }],
+                    },
+                ),
+                crate::shader_graph::SgNode::new(1, [0.0, 0.0], SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                crate::shader_graph::SgEdge {
+                    from_node: 10,
+                    from_port: 0,
+                    to_node: 11,
+                    to_port: 0,
+                },
+                crate::shader_graph::SgEdge {
+                    from_node: 11,
+                    from_port: 0,
+                    to_node: 1,
+                    to_port: 0,
+                },
+            ],
+        };
+        let mut map = FnMap(std::collections::HashMap::new());
+        map.0.insert(
+            (77, "shader_graphs/functions/tint.gsf".to_string()),
+            tint_fn(),
+        );
+        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g_src, &map).unwrap();
+        assert!(src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"));
+
+        // Импорт: вызов и тело функции восстанавливаются.
+        let (back, fns) = wgsl_to_graph_full(&src).unwrap();
+        assert_eq!(fns.len(), 1, "одно тело функции");
+        assert_eq!(fns[0].kind, SgKind::Function);
+        assert_eq!(fns[0].name, "tint");
+        assert!(fns[0].nodes.iter().any(|n| matches!(
+            n.kind,
+            SgNodeKind::FunctionInput { ref name, .. } if name == "c"
+        )));
+        let call = back
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::FunctionCall { .. }))
+            .expect("вызов функции восстановлен");
+        match &call.kind {
+            SgNodeKind::FunctionCall {
+                name,
+                uid,
+                path,
+                args,
+                rets,
+            } => {
+                assert_eq!(name, "tint");
+                assert_eq!(*uid, 0, "uid ставит прикладной слой");
+                assert_eq!(path, "fn:tint");
+                assert_eq!(args[0].name, "c");
+                assert_eq!(args[0].ty, "vec3f");
+                // Имя одиночного выхода в коде не живёт — при импорте «out».
+                assert_eq!(rets[0].name, "out");
+                assert_eq!(rets[0].ty, "vec3f");
+            }
+            _ => unreachable!(),
+        }
+        // Рёбра: WorldPos → вызов → альбедо выхода.
+        assert!(back
+            .edges
+            .iter()
+            .any(|e| e.from_node == 10 && e.to_node == call.id));
+        let out = back
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::SurfaceOutput))
+            .unwrap();
+        assert!(back
+            .edges
+            .iter()
+            .any(|e| e.from_node == call.id && e.to_node == out.id));
+    }
 }
-
-

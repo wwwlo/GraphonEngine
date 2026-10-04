@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::asset_ids::{self, MetaKind};
-use crate::scene::{GesDocument, GesHeader, GesKind, GesMaterial, GesMesh, GesNode, GesRef,
-    GesSettings, GesTransform, GES_VERSION, SceneData};
+use crate::scene::{
+    GesDocument, GesHeader, GesKind, GesMaterial, GesMesh, GesNode, GesRef, GesSettings,
+    GesTransform, SceneData, GES_VERSION,
+};
 
 /// Итог импорта: путь .gesp (rel от корня ассетов) и статистика.
 #[derive(Clone, Debug)]
@@ -74,7 +76,8 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
     } else {
         source.clone()
     };
-    let path_str = gltf_source.to_str()
+    let path_str = gltf_source
+        .to_str()
         .ok_or_else(|| format!("импорт сцены {rel}: путь не UTF-8"))?;
     let document = gltf::Gltf::open(path_str)
         .map(|g| g.document)
@@ -119,13 +122,15 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "сцена".to_string());
     let doc = GesDocument {
-        scene: GesHeader { version: GES_VERSION, name: name.clone() },
+        scene: GesHeader {
+            version: GES_VERSION,
+            name: name.clone(),
+        },
         settings: template_settings(),
         nodes: roots,
     };
     // Круг через SceneData: валидация формата + канонический писатель.
-    let parsed = SceneData::from_ges(doc, reg)
-        .map_err(|e| format!("импорт сцены {rel}: {e}"))?;
+    let parsed = SceneData::from_ges(doc, reg).map_err(|e| format!("импорт сцены {rel}: {e}"))?;
     let gesp = source.with_extension("gesp");
     parsed
         .save_ges(gesp.to_str().unwrap_or_default(), Some(reg))
@@ -133,7 +138,10 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
     if asset_ids::ensure_uid(&gesp, MetaKind::Prefab).is_none() {
         log::warn!("импорт сцены {rel}: .meta префаба не записан");
     }
-    let gesp_rel = match source.with_extension("gesp").strip_prefix(asset_ids::ASSETS_ROOT) {
+    let gesp_rel = match source
+        .with_extension("gesp")
+        .strip_prefix(asset_ids::ASSETS_ROOT)
+    {
         Ok(p) => p.to_string_lossy().replace('\\', "/"),
         Err(_) => format!("{name}.gesp"),
     };
@@ -170,7 +178,11 @@ impl Builder {
         // Кватернион → канонический Эйлер YXZ движка (этап 19).
         let (ey, ex, ez) = glam::Quat::from_array(r).to_euler(glam::EulerRot::YXZ);
         let transform = GesTransform {
-            pos: [crate::scene::trim_zero(t[0]), crate::scene::trim_zero(t[1]), crate::scene::trim_zero(t[2])],
+            pos: [
+                crate::scene::trim_zero(t[0]),
+                crate::scene::trim_zero(t[1]),
+                crate::scene::trim_zero(t[2]),
+            ],
             rot_x: crate::scene::trim_zero(ex),
             rot_y: crate::scene::trim_zero(ey),
             rot_z: crate::scene::trim_zero(ez),
@@ -299,7 +311,11 @@ impl Builder {
 /// основа патчей инстансов (структура файла не меняется — id не меняются).
 fn node_id(node_index: usize) -> u64 {
     let h = asset_ids::fnv1a(format!("gltf-node:{node_index}").as_bytes());
-    if h == 0 { 1 } else { h }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
 }
 
 /// PBR-факторы материала первого примитива (этап 18c) → материал ноды.
@@ -417,19 +433,33 @@ mod tests {
             assert_eq!(info.groups, 2, "оба пустых узла стали group-нодами");
 
             // Файл читается движком: структура и материалы на месте.
-            let doc_src =
-                std::fs::read_to_string(t.0.join("assets/meshes/hier.gesp")).unwrap();
-            let scene =
-                SceneData::from_ges_str(&doc_src, &reg).expect("шаблон читается SceneData");
+            let doc_src = std::fs::read_to_string(t.0.join("assets/meshes/hier.gesp")).unwrap();
+            let scene = SceneData::from_ges_str(&doc_src, &reg).expect("шаблон читается SceneData");
             assert_eq!(scene.objects.len(), 2);
             // Пустышки: корень с поворотом 90° вокруг Y, середина с +10 по X.
             assert_eq!(scene.groups.len(), 2);
-            let root = scene.groups.iter().find(|g| g.name == "Корень").expect("группа");
-            assert!((root.rot_y - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "{}", root.rot_y);
-            let mid = scene.groups.iter().find(|g| g.name == "Пустой").expect("группа");
+            let root = scene
+                .groups
+                .iter()
+                .find(|g| g.name == "Корень")
+                .expect("группа");
+            assert!(
+                (root.rot_y - std::f32::consts::FRAC_PI_2).abs() < 1e-4,
+                "{}",
+                root.rot_y
+            );
+            let mid = scene
+                .groups
+                .iter()
+                .find(|g| g.name == "Пустой")
+                .expect("группа");
             assert_eq!(mid.parent, Some(root.id), "вложенность = иерархия");
             assert!((mid.pos[0] - 10.0).abs() < 1e-5);
-            let red = scene.objects.iter().find(|o| o.name == "Красный").expect("нода");
+            let red = scene
+                .objects
+                .iter()
+                .find(|o| o.name == "Красный")
+                .expect("нода");
             // Локали пишутся 1:1 (композицию сделает иерархия при спавне).
             assert_eq!(red.pos, [1.0, 2.0, 3.0]);
             assert!((red.scale[0] - 2.0).abs() < 1e-5);
@@ -442,8 +472,15 @@ mod tests {
             // Вторая меш-нода: примитив без материала — дефолт движка
             // (metalness 0, а не glTF-дефолт 1.0), имя и ссылка от своего
             // меша.
-            let gray = scene.objects.iter().find(|o| o.name == "Серый").expect("нода 2");
-            assert_eq!(gray.material.metalness, 0.0, "без материала — дефолт движка");
+            let gray = scene
+                .objects
+                .iter()
+                .find(|o| o.name == "Серый")
+                .expect("нода 2");
+            assert_eq!(
+                gray.material.metalness, 0.0,
+                "без материала — дефолт движка"
+            );
             assert_eq!(gray.material.albedo, [1.0, 1.0, 1.0]);
             assert!(!gray.transparent);
             assert_eq!(gray.mesh, "file:meshes/hier.gltf#Bare");
@@ -452,12 +489,19 @@ mod tests {
             // перескана (в UI его делает rescan_assets после импорта).
             assert!(reg.uid_of("meshes/hier.gltf").is_some(), "source в реестре");
             let reg2 = AssetRegistry::scan(Path::new("assets"));
-            assert!(reg2.uid_of("meshes/hier.gesp").is_some(), "gesp получил .meta/uid");
+            assert!(
+                reg2.uid_of("meshes/hier.gesp").is_some(),
+                "gesp получил .meta/uid"
+            );
 
             // Повторный импорт: перезапись без дублей файлов.
-            let before: Vec<_> = std::fs::read_dir(t.0.join("assets/meshes")).unwrap().collect();
+            let before: Vec<_> = std::fs::read_dir(t.0.join("assets/meshes"))
+                .unwrap()
+                .collect();
             import_as_prefab("meshes/hier.gltf", &reg).expect("реимпорт");
-            let after: Vec<_> = std::fs::read_dir(t.0.join("assets/meshes")).unwrap().collect();
+            let after: Vec<_> = std::fs::read_dir(t.0.join("assets/meshes"))
+                .unwrap()
+                .collect();
             assert_eq!(before.len(), after.len(), "реимпорт не плодит файлов");
         });
     }
@@ -475,21 +519,32 @@ mod tests {
         with_cwd(&t.0, || {
             let reg = AssetRegistry::scan(Path::new("assets"));
             import_as_prefab("meshes/tilt.gltf", &reg).expect("импорт");
-            let doc_src =
-                std::fs::read_to_string(t.0.join("assets/meshes/tilt.gesp")).unwrap();
+            let doc_src = std::fs::read_to_string(t.0.join("assets/meshes/tilt.gesp")).unwrap();
             let scene = SceneData::from_ges_str(&doc_src, &reg).expect("читается");
             // Наклон корня (Rx 90°) живёт в group-ноде: эйлер X = ±π/2.
-            let root = scene.groups.iter().find(|g| g.name == "Корень").expect("группа");
+            let root = scene
+                .groups
+                .iter()
+                .find(|g| g.name == "Корень")
+                .expect("группа");
             assert!(
                 ((root.rot_x.abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-4),
                 "rot_x {}",
                 root.rot_x
             );
             // Локали меш-нод — чистый glTF-TRS без композиции.
-            let red = scene.objects.iter().find(|o| o.name == "Красный").expect("нода");
+            let red = scene
+                .objects
+                .iter()
+                .find(|o| o.name == "Красный")
+                .expect("нода");
             assert_eq!(red.pos, [1.0, 2.0, 3.0]);
             assert_eq!(red.rot_x, 0.0);
-            let gray = scene.objects.iter().find(|o| o.name == "Серый").expect("нода");
+            let gray = scene
+                .objects
+                .iter()
+                .find(|o| o.name == "Серый")
+                .expect("нода");
             assert_eq!(gray.pos, [0.0, 0.0, 0.0]);
         });
     }
@@ -537,7 +592,8 @@ mod tests {
             );
         let t = TempAssets::new("tex", "textured.gltf", body.as_bytes());
         with_cwd(&t.0, || {
-            let _mats = crate::gltf::mesh_materials(Path::new("assets/meshes/textured.gltf"), "tex");
+            let _mats =
+                crate::gltf::mesh_materials(Path::new("assets/meshes/textured.gltf"), "tex");
             let reg = AssetRegistry::scan(Path::new("assets"));
             import_as_prefab("meshes/textured.gltf", &reg).expect("импорт");
             let png = t.0.join("assets/textures/textured/texture_0.png");
@@ -545,11 +601,16 @@ mod tests {
             // PNG появился после первого скана — реестр перечитывают (как UI
             // после импорта).
             let reg = AssetRegistry::scan(Path::new("assets"));
-            let uid = reg.uid_of("textures/textured/texture_0.png").expect("uid PNG");
-            let doc_src =
-                std::fs::read_to_string(t.0.join("assets/meshes/textured.gesp")).unwrap();
+            let uid = reg
+                .uid_of("textures/textured/texture_0.png")
+                .expect("uid PNG");
+            let doc_src = std::fs::read_to_string(t.0.join("assets/meshes/textured.gesp")).unwrap();
             let scene = SceneData::from_ges_str(&doc_src, &reg).expect("шаблон читается");
-            let red = scene.objects.iter().find(|o| o.name == "Красный").expect("нода");
+            let red = scene
+                .objects
+                .iter()
+                .find(|o| o.name == "Красный")
+                .expect("нода");
             assert_eq!(
                 red.material.texture.as_deref(),
                 Some("assets/textures/textured/texture_0.png"),
@@ -606,8 +667,7 @@ mod tests {
         );
         let src = graphon_render::shader_graph::fragment_source(tpl, Some(&g)).unwrap();
 
-        let root =
-            std::env::temp_dir().join(format!("ge_import_wgsl_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ge_import_wgsl_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("assets").join("shader_graphs")).unwrap();
         std::fs::write(
@@ -625,15 +685,14 @@ mod tests {
         with_cwd(&t.0, || {
             let gsg_rel = import_wgsl_as_graph("shader_graphs/gen.wgsl").expect("импорт");
             assert_eq!(gsg_rel, "shader_graphs/gen.gsg");
-            let text =
-                std::fs::read_to_string(Path::new("assets").join(&gsg_rel)).unwrap();
+            let text = std::fs::read_to_string(Path::new("assets").join(&gsg_rel)).unwrap();
             let back = graphon_render::shader_graph::ShaderGraph::from_gsg_str(&text)
                 .expect("канонический .gsg");
-            assert_eq!(
-                back.kind,
-                graphon_render::shader_graph::SgKind::Surface
+            assert_eq!(back.kind, graphon_render::shader_graph::SgKind::Surface);
+            assert!(
+                Path::new("assets/shader_graphs/gen.gsg.meta").is_file(),
+                ".meta записан"
             );
-            assert!(Path::new("assets/shader_graphs/gen.gsg.meta").is_file(), ".meta записан");
             // Вотчер: существующий — перегенерируется.
             assert!(regen_wgsl_graph_if_exists("shader_graphs/gen.wgsl").is_some());
             // Неимпортированный — графов не плодит.
@@ -646,7 +705,6 @@ mod tests {
             assert!(!Path::new("assets/shader_graphs/raw.gsg").exists());
         });
     }
-
 }
 
 /// «Импорт как граф» (SG14a/b): .wgsl, порождённый кодогеном шейдер-графов,
@@ -657,10 +715,27 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
     if !source.is_file() {
         return Err(format!("импорт графа {rel}: файла нет"));
     }
-    let text = std::fs::read_to_string(&source)
+    let text = std::fs::read_to_string(&source).map_err(|e| format!("импорт графа {rel}: {e}"))?;
+    let (mut graph, fn_graphs) = graphon_render::shader_graph_import::wgsl_to_graph_full(&text)
         .map_err(|e| format!("импорт графа {rel}: {e}"))?;
-    let graph = graphon_render::shader_graph_import::wgsl_to_graph(&text)
-        .map_err(|e| format!("импорт графа {rel}: {e}"))?;
+    // Функции (SG19): каждое тело — .gsf в shader_graphs/functions/;
+    // существующая библиотека ищется по имени графа, отсутствующая
+    // создаётся. Пины вызовов переписываются на реальные (uid, путь).
+    let fn_paths = linkup_functions(&fn_graphs)?;
+    for node in &mut graph.nodes {
+        if let graphon_render::shader_graph::SgNodeKind::FunctionCall {
+            name, uid, path, ..
+        } = &mut node.kind
+        {
+            let placeholder = format!("fn:{name}");
+            if path == &placeholder {
+                if let Some((u, p)) = fn_paths.get(name.as_str()) {
+                    *uid = *u;
+                    *path = p.clone();
+                }
+            }
+        }
+    }
     let canonical = graph
         .to_gsg_string()
         .map_err(|e| format!("импорт графа {rel}: {e}"))?;
@@ -676,10 +751,79 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
     Ok(gsg_rel)
 }
 
+/// Библиотека функций (SG19): «сначала ищи — потом создавай». Каждое тело
+/// из импортируемого кода ищется в `shader_graphs/functions/*.gsf` по имени
+/// графа (совпадение имени = та же функция); не нашлось — создаётся
+/// `<имя>.gsf` (+.meta). Возвращает имя → (uid, rel-путь).
+fn linkup_functions(
+    fn_graphs: &[graphon_render::ShaderGraph],
+) -> Result<std::collections::BTreeMap<String, (u64, String)>, String> {
+    use graphon_render::shader_graph::SgKind;
+    let root = Path::new(asset_ids::ASSETS_ROOT);
+    let dir = root.join("shader_graphs/functions");
+    // Индекс существующей библиотеки: имя графа → (uid, rel).
+    let mut library: std::collections::BTreeMap<String, (u64, String)> =
+        std::collections::BTreeMap::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("gsf") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(g) = graphon_render::ShaderGraph::from_gsg_str(&text) else {
+                continue;
+            };
+            if g.kind != SgKind::Function {
+                continue;
+            }
+            let uid = asset_ids::ensure_uid(&p, MetaKind::ShaderFunction).unwrap_or(0);
+            let rel = p
+                .strip_prefix(root)
+                .map(|x| x.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            library.insert(g.name.clone(), (uid, rel));
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for g in fn_graphs {
+        if let Some(hit) = library.get(&g.name) {
+            out.insert(g.name.clone(), hit.clone());
+            continue;
+        }
+        // Свободное имя файла (коллизия файла без совпадения имени графа).
+        let mut file_rel = format!("shader_graphs/functions/{}.gsf", g.name);
+        let mut path = root.join(&file_rel);
+        let mut i = 1;
+        while path.exists() {
+            file_rel = format!("shader_graphs/functions/{}_{}.gsf", g.name, i);
+            path = root.join(&file_rel);
+            i += 1;
+        }
+        let canonical = g
+            .to_gsg_string()
+            .map_err(|e| format!("функция «{}»: {e}", g.name))?;
+        std::fs::create_dir_all(root.join("shader_graphs/functions"))
+            .map_err(|e| format!("папка функций: {e}"))?;
+        std::fs::write(&path, canonical).map_err(|e| format!("запись {}: {e}", file_rel))?;
+        let uid = asset_ids::ensure_uid(&path, MetaKind::ShaderFunction)
+            .ok_or_else(|| format!("{}: .meta не записан", file_rel))?;
+        log::info!("создана функция {file_rel} (uid {uid})");
+        let hit = (uid, file_rel.clone());
+        library.insert(g.name.clone(), hit.clone());
+        out.insert(g.name.clone(), hit);
+    }
+    Ok(out)
+}
+
 /// Вотчер (SG14b): правка .wgsl перегенерирует соседний .gsg — но только
 /// если импорт уже делался (иначе чужие .wgsl в assets/ не плодят графы).
 pub fn regen_wgsl_graph_if_exists(rel: &str) -> Option<String> {
-    let gsg = Path::new(asset_ids::ASSETS_ROOT).join(rel).with_extension("gsg");
+    let gsg = Path::new(asset_ids::ASSETS_ROOT)
+        .join(rel)
+        .with_extension("gsg");
     if gsg.is_file() {
         import_wgsl_as_graph(rel).ok()
     } else {

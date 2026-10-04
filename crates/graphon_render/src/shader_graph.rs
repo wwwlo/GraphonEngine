@@ -377,6 +377,11 @@ impl SgFnPin {
 }
 
 /// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
+pub fn sg_type_of_wgsl_public(ty: &str) -> SgType {
+    sg_type_of_wgsl(ty)
+}
+
+/// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
 pub(crate) fn sg_type_of_wgsl(ty: &str) -> SgType {
     match ty {
         "f32" | "i32" | "u32" | "abstract-float" => SgType::Scalar,
@@ -392,6 +397,11 @@ pub(crate) fn sg_type_of_wgsl(ty: &str) -> SgType {
 }
 
 /// Нулевое WGSL-выражение типа — дефолт непоключённого пина.
+/// Нулевое WGSL-выражение типа — публичная обёртка (импортёр .gsf).
+pub fn zero_expr_public(t: SgType) -> String {
+    zero_expr(t)
+}
+
 pub(crate) fn zero_expr(t: SgType) -> String {
     match t {
         SgType::Scalar => "0.0".into(),
