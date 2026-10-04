@@ -110,6 +110,17 @@ pub struct DirectionalSnapshot {
     pub intensity: f32,
 }
 
+/// Прожектор (этап 36): ось конуса и углы. `dir` — единичное направление
+/// света (куда светит), уже посчитано на CPU из yaw/pitch.
+#[derive(Clone, Copy, Debug)]
+pub struct SpotSnapshot {
+    pub dir: Vec3,
+    /// Внешний угол раствора (полный), градусы.
+    pub angle_deg: f32,
+    /// Мягкость кромки 0..1 (внутренний конус = внешний × (1 − soft)).
+    pub softness: f32,
+}
+
 /// Данные одного точечного источника.
 #[derive(Clone, Copy, Debug)]
 pub struct LightSnapshot {
@@ -117,6 +128,8 @@ pub struct LightSnapshot {
     /// Цвет, уже умноженный на интенсивность.
     pub color: Vec3,
     pub radius: f32,
+    /// Прожектор (этап 36); None — всенаправленный точечный.
+    pub spot: Option<SpotSnapshot>,
 }
 
 /// Параметры пост-стека (каталог Beautify 3): единый uniform-буфер PostParams

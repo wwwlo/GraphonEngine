@@ -188,6 +188,12 @@ impl SceneData {
                 intensity: l.intensity,
                 radius: l.radius,
                 pulse: 1.0,
+                spot: l.spot.map(|s| crate::world::SpotParams {
+                    yaw: s.yaw,
+                    pitch: s.pitch,
+                    angle_deg: s.angle,
+                    softness: s.soft,
+                }),
             })
             .collect()
     }
@@ -596,6 +602,12 @@ pub(crate) fn author_light(l: &PointLight) -> SceneLight {
         color: trim_zero3([l.color.x, l.color.y, l.color.z]),
         intensity: trim_zero(l.intensity),
         radius: trim_zero(l.radius),
+        spot: l.spot.map(|s| SceneSpot {
+            yaw: trim_zero(s.yaw),
+            pitch: trim_zero(s.pitch),
+            angle: trim_zero(s.angle_deg),
+            soft: trim_zero(s.softness),
+        }),
     }
 }
 

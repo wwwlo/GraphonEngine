@@ -231,6 +231,18 @@ pub struct SceneLight {
     pub color: [f32; 3],
     pub intensity: f32,
     pub radius: f32,
+    /// Прожектор (этап 36); None — всенаправленный точечный.
+    pub spot: Option<SceneSpot>,
+}
+
+/// Параметры прожектора сцены (мировое зеркало — world::SpotParams): углы
+/// в конвенции солнца; внутренний конус = угол × (1 − soft).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneSpot {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub angle: f32,
+    pub soft: f32,
 }
 
 /// Солнце. `dir` — от сцены К солнцу, нормализуется при сборке мира.
@@ -672,6 +684,23 @@ pub struct GesLight {
     pub intensity: f32,
     #[serde(default = "default_one")]
     pub radius: f32,
+    /// Прожектор (этап 36); отсутствует у всенаправленных точечных.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot: Option<GesSpot>,
+}
+
+/// Раздел `spot:` свет-ноды: углы конуса в конвенции солнца. Дефолты
+/// соответствуют world::SpotParams::default() (вниз, 30°, мягкость 0.5).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct GesSpot {
+    #[serde(default)]
+    pub yaw: f32,
+    #[serde(default = "default_minus_ninety")]
+    pub pitch: f32,
+    #[serde(default = "default_spot_angle")]
+    pub angle: f32,
+    #[serde(default = "default_spot_soft")]
+    pub soft: f32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -901,6 +930,21 @@ pub(crate) fn default_ior() -> f32 {
     1.5
 }
 
+/// Прожектор (GesSpot): ось по умолчанию — строго вниз.
+pub(crate) fn default_minus_ninety() -> f32 {
+    -90.0
+}
+
+/// Прожектор (GesSpot): внешний угол 30°, мягкость кромки 0.5 — как
+/// world::SpotParams::default().
+pub(crate) fn default_spot_angle() -> f32 {
+    30.0
+}
+
+pub(crate) fn default_spot_soft() -> f32 {
+    0.5
+}
+
 /// serde-дефолты обязательных-было полей: material.albedo, light, decal —
 /// значения те же, что у Default типов (fallback «раздела нет»). Частично
 /// записанный раздел больше не отвергает весь файл.
@@ -999,7 +1043,7 @@ impl Default for GesMesh {
 
 impl Default for GesLight {
     fn default() -> Self {
-        Self { color: [1.0; 3], intensity: 1.0, radius: 1.0 }
+        Self { color: [1.0; 3], intensity: 1.0, radius: 1.0, spot: None }
     }
 }
 

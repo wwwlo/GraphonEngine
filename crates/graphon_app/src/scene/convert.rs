@@ -383,7 +383,17 @@ impl SceneData {
                     GesKind::Light,
                     GesTransform { pos: trim_zero3(l.pos), ..Default::default() },
                 );
-                node.light = Some(GesLight { color: l.color, intensity: l.intensity, radius: l.radius });
+                node.light = Some(GesLight {
+                    color: l.color,
+                    intensity: l.intensity,
+                    radius: l.radius,
+                    spot: l.spot.map(|s| GesSpot {
+                        yaw: trim_zero(s.yaw),
+                        pitch: trim_zero(s.pitch),
+                        angle: trim_zero(s.angle),
+                        soft: trim_zero(s.soft),
+                    }),
+                });
                 nodes.push(node);
         }
         for d in &self.decals {
@@ -895,6 +905,12 @@ pub(crate) fn walk_nodes(
                     color: l.color,
                     intensity: l.intensity,
                     radius: l.radius,
+                    spot: l.spot.map(|s| SceneSpot {
+                        yaw: s.yaw,
+                        pitch: s.pitch,
+                        angle: s.angle,
+                        soft: s.soft,
+                    }),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
             }
@@ -1177,6 +1193,18 @@ impl SceneData {
                 "light.color" => if let Some(v) = as_f3(value) { l.color = v },
                 "light.intensity" => if let Some(v) = as_f32(value) { l.intensity = v },
                 "light.radius" => if let Some(v) = as_f32(value) { l.radius = v },
+                "light.spot" => {
+                    // Весь прожектор одним свойством: map {yaw,pitch,angle,soft}
+                    // → Some, null → None (прожектор снят инстансом префаба).
+                    if value.is_null() {
+                        l.spot = None;
+                    } else {
+                        match serde_yaml_ng::from_value::<SceneSpot>(value.clone()) {
+                            Ok(s) => l.spot = Some(s),
+                            Err(e) => log::warn!("патч light.spot: {e}"),
+                        }
+                    }
+                }
                 _ => log::warn!("патч: неизвестное свойство света «{prop}» (id {id})"),
             }
             return;

@@ -123,6 +123,14 @@ pub(crate) fn diff_light(t: &SceneLight, c: &SceneLight) -> Vec<(String, Value)>
     if t.radius != c.radius {
         d.push(("light.radius".to_string(), v_f32(c.radius)));
     }
+    if t.spot != c.spot {
+        // Прожектор целиком: map или null (снят).
+        let value = match c.spot {
+            Some(s) => serde_yaml_ng::to_value(s).unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        d.push(("light.spot".to_string(), value));
+    }
     d
 }
 

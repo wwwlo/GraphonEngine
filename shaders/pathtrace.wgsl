@@ -282,7 +282,8 @@ fn direct_light(hit: PtHit, surface: vec3f) -> vec3f {
         if (!proxy_visible(shadow_origin, l, dist)) {
             continue;
         }
-        result += (hit.albedo / PI) * ndotl * pl.color.rgb * point_light_falloff(dist, r);
+        result += (hit.albedo / PI) * ndotl * pl.color.rgb
+            * point_light_falloff(dist, r) * spot_factor(pl, l);
     }
 
     // Полусферный ambient — константы эталона pathtrace.rs (не frame:

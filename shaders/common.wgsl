@@ -44,6 +44,8 @@ struct Frame {
 struct PointLight {
     pos_radius: vec4f,  // xyz позиция, w радиус
     color: vec4f,       // rgb = цвет × интенсивность
+    dir_kind: vec4f,    // xyz ось конуса (прожектор), w = 0 точечный / 1 прожектор
+    cone: vec4f,        // x = cos(внешнего), y = cos(внутреннего), zw резерв
 }
 
 // Параметры пост-стека (Beautify-каталог): единый буфер всех пост-пассов
@@ -201,6 +203,19 @@ fn cascade_split_near(k: u32) -> f32 {
 fn point_light_falloff(dist: f32, radius: f32) -> f32 {
     let x = 1.0 - (dist / radius) * (dist / radius);
     return x * x;
+}
+
+// Угловой фактор прожектора (этап 36): 1 внутри внутреннего конуса, плавный
+// спад к кромке внешнего; точечный (dir_kind.w = 0) не ослабляется.
+// l — единичное направление К свету; cone.y страхуется от вырождения
+// smoothstep (CPU уже гарантирует cos(внутреннего) > cos(внешнего)).
+fn spot_factor(pl: PointLight, l: vec3f) -> f32 {
+    if (pl.dir_kind.w < 0.5) {
+        return 1.0;
+    }
+    let cd = dot(normalize(pl.dir_kind.xyz), l);
+    let inner = max(pl.cone.y, pl.cone.x + 1e-5);
+    return smoothstep(pl.cone.x, inner, cd);
 }
 
 // Френель Шлика.

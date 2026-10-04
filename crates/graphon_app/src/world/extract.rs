@@ -283,6 +283,11 @@ impl World {
                     // прежнему (raw×intensity)×GAIN.)
                     color: (l.color * l.intensity) * (l.pulse * POINT_LIGHT_GAIN),
                     radius: l.radius * POINT_LIGHT_RADIUS_GAIN,
+                    spot: l.spot.map(|s| SpotSnapshot {
+                        dir: s.dir(),
+                        angle_deg: s.angle_deg,
+                        softness: s.softness,
+                    }),
                 })
                 .collect(),
             debug_view: self.debug_view,

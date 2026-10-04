@@ -31,8 +31,9 @@ use bgl_specs::*;
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post + shadows.
 pub const FRAME_UNIFORM_SIZE: u64 = 800;
-/// Uniform-массив точечного света: 32 × { vec4 pos_radius, vec4 color }.
-pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 32) as u64;
+/// Uniform-массив точечного света (этап 36):
+/// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
+pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
 /// Параметры пост-стека (Beautify-каталог): 14 × vec4 (PostParams в
 /// shaders/composite.wgsl, сборка — build_post_params в stage.rs).
 pub const POST_PARAMS_SIZE: u64 = 224;

@@ -5,6 +5,19 @@
 
 use super::*;
 
+/// Ось конуса прожектора шаблона в пространстве инстанса: направление
+/// поворачивается линейной частью TRS (масштаб уходит нормализацией),
+/// углы/мягкость переносятся как есть (этап 36).
+fn compose_template_spot(spot: Option<crate::scene::SceneSpot>, instance_trs: Mat4) -> Option<SpotParams> {
+    let s = spot?;
+    let template_dir =
+        SpotParams { yaw: s.yaw, pitch: s.pitch, angle_deg: s.angle, softness: s.soft }.dir();
+    let mut params = SpotParams::from_dir(instance_trs.transform_vector3(template_dir));
+    params.angle_deg = s.angle;
+    params.softness = s.soft;
+    Some(params)
+}
+
 impl World {
     /// Спавн инстанса по ссылке из файла сцены: резолв пути через реестр,
     /// загрузка .gesp, спавн шаблона с патчами. instance_id = 0 — свежий
@@ -180,7 +193,8 @@ impl World {
             }
         };
         // Свет: позиция композируется с инстансом (шаблонная — уже с
-        // предками шаблона, см. from_ges).
+        // предками шаблона, см. from_ges); ось конуса прожектора
+        // поворачивается линейной частью инстанса (этап 36).
         for l in &content.lights {
             self.lights.push(PointLight {
                 id: id_map[&l.id],
@@ -190,6 +204,7 @@ impl World {
                 intensity: l.intensity,
                 radius: l.radius,
                 pulse: 1.0,
+                spot: compose_template_spot(l.spot, instance_trs),
             });
         }
         for d in &content.decals {
@@ -701,6 +716,7 @@ impl World {
                 intensity: t.intensity,
                 radius: t.radius,
                 pulse: 1.0,
+                spot: compose_template_spot(t.spot, itr),
             }));
         }
         if let Some(t) = inst.template.decals.iter().find(|d| d.id == link.template_id) {

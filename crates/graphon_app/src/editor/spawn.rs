@@ -108,18 +108,40 @@ impl EditorSession {
     }
 
     /// Создать точечный огонь (этап 24c) в точке прицела, 1.8 м над землёй.
+    /// `spot: Some` даёт прожектор (этап 36) — ось по умолчанию вниз.
     /// Одна undo-команда ([`Command::LightAdd`]).
     pub fn add_light(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_light_kind(world, at_px, None);
+    }
+
+    /// Вариант [`Self::add_light`] с типом источника (прожектор — с
+    /// дефолтными углами конуса).
+    pub fn add_spot_light(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_light_kind(world, at_px, Some(SpotParams::default()));
+    }
+
+    fn add_light_kind(
+        &mut self,
+        world: &mut World,
+        at_px: (f32, f32),
+        spot: Option<SpotParams>,
+    ) {
         let pos = Self::ground_target(world, at_px, self.browser.win_px) + Vec3::Y * 1.8;
         self.spawned += 1;
+        let name = if spot.is_some() {
+            format!("Прожектор {}", self.spawned)
+        } else {
+            format!("Свет {}", self.spawned)
+        };
         let light = PointLight {
             id: crate::scene::new_scene_id(),
-            name: format!("Свет {}", self.spawned),
+            name,
             position: pos,
             color: vec3(1.0, 0.95, 0.85),
             intensity: 3.0,
             radius: 7.0,
             pulse: 1.0,
+            spot,
         };
         let idx = world.lights.len();
         world.lights.push(light.clone());

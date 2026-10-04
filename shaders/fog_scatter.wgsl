@@ -94,15 +94,18 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
         // Полусферный ambient.
         scatter += mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, 0.5);
 
-        // Точечные света (квадратичное затухание).
+        // Точечные света (квадратичное затухание; прожектор даёт световую
+        // шаху через угловой фактор, этап 36).
         let count = i32(frame.params.w + 0.5);
         for (var i = 0; i < count; i++) {
             let pl = point_lights[i];
             let to_light = pl.pos_radius.xyz - world;
             let dist = length(to_light);
             if (dist < pl.pos_radius.w) {
+                let l = to_light / dist;
                 scatter += pl.color.rgb
-                    * (point_light_falloff(dist, pl.pos_radius.w) / (3.14159265 * dist * dist));
+                    * (point_light_falloff(dist, pl.pos_radius.w) / (3.14159265 * dist * dist))
+                    * spot_factor(pl, l);
             }
         }
     }

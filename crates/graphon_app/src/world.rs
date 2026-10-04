@@ -11,7 +11,7 @@ use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, FogVolumeSnapshot, InstanceSnapshot,
-    LightSnapshot, MaterialSnapshot, PostSettingsSnapshot, RenderSnapshot,
+    LightSnapshot, MaterialSnapshot, PostSettingsSnapshot, RenderSnapshot, SpotSnapshot,
 };
 use graphon_render::DebugView;
 use graphon_render::shader_graph::SgParamValue;
@@ -199,10 +199,47 @@ pub struct PlayCamera {
     pub pitch: f32,
 }
 
+/// Параметры прожектора (этап 36). Направление задано углами в конвенции
+/// солнца ([`camera::sun_dir_from_angles`]): `pitch: -90` — строго вниз.
+/// Внутренний конус (полная яркость) = внешний × (1 − мягкость).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpotParams {
+    /// Азимут оси конуса, градусы (от севера по часовой).
+    pub yaw: f32,
+    /// Высота оси конуса, градусы над горизонтом (может быть < 0).
+    pub pitch: f32,
+    /// Внешний угол раствора (полный), градусы.
+    pub angle_deg: f32,
+    /// Мягкость кромки 0..1: 0 — жёсткая кромка, 1 — почти весь конус в
+    /// спаде (клампится к 0.95 — внутренний конус строго меньше внешнего).
+    pub softness: f32,
+}
+
+impl Default for SpotParams {
+    fn default() -> Self {
+        Self { yaw: 0.0, pitch: -90.0, angle_deg: 30.0, softness: 0.5 }
+    }
+}
+
+impl SpotParams {
+    /// Единичная ось конуса (куда светит прожектор).
+    pub fn dir(self) -> Vec3 {
+        camera::sun_dir_from_angles(self.yaw, self.pitch)
+    }
+
+    /// Углы из направления (обратное [`Self::dir`]; зенит — вырожден, yaw 0).
+    /// Угол раствора/мягкость остаются дефолтными.
+    pub fn from_dir(dir: Vec3) -> Self {
+        let (yaw, pitch) = camera::sun_angles(dir);
+        Self { yaw, pitch, ..Default::default() }
+    }
+}
+
 /// Точечный свет мира. Цвет — АВТОРСКИЙ (без интенсивности): правки
 /// редактора и сохранение сцены не теряют исходные данные, интенсивность
 /// умножается на extract (у пульса — отдельный множитель). Имя и id —
 /// авторские (из сцены): save/load не порождает «Огонь N».
+/// `spot: Some` превращает огонь в прожектор (конус; этап 36).
 #[derive(Clone, PartialEq, Debug)]
 pub struct PointLight {
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
@@ -216,6 +253,8 @@ pub struct PointLight {
     pub radius: f32,
     /// Дыхание аномальных огней (1.0 в статике; update() пишет волну).
     pub pulse: f32,
+    /// Прожектор: ось и углы конуса; None — всенаправленный точечный.
+    pub spot: Option<SpotParams>,
 }
 
 /// Баланс огней-аномалий против солнца (intensity 8.0): исходные цвета ×5-8

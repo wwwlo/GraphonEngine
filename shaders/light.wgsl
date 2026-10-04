@@ -158,7 +158,8 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
             let r = pl.pos_radius.w;
             if (dist < r) {
                 let l = to_light / dist;
-                result += shade(n, l, v, f0, rough, albedo, metal) * pl.color.rgb * point_light_falloff(dist, r);
+                result += shade(n, l, v, f0, rough, albedo, metal) * pl.color.rgb
+                    * point_light_falloff(dist, r) * spot_factor(pl, l);
             }
         }
 

@@ -191,7 +191,7 @@ impl SceneData {
             }
         };
         let light = |name: &str, pos: [f32; 3], color: [f32; 3], intensity: f32, radius: f32| {
-            SceneLight { id: 0, name: name.to_string(), pos, color, intensity, radius }
+            SceneLight { id: 0, name: name.to_string(), pos, color, intensity, radius, spot: None }
         };
         // Прыгун — девятый объект (id 9): эмиттер «радара» прицеплен к нему.
         let hopper_id = 9;
@@ -383,6 +383,7 @@ mod tests {
             color: [1.0, 0.9, 0.8],
             intensity: 6.0,
             radius: 12.0,
+            spot: None,
         });
         s.decals.push(SceneDecal {
             id: 400,
@@ -530,6 +531,75 @@ mod tests {
         let plain_text = plain.to_ges_string(None).unwrap();
         assert!(!plain_text.contains("active:"), "active=false не пишется");
         assert!(!plain_text.contains("script_params:"), "пустые параметры не пишутся");
+    }
+
+    /// Прожектор (36a): раздел spot переживает round-trip бит-в-бит,
+    /// точечный свет раздел spot не пишет вовсе; патч light.spot ставит
+    /// прожектор map'ом и снимает null'ом.
+    #[test]
+    fn spot_light_round_trip_and_patch() {
+        let mut scene = scene_with_camera();
+        scene.lights.push(SceneLight {
+            id: 77,
+            name: "Фонарь".into(),
+            pos: [1.0, 2.5, 3.0],
+            color: [1.0, 0.9, 0.8],
+            intensity: 4.0,
+            radius: 9.0,
+            spot: Some(SceneSpot { yaw: 45.0, pitch: -60.0, angle: 35.0, soft: 0.3 }),
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("spot:"), "раздел spot записан: {text}");
+        assert!(text.contains("angle: 35.0"), "угол конуса записан");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.lights.last(), scene.lights.last(), "прожектор бит-в-бит");
+        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+
+        // Точечный свет без прожектора: spot в файл не пишется.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("spot:"), "точечный свет без spot-раздела");
+
+        // Патч: map ставит прожектор, null снимает.
+        let id = scene.lights[0].id;
+        let spot_value: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str("{yaw: 10.0, pitch: -80.0, angle: 25.0, soft: 0.7}")
+                .expect("yaml spot");
+        scene.apply_patch(
+            &GesPatch::Set { node: id, prop: "light.spot".into(), value: spot_value },
+            &AssetRegistry::empty(),
+        );
+        let spot = scene.lights[0].spot.expect("прожектор поставлен патчем");
+        assert_eq!((spot.yaw, spot.pitch, spot.angle, spot.soft), (10.0, -80.0, 25.0, 0.7));
+        scene.apply_patch(
+            &GesPatch::Set { node: id, prop: "light.spot".into(), value: Value::Null },
+            &AssetRegistry::empty(),
+        );
+        assert!(scene.lights[0].spot.is_none(), "null снимает прожектор");
+    }
+
+    /// Мировое зеркало (36a): to_point_lights переносит прожектор,
+    /// SpotParams::dir/from_dir — взаимно обратны.
+    #[test]
+    fn spot_params_world_mirror_and_direction() {
+        let scene = scene_with_camera();
+        let mut with_spot = scene.clone();
+        with_spot.lights[0].spot =
+            Some(SceneSpot { yaw: 30.0, pitch: -45.0, angle: 40.0, soft: 0.25 });
+        let lights = with_spot.to_point_lights();
+        let spot = lights[0].spot.expect("прожектор перенесён в мир");
+        assert_eq!((spot.yaw, spot.pitch, spot.angle_deg, spot.softness), (30.0, -45.0, 40.0, 0.25));
+        // Направление: вниз по умолчанию (с погрешностью тригонометрии),
+        // произвольные углы — обратимы.
+        assert!(
+            crate::world::SpotParams::default().dir().abs_diff_eq(glam::vec3(0.0, -1.0, 0.0), 1e-5),
+            "дефолтная ось — строго вниз"
+        );
+        let (yaw, pitch) = (30.0f32, -45.0f32);
+        let back = crate::world::SpotParams::from_dir(
+            crate::world::sun_dir_from_angles(yaw, pitch),
+        );
+        assert!((back.yaw - yaw).abs() < 1e-3, "yaw обратим: {}", back.yaw);
+        assert!((back.pitch - pitch).abs() < 1e-3, "pitch обратим: {}", back.pitch);
     }
 
     /// Физика (этап 22): payload round-trip бит-в-бит; дефолтные поля не
@@ -1201,6 +1271,7 @@ nodes:
                 color: [1.0; 3],
                 intensity: 1.0,
                 radius: 1.0,
+                spot: None,
             })
             .collect();
         assert!(scene.validate().is_err(), "перебор огней ловится");

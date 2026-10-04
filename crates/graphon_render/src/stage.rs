@@ -164,9 +164,11 @@ const TAA_HISTORY_ALPHA: f32 = 0.1;
 const TAA_JITTER_PHASES: u64 = 8;
 /// Радиус диагностики каскадов (level ≥ 3.5: каскад = матрица камеры).
 const SHADOW_DEBUG_CASCADE_RADIUS: f32 = 20.0;
-/// Раскладка lights-uniform: 8 f32 на огонь — vec4(position, radius)
-/// + vec4(color, 0). Зеркалит shaders/light.wgsl.
-const LIGHT_UNIFORM_STRIDE_F32: usize = 8;
+/// Раскладка lights-uniform (этап 36): 16 f32 на огонь — vec4(position,
+/// radius) + vec4(color, 0) + vec4(dir, kind) + vec4(cos_outer, cos_inner,
+/// 0, 0). kind = 0 точечный / 1 прожектор. Зеркалит PointLight в
+/// shaders/common.wgsl.
+const LIGHT_UNIFORM_STRIDE_F32: usize = 16;
 /// Слоты frame-uniform (в f32-элементах) для однокадрового DBG-дампа
 /// первого кадра ниже: 72..76 — near/far/aspect/shadow_debug (метка
 /// «misc» историческая), 76..80 — sun dir+intensity.
@@ -1121,8 +1123,27 @@ impl Renderer {
             lights_uniform[base..base + 4].copy_from_slice(&[
                 light.position.x, light.position.y, light.position.z, light.radius,
             ]);
-            lights_uniform[base + 4..base + LIGHT_UNIFORM_STRIDE_F32]
-                .copy_from_slice(&[light.color.x, light.color.y, light.color.z, 0.0]);
+            lights_uniform[base + 4..base + 8].copy_from_slice(&[
+                light.color.x, light.color.y, light.color.z, 0.0,
+            ]);
+            // Прожектор (36b): ось + косинусы конусов. Внутренний конус
+            // строго меньше внешнего (клампы) — smoothstep шейдера требует
+            // edge0 < edge1; у точечного kind=0 и фактор всегда 1.
+            let (dir, kind, cos_outer, cos_inner) = match light.spot {
+                Some(s) => {
+                    let outer = s.angle_deg.max(1.0).to_radians();
+                    let inner =
+                        (outer * (1.0 - s.softness.clamp(0.0, 0.95))).max(outer - 1e-3);
+                    (s.dir, 1.0f32, outer.cos(), inner.cos())
+                }
+                None => (Vec3::Y, 0.0f32, 1.0, 1.0),
+            };
+            lights_uniform[base + 8..base + 12].copy_from_slice(&[
+                dir.x, dir.y, dir.z, kind,
+            ]);
+            lights_uniform[base + 12..base + 16].copy_from_slice(&[
+                cos_outer, cos_inner, 0.0, 0.0,
+            ]);
         }
         queue.write_buffer(
             &self.resources.lights_buffer,
