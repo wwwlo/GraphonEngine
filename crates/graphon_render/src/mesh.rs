@@ -1,7 +1,8 @@
 //! Геометрия: идентификаторы-хэндлы, библиотека мешей и процедурные примитивы.
 //!
 //! Этап 7 (ассеты): [`MeshId`] — индекс в [`MeshLibrary`], а не закрытый
-//! enum: процедурные меши (plane/cube/sphere) занимают слоты 0..3, меши из
+//! enum: процедурные меши (plane/cube/sphere/cylinder/cone/torus) занимают
+//! слоты 0..6, меши из
 //! glTF-файлов добавляются в библиотеку под номерами дальше (капа нет —
 //! раскладка cull-буфера и слоты теней растут с библиотекой, см.
 //! `resources::ensure_cull_capacity`).
@@ -18,7 +19,7 @@ use crate::tri_bvh::TriBvh;
 
 /// Хэндл меша — индекс в [`MeshLibrary`]. Процедурные слоты стабильны:
 /// 0 = plane (земля-шахматка, неявная в прокси), 1 = cube (юнит-куб),
-/// 2 = sphere (юнит-сфера).
+/// 2 = sphere (юнит-сфера), 3..6 — cylinder/cone/torus (меню «Создать»).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MeshId(pub u32);
 
@@ -26,6 +27,9 @@ impl MeshId {
     pub const PLANE: MeshId = MeshId(0);
     pub const CUBE: MeshId = MeshId(1);
     pub const SPHERE: MeshId = MeshId(2);
+    pub const CYLINDER: MeshId = MeshId(3);
+    pub const CONE: MeshId = MeshId(4);
+    pub const TORUS: MeshId = MeshId(5);
 }
 
 /// Геометрия в CPU-памяти, готовая к загрузке.
@@ -139,12 +143,17 @@ pub struct MeshLibrary {
 }
 
 impl MeshLibrary {
-    /// Три процедурных меша — слоты 0..3, имена совпадают со строками сцены.
+    /// Шесть процедурных мешей — слоты 0..6, имена совпадают со строками
+    /// сцены. Порядок — часть формата: слоты 0..3 зашиты в константы
+    /// [`MeshId`], новые добавляются в конец.
     pub fn procedural() -> Self {
         let mut lib = Self::default();
         lib.push("plane".into(), plane());
         lib.push("cube".into(), cube());
         lib.push("sphere".into(), sphere(32, 24));
+        lib.push("cylinder".into(), cylinder(32));
+        lib.push("cone".into(), cone(32));
+        lib.push("torus".into(), torus(32, 16));
         lib
     }
 
@@ -553,18 +562,163 @@ pub fn sphere(segments: u32, rings: u32) -> CpuMesh {
     cpu
 }
 
+/// Цилиндр: диаметр 1, высота 1, центр в середине высоты. Бок — гладкие
+/// нормали, крышки — отдельные вершины (нормаль ±Y). Раскладка рядов/колонок
+/// и порядок индексов — как у [`sphere`] (ряд «сверху вниз», θ с x=cos/z=sin),
+/// поэтому ориентация граней совпадает с проверенным примитивом.
+pub fn cylinder(segments: u32) -> CpuMesh {
+    let segments = segments.max(3);
+    let mut vertices = Vec::new();
+    // Бок: ряд 0 — верхнее кольцо (v=0), ряд 1 — нижнее (v=1).
+    for y in [0.5, -0.5] {
+        for s in 0..=segments {
+            let theta = std::f32::consts::TAU * s as f32 / segments as f32;
+            let (sin_t, cos_t) = theta.sin_cos();
+            let n = [cos_t, 0.0, sin_t];
+            vertices.push([
+                0.5 * n[0], y, 0.5 * n[2], n[0], n[1], n[2], s as f32 / segments as f32,
+                1.0 - (y + 0.5), 0.0, 0.0, 0.0,
+            ]);
+        }
+    }
+    let side = (segments + 1) as u32;
+    let mut indices = Vec::new();
+    for s in 0..segments {
+        let a = s;
+        let b = a + side;
+        indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+    }
+    // Крышки: веер из центра, uv полярные. Направление обхода — как у
+    // граней ±Y куба.
+    for (y, normal, cw) in [(0.5, [0.0, 1.0, 0.0], true), (-0.5, [0.0, -1.0, 0.0], false)] {
+        let center = vertices.len() as u32;
+        vertices.push([0.0, y, 0.0, normal[0], normal[1], normal[2], 0.5, 0.5, 0.0, 0.0, 0.0]);
+        for s in 0..=segments {
+            let theta = std::f32::consts::TAU * s as f32 / segments as f32;
+            let (sin_t, cos_t) = theta.sin_cos();
+            let p = [0.5 * cos_t, y, 0.5 * sin_t];
+            vertices.push([
+                p[0], p[1], p[2], normal[0], normal[1], normal[2], 0.5 + p[0], 0.5 + p[2],
+                0.0, 0.0, 0.0,
+            ]);
+        }
+        let ring = center + 1;
+        for s in 0..segments {
+            let (a, b) = if cw { (ring + s + 1, ring + s) } else { (ring + s, ring + s + 1) };
+            indices.extend_from_slice(&[center, a, b]);
+        }
+    }
+    let mut cpu = CpuMesh { vertices, indices };
+    compute_tangents(&mut cpu.vertices, &cpu.indices);
+    cpu
+}
+
+/// Конус: диаметр основания 1, высота 1, вершина сверху (y=+0.5). Бок —
+/// гладкие нормали (нормаль наклонной поверхности, не радиальная), низ —
+/// плоская крышка. Бок построен как вырожденная сетка sphere (ряд 0 —
+/// кольцо вершин, совпадающих с вершиной конуса, — те же нулевые
+/// треугольники, что у полюсов сферы).
+pub fn cone(segments: u32) -> CpuMesh {
+    let segments = segments.max(3);
+    let apex = [0.0f32, 0.5, 0.0];
+    // Нормаль боковой поверхности: n = normalize((h·cosθ, r, h·sinθ)),
+    // h = 1, r = 0.5.
+    let slant = (1.25f32).sqrt();
+    let mut vertices = Vec::new();
+    for s in 0..=segments {
+        let theta = std::f32::consts::TAU * s as f32 / segments as f32;
+        let (sin_t, cos_t) = theta.sin_cos();
+        let n = [cos_t / slant, 0.5 / slant, sin_t / slant];
+        vertices.push([apex[0], apex[1], apex[2], n[0], n[1], n[2], s as f32 / segments as f32, 0.0, 0.0, 0.0, 0.0]);
+    }
+    for s in 0..=segments {
+        let theta = std::f32::consts::TAU * s as f32 / segments as f32;
+        let (sin_t, cos_t) = theta.sin_cos();
+        let n = [cos_t / slant, 0.5 / slant, sin_t / slant];
+        vertices.push([
+            0.5 * cos_t, -0.5, 0.5 * sin_t, n[0], n[1], n[2], s as f32 / segments as f32, 1.0,
+            0.0, 0.0, 0.0,
+        ]);
+    }
+    let side = (segments + 1) as u32;
+    let mut indices = Vec::new();
+    for s in 0..segments {
+        let a = s;
+        let b = a + side;
+        indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+    }
+    // Нижняя крышка.
+    let center = vertices.len() as u32;
+    vertices.push([0.0, -0.5, 0.0, 0.0, -1.0, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0]);
+    for s in 0..=segments {
+        let theta = std::f32::consts::TAU * s as f32 / segments as f32;
+        let (sin_t, cos_t) = theta.sin_cos();
+        let p = [0.5 * cos_t, -0.5, 0.5 * sin_t];
+        vertices.push([
+            p[0], p[1], p[2], 0.0, -1.0, 0.0, 0.5 + p[0], 0.5 + p[2], 0.0, 0.0, 0.0,
+        ]);
+    }
+    let ring = center + 1;
+    for s in 0..segments {
+        indices.extend_from_slice(&[center, ring + s, ring + s + 1]);
+    }
+    let mut cpu = CpuMesh { vertices, indices };
+    compute_tangents(&mut cpu.vertices, &cpu.indices);
+    cpu
+}
+
+/// Тор, лежащий в XZ: внешний диаметр 1 (R=0.3, трубка r=0.2), стоит на
+/// земле при y=0.2. Ряды идут по трубке от верхнего кольца наружу-вниз —
+/// та же раскладка «сверху вниз», что у [`sphere`].
+pub fn torus(segments: u32, rings: u32) -> CpuMesh {
+    let segments = segments.max(3);
+    let rings = rings.max(3);
+    const R: f32 = 0.3;
+    const TUBE: f32 = 0.2;
+    let mut vertices = Vec::new();
+    for i in 0..=rings {
+        // φ от π/2 (верх трубки) вниз: снаружи → низ → внутри → наверх.
+        let phi = std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * i as f32 / rings as f32;
+        let (sin_p, cos_p) = phi.sin_cos();
+        for s in 0..=segments {
+            let theta = std::f32::consts::TAU * s as f32 / segments as f32;
+            let (sin_t, cos_t) = theta.sin_cos();
+            let n = [cos_p * cos_t, sin_p, cos_p * sin_t];
+            let rho = R + TUBE * cos_p;
+            vertices.push([
+                rho * cos_t, TUBE * sin_p, rho * sin_t, n[0], n[1], n[2],
+                s as f32 / segments as f32, i as f32 / rings as f32, 0.0, 0.0, 0.0,
+            ]);
+        }
+    }
+    let mut indices = Vec::new();
+    for i in 0..rings {
+        for s in 0..segments {
+            let a = i * (segments + 1) + s;
+            let b = a + segments + 1;
+            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    let mut cpu = CpuMesh { vertices, indices };
+    compute_tangents(&mut cpu.vertices, &cpu.indices);
+    cpu
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Процедурная библиотека: 3 меша, стабильные слоты, геометрия корректна.
+    /// Процедурная библиотека: 6 мешей, стабильные слоты, геометрия корректна.
     #[test]
     fn procedural_library_is_well_formed() {
         let lib = MeshLibrary::procedural();
-        assert_eq!(lib.len(), 3);
+        assert_eq!(lib.len(), 6);
         assert_eq!(lib.id_of("plane"), Some(MeshId::PLANE));
         assert_eq!(lib.id_of("cube"), Some(MeshId::CUBE));
         assert_eq!(lib.id_of("sphere"), Some(MeshId::SPHERE));
+        assert_eq!(lib.id_of("cylinder"), Some(MeshId::CYLINDER));
+        assert_eq!(lib.id_of("cone"), Some(MeshId::CONE));
+        assert_eq!(lib.id_of("torus"), Some(MeshId::TORUS));
         assert_eq!(lib.name_of(MeshId::CUBE), "cube");
 
         for i in 0..lib.len() {
@@ -592,6 +746,23 @@ mod tests {
         for a in 0..3 {
             assert!(c.bounds_center[a].abs() < 1e-6);
         }
+        // Цилиндр/конус: r=0.5, h=1 — полудиагональ √0.5, центр в нуле.
+        for id in [MeshId::CYLINDER, MeshId::CONE] {
+            let a = lib.asset(id);
+            assert!(
+                (a.bounds_radius - (0.5f32).sqrt()).abs() < 1e-3,
+                "{}: радиус √0.5, а не {}",
+                a.name,
+                a.bounds_radius
+            );
+            for axis in 0..3 {
+                assert!(a.bounds_center[axis].abs() < 1e-6, "{}: центр в нуле", a.name);
+            }
+        }
+        // Тор: внешний радиус R+r = 0.5, центр в нуле.
+        let t = lib.asset(MeshId::TORUS);
+        assert!((t.bounds_radius - 0.5).abs() < 1e-3, "тор: внешний радиус 0.5");
+        assert!((t.aabb_max[1] - 0.2).abs() < 1e-4, "тор: высота трубки ±0.2");
     }
 
     /// push возвращает последовательные хэндлы; id_of находит по имени.
@@ -599,8 +770,8 @@ mod tests {
     fn push_extends_library() {
         let mut lib = MeshLibrary::procedural();
         let id = lib.push("тест".into(), cube());
-        assert_eq!(id, MeshId(3));
-        assert_eq!(lib.len(), 4);
+        assert_eq!(id, MeshId(6));
+        assert_eq!(lib.len(), 7);
         assert_eq!(lib.id_of("тест"), Some(id));
         assert_eq!(lib.id_of("нет"), None);
     }
@@ -639,11 +810,49 @@ mod tests {
         }
     }
 
+    /// Нормали новых примитивов (меню «Создать») единичные; у цилиндра —
+    /// крышки строго ±Y, бок радиальный.
+    #[test]
+    fn cylinder_cone_torus_normals_are_unit() {
+        for (name, m) in [
+            ("cylinder", cylinder(16)),
+            ("cone", cone(16)),
+            ("torus", torus(16, 12)),
+        ] {
+            for (i, v) in m.vertices.iter().enumerate() {
+                let len = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
+                assert!((len - 1.0).abs() < 1e-5, "{name}[{i}]: нормаль не единичная: {len}");
+            }
+        }
+        // Цилиндр: y-составляющая боковых нормалей нулевая, у крышек — ±1.
+        for v in &cylinder(16).vertices {
+            let cap = v[4].abs() > 0.5;
+            assert!(
+                (v[4].abs() - if cap { 1.0 } else { 0.0 }).abs() < 1e-6,
+                "цилиндр: у вершины либо бок (ny=0), либо крышка (ny=±1)"
+            );
+        }
+        // Конус: боковые нормали наклонены вверх одинаково (ny = 0.5/√1.25).
+        let cone_ny = 0.5 / 1.25f32.sqrt();
+        for v in &cone(16).vertices {
+            if v[4] > -0.5 {
+                assert!((v[4] - cone_ny).abs() < 1e-5, "конус: наклон боковой нормали");
+            }
+        }
+    }
+
     /// Тангенты процедурных мешей (SG18a): единичные, перпендикулярны
     /// нормалям; у плоскости — вдоль UV-оси U (+X).
     #[test]
     fn procedural_tangents_are_orthonormal() {
-        for (name, m) in [("plane", plane()), ("cube", cube()), ("sphere", sphere(16, 12))] {
+        for (name, m) in [
+            ("plane", plane()),
+            ("cube", cube()),
+            ("sphere", sphere(16, 12)),
+            ("cylinder", cylinder(16)),
+            ("cone", cone(16)),
+            ("torus", torus(16, 12)),
+        ] {
             for (i, v) in m.vertices.iter().enumerate() {
                 let len = (v[8] * v[8] + v[9] * v[9] + v[10] * v[10]).sqrt();
                 assert!((len - 1.0).abs() < 1e-4, "{name}[{i}]: тангент не единичный: {len}");

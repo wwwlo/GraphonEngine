@@ -438,6 +438,9 @@ pub(crate) fn mesh_name_ru(mesh: &str) -> &'static str {
         "plane" => "Плоскость",
         "cube" => "Куб",
         "sphere" => "Сфера",
+        "cylinder" => "Цилиндр",
+        "cone" => "Конус",
+        "torus" => "Тор",
         _ => "Меш",
     }
 }

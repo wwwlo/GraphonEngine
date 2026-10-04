@@ -120,16 +120,19 @@ pub(crate) fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMater
     }
 }
 
-/// Ссылка на меш: "plane" | "cube" | "sphere" — процедурные, либо
-/// "file:путь#имя" — меш из файла: glTF/GLB или .blend (этап 7c, Blender
-/// конвертирует при загрузке; "#имя" опционально — берётся первый меш
-/// файла). Полная строка служит ключом в библиотеке.
-/// Разбор ссылки в хэндл — [`resolve_mesh`].
+/// Ссылка на меш: "plane" | "cube" | "sphere" | "cylinder" | "cone" |
+/// "torus" — процедурные, либо "file:путь#имя" — меш из файла: glTF/GLB
+/// или .blend (этап 7c, Blender конвертирует при загрузке; "#имя"
+/// опционально — берётся первый меш файла). Полная строка служит ключом
+/// в библиотеке. Разбор ссылки в хэндл — [`resolve_mesh`].
 pub(crate) fn resolve_mesh(library: &MeshLibrary, mesh: &str) -> MeshId {
     match mesh {
         "plane" => MeshId::PLANE,
         "cube" => MeshId::CUBE,
         "sphere" => MeshId::SPHERE,
+        "cylinder" => MeshId::CYLINDER,
+        "cone" => MeshId::CONE,
+        "torus" => MeshId::TORUS,
         _ => library.id_of(mesh).unwrap_or_else(|| {
             log::warn!("меш «{mesh}» не найден в библиотеке — куб-заглушка");
             MeshId::CUBE

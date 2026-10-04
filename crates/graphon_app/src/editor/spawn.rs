@@ -171,6 +171,8 @@ impl EditorSession {
         let y = match mesh {
             "plane" => 0.0,
             "sphere" => 1.0,
+            "torus" => 0.2,
+            // Куб (грань 1), цилиндр и конус (высота 1) — центр на полметра.
             _ => 0.5,
         };
         let pos = vec3(on_ground.x, y, on_ground.z);
