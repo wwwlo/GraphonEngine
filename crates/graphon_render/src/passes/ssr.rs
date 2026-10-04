@@ -11,6 +11,7 @@
 use crate::stage::{CULL_WORKGROUP, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
+    ctx.note_pass("ssr");
     {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ssr"),
@@ -49,6 +50,7 @@ pub fn run(ctx: &mut FrameContext) {
     let workgroups = pixels.div_ceil(CULL_WORKGROUP);
 
     // Обнуление счётчика списка.
+    ctx.note_pass("ssr zero");
     {
         let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ssr zero"),
@@ -61,6 +63,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     // Компакция промахов.
+    ctx.note_pass("ssr compact");
     {
         let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ssr compact"),
@@ -73,6 +76,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     // BVH-фолбэк только для промахов.
+    ctx.note_pass("ssr fallback");
     let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some("ssr fallback"),
         timestamp_writes: None,

@@ -6,9 +6,11 @@ use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.decals.is_empty() {
+        ctx.note_skip("нет декалей");
         return;
     }
 
+    ctx.note_pass("decals");
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("decals"),

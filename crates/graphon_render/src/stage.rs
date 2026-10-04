@@ -37,6 +37,21 @@ pub struct FrameContext<'a> {
     /// Масштаб внутреннего рендера (1.0 = натив; <1 — FSR-апскейл в blit).
     pub render_scale: f32,
     pub frame_index: u64,
+    /// Отчёт исполнения кадра (RG-a): стадии отмечают GPU-пассы и ранние
+    /// выходы — панель «Конвейер» показывает реальный кадр.
+    pub report: crate::render_graph::FrameReport,
+}
+
+impl FrameContext<'_> {
+    /// Отметка GPU-пасса стадии (label = label render/compute-пасса).
+    pub fn note_pass(&mut self, label: impl Into<String>) {
+        self.report.note_pass(label);
+    }
+
+    /// Ранний выход стадии с причиной (выключенный эффект, пустой вход).
+    pub fn note_skip(&mut self, reason: &'static str) {
+        self.report.note_skip(reason);
+    }
 }
 
 /// Прозрачный чёрный Clear фуллскрин-пассов (пасс пишет каждый пиксель).
@@ -621,6 +636,9 @@ pub struct Renderer {
     /// Мини-Renderer превью материал-шаров (SG7d): полный конвейер на 128²,
     /// лениво; таргет — offscreen Rgba8UnormSrgb (readback без BGRA-свапа).
     sg_preview: Option<(Box<Renderer>, wgpu::Texture, wgpu::TextureView)>,
+    /// Ячейка отчёта кадра (RG-a): устанавливается рендер-потоком главного
+    /// Renderer'а; превью-рендереры живут без неё.
+    report_hook: Option<crate::render_graph::ReportSlot>,
 }
 
 impl Renderer {
@@ -653,7 +671,20 @@ impl Renderer {
             prev_time_s: 0.0,
             preview: None,
             sg_preview: None,
+            report_hook: None,
         }
+    }
+
+    /// Подключает ячейку отчёта кадра (RG-a): render() публикует отчёт
+    /// после каждого кадра. Устанавливается один раз при старте потока.
+    pub fn set_report_hook(&mut self, hook: crate::render_graph::ReportSlot) {
+        self.report_hook = Some(hook);
+    }
+
+    /// Последний отчёт кадра из подключённой ячейки (диагностика).
+    pub fn take_report(&self) -> Option<crate::render_graph::FrameReport> {
+        let hook = self.report_hook.as_ref()?;
+        hook.lock().ok()?.take()
     }
 
     /// Превью меша для Content Browser (этап 9c): рендер в оффскрин 128²
@@ -1419,9 +1450,15 @@ impl Renderer {
             target_size: internal_size,
             render_scale: self.render_scale,
             frame_index: self.frame_index,
+            report: crate::render_graph::FrameReport::new(
+                self.frame_index,
+                self.render_scale,
+                self.stages.len(),
+            ),
         };
 
-        for stage in &self.stages {
+        for (stage_idx, stage) in self.stages.iter().enumerate() {
+            ctx.report.begin_stage(stage_idx);
             // Debug-гейтинг (этапы 34b/34c/34f): light_complexity показывает
             // сырой счёт источников из deferred_light, override-режимы
             // (материал 27–30 и позиции 22/34–38) — атрибут, записанный
@@ -1467,6 +1504,7 @@ impl Renderer {
                     | "exposure"
                     | "lens_flares"
             ) {
+                ctx.report.note_skip("debug-режим: стадия не участвует");
                 continue;
             }
             // Wireframe (34d): LightBuffer уже нарисован линиями — и
@@ -1480,6 +1518,7 @@ impl Renderer {
                 stage.name,
                 "decals" | "ssao" | "shadow_taa" | "deferred_light"
             ) {
+                ctx.report.note_skip("debug-режим: стадия не участвует");
                 continue;
             }
             if matches!(
@@ -1487,17 +1526,29 @@ impl Renderer {
                 DebugView::OverdrawOpaque | DebugView::OverdrawTransparent
             ) && stage.name == "gbuffer"
             {
+                ctx.report.note_skip("debug-режим: стадия не участвует");
                 continue;
             }
             let started = Instant::now();
             (stage.run)(&mut ctx);
+            let stage_ms = started.elapsed().as_secs_f32() * 1000.0;
+            ctx.report.end_stage(stage_ms);
             if self.frame_index < LOG_FIRST_FRAMES {
                 log::info!(
                     "frame {}: stage {} — {:.3} ms",
                     self.frame_index,
                     stage.name,
-                    started.elapsed().as_secs_f32() * 1000.0
+                    stage_ms
                 );
+            }
+        }
+
+        // Отчёт кадра — в ячейку для UI-потока (RG-a): реентерабельный
+        // мини-Renderer превью имеет hook = None и отчёт не перезаписывает.
+        let report = std::mem::replace(&mut ctx.report, crate::render_graph::FrameReport::empty());
+        if let Some(hook) = &self.report_hook {
+            if let Ok(mut slot) = hook.lock() {
+                *slot = Some(report);
             }
         }
     }

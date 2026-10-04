@@ -33,6 +33,7 @@ pub fn run(ctx: &mut FrameContext) {
     let last = steps.len() - 1;
     for (i, pipeline) in steps.iter().enumerate() {
         let is_last = i == last;
+        ctx.note_pass(format!("sg compute stack {i}"));
         let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("sg compute stack"),
             timestamp_writes: None,

@@ -23,8 +23,9 @@ pub const VELOCITY_FORMAT: TextureFormat = TextureFormat::Rg16Float;
 
 /// Depth-only для alpha-test/сложных материалов (нативная глубина z/w —
 /// точнее для раннего z-reject; Unigine «Native Depth Pre-Pass»).
-pub fn run_depth_prepass(_ctx: &mut FrameContext) {
+pub fn run_depth_prepass(ctx: &mut FrameContext) {
     // Фаза 2: когда появятся alpha-test материалы.
+    ctx.note_skip("стадия-заглушка (alpha-test — фаза 2)");
 }
 
 /// Material override (этапы 34c/34f): режимы, в которых gbuffer рисуется
@@ -38,6 +39,7 @@ fn override_mode(mode: u32) -> bool {
 
 /// Заполнение GBuffer списком `Opaque`.
 pub fn run(ctx: &mut FrameContext) {
+    ctx.note_pass("gbuffer");
     let rt = &ctx.resources.rt;
     let overriding = override_mode(ctx.snapshot.debug_view.mode());
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

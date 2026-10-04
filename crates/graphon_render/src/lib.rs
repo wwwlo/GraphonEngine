@@ -47,6 +47,7 @@ pub mod passes {
     pub mod wireframe;
 }
 pub mod resources;
+pub mod render_graph;
 pub mod shader_code;
 pub mod shader_graph;
 pub mod shader_graph_import;
@@ -56,6 +57,7 @@ pub mod textures;
 pub mod tri_bvh;
 
 pub use debug_view::{DebugCategory, DebugView};
+pub use render_graph::{EdgeKind, FrameReport, PassCategory, ReportSlot};
 pub use shader_code::{validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_POST, STARTER_SURFACE};
 pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
 pub use snapshot::{EditorGrid, RenderSnapshot, SgFrameGraph};

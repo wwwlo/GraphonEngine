@@ -75,15 +75,17 @@ fn push_line(out: &mut Vec<f32>, a: [f32; 3], b: [f32; 3], color: [f32; 3]) {
 /// Стадия `editor_grid`: дро подготовленного кадром буфера.
 pub fn run(ctx: &mut FrameContext) {
     let Some(_) = ctx.snapshot.editor_grid else {
+        ctx.note_skip("сетки нет (Play-режим)");
         return;
     };
     // Число вершин записал render() вместе с загрузкой буфера.
     let vertex_count = ctx.resources.grid_vertex_count;
     if vertex_count == 0 {
+        ctx.note_skip("сетка пуста");
         return;
     }
+    ctx.note_pass("editor grid");
     let rt = &ctx.resources.rt;
-
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("editor grid"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

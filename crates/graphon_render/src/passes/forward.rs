@@ -18,11 +18,13 @@ use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.debug_view == DebugView::PathTrace || !ctx.snapshot.glass_enabled {
+        ctx.note_skip("PathTrace или стекло выключено");
         return;
     }
-    let rt = &ctx.resources.rt;
-
     // 1) Копия сцены (fogged уже готов) — вход сэмплирования стекла.
+    ctx.note_pass("scene color copy");
+    ctx.note_pass("glass forward");
+    let rt = &ctx.resources.rt;
     {
         let mut copy = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene color copy"),

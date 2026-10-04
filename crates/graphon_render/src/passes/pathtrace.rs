@@ -22,7 +22,11 @@ pub fn run(ctx: &mut FrameContext) {
     // терм, поэтому ядро считается и при GiMode::Off — иначе в накопителе
     // оставался бы устаревший кадр (кернел бы не запускался).
     let indirect_view = ctx.snapshot.debug_view == DebugView::Indirect;
-    if pt_mode || indirect_view || ctx.snapshot.indirect_enabled {
+    let tracer_active = pt_mode || indirect_view || ctx.snapshot.indirect_enabled;
+    if !tracer_active {
+        ctx.note_skip("трассировщик выключен (копия истории глубины всё равно идёт)");
+    }
+    if tracer_active {
         // Паритет истории: чётный кадр пишет B (читая A), нечётный — наоборот.
         let parity = (ctx.frame_index % 2) as u32;
         let (w, h) = ctx.target_size;
@@ -32,6 +36,7 @@ pub fn run(ctx: &mut FrameContext) {
         // temporal-накопитель (cs_resolve → pt_display + история).
         // Два отдельных compute-пасса: pt_raw пишется в первом и читается во
         // втором — в одной области видимости wgpu запретил бы такие usages.
+        ctx.note_pass("pathtrace trace");
         {
             let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("pathtrace trace"),
@@ -46,6 +51,7 @@ pub fn run(ctx: &mut FrameContext) {
         // шагами 1/2/4/8 при включённом флаге, одна identity-копия (sample→b)
         // при выключенном — resolve в обоих случаях читает filter_b. σ-вес
         // читает историю того же паритета, что и resolve.
+        ctx.note_pass("pathtrace filter");
         {
             let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("pathtrace filter"),
@@ -64,6 +70,7 @@ pub fn run(ctx: &mut FrameContext) {
                 c.dispatch_workgroups(groups.0, groups.1, 1);
             }
         }
+        ctx.note_pass("pathtrace resolve");
         {
             let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("pathtrace resolve"),
@@ -79,6 +86,7 @@ pub fn run(ctx: &mut FrameContext) {
         // включённом денойзе: композит/indirect_apply по тому же флагу
         // читают pol_b вместо pt_display.
         if ctx.snapshot.pt_denoise_enabled {
+            ctx.note_pass("pathtrace post");
             let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("pathtrace post"),
                 timestamp_writes: None,
@@ -99,6 +107,9 @@ pub fn run(ctx: &mut FrameContext) {
     // после диспетчей здесь g_depth — глубина текущего кадра, к следующему
     // resolve'у она становится «прошлой». Копия безусловная: пока трассировщик
     // выключен (SSRTGI/Off), история глубины не застаивается.
+    if tracer_active {
+        ctx.note_pass("depth history copy");
+    }
     ctx.encoder.copy_texture_to_texture(
         wgpu::TexelCopyTextureInfo {
             texture: &ctx.resources.rt.depth_tex,

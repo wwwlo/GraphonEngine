@@ -13,12 +13,14 @@ use crate::stage::{fullscreen_draw, FrameContext};
 pub fn run(ctx: &mut FrameContext) {
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
     if !has_sun {
+        ctx.note_skip("нет солнца");
         return;
     }
     let parity = (ctx.frame_index % 2) as u32;
 
     // 1. Сырой марч видимости.
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    ctx.note_pass("shadow march");
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "shadow march",
         &ctx.resources.shadow_march_pipeline,
         ctx.resources.shadow_march_group(),
@@ -27,6 +29,7 @@ pub fn run(ctx: &mut FrameContext) {
     );
 
     // 2. Накопление: история prev → свежая история (пари чередует A/B).
+    ctx.note_pass("shadow taa");
     let out_view = if parity % 2 == 0 {
         &ctx.resources.rt.shadow_hist_a
     } else {

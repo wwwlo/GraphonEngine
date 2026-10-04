@@ -7,10 +7,12 @@ use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.post.flare_intensity <= 0.0 && ctx.snapshot.post.anamorphic_intensity <= 0.0 {
+        ctx.note_skip("Flares выключены (интенсивности 0)");
         return;
     }
     let parity = (ctx.frame_index % 2) as u32;
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    ctx.note_pass("lens flares");
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "lens flares",
         &ctx.resources.flares_pipeline,
         ctx.resources.flares_group(parity),

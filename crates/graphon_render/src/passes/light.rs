@@ -9,7 +9,8 @@ use crate::stage::{fullscreen_draw, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    ctx.note_pass("deferred light");
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "deferred light",
         &ctx.resources.light_pipeline,
         ctx.resources.light_group(parity),

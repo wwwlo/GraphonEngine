@@ -28,6 +28,7 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
         })
         .collect();
     if chain.is_empty() {
+        ctx.note_skip("цепочка пост-графов пуста");
         return;
     }
     let parity = (ctx.frame_index % 2) as u32;
@@ -50,6 +51,10 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
         // в цепочке пишет выход TAA прямо, промежуточные — ping-pong.
         let last = i + 1 == chain.len();
         let readback = last && chain.len() == 1;
+        ctx.note_pass(format!("shader post {i}"));
+        if readback {
+            ctx.note_pass("shader post readback");
+        }
         let taa_out = ctx.resources.taa_out_view(parity);
         let dst_view = if !last {
             if i % 2 == 0 {
@@ -95,7 +100,7 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 
         if readback {
             // post_a → выход TAA штатным блитом (bgl_blit: src+сэмплер).
-            fullscreen_draw(ctx.encoder, &ctx.resources, 
+            fullscreen_draw(ctx.encoder, &ctx.resources,
                 "shader post readback",
                 &ctx.resources.post_blit_pipeline,
                 ctx.resources.post_blit_group(),
@@ -110,7 +115,8 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 /// (Material Mask) / debug views. Источник HDR — выход TAA текущего паритета.
 pub fn run_composite(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    ctx.note_pass("post composite");
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "post composite",
         &ctx.resources.composite_pipeline,
         ctx.resources.composite_group(parity),
@@ -122,7 +128,8 @@ pub fn run_composite(ctx: &mut FrameContext) {
 /// Contrast Adaptive Sharpening (AMD CAS, Flax): intermediate → sharpened.
 /// При выключенном CAS strength=0 в uniform — passthrough.
 pub fn run_cas(ctx: &mut FrameContext) {
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    ctx.note_pass("cas sharpen");
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "cas sharpen",
         &ctx.resources.cas_pipeline,
         ctx.resources.cas_group(),

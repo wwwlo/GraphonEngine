@@ -8,9 +8,11 @@ use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.post.auto_exposure <= 0.5 {
+        ctx.note_skip("автоэкспозиция выключена");
         return;
     }
     let parity = (ctx.frame_index % 2) as u32;
+    ctx.note_pass("eye adaptation");
     let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some("eye adaptation"),
         timestamp_writes: None,

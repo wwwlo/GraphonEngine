@@ -12,6 +12,14 @@ use crate::resources::CullRegion;
 use crate::stage::{FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
+    if !matches!(
+        ctx.snapshot.debug_view,
+        DebugView::OverdrawOpaque | DebugView::OverdrawTransparent
+    ) {
+        ctx.note_skip("режим не Overdraw");
+        return;
+    }
+    ctx.note_pass("debug overdraw");
     let (region, opaque_pipeline, skinned_pipeline) = match ctx.snapshot.debug_view {
         DebugView::OverdrawOpaque => (
             CullRegion::Opaque,
@@ -23,7 +31,7 @@ pub fn run(ctx: &mut FrameContext) {
             &ctx.resources.debug_overdraw_pipeline,
             &ctx.resources.debug_overdraw_skinned_pipeline,
         ),
-        _ => return,
+        _ => unreachable!("проверено гейтом выше"),
     };
 
     let rt = &ctx.resources.rt;

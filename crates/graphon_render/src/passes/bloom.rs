@@ -9,9 +9,13 @@ use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
 
 pub fn run_down(ctx: &mut FrameContext) {
     if ctx.snapshot.post.bloom_intensity <= 0.0 {
+        ctx.note_skip("Bloom выключен (интенсивность 0)");
         return;
     }
     let parity = (ctx.frame_index % 2) as usize;
+    for i in 0..5 {
+        ctx.note_pass(format!("bloom down {i}"));
+    }
     let targets = [
         &ctx.resources.rt.bloom_d0,
         &ctx.resources.rt.bloom_d1,
@@ -40,9 +44,13 @@ pub fn run_down(ctx: &mut FrameContext) {
 
 pub fn run_up(ctx: &mut FrameContext) {
     if ctx.snapshot.post.bloom_intensity <= 0.0 {
+        ctx.note_skip("Bloom выключен (интенсивность 0)");
         return;
     }
     // up3 = tent(d4)+d3 … up0 = tent(u1)+d0; композит читает up0.
+    for j in 0..4 {
+        ctx.note_pass(format!("bloom up {j}"));
+    }
     let targets = [
         &ctx.resources.rt.bloom_u3,
         &ctx.resources.rt.bloom_u2,
@@ -50,7 +58,7 @@ pub fn run_up(ctx: &mut FrameContext) {
         &ctx.resources.rt.bloom_u0,
     ];
     for (j, target) in targets.iter().enumerate() {
-        fullscreen_draw(ctx.encoder, &ctx.resources, 
+        fullscreen_draw(ctx.encoder, &ctx.resources,
             &format!("bloom up {j}"),
             &ctx.resources.bloom_up_pipeline,
             ctx.resources.bloom_up_group(j),

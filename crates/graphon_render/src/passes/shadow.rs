@@ -9,10 +9,12 @@ use crate::stage::FrameContext;
 pub fn run(ctx: &mut FrameContext) {
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
     if !has_sun {
+        ctx.note_skip("нет солнца");
         return; // без солнца атлас не нужен
     }
 
     for cascade in 0..crate::draw_list::SHADOW_CASCADES {
+        ctx.note_pass(format!("shadow cascade {cascade}"));
         let (vp_group, _) = ctx.resources.shadow_vp(cascade);
         // Clear игнорирует scissor и чистит ВЕСЬ атлас: чистит только первый
         // каскад, остальные догружаются поверх (Load).

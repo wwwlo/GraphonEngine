@@ -7,7 +7,8 @@
 use crate::stage::{fullscreen_draw, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    ctx.note_pass("sky");
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "sky",
         &ctx.resources.sky_pipeline,
         ctx.resources.sky_group(),

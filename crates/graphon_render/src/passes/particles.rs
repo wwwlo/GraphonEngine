@@ -23,14 +23,14 @@ fn params_offset(system: usize) -> u32 {
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.debug_view == DebugView::PathTrace || !ctx.snapshot.particles_enabled {
+        ctx.note_skip("PathTrace или частицы выключены");
         return;
     }
     let draws = &ctx.snapshot.particles.draws;
     if draws.is_empty() || ctx.snapshot.particles.records.is_empty() {
+        ctx.note_skip("нет партикл-систем");
         return;
     }
-    let rt = &ctx.resources.rt;
-
     // Два прохода по режимам блендинга: additive (порядок не важен) и
     // alpha (записи уже отсортированы CPU back-to-front в кадре мира).
     for additive in [true, false] {
@@ -43,6 +43,8 @@ pub fn run(ctx: &mut FrameContext) {
         if batch.is_empty() {
             continue;
         }
+        ctx.note_pass(if additive { "particles additive" } else { "particles alpha" });
+        let rt = &ctx.resources.rt;
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(if additive { "particles additive" } else { "particles alpha" }),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

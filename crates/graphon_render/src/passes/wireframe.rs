@@ -19,8 +19,10 @@ const WIREFRAME_BG: wgpu::Color = wgpu::Color {
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.debug_view != DebugView::Wireframe {
+        ctx.note_skip("режим не Wireframe");
         return;
     }
+    ctx.note_pass("debug wireframe");
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("debug wireframe"),

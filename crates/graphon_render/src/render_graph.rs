@@ -1,0 +1,631 @@
+//! Render graph — статическая топология конвейера и отчёт исполнения кадра.
+//!
+//! Топология — зеркало docs/RENDER_PIPELINE.md §4–5: пассы в порядке
+//! [`crate::default_stages`], ресурсы кадра, рёбра «пишет/читает». Панель
+//! «Конвейер» (graphon_app) рисует её как DAG; [`FrameReport`] несёт живые
+//! данные кадра — что исполнилось, что пропущено и почему, GPU-пассы стадии
+//! и её CPU-время.
+//!
+//! Рёбра двух сортов: [`EdgeKind::SameFrame`] — зависимость текущего кадра
+//! (строгий DAG, по нему считается раскладка), [`EdgeKind::PrevFrame`] —
+//! чтение предыдущего кадра (ping-pong истории TAA/теней/PT-глубины):
+//! цикл для раскладки размыкается, в панели рисуется дугой «назад».
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Сорт ребра топологии.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EdgeKind {
+    /// Чтение/запись текущего кадра.
+    SameFrame,
+    /// Чтение истории предыдущего кадра (ping-pong, feedback-петля).
+    PrevFrame,
+}
+
+/// Категория пасса — цвет ноды и бэкдроп-кластер панели «Конвейер».
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PassCategory {
+    Geometry,
+    Occlusion,
+    Shadows,
+    Lighting,
+    Indirect,
+    Reflection,
+    Transparent,
+    Atmosphere,
+    Post,
+    Debug,
+    Editor,
+    Output,
+}
+
+impl PassCategory {
+    /// Русское название категории (легенда панели).
+    pub fn name_ru(self) -> &'static str {
+        match self {
+            PassCategory::Geometry => "геометрия",
+            PassCategory::Occlusion => "экранное затенение",
+            PassCategory::Shadows => "тени",
+            PassCategory::Lighting => "свет",
+            PassCategory::Indirect => "непрямое освещение",
+            PassCategory::Reflection => "отражения",
+            PassCategory::Transparent => "прозрачное",
+            PassCategory::Atmosphere => "атмосфера",
+            PassCategory::Post => "пост-обработка",
+            PassCategory::Debug => "диагностика",
+            PassCategory::Editor => "редактор",
+            PassCategory::Output => "вывод",
+        }
+    }
+}
+
+/// Пасс конвейера (одна стадия [`crate::default_stages`]).
+pub struct PassNode {
+    /// Имя стадии — ключ синхронизации с исполнением и `FrameReport`.
+    pub name: &'static str,
+    /// Отображаемое имя панели.
+    pub title: &'static str,
+    pub category: PassCategory,
+}
+
+/// Ресурс кадра (таргет `RenderTargets` или атлас/объём).
+pub struct ResourceNode {
+    /// Идентификатор рёбер (например `"depth"`).
+    pub id: &'static str,
+    /// Отображаемое имя панели.
+    pub title: &'static str,
+    /// Формат-подпись для сокета и карточки (например `"RGBA16F"`).
+    pub format: &'static str,
+    /// Размерная подпись (`"внутр"`, `"¼ внутр"`, `"полный"`, `"4096²"`).
+    pub size_hint: &'static str,
+    /// Внутренняя кухня стадии (ping-pong, цепочки фильтров) — в панели
+    /// скрывается по умолчанию, чтобы не зашумлять DAG.
+    pub internal: bool,
+}
+
+/// Статическая топология конвейера: двудольный граф «пассы ⇄ ресурсы».
+pub struct Topology {
+    /// В порядке [`crate::default_stages`] — индекс пасса = индекс стадии.
+    pub passes: Vec<PassNode>,
+    pub resources: Vec<ResourceNode>,
+    /// (пасс, ресурс) — пасс пишет ресурс в этом кадре.
+    pub writes: Vec<(usize, usize)>,
+    /// (пасс, ресурс, сорт) — пасс читает ресурс.
+    pub reads: Vec<(usize, usize, EdgeKind)>,
+}
+
+impl Topology {
+    /// Индекс ресурса по id (паникует на опечатке — таблица зашита тестами).
+    pub fn resource(&self, id: &str) -> usize {
+        self.resources
+            .iter()
+            .position(|r| r.id == id)
+            .unwrap_or_else(|| panic!("render_graph: нет ресурса {id}"))
+    }
+
+    /// Индекс пасса по имени стадии.
+    pub fn pass(&self, name: &str) -> usize {
+        self.passes
+            .iter()
+            .position(|p| p.name == name)
+            .unwrap_or_else(|| panic!("render_graph: нет пасса {name}"))
+    }
+
+    /// Ресурсы, которые пасс пишет.
+    pub fn writes_of(&self, pass: usize) -> Vec<usize> {
+        self.writes
+            .iter()
+            .filter(|(p, _)| *p == pass)
+            .map(|(_, r)| *r)
+            .collect()
+    }
+
+    /// Ресурсы, которые пасс читает.
+    pub fn reads_of(&self, pass: usize) -> Vec<usize> {
+        self.reads
+            .iter()
+            .filter(|(p, _, _)| *p == pass)
+            .map(|(_, r, _)| *r)
+            .collect()
+    }
+
+    /// Рёбра SameFrame как «пасс → пасс» (для топологической сортировки
+    /// и подсветки цепочек в панели). Пары «писатель после читателя»
+    /// пропускаются: это аддитивные аккумуляторы с `LoadOp::Load`
+    /// (light_buffer: gbuffer → decals → deferred_light → sky), где порядок
+    /// задаёт список стадий, а не зависимость данных — конвейер по
+    /// архитектуре список (docs/RENDER_PIPELINE.md §3), а не граф.
+    pub fn same_frame_deps(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for (writer, res) in &self.writes {
+            for (reader, res2, kind) in &self.reads {
+                if res == res2
+                    && *kind == EdgeKind::SameFrame
+                    && writer != reader
+                    && writer < reader
+                {
+                    out.push((*writer, *reader));
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// Цвет сокета по формату (линейный RGB 0..1) — типизация портов, как
+/// в нодовых композиторах: HDR, LDR, глубина, velocity, маска.
+pub fn format_color(format: &str) -> [f32; 3] {
+    match format {
+        "RGBA16F" => [0.98, 0.62, 0.20],   // оранжевый — HDR-цвет
+        "RGBA8" => [0.55, 0.75, 0.95],     // голубой — LDR-геометрия
+        "D32F" => [0.95, 0.90, 0.55],      // жёлтый — глубина
+        "RG16F" => [0.85, 0.45, 0.90],     // фиолетовый — velocity
+        "R32U" => [0.60, 0.90, 0.60],      // зелёный — маска
+        "R8" => [0.65, 0.85, 0.75],        // морская — одиночный канал
+        "R32F" => [0.90, 0.75, 0.60],      // песочный — пирамида
+        "sRGB8" => [0.95, 0.95, 0.95],     // белый — вывод
+        _ => [0.70, 0.70, 0.70],
+    }
+}
+
+/// Метаданные стадии (заголовок и кластер панели) по имени.
+fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
+    match name {
+        "gpu_cull" => ("Куллинг (GPU)", PassCategory::Geometry),
+        "shadow_csm" => ("Тени CSM", PassCategory::Shadows),
+        "depth_prepass" => ("Depth prepass", PassCategory::Geometry),
+        "gbuffer" => ("GBuffer", PassCategory::Geometry),
+        "decals" => ("Декали", PassCategory::Geometry),
+        "depth_pyramid" => ("Пирамида глубины", PassCategory::Debug),
+        "debug_wireframe" => ("Wireframe", PassCategory::Debug),
+        "debug_overdraw" => ("Overdraw", PassCategory::Debug),
+        "ssao" => ("AO (GTAO / SG-стек)", PassCategory::Occlusion),
+        "shadow_taa" => ("Мягкие тени + TAA", PassCategory::Shadows),
+        "deferred_light" => ("Освещение", PassCategory::Lighting),
+        "indirect_apply" => ("Непрямое (webray)", PassCategory::Indirect),
+        "sky" => ("Небо", PassCategory::Lighting),
+        "ssr" => ("SSR", PassCategory::Reflection),
+        "gi_trace" => ("GI: трассировка ¼", PassCategory::Indirect),
+        "gi_apply" => ("GI: применение", PassCategory::Indirect),
+        "particles" => ("Частицы", PassCategory::Transparent),
+        "volumetric_fog" => ("Объёмный туман", PassCategory::Atmosphere),
+        "forward_transparent" => ("Стекло (forward)", PassCategory::Transparent),
+        "editor_grid" => ("Сетка редактора", PassCategory::Editor),
+        "editor_outline" => ("Контур выделения", PassCategory::Editor),
+        "taa" => ("TAA", PassCategory::Post),
+        "path_trace" => ("Path tracer", PassCategory::Indirect),
+        "shader_post" => ("Шейдер-пост (.gsg)", PassCategory::Post),
+        "dof" => ("DoF", PassCategory::Post),
+        "bloom_down" => ("Bloom ↓", PassCategory::Post),
+        "bloom_up" => ("Bloom ↑", PassCategory::Post),
+        "exposure" => ("Автоэкспозиция", PassCategory::Post),
+        "lens_flares" => ("Lens flares", PassCategory::Post),
+        "post_composite" => ("Композит", PassCategory::Post),
+        "cas_sharpen" => ("CAS", PassCategory::Post),
+        "blit_to_swapchain" => ("Вывод", PassCategory::Output),
+        other => (other, PassCategory::Geometry),
+    }
+}
+
+/// Топология кадра, собранная из [`crate::default_stages`] и таблицы рёбер.
+/// Идентична между вызовами — считается один раз.
+pub fn topology() -> &'static Topology {
+    static TOPO: OnceLock<Topology> = OnceLock::new();
+    TOPO.get_or_init(build_topology)
+}
+
+fn build_topology() -> Topology {
+    let passes: Vec<PassNode> = crate::default_stages()
+        .iter()
+        .map(|s| {
+            let (title, category) = stage_meta(s.name);
+            PassNode { name: s.name, title, category }
+        })
+        .collect();
+
+    let resources: Vec<ResourceNode> = vec![
+        ResourceNode { id: "shadow_atlas", title: "Атлас теней", format: "D32F", size_hint: "4096²", internal: false },
+        ResourceNode { id: "light_buffer", title: "LightBuffer (HDR)", format: "RGBA16F", size_hint: "внутр", internal: false },
+        ResourceNode { id: "gbuffer0", title: "GBuffer0: альбедо+AO", format: "RGBA8", size_hint: "внутр", internal: false },
+        ResourceNode { id: "gbuffer1", title: "GBuffer1: нормали+шероховатость", format: "RGBA8", size_hint: "внутр", internal: false },
+        ResourceNode { id: "gbuffer2", title: "GBuffer2: металл+f0", format: "RGBA8", size_hint: "внутр", internal: false },
+        ResourceNode { id: "depth", title: "Глубина", format: "D32F", size_hint: "внутр", internal: false },
+        ResourceNode { id: "velocity", title: "Velocity", format: "RG16F", size_hint: "внутр", internal: false },
+        ResourceNode { id: "mask", title: "Material Mask", format: "R32U", size_hint: "внутр", internal: false },
+        ResourceNode { id: "cull_list", title: "Списки видимого (кулл)", format: "storage", size_hint: "буфер", internal: false },
+        ResourceNode { id: "depth_pyramid", title: "Пирамида глубины", format: "R32F", size_hint: "мипы", internal: false },
+        ResourceNode { id: "ao_chain", title: "GTAO: интеграл+денойз", format: "R8", size_hint: "внутр", internal: true },
+        ResourceNode { id: "sg_chain", title: "SG15: стек compute-графов", format: "RGBA16F", size_hint: "внутр", internal: true },
+        ResourceNode { id: "ssao", title: "AO", format: "R8", size_hint: "внутр", internal: false },
+        ResourceNode { id: "shadow_vis", title: "Поле теней (марш)", format: "R8", size_hint: "внутр", internal: false },
+        ResourceNode { id: "shadow_hist", title: "История теней (ping-pong)", format: "R8", size_hint: "внутр", internal: true },
+        ResourceNode { id: "reflect", title: "SSR-отражения", format: "RGBA16F", size_hint: "внутр", internal: false },
+        ResourceNode { id: "ssr_miss", title: "Маска SSR-промахов", format: "R8", size_hint: "внутр", internal: true },
+        ResourceNode { id: "scene_color", title: "Копия сцены (вход стекла)", format: "RGBA16F", size_hint: "внутр", internal: false },
+        ResourceNode { id: "gi", title: "GI-иррадианс", format: "RGBA16F", size_hint: "¼ внутр", internal: false },
+        ResourceNode { id: "gi_applied", title: "Сцена + GI", format: "RGBA16F", size_hint: "внутр", internal: false },
+        ResourceNode { id: "fog_volume", title: "Froxel-объём тумана", format: "RGBA16F", size_hint: "3D", internal: true },
+        ResourceNode { id: "fogged", title: "Сцена с туманом", format: "RGBA16F", size_hint: "внутр", internal: false },
+        ResourceNode { id: "taa_out", title: "Выход TAA", format: "RGBA16F", size_hint: "внутр", internal: false },
+        ResourceNode { id: "taa_hist", title: "История TAA (ping-pong)", format: "RGBA16F", size_hint: "внутр", internal: true },
+        ResourceNode { id: "pt_display", title: "PT: накопитель", format: "RGBA16F", size_hint: "внутр", internal: false },
+        ResourceNode { id: "pt_pol", title: "PT: полировка (à-trous)", format: "RGBA16F", size_hint: "внутр", internal: true },
+        ResourceNode { id: "pt_depth_hist", title: "PT: глубина прошлого кадра", format: "D32F", size_hint: "внутр", internal: true },
+        ResourceNode { id: "post_ping", title: "Пост-цепочка (ping-pong)", format: "RGBA16F", size_hint: "внутр", internal: true },
+        ResourceNode { id: "bloom_d", title: "Bloom: даунсемплы", format: "RGBA16F", size_hint: "½…1/32", internal: false },
+        ResourceNode { id: "bloom_u", title: "Bloom: апсемплы (up0)", format: "RGBA16F", size_hint: "½", internal: false },
+        ResourceNode { id: "flares", title: "Lens flares", format: "RGBA16F", size_hint: "¼ внутр", internal: false },
+        ResourceNode { id: "intermediate", title: "Композит (sRGB)", format: "sRGB8", size_hint: "внутр", internal: false },
+        ResourceNode { id: "sharpened", title: "После CAS", format: "sRGB8", size_hint: "внутр", internal: false },
+        ResourceNode { id: "upscaled", title: "FSR EASU (полный)", format: "sRGB8", size_hint: "полный", internal: false },
+        ResourceNode { id: "swapchain", title: "Свопчейн", format: "sRGB8", size_hint: "полный", internal: false },
+    ];
+
+    let mut topo = Topology { passes, resources, writes: Vec::new(), reads: Vec::new() };
+
+    // --- Геометрия -------------------------------------------------------
+    // Кулл формирует списки видимого и indirect-аргументы (буфер) — их
+    // читают все indirect-дро геометрии.
+    w(&mut topo, "gpu_cull", "cull_list");
+    w(&mut topo, "shadow_csm", "shadow_atlas");
+    w(&mut topo, "gbuffer", "light_buffer");
+    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "velocity", "mask"] {
+        w(&mut topo, "gbuffer", res);
+    }
+    r(&mut topo, "gbuffer", "cull_list", EdgeKind::SameFrame);
+    // Декали: alpha-blend поверх (Load) + depth-тест.
+    for res in ["light_buffer", "gbuffer0", "gbuffer1", "gbuffer2", "velocity", "mask"] {
+        w(&mut topo, "decals", res);
+    }
+    r(&mut topo, "decals", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "decals", "cull_list", EdgeKind::SameFrame);
+    // Wireframe (34d): линии поверх тёмного LightBuffer, глубина read-only
+    // (скрытые линии); same indirect-дро, что у gbuffer.
+    w(&mut topo, "debug_wireframe", "light_buffer");
+    r(&mut topo, "debug_wireframe", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "debug_wireframe", "cull_list", EdgeKind::SameFrame);
+    // Overdraw (34e): аддитивный счётчик слоёв в LightBuffer, без depth.
+    w(&mut topo, "debug_overdraw", "light_buffer");
+    r(&mut topo, "debug_overdraw", "cull_list", EdgeKind::SameFrame);
+    r(&mut topo, "depth_pyramid", "depth", EdgeKind::SameFrame);
+    w(&mut topo, "depth_pyramid", "depth_pyramid");
+
+    // --- Экранное затенение ----------------------------------------------
+    r(&mut topo, "ssao", "gbuffer1", EdgeKind::SameFrame);
+    r(&mut topo, "ssao", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "ssao", "depth_pyramid", EdgeKind::SameFrame);
+    w(&mut topo, "ssao", "ao_chain");
+    w(&mut topo, "ssao", "ssao");
+    w(&mut topo, "ssao", "sg_chain");
+
+    // --- Тени --------------------------------------------------------------
+    r(&mut topo, "shadow_taa", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "shadow_taa", "shadow_atlas", EdgeKind::SameFrame);
+    r(&mut topo, "shadow_taa", "shadow_hist", EdgeKind::PrevFrame);
+    w(&mut topo, "shadow_taa", "shadow_vis");
+    w(&mut topo, "shadow_taa", "shadow_hist");
+
+    // --- Свет и непрямое ---------------------------------------------------
+    // deferred_light: Load аддитивного света поверх emissive — и запись, и чтение.
+    w(&mut topo, "deferred_light", "light_buffer");
+    r(&mut topo, "deferred_light", "light_buffer", EdgeKind::SameFrame);
+    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "ssao", "shadow_atlas", "shadow_vis"] {
+        r(&mut topo, "deferred_light", res, EdgeKind::SameFrame);
+    }
+    // indirect_apply (стадия 11) читает накопитель трассировщика, который
+    // дописывается стадией 22 ПОЗЖЕ этого кадра — то есть результат
+    // предыдущего кадра (feedback-петля, как история TAA).
+    r(&mut topo, "indirect_apply", "pt_pol", EdgeKind::PrevFrame);
+    r(&mut topo, "indirect_apply", "pt_display", EdgeKind::PrevFrame);
+    w(&mut topo, "indirect_apply", "light_buffer");
+    r(&mut topo, "sky", "depth", EdgeKind::SameFrame);
+    w(&mut topo, "sky", "light_buffer");
+
+    // --- Отражения -----------------------------------------------------------
+    for res in ["gbuffer1", "gbuffer2", "depth", "light_buffer"] {
+        r(&mut topo, "ssr", res, EdgeKind::SameFrame);
+    }
+    w(&mut topo, "ssr", "reflect");
+    w(&mut topo, "ssr", "ssr_miss");
+
+    // --- GI -------------------------------------------------------------------
+    for res in ["gbuffer0", "gbuffer1", "depth", "reflect", "light_buffer"] {
+        r(&mut topo, "gi_trace", res, EdgeKind::SameFrame);
+    }
+    w(&mut topo, "gi_trace", "gi");
+    for res in ["gi", "gbuffer0", "depth", "ssao"] {
+        r(&mut topo, "gi_apply", res, EdgeKind::SameFrame);
+    }
+    w(&mut topo, "gi_apply", "gi_applied");
+
+    // --- Прозрачное и атмосфера ------------------------------------------------
+    r(&mut topo, "particles", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "particles", "gi_applied", EdgeKind::SameFrame);
+    w(&mut topo, "particles", "gi_applied");
+    r(&mut topo, "volumetric_fog", "shadow_atlas", EdgeKind::SameFrame);
+    r(&mut topo, "volumetric_fog", "gi_applied", EdgeKind::SameFrame);
+    r(&mut topo, "volumetric_fog", "reflect", EdgeKind::SameFrame);
+    w(&mut topo, "volumetric_fog", "fog_volume");
+    r(&mut topo, "volumetric_fog", "fog_volume", EdgeKind::SameFrame);
+    w(&mut topo, "volumetric_fog", "fogged");
+
+    // --- Стекло -------------------------------------------------------------
+    r(&mut topo, "forward_transparent", "fogged", EdgeKind::SameFrame);
+    r(&mut topo, "forward_transparent", "cull_list", EdgeKind::SameFrame);
+    w(&mut topo, "forward_transparent", "scene_color");
+    r(&mut topo, "forward_transparent", "scene_color", EdgeKind::SameFrame);
+    r(&mut topo, "forward_transparent", "depth", EdgeKind::SameFrame);
+    w(&mut topo, "forward_transparent", "fogged");
+
+    // --- Оверлеи редактора ------------------------------------------------------
+    r(&mut topo, "editor_grid", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "editor_grid", "fogged", EdgeKind::SameFrame);
+    w(&mut topo, "editor_grid", "fogged");
+    r(&mut topo, "editor_outline", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "editor_outline", "fogged", EdgeKind::SameFrame);
+    w(&mut topo, "editor_outline", "fogged");
+
+    // --- TAA -----------------------------------------------------------------
+    r(&mut topo, "taa", "fogged", EdgeKind::SameFrame);
+    r(&mut topo, "taa", "velocity", EdgeKind::SameFrame);
+    r(&mut topo, "taa", "taa_hist", EdgeKind::PrevFrame);
+    w(&mut topo, "taa", "taa_hist");
+    w(&mut topo, "taa", "taa_out");
+
+    // --- Path tracer --------------------------------------------------------------
+    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "light_buffer"] {
+        r(&mut topo, "path_trace", res, EdgeKind::SameFrame);
+    }
+    w(&mut topo, "path_trace", "pt_display");
+    w(&mut topo, "path_trace", "pt_pol");
+    w(&mut topo, "path_trace", "pt_depth_hist");
+    r(&mut topo, "path_trace", "pt_depth_hist", EdgeKind::PrevFrame);
+
+    // --- Пост-обработка ---------------------------------------------------------
+    r(&mut topo, "shader_post", "taa_out", EdgeKind::SameFrame);
+    w(&mut topo, "shader_post", "post_ping");
+    r(&mut topo, "shader_post", "post_ping", EdgeKind::SameFrame);
+    w(&mut topo, "shader_post", "taa_out");
+    r(&mut topo, "dof", "taa_out", EdgeKind::SameFrame);
+    r(&mut topo, "dof", "depth", EdgeKind::SameFrame);
+    w(&mut topo, "dof", "post_ping");
+    w(&mut topo, "dof", "taa_out");
+    r(&mut topo, "bloom_down", "taa_out", EdgeKind::SameFrame);
+    w(&mut topo, "bloom_down", "bloom_d");
+    r(&mut topo, "bloom_up", "bloom_d", EdgeKind::SameFrame);
+    w(&mut topo, "bloom_up", "bloom_u");
+    r(&mut topo, "exposure", "taa_out", EdgeKind::SameFrame);
+    r(&mut topo, "lens_flares", "taa_out", EdgeKind::SameFrame);
+    r(&mut topo, "lens_flares", "depth", EdgeKind::SameFrame);
+    w(&mut topo, "lens_flares", "flares");
+    r(&mut topo, "post_composite", "taa_out", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "bloom_u", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "flares", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "mask", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "ssao", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "light_buffer", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "gbuffer0", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "gi", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "shadow_vis", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "pt_display", EdgeKind::SameFrame);
+    r(&mut topo, "post_composite", "depth_pyramid", EdgeKind::SameFrame);
+    w(&mut topo, "post_composite", "intermediate");
+    r(&mut topo, "cas_sharpen", "intermediate", EdgeKind::SameFrame);
+    w(&mut topo, "cas_sharpen", "sharpened");
+    r(&mut topo, "blit_to_swapchain", "sharpened", EdgeKind::SameFrame);
+    w(&mut topo, "blit_to_swapchain", "upscaled");
+    r(&mut topo, "blit_to_swapchain", "upscaled", EdgeKind::SameFrame);
+    w(&mut topo, "blit_to_swapchain", "swapchain");
+
+    topo
+}
+
+/// Ребро «пасс пишет ресурс» (дедуп в таблице).
+fn w(topo: &mut Topology, pass: &str, res: &str) {
+    let e = (topo.pass(pass), topo.resource(res));
+    if !topo.writes.contains(&e) {
+        topo.writes.push(e);
+    }
+}
+
+/// Ребро «пасс читает ресурс» (дедуп в таблице).
+fn r(topo: &mut Topology, pass: &str, res: &str, kind: EdgeKind) {
+    let e = (topo.pass(pass), topo.resource(res), kind);
+    if !topo.reads.contains(&e) {
+        topo.reads.push(e);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Отчёт исполнения кадра
+// ---------------------------------------------------------------------------
+
+/// Итоги одной стадии кадра (параллельно [`crate::default_stages`]).
+#[derive(Default, Clone)]
+pub struct StageReport {
+    /// Стадия записывала GPU-работу.
+    pub ran: bool,
+    /// Ранний выход и причина (дебаг-гейт, выключенный эффект, пустой вход).
+    pub skip: Option<&'static str>,
+    /// GPU-пассы стадии в порядке записи (`note_pass`), с повторами
+    /// («shadow cascade» ×4, «bloom down 0..4»).
+    pub sub_passes: Vec<String>,
+    /// CPU-время стадии (замер в `encode_stages`).
+    pub cpu_ms: f32,
+}
+
+/// Отчёт исполнения кадра: собирается в [`crate::stage::encode_stages`]
+/// пассами через [`crate::FrameContext::note_pass`]/`note_skip`.
+#[derive(Default, Clone)]
+pub struct FrameReport {
+    pub frame_index: u64,
+    pub render_scale: f32,
+    /// Параллельно стадиям конвейера.
+    pub stages: Vec<StageReport>,
+    /// Индекс стадии, заполняемой прямо сейчас.
+    cursor: usize,
+}
+
+impl FrameReport {
+    pub fn new(frame_index: u64, render_scale: f32, stage_count: usize) -> Self {
+        FrameReport {
+            frame_index,
+            render_scale,
+            stages: vec![StageReport::default(); stage_count],
+            cursor: 0,
+        }
+    }
+
+    pub(crate) fn empty() -> Self {
+        FrameReport::default()
+    }
+
+    /// Переключает курсор на стадию `index` и сбрасывает её запись.
+    pub fn begin_stage(&mut self, index: usize) {
+        self.cursor = index;
+        if let Some(stage) = self.stages.get_mut(index) {
+            *stage = StageReport::default();
+        }
+    }
+
+    /// Ранний выход стадии (до любых `note_pass`): причина — в панель.
+    pub fn note_skip(&mut self, reason: &'static str) {
+        if let Some(stage) = self.stages.get_mut(self.cursor) {
+            stage.ran = false;
+            stage.skip = Some(reason);
+        }
+    }
+
+    /// GPU-пасс стадии (метка = label render/compute-пасса в кадре).
+    pub fn note_pass(&mut self, label: impl Into<String>) {
+        let Some(stage) = self.stages.get_mut(self.cursor) else { return };
+        stage.ran = true;
+        stage.sub_passes.push(label.into());
+    }
+
+    /// Фиксирует CPU-время стадии после `run`.
+    pub fn end_stage(&mut self, cpu_ms: f32) {
+        if let Some(stage) = self.stages.get_mut(self.cursor) {
+            stage.cpu_ms = cpu_ms;
+            if stage.skip.is_none() {
+                stage.ran = true;
+            }
+        }
+    }
+
+    /// Отчёт стадии (None — индекс вне таблицы).
+    pub fn stage(&self, index: usize) -> Option<&StageReport> {
+        self.stages.get(index)
+    }
+}
+
+/// Общая ячейка «отчёт последнего кадра»: рендер-поток пишет,
+/// UI-поток читает. Создаётся на main до спавна рендер-потока.
+pub type ReportSlot = Arc<Mutex<Option<FrameReport>>>;
+
+/// Новая пустая ячейка отчёта.
+pub fn report_slot() -> ReportSlot {
+    Arc::new(Mutex::new(None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Топология построена ровно из стадий `default_stages`, в том же порядке.
+    #[test]
+    fn topology_matches_stages() {
+        let topo = topology();
+        let stage_names: Vec<&str> = crate::default_stages().iter().map(|s| s.name).collect();
+        let topo_names: Vec<&str> = topo.passes.iter().map(|p| p.name).collect();
+        assert_eq!(stage_names, topo_names);
+    }
+
+    /// У каждого пасса есть хотя бы одно ребро (кроме заглушки
+    /// depth_prepass — она ждёт alpha-test материалов, фаза 2); свопчейн —
+    /// терминальный.
+    #[test]
+    fn every_pass_is_connected() {
+        let topo = topology();
+        for (i, pass) in topo.passes.iter().enumerate() {
+            if pass.name == "depth_prepass" {
+                continue;
+            }
+            let connected =
+                !topo.writes_of(i).is_empty() || !topo.reads_of(i).is_empty();
+            assert!(connected, "пасс {} вне графа", pass.name);
+        }
+        let swap = topo.resource("swapchain");
+        assert!(
+            !topo.reads.iter().any(|(_, r, _)| *r == swap),
+            "свопчейн никто не читает"
+        );
+    }
+
+    /// Подграф текущего кадра ациклен (по нему считается раскладка панели);
+    /// циклы обязаны жить только в рёбрах PrevFrame.
+    #[test]
+    fn same_frame_subgraph_is_acyclic() {
+        let topo = topology();
+        let deps = topo.same_frame_deps();
+        let n = topo.passes.len();
+        let mut indegree = vec![0usize; n];
+        let mut adj = vec![Vec::new(); n];
+        for (from, to) in &deps {
+            adj[*from].push(*to);
+            indegree[*to] += 1;
+        }
+        let mut queue: Vec<usize> = (0..n).filter(|i| indegree[*i] == 0).collect();
+        let mut visited = 0;
+        while let Some(i) = queue.pop() {
+            visited += 1;
+            for &j in &adj[i] {
+                indegree[j] -= 1;
+                if indegree[j] == 0 {
+                    queue.push(j);
+                }
+            }
+        }
+        assert_eq!(visited, n, "цикл в SameFrame-рёбрах — раскладка невозможна");
+    }
+
+    /// Рёбра ссылаются только на существующие пассы и ресурсы (lookup
+    /// паникует на опечатке — тест фиксирует это на всех таблицах).
+    #[test]
+    fn edges_resolve() {
+        let topo = topology();
+        assert!(!topo.writes.is_empty());
+        assert!(!topo.reads.is_empty());
+        // Ровно одно ребро в свопчейн — запись вывода.
+        assert_eq!(topo.writes.iter().filter(|(_, r)| topo.resources[*r].id == "swapchain").count(), 1);
+    }
+
+    /// Ранний выход не перечёркивает под-пассы, end_stage не будит пропущенную.
+    #[test]
+    fn report_skip_and_pass_order() {
+        let mut report = FrameReport::new(7, 1.0, 3);
+        report.begin_stage(1);
+        report.note_skip("нет солнца");
+        assert!(!report.stage(1).unwrap().ran);
+        assert_eq!(report.stage(1).unwrap().skip, Some("нет солнца"));
+
+        report.begin_stage(2);
+        report.note_pass("taa");
+        report.note_pass("taa readback");
+        report.end_stage(0.42);
+        let stage = report.stage(2).unwrap();
+        assert!(stage.ran);
+        assert_eq!(stage.sub_passes, vec!["taa", "taa readback"]);
+        assert!((stage.cpu_ms - 0.42).abs() < 1e-6);
+        assert_eq!(report.frame_index, 7);
+    }
+
+    /// Ячейка отчёта пересекает границу потоков (рендер пишет, UI читает).
+    #[test]
+    fn report_slot_is_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ReportSlot>();
+    }
+}

@@ -12,10 +12,11 @@
 /// Стадия `editor_outline`: рисует только при активном выделении.
 pub fn run(ctx: &mut crate::stage::FrameContext) {
     if ctx.snapshot.selected.is_empty() {
+        ctx.note_skip("нет выделения");
         return;
     }
+    ctx.note_pass("editor outline");
     let rt = &ctx.resources.rt;
-
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("editor outline"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

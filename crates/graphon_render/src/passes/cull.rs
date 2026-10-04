@@ -13,9 +13,11 @@ pub fn run(ctx: &mut FrameContext) {
     let instances = ctx.snapshot.instances.len().min(MAX_INSTANCES) as u32;
 
     if instances == 0 {
+        ctx.note_skip("нет инстансов");
         return;
     }
 
+    ctx.note_pass("cull frustum");
     let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some("cull frustum"),
         timestamp_writes: None,

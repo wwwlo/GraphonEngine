@@ -8,10 +8,12 @@ use crate::stage::{fullscreen_draw, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
     if !ctx.snapshot.indirect_enabled || ctx.snapshot.debug_view == DebugView::PathTrace {
+        ctx.note_skip("непрямое выключено или режим PathTrace");
         return;
     }
 
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    ctx.note_pass("indirect apply");
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "indirect apply",
         &ctx.resources.indirect_apply_pipeline,
         ctx.resources.indirect_apply_group(),

@@ -17,6 +17,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     let grid = ctx.resources.fog_grid;
+    ctx.note_pass("fog scatter");
     let mut compute = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some("fog scatter"),
         timestamp_writes: None,
@@ -35,7 +36,8 @@ pub fn run(ctx: &mut FrameContext) {
 }
 
 fn fog_apply(ctx: &mut FrameContext) {
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    ctx.note_pass("fog apply");
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "fog apply",
         &ctx.resources.fog_apply_pipeline,
         ctx.resources.fog_apply_group(),

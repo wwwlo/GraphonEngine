@@ -16,8 +16,9 @@ use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
 // сцены в gi_applied (вход тумана), его пропуск ломает цепочку.
 
 pub fn run_trace(ctx: &mut FrameContext) {
+    ctx.note_pass("gi trace");
     let rt = &ctx.resources.rt;
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "gi trace",
         &ctx.resources.gi_trace_pipeline,
         ctx.resources.gi_trace_group(),
@@ -27,8 +28,9 @@ pub fn run_trace(ctx: &mut FrameContext) {
 }
 
 pub fn run_apply(ctx: &mut FrameContext) {
+    ctx.note_pass("gi apply");
     let rt = &ctx.resources.rt;
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    fullscreen_draw(ctx.encoder, &ctx.resources,
         "gi apply",
         &ctx.resources.gi_apply_pipeline,
         ctx.resources.gi_apply_group(),
