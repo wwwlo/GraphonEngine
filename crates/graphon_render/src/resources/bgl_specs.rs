@@ -241,7 +241,9 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
         },
         BindGroupLayoutEntry {
             binding: 3,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            // Vertex-стадия шейдер-графа (SG18b) тоже читает страницу
+            // параметров/констант — видимость обеих стадий.
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: true,
