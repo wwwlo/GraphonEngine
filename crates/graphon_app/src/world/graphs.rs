@@ -5,6 +5,18 @@
 
 use super::*;
 
+/// Рукописный .wgsl-шейдер (SG16): полный файл по контракту класса
+/// ([`graphon_render::validate_shader_code`]). Вариант компилируется из
+/// текста — правка файла перекомпилирует шейдер, сцена не меняется.
+#[derive(Clone, Debug)]
+pub struct ShaderCodeAsset {
+    pub kind: graphon_render::SgKind,
+    /// Текст файла целиком (уходит в снапшот кадра).
+    pub source: String,
+    /// rel-ключ ассета («shader_graphs/x.wgsl») — сохранение сцены.
+    pub rel: String,
+}
+
 impl World {
     /// Стек compute-графов из списка ключей (SG15): загрузка + фильтр по
     /// классу + кап длины. Непустой стек заменяет built-in GTAO.
@@ -17,9 +29,14 @@ impl World {
                 log::warn!("стек compute-графов: лимит {MAX_SG_COMPUTE_STACK}, «{key}» отброшен");
                 break;
             }
-            match self.load_shader_graph(key) {
+            let loaded = if key.ends_with(".wgsl") {
+                self.load_shader_code(key)
+            } else {
+                self.load_shader_graph(key)
+            };
+            match loaded {
                 Ok(uid) => {
-                    let kind = self.shader_graphs.get(&uid).map(|g| g.kind);
+                    let kind = self.shader_kind_of(uid);
                     if kind == Some(graphon_render::SgKind::Compute) {
                         if !self.compute_graph_uids.contains(&uid) {
                             self.compute_graph_uids.push(uid);
@@ -78,6 +95,7 @@ impl World {
 
     /// Смоук-хук шейдер-графов (SG2): GRAPHON_SHADER_GRAPH=путь.gsg —
     /// загрузить граф и назначить всем меш-инстансам (A/B-фототесты).
+    /// SG16: путь .wgsl — то же с рукописным шейдером.
     pub(crate) fn apply_shader_graph_env(&mut self) {
         let Ok(path) = std::env::var("GRAPHON_SHADER_GRAPH") else {
             return;
@@ -85,7 +103,12 @@ impl World {
         if path.trim().is_empty() {
             return;
         }
-        match self.load_shader_graph(&path) {
+        let loaded = if path.ends_with(".wgsl") {
+            self.load_shader_code(&path)
+        } else {
+            self.load_shader_graph(&path)
+        };
+        match loaded {
             Ok(uid) => {
                 for o in &mut self.instances {
                     o.instance.material.shader = uid;
@@ -119,6 +142,58 @@ impl World {
         Ok(uid)
     }
 
+    /// Загрузка рукописного .wgsl (SG16): uid из sidecar .meta (тот же
+    /// механизм, что у графа), текст валидируется договором shader_code —
+    /// ошибка возвращается наружу (текст для модалки), старый ассет под
+    /// тем же uid не затирается (хот-релоад битого файла не роняет материал).
+    pub fn load_shader_code(&mut self, path: &str) -> Result<u64, String> {
+        use crate::asset_ids::{MetaKind, ensure_uid};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::ShaderCode)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let source = std::fs::read_to_string(&resolved)
+            .map_err(|e| format!("{path}: чтение: {e}"))?;
+        let kind = graphon_render::validate_shader_code(&source)
+            .map_err(|e| format!("{path}: {e}"))?;
+        self.shader_codes.insert(
+            uid,
+            ShaderCodeAsset {
+                kind,
+                rel: graph_rel_key(path),
+                source,
+            },
+        );
+        self.touch();
+        Ok(uid)
+    }
+
+    /// Класс шейдера по uid — граф или рукописный код (SG16); None — uid
+    /// не загружен. Единая точка для классификации цепочек и материалов.
+    pub fn shader_kind_of(&self, uid: u64) -> Option<graphon_render::SgKind> {
+        self.shader_graphs
+            .get(&uid)
+            .map(|g| g.kind)
+            .or_else(|| self.shader_codes.get(&uid).map(|c| c.kind))
+    }
+
+    /// uid загруженного рукописного шейдера по rel-пути (вотчер, SG16b).
+    pub fn shader_code_uid_of(&self, rel: &str) -> Option<u64> {
+        let key = graph_rel_key(rel);
+        self.shader_codes
+            .iter()
+            .find(|(_, c)| c.rel == key)
+            .map(|(uid, _)| *uid)
+    }
+
+    /// rel-ключ шейдера по uid — граф или рукописный код (SG16); единая
+    /// точка для сохранения материала и цепочек в сцену.
+    pub fn shader_rel_of(&self, uid: u64) -> Option<String> {
+        self.shader_graph_paths
+            .get(&uid)
+            .cloned()
+            .or_else(|| self.shader_codes.get(&uid).map(|c| c.rel.clone()))
+    }
+
     /// Обновить граф в мире из текста (undo/redo SG6: Command::ShaderGraph).
     /// Путь — rel ассета; .meta даёт стабильный uid.
     pub fn store_shader_graph(&mut self, path: &str, text: &str) -> Result<u64, String> {
@@ -150,9 +225,14 @@ impl World {
         self.post_graph_uids.clear();
         self.post_sg_params.clear();
         for key in keys {
-            match self.load_shader_graph(key) {
+            let loaded = if key.ends_with(".wgsl") {
+                self.load_shader_code(key)
+            } else {
+                self.load_shader_graph(key)
+            };
+            match loaded {
                 Ok(uid) => {
-                    let kind = self.shader_graphs.get(&uid).map(|g| g.kind);
+                    let kind = self.shader_kind_of(uid);
                     if kind == Some(graphon_render::SgKind::Post) {
                         if !self.post_graph_uids.contains(&uid) {
                             self.post_graph_uids.push(uid);
@@ -210,10 +290,25 @@ impl World {
     ) -> Vec<graphon_render::SgFrameGraph> {
         let mut out: Vec<graphon_render::SgFrameGraph> = Vec::new();
         // (uid, хэш оверрайдов) → индекс записи: одинаковые значения — одна
-        // страница и один дро-слот.
+        // страница и один дро-слот. Коды (SG16) дедуплицируются по uid:
+        // оверрайдов у них нет — страница нулей.
         let mut seen: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+        let mut seen_codes: std::collections::HashSet<u64> = std::collections::HashSet::new();
         for (uid, overrides) in reqs {
             if uid == 0 {
+                continue;
+            }
+            if let Some(code) = self.shader_codes.get(&uid) {
+                if seen_codes.insert(uid) {
+                    out.push(graphon_render::SgFrameGraph {
+                        uid,
+                        graph: graphon_render::ShaderGraph::code_shell(code.kind),
+                        params_key: 0,
+                        params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+                        statics: BTreeMap::new(),
+                        code: Some(code.source.clone().into_boxed_str()),
+                    });
+                }
                 continue;
             }
             let oh = sg_overrides_hash(&overrides);
@@ -305,9 +400,9 @@ impl World {
     /// Применим ли граф к инстансу: класс графа обязан совпадать с веткой
     /// рендера (Surface — непрозрачные, Glass — прозрачные) и быть загружен.
     pub(crate) fn graph_applies(&self, uid: u64, transparent: bool) -> bool {
-        match self.shader_graphs.get(&uid) {
-            Some(g) => matches!(
-                (g.kind, transparent),
+        match self.shader_kind_of(uid) {
+            Some(k) => matches!(
+                (k, transparent),
                 (graphon_render::SgKind::Surface, false) | (graphon_render::SgKind::Glass, true)
             ),
             None => false,
@@ -346,4 +441,157 @@ pub(crate) fn graph_rel_key(path: &str) -> String {
     }
     let p = p.strip_prefix("assets/").unwrap_or(&p);
     p.trim_start_matches("./").to_string()
+}
+
+#[cfg(test)]
+mod sg16_tests {
+    use super::*;
+    use crate::asset_ids::AssetRegistry;
+    use crate::scene::SceneData;
+
+    /// Временный .wgsl в собственном каталоге (абсолютный путь — без игр с
+    /// CWD; ensure_uid пишет .meta рядом, мусор остаётся в temp).
+    struct TempWgsl {
+        root: std::path::PathBuf,
+        path: String,
+    }
+
+    impl TempWgsl {
+        fn new(tag: &str, body: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("graphon_sg16_{}_{}", tag, std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let path = root.join("shader.wgsl");
+            std::fs::write(&path, body).unwrap();
+            let path = path.to_string_lossy().replace('\\', "/");
+            Self { root, path }
+        }
+    }
+
+    impl Drop for TempWgsl {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn empty_world() -> World {
+        World::from_scene_in(&SceneData::demo(), &AssetRegistry::empty())
+    }
+
+    /// Загрузка рукописного шейдера: uid, класс, rel. Битый файл — Err,
+    /// ассет под прежним uid не затирается (хот-релоад не роняет материал).
+    #[test]
+    fn shader_code_loads_and_rejects_broken() {
+        let t = TempWgsl::new("load", graphon_render::STARTER_SURFACE);
+        let mut world = empty_world();
+        let uid = world.load_shader_code(&t.path).expect("стартер валиден");
+        let code = world.shader_codes.get(&uid).expect("ассет в мире");
+        assert_eq!(code.kind, graphon_render::SgKind::Surface);
+        assert_eq!(world.shader_code_uid_of(&t.path), Some(uid));
+        assert_eq!(world.shader_kind_of(uid), Some(graphon_render::SgKind::Surface));
+        assert_eq!(
+            world.shader_rel_of(uid).as_deref(),
+            Some(code.rel.as_str()),
+            "rel-ключ един для сохранения сцены"
+        );
+
+        std::fs::write(&t.root.join("shader.wgsl"), "fn broken(").unwrap();
+        let err = world.load_shader_code(&t.path).unwrap_err();
+        assert!(!err.is_empty(), "ошибка с текстом договора");
+        assert_eq!(world.shader_code_uid_of(&t.path), Some(uid), "uid сохранён");
+        assert!(
+            world.shader_codes[&uid].source.contains("vs_mesh"),
+            "старый текст не затёрт"
+        );
+    }
+
+    /// graph_applies по видам рукописных шейдеров: surface — непрозрачным,
+    /// glass — прозрачным, post/compute — никому.
+    #[test]
+    fn graph_applies_matches_code_kinds() {
+        let surface = TempWgsl::new("ap_s", graphon_render::STARTER_SURFACE);
+        let glass = TempWgsl::new("ap_g", graphon_render::STARTER_GLASS);
+        let post = TempWgsl::new("ap_p", graphon_render::STARTER_POST);
+        let compute = TempWgsl::new("ap_c", graphon_render::STARTER_COMPUTE);
+        let mut world = empty_world();
+        let s = world.load_shader_code(&surface.path).unwrap();
+        let g = world.load_shader_code(&glass.path).unwrap();
+        let p = world.load_shader_code(&post.path).unwrap();
+        let c = world.load_shader_code(&compute.path).unwrap();
+        assert!(world.graph_applies(s, false));
+        assert!(!world.graph_applies(s, true));
+        assert!(world.graph_applies(g, true));
+        assert!(!world.graph_applies(g, false));
+        assert!(!world.graph_applies(p, false));
+        assert!(!world.graph_applies(c, false));
+    }
+
+    /// Материал с uid рукописного шейдера (как после DnD): extract даёт
+    /// raw-запись кадра, чужой класс инстанс не зануляет.
+    /// NB: путь шейдера в .ges при загрузке сцены не резолвится (старое
+    /// ограничение to_material, одинаковое для .gsg) — назначение через UI.
+    #[test]
+    fn scene_material_with_wgsl_resolves_and_extracts_raw() {
+        let t = TempWgsl::new("snap", graphon_render::STARTER_SURFACE);
+        let mut world = empty_world();
+        let uid = world.load_shader_code(&t.path).unwrap();
+        world.assign_shader_graph(0, uid);
+        assert_eq!(world.instances[0].instance.material.shader, uid);
+        assert!(world.graph_applies(uid, world.instances[0].instance.transparent));
+
+        let entries = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+        assert_eq!(entries.len(), 1, "одна raw-запись");
+        assert!(entries[0].code.is_some(), "источник — текст файла");
+        assert_eq!(entries[0].graph.kind, graphon_render::SgKind::Surface);
+        assert_eq!(entries[0].params_key, 0, "параметров у raw нет");
+    }
+
+    /// Пост/compute-цепочки принимают .wgsl своего класса, чужой класс —
+    /// мимо (как у графов).
+    #[test]
+    fn chains_accept_wgsl_of_matching_kind() {
+        let post = TempWgsl::new("ch_p", graphon_render::STARTER_POST);
+        let compute = TempWgsl::new("ch_c", graphon_render::STARTER_COMPUTE);
+        let surface = TempWgsl::new("ch_s", graphon_render::STARTER_SURFACE);
+        let mut world = empty_world();
+        world.apply_post_chain(&[post.path.clone(), surface.path.clone()]);
+        assert_eq!(world.post_graph_uids.len(), 1, "только пост-класс");
+        assert_eq!(world.shader_code_uid_of(&post.path), Some(world.post_graph_uids[0]));
+
+        world.apply_compute_stack(&[compute.path.clone(), surface.path.clone()]);
+        assert_eq!(world.compute_graph_uids.len(), 1, "только compute-класс");
+        assert_eq!(
+            world.shader_code_uid_of(&compute.path),
+            Some(world.compute_graph_uids[0])
+        );
+    }
+
+    /// Реимпорт вотчера (SG16b): правка загруженного .wgsl обновляет ассет
+    /// (рендер перекомпилирует по хэшу текста), битая правка сохраняет старый.
+    #[test]
+    fn watcher_reimport_updates_loaded_code() {
+        let t = TempWgsl::new("watch", graphon_render::STARTER_SURFACE);
+        let mut world = empty_world();
+        let uid = world.load_shader_code(&t.path).unwrap();
+        assert_eq!(world.shader_codes[&uid].kind, graphon_render::SgKind::Surface);
+
+        std::fs::write(t.root.join("shader.wgsl"), graphon_render::STARTER_GLASS).unwrap();
+        world
+            .reimport_asset_in(&t.root, &t.path)
+            .expect("реимпорт валидной правки");
+        assert_eq!(
+            world.shader_codes[&uid].kind,
+            graphon_render::SgKind::Glass,
+            "ассет перечитан под тем же uid"
+        );
+
+        std::fs::write(t.root.join("shader.wgsl"), "fn broken(").unwrap();
+        assert!(world.reimport_asset_in(&t.root, &t.path).is_err(), "битая правка — Err");
+        assert_eq!(
+            world.shader_codes[&uid].kind,
+            graphon_render::SgKind::Glass,
+            "старый ассет не затёрт"
+        );
+    }
 }

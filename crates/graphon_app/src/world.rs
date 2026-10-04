@@ -434,6 +434,9 @@ pub struct World {
     /// Пути .gsg по uid (SG7c): rel-ключ («shader_graphs/x.gsg») для
     /// сохранения пост-цепочки в сцену и обратного поиска uid по пути.
     pub shader_graph_paths: HashMap<u64, String>,
+    /// Рукописные .wgsl-шейдеры (SG16): uid → ассет. material.shader и
+    /// пост/compute-цепочки ссылаются на них тем же uid, что и на графы.
+    pub shader_codes: HashMap<u64, ShaderCodeAsset>,
     /// Пост-графы кадра (SG4): упорядоченный список uid (сцена SG7c,
     /// смоук — GRAPHON_POST_GRAPH=путь, повторяется = несколько в цепочке).
     pub post_graph_uids: Vec<u64>,

@@ -336,12 +336,13 @@ impl SceneData {
             fog_density: world.fog_density,
             exposure: world.exposure,
             // Пост-цепочка (SG7c): uid → rel-ключ → «assets/…» (форма
-            // asset_key); пост-параметры (SG9) — по rel-ключу.
+            // asset_key); SG16 — ключ может быть и рукописным .wgsl.
+            // Пост-параметры (SG9) — по rel-ключу.
             post_params: world
                 .post_graph_uids
                 .iter()
                 .filter_map(|uid| {
-                    let rel = world.shader_graph_paths.get(uid)?;
+                    let rel = world.shader_rel_of(*uid)?;
                     let v = world.post_sg_params.get(uid)?;
                     Some((format!("assets/{rel}"), v.clone()))
                 })
@@ -350,21 +351,21 @@ impl SceneData {
                 .post_graph_uids
                 .iter()
                 .filter_map(|uid| {
-                    world.shader_graph_paths.get(uid).map(|rel| format!("assets/{rel}"))
+                    world.shader_rel_of(*uid).map(|rel| format!("assets/{rel}"))
                 })
                 .collect(),
             compute_graphs: world
                 .compute_graph_uids
                 .iter()
                 .filter_map(|uid| {
-                    world.shader_graph_paths.get(uid).map(|rel| format!("assets/{rel}"))
+                    world.shader_rel_of(*uid).map(|rel| format!("assets/{rel}"))
                 })
                 .collect(),
             compute_params: world
                 .compute_graph_uids
                 .iter()
                 .filter_map(|uid| {
-                    let rel = world.shader_graph_paths.get(uid)?;
+                    let rel = world.shader_rel_of(*uid)?;
                     let v = world.compute_sg_params.get(uid)?;
                     Some((format!("assets/{rel}"), v.clone()))
                 })

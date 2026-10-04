@@ -1240,7 +1240,9 @@ fn entry_tiles(
     e: &AssetEntry,
 ) {
     match e.kind {
-        // Исходник шейдера (SG14b): двойной клик — «Импорт как граф».
+        // Исходник шейдера (SG14b/SG16): двойной клик — «Импорт как граф»;
+        // драг — назначить выделенному рукописным материалом. Ошибки
+        // импорта/валидации — в модалку отчёта, не в тихий лог.
         AssetKind::ShaderCode => {
             let rel = e.rel.clone();
             let resp = tile_frame(ui, session, &rel, &e.name, e.rel.clone(), |p, r| {
@@ -1250,6 +1252,22 @@ fn entry_tiles(
                 import_wgsl_as_graph(world, session, &rel);
                 ui.ctx().request_repaint();
             }
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset {
+                        key: rel.clone(),
+                        label: e.name.clone(),
+                        kind: AssetKind::ShaderCode,
+                        rel: rel.clone(),
+                    },
+                );
+            }
+            if resp.drag_stopped() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                drop_payload(ui, world, session, pos);
+            }
+            asset_context_menu(&resp, world, session, &rel, e.kind);
         }
         AssetKind::Folder => {
             let rel = e.rel.clone();
@@ -1728,6 +1746,34 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                     log::info!("граф «{}» назначен инстансу {instance}", drag.label);
                 }
                 Err(e) => log::warn!("шейдер-граф «{}»: {e}", drag.label),
+            }
+        }
+        // Рукописный шейдер (SG16): тот же uid-механизм; класс обязан совпасть
+        // с веткой рендера (surface — непрозрачный, glass — прозрачный),
+        // пост/compute назначаются в стеках сцены. Ошибка договора — в
+        // модалку отчёта (load_report_ui), не в тихий лог.
+        AssetKind::ShaderCode => {
+            let Some(instance) = session.selected else {
+                log::info!("шейдер назначается выделенному объекту — выделения нет");
+                return;
+            };
+            let transparent = world
+                .instances
+                .get(instance)
+                .is_some_and(|o| o.instance.transparent);
+            match world.load_shader_code(&drag.key) {
+                Ok(uid) => {
+                    if world.graph_applies(uid, transparent) {
+                        session.assign_shader(world, instance, uid);
+                        log::info!("шейдер «{}» назначен инстансу {instance}", drag.label);
+                    } else {
+                        log::warn!(
+                            "шейдер «{}» — класс не surface/glass (или не совпал с прозрачностью); пост/compute назначаются в стеках сцены",
+                            drag.label
+                        );
+                    }
+                }
+                Err(e) => session.load_error = Some(e),
             }
         }
         // Визуальный скрипт (23b): назначить выделенному объекту.
@@ -2391,7 +2437,10 @@ fn import_wgsl_as_graph(world: &mut World, session: &mut EditorSession, rel: &st
             session.shader_editor_open = true;
             log::info!("импорт графа: {rel} → готово");
         }
-        Err(e) => log::warn!("{e}"),
+        Err(e) => {
+            // SG16: ошибка видима пользователю (модалка отчёта), не только в лог.
+            session.load_error = Some(e);
+        }
     }
 }
 

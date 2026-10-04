@@ -131,12 +131,18 @@ impl World {
                 .load_shader_graph(rel)
                 .map(|_| ())
                 .map_err(|e| format!("реимпорт {rel}: {e}")),
-            // Исходник шейдера (SG14b): правка .wgsl перегенерирует
-            // соседний .gsg (если импорт уже делался) — тот перезагрузится
-            // вотчером отдельным событием.
+            // Исходник шейдера (SG14b/SG16): правка .wgsl перегенерирует
+            // соседний .gsg (если импорт уже делался — тот перезагрузится
+            // вотчером отдельным событием); иначе перезагружает назначенный
+            // рукописный шейдер — рендер перекомпилирует вариант по хэшу
+            // текста. Битый файл: ошибка наружу, старый вариант остаётся.
             Some(crate::content_browser::AssetKind::ShaderCode) => {
                 if let Some(gsg_rel) = crate::importer::regen_wgsl_graph_if_exists(rel) {
                     self.load_shader_graph(&gsg_rel)
+                        .map(|_| ())
+                        .map_err(|e| format!("реимпорт {rel}: {e}"))?;
+                } else if self.shader_code_uid_of(rel).is_some() {
+                    self.load_shader_code(rel)
                         .map(|_| ())
                         .map_err(|e| format!("реимпорт {rel}: {e}"))?;
                 }

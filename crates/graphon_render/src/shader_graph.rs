@@ -1584,6 +1584,20 @@ impl ShaderGraph {
         }
     }
 
+    /// Каркас под рукописный код (SG16): класс важен, узлов нет — вариант
+    /// компилируется из текста файла целиком, кодоген не вызывается.
+    /// Снапшот-записи raw носят его вместо запечённого графа.
+    pub fn code_shell(kind: SgKind) -> Self {
+        ShaderGraph {
+            version: SG_VERSION,
+            kind,
+            name: String::new(),
+            params: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        }
+    }
+
     /// Каноническая запись .gsg (узлы по id, рёбра по назначению) —
     /// byte-stable диффы в git, как у .ges.
     pub fn to_gsg_string(&self) -> Result<String, serde_yaml_ng::Error> {

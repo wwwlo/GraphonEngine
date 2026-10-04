@@ -229,6 +229,7 @@ impl World {
             particle_sim: crate::particles::ParticleSimulator::default(),
             shader_graphs: HashMap::new(),
             shader_graph_paths: HashMap::new(),
+            shader_codes: HashMap::new(),
             post_graph_uids: Vec::new(),
             post_sg_params: HashMap::new(),
             compute_graph_uids: Vec::new(),
@@ -342,8 +343,9 @@ impl World {
         // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.
         world.apply_post_chain(&scene.post_graphs);
         // Пост-параметры (SG9): rel-ключ («assets/…») → uid цепочки.
+        // SG16: ключ может быть и рукописным .wgsl — ищем в обоих картах.
         for (key, params) in &scene.post_params {
-            if let Some(uid) = world.shader_uid_of(key) {
+            if let Some(uid) = world.shader_uid_of(key).or_else(|| world.shader_code_uid_of(key)) {
                 world.post_sg_params.insert(uid, params.clone());
             } else {
                 log::warn!("пост-параметры «{key}»: граф не в цепочке");
@@ -352,7 +354,7 @@ impl World {
         // Стек compute-графов (SG15) и его параметры.
         world.apply_compute_stack(&scene.compute_graphs);
         for (key, params) in &scene.compute_params {
-            if let Some(uid) = world.shader_uid_of(key) {
+            if let Some(uid) = world.shader_uid_of(key).or_else(|| world.shader_code_uid_of(key)) {
                 world.compute_sg_params.insert(uid, params.clone());
             } else {
                 log::warn!("compute-параметры «{key}»: граф не в стеке");
