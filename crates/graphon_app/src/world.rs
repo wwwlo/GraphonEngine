@@ -99,6 +99,9 @@ pub struct MeshInstance {
     pub prev_transform: Mat4,
     pub material: MaterialSnapshot,
     pub transparent: bool,
+    /// Отбрасывает тени (этап 38a): false — объект исключён из теневых
+    /// пассов; чекбокс «Отбрасывает тени» в инспекторе.
+    pub cast_shadows: bool,
     /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
     /// ассета .gsg (Unigine .mat / UE MaterialInstance). extract мержит их
     /// с дефолтами в uniform-страницу кадра.
@@ -255,6 +258,9 @@ pub struct PointLight {
     pub pulse: f32,
     /// Прожектор: ось и углы конуса; None — всенаправленный точечный.
     pub spot: Option<SpotParams>,
+    /// Отбрасывает тени (этап 38a): рендер отбирает такие огни в атлас
+    /// точечных теней; чекбокс «Тени» в light_rows.
+    pub cast_shadows: bool,
 }
 
 /// Баланс огней-аномалий против солнца (intensity 8.0): исходные цвета ×5-8
@@ -988,6 +994,7 @@ mod tests {
             shader: None,
             },
             transparent: false,
+            cast_shadows: true,
             physics: Some(GesPhysics {
                 body: GesBodyKind::Dynamic,
                 collider: GesColliderKind::Box,
@@ -2224,6 +2231,21 @@ mod tests {
         assert_eq!(world.sun.intensity, sun.intensity, "солнце не трогается");
     }
 
+    /// cast_shadows (38a): флаги объекта и огня доходят до снапшота рендера.
+    #[test]
+    fn cast_shadows_flags_reach_snapshot() {
+        let mut world = World::new();
+        world.instances[0].instance.cast_shadows = false;
+        world.lights[0].cast_shadows = false;
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert!(!snap.instances[0].cast_shadows, "объект без теней — в снапшоте false");
+        assert!(!snap.lights[0].cast_shadows, "огонь без теней — в снапшоте false");
+        assert!(
+            snap.instances.iter().skip(1).all(|i| i.cast_shadows),
+            "остальные объекты — дефолт true"
+        );
+    }
+
     /// Матрицы декалей обратимы — иначе проецирование в локаль ломается.
     #[test]
     fn decal_matrices_are_invertible() {
@@ -2386,6 +2408,7 @@ mod tests {
                 scale: [1.0; 3],
                 material: mat,
                 transparent: false,
+                cast_shadows: true,
                 parent: Some(1),
             }],
             Vec::new(),

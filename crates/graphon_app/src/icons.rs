@@ -856,6 +856,7 @@ mod tests {
                 radius: 4.0,
                 pulse: 1.0,
                 spot: None,
+                cast_shadows: true,
             });
         }
         let placed = place_icons(&world, 1280.0, 720.0);

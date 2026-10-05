@@ -43,6 +43,7 @@ impl SceneData {
                         prev_transform: transform,
                         material: o.material.to_material(textures),
                         transparent: o.transparent,
+                        cast_shadows: o.cast_shadows,
                     },
                     o.physics.map(physics_to_body),
                     o.enabled,
@@ -194,6 +195,7 @@ impl SceneData {
                     angle_deg: s.angle,
                     softness: s.soft,
                 }),
+                cast_shadows: l.cast_shadows,
             })
             .collect()
     }
@@ -558,6 +560,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
             sg_params: o.instance.sg_params.clone(),
         },
         transparent: o.instance.transparent,
+        cast_shadows: o.instance.cast_shadows,
         script_params: o.script_params.clone(),
         physics: o.physics.map(body_to_physics),
         // 35b: живые назначения .geb сохраняются (uid → rel-путь) — раньше
@@ -608,6 +611,7 @@ pub(crate) fn author_light(l: &PointLight) -> SceneLight {
             angle: trim_zero(s.angle_deg),
             soft: trim_zero(s.softness),
         }),
+        cast_shadows: l.cast_shadows,
     }
 }
 

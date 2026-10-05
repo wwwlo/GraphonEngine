@@ -279,6 +279,7 @@ impl World {
                         prev_model: o.instance.prev_transform,
                         material,
                         transparent: o.instance.transparent,
+                        cast_shadows: o.instance.cast_shadows,
                         skin_base: skin_bases[i],
                     }
                 })
@@ -307,6 +308,7 @@ impl World {
                         angle_deg: s.angle_deg,
                         softness: s.softness,
                     }),
+                    cast_shadows: l.cast_shadows,
                 })
                 .collect(),
             debug_view: self.debug_view,

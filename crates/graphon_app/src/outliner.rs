@@ -834,6 +834,7 @@ mod tests {
                 prev_transform: t,
                 material: MaterialSnapshot::default(),
                 transparent: false,
+                cast_shadows: true,
             },
         }
     }

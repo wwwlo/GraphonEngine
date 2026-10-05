@@ -411,12 +411,13 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
         if instance.material.checker { 1.0 } else { 0.0 },
     ]);
     // params2 (webray-материалы): transmission, ior; z — флаг шейдер-графа
-    // (SG2): cs_cull исключает такие непрозрачные из стандартных списков.
+    // (SG2): cs_cull исключает такие непрозрачные из стандартных списков;
+    // w — флаг cast_shadows (этап 38a): cs_shadow_cull пропускает прочих.
     u.extend_from_slice(&[
         instance.material.transmission,
         instance.material.ior,
         if instance.material.shader != 0 { 1.0 } else { 0.0 },
-        0.0,
+        if instance.cast_shadows { 1.0 } else { 0.0 },
     ]);
     u.extend_from_slice(&[center.x, center.y, center.z, radius]);
     u.extend_from_slice(&[
@@ -812,6 +813,7 @@ impl Renderer {
                 prev_model: Mat4::IDENTITY,
                 material,
                 transparent: false,
+                cast_shadows: true,
                 skin_base: 0,
             }],
             skin_palette: vec![],
@@ -1698,7 +1700,7 @@ mod pt_scene_tests {
                 near: 0.1,
                 far: 100.0,
             },
-            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false, skin_base: 0 }],
+            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false, cast_shadows: true, skin_base: 0 }],
             skin_palette: vec![],
             particles: Default::default(),
             particles_enabled: true,

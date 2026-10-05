@@ -387,6 +387,7 @@ impl SceneData {
                     color: l.color,
                     intensity: l.intensity,
                     radius: l.radius,
+                    cast_shadows: l.cast_shadows,
                     spot: l.spot.map(|s| GesSpot {
                         yaw: trim_zero(s.yaw),
                         pitch: trim_zero(s.pitch),
@@ -682,6 +683,7 @@ pub(crate) fn tree_node(
                 mesh: Some(GesMesh {
                     source: mesh_ref(&o.mesh, assets),
                     transparent: o.transparent,
+                    cast_shadows: o.cast_shadows,
                     material: ges_material(&o.material, assets),
                 }),
                 light: None,
@@ -878,6 +880,7 @@ pub(crate) fn walk_nodes(
                     scale: t.scale,
                     material: scene_material(&mesh.material, reg),
                     transparent: mesh.transparent,
+                    cast_shadows: mesh.cast_shadows,
                     physics: n.physics,
                     script_params: n.script_params.clone(),
                     behavior_graph: n
@@ -911,6 +914,7 @@ pub(crate) fn walk_nodes(
                         angle: s.angle,
                         soft: s.soft,
                     }),
+                    cast_shadows: l.cast_shadows,
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
             }
@@ -1113,6 +1117,7 @@ impl SceneData {
                     o.mesh = mesh_key(reg, &GesRef { uid: 0, path: s });
                 },
                 "transparent" => if let Some(v) = value.as_bool() { o.transparent = v },
+                "cast_shadows" => if let Some(v) = value.as_bool() { o.cast_shadows = v },
                 "enabled" => if let Some(v) = value.as_bool() { o.enabled = v },
                 "material.albedo" => if let Some(v) = as_f3(value) { o.material.albedo = v },
                 "material.roughness" => if let Some(v) = as_f32(value) { o.material.roughness = v },
@@ -1193,6 +1198,7 @@ impl SceneData {
                 "light.color" => if let Some(v) = as_f3(value) { l.color = v },
                 "light.intensity" => if let Some(v) = as_f32(value) { l.intensity = v },
                 "light.radius" => if let Some(v) = as_f32(value) { l.radius = v },
+                "light.cast_shadows" => if let Some(v) = value.as_bool() { l.cast_shadows = v },
                 "light.spot" => {
                     // Весь прожектор одним свойством: map {yaw,pitch,angle,soft}
                     // → Some, null → None (прожектор снят инстансом префаба).

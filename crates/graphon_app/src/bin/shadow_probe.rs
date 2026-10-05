@@ -136,6 +136,7 @@ fn main() {
                             sg_statics_key: 0,
                         },
                         transparent: false,
+                        cast_shadows: true,
                         sg_params: std::collections::BTreeMap::new(),
                     },
                 });

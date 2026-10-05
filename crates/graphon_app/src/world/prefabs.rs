@@ -157,6 +157,7 @@ impl World {
                     prev_transform: world_local,
                     material,
                     transparent: o.transparent,
+                    cast_shadows: o.cast_shadows,
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
                 behavior_graph,
@@ -205,6 +206,7 @@ impl World {
                 radius: l.radius,
                 pulse: 1.0,
                 spot: compose_template_spot(l.spot, instance_trs),
+                cast_shadows: l.cast_shadows,
             });
         }
         for d in &content.decals {
@@ -684,6 +686,7 @@ impl World {
                     prev_transform: world_local,
                     material: t.material.to_material(&self.textures),
                     transparent: t.transparent,
+                    cast_shadows: t.cast_shadows,
                 },
                 physics: t.physics.map(crate::scene::physics_to_body),
                 behavior_graph: t.behavior_graph.as_ref().and_then(|p| self.behavior_uid_of(p)),
@@ -717,6 +720,7 @@ impl World {
                 radius: t.radius,
                 pulse: 1.0,
                 spot: compose_template_spot(t.spot, itr),
+                cast_shadows: t.cast_shadows,
             }));
         }
         if let Some(t) = inst.template.decals.iter().find(|d| d.id == link.template_id) {

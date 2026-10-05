@@ -2127,6 +2127,7 @@ mod tests {
                 prev_transform: glam::Mat4::IDENTITY,
                 material: graphon_render::snapshot::MaterialSnapshot::default(),
                 transparent: false,
+                cast_shadows: true,
             },
         });
         (world, id)
@@ -2344,6 +2345,7 @@ mod tests {
                 prev_transform: glam::Mat4::IDENTITY,
                 material: graphon_render::snapshot::MaterialSnapshot::default(),
                 transparent: false,
+                cast_shadows: true,
             },
         });
         let char_m = crate::world::trs(glam::vec3(0.0, 3.0, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
@@ -2363,6 +2365,7 @@ mod tests {
                 prev_transform: glam::Mat4::IDENTITY,
                 material: graphon_render::snapshot::MaterialSnapshot::default(),
                 transparent: false,
+                cast_shadows: true,
             },
         });
         world.start_play();
@@ -2723,6 +2726,7 @@ mod tests {
                 prev_transform: glam::Mat4::IDENTITY,
                 material: graphon_render::snapshot::MaterialSnapshot::default(),
                 transparent: false,
+                cast_shadows: true,
             },
         });
         let mut g = BehaviorGraph::new("кара");

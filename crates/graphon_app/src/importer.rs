@@ -245,6 +245,7 @@ impl Builder {
                             path: format!("{}#{mesh_name}", self.source_rel),
                         },
                         transparent,
+                        cast_shadows: true,
                         material,
                     }),
                     children: Vec::new(),

@@ -182,6 +182,7 @@ impl SceneData {
                 scale,
                 material: material.clone(),
                 transparent,
+                cast_shadows: true,
                 physics: None,
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
@@ -191,7 +192,7 @@ impl SceneData {
             }
         };
         let light = |name: &str, pos: [f32; 3], color: [f32; 3], intensity: f32, radius: f32| {
-            SceneLight { id: 0, name: name.to_string(), pos, color, intensity, radius, spot: None }
+            SceneLight { id: 0, name: name.to_string(), pos, color, intensity, radius, spot: None, cast_shadows: true }
         };
         // Прыгун — девятый объект (id 9): эмиттер «радара» прицеплен к нему.
         let hopper_id = 9;
@@ -384,6 +385,7 @@ mod tests {
             intensity: 6.0,
             radius: 12.0,
             spot: None,
+            cast_shadows: true,
         });
         s.decals.push(SceneDecal {
             id: 400,
@@ -547,6 +549,7 @@ mod tests {
             intensity: 4.0,
             radius: 9.0,
             spot: Some(SceneSpot { yaw: 45.0, pitch: -60.0, angle: 35.0, soft: 0.3 }),
+            cast_shadows: true,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("spot:"), "раздел spot записан: {text}");
@@ -575,6 +578,75 @@ mod tests {
             &AssetRegistry::empty(),
         );
         assert!(scene.lights[0].spot.is_none(), "null снимает прожектор");
+    }
+
+    /// cast_shadows (38a): false пишется в файл, true (дефолт) — нет; старые
+    /// сцены без ключа читаются с включёнными тенями; патчи light.cast_shadows
+    /// и cast_shadows объекта.
+    #[test]
+    fn cast_shadows_round_trip_and_patch() {
+        let mut scene = scene_with_camera();
+        scene.lights.last_mut().unwrap().cast_shadows = false;
+        scene.objects.push(SceneObject {
+            id: 55,
+            name: "Пол".into(),
+            mesh: "plane".into(),
+            pos: [0.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            material: SceneMaterial::default(),
+            transparent: false,
+            cast_shadows: false,
+            physics: None,
+            script_params: std::collections::BTreeMap::new(),
+            behavior_graph: None,
+            enabled: true,
+            animation: None,
+            parent: None,
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("cast_shadows: false"), "false пишется: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.lights.last(), scene.lights.last(), "свет бит-в-бит");
+        assert_eq!(back.objects.last(), scene.objects.last(), "объект бит-в-бит");
+        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+
+        // Дефолт true в файл не пишется; старые сцены без ключа — тени включены.
+        let plain = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!plain.contains("cast_shadows"), "дефолт true не пишется");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(
+            plain_back.lights.iter().all(|l| l.cast_shadows),
+            "старые сцены: тени огней включены"
+        );
+        assert!(
+            plain_back.objects.iter().all(|o| o.cast_shadows),
+            "старые сцены: меши кастуют"
+        );
+
+        // Патчи: свет light.cast_shadows, объект cast_shadows.
+        let light_id = scene.lights.last().unwrap().id;
+        let obj_id = scene.objects.last().unwrap().id;
+        scene.apply_patch(
+            &GesPatch::Set {
+                node: light_id,
+                prop: "light.cast_shadows".into(),
+                value: Value::Bool(true),
+            },
+            &AssetRegistry::empty(),
+        );
+        assert!(scene.lights.last().unwrap().cast_shadows, "патч включает тени света");
+        scene.apply_patch(
+            &GesPatch::Set {
+                node: obj_id,
+                prop: "cast_shadows".into(),
+                value: Value::Bool(true),
+            },
+            &AssetRegistry::empty(),
+        );
+        assert!(scene.objects.last().unwrap().cast_shadows, "патч включает тени объекта");
     }
 
     /// Мировое зеркало (36a): to_point_lights переносит прожектор,
@@ -1257,6 +1329,7 @@ nodes:
                 shader: None,
                 },
                 transparent: false,
+                cast_shadows: true,
                 parent: None,
             })
             .collect();
@@ -1272,6 +1345,7 @@ nodes:
                 intensity: 1.0,
                 radius: 1.0,
                 spot: None,
+                cast_shadows: true,
             })
             .collect();
         assert!(scene.validate().is_err(), "перебор огней ловится");
@@ -1634,6 +1708,7 @@ nodes:
                 shader: None,
                 },
                 transparent: false,
+                cast_shadows: true,
                 parent: None,
             }],
             Vec::new(),

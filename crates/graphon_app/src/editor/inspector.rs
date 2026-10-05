@@ -1021,6 +1021,8 @@ pub(crate) fn light_rows(ui: &mut egui::Ui, light: &mut PointLight) -> bool {
     });
     dirty |= drag_f32(ui, "Интенсивность", &mut light.intensity, 0.1);
     dirty |= drag_f32(ui, "Радиус", &mut light.radius, 0.1);
+    // Тени (38a): рендер отбирает отмеченные огни в атлас точечных теней.
+    dirty |= ui.checkbox(&mut light.cast_shadows, "Тени").changed();
     // Прожектор (36c): переключение даёт дефолтный конус вниз, углы оси —
     // в конвенции солнца (как панель «Освещение»).
     let mut spot_on = light.spot.is_some();
@@ -1268,6 +1270,17 @@ fn common_object_section(ui: &mut egui::Ui, world: &mut World, session: &mut Edi
             }
         }
     });
+    // Тени (38a): та же undo-механика, что у «Видимость».
+    let mut shadows = world.instances[idx].instance.cast_shadows;
+    if ui.checkbox(&mut shadows, "Отбрасывает тени").changed() {
+        let slot = EntitySlot::Object(idx);
+        let before_v = world.get_entity(slot);
+        world.instances[idx].instance.cast_shadows = shadows;
+        world.touch();
+        if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+            session.push_entity_edit(world, slot, b, a);
+        }
+    }
     type_id_rows_ui(ui, type_label_of(EntitySlot::Object(idx)), world.instances[idx].id);
     ui.add_space(4.0);
 }

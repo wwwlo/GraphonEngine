@@ -117,6 +117,8 @@ pub struct SceneObject {
     /// Видимость (этап 24c): false — не рендерится и без физики в Play
     /// (глаз в «Иерархии»).
     pub enabled: bool,
+    /// Отбрасывает тени (этап 38a): false — объект исключён из теневых пассов.
+    pub cast_shadows: bool,
     /// Стартовые слои анимации (этап 31c); None — автоплей первого клипа.
     pub animation: Option<GesAnim>,
     /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
@@ -233,6 +235,8 @@ pub struct SceneLight {
     pub radius: f32,
     /// Прожектор (этап 36); None — всенаправленный точечный.
     pub spot: Option<SceneSpot>,
+    /// Отбрасывает тени (этап 38a).
+    pub cast_shadows: bool,
 }
 
 /// Параметры прожектора сцены (мировое зеркало — world::SpotParams): углы
@@ -601,6 +605,10 @@ pub struct GesMesh {
     pub source: GesRef,
     #[serde(default)]
     pub transparent: bool,
+    /// Отбрасывает тени (этап 38a): true (дефолт) не пишется — сцены без
+    /// исключённых из теней объектов остаются без нового ключа.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub cast_shadows: bool,
     #[serde(default)]
     pub material: GesMaterial,
 }
@@ -687,6 +695,9 @@ pub struct GesLight {
     /// Прожектор (этап 36); отсутствует у всенаправленных точечных.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spot: Option<GesSpot>,
+    /// Отбрасывает тени (этап 38a): true (дефолт) не пишется — как у мешей.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub cast_shadows: bool,
 }
 
 /// Раздел `spot:` свет-ноды: углы конуса в конвенции солнца. Дефолты
@@ -1036,6 +1047,7 @@ impl Default for GesMesh {
         Self {
             source: GesRef { uid: 0, path: "procedural:cube".to_string() },
             transparent: false,
+            cast_shadows: true,
             material: GesMaterial::default(),
         }
     }
@@ -1043,7 +1055,7 @@ impl Default for GesMesh {
 
 impl Default for GesLight {
     fn default() -> Self {
-        Self { color: [1.0; 3], intensity: 1.0, radius: 1.0, spot: None }
+        Self { color: [1.0; 3], intensity: 1.0, radius: 1.0, spot: None, cast_shadows: true }
     }
 }
 

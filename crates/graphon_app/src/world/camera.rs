@@ -154,6 +154,7 @@ impl World {
                     prev_transform: transform, // статичный камень: velocity = 0
                     material,
                     transparent: false,
+                    cast_shadows: true,
                 },
             });
             placed += 1;

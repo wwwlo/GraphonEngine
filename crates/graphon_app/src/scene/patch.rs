@@ -33,6 +33,9 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
     if t.transparent != c.transparent {
         d.push(("transparent".to_string(), v_bool(c.transparent)));
     }
+    if t.cast_shadows != c.cast_shadows {
+        d.push(("cast_shadows".to_string(), v_bool(c.cast_shadows)));
+    }
     let (tm, cm) = (&t.material, &c.material);
     if tm.albedo != cm.albedo {
         d.push(("material.albedo".to_string(), v_f3(cm.albedo)));
@@ -122,6 +125,9 @@ pub(crate) fn diff_light(t: &SceneLight, c: &SceneLight) -> Vec<(String, Value)>
     }
     if t.radius != c.radius {
         d.push(("light.radius".to_string(), v_f32(c.radius)));
+    }
+    if t.cast_shadows != c.cast_shadows {
+        d.push(("light.cast_shadows".to_string(), v_bool(c.cast_shadows)));
     }
     if t.spot != c.spot {
         // Прожектор целиком: map или null (снят).

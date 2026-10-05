@@ -1067,6 +1067,7 @@ mod tests {
             shader: None,
             },
             transparent: false,
+            cast_shadows: true,
             parent: None,
         };
         let child = SceneObject {
@@ -1085,6 +1086,7 @@ mod tests {
             scale: [0.5; 3],
             material: root.material.clone(),
             transparent: false,
+            cast_shadows: true,
             parent: Some(101),
         };
         let lamp = crate::scene::SceneLight {
@@ -1095,6 +1097,7 @@ mod tests {
             intensity: 5.0,
             radius: 4.0,
             spot: None,
+            cast_shadows: true,
         };
         crate::scene::content_scene(
             "шаблон".into(),
@@ -1198,6 +1201,7 @@ mod tests {
             mesh: Some(crate::scene::GesMesh {
                 source: GesRef { uid: 0, path: "procedural:cube".into() },
                 transparent: false,
+                cast_shadows: true,
                 material: crate::scene::GesMaterial {
                     albedo: [0.2, 0.4, 0.6],
                     ..Default::default()

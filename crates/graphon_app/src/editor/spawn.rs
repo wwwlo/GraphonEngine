@@ -142,6 +142,7 @@ impl EditorSession {
             radius: 7.0,
             pulse: 1.0,
             spot,
+            cast_shadows: true,
         };
         let idx = world.lights.len();
         world.lights.push(light.clone());
@@ -254,6 +255,7 @@ impl EditorSession {
                 prev_transform: transform,
                 material,
                 transparent: source_material.is_some_and(|mi| mi.transparent),
+                cast_shadows: true,
             },
             // Спавн без физики: включается в «Параметрах».
             physics: None,

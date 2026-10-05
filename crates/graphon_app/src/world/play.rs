@@ -243,6 +243,7 @@ impl World {
                 prev_transform: transform,
                 material: graphon_render::snapshot::MaterialSnapshot::default(),
                 transparent: false,
+                cast_shadows: true,
             },
         };
         if let (Some(phys), Some(params)) = (self.play_physics.as_mut(), obj.physics) {
