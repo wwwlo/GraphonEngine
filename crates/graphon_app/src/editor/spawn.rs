@@ -249,6 +249,32 @@ impl EditorSession {
                 material.texture = texture_layer_of(world, key);
             }
         }
+        // Поверхности (41b): материалы всех примитивов источника — спавн
+        // мульти-материального glTF сразу выглядит правильно (как в Unigine).
+        // Однопримитивный меш оверрайдов не получает — быстрый путь отрисовки.
+        let mut surface_mats = std::collections::BTreeMap::new();
+        if let Some(mi) = &source_material {
+            if mi.surfaces.len() > 1 {
+                for (i, s) in mi.surfaces.iter().enumerate() {
+                    let mut sm = MaterialSnapshot::default();
+                    sm.albedo = vec3(s.albedo[0], s.albedo[1], s.albedo[2]);
+                    sm.roughness = s.roughness;
+                    sm.metalness = s.metalness;
+                    sm.emissive_intensity = s.emissive;
+                    if let Some((key, _)) = &s.texture {
+                        sm.texture = texture_layer_of(world, key);
+                    }
+                    surface_mats.insert(
+                        i as u32,
+                        crate::world::SurfaceMat {
+                            material: sm,
+                            sg_params: std::collections::BTreeMap::new(),
+                            transparent: s.transparent,
+                        },
+                    );
+                }
+            }
+        }
         let obj = WorldObject {
             id: crate::scene::new_scene_id(),
             name,
@@ -263,6 +289,7 @@ impl EditorSession {
                 material,
                 transparent: source_material.is_some_and(|mi| mi.transparent),
                 cast_shadows: true,
+                surface_mats,
             },
             // Спавн без физики: включается в «Параметрах».
             physics: None,

@@ -301,6 +301,41 @@ impl World {
             prefab_instances: Vec::new(),
             prefab_links: std::collections::HashMap::new(),
         };
+        // Шейдеры материалов из .ges (SG5; 41b — и у поверхностей): в файле
+        // путь, в мире — uid; резолв тем же загрузчиком, что у префабов —
+        // раньше назначение графа через .ges терялось (to_material даёт 0).
+        // Сначала прогрузка (мутабельный мир), потом применение к инстансам.
+        for o in &scene.objects {
+            let object_shader = match &o.material.shader {
+                Some(path) => match world.load_shader_any(path) {
+                    Ok(uid) => Some(uid),
+                    Err(e) => {
+                        log::warn!("материал «{}»: {e}", o.name);
+                        None
+                    }
+                },
+                None => None,
+            };
+            let mut surface_shaders: Vec<(u32, u64)> = Vec::new();
+            for s in &o.surfaces {
+                let Some(path) = &s.material.shader else { continue };
+                match world.load_shader_any(path) {
+                    Ok(uid) => surface_shaders.push((s.index, uid)),
+                    Err(e) => log::warn!("поверхность {} «{}»: {e}", s.index, o.name),
+                }
+            }
+            let Some(inst) = world.instances.iter_mut().find(|i| i.id == o.id) else {
+                continue;
+            };
+            if let Some(uid) = object_shader {
+                inst.instance.material.shader = uid;
+            }
+            for (index, uid) in surface_shaders {
+                if let Some(sm) = inst.instance.surface_mats.get_mut(&index) {
+                    sm.material.shader = uid;
+                }
+            }
+        }
         // Инстансы префабов (14b): спавн после основного контента.
         for inst in &scene.instances {
             let t = &inst.transform;

@@ -249,6 +249,7 @@ impl World {
                 material: graphon_render::snapshot::MaterialSnapshot::default(),
                 transparent: false,
                 cast_shadows: true,
+                surface_mats: std::collections::BTreeMap::new(),
             },
         };
         if let (Some(phys), Some(params)) = (self.play_physics.as_mut(), obj.physics) {

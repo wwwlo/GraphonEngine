@@ -4,6 +4,7 @@
 //! (этап R5: механический вынос из scene.rs без изменения логики)
 
 use super::*;
+use crate::world::SurfaceMat;
 
 impl SceneData {
     /// Именованные инстансы мира: (id, имя, parent-id, инстанс). TRS-сборка
@@ -44,6 +45,22 @@ impl SceneData {
                         material: o.material.to_material(textures),
                         transparent: o.transparent,
                         cast_shadows: o.cast_shadows,
+                        // Поверхности (41b): PBR-снимки сейчас, uid шейдеров
+                        // досматривает сборщик мира (load.rs) — как у объекта.
+                        surface_mats: o
+                            .surfaces
+                            .iter()
+                            .map(|s| {
+                                (
+                                    s.index,
+                                    SurfaceMat {
+                                        material: s.material.to_material(textures),
+                                        sg_params: s.material.sg_params.clone(),
+                                        transparent: false,
+                                    },
+                                )
+                            })
+                            .collect(),
                     },
                     o.physics.map(physics_to_body),
                     o.enabled,
@@ -63,6 +80,13 @@ impl SceneData {
                     out.push(t);
                 }
             }
+            for s in &o.surfaces {
+                if let Some(t) = &s.material.texture {
+                    if !out.contains(&t.as_str()) {
+                        out.push(t);
+                    }
+                }
+            }
         }
         for p in &self.particles {
             if let Some(t) = &p.params.texture {
@@ -75,13 +99,20 @@ impl SceneData {
     }
 
     /// Уникальные ссылки на шейдер-графы материалов (SG7e) — refs_index
-    /// видит «Используется в» для .gsg.
+    /// видит «Используется в» для .gsg. Поверхности (41b) — тоже.
     pub fn shader_refs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for o in &self.objects {
             if let Some(s) = &o.material.shader {
                 if !out.contains(&s.as_str()) {
                     out.push(s);
+                }
+            }
+            for s in &o.surfaces {
+                if let Some(sh) = &s.material.shader {
+                    if !out.contains(&sh.as_str()) {
+                        out.push(sh);
+                    }
                 }
             }
         }
@@ -554,6 +585,45 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
     };
     let (pos, rot, scale) = decompose_trs(local);
     let m = o.instance.material;
+    // Поверхности (41b): оверрайды → авторский вид; имя поверхности — из
+    // ассета меша (SURF), без списка — surface_N.
+    let asset = world.meshes.asset(o.instance.mesh);
+    let surfaces = o
+        .instance
+        .surface_mats
+        .iter()
+        .map(|(i, sm)| {
+            let mm = sm.material;
+            SceneSurface {
+                index: *i,
+                name: asset
+                    .surfaces
+                    .get(*i as usize)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| format!("surface_{i}")),
+                material: SceneMaterial {
+                    albedo: trim_zero3([mm.albedo.x, mm.albedo.y, mm.albedo.z]),
+                    roughness: trim_zero(mm.roughness),
+                    metalness: trim_zero(mm.metalness),
+                    emissive: trim_zero(mm.emissive_intensity),
+                    checker: mm.checker,
+                    transmission: trim_zero(mm.transmission),
+                    ior: trim_zero(mm.ior),
+                    texture: if mm.texture == 0 {
+                        None
+                    } else {
+                        Some(world.textures.name_of(mm.texture).to_string())
+                    },
+                    shader: if mm.shader == 0 {
+                        None
+                    } else {
+                        world.assets.path_of(mm.shader).map(str::to_string)
+                    },
+                    sg_params: sm.sg_params.clone(),
+                },
+            }
+        })
+        .collect();
     Some(SceneObject {
         id: o.id,
         name: o.name.clone(),
@@ -594,6 +664,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         // Стартовые слои = текущий плейбек (этап 31c): Ctrl+S сохраняет то,
         // что играет; без аниматора — None (при загрузке автоплей клипа 0).
         animation: world.animation_snapshot(idx),
+        surfaces,
         parent: o.parent,
     })
 }
@@ -779,8 +850,8 @@ impl SceneMaterial {
                 .as_deref()
                 .and_then(|name| textures.id_of(name))
                 .unwrap_or(0),
-            // Шейдер-граф (SG5): назначение через .ges придёт с ассетной
-            // интеграцией; сцена пока всегда дефолтная поверхность.
+            // Шейдер-граф (SG5): в снимке всегда 0 — uid досматривает
+            // сборщик мира (load.rs) и спавн префабов по пути из файла.
             shader: 0,
             sg_params_key: 0,
             sg_statics_key: 0,

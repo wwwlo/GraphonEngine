@@ -720,6 +720,16 @@ pub(crate) fn tree_node(
                     transparent: o.transparent,
                     cast_shadows: o.cast_shadows,
                     material: ges_material(&o.material, assets),
+                    surfaces: o
+                        .surfaces
+                        .iter()
+                        .map(|s| GesSurface {
+                            index: s.index,
+                            name: s.name.clone(),
+                            material: ges_material(&s.material, assets),
+                            transparent: false,
+                        })
+                        .collect(),
                 }),
                 light: None,
                 decal: None,
@@ -917,6 +927,15 @@ pub(crate) fn walk_nodes(
                     rot_z: t.rot_z,
                     scale: t.scale,
                     material: scene_material(&mesh.material, reg),
+                    surfaces: mesh
+                        .surfaces
+                        .iter()
+                        .map(|s| SceneSurface {
+                            index: s.index,
+                            name: s.name.clone(),
+                            material: scene_material(&s.material, reg),
+                        })
+                        .collect(),
                     transparent: mesh.transparent,
                     cast_shadows: mesh.cast_shadows,
                     physics: n.physics,

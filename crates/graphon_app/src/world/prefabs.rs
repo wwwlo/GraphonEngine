@@ -123,17 +123,30 @@ impl World {
             // механизм .meta).
             let mut material = o.material.to_material(&self.textures);
             if let Some(path) = &o.material.shader {
-                let loaded = if path.ends_with(".wgsl") {
-                    self.load_shader_code(path)
-                } else if path.ends_with(".gsm") {
-                    self.load_material_instance(path)
-                } else {
-                    self.load_shader_graph(path)
-                };
-                match loaded {
+                match self.load_shader_any(path) {
                     Ok(uid) => material.shader = uid,
                     Err(e) => log::warn!("шейдер «{path}»: {e}"),
                 }
+            }
+            // Поверхности (41b): PBR-снимки + резолв шейдеров — шаблон
+            // несёт полный слот каждой поверхности.
+            let mut surface_mats = std::collections::BTreeMap::new();
+            for s in &o.surfaces {
+                let mut sm_material = s.material.to_material(&self.textures);
+                if let Some(path) = &s.material.shader {
+                    match self.load_shader_any(path) {
+                        Ok(uid) => sm_material.shader = uid,
+                        Err(e) => log::warn!("поверхность {} «{}»: {e}", s.index, o.name),
+                    }
+                }
+                surface_mats.insert(
+                    s.index,
+                    crate::world::SurfaceMat {
+                        material: sm_material,
+                        sg_params: s.material.sg_params.clone(),
+                        transparent: false,
+                    },
+                );
             }
             // Визуальный скрипт (23b): тот же паттерн — прогрузка до push.
             let behavior_graph = o
@@ -158,6 +171,7 @@ impl World {
                     material,
                     transparent: o.transparent,
                     cast_shadows: o.cast_shadows,
+                    surface_mats,
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
                 behavior_graph,
@@ -702,6 +716,7 @@ impl World {
                     material: t.material.to_material(&self.textures),
                     transparent: t.transparent,
                     cast_shadows: t.cast_shadows,
+                surface_mats: std::collections::BTreeMap::new(),
                 },
                 physics: t.physics.map(crate::scene::physics_to_body),
                 behavior_graph: t.behavior_graph.as_ref().and_then(|p| self.behavior_uid_of(p)),

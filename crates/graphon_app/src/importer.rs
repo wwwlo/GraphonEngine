@@ -247,6 +247,7 @@ impl Builder {
                         transparent,
                         cast_shadows: true,
                         material,
+                        surfaces: Vec::new(),
                     }),
                     children: Vec::new(),
                     ..Default::default()

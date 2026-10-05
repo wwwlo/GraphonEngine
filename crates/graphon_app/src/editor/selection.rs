@@ -330,6 +330,7 @@ impl EditorSession {
                             material: obj.material.to_material(&world.textures),
                             transparent: obj.transparent,
                             cast_shadows: obj.cast_shadows,
+                surface_mats: std::collections::BTreeMap::new(),
                         },
                     });
                     cmds.push(Command::Add { idx, obj: world.instances[idx].clone() });

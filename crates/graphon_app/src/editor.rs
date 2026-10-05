@@ -1241,6 +1241,80 @@ mod tests {
         assert_eq!(world.instances[0].behavior_graph, Some(9), "redo вернул скрипт");
     }
 
+    /// Поверхности (41b): назначение материала поверхности с merge цепочки;
+    /// назначение шейдера ОБЪЕКТУ чистит оверрайды поверхностей, undo
+    /// возвращает и его, и их.
+    #[test]
+    fn surface_assign_undo_and_object_clears() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let idx = 1;
+        let object_shader_before = world.instances[idx].instance.material.shader;
+
+        // Оверрайд поверхности 0, затем смена — цепочка сливается в одну
+        // команду (before остаётся «ничего», after — последний uid).
+        session.assign_surface_shader(&mut world, idx, 0, 77);
+        session.assign_surface_shader(&mut world, idx, 0, 78);
+        assert_eq!(session.undo.len(), 1, "правки одной поверхности слились");
+        assert_eq!(world.instances[idx].instance.surface_mats[&0].material.shader, 78);
+        // Повторное назначение того же uid — no-op (история не растёт).
+        session.assign_surface_shader(&mut world, idx, 0, 78);
+        assert_eq!(session.undo.len(), 1);
+
+        // Назначение шейдера объекту: поверхности перекрыты.
+        session.assign_shader(&mut world, idx, 5);
+        assert!(world.instances[idx].instance.surface_mats.is_empty(), "оверрайды сняты");
+        assert_eq!(world.instances[idx].instance.material.shader, 5);
+
+        // Один undo возвращает и шейдер объекта, и оверрайды поверхностей.
+        session.undo(&mut world);
+        assert_eq!(world.instances[idx].instance.material.shader, object_shader_before);
+        assert_eq!(world.instances[idx].instance.surface_mats[&0].material.shader, 78);
+
+        // Второй undo снимает оверрайд (до назначения его не было); redo
+        // возвращает.
+        session.undo(&mut world);
+        assert!(world.instances[idx].instance.surface_mats.is_empty());
+        session.redo(&mut world);
+        assert_eq!(world.instances[idx].instance.surface_mats[&0].material.shader, 78);
+    }
+
+    /// Поверхности (41b) + резолв шейдеров из .ges (SG5): загрузка сцены
+    /// ставит uid и материалу объекта, и материалу поверхности — раньше
+    /// назначение графа через .ges терялось.
+    #[test]
+    fn scene_load_resolves_object_and_surface_shaders() {
+        let gsg = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("assets/shader_graphs/demo.gsg");
+        if !gsg.is_file() {
+            return;
+        }
+        let gsg_path = gsg.to_str().unwrap().to_string();
+        let mut scene = crate::scene::SceneData::demo();
+        scene.objects[1].material.shader = Some(gsg_path.clone());
+        scene.objects[1].surfaces.push(crate::scene::SceneSurface {
+            index: 0,
+            name: "тест".into(),
+            material: crate::scene::SceneMaterial {
+                shader: Some(gsg_path),
+                ..Default::default()
+            },
+        });
+        let world = World::from_scene(&scene);
+        let object_uid = world.instances[1].instance.material.shader;
+        assert_ne!(object_uid, 0, "объект получил uid из .ges");
+        let sm = world.instances[1]
+            .instance
+            .surface_mats
+            .get(&0)
+            .expect("поверхность загружена")
+            .clone();
+        assert_eq!(sm.material.shader, object_uid, "поверхность получила тот же uid");
+    }
+
     /// Undo/redo (этап 5): Add → Edit → Delete полностью разворачиваются
     /// в исходную сцену и повторяются заново (LIFO-консистентность индексов).
     #[test]
@@ -1504,6 +1578,7 @@ mod tests {
             transparent: false,
             cast_shadows: true,
             parent: None,
+            surfaces: Vec::new(),
         };
         let child = SceneObject {
             id: 102,
@@ -1523,6 +1598,7 @@ mod tests {
             transparent: false,
             cast_shadows: true,
             parent: Some(101),
+            surfaces: Vec::new(),
         };
         let lamp = crate::scene::SceneLight {
             id: 103,
@@ -1642,6 +1718,7 @@ mod tests {
                     albedo: [0.2, 0.4, 0.6],
                     ..Default::default()
                 },
+                surfaces: Vec::new(),
             }),
             light: None,
             decal: None,

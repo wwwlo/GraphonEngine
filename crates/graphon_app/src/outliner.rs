@@ -1087,6 +1087,7 @@ mod tests {
                 material: MaterialSnapshot::default(),
                 transparent: false,
                 cast_shadows: true,
+                surface_mats: std::collections::BTreeMap::new(),
             },
         }
     }

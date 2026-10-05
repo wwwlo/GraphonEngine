@@ -189,6 +189,7 @@ impl SceneData {
                 enabled: true,
                 animation: None,
                 parent: None,
+            surfaces: Vec::new(),
             }
         };
         let light = |name: &str, pos: [f32; 3], color: [f32; 3], intensity: f32, radius: f32| {
@@ -371,6 +372,40 @@ impl SceneData {
 mod tests {
     use serde_yaml_ng::Value;
     use super::*;
+
+    /// Поверхности (41b): оверрайды пишутся только переопределённые,
+    /// round-trip бит-в-бит; у объектов без оверрайдов ключ в файл не
+    /// пишется (обратная совместимость старых сцен).
+    #[test]
+    fn surfaces_round_trip_and_skip() {
+        let mut scene = scene_with_camera();
+        let mut o = scene.objects[0].clone();
+        o.surfaces = vec![
+            SceneSurface {
+                index: 0,
+                name: "Красный".into(),
+                material: SceneMaterial { albedo: [0.8, 0.1, 0.1], ..Default::default() },
+            },
+            SceneSurface {
+                index: 2,
+                name: String::new(),
+                material: SceneMaterial { roughness: 0.25, ..Default::default() },
+            },
+        ];
+        scene.objects[0] = o;
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("surfaces:"), "ключ записан: {text}");
+        assert!(text.contains("Красный"), "имя поверхности записано");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].surfaces, scene.objects[0].surfaces, "бит-в-бит");
+        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+
+        // Пустой список — ключа нет.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("surfaces:"), "пустой список не пишется");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(plain_back.objects.iter().all(|o| o.surfaces.is_empty()));
+    }
 
     /// Сцена с камерой (этап 21) — база тестов round-trip и Play.
     /// Фикстура golden-теста: сцена со ВСЕМИ типами корневых нод
@@ -609,6 +644,7 @@ mod tests {
             enabled: true,
             animation: None,
             parent: None,
+            surfaces: Vec::new(),
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("cast_shadows: false"), "false пишется: {text}");
@@ -1335,6 +1371,7 @@ nodes:
                 transparent: false,
                 cast_shadows: true,
                 parent: None,
+            surfaces: Vec::new(),
             })
             .collect();
         assert!(scene.validate().is_err(), "перебор объектов ловится");
@@ -1717,6 +1754,7 @@ nodes:
                 transparent: false,
                 cast_shadows: true,
                 parent: None,
+            surfaces: Vec::new(),
             }],
             Vec::new(),
             Vec::new(),

@@ -155,6 +155,7 @@ impl World {
                     material,
                     transparent: false,
                     cast_shadows: true,
+                surface_mats: std::collections::BTreeMap::new(),
                 },
             });
             placed += 1;

@@ -137,6 +137,7 @@ fn main() {
                         },
                         transparent: false,
                         cast_shadows: true,
+                surface_mats: std::collections::BTreeMap::new(),
                         sg_params: std::collections::BTreeMap::new(),
                     },
                 });

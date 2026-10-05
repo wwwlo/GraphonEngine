@@ -121,9 +121,22 @@ pub struct SceneObject {
     pub cast_shadows: bool,
     /// Стартовые слои анимации (этап 31c); None — автоплей первого клипа.
     pub animation: Option<GesAnim>,
+    /// Поверхности (41b): оверрайды материалов по индексам поверхностей
+    /// меша (Unigine-стиль — привязка живёт на ноде, не в меше). Пусто —
+    /// все поверхности рисуются материалом объекта.
+    pub surfaces: Vec<SceneSurface>,
     /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
     /// имя/индекс: переименования и перестановки его не ломают.
     pub parent: Option<u64>,
+}
+
+/// Оверрайд материала одной поверхности (41b): индекс в списке поверхностей
+/// ассета + материал. Имя — из ассета при авторинге, в логике не участвует.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneSurface {
+    pub index: u32,
+    pub name: String,
+    pub material: SceneMaterial,
 }
 
 /// Пустышка (этап 20): transform-only нода — группирует детей и несёт
@@ -621,6 +634,24 @@ pub struct GesMesh {
     pub cast_shadows: bool,
     #[serde(default)]
     pub material: GesMaterial,
+    /// Поверхности (41b): только переопределённые — пусто = материал
+    /// объекта на всех поверхностях (быстрый путь отрисовки).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<GesSurface>,
+}
+
+/// Оверрайд материала поверхности в файле (41b). Прозрачность PBR-импорта
+/// (alpha blend) живёт здесь: у GesMaterial её нет, а ветка forward её
+/// требует.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesSurface {
+    pub index: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default)]
+    pub material: GesMaterial,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transparent: bool,
 }
 
 /// Стартовый слой анимации инстанса (этап 31c): клип по имени + скорость,
@@ -1059,6 +1090,7 @@ impl Default for GesMesh {
             transparent: false,
             cast_shadows: true,
             material: GesMaterial::default(),
+            surfaces: Vec::new(),
         }
     }
 }

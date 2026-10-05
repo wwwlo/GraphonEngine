@@ -199,7 +199,7 @@ impl World {
         let uid = ensure_uid(&resolved, MetaKind::MaterialInstance)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
         let text =
-            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: {e}"))?;
         let inst = crate::material_instance::MaterialInstance::from_gsm_str(&text)
             .map_err(|e| format!("{path}: {e}"))?;
         self.material_instances.insert(uid, inst);
@@ -209,6 +209,20 @@ impl World {
         self.sg_param_cache.borrow_mut().clear();
         self.touch();
         Ok(uid)
+    }
+
+    /// Загрузка шейдера любого типа по расширению (41b, сборщик мира):
+    /// .wgsl — рукописный код (SG16), .gsm — материал-инстанс (SG17),
+    /// остальное — .gsg-граф. Тот же диспетчер, что у спавна префабов —
+    /// теперь и .ges-сцены не теряют назначенные материалы.
+    pub fn load_shader_any(&mut self, path: &str) -> Result<u64, String> {
+        if path.ends_with(".wgsl") {
+            self.load_shader_code(path)
+        } else if path.ends_with(".gsm") {
+            self.load_material_instance(path)
+        } else {
+            self.load_shader_graph(path)
+        }
     }
 
     /// Загрузка графа-функции .gsf (SG19): uid из sidecar .meta; повторная

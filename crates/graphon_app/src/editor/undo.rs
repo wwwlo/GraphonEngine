@@ -2,6 +2,7 @@
 //! семейство push_* со слиянием цепочек ползунков.
 
 use super::*;
+use crate::world::SurfaceMat;
 
 /// Команда undo/redo. Хранит полные снимки [`WorldObject`] — копия дешёвая
 /// (строка + матрицы + материал), зато разворачивается любая правка
@@ -32,7 +33,22 @@ pub(crate) enum Command {
     /// Правка эмиттера звука (этап 11c): было → стало.
     Emitter { idx: usize, before: AudioEmitter, after: AudioEmitter },
     /// Назначение шейдер-графа материалу (SG5): uid 0 = дефолтная поверхность.
-    ShaderAssign { idx: usize, before: u64, after: u64 },
+    /// `surfaces_before` — оверрайды поверхностей до назначения (41b):
+    /// назначение объекту их перекрывает, undo возвращает.
+    ShaderAssign {
+        idx: usize,
+        before: u64,
+        after: u64,
+        surfaces_before: BTreeMap<u32, SurfaceMat>,
+    },
+    /// Материал поверхности (41b): None — оверрайд снят (поверхность снова
+    /// рисует материал объекта).
+    SurfaceAssign {
+        idx: usize,
+        surface: u32,
+        before: Option<SurfaceMat>,
+        after: Option<SurfaceMat>,
+    },
     /// Назначение визуального скрипта сущности (23b): None — снят.
     BehaviorAssign { idx: usize, before: Option<u64>, after: Option<u64> },
     /// Правка шейдер-графа (SG6): снапшоты YAML-текста .gsg по rel-пути.
@@ -444,9 +460,28 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             world.compute_graph_uids = if undo { before.clone() } else { after.clone() };
             world.touch();
         }
-        Command::ShaderAssign { idx, before, after } => {
+        Command::ShaderAssign { idx, before, after, ref surfaces_before } => {
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
             slot.instance.material.shader = if undo { before } else { after };
+            // Назначение материалу объекта перекрывает поверхности (41b):
+            // redo чистит оверрайды, undo возвращает снимок до назначения.
+            if undo {
+                slot.instance.surface_mats = surfaces_before.clone();
+            } else {
+                slot.instance.surface_mats.clear();
+            }
+            world.touch();
+        }
+        Command::SurfaceAssign { idx, surface, ref before, ref after } => {
+            let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
+            match if undo { before } else { after } {
+                Some(sm) => {
+                    slot.instance.surface_mats.insert(surface, sm.clone());
+                }
+                None => {
+                    slot.instance.surface_mats.remove(&surface);
+                }
+            }
             world.touch();
         }
         Command::BehaviorAssign { idx, before, after } => {
@@ -595,11 +630,39 @@ impl EditorSession {
 
     /// Назначение шейдер-графа материалу с поглощением цепочки (SG5):
     /// драги на тот же объект сливаются в одну команду.
-    pub(crate) fn push_shader_assign(&mut self, idx: usize, before: u64, after: u64) {
+    pub(crate) fn push_shader_assign(
+        &mut self,
+        idx: usize,
+        before: u64,
+        after: u64,
+        surfaces_before: BTreeMap<u32, SurfaceMat>,
+    ) {
         self.merge_push(
             |c| matches!(c, Command::ShaderAssign { idx: last_idx, .. } if *last_idx == idx),
             |c| if let Command::ShaderAssign { after: last_after, .. } = c { *last_after = after; },
-            || Command::ShaderAssign { idx, before, after },
+            || Command::ShaderAssign { idx, before, after, surfaces_before },
+        );
+    }
+
+    /// Назначение материала поверхности с поглощением цепочки (41b).
+    pub(crate) fn push_surface_assign(
+        &mut self,
+        idx: usize,
+        surface: u32,
+        before: Option<SurfaceMat>,
+        after: Option<SurfaceMat>,
+    ) {
+        self.merge_push(
+            |c| {
+                matches!(c, Command::SurfaceAssign { idx: last_idx, surface: last_s, .. }
+                    if *last_idx == idx && *last_s == surface)
+            },
+            |c| {
+                if let Command::SurfaceAssign { after: last_after, .. } = c {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::SurfaceAssign { idx, surface, before: before.clone(), after: after.clone() },
         );
     }
 
@@ -660,18 +723,64 @@ impl EditorSession {
         );
     }
 
-    /// Назначить шейдер-граф объекту (SG5): cmd + touch.
+    /// Назначить шейдер-граф объекту (SG5): cmd + touch. Перекрывает
+    /// оверрайды поверхностей (41b) — undo их возвращает.
     pub fn assign_shader(&mut self, world: &mut World, instance: usize, uid: u64) {
         let Some(slot) = world.instances.get(instance) else { return };
         let before = slot.instance.material.shader;
-        if before == uid {
+        let surfaces_before = slot.instance.surface_mats.clone();
+        if before == uid && surfaces_before.is_empty() {
             return;
         }
         if let Some(slot) = world.instances.get_mut(instance) {
             slot.instance.material.shader = uid;
+            slot.instance.surface_mats.clear();
         }
         world.touch();
-        self.push_shader_assign(instance, before, uid);
+        self.push_shader_assign(instance, before, uid, surfaces_before);
+    }
+
+    /// Назначить шейдер-граф поверхности (41b): .gsm/.gsg поверх материала
+    /// объекта — база PBR наследуется, шейдер назначенный; uid 0 снимает
+    /// оверрайд.
+    pub fn assign_surface_shader(
+        &mut self,
+        world: &mut World,
+        instance: usize,
+        surface: u32,
+        uid: u64,
+    ) {
+        let Some(slot) = world.instances.get(instance) else { return };
+        let before = slot.instance.surface_mats.get(&surface).cloned();
+        if uid == 0 {
+            if before.is_none() {
+                return;
+            }
+            if let Some(slot) = world.instances.get_mut(instance) {
+                slot.instance.surface_mats.remove(&surface);
+            }
+            world.touch();
+            self.push_surface_assign(instance, surface, before, None);
+            return;
+        }
+        // Повторное назначение того же шейдера — no-op.
+        if before.as_ref().is_some_and(|b| b.material.shader == uid) {
+            return;
+        }
+        let mut material = slot.instance.material;
+        material.shader = uid;
+        material.sg_params_key = 0;
+        material.sg_statics_key = 0;
+        let after = SurfaceMat {
+            material,
+            sg_params: BTreeMap::new(),
+            transparent: before.as_ref().is_some_and(|b| b.transparent),
+        };
+        if let Some(slot) = world.instances.get_mut(instance) {
+            slot.instance.surface_mats.insert(surface, after.clone());
+        }
+        world.touch();
+        self.push_surface_assign(instance, surface, before, Some(after));
     }
 
     /// Правка глобальных настроек звука с поглощением цепочки (этап 11c).

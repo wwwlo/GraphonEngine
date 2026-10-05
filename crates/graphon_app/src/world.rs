@@ -91,6 +91,19 @@ impl EntityValue {
     }
 }
 
+/// Материал поверхности (41b): полный слот поверх материала объекта —
+/// снимок PBR + uid шейдера + оверрайды sg_params. Цепочка .gsm резолвится
+/// в extract так же, как у материала объекта.
+#[derive(Clone, Debug)]
+pub struct SurfaceMat {
+    pub material: MaterialSnapshot,
+    pub sg_params: BTreeMap<String, SgParamValue>,
+    /// Прозрачная поверхность PBR-импорта (alpha blend): секция уходит в
+    /// forward-ветку, даже если объект непрозрачный. У SG-поверхностей
+    /// прозрачность решает класс графа — флаг игнорируется.
+    pub transparent: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct MeshInstance {
     pub mesh: MeshId,
@@ -106,6 +119,10 @@ pub struct MeshInstance {
     /// ассета .gsg (Unigine .mat / UE MaterialInstance). extract мержит их
     /// с дефолтами в uniform-страницу кадра.
     pub sg_params: BTreeMap<String, SgParamValue>,
+    /// Материалы поверхностей (41b): индекс поверхности → оверрайд.
+    /// Пусто — все поверхности рисуются материалом объекта (единый
+    /// indirect-вызов); непусто — extract рисует секции бакетами.
+    pub surface_mats: BTreeMap<u32, SurfaceMat>,
 }
 
 /// Объект мира: именованная обёртка инстанса. Имя — для панелей и логов,
@@ -1058,6 +1075,7 @@ mod tests {
                 mass: 1.0,
             }),
             parent: None,
+            surfaces: Vec::new(),
         });
         s
     }
@@ -2467,6 +2485,7 @@ mod tests {
                 transparent: false,
                 cast_shadows: true,
                 parent: Some(1),
+            surfaces: Vec::new(),
             }],
             Vec::new(),
             Vec::new(),
