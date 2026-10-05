@@ -186,8 +186,9 @@ mod tests {
     }
 
     use super::{
-        Command, EditorSession, GizmoHandle, GizmoNode, GizmoScreen, MultiCommon, MultiTransform,
-        UiFrame, axis_delta, clamp_audio_distances, decompose_trs, gizmo_hit_test,
+        Command, DragFrame, EditorSession, GizmoDrag, GizmoDragPeer, GizmoHandle, GizmoNode,
+        GizmoScreen, MultiCommon, MultiTransform, UiFrame, axis_delta, clamp_audio_distances,
+        decompose_trs, gizmo_drag_transforms, gizmo_hit_test,
         gizmo_screen_geometry, gizmo_world_scale, lin2srgb, multi_drag_peers, multi_edits_of,
         multi_edit_of, gizmo_basis, plane_angle, plane_basis, plane_delta, plane_xz_delta,
         scale_axis, scale_uniform, snap,
@@ -479,6 +480,184 @@ mod tests {
         let (du, dv) = plane_delta(ro2, rd2, Vec3::ZERO, Vec3::X, Vec3::Y).expect("плоскость XY");
         assert!((du - 2.0).abs() < 1e-4, "{du}");
         assert!((dv - 1.0).abs() < 1e-4, "{dv}");
+    }
+
+    /// 40c: относительная дельта оси — захват в любой точке ручки не
+    /// телепортирует объект: смещение считается от хит-точки захвата.
+    #[test]
+    fn relative_axis_delta_no_jump() {
+        // Захват: луч в точку (2,0,0) → хит 2.0 фиксируется в hit0_axis.
+        let ro = Vec3::new(0.0, 1.0, 5.0);
+        let rd = Vec3::new(2.0, -1.0, -5.0).normalize();
+        let mut d = GizmoDrag {
+            handle: GizmoHandle::AxisX,
+            origin0: Vec3::ZERO,
+            euler: Vec3::ZERO,
+            scale: Vec3::ONE,
+            world0: trs(Vec3::ZERO, Vec3::ZERO, Vec3::ONE),
+            basis: [Vec3::X, Vec3::Y, Vec3::Z],
+            pivot: Vec3::ZERO,
+            hit0_axis: axis_delta(ro, rd, Vec3::ZERO, Vec3::X).expect("стартовый хит"),
+            hit0_du: 0.0,
+            hit0_dv: 0.0,
+            plane_u: Vec3::Y,
+            plane_v: Vec3::Z,
+            angle_last: 0.0,
+            angle_total: 0.0,
+            dist0: 50.0,
+            slot: EntitySlot::Object(0),
+            before: test_drag_value(&World::from_scene(&SceneData::demo())),
+            others: Vec::new(),
+        };
+        // Тот же луч — нулевая дельта, объект на месте (раньше уехал бы на 2).
+        let frame = DragFrame { ro, rd, ctrl: false, grid_step: 1.0, pointer_dist: 0.0 };
+        let mut peer_ms = Vec::new();
+        let m = gizmo_drag_transforms(&mut d, &frame, &mut peer_ms).expect("дельта");
+        assert!(m.w_axis.truncate().abs_diff_eq(Vec3::ZERO, 1e-4), "{:?}", m.w_axis);
+        // Курсор сместился к (4,0,0) → объект сдвинулся ровно на +2 по X.
+        let rd2 = Vec3::new(4.0, -1.0, -5.0).normalize();
+        let frame = DragFrame { ro, rd: rd2, ctrl: false, grid_step: 1.0, pointer_dist: 0.0 };
+        let m = gizmo_drag_transforms(&mut d, &frame, &mut peer_ms).expect("дельта 2");
+        assert!(
+            m.w_axis.truncate().abs_diff_eq(vec3(2.0, 0.0, 0.0), 1e-3),
+            "{:?}",
+            m.w_axis
+        );
+    }
+
+    /// 40c: вращение мультиселекта вокруг ОБЩЕГО пивота — позиции едут по
+    /// дуге (w' = pivot + R·(w0 − pivot)), одиночный — на месте.
+    #[test]
+    fn multi_rotation_orbits_around_pivot() {
+        let world = World::from_scene(&SceneData::demo());
+        let (u, v) = plane_basis(Vec3::Y);
+        let mut d = GizmoDrag {
+            handle: GizmoHandle::RotY,
+            origin0: Vec3::ZERO,
+            euler: Vec3::ZERO,
+            scale: Vec3::ONE,
+            world0: trs(Vec3::ZERO, Vec3::ZERO, Vec3::ONE),
+            basis: [Vec3::X, Vec3::Y, Vec3::Z],
+            pivot: vec3(1.0, 0.0, 0.0),
+            hit0_axis: 0.0,
+            hit0_du: 0.0,
+            hit0_dv: 0.0,
+            plane_u: u,
+            plane_v: v,
+            angle_last: 0.0,
+            angle_total: 0.0,
+            dist0: 50.0,
+            slot: EntitySlot::Object(0),
+            before: test_drag_value(&world),
+            others: vec![GizmoDragPeer {
+                slot: EntitySlot::Object(1),
+                before: test_drag_value(&world),
+                origin0: vec3(2.0, 0.0, 0.0),
+                euler: Vec3::ZERO,
+                scale: Vec3::ONE,
+                world0: trs(vec3(2.0, 0.0, 0.0), Vec3::ZERO, Vec3::ONE),
+            }],
+        };
+        // Кадр 1: указатель в направлении u от пивота — угол 0, дельта 0.
+        // plane_basis(Y) = (−X, Z): точка pivot + (−1,0,0) = (0,0,0)... луч
+        // из (0,5,0) вниз бьёт плоскость y=0 в origin0 — угол 0.
+        let frame = DragFrame {
+            ro: vec3(0.0, 5.0, 0.0),
+            rd: Vec3::NEG_Y,
+            ctrl: false,
+            grid_step: 1.0,
+            pointer_dist: 0.0,
+        };
+        let mut peer_ms = Vec::new();
+        let m = gizmo_drag_transforms(&mut d, &frame, &mut peer_ms).expect("кадр 1");
+        assert_eq!(peer_ms.len(), 1);
+        assert!(m.w_axis.truncate().abs_diff_eq(Vec3::ZERO, 1e-4), "{:?}", m.w_axis);
+        // Кадр 2: указатель в направлении v (pivot + Z) → +90°.
+        let frame = DragFrame {
+            ro: vec3(1.0, 5.0, 1.0),
+            rd: Vec3::NEG_Y,
+            ctrl: false,
+            grid_step: 1.0,
+            pointer_dist: 0.0,
+        };
+        peer_ms.clear();
+        let m = gizmo_drag_transforms(&mut d, &frame, &mut peer_ms).expect("кадр 2");
+        // Якорь (0,0,0), пивот (1,0,0): смещение (−1,0,0) → Ry(90°) → (0,0,1)
+        // → позиция (1,0,1). Сосед (2,0,0): смещение (1,0,0) → (0,0,−1) →
+        // (1,0,−1).
+        assert!(
+            m.w_axis.truncate().abs_diff_eq(vec3(1.0, 0.0, 1.0), 1e-4),
+            "якорь {:?}",
+            m.w_axis
+        );
+        assert!(
+            peer_ms[0].w_axis.truncate().abs_diff_eq(vec3(1.0, 0.0, -1.0), 1e-4),
+            "сосед {:?}",
+            peer_ms[0].w_axis
+        );
+    }
+
+    /// 40c: равномерный масштаб мультиселекта — пачка расходится от пивота
+    /// (позиция × фактор относительно пивота, масштаб × фактор).
+    #[test]
+    fn multi_uniform_scale_spreads_from_pivot() {
+        let world = World::from_scene(&SceneData::demo());
+        let mut d = GizmoDrag {
+            handle: GizmoHandle::ScaleCenter,
+            origin0: Vec3::ZERO,
+            euler: Vec3::ZERO,
+            scale: Vec3::ONE,
+            world0: trs(Vec3::ZERO, Vec3::ZERO, Vec3::ONE),
+            basis: [Vec3::X, Vec3::Y, Vec3::Z],
+            pivot: vec3(1.0, 0.0, 0.0),
+            hit0_axis: 0.0,
+            hit0_du: 0.0,
+            hit0_dv: 0.0,
+            plane_u: Vec3::Y,
+            plane_v: Vec3::Z,
+            angle_last: 0.0,
+            angle_total: 0.0,
+            dist0: 50.0,
+            slot: EntitySlot::Object(0),
+            before: test_drag_value(&world),
+            others: vec![GizmoDragPeer {
+                slot: EntitySlot::Object(1),
+                before: test_drag_value(&world),
+                origin0: vec3(2.0, 0.0, 0.0),
+                euler: Vec3::ZERO,
+                scale: Vec3::ONE,
+                world0: trs(vec3(2.0, 0.0, 0.0), Vec3::ZERO, Vec3::ONE),
+            }],
+        };
+        // Радиус указателя удвоился → фактор 2.
+        let frame = DragFrame {
+            ro: Vec3::ZERO,
+            rd: Vec3::NEG_Y,
+            ctrl: false,
+            grid_step: 1.0,
+            pointer_dist: 100.0,
+        };
+        let mut peer_ms = Vec::new();
+        let m = gizmo_drag_transforms(&mut d, &frame, &mut peer_ms).expect("дельта");
+        // Якорь: pivot + (0−pivot)·2 = (1,0,0) + (−2,0,0) = (−1,0,0).
+        assert!(
+            m.w_axis.truncate().abs_diff_eq(vec3(-1.0, 0.0, 0.0), 1e-4),
+            "{:?}",
+            m.w_axis
+        );
+        assert!((m.x_axis.length() - 2.0).abs() < 1e-4, "масштаб ×2");
+        // Сосед: pivot + (2,0,0)−pivot)·2 = (1,0,0) + (2,0,0) = (3,0,0).
+        assert!(
+            peer_ms[0].w_axis.truncate().abs_diff_eq(vec3(3.0, 0.0, 0.0), 1e-4),
+            "{:?}",
+            peer_ms[0].w_axis
+        );
+    }
+
+    /// Снимок сущности для тестов драга: любой слот демо-сцены (поле
+    /// `before` в gizmo_drag_transforms не читается).
+    fn test_drag_value(world: &World) -> crate::world::EntityValue {
+        world.get_entity(EntitySlot::Object(0)).expect("объект демо-сцены")
     }
 
     /// Частицы (этап 17): спавн → правка параметров (push_particles со
