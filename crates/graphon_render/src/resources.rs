@@ -968,19 +968,33 @@ pub(crate) struct SurfaceVariant {
     pub compute: Option<ComputePipeline>,
 }
 
-/// Один дро граф-инстансов (SG2): CPU-список в слоте хвоста cull-буфера.
+/// Один дро граф-инстансов (SG2) или секций меша (41c): CPU-список в слоте
+/// хвоста cull-буфера.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GraphDraw {
-    /// Индекс в surface_variants.
+    /// Индекс в surface_variants; [`DEFAULT_PIPELINE_VARIANT`] — секция с
+    /// дефолтным PBR-пайплайном (41c).
     pub variant: usize,
     pub mesh: u32,
+    /// Поверхность меша (41c); [`WHOLE_MESH_SECTION`] — весь индексный
+    /// буфер (обычный SG-бакет).
+    pub section: u32,
     /// Байт-смещение слота списка — динамический offset биндинга cull.
     pub byte_offset: u32,
     /// Байт-смещение страницы параметров (SG8) — динамический offset
     /// биндинга sg_params.
     pub params_offset: u32,
     pub count: u32,
+    /// Диапазон индексов дро (41c): секция из SURF либо весь буфер.
+    pub first_index: u32,
+    pub index_count: u32,
 }
+
+/// Секционный дро с дефолтным PBR-пайплайном (41c): не индекс
+/// surface_variants.
+pub(crate) const DEFAULT_PIPELINE_VARIANT: usize = usize::MAX;
+/// Весь индексный буфер меша — обычный SG-бакет без секций.
+pub(crate) const WHOLE_MESH_SECTION: u32 = u32::MAX;
 
 /// MRT-цели gbuffer-пайплайна (общие дефолтному пути и surface-вариантам).
 fn gbuffer_target_states() -> [Option<ColorTargetState>; 6] {

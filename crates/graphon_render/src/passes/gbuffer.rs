@@ -5,7 +5,7 @@
 
 use wgpu::TextureFormat;
 
-use crate::resources::CullRegion;
+use crate::resources::{self, CullRegion};
 use crate::stage::FrameContext;
 
 /// LightBuffer — MRT0, сюда же аддитивно копится свет.
@@ -132,29 +132,39 @@ pub fn run(ctx: &mut FrameContext) {
         );
     }
 
-    // Шейдер-графы (SG2): инстансы с кастомной поверхностью кулл пропустил —
-    // рисуем их здесь, по CPU-спискам в хвосте cull-буфера, вариантом
-    // пайплайна своего графа (ошибка компиляции — дефолтный пайплайн).
-    // Material override (34c): SG-вариант не важен — рисуем debug-пайплайном
+    // Шейдер-графы (SG2) и секции мешей (41c): инстансы, которые кулл
+    // пропустил (params2.z), рисуем здесь по CPU-спискам в хвосте cull-
+    // буфера. SG-инстансы — вариантом пайплайна своего графа (ошибка
+    // компиляции — дефолтный пайплайн), секции с дефолтным PBR — дефолтным
+    // пайплайном на обычной geometry-группе; обе рисуют только свой
+    // диапазон индексов (SURF), WHOLE_MESH — весь меш.
+    // Material override (34c): вариант не важен — рисуем debug-пайплайном
     // на дефолтной geometry-группе (данные инстанса в cull-списке те же,
     // страница sg_params override-шейдеру не нужна).
     for gd in ctx.resources.graph_draws() {
-        let variant = ctx.resources.surface_variant(gd.variant);
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let (geometry, _) = ctx.resources.geometry(gd.mesh as usize);
+        let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+        let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
         let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
             if overriding {
                 (
                     &ctx.resources.debug_override_pipeline,
                     &ctx.resources.debug_override_skinned_pipeline,
                 )
+            } else if default_section {
+                (
+                    &ctx.resources.gbuffer_pipeline,
+                    &ctx.resources.gbuffer_skinned_pipeline,
+                )
             } else {
-                match variant.error {
+                let v = variant.as_ref().expect("у не-секционного бакета есть вариант");
+                match &v.error {
                     Some(_) => (
                         &ctx.resources.gbuffer_pipeline,
                         &ctx.resources.gbuffer_skinned_pipeline,
                     ),
-                    None => match (&variant.gbuffer, &variant.gbuffer_skinned) {
+                    None => match (&v.gbuffer, &v.gbuffer_skinned) {
                         (Some(p), Some(ps)) => (p, ps),
                         _ => (
                             &ctx.resources.gbuffer_pipeline,
@@ -178,8 +188,13 @@ pub fn run(ctx: &mut FrameContext) {
         // SG8: живой вариант собран на bgl_geometry_sg (+ страница параметров
         // вторым динамическим offset'ом); фолбэк на дефолтный пайплайн —
         // дефолтная группа (лейауты разные, группы не взаимозаменяемы).
-        // Override-пайплайн собран на дефолтном лейауте — всегда она.
-        if !overriding && variant.error.is_none() && variant.gbuffer.is_some() {
+        // Override-пайплайн и секции 41c собраны на дефолтном лейауте —
+        // всегда она.
+        let live_sg = !overriding
+            && !default_section
+            && variant.as_ref().expect("вариант есть").error.is_none()
+            && variant.as_ref().expect("вариант есть").gbuffer.is_some();
+        if live_sg {
             pass.set_bind_group(
                 1,
                 ctx.resources.geometry_sg(),
@@ -188,7 +203,12 @@ pub fn run(ctx: &mut FrameContext) {
         } else {
             pass.set_bind_group(1, geometry, &[gd.byte_offset]);
         }
-        pass.draw_indexed(0..gpu.index_count, 0, 0..gd.count);
+        let range = if gd.section == resources::WHOLE_MESH_SECTION {
+            0..gpu.index_count
+        } else {
+            gd.first_index..gd.first_index + gd.index_count
+        };
+        pass.draw_indexed(range, 0, 0..gd.count);
     }
 }
 

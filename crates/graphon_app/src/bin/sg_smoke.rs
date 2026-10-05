@@ -69,6 +69,134 @@ fn main() {
     }
     world.update(1.0 / 60.0);
 
+    // Секции (41c): GRAPHON_SG_SECTIONS=1 — программный двухсекционный меш
+    // + объект с материалами поверхностей (красная/синяя половины). Смоук
+    // A/B секционного пути: кадр обязан собраться без фолбэков, половины —
+    // своими цветами.
+    if std::env::var("GRAPHON_SG_SECTIONS").as_deref() == Ok("1") {
+        use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshSurface};
+        let cpu = CpuMesh {
+            // Плита 4×0.1×2 в двух половинах по X (поquad'у на секцию).
+            vertices: [
+                [[-0.25, 0.0, -0.125], [-0.25, 0.0, 0.125], [0.0, 0.0, 0.125], [0.0, 0.0, -0.125],
+                 [0.0, 0.0, -0.125], [0.0, 0.0, 0.125], [0.25, 0.0, 0.125], [0.25, 0.0, -0.125]]
+                    .iter()
+                    .map(|p| {
+                        [p[0], p[1], p[2], 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                    })
+                    .collect::<Vec<[f32; 11]>>(),
+            ][0].to_vec(),
+            indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+        };
+        let surfaces = vec![
+            MeshSurface { name: "левая".into(), first_index: 0, index_count: 6 },
+            MeshSurface { name: "правая".into(), first_index: 6, index_count: 6 },
+        ];
+        // GRAPHON_SG_SOLO=1 — пустая сцена: только секционная плита.
+        if std::env::var("GRAPHON_SG_SOLO").as_deref() == Ok("1") {
+            world.instances.clear();
+            world.decals.clear();
+            world.lights.clear();
+            world.particles.clear();
+            world.emitters.clear();
+            world.fog_volumes.clear();
+        }
+        let mesh_id = std::sync::Arc::make_mut(&mut world.meshes).push_full(
+            "smoke_sections".into(),
+            LoadedMesh { cpu, skin: None, morphs: None, bvh: None, surfaces },
+        );
+        let mut red = graphon_render::snapshot::MaterialSnapshot {
+            albedo: glam::Vec3::new(0.9, 0.1, 0.1),
+            ..Default::default()
+        };
+        let mut blue = graphon_render::snapshot::MaterialSnapshot {
+            albedo: glam::Vec3::new(0.1, 0.1, 0.9),
+            ..Default::default()
+        };
+        // GRAPHON_SG_SURF=1 — секциям назначается живой SG-путь (диагностика
+        // ветки по умолчанию: если с графом плита рисуется, сломана именно
+        // default-ветка, а не диапазоны/секции).
+        if std::env::var("GRAPHON_SG_SURF").as_deref() == Ok("1") {
+            if let Ok(uid) = world.load_shader_graph("shader_graphs/demo.gsg") {
+                red.shader = uid;
+                blue.shader = uid;
+            }
+        }
+        // GRAPHON_SG_SECTIONS=2 — тот же меш БЕЗ оверрайдов (indirect-путь):
+        // контроль, что геометрия/материал объекта рисуются сами по себе.
+        let single = std::env::var("GRAPHON_SG_SECTIONS").as_deref() == Ok("2");
+        world.instances.push(graphon_app::world::WorldObject {
+            id: graphon_app::scene::new_scene_id(),
+            name: "Секционный смок".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            instance: graphon_app::world::MeshInstance {
+                mesh: mesh_id,
+                transform: glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.02, 0.0)),
+                prev_transform: glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.02, 0.0)),
+                material: if single { red } else { Default::default() },
+                transparent: false,
+                cast_shadows: std::env::var("GRAPHON_SG_NOSHADOW").is_err(),
+                sg_params: Default::default(),
+                surface_mats: if single {
+                    Default::default()
+                } else {
+                    [
+                    (0, graphon_app::world::SurfaceMat { material: red, sg_params: Default::default(), transparent: false }),
+                    (1, graphon_app::world::SurfaceMat { material: blue, sg_params: Default::default(), transparent: false }),
+                ]
+                .into_iter()
+                .collect()
+                },
+            },
+            physics: None,
+            behavior_graph: None,
+            script_params: Default::default(),
+            enabled: true,
+        });
+        log::info!("секционный смок: двухсекционный меш + 2 оверрайда");
+    }
+    if std::env::var("GRAPHON_SHADOWS").as_deref() == Ok("0") {
+        world.shadows_enabled = false;
+    }
+    if std::env::var("GRAPHON_DECALS").as_deref() == Ok("0") {
+        world.decals.clear();
+    }
+    if std::env::var("GRAPHON_PARTICLES").as_deref() == Ok("0") {
+        world.particles_enabled = false;
+    }
+    if std::env::var("GRAPHON_GLASS").as_deref() == Ok("0") {
+        world.glass_enabled = false;
+    }
+    if std::env::var("GRAPHON_LIGHTS").as_deref() == Ok("0") {
+        world.lights.clear();
+    }
+    // Диагностика (41c): GRAPHON_GI=0 / GRAPHON_SSR=0 / GRAPHON_FOG=0 —
+    // бисекция пост-цепочки в поиске источника чёрных патчей.
+    if std::env::var("GRAPHON_GI").as_deref() == Ok("0") {
+        world.gi_mode = graphon_app::world::GiMode::Off;
+    }
+    if std::env::var("GRAPHON_SSR").as_deref() == Ok("0") {
+        world.ssr_enabled = false;
+    }
+    if std::env::var("GRAPHON_FOG").as_deref() == Ok("0") {
+        world.fog_enabled = false;
+    }
+    // Диагностика: GRAPHON_TAA=0 — гасит TAA (поиск источника чёрных патчей).
+    if std::env::var("GRAPHON_TAA").as_deref() == Ok("0") {
+        world.taa_enabled = false;
+    }
+    // Диагностика: GRAPHON_SG_VIEW=N — debug-вид по индексу DebugView::ALL
+    // (Unlit=1 показывает сырой альбедо — проверка записи материалов секций).
+    if let Ok(n) = std::env::var("GRAPHON_SG_VIEW") {
+        if let Ok(n) = n.parse::<usize>() {
+            if let Some(v) = graphon_render::DebugView::ALL.get(n) {
+                world.debug_view = *v;
+                log::info!("debug-вид {n}");
+            }
+        }
+    }
+
     // Кадр: 8 прогревочных (TAA/тени на стеди-стейт) + сохраняемый.
     for i in 0..9 {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);

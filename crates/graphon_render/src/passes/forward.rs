@@ -13,7 +13,7 @@
 //! Ветка PathTrace (mode 14) пасс пропускает — там кадр рисует трассировщик.
 
 use crate::debug_view::DebugView;
-use crate::resources::CullRegion;
+use crate::resources::{self, CullRegion};
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
@@ -82,22 +82,34 @@ pub fn run(ctx: &mut FrameContext) {
         );
     }
 
-    // Шейдер-графы стекла (SG3): прозрачные с кастомным tint кулл пропустил
-    // (из trans-списков) — рисуем по CPU-спискам вариантом графа; ошибка
-    // компиляции — дефолтный glass-пайплайн.
+    // Шейдер-графы стекла (SG3) и прозрачные секции (41c): инстансы,
+    // которые кулл пропустил (из trans-списков) — рисуем по CPU-спискам;
+    // SG — вариантом графа, секции с дефолтным PBR — glass-пайплайном;
+    // обе рисуют только свой диапазон индексов, ошибка компиляции —
+    // дефолтный glass-пайплайн.
     for gd in ctx.resources.glass_graph_draws() {
-        let variant = ctx.resources.surface_variant(gd.variant);
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
-        let pipeline = match &variant.glass {
-            Some(p) if variant.error.is_none() => p,
-            _ => &ctx.resources.glass_pipeline,
+        let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+        let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
+        let v = variant.as_ref();
+        let pipeline = if default_section {
+            &ctx.resources.glass_pipeline
+        } else {
+            let v = v.expect("у не-секционного бакета есть вариант");
+            match &v.glass {
+                Some(p) if v.error.is_none() => p,
+                _ => &ctx.resources.glass_pipeline,
+            }
         };
         pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        // SG8: живой вариант — SG-группа со страницей параметров; фолбэк —
-        // дефолтная glass-группа (лейауты разные).
-        if variant.error.is_none() && variant.glass.is_some() {
+        // SG8: живой вариант — SG-группа со страницей параметров; фолбэк и
+        // секции 41c — дефолтная glass-группа (лейауты разные).
+        let live_sg = !default_section
+            && v.expect("вариант есть").error.is_none()
+            && v.expect("вариант есть").glass.is_some();
+        if live_sg {
             pass.set_bind_group(
                 1,
                 ctx.resources.glass_sg(),
@@ -106,6 +118,11 @@ pub fn run(ctx: &mut FrameContext) {
         } else {
             pass.set_bind_group(1, ctx.resources.glass_group(), &[gd.byte_offset]);
         }
-        pass.draw_indexed(0..gpu.index_count, 0, 0..gd.count);
+        let range = if gd.section == resources::WHOLE_MESH_SECTION {
+            0..gpu.index_count
+        } else {
+            gd.first_index..gd.first_index + gd.index_count
+        };
+        pass.draw_indexed(range, 0, 0..gd.count);
     }
 }

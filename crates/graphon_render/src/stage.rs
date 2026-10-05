@@ -381,6 +381,27 @@ fn halton(mut index: u32, base: u32) -> f32 {
     r
 }
 
+/// Ключ значений PBR-материала секции (41c): группирует одинаковые секции
+/// в один draw (аналог sg_params_key у графов) — FNV-1a по полям материала.
+fn pbr_bucket_key(m: &crate::snapshot::MaterialSnapshot) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let feed = |h: &mut u64, v: f32| {
+        *h ^= v.to_bits() as u64;
+        *h = h.wrapping_mul(0x100000001b3);
+    };
+    feed(&mut h, m.albedo.x);
+    feed(&mut h, m.albedo.y);
+    feed(&mut h, m.albedo.z);
+    feed(&mut h, m.roughness);
+    feed(&mut h, m.metalness);
+    feed(&mut h, m.emissive_intensity);
+    feed(&mut h, if m.checker { 1.0 } else { 0.0 });
+    feed(&mut h, m.transmission);
+    feed(&mut h, m.ior);
+    feed(&mut h, m.texture as f32);
+    h
+}
+
 /// Запись инстанса в storage-буфер (256 байт, зеркалит Object в cull/mesh
 /// шейдерах): model, normal_mat, prev_model, albedo, params, bounds, info.
 /// Границы — из библиотеки мешей (этап 7): сфера границ вокруг ЛОКАЛЬНОГО
@@ -417,13 +438,14 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
         instance.material.emissive_intensity,
         if instance.material.checker { 1.0 } else { 0.0 },
     ]);
-    // params2 (webray-материалы): transmission, ior; z — флаг шейдер-графа
-    // (SG2): cs_cull исключает такие непрозрачные из стандартных списков;
-    // w — флаг cast_shadows (этап 38a): cs_shadow_cull пропускает прочих.
+    // params2 (webray-материалы): transmission, ior; z — флаг «рисуется из
+    // CPU-бакетов» (SG2 шейдер-графы + секции мешей 41c): cs_cull исключает
+    // такие из стандартных списков; w — флаг cast_shadows (этап 38a):
+    // cs_shadow_cull пропускает прочих.
     u.extend_from_slice(&[
         instance.material.transmission,
         instance.material.ior,
-        if instance.material.shader != 0 { 1.0 } else { 0.0 },
+        if instance.material.shader != 0 || instance.sectioned { 1.0 } else { 0.0 },
         if instance.cast_shadows { 1.0 } else { 0.0 },
     ]);
     u.extend_from_slice(&[center.x, center.y, center.z, radius]);
@@ -485,6 +507,10 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     };
 
     for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+        // Секции (41c): прокси — один на объект, дубли секций пропускаются.
+        if inst.sectioned && inst.section != 0 {
+            continue;
+        }
         if inst.mesh != MeshId::SPHERE {
             continue;
         }
@@ -502,6 +528,10 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     }
 
     for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+        // Секции (41c): прокси — один на объект, дубли секций пропускаются.
+        if inst.sectioned && inst.section != 0 {
+            continue;
+        }
         // Сферы — в сферный проход; процедурная земля — неявная плоскость
         // y=0 в шейдере. Всё остальное (куб, файловые меши) — OBB.
         if inst.mesh == MeshId::SPHERE || inst.mesh == MeshId::PLANE {
@@ -684,6 +714,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
+
     pub fn new(
         device: &Device,
         target_format: wgpu::TextureFormat,
@@ -855,6 +886,8 @@ impl Renderer {
                 transparent: false,
                 cast_shadows: true,
                 skin_base: 0,
+                section: 0,
+                sectioned: false,
             }],
             skin_palette: vec![],
             particles: Default::default(),
@@ -1264,7 +1297,8 @@ impl Renderer {
         // Инстансы (фаза 5): одна запись на объект в общий storage-буфер.
         let mut instance_data = Vec::with_capacity(instance_count * 64);
         for instance in snapshot.instances.iter().take(instance_count) {
-            instance_data.extend_from_slice(&build_instance_record(instance, &snapshot.meshes));
+            let record = build_instance_record(instance, &snapshot.meshes);
+            instance_data.extend_from_slice(&record);
         }
         if !instance_data.is_empty() {
             queue.write_buffer(
@@ -1400,19 +1434,32 @@ impl Renderer {
             .collect();
         // SG8: третий ключ бакета — значения параметров (params_key):
         // одинаковые значения → один draw с одной uniform-страницей.
-        let mut buckets: Vec<(usize, u32, u64, Vec<u32>)> = Vec::new();
-        let mut glass_buckets: Vec<(usize, u32, u64, Vec<u32>)> = Vec::new();
-        let mut bucket_of: HashMap<(usize, u32, u64), usize> = HashMap::new();
-        let mut glass_bucket_of: HashMap<(usize, u32, u64), usize> = HashMap::new();
+        // Секции (41c): секционные инстансы (в т.ч. с дефолтным PBR —
+        // вариант-сентинел) попадают в бакеты по (вариант, меш, секция,
+        // ключ значений материала); обычные PBR-инстансы рисует cull.
+        let mut buckets: Vec<(usize, u32, u32, u64, Vec<u32>)> = Vec::new();
+        let mut glass_buckets: Vec<(usize, u32, u32, u64, Vec<u32>)> = Vec::new();
+        let mut bucket_of: HashMap<(usize, u32, u32, u64), usize> = HashMap::new();
+        let mut glass_bucket_of: HashMap<(usize, u32, u32, u64), usize> = HashMap::new();
         for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
-            if inst.material.shader == 0 {
-                continue;
+            let is_sg = inst.material.shader != 0;
+            if !is_sg && !inst.sectioned {
+                continue; // обычные PBR — indirect-путь cull'а
             }
-            // SG11b: вариант выбирает стат-ключ инстанса (посчитал extract).
-            let Some(&vi) =
-                variant_of.get(&(inst.material.shader, inst.material.sg_statics_key))
-            else {
-                continue;
+            // SG11b: вариант выбирает стат-ключ инстанса; у секции с
+            // дефолтным PBR варианта нет — рисует gbuffer/glass-пайплайн.
+            let (vi, params_key) = if is_sg {
+                let Some(&vi) =
+                    variant_of.get(&(inst.material.shader, inst.material.sg_statics_key))
+                else {
+                    continue;
+                };
+                (vi, inst.material.sg_params_key)
+            } else {
+                (
+                    resources::DEFAULT_PIPELINE_VARIANT,
+                    pbr_bucket_key(&inst.material),
+                )
             };
             // Класс графа делит бакеты: Surface — gbuffer-непрозрачные,
             // Glass — forward-прозрачные (extract не пускает граф не в свой
@@ -1421,24 +1468,24 @@ impl Renderer {
                 (
                     &mut glass_buckets,
                     &mut glass_bucket_of,
-                    (vi, inst.mesh.0, inst.material.sg_params_key),
+                    (vi, inst.mesh.0, inst.section, params_key),
                 )
             } else {
                 (
                     &mut buckets,
                     &mut bucket_of,
-                    (vi, inst.mesh.0, inst.material.sg_params_key),
+                    (vi, inst.mesh.0, inst.section, params_key),
                 )
             };
             let idx = match index_of.get(&key) {
                 Some(&idx) => idx,
                 None => {
-                    list.push((vi, inst.mesh.0, key.2, Vec::new()));
+                    list.push((vi, inst.mesh.0, inst.section, key.3, Vec::new()));
                     index_of.insert(key, list.len() - 1);
                     list.len() - 1
                 }
             };
-            list[idx].3.push(i as u32);
+            list[idx].4.push(i as u32);
         }
         if buckets.len() + glass_buckets.len() > resources::MAX_GRAPH_DRAWS {
             log::warn!(
@@ -1465,23 +1512,38 @@ impl Renderer {
             (&mut self.resources.graph_draws, &buckets),
             (&mut self.resources.glass_graph_draws, &glass_buckets),
         ] {
-            for (vi, mesh, key, indices) in list.iter().take(resources::MAX_GRAPH_DRAWS - slot) {
+            for (vi, mesh, section, key, indices) in list.iter().take(resources::MAX_GRAPH_DRAWS - slot) {
                 let n = indices.len().min(resources::GRAPH_SLOT_ENTRIES as usize);
                 region[slot * resources::GRAPH_SLOT_ENTRIES as usize
                     ..slot * resources::GRAPH_SLOT_ENTRIES as usize + n]
                     .copy_from_slice(&indices[..n]);
+                // Диапазон индексов (41c): секция из ассета; WHOLE_MESH —
+                // весь буфер (обычный SG-бакет).
+                let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
+                let (first_index, index_count) = if *section == resources::WHOLE_MESH_SECTION {
+                    (0, asset.index_count())
+                } else {
+                    asset.surface_range(*section as usize).unwrap_or((0, 0))
+                };
                 draws.push(resources::GraphDraw {
                     variant: *vi,
                     mesh: *mesh,
+                    section: *section,
                     byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot),
                     params_offset: resources::sg_params_page_offset(slot),
                     count: n as u32,
+                    first_index,
+                    index_count,
                 });
                 // Содержимое страницы: (uid варианта, ключ значений) бакета.
-                let uid = self.resources.surface_variants[*vi].uid;
-                if let Some(src) = page_of_entry.get(&(uid, *key)) {
-                    pages[slot * page_floats..slot * page_floats + page_floats]
-                        .copy_from_slice(src);
+                // Секции с дефолтным PBR (41c) страницу не читают — слот
+                // остаётся нулевым, surface_variants по сентинелу не ищем.
+                if *vi != resources::DEFAULT_PIPELINE_VARIANT {
+                    let uid = self.resources.surface_variants[*vi].uid;
+                    if let Some(src) = page_of_entry.get(&(uid, *key)) {
+                        pages[slot * page_floats..slot * page_floats + page_floats]
+                            .copy_from_slice(src);
+                    }
                 }
                 slot += 1;
             }
@@ -1688,6 +1750,13 @@ impl Renderer {
                 ctx.report.note_skip("debug-режим: стадия не участвует");
                 continue;
             }
+            // Диагностика (41c): GRAPHON_SG_SKIP=dof,bloom_down,... — пропуск стадий.
+            if let Ok(skip) = std::env::var("GRAPHON_SG_SKIP") {
+                if skip.split(',').any(|n| n.trim() == stage.name) {
+                    ctx.report.note_skip("41c: стадия отключена вручную");
+                    continue;
+                }
+            }
             let started = Instant::now();
             (stage.run)(&mut ctx);
             let stage_ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -1817,7 +1886,7 @@ mod pt_scene_tests {
                 near: 0.1,
                 far: 100.0,
             },
-            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false, cast_shadows: true, skin_base: 0 }],
+            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false, cast_shadows: true, skin_base: 0, section: 0, sectioned: false }],
             skin_palette: vec![],
             particles: Default::default(),
             particles_enabled: true,
@@ -2120,5 +2189,47 @@ mod pt_scene_tests {
         // 1 лист (4 слота) = mat_base 9; материалы — 1 тройка = 12 f32 в хвосте.
         assert_eq!(mat_base, 9, "база материалов в vec4-слотах");
         assert_eq!(scene.len(), mat_base * 4 + 12, "3 мат. vec4 = 12 f32 в хвосте");
+    }
+}
+
+#[cfg(test)]
+mod tests_41c {
+    use super::*;
+
+    /// Секции (41c): params2.z — «рисуется из CPU-бакетов» — взводится и
+    /// шейдер-графом, и секционностью; раскладка записи не изменилась.
+    #[test]
+    fn sectioned_instance_flags_custom_draw_path() {
+        let library = MeshLibrary::procedural();
+        let material = crate::snapshot::MaterialSnapshot::default();
+        let inst = |shader, sectioned| crate::snapshot::InstanceSnapshot {
+            mesh: crate::mesh::MeshId::CUBE,
+            model: Mat4::IDENTITY,
+            prev_model: Mat4::IDENTITY,
+            material: crate::snapshot::MaterialSnapshot { shader, ..material },
+            transparent: false,
+            cast_shadows: true,
+            skin_base: 0,
+            section: 0,
+            sectioned,
+        };
+        let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
+        assert_eq!(read_params2_z(&build_instance_record(&inst(0, false), &library)), 0.0);
+        assert_eq!(read_params2_z(&build_instance_record(&inst(7, false), &library)), 1.0);
+        assert_eq!(read_params2_z(&build_instance_record(&inst(0, true), &library)), 1.0);
+    }
+
+    /// Ключ значений PBR-материала (41c): одинаковые материалы — один ключ
+    /// (бакет сливается), отличие в любом поле — разные.
+    #[test]
+    fn pbr_bucket_key_groups_identical_materials() {
+        let mut a = crate::snapshot::MaterialSnapshot::default();
+        let b = a;
+        assert_eq!(pbr_bucket_key(&a), pbr_bucket_key(&b));
+        a.albedo.x += 0.1;
+        assert_ne!(pbr_bucket_key(&a), pbr_bucket_key(&b));
+        let mut c = b;
+        c.texture = 3;
+        assert_ne!(pbr_bucket_key(&c), pbr_bucket_key(&b));
     }
 }

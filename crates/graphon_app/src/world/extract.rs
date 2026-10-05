@@ -199,6 +199,78 @@ impl World {
         // Функции кадра (SG19): тела .gsf — резолвер кодогена вариантов.
         let fn_entries = self.fn_frame_entries();
 
+        // Резолв шейдера снапшота (SG17b/SG3/SG8/SG11b): цепочка .gsm до
+        // корневого графа, класс — по прозрачности снапшота, тёплые ключи
+        // страницы/статиков. Один и тот же для объекта и поверхностей (41c).
+        let resolve_shader = |material: &mut graphon_render::snapshot::MaterialSnapshot,
+                              sg_params: &BTreeMap<String, SgParamValue>,
+                              transparent: bool| {
+            let (root_uid, eff) = self.effective_material(material.shader, sg_params);
+            material.shader = if root_uid != 0 && self.graph_applies(root_uid, transparent) {
+                root_uid
+            } else {
+                0
+            };
+            if material.shader != 0 {
+                let oh = sg_overrides_hash(&eff);
+                if let Some((k, _, sk)) = self.sg_param_cache.borrow().get(&(material.shader, oh))
+                {
+                    material.sg_params_key = *k;
+                    material.sg_statics_key = *sk;
+                }
+            }
+        };
+
+        // Снапшоты инстансов (41c): объект с оверрайдами поверхностей у меша
+        // из N>1 поверхностей даёт N снапшотов — по одному на секцию, каждый
+        // со своим материалом (без оверрайда — материал объекта). Тени несёт
+        // только section 0: shadow-пасс рисует меш целиком. Видимость (этап
+        // 24c): выключенные не попадают в кадр вовсе. skin_bases параллелен
+        // исходному instances — индекс i честный до фильтра.
+        let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
+        for (i, o) in self.instances.iter().enumerate().filter(|(_, o)| o.enabled) {
+            let mut object_material = o.instance.material;
+            resolve_shader(&mut object_material, &o.instance.sg_params, o.instance.transparent);
+            let surface_count = self.meshes.asset(o.instance.mesh).surface_count();
+            let sectioned = !o.instance.surface_mats.is_empty() && surface_count > 1;
+            let mut push = |material, transparent, cast_shadows, section, sectioned| {
+                instance_snaps.push(InstanceSnapshot {
+                    mesh: o.instance.mesh,
+                    model: o.instance.transform,
+                    prev_model: o.instance.prev_transform,
+                    material,
+                    transparent,
+                    cast_shadows,
+                    skin_base: skin_bases[i],
+                    section,
+                    sectioned,
+                });
+            };
+            if !sectioned {
+                push(object_material, o.instance.transparent, o.instance.cast_shadows, 0, false);
+            } else {
+                for si in 0..surface_count as u32 {
+                    match o.instance.surface_mats.get(&si) {
+                        Some(sm) => {
+                            let mut material = sm.material;
+                            let transparent = o.instance.transparent || sm.transparent;
+                            resolve_shader(&mut material, &sm.sg_params, transparent);
+                            push(material, transparent, o.instance.cast_shadows && si == 0, si, true);
+                        }
+                        None => {
+                            push(
+                                object_material,
+                                o.instance.transparent,
+                                o.instance.cast_shadows && si == 0,
+                                si,
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         RenderSnapshot {
             time_s: self.time_s,
             reset_history,
@@ -214,52 +286,7 @@ impl World {
                 near,
                 far,
             },
-            instances: self
-                .instances
-                .iter()
-                .enumerate()
-                // Видимость (этап 24c): выключенные не попадают в кадр
-                // вовсе (ни в кулл, ни в тени). skin_bases параллелен
-                // исходному instances — индекс i честный до фильтра.
-                .filter(|(_, o)| o.enabled)
-                .map(|(i, o)| {
-                    let mut material = o.instance.material;
-                    // Инстанс (SG17b): в снапшот едет корневой граф —
-                    // рендер знает только графы, не цепочки.
-                    let (root_uid, eff) =
-                        self.effective_material(o.instance.material.shader, &o.instance.sg_params);
-                    // Граф обязан совпадать классом с веткой рендера (SG3):
-                    // Surface — непрозрачные (gbuffer), Glass — прозрачные
-                    // (forward). Чужой класс или незагруженный граф — дефолт.
-                    material.shader = if root_uid != 0
-                        && self.graph_applies(root_uid, o.instance.transparent)
-                    {
-                        root_uid
-                    } else {
-                        0
-                    };
-                    // SG8/SG9: ключ страницы динамики + SG11b: стат-ключ
-                    // варианта — из тёплого кэша.
-                    if material.shader != 0 {
-                        let oh = sg_overrides_hash(&eff);
-                        if let Some((k, _, sk)) =
-                            self.sg_param_cache.borrow().get(&(material.shader, oh))
-                        {
-                            material.sg_params_key = *k;
-                            material.sg_statics_key = *sk;
-                        }
-                    }
-                    InstanceSnapshot {
-                        mesh: o.instance.mesh,
-                        model: o.instance.transform,
-                        prev_model: o.instance.prev_transform,
-                        material,
-                        transparent: o.instance.transparent,
-                        cast_shadows: o.instance.cast_shadows,
-                        skin_base: skin_bases[i],
-                    }
-                })
-                .collect(),
+            instances: instance_snaps,
             skin_palette,
             particles_enabled: self.particles_enabled,
             particles: self.particle_frame.clone(),
