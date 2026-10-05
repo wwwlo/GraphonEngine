@@ -465,7 +465,7 @@ pub fn load_blend_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String
     let path = resolved.to_str().unwrap_or(path);
     let glb = ensure_glb(Path::new(path))?;
     let mut cpu = crate::gltf::load_gltf_mesh(glb.to_str().unwrap_or_default(), name)
-        .map(|(cpu, _morphs)| cpu)
+        .map(|(cpu, _surfaces, _morphs)| cpu)
         .map_err(|e| e.replace(&format!("glTF {}:", glb.display()), &format!("Blender {path}:")))?;
     let ref_str = match name {
         Some(n) => format!("file:{path}#{n}"),
@@ -639,7 +639,7 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         .expect("матрица нижнего");
         assert!(m_bottom.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5), "{m_bottom:?}");
         let glb = fresh_runtime_glb(&blend).expect("GLB есть");
-        let (local_top, _) =
+        let (local_top, _, _) =
             crate::gltf::load_gltf_mesh(glb.to_str().unwrap(), Some("Верхний")).unwrap();
         let local_max_y = local_top
             .vertices

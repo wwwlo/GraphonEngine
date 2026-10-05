@@ -101,6 +101,7 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
         skin,
         morphs: mesh.morphs.map(std::sync::Arc::new),
         bvh: mesh.bvh,
+        surfaces: mesh.surfaces,
     })
 }
 
@@ -468,7 +469,7 @@ fn convert_all(
             Some(name),
             &settings,
         ) {
-            Ok((cpu, skin, morphs)) => Some((cpu, Some(skin), morphs)),
+            Ok((cpu, skin, surfaces, morphs)) => Some((cpu, Some(skin), surfaces, morphs)),
             Err(e) => {
                 if e.contains("скинов нет") {
                     log::debug!("gem: {name}: в файле нет скинов — меш статичный");
@@ -481,10 +482,10 @@ fn convert_all(
                     &settings,
                 )
                 .ok()
-                .map(|(cpu, morphs)| (cpu, None, morphs))
+                .map(|(cpu, surfaces, morphs)| (cpu, None, surfaces, morphs))
             }
         };
-        let Some((cpu, mut skin, morphs)) = loaded else { continue };
+        let Some((cpu, mut skin, surfaces, morphs)) = loaded else { continue };
         // Sidecar-события и модификаторы (31b/32a): вшиваются в клипы/скин
         // до записи .gesk и до возврата in-memory меша.
         if let Some(s) = skin.as_mut() {
@@ -529,6 +530,7 @@ fn convert_all(
             &runtime_gem_path(meta_source, uid, name),
             name,
             &cpu,
+            &surfaces,
             skin_src.as_ref(),
             morphs.as_ref(),
         )?;
@@ -538,6 +540,7 @@ fn convert_all(
                 skin,
                 morphs: morphs.map(std::sync::Arc::new),
                 bvh: None, // BVH зашит в записанный .gem; читается при загрузке
+                surfaces,
             });
         }
     }
@@ -601,6 +604,8 @@ pub struct ExportedMesh {
     pub cpu: CpuMesh,
     pub skin: Option<SkinAsset>,
     pub morphs: Option<std::sync::Arc<graphon_render::mesh::MorphTargets>>,
+    /// Поверхности (41a) — диапазоны примитивов; пусто = одна поверхность.
+    pub surfaces: Vec<graphon_render::mesh::MeshSurface>,
 }
 
 /// Символы, ломающие ссылку «file:путь#имя» и пути, — в '_'.
@@ -631,12 +636,12 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
     let mut out = Vec::new();
     for name in &names {
         let loaded = match crate::gltf::load_gltf_skin(source.to_str().unwrap_or_default(), Some(name)) {
-            Ok((cpu, skin, morphs)) => Some((cpu, Some(skin), morphs)),
+            Ok((cpu, skin, surfaces, morphs)) => Some((cpu, Some(skin), surfaces, morphs)),
             Err(_) => crate::gltf::load_gltf_mesh(source.to_str().unwrap_or_default(), Some(name))
                 .ok()
-                .map(|(cpu, morphs)| (cpu, None, morphs)),
+                .map(|(cpu, surfaces, morphs)| (cpu, None, surfaces, morphs)),
         };
-        let Some((mut cpu, mut skin, morphs)) = loaded else { continue };
+        let Some((mut cpu, mut skin, surfaces, morphs)) = loaded else { continue };
         // Sidecar-события, модификаторы (31b/32a) и бленд-спейсы (32d) —
         // и в .gesk, и в экспортируемый скин.
         if let Some(s) = skin.as_mut() {
@@ -695,8 +700,8 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
             skeleton_uid: 0,
             skeleton_path: skeleton_path.clone(),
         });
-        graphon_render::gem::write_mesh(&path, name, &cpu, skin_src.as_ref(), morphs.as_ref())?;
-        out.push(ExportedMesh { path, name: name.clone(), cpu, skin, morphs: morphs.map(std::sync::Arc::new) });
+        graphon_render::gem::write_mesh(&path, name, &cpu, &surfaces, skin_src.as_ref(), morphs.as_ref())?;
+        out.push(ExportedMesh { path, name: name.clone(), cpu, skin, morphs: morphs.map(std::sync::Arc::new), surfaces });
     }
     if out.is_empty() {
         return Err(format!("gem: {} — ни один меш не экспортирован", source.display()));
@@ -917,7 +922,7 @@ mod tests {
         if !source.is_file() {
             return;
         }
-        let (_, skin, _) =
+        let (_, skin, _, _) =
             crate::gltf::load_gltf_skin(source.to_str().unwrap(), Some("fox1")).unwrap();
         if skin.clips.is_empty() {
             return;
@@ -947,7 +952,7 @@ mod tests {
             return;
         }
         // Эталон — прямой glTF-импорт.
-        let (cpu_ref, skin_ref, _) =
+        let (cpu_ref, skin_ref, _, _) =
             crate::gltf::load_gltf_skin(source.to_str().unwrap(), Some("fox1")).unwrap();
 
         let lm = load_via_gem(&source, &source, Some("fox1")).expect("конверсия");
@@ -982,7 +987,7 @@ mod tests {
         }
         let lm = load_via_gem(&source, &source, None).expect("конверсия");
         assert!(lm.skin.is_none(), "у кристалла нет скина");
-        let (cpu_ref, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
+        let (cpu_ref, _, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
         assert_eq!(lm.cpu.indices, cpu_ref.indices);
         assert!(fresh_gem_path(&source, &source, "Crystal").is_some());
     }
@@ -1004,7 +1009,7 @@ mod tests {
         std::fs::copy(&bin, dir.join("crystal.bin")).unwrap();
         let source = dir.join("crystal.gltf");
 
-        let (cpu_ref, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
+        let (cpu_ref, _, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
         let lm = load_via_gem(&source, &source, None).expect("конверсия");
         assert_eq!(lm.cpu.indices, cpu_ref.indices, "дефолт: без изменений");
         assert!(fresh_gem_path(&source, &source, "Crystal").is_some(), "runtime свежий");
@@ -1059,7 +1064,7 @@ mod tests {
 
         // Загруженный первоклассный .gem эквивалентен прямому glTF-импорту.
         let lm = load_gem_full(&items[0].path).expect("чтение");
-        let (cpu_ref, skin_ref, _) =
+        let (cpu_ref, skin_ref, _, _) =
             crate::gltf::load_gltf_skin(source.to_str().unwrap(), Some("fox1")).unwrap();
         assert_eq!(lm.cpu.indices, cpu_ref.indices);
         let skin = lm.skin.expect("скин на месте");

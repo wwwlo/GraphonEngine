@@ -41,6 +41,28 @@ pub struct CpuMesh {
     pub indices: Vec<u32>,
 }
 
+/// Поверхность меша (этап 41a, слоты материалов Unigine-style): непрерывный
+/// диапазон индексного буфера — один glTF-примитив. Пустой список поверхностей
+/// у ассета значит «весь меш — одна поверхность» (процедурные примитивы,
+/// старые .gem без блока SURF).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshSurface {
+    pub name: String,
+    pub first_index: u32,
+    pub index_count: u32,
+}
+
+impl MeshSurface {
+    /// Единственная поверхность на весь индексный буфер.
+    pub fn single(index_count: u32) -> Option<MeshSurface> {
+        (index_count > 0).then(|| MeshSurface {
+            name: String::new(),
+            first_index: 0,
+            index_count,
+        })
+    }
+}
+
 /// Скин-данные меша (этап 13a): индексы/веса джойнтов по вершинам
 /// (JOINTS_0/WEIGHTS_0, выровнены с vertices) + скелет и клипы glTF-файла.
 /// Arc у скелета/клипов: клоны библиотеки (импорт, Arc::make_mut) не
@@ -93,12 +115,14 @@ impl MorphTargets {
 
 /// Полный результат загрузчика меша (этапы 16e–16g): геометрия + скин +
 /// морфы + запечённый BVH (.gem несёт все четыре; glTF-пути — без BVH).
+/// Поверхности (41a) — диапазоны примитивов; пустой список = одна поверхность.
 #[derive(Debug)]
 pub struct LoadedMesh {
     pub cpu: CpuMesh,
     pub skin: Option<SkinAsset>,
     pub morphs: Option<Arc<MorphTargets>>,
     pub bvh: Option<TriBvh>,
+    pub surfaces: Vec<MeshSurface>,
 }
 
 /// Один меш библиотеки: геометрия + предвычисленные границы.
@@ -121,6 +145,9 @@ pub struct MeshAsset {
     pub morphs: Option<Arc<MorphTargets>>,
     /// Запечённый треугольный BVH (этап 16f): приходит из .gem; CPU-рейкаст.
     pub bvh: Option<TriBvh>,
+    /// Поверхности (41a): диапазоны индексов — слоты материалов; пусто =
+    /// весь меш одна поверхность.
+    pub surfaces: Vec<MeshSurface>,
     /// Поколение контента (этап 15c): растёт при replace — рендер по нему
     /// перезаливает GPU-буферы (реимпорт ассета на месте, MeshId стабилен).
     pub generation: u64,
@@ -130,6 +157,21 @@ impl MeshAsset {
     /// Число индексов — статическая часть indirect-аргументов.
     pub fn index_count(&self) -> u32 {
         self.cpu.indices.len() as u32
+    }
+
+    /// Число поверхностей (41a): пустой список = одна на весь меш.
+    pub fn surface_count(&self) -> usize {
+        if self.surfaces.is_empty() { 1 } else { self.surfaces.len() }
+    }
+
+    /// Диапазон (first_index, index_count) поверхности i; i сверх списка —
+    /// None. Без списка поверхностей единственный диапазон — весь буфер.
+    pub fn surface_range(&self, i: usize) -> Option<(u32, u32)> {
+        match self.surfaces.get(i) {
+            Some(s) => Some((s.first_index, s.index_count)),
+            None if i == 0 => MeshSurface::single(self.index_count()).map(|s| (s.first_index, s.index_count)),
+            None => None,
+        }
     }
 }
 
@@ -170,6 +212,7 @@ impl MeshLibrary {
             skin: None,
             morphs: None,
             bvh: None,
+            surfaces: Vec::new(),
             generation: 0,
         });
         MeshId(self.assets.len() as u32 - 1)
@@ -180,10 +223,11 @@ impl MeshLibrary {
     /// перезаливает буферы по выросшему поколению. false — id вне библиотеки.
     /// Морфы/BVH сбрасываются — полная версия ниже.
     pub fn replace(&mut self, id: MeshId, cpu: CpuMesh, skin: Option<SkinAsset>) -> bool {
-        self.replace_full(id, cpu, skin, None, None)
+        self.replace_full(id, cpu, skin, None, None, Vec::new())
     }
 
-    /// Полная замена (этап 16g): реимпорт несёт морфы и BVH из .gem.
+    /// Полная замена (этап 16g): реимпорт несёт морфы и BVH из .gem;
+    /// поверхности (41a) — тоже (пустой список = одна поверхность).
     pub fn replace_full(
         &mut self,
         id: MeshId,
@@ -191,6 +235,7 @@ impl MeshLibrary {
         skin: Option<SkinAsset>,
         morphs: Option<Arc<MorphTargets>>,
         bvh: Option<TriBvh>,
+        surfaces: Vec<MeshSurface>,
     ) -> bool {
         let Some(asset) = self.assets.get_mut(id.0 as usize) else { return false };
         let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
@@ -198,6 +243,7 @@ impl MeshLibrary {
         asset.skin = skin;
         asset.morphs = morphs;
         asset.bvh = bvh;
+        asset.surfaces = surfaces;
         asset.bounds_center = center;
         asset.bounds_radius = radius;
         asset.aabb_min = aabb_min;
@@ -226,6 +272,7 @@ impl MeshLibrary {
             asset.skin = loaded.skin;
             asset.morphs = loaded.morphs;
             asset.bvh = loaded.bvh;
+            asset.surfaces = loaded.surfaces;
         }
         id
     }

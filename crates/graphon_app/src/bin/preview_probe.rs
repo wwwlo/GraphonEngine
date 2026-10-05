@@ -32,7 +32,7 @@ fn main() {
         .unwrap()
         .join("assets/meshes/crystal.gltf");
     let crystal_id = if crystal.exists() {
-        let (cpu, _morphs) =
+        let (cpu, _surfaces, _morphs) =
             load_gltf_mesh(crystal.to_str().unwrap(), Some("Crystal")).expect("кристалл");
         library.push("file:assets/meshes/crystal.gltf#Crystal".into(), cpu)
     } else {

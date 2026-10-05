@@ -12,7 +12,7 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use graphon_render::anim::{
     Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton, MAX_JOINTS,
 };
-use graphon_render::mesh::{CpuMesh, MorphTargets, SkinAsset, compute_tangents};
+use graphon_render::mesh::{CpuMesh, MeshSurface, MorphTargets, SkinAsset, compute_tangents};
 
 /// Декодирование PNG в RGBA8 (текстуры материалов, этап 7b). Кодеков —
 /// минимум: PNG покрывает ассеты движка, JPG/базовые URI — позже.
@@ -45,7 +45,7 @@ pub fn load_gltf_ref(r#ref: &str) -> Result<(String, CpuMesh), String> {
         None => (rest, None),
     };
     // Морфы здесь не нужны: ссылки тянутся через диспетчер/конвертер (16g).
-    let (cpu, _morphs) = load_gltf_mesh(path, name)?;
+    let (cpu, _surfaces, _morphs) = load_gltf_mesh(path, name)?;
     Ok((r#ref.to_string(), cpu))
 }
 
@@ -119,10 +119,10 @@ pub fn load_gltf_mesh_s(
     path: &str,
     name: Option<&str>,
     s: &crate::asset_ids::ImportSettings,
-) -> Result<(CpuMesh, Option<MorphTargets>), String> {
-    let (mut cpu, mut morphs) = load_gltf_mesh(path, name)?;
+) -> Result<(CpuMesh, Vec<MeshSurface>, Option<MorphTargets>), String> {
+    let (mut cpu, surfaces, mut morphs) = load_gltf_mesh(path, name)?;
     apply_import_settings(&mut cpu, &mut morphs, s);
-    Ok((cpu, morphs))
+    Ok((cpu, surfaces, morphs))
 }
 
 /// Загрузка скин-меша с настройками импорта (этап 18a).
@@ -130,11 +130,10 @@ pub fn load_gltf_skin_s(
     path: &str,
     name: Option<&str>,
     s: &crate::asset_ids::ImportSettings,
-) -> Result<(CpuMesh, SkinAsset, Option<MorphTargets>), String> {
-    let (mut cpu, mut skin, mut morphs) = load_gltf_skin(path, name)?;
-    apply_import_settings(&mut cpu, &mut morphs, s);
+) -> Result<(CpuMesh, SkinAsset, Vec<MeshSurface>, Option<MorphTargets>), String> {
+    let (mut cpu, mut skin, surfaces, mut morphs) = load_gltf_skin(path, name)?;    apply_import_settings(&mut cpu, &mut morphs, s);
     apply_import_settings_skin(&mut skin, s);
-    Ok((cpu, skin, morphs))
+    Ok((cpu, skin, surfaces, morphs))
 }
 
 /// Путь ассета → существующий файл: как задан, иначе относительно корня
@@ -162,8 +161,26 @@ pub(crate) fn resolve_asset_path_in(root: &Path, path: &str) -> std::path::PathB
 
 // ─── Материалы источника (BL3) ────────────────────────────────────────────
 
-/// Материал меша из источника (первый примитив — у движка один материал на
-/// ноду): PBR-факторы + базовая текстура.
+/// Материал одной поверхности (41a — один glTF-примитив): PBR-факторы +
+/// базовая текстура, без привязки к мешу.
+#[derive(Clone, Debug)]
+pub struct SurfaceMaterialInfo {
+    /// Имя материала glTF (для слота поверхности), иначе surface_N.
+    pub name: String,
+    pub albedo: [f32; 3],
+    pub roughness: f32,
+    pub metalness: f32,
+    pub emissive: f32,
+    pub transparent: bool,
+    /// У примитива был материал в документе (без него — дефолт движка).
+    pub has_material: bool,
+    /// Базовая текстура: ключ в библиотеке мира («assets/…») + uid .meta.
+    pub texture: Option<(String, u64)>,
+}
+
+/// Материал меша из источника: верхнеуровневые поля — первый примитив
+/// (исторически, спавн по одному материалу), `surfaces` — все примитивы
+/// по порядку (этап 41a).
 #[derive(Clone, Debug)]
 pub struct MeshMaterialInfo {
     pub mesh: String,
@@ -178,6 +195,47 @@ pub struct MeshMaterialInfo {
     /// Базовая текстура: ключ в библиотеке мира («assets/…») + uid .meta.
     /// У движка одна текстура на материал — normal/roughness-карты не читаются.
     pub texture: Option<(String, u64)>,
+    /// Поверхности (41a): материал каждого примитива, в порядке примитивов.
+    pub surfaces: Vec<SurfaceMaterialInfo>,
+}
+
+/// Материал одного примитива → SurfaceMaterialInfo.
+fn primitive_material(
+    pi: usize,
+    prim: &gltf::Primitive,
+    buffers: &[gltf::buffer::Data],
+    gltf_path: &Path,
+    source_stem: &str,
+) -> SurfaceMaterialInfo {
+    let mat = prim.material();
+    let has_material = mat.index().is_some();
+    let (albedo, roughness, metalness, emissive, transparent, texture) = match mat.index() {
+        None => ([1.0, 1.0, 1.0], 1.0, 0.0, 0.0, false, None),
+        Some(_) => {
+            let pbr = mat.pbr_metallic_roughness();
+            let base = pbr.base_color_factor();
+            let emissive = mat.emissive_factor().into_iter().fold(0.0f32, f32::max);
+            let transparent =
+                !matches!(mat.alpha_mode(), gltf::material::AlphaMode::Opaque);
+            let texture = pbr
+                .base_color_texture()
+                .and_then(|info| extract_base_color(&info, buffers, gltf_path, source_stem, mat.name()));
+            ([base[0], base[1], base[2]], pbr.roughness_factor(), pbr.metallic_factor(), emissive, transparent, texture)
+        }
+    };
+    SurfaceMaterialInfo {
+        name: mat
+            .name()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("surface_{pi}")),
+        albedo,
+        roughness,
+        metalness,
+        emissive,
+        transparent,
+        has_material,
+        texture,
+    }
 }
 
 /// Материалы всех мешей glTF/GLB (для .blend — runtime-GLB). Встроенные
@@ -192,23 +250,14 @@ pub fn mesh_materials(gltf_path: &Path, source_stem: &str) -> Vec<MeshMaterialIn
     };
     let mut out = Vec::new();
     for mesh in document.meshes() {
-        let Some(prim) = mesh.primitives().next() else { continue };
-        let mat = prim.material();
-        let has_material = mat.index().is_some();
-        let (albedo, roughness, metalness, emissive, transparent, texture) = match mat.index() {
-            None => ([1.0, 1.0, 1.0], 1.0, 0.0, 0.0, false, None),
-            Some(_) => {
-                let pbr = mat.pbr_metallic_roughness();
-                let base = pbr.base_color_factor();
-                let emissive = mat.emissive_factor().into_iter().fold(0.0f32, f32::max);
-                let transparent =
-                    !matches!(mat.alpha_mode(), gltf::material::AlphaMode::Opaque);
-                let texture = pbr
-                    .base_color_texture()
-                    .and_then(|info| extract_base_color(&info, &buffers, gltf_path, source_stem, mat.name()));
-                ([base[0], base[1], base[2]], pbr.roughness_factor(), pbr.metallic_factor(), emissive, transparent, texture)
-            }
-        };
+        let surfaces: Vec<SurfaceMaterialInfo> = mesh
+            .primitives()
+            .enumerate()
+            .map(|(pi, prim)| primitive_material(pi, &prim, &buffers, gltf_path, source_stem))
+            .collect();
+        // Верхнеуровневые поля — первый примитив (обратная совместимость
+        // спавна с одним материалом).
+        let Some(first) = surfaces.first() else { continue };
         let name = mesh
             .name()
             .map(str::to_string)
@@ -216,13 +265,14 @@ pub fn mesh_materials(gltf_path: &Path, source_stem: &str) -> Vec<MeshMaterialIn
         out.push(MeshMaterialInfo {
             mesh: name,
             mesh_index: mesh.index(),
-            albedo,
-            roughness,
-            metalness,
-            emissive,
-            transparent,
-            has_material,
-            texture,
+            albedo: first.albedo,
+            roughness: first.roughness,
+            metalness: first.metalness,
+            emissive: first.emissive,
+            transparent: first.transparent,
+            has_material: first.has_material,
+            texture: first.texture.clone(),
+            surfaces,
         });
     }
     out
@@ -465,8 +515,13 @@ fn collect_morphs(
 }
 
 /// Загрузка меша из glTF-файла. `name = None` — первый меш файла.
-/// Возвращает ещё и морф-таргеты (этап 16g), если у меша они есть.
-pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<(CpuMesh, Option<MorphTargets>), String> {
+/// Возвращает ещё морф-таргеты (этап 16g) и поверхности (41a) — диапазон
+/// индексов на каждый примитив; один примитив даёт пустой список
+/// («весь меш — одна поверхность»).
+pub fn load_gltf_mesh(
+    path: &str,
+    name: Option<&str>,
+) -> Result<(CpuMesh, Vec<MeshSurface>, Option<MorphTargets>), String> {
     let resolved = resolve_asset_path(path);
     let path = resolved.to_str().unwrap_or(path);
     let (document, buffers, _images) = gltf::import(path).map_err(|e| format!("glTF {path}: {e}"))?;
@@ -479,9 +534,10 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<(CpuMesh, Option
     let mut tangents: Vec<[f32; 3]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut bases: Vec<u32> = Vec::new();
+    let mut surfaces: Vec<MeshSurface> = Vec::new();
     let mut has_normals = true;
     let mut has_tangents = true;
-    for primitive in mesh.primitives() {
+    for (pi, primitive) in mesh.primitives().enumerate() {
         let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|d| d.0.as_slice()));
         let base = positions.len() as u32;
         bases.push(base);
@@ -512,14 +568,31 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<(CpuMesh, Option
                 tangents.extend(std::iter::repeat([0.0, 0.0, 0.0]).take(prim_positions.len()));
             }
         }
+        // Поверхность (41a): диапазон индексов этого примитива. Имя — имя
+        // материала glTF, иначе surface_N. flat_shade ниже дублирует вершины,
+        // но сохраняет число и порядок индексов — диапазоны остаются верны.
+        let first_index = indices.len() as u32;
         match reader.read_indices() {
             Some(idx) => indices.extend(idx.into_u32().map(|i| i + base)),
             None => indices.extend(base..base + prim_positions.len() as u32),
+        }
+        let index_count = indices.len() as u32 - first_index;
+        if index_count > 0 {
+            surfaces.push(MeshSurface {
+                name: primitive
+                    .material()
+                    .name()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("surface_{pi}")),
+                first_index,
+                index_count,
+            });
         }
     }
     if positions.is_empty() || indices.is_empty() {
         return Err(format!("glTF {path}: пустая геометрия"));
     }
+    let total_indices = indices.len() as u32;
 
     let mut cpu = CpuMesh {
         vertices: positions
@@ -547,7 +620,18 @@ pub fn load_gltf_mesh(path: &str, name: Option<&str>) -> Result<(CpuMesh, Option
     } else {
         None
     };
-    Ok((cpu, morphs))
+    // Один примитив, покрывающий весь буфер, = отсутствие списка поверхностей
+    // (как у процедурных). Частичный одиночный диапазон (сосед пуст) честно
+    // сохраняется.
+    let surfaces = if surfaces.len() == 1
+        && surfaces[0].first_index == 0
+        && surfaces[0].index_count == total_indices
+    {
+        Vec::new()
+    } else {
+        surfaces
+    };
+    Ok((cpu, surfaces, morphs))
 }
 
 /// Плоские нормали: вершины дублируются по треугольникам, нормаль = нормаль
@@ -589,7 +673,7 @@ fn flat_shade(cpu: &CpuMesh) -> CpuMesh {
 pub fn load_gltf_skin(
     path: &str,
     name: Option<&str>,
-) -> Result<(CpuMesh, SkinAsset, Option<MorphTargets>), String> {
+) -> Result<(CpuMesh, SkinAsset, Vec<MeshSurface>, Option<MorphTargets>), String> {
     let resolved = resolve_asset_path(path);
     let path = resolved.to_str().unwrap_or(path);
     let (document, buffers, _images) = gltf::import(path).map_err(|e| format!("glTF {path}: {e}"))?;
@@ -732,9 +816,10 @@ pub fn load_gltf_skin(
     let mut weights: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut bases: Vec<u32> = Vec::new();
+    let mut surfaces: Vec<MeshSurface> = Vec::new();
     let mut has_normals = true;
     let mut has_tangents = true;
-    for primitive in mesh.primitives() {
+    for (pi, primitive) in mesh.primitives().enumerate() {
         let reader = primitive.reader(|b| Some(read_buffer(b)));
         let base = positions.len() as u32;
         bases.push(base);
@@ -789,9 +874,23 @@ pub fn load_gltf_skin(
         positions.extend(prim_pos);
         joints.extend(prim_joints);
         weights.extend(prim_weights);
+        // Поверхность (41a) — как в статичном пути: диапазон на примитив.
+        let first_index = indices.len() as u32;
         match reader.read_indices() {
             Some(idx) => indices.extend(idx.into_u32().map(|i| i + base)),
             None => indices.extend(base..base + count as u32),
+        }
+        let index_count = indices.len() as u32 - first_index;
+        if index_count > 0 {
+            surfaces.push(MeshSurface {
+                name: primitive
+                    .material()
+                    .name()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("surface_{pi}")),
+                first_index,
+                index_count,
+            });
         }
     }
     if positions.is_empty() || indices.is_empty() {
@@ -910,7 +1009,16 @@ pub fn load_gltf_skin(
         modifiers: Vec::new(),
         blend_spaces: Vec::new(),
     };
-    Ok((cpu, skin, morphs))
+    // Нормализация поверхностей — как в статичном пути.
+    let surfaces = if surfaces.len() == 1
+        && surfaces[0].first_index == 0
+        && surfaces[0].index_count == cpu.indices.len() as u32
+    {
+        Vec::new()
+    } else {
+        surfaces
+    };
+    Ok((cpu, skin, surfaces, morphs))
 }
 
 /// 64 байта → 16 f32 (обратные бинд-матрицы из буфера glTF).
@@ -942,12 +1050,13 @@ mod tests {
     #[test]
     fn crystal_gltf_loads() {
         let path = repo_path("assets/meshes/crystal.gltf");
-        let (cpu, morphs) = load_gltf_mesh(
+        let (cpu, surfaces, morphs) = load_gltf_mesh(
             path.to_str().unwrap(),
             Some("Crystal"),
         )
         .expect("кристалл грузится");
         assert!(morphs.is_none(), "у кристалла нет морфов");
+        assert!(surfaces.is_empty(), "один примитив = одна поверхность без списка");
         assert_eq!(cpu.indices.len(), 24, "8 граней × 3");
         assert_eq!(cpu.vertices.len(), 24, "плоское затенение дублирует вершины");
         assert!(cpu
@@ -965,8 +1074,62 @@ mod tests {
         let asset = lib.asset(id);
         assert!(asset.bounds_radius > 0.9 && asset.bounds_radius < 1.1, "{}", asset.bounds_radius);
         // Явное имя опционально: без "#имя" берётся первый меш файла.
-        let (cpu_first, _) = load_gltf_mesh(path.to_str().unwrap(), None).expect("первый меш");
+        let (cpu_first, _, _) = load_gltf_mesh(path.to_str().unwrap(), None).expect("первый меш");
         assert_eq!(cpu_first.indices.len(), 24);
+    }
+
+    /// Этап 41a: два glTF-примитива → две поверхности с корректными
+    /// диапазонами (подряд, без наложений) и материалами по примитивам.
+    #[test]
+    fn two_prims_import_two_surfaces() {
+        let path = repo_path("assets/meshes/two_prims.gltf");
+        if !path.is_file() {
+            return;
+        }
+        let (cpu, surfaces, _morphs) =
+            load_gltf_mesh(path.to_str().unwrap(), Some("TwoPrims")).expect("фикстура грузится");
+        assert_eq!(cpu.indices.len(), 12, "2 квада × 2 треугольника × 3");
+        assert_eq!(surfaces.len(), 2, "по поверхности на примитив");
+        assert_eq!(surfaces[0].first_index, 0);
+        assert_eq!(surfaces[0].index_count, 6);
+        assert_eq!(surfaces[1].first_index, 6);
+        assert_eq!(surfaces[1].index_count, 6);
+        assert_eq!(surfaces[0].name, "Красный", "имя материала glTF — имя поверхности");
+        assert_eq!(surfaces[1].name, "Синий");
+        // Диапазоны в границах буфера и без наложений — как требует .gem.
+        let mut cursor = 0u32;
+        for s in &surfaces {
+            assert_eq!(s.first_index, cursor);
+            cursor += s.index_count;
+        }
+        assert_eq!(cursor, cpu.indices.len() as u32);
+
+        // Материалы: верхнеуровневые поля = первый примитив, surfaces — оба.
+        let mats = mesh_materials(&path, "two_prims");
+        assert_eq!(mats.len(), 1);
+        let m = &mats[0];
+        assert_eq!(m.surfaces.len(), 2);
+        assert!((m.albedo[0] - 0.8).abs() < 1e-4, "первый примитив — красный");
+        assert!((m.surfaces[1].albedo[2] - 0.8).abs() < 1e-4, "второй — синий");
+        assert!((m.surfaces[1].metalness - 0.5).abs() < 1e-4);
+        assert!(m.surfaces.iter().all(|s| s.has_material));
+    }
+
+    /// Этап 41a: поверхности переживают .gem round-trip (SURF-блок).
+    #[test]
+    fn two_prims_gem_round_trip_keeps_surfaces() {
+        let path = repo_path("assets/meshes/two_prims.gltf");
+        if !path.is_file() {
+            return;
+        }
+        let (cpu, surfaces, _) =
+            load_gltf_mesh(path.to_str().unwrap(), Some("TwoPrims")).expect("фикстура грузится");
+        let bytes = graphon_render::gem::write_mesh_bytes("TwoPrims", &cpu, &surfaces, None, None)
+            .expect(".gem пишется");
+        let read = graphon_render::gem::read_mesh_bytes(&bytes).expect(".gem читается");
+        assert_eq!(read.surfaces, surfaces);
+        // Прямой glTF-путь и runtime-.gem согласованы по индексам.
+        assert_eq!(read.cpu.indices, cpu.indices);
     }
 
     /// Скин-загрузка (этап 13a): фикстура stick.gltf — 2 джойнта в
@@ -974,7 +1137,7 @@ mod tests {
     #[test]
     fn stick_gltf_skin_loads() {
         let path = repo_path("assets/meshes/stick.gltf");
-        let (cpu, skin, _morphs) =
+        let (cpu, skin, _, _morphs) =
             load_gltf_skin(path.to_str().unwrap(), Some("Panel")).expect("скин грузится");
         assert_eq!(skin.skeleton.num_joints(), 2);
         assert_eq!(skin.skeleton.names, vec!["Root", "Tip"]);
@@ -1011,7 +1174,7 @@ mod tests {
         if !path.is_file() {
             return;
         }
-        let (cpu, skin, _morphs) =
+        let (cpu, skin, _, _morphs) =
             load_gltf_skin(path.to_str().unwrap(), Some("fox1")).expect("fox грузится");
         assert_eq!(skin.skeleton.num_joints(), 24);
         assert_eq!(skin.clips.len(), 3, "Survey/Walk/Run");
@@ -1031,8 +1194,8 @@ mod tests {
     fn import_settings_scale_static_and_skin() {
         let path = repo_path("assets/meshes/crystal.gltf");
         let s = crate::asset_ids::ImportSettings { scale: 2.0, flip_uv_v: true };
-        let (plain, _) = load_gltf_mesh(path.to_str().unwrap(), Some("Crystal")).unwrap();
-        let (scaled, _) = load_gltf_mesh_s(path.to_str().unwrap(), Some("Crystal"), &s).unwrap();
+        let (plain, _, _) = load_gltf_mesh(path.to_str().unwrap(), Some("Crystal")).unwrap();
+        let (scaled, _, _) = load_gltf_mesh_s(path.to_str().unwrap(), Some("Crystal"), &s).unwrap();
         assert_eq!(scaled.indices, plain.indices, "топология не меняется");
         for (a, b) in scaled.vertices.iter().zip(&plain.vertices) {
             assert!((a[0] - b[0] * 2.0).abs() < 1e-5);
@@ -1043,8 +1206,8 @@ mod tests {
         if !fox.is_file() {
             return;
         }
-        let (cpu, skin, _) = load_gltf_skin(fox.to_str().unwrap(), Some("fox1")).unwrap();
-        let (cpu2, skin2, _) =
+        let (cpu, skin, _, _) = load_gltf_skin(fox.to_str().unwrap(), Some("fox1")).unwrap();
+        let (cpu2, skin2, _, _) =
             load_gltf_skin_s(fox.to_str().unwrap(), Some("fox1"), &s).unwrap();
         assert_eq!(cpu2.vertices.len(), cpu.vertices.len());
         assert_eq!(skin2.joints, skin.joints, "джойнты вершин не тронуты");
@@ -1087,7 +1250,7 @@ mod tests {
         if !path.is_file() {
             return;
         }
-        let (cpu, morphs) =
+        let (cpu, _, morphs) =
             load_gltf_mesh(path.to_str().unwrap(), Some("MorphQuad")).expect("квад грузится");
         let morphs = morphs.expect("морфы читаются");
         assert_eq!(morphs.names, vec!["morph_0", "morph_1"]);
@@ -1107,7 +1270,7 @@ mod tests {
         if !path.is_file() {
             return;
         }
-        let (cpu, skin, morphs) =
+        let (cpu, skin, _, morphs) =
             load_gltf_skin(path.to_str().unwrap(), Some("fox1")).expect("fox грузится");
         assert!(morphs.is_none(), "у fox морфов нет");
 
@@ -1120,6 +1283,7 @@ mod tests {
             &gem_path,
             "fox1",
             &cpu,
+            &[],
             Some(&graphon_render::gem::GemSkinSource {
                 joints: &skin.joints,
                 weights: &skin.weights,

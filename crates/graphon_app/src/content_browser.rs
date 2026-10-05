@@ -2591,6 +2591,7 @@ fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
                     skin: it.skin.clone(),
                     morphs: it.morphs.clone(),
                     bvh: None,
+                    surfaces: it.surfaces.clone(),
                 },
             );
         }

@@ -40,6 +40,10 @@
 //!   TRIS — запечённый треугольный BVH (формат в шапке tri_bvh.rs)
 //!   MRPH — морф-таргеты: u32 count; дальше на каждый: str name,
 //!          u32 sparse_len, (u32 вершина, f32 дельта[3]) × sparse_len
+//!   SURF — поверхности (41a): u32 count; × (str name, u32 first_index,
+//!          u32 index_count) — непрерывные диапазоны индексов, один glTF-
+//!          примитив. Опционален: 0/1 поверхность — блок не пишется, читается
+//!          как одна поверхность на весь буфер (старые файлы).
 //! ```
 //! Писатель (16e) всегда квантует нормали, выбирает минимальную ширину
 //! индексов и запекает BVH; читатель понимает и legacy-раскладку (без
@@ -131,6 +135,10 @@ const FLAG_QUANT_CLIPS: u32 = 1 << 5;
 /// f32 fade_in, f32 fade_out.
 /// Цели/пины — runtime, не сериализуются.
 const BLOCK_MODS: u32 = fourcc(b"MODS");
+/// Поверхности (этап 41a): u32 count, × (str name, u32 first_index,
+/// u32 index_count). Опциональный блок: до одной поверхности не пишется —
+/// старые файлы читаются как одноцелевые.
+const BLOCK_SURF: u32 = fourcc(b"SURF");
 
 const ALGO_RAW: u8 = 0;
 const ALGO_LZ4: u8 = 1;
@@ -184,6 +192,8 @@ pub struct GemMesh {
     pub morphs: Option<MorphTargets>,
     /// Запечённый треугольный BVH (этап 16f), если есть блок TRIS.
     pub bvh: Option<TriBvh>,
+    /// Поверхности (этап 41a), если есть блок SURF; пусто = одна поверхность.
+    pub surfaces: Vec<crate::mesh::MeshSurface>,
 }
 
 /// Октэдральное кодирование единичной нормали в SNORM16×2 (этап 16e):
@@ -379,23 +389,77 @@ fn morphs_payload(morphs: &MorphTargets) -> Result<Vec<u8>, String> {
     Ok(w.out)
 }
 
+/// Payload блока SURF (41a): u32 count; × (str name, u32 first, u32 count).
+fn surfaces_payload(surfaces: &[crate::mesh::MeshSurface]) -> Vec<u8> {
+    let mut w = BinWriter::new();
+    w.u32(surfaces.len() as u32);
+    for s in surfaces {
+        w.str(&s.name);
+        w.u32(s.first_index);
+        w.u32(s.index_count);
+    }
+    w.out
+}
+
+/// Проверка поверхностей перед записью: диапазоны непустые, в границах
+/// индексного буфера, строго подряд без наложений (порядок примитивов).
+fn validate_surfaces(
+    surfaces: &[crate::mesh::MeshSurface],
+    index_count: u32,
+) -> Result<(), String> {
+    let mut cursor = 0u32;
+    for (i, s) in surfaces.iter().enumerate() {
+        if s.index_count == 0 {
+            return Err(format!("gem: поверхность {i} «{}» пустая", s.name));
+        }
+        if s.first_index != cursor {
+            return Err(format!(
+                "gem: поверхность {i} начинается с {}, а ожидался {} (диапазоны должны идти подряд)",
+                s.first_index, cursor
+            ));
+        }
+        cursor = cursor
+            .checked_add(s.index_count)
+            .ok_or_else(|| "gem: переполнение диапазонов поверхностей".to_string())?;
+        if cursor > index_count {
+            return Err(format!(
+                "gem: поверхность {i} «{}» вылезает за индексный буфер ({}/{})",
+                s.name, cursor, index_count
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Пишет `.gem` в байты. `skin = None` — статичный меш; `morphs` — морф-
-/// таргеты (этап 16g). Писатель всегда: квантует нормали (октэдр SNORM16),
+/// таргеты (этап 16g); `surfaces` — поверхности (41a), блок пишется только
+/// для двух и больше. Писатель всегда: квантует нормали (октэдр SNORM16),
 /// выбирает минимальную ширину индексов, запекает треугольный BVH —
 /// читатель понимает и эту раскладку, и legacy без флагов (16a).
 pub fn write_mesh_bytes(
     name: &str,
     cpu: &CpuMesh,
+    surfaces: &[crate::mesh::MeshSurface],
     skin: Option<&GemSkinSource>,
     morphs: Option<&MorphTargets>,
 ) -> Result<Vec<u8>, String> {
     if name.len() > MAX_NAME {
         return Err(format!("gem: имя меша слишком длинное ({} Б)", name.len()));
     }
-    let vertex_count = u32::try_from(cpu.vertices.len())
-        .map_err(|_| format!("gem: слишком много вершин ({})", cpu.vertices.len()))?;
     let index_count = u32::try_from(cpu.indices.len())
         .map_err(|_| format!("gem: слишком много индексов ({})", cpu.indices.len()))?;
+    validate_surfaces(surfaces, index_count)?;
+    let surfaces: Vec<crate::mesh::MeshSurface> = if surfaces.len() == 1
+        && surfaces[0].first_index == 0
+        && surfaces[0].index_count == index_count
+    {
+        // Одна поверхность на весь буфер = отсутствие блока (старые файлы).
+        Vec::new()
+    } else {
+        surfaces.to_vec()
+    };
+    let vertex_count = u32::try_from(cpu.vertices.len())
+        .map_err(|_| format!("gem: слишком много вершин ({})", cpu.vertices.len()))?;
     if let Some(s) = skin {
         if s.joints.len() != cpu.vertices.len() || s.weights.len() != cpu.vertices.len() {
             return Err(format!(
@@ -463,6 +527,11 @@ pub fn write_mesh_bytes(
             blocks.push(prepare_block(BLOCK_MRPH, &morphs_payload(m)?));
         }
     }
+    // SURF (41a): поверхности — блок только для двух и больше (одна на весь
+    // буфер уже схлопнута в отсутствие блока выше).
+    if !surfaces.is_empty() {
+        blocks.push(prepare_block(BLOCK_SURF, &surfaces_payload(&surfaces)));
+    }
 
     let mut w = BinWriter::new();
     w.u32(GEM_MAGIC);
@@ -489,10 +558,11 @@ pub fn write_mesh(
     path: &Path,
     name: &str,
     cpu: &CpuMesh,
+    surfaces: &[crate::mesh::MeshSurface],
     skin: Option<&GemSkinSource>,
     morphs: Option<&MorphTargets>,
 ) -> Result<(), String> {
-    let bytes = write_mesh_bytes(name, cpu, skin, morphs)?;
+    let bytes = write_mesh_bytes(name, cpu, surfaces, skin, morphs)?;
     std::fs::write(path, bytes)
         .map_err(|e| format!("gem: не удалось записать {}: {e}", path.display()))
 }
@@ -1038,13 +1108,65 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
         n => return Err(format!("gem: блоков MRPH {n} — допустим один")),
     };
 
+    // --- Поверхности (этап 41a): опциональный блок, ровно один; без него —
+    // одна поверхность на весь буфер (старые файлы, процедурные примитивы).
+    let surfaces = match table.iter().filter(|e| e.fourcc == BLOCK_SURF).count() {
+        0 => Vec::new(),
+        1 => {
+            let payload = block_bytes(data, unique_block(&table, BLOCK_SURF)?)?;
+            parse_surfaces(&payload, index_count as u32)?
+        }
+        n => return Err(format!("gem: блоков SURF {n} — допустим один")),
+    };
+
     Ok(GemMesh {
         name,
         cpu: CpuMesh { vertices, indices },
         skin,
         morphs,
         bvh,
+        surfaces,
     })
+}
+
+/// Разбор блока SURF: диапазоны непустые, в границах буфера, строго подряд.
+fn parse_surfaces(
+    payload: &[u8],
+    index_count: u32,
+) -> Result<Vec<crate::mesh::MeshSurface>, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    if count == 0 {
+        return Err("gem: блок SURF без поверхностей".to_string());
+    }
+    if count > MAX_BLOCKS {
+        return Err(format!("gem: поверхностей {count} — слишком много"));
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    let mut cursor = 0u32;
+    for i in 0..count {
+        let name = r.str()?;
+        let first = r.u32()?;
+        let len = r.u32()?;
+        if len == 0 {
+            return Err(format!("gem: поверхность {i} «{name}» пустая"));
+        }
+        if first != cursor {
+            return Err(format!(
+                "gem: поверхность {i} начинается с {first}, а ожидался {cursor} (диапазоны должны идти подряд)"
+            ));
+        }
+        cursor = cursor
+            .checked_add(len)
+            .ok_or_else(|| "gem: переполнение диапазонов поверхностей".to_string())?;
+        if cursor > index_count {
+            return Err(format!(
+                "gem: поверхность {i} «{name}» вылезает за индексный буфер ({cursor}/{index_count})"
+            ));
+        }
+        out.push(crate::mesh::MeshSurface { name, first_index: first, index_count: len });
+    }
+    Ok(out)
 }
 
 /// Разбор блока MRPH: разреженные дельты позиций.
@@ -1637,7 +1759,7 @@ mod tests {
     #[test]
     fn mesh_round_trip() {
         let cpu = test_mesh();
-        let bytes = write_mesh_bytes("тест-меш", &cpu, None, None).unwrap();
+        let bytes = write_mesh_bytes("тест-меш", &cpu, &[], None, None).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         assert_eq!(read.name, "тест-меш");
         assert!(read.skin.is_none());
@@ -1655,6 +1777,70 @@ mod tests {
         assert!((hit.t - 4.5).abs() < 1e-4);
     }
 
+    /// Этап 41a: SURF-блок — две поверхности, диапазоны и имена бит-в-бит.
+    #[test]
+    fn surfaces_round_trip() {
+        let cpu = test_mesh();
+        let half = (cpu.indices.len() / 2) as u32;
+        assert_eq!(half * 2, cpu.indices.len() as u32, "индексы кратны треугольникам");
+        let surfaces = vec![
+            crate::mesh::MeshSurface {
+                name: "стена".into(),
+                first_index: 0,
+                index_count: half,
+            },
+            crate::mesh::MeshSurface {
+                name: "пол".into(),
+                first_index: half,
+                index_count: half,
+            },
+        ];
+        let bytes = write_mesh_bytes("тест-меш", &cpu, &surfaces, None, None).unwrap();
+        let read = read_mesh_bytes(&bytes).unwrap();
+        assert_eq!(read.surfaces, surfaces, "имена и диапазоны поверхностей");
+
+        // LZ4-блок читается из записи с bvх и сжатием — тот же файл.
+        let single = crate::mesh::MeshSurface::single(cpu.indices.len() as u32).unwrap();
+        assert_eq!(
+            read_mesh_bytes(&write_mesh_bytes("m", &cpu, &[single], None, None).unwrap())
+                .unwrap()
+                .surfaces
+                .len(),
+            0,
+            "одна поверхность на весь буфер схлопывается в отсутствие блока"
+        );
+    }
+
+    /// Диапазоны поверхностей валидируются на записи: наложение/дыра/выход
+    /// за буфер — Err, а не битый файл.
+    #[test]
+    fn surfaces_are_validated_on_write() {
+        let cpu = test_mesh();
+        let n = cpu.indices.len() as u32;
+        let overlap = vec![
+            crate::mesh::MeshSurface { name: "a".into(), first_index: 0, index_count: n },
+            crate::mesh::MeshSurface { name: "b".into(), first_index: n / 2, index_count: n / 2 },
+        ];
+        assert!(write_mesh_bytes("m", &cpu, &overlap, None, None).is_err(), "наложение");
+        let gap = vec![
+            crate::mesh::MeshSurface { name: "a".into(), first_index: 0, index_count: 3 },
+            crate::mesh::MeshSurface { name: "b".into(), first_index: 9, index_count: 3 },
+        ];
+        assert!(write_mesh_bytes("m", &cpu, &gap, None, None).is_err(), "дыра между диапазонами");
+        let over = vec![crate::mesh::MeshSurface {
+            name: "a".into(),
+            first_index: 0,
+            index_count: n + 3,
+        }];
+        assert!(write_mesh_bytes("m", &cpu, &over, None, None).is_err(), "выход за буфер");
+        let empty = vec![crate::mesh::MeshSurface {
+            name: "a".into(),
+            first_index: 0,
+            index_count: 0,
+        }];
+        assert!(write_mesh_bytes("m", &cpu, &empty, None, None).is_err(), "пустая поверхность");
+    }
+
     #[test]
     fn skinned_mesh_round_trip_bit_exact() {
         let cpu = test_mesh();
@@ -1668,7 +1854,7 @@ mod tests {
             skeleton_uid: 77,
             skeleton_path: "fox.gesk".into(),
         };
-        let bytes = write_mesh_bytes("fox1", &cpu, Some(&skin), None).unwrap();
+        let bytes = write_mesh_bytes("fox1", &cpu, &[], Some(&skin), None).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         assert_eq!(read.name, "fox1");
         let parts = read.skin.expect("скин прочитан");
@@ -1751,7 +1937,7 @@ mod tests {
                 .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
                 .collect();
             let cpu = CpuMesh { vertices, indices: indices.to_vec() };
-            let bytes = write_mesh_bytes("m", &cpu, None, None).unwrap();
+            let bytes = write_mesh_bytes("m", &cpu, &[], None, None).unwrap();
             let read = read_mesh_bytes(&bytes).unwrap();
             assert_indices_bit_exact(&read.cpu.indices, &cpu.indices);
             bytes
@@ -1783,7 +1969,7 @@ mod tests {
                 .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
                 .collect();
             let cpu = CpuMesh { vertices, indices: indices.to_vec() };
-            let bytes = write_mesh_bytes("m", &cpu, None, None).unwrap();
+            let bytes = write_mesh_bytes("m", &cpu, &[], None, None).unwrap();
             let mut r = BinReader::new(&bytes);
             read_magic_and_version(&mut r, GEM_MAGIC, "gem").unwrap();
             let flags = r.u32().unwrap();
@@ -1804,12 +1990,12 @@ mod tests {
     #[test]
     fn bvh_block_round_trip() {
         let empty = CpuMesh { vertices: vec![], indices: vec![] };
-        let bytes = write_mesh_bytes("empty", &empty, None, None).unwrap();
+        let bytes = write_mesh_bytes("empty", &empty, &[], None, None).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         assert!(read.bvh.is_none(), "пустой меш — без BVH");
 
         let cpu = test_mesh();
-        let bytes = write_mesh_bytes("m", &cpu, None, None).unwrap();
+        let bytes = write_mesh_bytes("m", &cpu, &[], None, None).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         let bvh = read.bvh.expect("BVH запечён");
         let hit = bvh
@@ -1830,7 +2016,7 @@ mod tests {
                 vec![(0, [0.0, -2.0, 0.0])],
             ],
         };
-        let bytes = write_mesh_bytes("m", &cpu, None, Some(&morphs)).unwrap();
+        let bytes = write_mesh_bytes("m", &cpu, &[], None, Some(&morphs)).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         let m = read.morphs.expect("морфы прочитаны");
         assert_eq!(m.names, morphs.names);
@@ -1853,7 +2039,7 @@ mod tests {
             names: vec!["битый".into()],
             deltas: vec![vec![(999_999, [0.0, 1.0, 0.0])]],
         };
-        let err = write_mesh_bytes("m", &cpu, None, Some(&morphs)).unwrap_err();
+        let err = write_mesh_bytes("m", &cpu, &[], None, Some(&morphs)).unwrap_err();
         assert!(err.contains("999999"), "{err}");
     }
 
@@ -1865,6 +2051,7 @@ mod tests {
         let err = write_mesh_bytes(
             "m",
             &cpu,
+            &[],
             Some(&GemSkinSource {
                 joints: &joints,
                 weights: &weights,
@@ -1885,7 +2072,7 @@ mod tests {
             (0..8192).map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).collect();
         let indices: Vec<u32> = (0..16384).map(|i| i % 8192).collect();
         let cpu = CpuMesh { vertices, indices };
-        let bytes = write_mesh_bytes("big", &cpu, None, None).unwrap();
+        let bytes = write_mesh_bytes("big", &cpu, &[], None, None).unwrap();
         // Legacy: 32 Б/вершину + 4 Б/индекс; сейчас: 20+4 Б/вершину + 2 Б/индекс.
         let raw_size = 8192 * 32 + 16384 * 4 + 128;
         assert!(
@@ -2165,7 +2352,7 @@ mod tests {
 
     #[test]
     fn wrong_magic_is_error() {
-        let mut bytes = write_mesh_bytes("m", &test_mesh(), None, None).unwrap();
+        let mut bytes = write_mesh_bytes("m", &test_mesh(), &[], None, None).unwrap();
         bytes[0..4].copy_from_slice(b"NOPE");
         let err = read_mesh_bytes(&bytes).unwrap_err();
         assert!(err.contains("магия"), "{err}");
@@ -2175,7 +2362,7 @@ mod tests {
 
     #[test]
     fn unknown_version_is_error() {
-        let mut bytes = write_mesh_bytes("m", &test_mesh(), None, None).unwrap();
+        let mut bytes = write_mesh_bytes("m", &test_mesh(), &[], None, None).unwrap();
         bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
         let err = read_mesh_bytes(&bytes).unwrap_err();
         assert!(err.contains("версия 2"), "{err}");
@@ -2183,7 +2370,7 @@ mod tests {
 
     #[test]
     fn truncated_file_is_error() {
-        let bytes = write_mesh_bytes("m", &test_mesh(), None, None).unwrap();
+        let bytes = write_mesh_bytes("m", &test_mesh(), &[], None, None).unwrap();
         let cut = &bytes[..bytes.len() / 2];
         assert!(read_mesh_bytes(cut).is_err(), "обрыв обязан ловиться");
         let skel = write_skeleton_bytes(&test_skeleton(), &test_clips()).unwrap();
@@ -2246,7 +2433,7 @@ mod tests {
     /// сверка размеров payload отсекает их до Vec::with_capacity.
     #[test]
     fn absurd_counts_are_rejected() {
-        let mut bytes = write_mesh_bytes("m", &test_mesh(), None, None).unwrap();
+        let mut bytes = write_mesh_bytes("m", &test_mesh(), &[], None, None).unwrap();
         // vertex_count в header: magic+version+flags (12) + str (4+1).
         let vc_off = 4 + 4 + 4 + 4 + 1;
         let start = u32::from_le_bytes(bytes[vc_off..vc_off + 4].try_into().unwrap());
@@ -2261,7 +2448,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ge_gem_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let cpu = test_mesh();
-        write_mesh(&dir.join("m.gem"), "m", &cpu, None, None).unwrap();
+        write_mesh(&dir.join("m.gem"), "m", &cpu, &[], None, None).unwrap();
         write_skeleton(&dir.join("m.gesk"), &test_skeleton(), &test_clips()).unwrap();
         let mesh = read_mesh(&dir.join("m.gem")).unwrap();
         assert_eq!(mesh.name, "m");

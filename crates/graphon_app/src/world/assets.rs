@@ -210,6 +210,7 @@ impl World {
                         lm.skin,
                         lm.morphs,
                         lm.bvh,
+                        lm.surfaces,
                     ) {
                         replaced += 1;
                     }
