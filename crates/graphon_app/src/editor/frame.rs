@@ -136,6 +136,7 @@ impl EditorUi {
                 shader_editor_docked: false,
                 behavior_editor_docked: false,
                 show_grid: true,
+                gizmo_local: false,
                 grid_step: 1.0,
                 // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
                 show_icons: std::env::var("GRAPHON_ICONS").as_deref() != Ok("0"),

@@ -37,6 +37,15 @@ impl GizmoHandle {
         }
     }
 
+    /// Индекс оси в базисе гизмо (40b): 0=X, 1=Y, 2=Z (ScaleCenter — Y).
+    pub(crate) fn axis_index(self) -> usize {
+        match self {
+            GizmoHandle::AxisX | GizmoHandle::RotX | GizmoHandle::ScaleX => 0,
+            GizmoHandle::AxisY | GizmoHandle::RotY | GizmoHandle::ScaleY => 1,
+            _ => 2,
+        }
+    }
+
     /// Компонента масштаба для Scale*-ручек (0=X, 1=Y, 2=Z).
     pub(crate) fn scale_index(self) -> usize {
         match self {
@@ -65,6 +74,17 @@ impl GizmoHandle {
             egui::Color32::from_rgb(brighten(r), brighten(g), brighten(b)),
         )
     }
+}
+
+/// Базис осей гизмо (40b): мировые или локальные — столбцы матрицы
+/// поворота ЭЙЛЕРА КОМПОЗИТА (у привязанного листа локаль родителя ≠
+/// локаль объекта, а гизмо живёт в мире). Порядок YXZ совпадает с trs().
+pub(crate) fn gizmo_basis(local: bool, euler: Vec3) -> [Vec3; 3] {
+    if !local {
+        return [Vec3::X, Vec3::Y, Vec3::Z];
+    }
+    let m = glam::Mat3::from_euler(glam::EulerRot::YXZ, euler.y, euler.x, euler.z);
+    [m.x_axis, m.y_axis, m.z_axis]
 }
 
 /// Длина стрелок и полуразмер квада — в мировых единицах, умноженных на
@@ -144,6 +164,10 @@ pub(crate) struct GizmoDrag {
     /// старте жеста. Та же дельта применяется каждому вокруг его origin.
     /// Пусто — драг только якоря.
     pub(crate) others: Vec<GizmoDragPeer>,
+    /// Базис осей гизмо, зафиксированный на СТАРТЕ драга (40b): в локальном
+    /// режиме объект крутится, а оси жеста остаются на месте — иначе драг
+    /// «убегает». Снимок, не живая ссылка.
+    pub(crate) basis: [Vec3; 3],
 }
 
 /// Сосед мульти-драга (этап 25c): снимок сущности на старте жеста —
@@ -278,6 +302,23 @@ pub(crate) fn axis_delta(ro: Vec3, rd: Vec3, origin0: Vec3, axis: Vec3) -> Optio
     }
     let p = ro + rd * t;
     Some((p - origin0).dot(axis))
+}
+
+/// Дельта (du, dv) для квада в базисе (u, v) — 40b: пересечение луча с
+/// плоскостью через origin0, натянутой на u и v (нормаль u×v). При
+/// (u, v) = (X, Z) совпадает с [`plane_xz_delta`].
+pub(crate) fn plane_delta(ro: Vec3, rd: Vec3, origin0: Vec3, u: Vec3, v: Vec3) -> Option<(f32, f32)> {
+    let n = u.cross(v);
+    let denom = rd.dot(n);
+    if denom.abs() < 1e-5 {
+        return None;
+    }
+    let t = (origin0 - ro).dot(n) / denom;
+    if t <= 0.0 {
+        return None;
+    }
+    let p = ro + rd * t - origin0;
+    Some((p.dot(u), p.dot(v)))
 }
 
 /// Дельта (dx, dz) для квада XZ: пересечение луча с горизонтальной
@@ -515,29 +556,31 @@ pub(crate) fn gizmo_screen_geometry(
     move_only: bool,
     s: f32,
     view_dir: Vec3,
+    basis: [Vec3; 3],
 ) -> GizmoScreen {
     let origin_px = to_screen(vp, w, h, origin);
     let ends = [
-        (GizmoHandle::AxisX, to_screen(vp, w, h, origin + Vec3::X * (GIZMO_AXIS_LEN * s))),
-        (GizmoHandle::AxisY, to_screen(vp, w, h, origin + Vec3::Y * (GIZMO_AXIS_LEN * s))),
-        (GizmoHandle::AxisZ, to_screen(vp, w, h, origin + Vec3::Z * (GIZMO_AXIS_LEN * s))),
+        (GizmoHandle::AxisX, to_screen(vp, w, h, origin + basis[0] * (GIZMO_AXIS_LEN * s))),
+        (GizmoHandle::AxisY, to_screen(vp, w, h, origin + basis[1] * (GIZMO_AXIS_LEN * s))),
+        (GizmoHandle::AxisZ, to_screen(vp, w, h, origin + basis[2] * (GIZMO_AXIS_LEN * s))),
     ];
     let scale_ends: Vec<(GizmoHandle, Option<egui::Pos2>)> = if move_only {
         Vec::new()
     } else {
         vec![
-            (GizmoHandle::ScaleX, to_screen(vp, w, h, origin + Vec3::X * (GIZMO_SCALE_LEN * s))),
-            (GizmoHandle::ScaleY, to_screen(vp, w, h, origin + Vec3::Y * (GIZMO_SCALE_LEN * s))),
-            (GizmoHandle::ScaleZ, to_screen(vp, w, h, origin + Vec3::Z * (GIZMO_SCALE_LEN * s))),
+            (GizmoHandle::ScaleX, to_screen(vp, w, h, origin + basis[0] * (GIZMO_SCALE_LEN * s))),
+            (GizmoHandle::ScaleY, to_screen(vp, w, h, origin + basis[1] * (GIZMO_SCALE_LEN * s))),
+            (GizmoHandle::ScaleZ, to_screen(vp, w, h, origin + basis[2] * (GIZMO_SCALE_LEN * s))),
         ]
     };
+    // Квад XZ — в базисе гизмо (40b): углы из локальных X и Z.
     let plane_quad: Option<[egui::Pos2; 4]> = (|| {
         let ps = GIZMO_PLANE_HALF * s;
         let corners = [
-            origin + Vec3::new(-ps, 0.0, -ps),
-            origin + Vec3::new(ps, 0.0, -ps),
-            origin + Vec3::new(ps, 0.0, ps),
-            origin + Vec3::new(-ps, 0.0, ps),
+            origin - basis[0] * ps - basis[2] * ps,
+            origin + basis[0] * ps - basis[2] * ps,
+            origin + basis[0] * ps + basis[2] * ps,
+            origin - basis[0] * ps + basis[2] * ps,
         ];
         let mut q = [egui::Pos2::ZERO; 4];
         for (i, c) in corners.iter().enumerate() {
@@ -546,9 +589,9 @@ pub(crate) fn gizmo_screen_geometry(
         Some(q)
     })();
     let ring_handles = [
-        (GizmoHandle::RotX, Vec3::X),
-        (GizmoHandle::RotY, Vec3::Y),
-        (GizmoHandle::RotZ, Vec3::Z),
+        (GizmoHandle::RotX, basis[0]),
+        (GizmoHandle::RotY, basis[1]),
+        (GizmoHandle::RotZ, basis[2]),
     ];
     let ring_screen = |axis: Vec3| -> Vec<Vec<egui::Pos2>> {
         let (u, v) = plane_basis(axis);
@@ -597,9 +640,10 @@ pub(crate) fn gizmo_screen_geometry(
     ];
     let mut fades: Vec<(GizmoHandle, f32)> = axis_handles
         .into_iter()
-        .map(|h| (h, axis_fade_of(view_dir, h.axis())))
+        .map(|h| (h, axis_fade_of(view_dir, basis[h.axis_index()])))
         .collect();
-    let plane_fade = if view_dir.dot(Vec3::Y).abs() < PLANE_HIDE_DOT { 0.0 } else { 1.0 };
+    let plane_fade =
+        if view_dir.dot(basis[1]).abs() < PLANE_HIDE_DOT { 0.0 } else { 1.0 };
     fades.push((GizmoHandle::PlaneXz, plane_fade));
     GizmoScreen {
         origin_px: origin_px.unwrap_or(egui::Pos2::ZERO),
@@ -674,7 +718,13 @@ pub(crate) fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) ->
 /// Отрисовка гизмо. Экранные px (физические) делятся на ppp — egui-пейнтер
 /// работает в points. Затухающие ручки (40a) рисуются полупрозрачно,
 /// скрытые (альфа 0) — не рисуются вовсе.
-fn gizmo_paint(painter: &egui::Painter, g: &GizmoScreen, ppp: f32, hovered: Option<GizmoHandle>) {
+fn gizmo_paint(
+    painter: &egui::Painter,
+    g: &GizmoScreen,
+    ppp: f32,
+    hovered: Option<GizmoHandle>,
+    local: bool,
+) {
     // Цвет с альфой затухания: непрозрачный from_rgb превращается в
     // from_rgba_unmultiplied с долей альфы.
     fn faded(stroke: egui::Stroke, f: f32) -> egui::Stroke {
@@ -765,6 +815,15 @@ fn gizmo_paint(painter: &egui::Painter, g: &GizmoScreen, ppp: f32, hovered: Opti
             painter.circle_filled(end / ppp, if active { 5.0 } else { 4.0 }, stroke.color);
         }
     }
+    // Бейдж режима осей (40b): W/L у основания гизмо — как подпись
+    // ориентации в Unity.
+    painter.text(
+        (g.origin_px + egui::vec2(14.0, 14.0)) / ppp,
+        egui::Align2::LEFT_TOP,
+        if local { "L" } else { "W" },
+        egui::FontId::proportional(11.0),
+        egui::Color32::from_rgb(165, 165, 165),
+    );
     // Центр — ручка равномерного масштаба: растёт при ховере.
     let center_active = hovered == Some(GizmoHandle::ScaleCenter);
     painter.circle_filled(
@@ -788,13 +847,14 @@ fn gizmo_start_drag(
     transform: glam::Mat4,
     origin_px: egui::Pos2,
     screen: (u32, u32),
+    basis: [Vec3; 3],
 ) {
     // Для кольца нужен стартовый угол указателя в базисе плоскости;
-    // луч мимо плоскости — драг не начинается.
+    // луч мимо плоскости — драг не начинается. Ось — из базиса гизмо (40b).
     let start = pointer.and_then(|p| {
         let (fov, near, far) = world.view_params();
         let (ro, rd) = world.screen_ray((p.x, p.y), screen, fov, near, far);
-        plane_angle(ro, rd, origin, handle.axis())
+        plane_angle(ro, rd, origin, basis[handle.axis_index()])
     });
     if handle.is_rot() && start.is_none() {
         return;
@@ -809,6 +869,7 @@ fn gizmo_start_drag(
         euler,
         scale,
         world0: transform,
+        basis,
         plane_u: start
             .map_or_else(|| plane_basis(handle.axis()).0, |(u, _, _)| u),
         plane_v: start
@@ -840,41 +901,41 @@ fn gizmo_drag_transforms(
     peers: &mut Vec<Mat4>,
 ) -> Option<Mat4> {
     match d.handle {
-        GizmoHandle::PlaneXz => plane_xz_delta(frame.ro, frame.rd, d.origin0).map(|(dx, dz)| {
-            let (dx, dz) = (
-                snap(dx, frame.ctrl, frame.grid_step),
-                snap(dz, frame.ctrl, frame.grid_step),
-            );
-            for peer in &d.others {
-                peers.push(trs(
-                    vec3(peer.origin0.x + dx, peer.origin0.y, peer.origin0.z + dz),
-                    peer.euler,
-                    peer.scale,
-                ));
-            }
-            trs(
-                Vec3::new(d.origin0.x + dx, d.origin0.y, d.origin0.z + dz),
-                d.euler,
-                d.scale,
-            )
-        }),
+        GizmoHandle::PlaneXz => {
+            // Плоскость квада в базисе драга (40b): натянута на локальные
+            // X и Z; в мировом режиме базис единичный — прежнее поведение.
+            let (u, v) = (d.basis[0], d.basis[2]);
+            plane_delta(frame.ro, frame.rd, d.origin0, u, v).map(|(du, dv)| {
+                let (du, dv) = (
+                    snap(du, frame.ctrl, frame.grid_step),
+                    snap(dv, frame.ctrl, frame.grid_step),
+                );
+                let delta = u * du + v * dv;
+                for peer in &d.others {
+                    peers.push(trs(peer.origin0 + delta, peer.euler, peer.scale));
+                }
+                trs(d.origin0 + delta, d.euler, d.scale)
+            })
+        }
         h @ (GizmoHandle::AxisX | GizmoHandle::AxisY | GizmoHandle::AxisZ) => {
-            axis_delta(frame.ro, frame.rd, d.origin0, h.axis()).map(|delta| {
+            let axis = d.basis[h.axis_index()];
+            axis_delta(frame.ro, frame.rd, d.origin0, axis).map(|delta| {
                 let delta = snap(delta, frame.ctrl, frame.grid_step);
                 for peer in &d.others {
                     peers.push(trs(
-                        peer.origin0 + h.axis() * delta,
+                        peer.origin0 + axis * delta,
                         peer.euler,
                         peer.scale,
                     ));
                 }
-                trs(d.origin0 + h.axis() * delta, d.euler, d.scale)
+                trs(d.origin0 + axis * delta, d.euler, d.scale)
             })
         }
         h @ (GizmoHandle::ScaleX | GizmoHandle::ScaleY | GizmoHandle::ScaleZ) => {
-            // Приращение компоненты масштаба = дельта по оси в мировых
-            // единицах; Ctrl — инкремент 0.1.
-            axis_delta(frame.ro, frame.rd, d.origin0, h.axis()).map(|delta| {
+            // Приращение компоненты масштаба = дельта по оси драга (в
+            // локальном режиме — честно по локальной оси, 40b); Ctrl — 0.1.
+            let axis = d.basis[h.axis_index()];
+            axis_delta(frame.ro, frame.rd, d.origin0, axis).map(|delta| {
                 let delta = snap(delta, frame.ctrl, GIZMO_SCALE_SNAP);
                 for peer in &d.others {
                     peers.push(trs(
@@ -900,7 +961,7 @@ fn gizmo_drag_transforms(
             Some(trs(d.origin0, d.euler, scale_uniform(d.scale, d.dist0, dist)))
         }
         h @ (GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ) => {
-            let axis = h.axis();
+            let axis = d.basis[h.axis_index()];
             let denom = frame.rd.dot(axis);
             let t = if denom.abs() < 1e-5 {
                 -1.0
@@ -975,8 +1036,15 @@ pub(crate) fn gizmo_ui(
     // фейд осей, выродившихся в точку (взгляд вдоль оси).
     let s = gizmo_world_scale(eye, origin, fov);
     let view_dir = (origin - eye).normalize_or_zero();
+    // 40b: базис осей — мировые или локальные (из композита); во время
+    // драга показываем базис жеста, а не текущий (объект крутится).
+    let basis = match session.gizmo_drag.as_ref() {
+        Some(d) => d.basis,
+        None => gizmo_basis(session.gizmo_local, euler),
+    };
     let dragging = session.gizmo_drag.as_ref().map(|d| d.handle);
-    let mut geometry = gizmo_screen_geometry(vp, w, h, origin, move_only, s, view_dir);
+    let mut geometry =
+        gizmo_screen_geometry(vp, w, h, origin, move_only, s, view_dir, basis);
     if let Some(dh) = dragging {
         // Начатый драг не рвём: ось жеста видна, даже если камера смотрит
         // вдоль неё (кольцо вырождено, но состояние драга живо).
@@ -998,7 +1066,7 @@ pub(crate) fn gizmo_ui(
         .fixed_pos(screen.min)
         .interactable(false)
         .show(ctx, |ui| {
-            gizmo_paint(&ui.painter_at(screen), &geometry, ppp, hovered);
+            gizmo_paint(&ui.painter_at(screen), &geometry, ppp, hovered, session.gizmo_local);
         });
 
     // Ловушка драга: отдельная interactable-Area 32×32 у курсора — egui
@@ -1028,6 +1096,7 @@ pub(crate) fn gizmo_ui(
                             transform,
                             origin_px,
                             (w as u32, h as u32),
+                            basis,
                         );
                     }
                 }

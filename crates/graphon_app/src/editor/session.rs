@@ -155,6 +155,9 @@ pub struct EditorSession {
     /// переноса (Ctrl). В Play сетка не рисуется.
     pub show_grid: bool,
     pub grid_step: f32,
+    /// Режим осей гизмо (40b): false — мировые, true — локальные (хоткей X,
+    /// как в Unity/Blender). Runtime-состояние, в настройки не пишется.
+    pub gizmo_local: bool,
     /// Панель «Анимация» (этап 13d): выбранный скин-объект (индекс) и
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,

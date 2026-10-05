@@ -131,6 +131,7 @@ pub(crate) fn test_session() -> EditorSession {
         shader_editor_docked: false,
         behavior_editor_docked: false,
         show_grid: true,
+        gizmo_local: false,
         grid_step: 1.0,
         anim_object: None,
         anim_fade: 0.4,
@@ -188,7 +189,8 @@ mod tests {
         Command, EditorSession, GizmoHandle, GizmoNode, GizmoScreen, MultiCommon, MultiTransform,
         UiFrame, axis_delta, clamp_audio_distances, decompose_trs, gizmo_hit_test,
         gizmo_screen_geometry, gizmo_world_scale, lin2srgb, multi_drag_peers, multi_edits_of,
-        multi_edit_of, plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform, snap,
+        multi_edit_of, gizmo_basis, plane_angle, plane_basis, plane_delta, plane_xz_delta,
+        scale_axis, scale_uniform, snap,
         snap_angle, srgb2lin, test_session, to_screen, trs, type_label_of, wrap_pi,
         GIZMO_ROT_SNAP_DEG, TransformClipboard,
     };
@@ -343,7 +345,16 @@ mod tests {
             );
             let (w, h) = (1280.0f32, 720.0f32);
             let s = gizmo_world_scale(vec3(0.0, 0.0, dist), Vec3::ZERO, 60.0);
-            gizmo_screen_geometry(proj * view, w, h, Vec3::ZERO, false, s, Vec3::NEG_Z)
+            gizmo_screen_geometry(
+                proj * view,
+                w,
+                h,
+                Vec3::ZERO,
+                false,
+                s,
+                Vec3::NEG_Z,
+                [Vec3::X, Vec3::Y, Vec3::Z],
+            )
         };
         let g10 = build(10.0);
         let g20 = build(20.0);
@@ -380,7 +391,16 @@ mod tests {
         );
         let (w, h) = (1280.0f32, 720.0f32);
         let s = gizmo_world_scale(vec3(10.0, 0.0, 0.0), Vec3::ZERO, 60.0);
-        let g = gizmo_screen_geometry(proj * view, w, h, Vec3::ZERO, false, s, Vec3::NEG_X);
+        let g = gizmo_screen_geometry(
+            proj * view,
+            w,
+            h,
+            Vec3::ZERO,
+            false,
+            s,
+            Vec3::NEG_X,
+            [Vec3::X, Vec3::Y, Vec3::Z],
+        );
         assert_eq!(g.fade(GizmoHandle::AxisX), 0.0);
         assert_eq!(g.fade(GizmoHandle::ScaleX), 0.0);
         assert_eq!(g.fade(GizmoHandle::RotX), 0.0);
@@ -399,6 +419,7 @@ mod tests {
             true,
             s,
             Vec3::NEG_Z,
+            [Vec3::X, Vec3::Y, Vec3::Z],
         );
         let end_x = g
             .ends
@@ -415,6 +436,49 @@ mod tests {
         assert_eq!(g.fade(GizmoHandle::AxisX), 1.0);
         assert_eq!(g.fade(GizmoHandle::RotX), 1.0);
         assert_eq!(gizmo_hit_test(&g, mid, true), Some(GizmoHandle::AxisX));
+    }
+
+    /// 40b: базис осей — мировые (единичный) и локальные из ЭЙЛЕРА
+    /// композита (порядок YXZ как у trs): yaw 90° уводит X в −Z.
+    #[test]
+    fn gizmo_basis_world_and_local() {
+        // Мировой режим — единичный базис при любом эйлере.
+        assert_eq!(gizmo_basis(false, vec3(0.3, 1.0, -0.7)), [Vec3::X, Vec3::Y, Vec3::Z]);
+        // Локальный: чистый yaw 90° — локальный X смотрит в −Z, Z в +X,
+        // Y на месте; базис ортонормален.
+        let b = gizmo_basis(true, vec3(0.0, std::f32::consts::FRAC_PI_2, 0.0));
+        assert!(b[0].abs_diff_eq(Vec3::NEG_Z, 1e-5), "{:?}", b[0]);
+        assert!(b[1].abs_diff_eq(Vec3::Y, 1e-5));
+        assert!(b[2].abs_diff_eq(Vec3::X, 1e-5));
+        for a in b {
+            assert!((a.length() - 1.0).abs() < 1e-5);
+        }
+        assert!(b[0].dot(b[1]).abs() < 1e-5 && b[0].dot(b[2]).abs() < 1e-5);
+        // Порядок YXZ согласован с trs: базис = поворотная часть trs().
+        let e = vec3(0.2, 0.8, -0.4);
+        let m = trs(Vec3::ZERO, e, Vec3::ONE);
+        let b = gizmo_basis(true, e);
+        assert!(b[0].abs_diff_eq(m.x_axis.truncate(), 1e-5));
+        assert!(b[1].abs_diff_eq(m.y_axis.truncate(), 1e-5));
+        assert!(b[2].abs_diff_eq(m.z_axis.truncate(), 1e-5));
+    }
+
+    /// 40b: обобщение квада на базис — при (u, v) = (X, Z) plane_delta
+    /// совпадает с plane_xz_delta; в наклонном базисе дельты по u/v.
+    #[test]
+    fn plane_delta_matches_xz_and_tilts() {
+        let ro = Vec3::new(0.0, 5.0, 0.0);
+        let rd = Vec3::new(1.0, -1.0, 0.0).normalize();
+        let (dx, dz) = plane_xz_delta(ro, rd, Vec3::ZERO).expect("мир");
+        let (du, dv) = plane_delta(ro, rd, Vec3::ZERO, Vec3::X, Vec3::Z).expect("базис");
+        assert!((dx - du).abs() < 1e-4 && (dz - dv).abs() < 1e-4);
+        // Наклонная плоскость (u=X, v=Y, нормаль −Z): луч из (0,0,5)
+        // вперёд по −Z даёт дельты (0 по u? x=0) и v = y попадания.
+        let ro2 = Vec3::new(2.0, 1.0, 5.0);
+        let rd2 = Vec3::NEG_Z;
+        let (du, dv) = plane_delta(ro2, rd2, Vec3::ZERO, Vec3::X, Vec3::Y).expect("плоскость XY");
+        assert!((du - 2.0).abs() < 1e-4, "{du}");
+        assert!((dv - 1.0).abs() < 1e-4, "{dv}");
     }
 
     /// Частицы (этап 17): спавн → правка параметров (push_particles со

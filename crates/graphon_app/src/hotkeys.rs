@@ -334,6 +334,21 @@ impl App {
                                 );
                             }
                         }
+                        // X — режим осей гизмо Local/World (40b, как в
+                        // Unity/Blender): раскладконезависимый PhysicalKey.
+                        PhysicalKey::Code(KeyCode::KeyX) => {
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.gizmo_local = !editor.session.gizmo_local;
+                                log::info!(
+                                    "оси гизмо: {}",
+                                    if editor.session.gizmo_local {
+                                        "локальные"
+                                    } else {
+                                        "мировые"
+                                    }
+                                );
+                            }
+                        }
                         // F5 — Play mode (этап 21): сцена тикает как игра.
                         PhysicalKey::Code(KeyCode::F5) => {
                             if let Some(editor) = &mut self.editor {
