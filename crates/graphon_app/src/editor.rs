@@ -62,8 +62,6 @@ pub(crate) use windows::*;
 /// чекбоксов и пинов (переименование окна в одном месте, не россыпью).
 pub const WIN_MAIN: &str = "GraphonEngine";
 pub const WIN_HISTORY: &str = "История";
-pub const WIN_LIGHTS: &str = "Освещение";
-pub const WIN_SOUND: &str = "Звук";
 pub const WIN_ANIM: &str = "Анимация";
 pub const WIN_DETAILS: &str = "Параметры";
 pub const WIN_OUTLINER: &str = "Иерархия";
@@ -124,13 +122,9 @@ pub(crate) fn test_session() -> EditorSession {
         details: crate::details::Details::new(),
         main_open: true,
         history_open: true,
-        lights_open: true,
-        sound_open: true,
         anim_open: true,
         main_docked: false,
         history_docked: false,
-        lights_docked: false,
-        sound_docked: false,
         anim_docked: false,
         particles_docked: false,
         shader_editor_docked: false,
@@ -387,7 +381,7 @@ mod tests {
     fn ui_settings_snapshot_and_apply() {
         let mut s = test_session();
         s.visible = false;
-        s.lights_open = false;
+        s.anim_open = false;
         s.browser.open = true;
         s.browser.navigate("meshes");
         s.browser.set_search_str("крич".into());
@@ -399,7 +393,7 @@ mod tests {
         // Прикрепление окон (этап 29): микс дока и плавания.
         s.details.docked = false;
         s.main_docked = true;
-        s.sound_docked = true;
+        s.anim_docked = true;
         s.particles_docked = true;
         s.behavior_editor_docked = true;
         s.show_grid = false;
@@ -421,10 +415,10 @@ mod tests {
         c.apply_ui_settings(&ui, &vp, true, true);
         assert!(!c.browser.open, "GRAPHON_PANEL сильнее настроек");
         assert!(!c.particles_open, "GRAPHON_PANEL сильнее настроек");
-        assert!(!c.lights_open, "не-панельные поля применяются");
+        assert!(!c.anim_open, "не-панельные поля применяются");
         // Этап 29: прикрепление применяется и под env-гейтом, кроме
         // панельно-гейченных флагов (браузер/частицы/графы).
-        assert!(!c.details.docked && c.main_docked && c.sound_docked);
+        assert!(!c.details.docked && c.main_docked && c.anim_docked);
         assert!(!c.particles_docked && !c.behavior_editor_docked, "панельные dock-флаги под гейтом");
         assert!(c.show_icons, "GRAPHON_ICONS сильнее настроек");
         assert!(c.show_icon_labels, "подписи от env не зависят");

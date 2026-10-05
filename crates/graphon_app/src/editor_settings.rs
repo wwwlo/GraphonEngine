@@ -62,16 +62,12 @@ pub struct UiPrefs {
     /// Весь UI редактора показан (F1).
     #[serde(default = "default_true")]
     pub visible: bool,
-    /// Плавающие окна: «GraphonEngine», «История», «Освещение», «Звук»,
-    /// «Анимация».
+    /// Плавающие окна: «GraphonEngine», «История», «Анимация»
+    /// («Освещение»/«Звук» удалены в 39d — узел «Мир» в «Иерархии»).
     #[serde(default = "default_true")]
     pub main_open: bool,
     #[serde(default = "default_true")]
     pub history_open: bool,
-    #[serde(default = "default_true")]
-    pub lights_open: bool,
-    #[serde(default = "default_true")]
-    pub sound_open: bool,
     #[serde(default = "default_true")]
     pub anim_open: bool,
     /// Док-панели: Content Browser (Ctrl+B), «Параметры» (Ctrl+I),
@@ -103,10 +99,6 @@ pub struct UiPrefs {
     pub main_docked: bool,
     #[serde(default)]
     pub history_docked: bool,
-    #[serde(default)]
-    pub lights_docked: bool,
-    #[serde(default)]
-    pub sound_docked: bool,
     #[serde(default)]
     pub anim_docked: bool,
     #[serde(default)]
@@ -146,8 +138,6 @@ impl Default for UiPrefs {
             visible: true,
             main_open: true,
             history_open: true,
-            lights_open: true,
-            sound_open: true,
             anim_open: true,
             browser_open: false,
             details_open: true,
@@ -160,8 +150,6 @@ impl Default for UiPrefs {
             browser_docked: true,
             main_docked: false,
             history_docked: false,
-            lights_docked: false,
-            sound_docked: false,
             anim_docked: false,
             particles_docked: false,
             shader_editor_docked: false,
@@ -466,7 +454,7 @@ mod tests {
         let mut s = EditorSettings::default();
         s.window = WindowPrefs { size: [1920, 1080], pos: Some([100, 50]), maximized: true };
         s.ui.browser_open = true;
-        s.ui.lights_open = false;
+        s.ui.anim_open = false;
         s.ui.outliner_search = "куб".into();
         s.ui.outliner_expanded = vec!["Комната".into(), "Комната/Стол".into()];
         // Вкладка «Параметров» (PM3).
@@ -478,7 +466,7 @@ mod tests {
         // Прикрепление окон (этап 29): плавающее → док и обратно.
         s.ui.details_docked = false;
         s.ui.main_docked = true;
-        s.ui.sound_docked = true;
+        s.ui.anim_docked = true;
         s.ui.particles_docked = true;
         s.ui.behavior_editor_docked = true;
         s.viewport.show_grid = false;
@@ -508,8 +496,6 @@ mod tests {
         assert!(
             !loaded.ui.main_docked
                 && !loaded.ui.history_docked
-                && !loaded.ui.lights_docked
-                && !loaded.ui.sound_docked
                 && !loaded.ui.anim_docked
                 && !loaded.ui.particles_docked
                 && !loaded.ui.shader_editor_docked

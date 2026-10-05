@@ -114,7 +114,7 @@ pub(crate) fn inspect_light(
     section_ui(ui, "light_settings", "Свет", |ui| {
         dirty |= light_rows(ui, &mut work);
         ui.add_space(4.0);
-        ui.small("тонкая настройка — панель «Освещение»");
+        ui.small("узел «Иерархии»: перетаскивание на объект — свет едет с ним");
     });
 
     if !dirty {
@@ -147,6 +147,7 @@ pub(crate) fn inspect_emitter(
     let mut name_edit = before.name.clone();
     // 39: правится ЛОКАЛЬНАЯ поза (полный родитель; у корней = мировой).
     let mut pos = before.local.w_axis.truncate();
+    let mut buffer = before.buffer.clone();
     let mut gain = before.gain;
     let mut pitch = before.pitch;
     let mut looping = before.looping;
@@ -160,24 +161,34 @@ pub(crate) fn inspect_emitter(
     type_id_rows_ui(ui, type_label_of(EntitySlot::Emitter(ei)), before.id);
     ui.add_space(4.0);
     section_ui(ui, "emitter_sound", "Звук", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Буфер");
-            ui.small(&before.buffer);
-        });
+        // Буфер (39): дропдаун по библиотеке звука — окна «Звук» больше
+        // нет, смена переехала сюда (до этого буфер правился только .ges).
+        let keys: Vec<String> = (0..world.audio_buffers.len())
+            .map(|i| world.audio_buffers.asset(i).name.clone())
+            .collect();
+        egui::ComboBox::from_id_salt(("emitter_buffer", ei))
+            .selected_text(&before.buffer)
+            .show_ui(ui, |ui| {
+                for k in &keys {
+                    ui.selectable_value(&mut buffer, k.clone(), k);
+                }
+            });
+        if buffer != before.buffer {
+            dirty = true;
+        }
         // Превью и сведения буфера (37c): тот же канал toggle, что клик
         // по тайлу браузера — повторный клик гасит.
         ui.horizontal(|ui| {
             if ui.small_button("▶ Превью").clicked() {
-                session.browser.request_sound_preview(&before.buffer);
+                session.browser.request_sound_preview(&buffer);
             }
             ui.small("(повторно — стоп)");
         });
-        if let Some(idx) = world.audio_buffers.id_of(&before.buffer) {
+        if let Some(idx) = world.audio_buffers.id_of(&buffer) {
             let a = world.audio_buffers.asset(idx);
             let kind = if a.channels >= 2 { "стерео — без 3D-панорамы" } else { "моно" };
             ui.small(format!("{:.2} с · {} Гц · {}", a.duration_secs(), a.freq, kind));
         }
-        ui.small("смена буфера — панель «Звук»");
         if let Some(host) = attach_host_name(world, before.parent) {
             ui.small(format!("привязан к «{host}» — позиция локальная"));
         }
@@ -207,6 +218,7 @@ pub(crate) fn inspect_emitter(
     }
     let mut after = before.clone();
     after.name = name_edit;
+    after.buffer = buffer;
     after.local = Mat4::from_translation(pos);
     after.gain = gain;
     after.pitch = pitch;
@@ -332,6 +344,127 @@ pub(crate) fn inspect_decal(
     world.recompute_hierarchy();
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Decal(after));
+}
+
+
+/// Инспектор узла «Мир» (этап 39): глобальные настройки сцены — солнце,
+/// заполняющий свет, звук (мастер/доплер/реверб/эхо). Код переехал из
+/// удалённых окон «Освещение»/«Звук» (World Settings как в UE / нода
+/// World в Unigine): один якорь «Мир» в «Иерархии» вместо двух окон.
+pub(crate) fn inspect_world(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) {
+    type_id_rows_ui(ui, "Мир", 0);
+    ui.add_space(4.0);
+    // Солнце: undo со слиянием цепочки ползунков (этап 8).
+    section_ui(ui, "world_sun", "Освещение", |ui| {
+        let sun_before = world.sun;
+        let (mut az, mut el) = sun_angles(world.sun.dir_to_light);
+        let mut sun_color = srgb_of(world.sun.color);
+        let mut sun_dirty = drag_f32(ui, "Азимут°", &mut az, 0.5);
+        sun_dirty |= drag_f32(ui, "Высота°", &mut el, 0.5);
+        sun_dirty |= drag_f32(ui, "Интенсивность", &mut world.sun.intensity, 0.1);
+        ui.horizontal(|ui| {
+            ui.label("Цвет");
+            if ui.color_edit_button_srgb(&mut sun_color).changed() {
+                sun_dirty = true;
+            }
+        });
+        if sun_dirty {
+            world.sun.dir_to_light = sun_dir_from_angles(az, el);
+            world.sun.color = lin_of(sun_color);
+            world.touch();
+            session.push_sun(sun_before, world.sun);
+        }
+    });
+    // Заполняющий свет неба/земли.
+    section_ui(ui, "world_ambient", "Заполняющий свет", |ui| {
+        let (sky_before, ground_before) = (world.ambient_sky, world.ambient_ground);
+        let mut sky = srgb_of(world.ambient_sky);
+        let mut ground = srgb_of(world.ambient_ground);
+        let mut amb_dirty = false;
+        ui.horizontal(|ui| {
+            ui.label("Небо");
+            if ui.color_edit_button_srgb(&mut sky).changed() {
+                amb_dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Земля");
+            if ui.color_edit_button_srgb(&mut ground).changed() {
+                amb_dirty = true;
+            }
+        });
+        if amb_dirty {
+            world.ambient_sky = lin_of(sky);
+            world.ambient_ground = lin_of(ground);
+            world.touch();
+            session.push_ambient(
+                sky_before,
+                world.ambient_sky,
+                ground_before,
+                world.ambient_ground,
+            );
+        }
+    });
+    ui.add_space(4.0);
+    // Звук сцены (этап 11c): мастер, доплер, реверб, эхо — undo одной
+    // командой на кадр правки.
+    section_ui(ui, "world_audio", "Звук", |ui| {
+        let settings_before = world.audio.clone();
+        let mut dirty = false;
+        dirty |= drag_f32(ui, "Громкость", &mut world.audio.master_gain, 0.05);
+        dirty |= drag_f32(ui, "Доплер", &mut world.audio.doppler_factor, 0.05);
+        ui.separator();
+        ui.label("Реверб");
+        let preset_before = world.audio.reverb_preset;
+        egui::ComboBox::from_id_salt("реверб-пресет мира")
+            .selected_text(world.audio.reverb_preset.name_ru())
+            .show_ui(ui, |ui| {
+                for preset in ReverbPreset::ALL {
+                    ui.selectable_value(
+                        &mut world.audio.reverb_preset,
+                        preset,
+                        preset.name_ru(),
+                    );
+                }
+            });
+        if world.audio.reverb_preset != preset_before {
+            dirty = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Мокрость");
+            if ui
+                .add(egui::Slider::new(&mut world.audio.reverb_wet, 0.0..=1.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.separator();
+        ui.label("Эхо (общий слот)");
+        ui.horizontal(|ui| {
+            ui.label("Мокрость");
+            if ui
+                .add(egui::Slider::new(&mut world.audio.echo_wet, 0.0..=1.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        dirty |= drag_f32(ui, "Задержка, с", &mut world.audio.echo.delay, 0.005);
+        dirty |= drag_f32(ui, "Обратная связь", &mut world.audio.echo.feedback, 0.01);
+        dirty |= drag_f32(ui, "Демпфирование", &mut world.audio.echo.damping, 0.01);
+        if dirty {
+            world.touch();
+            session.push_audio(settings_before, world.audio.clone());
+        }
+    });
+    ui.add_space(4.0);
+    ui.small("Полномочия «Мира» — сцена целиком; отдельные источники —");
+    ui.small("свет/эмиттеры в «Иерархии».");
 }
 
 

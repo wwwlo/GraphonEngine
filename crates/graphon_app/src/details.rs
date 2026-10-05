@@ -123,6 +123,11 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 crate::editor::inspect_multi(ui, world, session);
                 return;
             }
+            // Узел «Мир» (этап 39): глобальные настройки сцены.
+            if session.world_selected() {
+                crate::editor::inspect_world(ui, world, session);
+                return;
+            }
             // Вкладка «Физика» существует только у меша; у прочих якорей
             // показываем содержимое «Ноды» (сам флаг не сбрасываем —
             // вернулись на меш, вернулась и вкладка).

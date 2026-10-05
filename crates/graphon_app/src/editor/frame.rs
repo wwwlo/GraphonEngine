@@ -126,14 +126,10 @@ impl EditorUi {
                 details: crate::details::Details::new(),
                 main_open: true,
                 history_open: true,
-                lights_open: true,
-                sound_open: true,
                 anim_open: true,
                 // Этап 29: бывшие плавающие окна по умолчанию плавают.
                 main_docked: false,
                 history_docked: false,
-                lights_docked: false,
-                sound_docked: false,
                 anim_docked: false,
                 particles_docked: false,
                 shader_editor_docked: false,
@@ -336,8 +332,6 @@ impl EditorUi {
             let outliner_rect = crate::outliner::docked_ui(ctx, world, session);
             let main_rect = main_docked_ui(ctx, world, session);
             let history_rect = history_docked_ui(ctx, world, session);
-            let lights_rect = lights_docked_ui(ctx, world, session);
-            let sound_rect = sound_docked_ui(ctx, world, session);
             let anim_rect = anim_docked_ui(ctx, world, session);
             let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
             let shader_rect =
@@ -351,8 +345,6 @@ impl EditorUi {
                 outliner_rect,
                 main_rect,
                 history_rect,
-                lights_rect,
-                sound_rect,
                 anim_rect,
                 particles_rect,
                 shader_rect,
@@ -373,8 +365,6 @@ impl EditorUi {
             undock_pin_ui(ctx, "pin_outliner", outliner_rect, 40.0, WIN_OUTLINER, &mut session.outliner.docked);
             undock_pin_ui(ctx, "pin_main_dock", main_rect, 24.0, WIN_MAIN, &mut session.main_docked);
             undock_pin_ui(ctx, "pin_history_dock", history_rect, 24.0, WIN_HISTORY, &mut session.history_docked);
-            undock_pin_ui(ctx, "pin_lights_dock", lights_rect, 24.0, WIN_LIGHTS, &mut session.lights_docked);
-            undock_pin_ui(ctx, "pin_sound_dock", sound_rect, 24.0, WIN_SOUND, &mut session.sound_docked);
             undock_pin_ui(ctx, "pin_anim_dock", anim_rect, 24.0, WIN_ANIM, &mut session.anim_docked);
             undock_pin_ui(ctx, "pin_particles_dock", particles_rect, 24.0, WIN_PARTICLES, &mut session.particles_docked);
             undock_pin_ui(ctx, "pin_shader_dock", shader_rect, 24.0, WIN_SHADER_GRAPH, &mut session.shader_editor_docked);
@@ -448,8 +438,6 @@ impl EditorUi {
             crate::content_browser::browser_float_ui(ctx, world, session, &previews);
             main_float_ui(ctx, world, session);
             history_float_ui(ctx, world, session);
-            lights_float_ui(ctx, world, session);
-            sound_float_ui(ctx, world, session);
             anim_float_ui(ctx, world, session);
             crate::particles_panel::float_ui(ctx, world, session);
             // Шейдер-графы (SG6) и визуальные скрипты (23b): ветка дока

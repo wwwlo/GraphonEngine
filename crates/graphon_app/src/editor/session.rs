@@ -135,18 +135,12 @@ pub struct EditorSession {
     pub main_open: bool,
     /// Плавающее окно «История» показано (иконка справа).
     pub history_open: bool,
-    /// Плавающее окно «Освещение» показано (иконка справа).
-    pub lights_open: bool,
-    /// Плавающее окно «Звук» показано (иконка справа).
-    pub sound_open: bool,
     /// Плавающее окно «Анимация» показано (иконка справа).
     pub anim_open: bool,
     /// Прикрепление окон к сторонам экрана (этап 29): true — док-панель
     /// своей стороны, false — плавающее окно. Пары к `*_open` выше.
     pub main_docked: bool,
     pub history_docked: bool,
-    pub lights_docked: bool,
-    pub sound_docked: bool,
     pub anim_docked: bool,
     /// Прикрепление плавающих окон, у которых флаг открытости живёт здесь
     /// (панели/редакторы графов держат его в своих структурах).
@@ -473,8 +467,6 @@ impl EditorSession {
             visible: self.visible,
             main_open: self.main_open,
             history_open: self.history_open,
-            lights_open: self.lights_open,
-            sound_open: self.sound_open,
             anim_open: self.anim_open,
             browser_open: self.browser.open,
             details_open: self.details.open,
@@ -487,8 +479,6 @@ impl EditorSession {
             browser_docked: self.browser.docked,
             main_docked: self.main_docked,
             history_docked: self.history_docked,
-            lights_docked: self.lights_docked,
-            sound_docked: self.sound_docked,
             anim_docked: self.anim_docked,
             particles_docked: self.particles_docked,
             shader_editor_docked: self.shader_editor_docked,
@@ -527,8 +517,6 @@ impl EditorSession {
         self.visible = ui.visible;
         self.main_open = ui.main_open;
         self.history_open = ui.history_open;
-        self.lights_open = ui.lights_open;
-        self.sound_open = ui.sound_open;
         self.anim_open = ui.anim_open;
         self.details.open = ui.details_open;
         self.outliner.open = ui.outliner_open;
@@ -542,8 +530,6 @@ impl EditorSession {
         self.outliner.docked = ui.outliner_docked;
         self.main_docked = ui.main_docked;
         self.history_docked = ui.history_docked;
-        self.lights_docked = ui.lights_docked;
-        self.sound_docked = ui.sound_docked;
         self.anim_docked = ui.anim_docked;
         if !panel_env {
             self.browser.open = ui.browser_open;
