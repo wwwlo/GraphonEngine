@@ -180,6 +180,12 @@ pub(crate) struct GizmoDrag {
     /// Хит-точка захвата на плоскости квада (40c), в базисе (u, v).
     pub(crate) hit0_du: f32,
     pub(crate) hit0_dv: f32,
+    /// Мировая ось конуса прожектора на старте драга (40d): Some — кольцо
+    /// крутит ось спота (yaw/pitch), композит света не трогается.
+    pub(crate) axis0: Option<Vec3>,
+    /// Последний поворот кольца (ось, накопленный угол) — 40d читает его
+    /// для патча оси спота после применения пачки.
+    pub(crate) last_rot: Option<(Vec3, f32)>,
 }
 
 /// Сосед мульти-драга (этап 25c): снимок сущности на старте жеста —
@@ -280,8 +286,11 @@ pub(crate) fn push_drag_edit(
             (EntityValue::Group(a), EntityValue::Group(b)) => a.transform != b.transform,
             (EntityValue::Camera(a), EntityValue::Camera(b)) => a.transform != b.transform,
             // Листья (26/39): правка — локальный трансформ (гизмо двигает
-            // мир, set_world_transform_batch переводит в local).
-            (EntityValue::Light(a), EntityValue::Light(b)) => a.local != b.local,
+            // мир, set_world_transform_batch переводит в local); у спота —
+            // ещё и ось конуса (40d: кольцо крутит yaw/pitch, local нет).
+            (EntityValue::Light(a), EntityValue::Light(b)) => {
+                a.local != b.local || a.spot != b.spot
+            }
             (EntityValue::Emitter(a), EntityValue::Emitter(b)) => a.local != b.local,
             (EntityValue::Particles(a), EntityValue::Particles(b)) => a.local != b.local,
             (EntityValue::Decal(a), EntityValue::Decal(b)) => a.local != b.local,
@@ -512,13 +521,23 @@ impl GizmoNode {
         }
     }
 
-    /// Только перенос (этап 26): кольца поворота и лучи масштаба скрыты —
-    /// у света/эмиттера/частиц/декали нет ни того, ни другого.
-    pub(crate) fn move_only(&self) -> bool {
-        matches!(
-            *self,
-            GizmoNode::Light(_) | GizmoNode::Emitter(_) | GizmoNode::Particles(_) | GizmoNode::Decal(_)
-        )
+    /// Лучи масштаба (24b): только у структурных сущностей — у листьев
+    /// масштаба нет.
+    pub(crate) fn scale_allowed(&self) -> bool {
+        matches!(*self, GizmoNode::Object(_) | GizmoNode::Group(_) | GizmoNode::Camera(_))
+    }
+
+    /// Кольца поворота (40d): у объектов/пустышек/камер — всегда; у декали
+    /// — да (rot в локальной позе, формат .ges 39b); у света — только у
+    /// ПРОЖЕКТОРА (кольцо крутит ось конуса); эмиттер/частицы/точечный
+    /// свет — перенос только.
+    pub(crate) fn rot_allowed(&self, world: &World) -> bool {
+        match *self {
+            GizmoNode::Object(_) | GizmoNode::Group(_) | GizmoNode::Camera(_) => true,
+            GizmoNode::Decal(_) => true,
+            GizmoNode::Light(i) => world.lights.get(i).is_some_and(|l| l.spot.is_some()),
+            GizmoNode::Emitter(_) | GizmoNode::Particles(_) => false,
+        }
     }
 }
 
@@ -565,7 +584,8 @@ pub(crate) fn gizmo_screen_geometry(
     w: f32,
     h: f32,
     origin: Vec3,
-    move_only: bool,
+    scale_on: bool,
+    rings_on: bool,
     s: f32,
     view_dir: Vec3,
     basis: [Vec3; 3],
@@ -576,7 +596,7 @@ pub(crate) fn gizmo_screen_geometry(
         (GizmoHandle::AxisY, to_screen(vp, w, h, origin + basis[1] * (GIZMO_AXIS_LEN * s))),
         (GizmoHandle::AxisZ, to_screen(vp, w, h, origin + basis[2] * (GIZMO_AXIS_LEN * s))),
     ];
-    let scale_ends: Vec<(GizmoHandle, Option<egui::Pos2>)> = if move_only {
+    let scale_ends: Vec<(GizmoHandle, Option<egui::Pos2>)> = if !scale_on {
         Vec::new()
     } else {
         vec![
@@ -629,7 +649,7 @@ pub(crate) fn gizmo_screen_geometry(
         }
         runs
     };
-    let rings: Vec<(GizmoHandle, Vec<Vec<egui::Pos2>>)> = if move_only {
+    let rings: Vec<(GizmoHandle, Vec<Vec<egui::Pos2>>)> = if !rings_on {
         Vec::new()
     } else {
         ring_handles
@@ -670,7 +690,12 @@ pub(crate) fn gizmo_screen_geometry(
 /// Хит-тест по экранным координатам (физические px). Приоритет: ручки
 /// масштаба (наконечники и центр) — они дальше от origin и поверх стрелок
 /// переноса; затем оси, кольца, квад XZ.
-pub(crate) fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) -> Option<GizmoHandle> {
+pub(crate) fn gizmo_hit_test(
+    g: &GizmoScreen,
+    p: egui::Pos2,
+    scale_on: bool,
+    rings_on: bool,
+) -> Option<GizmoHandle> {
     let mut best: Option<(f32, GizmoHandle)> = None;
     for (h, end) in g.scale_ends.iter().copied() {
         if let Some(end) = end {
@@ -683,7 +708,7 @@ pub(crate) fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) ->
             }
         }
     }
-    if !move_only && best.is_none() {
+    if scale_on && best.is_none() {
         let d = p.distance(g.origin_px);
         if d <= GIZMO_HIT_PX {
             best = Some((d, GizmoHandle::ScaleCenter));
@@ -702,7 +727,7 @@ pub(crate) fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) ->
             }
         }
     }
-    if best.is_none() {
+    if best.is_none() && rings_on {
         'rings: for (h, runs) in &g.rings {
             if g.fade(*h) <= 0.0 {
                 continue;
@@ -923,6 +948,13 @@ fn gizmo_start_drag(
         hit0_axis,
         hit0_du,
         hit0_dv,
+        axis0: match (&before, node) {
+            (EntityValue::Light(l), GizmoNode::Light(_)) => l
+                .spot
+                .map(|s| transform.transform_vector3(s.dir()).normalize_or_zero()),
+            _ => None,
+        },
+        last_rot: None,
         plane_u: start
             .map_or_else(|| plane_basis(basis[handle.axis_index()]).0, |(u, _, _)| u),
         plane_v: start
@@ -1050,6 +1082,7 @@ pub(crate) fn gizmo_drag_transforms(
             d.angle_total += wrap_pi(angle - d.angle_last);
             d.angle_last = angle;
             let total = snap_angle(d.angle_total, frame.ctrl);
+            d.last_rot = Some((axis, total));
             let rot = Mat4::from_quat(glam::Quat::from_axis_angle(axis, total));
             if d.others.is_empty() {
                 // Одиночный: поворот вокруг МИРОВОЙ оси через свой origin —
@@ -1069,6 +1102,20 @@ pub(crate) fn gizmo_drag_transforms(
             }
         }
     }
+}
+
+/// Патч оси прожектора под мировое направление (40d): yaw/pitch спота —
+/// ЛОКАЛЬНЫЕ углы (extract домножает на композит), поэтому мировой вектор
+/// переводится в локаль обратным поворотом transform.
+pub(crate) fn patch_spot_axis(world: &mut World, slot: EntitySlot, w_new: Vec3) {
+    let EntitySlot::Light(i) = slot else { return };
+    let Some(l) = world.lights.get_mut(i) else { return };
+    let Some(s) = l.spot.as_mut() else { return };
+    let lin = glam::Mat3::from_mat4(l.transform);
+    let local_dir = lin.transpose() * w_new;
+    let (yaw, pitch) = crate::world::sun_angles(local_dir);
+    s.yaw = yaw;
+    s.pitch = pitch;
 }
 
 /// Завершение драга (drag_stopped): драг целиком — одна undo-команда
@@ -1103,8 +1150,11 @@ pub(crate) fn gizmo_ui(
 
     let Some(transform) = node.world_transform(world) else { return };
     let (origin, euler, scale) = decompose_trs(transform);
-    // Move-only типы (этап 26): только стрелки переноса и квад XZ.
-    let move_only = node.move_only();
+    // 40d: лучи масштаба и кольца разрешаются раздельно — у декали есть
+    // поворот, у прожектора кольцо крутит ось конуса, точечный свет/
+    // эмиттер/частицы — перенос только (этап 26).
+    let scale_on = node.scale_allowed();
+    let rings_on = node.rot_allowed(world);
 
     let (fov, near, far) = world.view_params();
     let (eye, view, proj) = world.camera(w / h, fov, near, far);
@@ -1143,7 +1193,7 @@ pub(crate) fn gizmo_ui(
     };
     let dragging = session.gizmo_drag.as_ref().map(|d| d.handle);
     let mut geometry =
-        gizmo_screen_geometry(vp, w, h, gizmo_origin, move_only, s, view_dir, basis);
+        gizmo_screen_geometry(vp, w, h, gizmo_origin, scale_on, rings_on, s, view_dir, basis);
     if let Some(dh) = dragging {
         // Начатый драг не рвём: ось жеста видна, даже если камера смотрит
         // вдоль неё (кольцо вырождено, но состояние драга живо).
@@ -1154,7 +1204,7 @@ pub(crate) fn gizmo_ui(
     let pointer = ctx.input(|i| i.pointer.hover_pos().map(|p| p * ppp));
     let ctrl = ctx.input(|i| i.modifiers.ctrl);
     let hovered = pointer
-        .and_then(|p| gizmo_hit_test(&geometry, p, move_only))
+        .and_then(|p| gizmo_hit_test(&geometry, p, scale_on, rings_on))
         .or(dragging);
 
     // Painter-область сквозная: interactable=false исключает её из
@@ -1218,14 +1268,45 @@ pub(crate) fn gizmo_ui(
                             // вместе с узлами. Мировой трансформ
                             // конвертируется в локальную систему (родитель
                             // мог быть повёрнут).
+                            // 40d: кольцо у ПРОЖЕКТОРА матрицу не пишет —
+                            // поворот ушёл бы в локаль, которой нет в .ges
+                            // (потеря при сохранении) и задвоился бы с осью
+                            // extract (transform · spot.dir). Вместо этого
+                            // ниже крутится ось конуса (yaw/pitch спота).
+                            let spot_rot = d.handle.is_rot() && d.axis0.is_some();
                             let mut items: Vec<(EntitySlot, Mat4)> =
                                 Vec::with_capacity(peer_ms.len() + 1);
-                            items.push((node.slot(), m));
-                            for (peer, m) in d.others.iter().zip(peer_ms) {
-                                items.push((peer.slot, m));
+                            if !spot_rot {
+                                items.push((node.slot(), m));
                             }
-                            world.set_world_transform_batch(&items);
+                            for (peer, m) in d.others.iter().zip(peer_ms) {
+                                let peer_spot = matches!(
+                                    &peer.before,
+                                    EntityValue::Light(lv) if lv.spot.is_some()
+                                );
+                                if !(spot_rot && peer_spot) {
+                                    items.push((peer.slot, m));
+                                }
+                            }
+                            if !items.is_empty() {
+                                world.set_world_transform_batch(&items);
+                            }
                             world.touch();
+                            if spot_rot {
+                                let (raxis, total) =
+                                    d.last_rot.expect("кольцо писало поворот");
+                                let w = glam::Quat::from_axis_angle(raxis, total)
+                                    * d.axis0.expect("ось спота на старте");
+                                patch_spot_axis(world, node.slot(), w);
+                                for peer in &d.others {
+                                    if matches!(
+                                        &peer.before,
+                                        EntityValue::Light(lv) if lv.spot.is_some()
+                                    ) {
+                                        patch_spot_axis(world, peer.slot, w);
+                                    }
+                                }
+                            }
                         }
                     }
                 }

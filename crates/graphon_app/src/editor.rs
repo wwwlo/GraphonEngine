@@ -188,7 +188,7 @@ mod tests {
     use super::{
         Command, DragFrame, EditorSession, GizmoDrag, GizmoDragPeer, GizmoHandle, GizmoNode,
         GizmoScreen, MultiCommon, MultiTransform, UiFrame, axis_delta, clamp_audio_distances,
-        decompose_trs, gizmo_drag_transforms, gizmo_hit_test,
+        decompose_trs, gizmo_drag_transforms, gizmo_hit_test, patch_spot_axis,
         gizmo_screen_geometry, gizmo_world_scale, lin2srgb, multi_drag_peers, multi_edits_of,
         multi_edit_of, gizmo_basis, plane_angle, plane_basis, plane_delta, plane_xz_delta,
         scale_axis, scale_uniform, snap,
@@ -351,7 +351,8 @@ mod tests {
                 w,
                 h,
                 Vec3::ZERO,
-                false,
+                true,
+                true,
                 s,
                 Vec3::NEG_Z,
                 [Vec3::X, Vec3::Y, Vec3::Z],
@@ -397,7 +398,8 @@ mod tests {
             w,
             h,
             Vec3::ZERO,
-            false,
+            true,
+            true,
             s,
             Vec3::NEG_X,
             [Vec3::X, Vec3::Y, Vec3::Z],
@@ -417,7 +419,8 @@ mod tests {
             w,
             h,
             Vec3::ZERO,
-            true,
+            false,
+            false,
             s,
             Vec3::NEG_Z,
             [Vec3::X, Vec3::Y, Vec3::Z],
@@ -429,14 +432,14 @@ mod tests {
             .and_then(|(_, e)| *e)
             .expect("конец оси X");
         let mid = egui::pos2((g.origin_px.x + end_x.x) * 0.5, (g.origin_px.y + end_x.y) * 0.5);
-        assert_eq!(gizmo_hit_test(&g, mid, true), Some(GizmoHandle::AxisX));
+        assert_eq!(gizmo_hit_test(&g, mid, false, false), Some(GizmoHandle::AxisX));
         g.set_axis_fade(GizmoHandle::AxisX, 0.0);
-        assert_eq!(gizmo_hit_test(&g, mid, true), None, "скрытая ось не хит-тестится");
+        assert_eq!(gizmo_hit_test(&g, mid, false, false), None, "скрытая ось не хит-тестится");
         // Начатый драг: set_axis_fade(AxisX) возвращает видимость всей оси.
         g.set_axis_fade(GizmoHandle::AxisX, 1.0);
         assert_eq!(g.fade(GizmoHandle::AxisX), 1.0);
         assert_eq!(g.fade(GizmoHandle::RotX), 1.0);
-        assert_eq!(gizmo_hit_test(&g, mid, true), Some(GizmoHandle::AxisX));
+        assert_eq!(gizmo_hit_test(&g, mid, false, false), Some(GizmoHandle::AxisX));
     }
 
     /// 40b: базис осей — мировые (единичный) и локальные из ЭЙЛЕРА
@@ -500,6 +503,8 @@ mod tests {
             hit0_axis: axis_delta(ro, rd, Vec3::ZERO, Vec3::X).expect("стартовый хит"),
             hit0_du: 0.0,
             hit0_dv: 0.0,
+            axis0: None,
+            last_rot: None,
             plane_u: Vec3::Y,
             plane_v: Vec3::Z,
             angle_last: 0.0,
@@ -542,6 +547,8 @@ mod tests {
             hit0_axis: 0.0,
             hit0_du: 0.0,
             hit0_dv: 0.0,
+            axis0: None,
+            last_rot: None,
             plane_u: u,
             plane_v: v,
             angle_last: 0.0,
@@ -613,6 +620,8 @@ mod tests {
             hit0_axis: 0.0,
             hit0_du: 0.0,
             hit0_dv: 0.0,
+            axis0: None,
+            last_rot: None,
             plane_u: Vec3::Y,
             plane_v: Vec3::Z,
             angle_last: 0.0,
@@ -658,6 +667,56 @@ mod tests {
     /// `before` в gizmo_drag_transforms не читается).
     fn test_drag_value(world: &World) -> crate::world::EntityValue {
         world.get_entity(EntitySlot::Object(0)).expect("объект демо-сцены")
+    }
+
+    /// 40d: кольцо у прожектора крутит ОСЬ КОНУСА — patch_spot_axis
+    /// переводит мировой вектор в локальные yaw/pitch, extract-ось
+    /// (transform · spot.dir) совпадает с целевой; композит не меняется.
+    #[test]
+    fn spot_ring_rotates_cone_axis() {
+        use crate::world::SpotParams;
+        let mut world = World::from_scene(&SceneData::demo());
+        world.lights[0].spot = Some(SpotParams::default()); // ось −Y (вниз)
+        let axis_before = world
+            .lights[0]
+            .transform
+            .transform_vector3(world.lights[0].spot.unwrap().dir());
+        assert!(axis_before.abs_diff_eq(Vec3::NEG_Y, 1e-4), "{:?}", axis_before);
+        // Кольцо RotX на +90°: −Y → −Z (конус смотрит по горизонту, −Z).
+        let w_new = glam::Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2)
+            * axis_before;
+        patch_spot_axis(&mut world, EntitySlot::Light(0), w_new);
+        let spot = world.lights[0].spot.expect("спот на месте");
+        let axis_after = world.lights[0].transform.transform_vector3(spot.dir());
+        assert!(
+            axis_after.abs_diff_eq(Vec3::NEG_Z, 1e-4),
+            "ось после драга {:?}",
+            axis_after
+        );
+        // Локальные углы согласованы: dir() ↔ sun_angles — обратимы.
+        let (yaw, pitch) = crate::world::sun_angles(Vec3::NEG_Z);
+        assert!((spot.yaw - yaw).abs() < 1e-3 && (spot.pitch - pitch).abs() < 1e-3);
+        // Композит света не тронут (матрицу кольцо не пишет).
+        assert_eq!(world.lights[0].local, Mat4::from_translation(world.lights[0].position()));
+        // Угол раствора/мягкость не сбросились (from_dir не используется).
+        assert!((spot.angle_deg - 30.0).abs() < 1e-5 && (spot.softness - 0.5).abs() < 1e-5);
+    }
+
+    /// 40d: политики ручек листьев — декаль вращается (rot в локали, формат
+    /// .ges 39b), эмиттер/частицы — перенос; масштаб у листьев нет.
+    #[test]
+    fn leaf_handle_policies() {
+        let world = World::from_scene(&SceneData::demo());
+        let decal = GizmoNode::Decal(0);
+        assert!(!decal.scale_allowed());
+        assert!(decal.rot_allowed(&world), "декаль вращается");
+        assert!(!GizmoNode::Emitter(0).rot_allowed(&world));
+        assert!(!GizmoNode::Particles(0).rot_allowed(&world));
+        // Прожектор (со спотом) — вращается, точечный — нет (40d).
+        let mut world2 = World::from_scene(&SceneData::demo());
+        world2.lights[0].spot = Some(crate::world::SpotParams::default());
+        assert!(GizmoNode::Light(0).rot_allowed(&world2));
+        assert!(!GizmoNode::Light(0).rot_allowed(&world));
     }
 
     /// Частицы (этап 17): спавн → правка параметров (push_particles со
@@ -2224,12 +2283,14 @@ mod tests {
     }
 
     /// Move-only типы гизмо: трансформ — чистый перенос, attach-сущности
-    /// скрывают гизмо вовсе.
+    /// скрывают гизмо вовсе. 40d: у декали появились кольца, у точечного
+    /// света демо-сцены (без спота) — по-прежнему перенос только.
     #[test]
     fn gizmo_move_only_nodes() {
         let mut world = World::from_scene(&SceneData::demo());
         let node = GizmoNode::Light(0);
-        assert!(node.move_only());
+        assert!(!node.scale_allowed());
+        assert!(!node.rot_allowed(&world), "точечный свет без спота — перенос");
         let t = node.world_transform(&world).expect("свет в демо");
         let (p, r, s) = decompose_trs(t);
         assert!(p.abs_diff_eq(world.lights[0].position(), 1e-5));
