@@ -1932,7 +1932,7 @@ mod pt_scene_tests {
         use crate::resources::{CLUSTER_LIST_CAP, CLUSTER_STRIDE};
         use crate::snapshot::LightSnapshot;
         let mut snap = snap_with_cube(Mat4::IDENTITY);
-        let proj = Mat4::perspective_rh(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
+        let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
         snap.camera.proj = proj;
         snap.camera.view_proj = proj;
         let light = |p: Vec3, r: f32| LightSnapshot {
