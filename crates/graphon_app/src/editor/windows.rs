@@ -104,21 +104,29 @@ pub(crate) fn floating_window_ui(
     open: bool,
     docked: bool,
     title: impl Into<egui::WidgetText>,
+    // Сохранённый прямоугольник из настроек (39e): перекрывает спек —
+    // раскладка переживает перезапуск. egui применит default_* только при
+    // первом открытии за сессию; дальше его собственное состояние.
+    saved_rect: Option<[f32; 4]>,
     body: impl FnOnce(&mut egui::Ui),
 ) -> FloatOutcome {
     if !(open && !docked) {
         return FloatOutcome { shown: None, open, pin_dock_clicked: false };
     }
+    let (saved_pos, saved_size) = match saved_rect {
+        Some([x, y, w, h]) if w > 1.0 && h > 1.0 => (Some([x, y]), Some([w, h])),
+        _ => (None, None),
+    };
     let mut shown_open = open;
     let mut window = egui::Window::new(title)
         .open(&mut shown_open)
         .collapsible(cfg.collapsible);
-    window = match cfg.win_size {
-        Some(size) => window.default_size(size),
+    window = match saved_size.or(cfg.win_size) {
+        Some(size) => window.default_size(egui::vec2(size[0], size[1])),
         None => window.default_width(cfg.win_width),
     };
-    if let Some(pos) = cfg.win_pos {
-        window = window.default_pos(pos);
+    if let Some(pos) = saved_pos.or(cfg.win_pos) {
+        window = window.default_pos(egui::pos2(pos[0], pos[1]));
     }
     let resp = window.show(ui, body);
     let shown = resp.map(|r| r.response.rect);
@@ -153,9 +161,13 @@ pub(crate) fn main_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut
 }
 
 pub(crate) fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let out = floating_window_ui(&MAIN_SPEC, ui, session.main_open, session.main_docked, WIN_MAIN, |ui| {
+    let saved = session.float_rect_of(WIN_MAIN);
+    let out = floating_window_ui(&MAIN_SPEC, ui, session.main_open, session.main_docked, WIN_MAIN, saved, |ui| {
         main_body_ui(ui, world, session)
     });
+    if let Some(rect) = out.shown {
+        session.capture_float_rect(WIN_MAIN, rect);
+    }
     session.main_open = out.open;
     if out.pin_dock_clicked {
         session.main_docked = true;
@@ -478,9 +490,13 @@ pub(crate) fn history_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &
 }
 
 pub(crate) fn history_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let out = floating_window_ui(&HISTORY_SPEC, ui, session.history_open, session.history_docked, WIN_HISTORY, |ui| {
+    let saved = session.float_rect_of(WIN_HISTORY);
+    let out = floating_window_ui(&HISTORY_SPEC, ui, session.history_open, session.history_docked, WIN_HISTORY, saved, |ui| {
         history_body_ui(ui, world, session)
     });
+    if let Some(rect) = out.shown {
+        session.capture_float_rect(WIN_HISTORY, rect);
+    }
     session.history_open = out.open;
     if out.pin_dock_clicked {
         session.history_docked = true;
@@ -537,9 +553,13 @@ pub(crate) fn anim_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut
 }
 
 pub(crate) fn anim_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let out = floating_window_ui(&ANIM_SPEC, ui, session.anim_open, session.anim_docked, WIN_ANIM, |ui| {
+    let saved = session.float_rect_of(WIN_ANIM);
+    let out = floating_window_ui(&ANIM_SPEC, ui, session.anim_open, session.anim_docked, WIN_ANIM, saved, |ui| {
         anim_body_ui(ui, world, session)
     });
+    if let Some(rect) = out.shown {
+        session.capture_float_rect(WIN_ANIM, rect);
+    }
     session.anim_open = out.open;
     if out.pin_dock_clicked {
         session.anim_docked = true;

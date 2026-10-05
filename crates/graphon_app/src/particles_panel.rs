@@ -40,9 +40,13 @@ pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
 
 /// Плавающее окно (этап 29) — из плавающей секции, после Areas.
 pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let out = crate::editor::floating_window_ui(&PARTICLES_SPEC, ui, session.particles_open, session.particles_docked, crate::editor::WIN_PARTICLES, |ui| {
+    let saved = session.float_rect_of(crate::editor::WIN_PARTICLES);
+    let out = crate::editor::floating_window_ui(&PARTICLES_SPEC, ui, session.particles_open, session.particles_docked, crate::editor::WIN_PARTICLES, saved, |ui| {
         body_ui(ui, world, session)
     });
+    if let Some(rect) = out.shown {
+        session.capture_float_rect(crate::editor::WIN_PARTICLES, rect);
+    }
     session.particles_open = out.open;
     if out.pin_dock_clicked {
         session.particles_docked = true;

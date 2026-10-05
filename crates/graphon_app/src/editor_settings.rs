@@ -10,6 +10,7 @@
 //! `GRAPHON_SETTINGS=off` выключает чтение и запись (детерминизм смоуков),
 //! `GRAPHON_SETTINGS=<путь>` подменяет файл (тесты).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,8 @@ impl Default for WindowPrefs {
 /// прикрепление окон к сторонам экрана, поиски, раскрытые деревья, фильтры
 /// типов. Позиции/размеры плавающих окон egui не сохраняются (egui
 /// persistence выключен) — только флаги.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+// Без Eq: float_rects (39e) несёт f32 — PartialEq достаточно.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct UiPrefs {
     /// Весь UI редактора показан (F1).
     #[serde(default = "default_true")]
@@ -107,6 +109,10 @@ pub struct UiPrefs {
     pub shader_editor_docked: bool,
     #[serde(default)]
     pub behavior_editor_docked: bool,
+    /// Прямоугольники [x, y, w, h] плавающих окон по заголовку (этап 39e):
+    /// раскладка панелей переживает перезапуск, как в Unity/UE.
+    #[serde(default)]
+    pub float_rects: BTreeMap<String, [f32; 4]>,
     /// Поиск и раскрытые узлы дерева «Иерархии» (сортированный список).
     #[serde(default)]
     pub outliner_search: String,
@@ -161,6 +167,7 @@ impl Default for UiPrefs {
             browser_search: String::new(),
             browser_expanded: Vec::new(),
             browser_filters: KindFilters::default(),
+            float_rects: BTreeMap::new(),
         }
     }
 }
@@ -468,6 +475,9 @@ mod tests {
         s.ui.main_docked = true;
         s.ui.anim_docked = true;
         s.ui.particles_docked = true;
+        // Раскладка плавающих окон (39e): позиции переживают раунд.
+        s.ui.float_rects
+            .insert("Анимация".into(), [320.0, 140.0, 480.0, 360.0]);
         s.ui.behavior_editor_docked = true;
         s.viewport.show_grid = false;
         s.viewport.grid_step = 0.5;

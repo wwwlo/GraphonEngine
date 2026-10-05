@@ -378,13 +378,24 @@ pub fn show(
     session.render_graph_panel.ensure_layout();
 
     let mut open = session.render_graph_open;
-    egui::Window::new("Конвейер (Ctrl+R)")
+    const RG_TITLE: &str = "Конвейер (Ctrl+R)";
+    let saved = session
+        .float_rect_of(RG_TITLE)
+        .and_then(|[x, y, w, h]| (w > 1.0 && h > 1.0).then_some((egui::pos2(x, y), egui::vec2(w, h))));
+    let mut win = egui::Window::new(RG_TITLE)
         .id(egui::Id::new("render_graph_window"))
-        .open(&mut open)
-        .default_size([1060.0, 680.0])
-        .show(ctx, |ui| {
-            panel_ui(ui, world, session, rt_preview);
-        });
+        .open(&mut open);
+    if let Some((pos, size)) = saved {
+        win = win.default_pos(pos).default_size(size);
+    } else {
+        win = win.default_size([1060.0, 680.0]);
+    }
+    let resp = win.show(ctx, |ui| {
+        panel_ui(ui, world, session, rt_preview);
+    });
+    if let Some(rect) = resp.map(|r| r.response.rect) {
+        session.capture_float_rect(RG_TITLE, rect);
+    }
     session.render_graph_open = open;
 }
 

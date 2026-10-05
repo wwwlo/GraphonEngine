@@ -895,9 +895,14 @@ pub fn browser_float_ui(
         return;
     }
     session.browser.ensure_listing();
-    let out = crate::editor::floating_window_ui(&BROWSER_SPEC, ui, session.browser.open, session.browser.docked, "Ассеты", |ui| {
+    const CB_TITLE: &str = "Ассеты";
+    let saved = session.float_rect_of(CB_TITLE);
+    let out = crate::editor::floating_window_ui(&BROWSER_SPEC, ui, session.browser.open, session.browser.docked, CB_TITLE, saved, |ui| {
         browser_body_ui(ui, world, session, previews)
     });
+    if let Some(rect) = out.shown {
+        session.capture_float_rect(CB_TITLE, rect);
+    }
     session.browser.open = out.open;
     if let Some(rect) = out.shown {
         browser_drop_zone_ui(ui, rect.top(), session);

@@ -574,6 +574,10 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
     } else {
         session.behavior_panel.ensure_loaded(&rel);
     }
+    // Заголовок/прямоугольник окна (39e) — ДО заёма panel.
+    let float_title =
+        (!docked).then(|| format!("{} — {}", crate::editor::WIN_BEHAVIOR, session.behavior_panel.name));
+    let saved = float_title.as_deref().and_then(|t| session.float_rects.get(t).copied());
     let panel = &mut session.behavior_panel;
 
     let mut open = session.behavior_editor_open;
@@ -581,6 +585,8 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
     let before = panel.model().to_geb_string().unwrap_or_default();
     let mut changed = false;
     let mut save_requested = false;
+    // Захват прямоугольника — отложенный (panel держит заём session).
+    let mut captured: Option<(String, egui::Rect)> = None;
 
     let buffers = collect_buffer_keys(world);
     let dock_rect = if docked {
@@ -588,14 +594,19 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
             body_ui(ui, panel, &mut changed, &mut save_requested, buffers.clone())
         })
     } else {
+        let title = float_title.clone().expect("проверено выше");
         let out = crate::editor::floating_window_ui(
             &BEHAVIOR_SPEC,
             ui,
             open,
             false,
-            format!("{} — {}", crate::editor::WIN_BEHAVIOR, panel.name),
+            title.clone(),
+            saved,
             |ui| body_ui(ui, panel, &mut changed, &mut save_requested, buffers.clone()),
         );
+        if let Some(rect) = out.shown {
+            captured = Some((title, rect));
+        }
         open = out.open;
         if out.pin_dock_clicked {
             session.behavior_editor_docked = true;
@@ -618,6 +629,9 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
         if before != after {
             session.push_behavior_graph(rel.clone(), before, after);
         }
+    }
+    if let Some((t, r)) = captured {
+        session.capture_float_rect(&t, r);
     }
     dock_rect
 }

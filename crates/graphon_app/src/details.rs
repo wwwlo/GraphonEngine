@@ -88,9 +88,13 @@ pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
 
 /// Плавающее окно «Параметры» (этап 29) — из плавающей секции, после Areas.
 pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let out = floating_window_ui(&DETAILS_SPEC, ui, session.details.open, session.details.docked, WIN_DETAILS, |ui| {
+    let saved = session.float_rect_of(WIN_DETAILS);
+    let out = floating_window_ui(&DETAILS_SPEC, ui, session.details.open, session.details.docked, WIN_DETAILS, saved, |ui| {
         body_ui(ui, world, session)
     });
+    if let Some(rect) = out.shown {
+        session.capture_float_rect(WIN_DETAILS, rect);
+    }
     session.details.open = out.open;
     if out.pin_dock_clicked {
         session.details.docked = true;

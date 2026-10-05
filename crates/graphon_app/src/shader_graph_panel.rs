@@ -992,6 +992,10 @@ fn show_core(
     } else {
         session.shader_panel.ensure_loaded(&rel);
     }
+    // Заголовок/прямоугольник окна (39e) — ДО заёма panel.
+    let float_title =
+        (!docked).then(|| format!("{} — {}", crate::editor::WIN_SHADER_GRAPH, session.shader_panel.name));
+    let saved = float_title.as_deref().and_then(|t| session.float_rects.get(t).copied());
     let panel = &mut session.shader_panel;
 
     let mut open = session.shader_editor_open;
@@ -999,20 +1003,27 @@ fn show_core(
     let before = panel.model().to_gsg_string().unwrap_or_default();
     let mut changed = false;
     let mut save_requested = false;
+    // Захват прямоугольника — отложенный (panel держит заём session).
+    let mut captured: Option<(String, egui::Rect)> = None;
 
     let dock_rect = if docked {
         crate::editor::docked_window_ui(&SHADER_SPEC, ui, true, true, |ui| {
             body_ui(ui, world, panel, &mut changed, &mut save_requested)
         })
     } else {
+        let title = float_title.clone().expect("проверено выше");
         let out = crate::editor::floating_window_ui(
             &SHADER_SPEC,
             ui,
             open,
             false,
-            format!("{} — {}", crate::editor::WIN_SHADER_GRAPH, panel.name),
+            title.clone(),
+            saved,
             |ui| body_ui(ui, world, panel, &mut changed, &mut save_requested),
         );
+        if let Some(rect) = out.shown {
+            captured = Some((title, rect));
+        }
         open = out.open;
         if out.pin_dock_clicked {
             session.shader_editor_docked = true;
@@ -1041,6 +1052,9 @@ fn show_core(
     if changed && open {
         let after = panel.model().to_gsg_string().unwrap_or_default();
         session.push_shader_graph(rel.clone(), before, after);
+    }
+    if let Some((t, r)) = captured {
+        session.capture_float_rect(&t, r);
     }
     dock_rect
 }
@@ -1105,7 +1119,8 @@ fn show_instance_core(
             )
         })
     } else {
-        let out = crate::editor::floating_window_ui(&SHADER_SPEC, ui, open, false, title, |ui| {
+        let saved = session.float_rects.get(&title).copied();
+        let out = crate::editor::floating_window_ui(&SHADER_SPEC, ui, open, false, title.clone(), saved, |ui| {
             instance_body_ui(
                 ui,
                 world,
@@ -1645,6 +1660,7 @@ mod smoke_layout {
                     true,
                     false,
                     "Шейдер-граф",
+                    None,
                     |ui| {
                         body_ui(
                             ui,

@@ -84,6 +84,7 @@ pub(crate) fn test_session() -> EditorSession {
         selected_particles: None,
         selected_decal: None,
         selected_world: false,
+        float_rects: std::collections::BTreeMap::new(),
         icon_hits: Vec::new(),
         load_error: None,
         load_warnings: Vec::new(),
@@ -396,6 +397,9 @@ mod tests {
         s.anim_docked = true;
         s.particles_docked = true;
         s.behavior_editor_docked = true;
+        // Раскладка плавающих окон (39e).
+        s.float_rects
+            .insert("История".into(), [200.0, 100.0, 420.0, 300.0]);
         s.show_grid = false;
         s.grid_step = 2.0;
         s.show_icon_labels = true;

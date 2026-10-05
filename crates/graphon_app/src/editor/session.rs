@@ -137,6 +137,10 @@ pub struct EditorSession {
     pub history_open: bool,
     /// Плавающее окно «Анимация» показано (иконка справа).
     pub anim_open: bool,
+    /// Прямоугольники плавающих окон по заголовку (этап 39e): захват из
+    /// FloatOutcome.shown каждый кадр; применение — default_pos/default_size
+    /// при первом открытии за сессию (egui-состояние приоритетнее).
+    pub float_rects: std::collections::BTreeMap<String, [f32; 4]>,
     /// Прикрепление окон к сторонам экрана (этап 29): true — док-панель
     /// своей стороны, false — плавающее окно. Пары к `*_open` выше.
     pub main_docked: bool,
@@ -271,6 +275,19 @@ impl EditorSession {
         self.selected_particles = None;
         self.selected_decal = None;
         self.selected_world = false;
+    }
+
+    /// Сохранённый прямоугольник плавающего окна [x, y, w, h] (39e).
+    pub fn float_rect_of(&self, title: &str) -> Option<[f32; 4]> {
+        self.float_rects.get(title).copied()
+    }
+
+    /// Захват прямоугольника показанного плавающего окна (39e).
+    pub(crate) fn capture_float_rect(&mut self, title: &str, rect: egui::Rect) {
+        self.float_rects.insert(
+            title.to_string(),
+            [rect.left(), rect.top(), rect.width(), rect.height()],
+        );
     }
 
     /// Выбор узла «Мир» (этап 39): якорь на глобальные настройки сцены.
@@ -490,6 +507,7 @@ impl EditorSession {
             browser_search: self.browser.search_str().to_string(),
             browser_expanded: self.browser.expanded_vec(),
             browser_filters: self.browser.filters,
+            float_rects: self.float_rects.clone(),
         }
     }
 
@@ -531,6 +549,8 @@ impl EditorSession {
         self.main_docked = ui.main_docked;
         self.history_docked = ui.history_docked;
         self.anim_docked = ui.anim_docked;
+        // Раскладка плавающих окон (39e): как док-флаги — без env-гейта.
+        self.float_rects = ui.float_rects.clone();
         if !panel_env {
             self.browser.open = ui.browser_open;
             self.browser.docked = ui.browser_docked;

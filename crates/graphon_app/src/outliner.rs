@@ -200,9 +200,13 @@ pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
 
 /// Плавающее окно «Иерархия» (этап 29) — из плавающей секции, после Areas.
 pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let out = crate::editor::floating_window_ui(&OUTLINER_SPEC, ui, session.outliner.open, session.outliner.docked, WIN_OUTLINER, |ui| {
+    let saved = session.float_rect_of(WIN_OUTLINER);
+    let out = crate::editor::floating_window_ui(&OUTLINER_SPEC, ui, session.outliner.open, session.outliner.docked, WIN_OUTLINER, saved, |ui| {
         body_ui(ui, world, session)
     });
+    if let Some(rect) = out.shown {
+        session.capture_float_rect(WIN_OUTLINER, rect);
+    }
     session.outliner.open = out.open;
     if out.pin_dock_clicked {
         session.outliner.docked = true;

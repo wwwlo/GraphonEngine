@@ -77,6 +77,7 @@ impl EditorUi {
                 selected_particles: None,
                 selected_decal: None,
                 selected_world: false,
+                float_rects: std::collections::BTreeMap::new(),
                 icon_hits: Vec::new(),
                 extra_selected: Vec::new(),
                 copied: Vec::new(),
