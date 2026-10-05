@@ -691,24 +691,50 @@ impl App {
             pfar,
         );
         let selected = probe.hit.then_some(probe.object_index);
+        // Листья иерархии (40e): мимо мешей — сфера по композит-центру
+        // света/эмиттера/частиц/декали с экранным радиусом значка.
+        let leaf = if probe.hit {
+            None
+        } else {
+            let (ro, rd) = self
+                .world
+                .screen_ray(click, (size.width, size.height), pfov, pnear, pfar);
+            self.world
+                .pick_leaf(ro, rd, size.height as f32, pfov)
+                .map(|(_, slot)| slot)
+        };
         if let Some(editor) = &mut self.editor {
             if self.mods.shift_key() {
                 if let Some(i) = selected {
                     editor.session.toggle_extra(&self.world, i);
+                } else if let Some(slot) = leaf {
+                    let id = self.world.get_entity(slot).map(|v| v.id());
+                    if let Some(id) = id {
+                        editor.session.toggle_extra_id(&self.world, id);
+                    }
                 }
             } else {
                 // Якорь один (этап 26): клик по мешу снимает значковые
                 // выделения; мультиселект не трогается.
                 editor.session.clear_entity_selection();
-                editor.session.selected = selected;
-                if selected.is_none() {
+                if let Some(slot) = leaf {
+                    editor.session.select_entity_slot(slot);
+                } else {
+                    editor.session.selected = selected;
+                }
+                if selected.is_none() && leaf.is_none() {
                     editor.session.extra_selected.clear();
                 }
             }
         }
-        match selected {
-            Some(i) => log::info!("выбран [{}] {}", i, self.world.instances[i].name),
-            None => log::info!("выделение снято (клик мимо геометрии)"),
+        if let Some(slot) = leaf {
+            let name = self.world.entity_name(slot);
+            log::info!("выбран лист: {name}");
+        } else {
+            match selected {
+                Some(i) => log::info!("выбран [{}] {}", i, self.world.instances[i].name),
+                None => log::info!("выделение снято (клик мимо геометрии)"),
+            }
         }
     }
 }

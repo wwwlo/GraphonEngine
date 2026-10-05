@@ -372,6 +372,8 @@ impl EditorSession {
 
     /// Слот сущности по стабильному id: поиск по всем пулам. id глобально
     /// уникальны (этап 14a) — тегирование не нужно.
+    /// Слот сущности по стабильному id — все семь пулов (40e: листья 39c
+    /// стали полноценными сущностями выбора: shift-клик, рамка, якорь).
     pub(crate) fn entity_slot_of_id(world: &World, id: u64) -> Option<EntitySlot> {
         if let Some(i) = world.instances.iter().position(|o| o.id == id) {
             return Some(EntitySlot::Object(i));
@@ -379,18 +381,25 @@ impl EditorSession {
         if let Some(i) = world.groups.iter().position(|g| g.id == id) {
             return Some(EntitySlot::Group(i));
         }
-        world.cameras.iter().position(|c| c.id == id).map(EntitySlot::Camera)
+        if let Some(i) = world.cameras.iter().position(|c| c.id == id) {
+            return Some(EntitySlot::Camera(i));
+        }
+        if let Some(i) = world.lights.iter().position(|l| l.id == id) {
+            return Some(EntitySlot::Light(i));
+        }
+        if let Some(i) = world.emitters.iter().position(|e| e.id == id) {
+            return Some(EntitySlot::Emitter(i));
+        }
+        if let Some(i) = world.particles.iter().position(|p| p.id == id) {
+            return Some(EntitySlot::Particles(i));
+        }
+        world.decals.iter().position(|d| d.id == id).map(EntitySlot::Decal)
     }
 
-    /// id якоря (объект/пустышка/камера) — для toggle и box-select.
+    /// id якоря любого из семи типов — для toggle и box-select.
     pub(crate) fn anchor_id(&self, world: &World) -> Option<u64> {
-        if let Some(i) = self.selected {
-            return world.instances.get(i).map(|o| o.id);
-        }
-        if let Some(i) = self.selected_group {
-            return world.groups.get(i).map(|g| g.id);
-        }
-        self.selected_camera.and_then(|i| world.cameras.get(i).map(|c| c.id))
+        self.anchor_slot(world)
+            .and_then(|slot| world.get_entity(slot).map(|v| v.id()))
     }
 
     /// Слоты всех выделенных сущностей (этап 25a): якорь любого типа +

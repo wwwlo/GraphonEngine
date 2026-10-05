@@ -65,6 +65,19 @@ impl EditorSession {
         for c in &world.cameras {
             test(c.transform.w_axis.truncate(), 0.0, c.id, &mut hits);
         }
+        // Листья иерархии (40e): рамка ловит по проекции композит-центра.
+        for l in &world.lights {
+            test(l.transform.w_axis.truncate(), 0.0, l.id, &mut hits);
+        }
+        for e in &world.emitters {
+            test(e.transform.w_axis.truncate(), 0.0, e.id, &mut hits);
+        }
+        for pr in &world.particles {
+            test(pr.transform.w_axis.truncate(), 0.0, pr.id, &mut hits);
+        }
+        for d in &world.decals {
+            test(d.snapshot.model.w_axis.truncate(), 0.0, d.id, &mut hits);
+        }
         hits.sort_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal));
         if add {
             let anchor = self.anchor_id(world);

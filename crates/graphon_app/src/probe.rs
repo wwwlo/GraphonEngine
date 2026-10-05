@@ -10,7 +10,7 @@
 
 use glam::{Vec3, vec2, vec3};
 
-use super::world::World;
+use super::world::{EntitySlot, World};
 
 /// Результат пробы: одна точка во всех пространствах рендер-конвейера.
 pub struct CoordProbe {
@@ -96,6 +96,52 @@ impl World {
             screen: ((clip.x + 1.0) * 0.5 * w, (1.0 - clip.y) * 0.5 * h),
             clip,
         }
+    }
+
+    /// Ближайшее пересечение луча с ЛИСТЬЯМИ иерархии (40e): свет,
+    /// эмиттер звука, партиклы, декаль — сфера по композит-центру.
+    /// Радиус константный НА ЭКРАНЕ (как значок 15pt + slop 3px): мировой
+    /// радиус растёт с дистанцией попадания — r = 36·d·tan(fov/2)/h.
+    /// Возвращает (t вдоль луча, слот) — t сравним с [`World::pick`].
+    pub fn pick_leaf(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        screen_h: f32,
+        fov_deg: f32,
+    ) -> Option<(f32, EntitySlot)> {
+        let tan_half = (fov_deg * 0.5).to_radians().tan();
+        let px_to_world = |d: f32| 36.0 * d.max(0.1) * tan_half / screen_h.max(1.0);
+        let mut best: Option<(f32, EntitySlot)> = None;
+        let mut test = |center: Vec3, slot: EntitySlot, best: &mut Option<(f32, EntitySlot)>| {
+            let oc = center - origin;
+            let proj = oc.dot(dir);
+            if proj <= 0.0 {
+                return; // лист за спиной
+            }
+            let r = px_to_world(proj);
+            let perp2 = oc.length_squared() - proj * proj;
+            if perp2 > r * r {
+                return;
+            }
+            let t = proj - (r * r - perp2).max(0.0).sqrt();
+            if best.is_none_or(|(bt, _)| t < bt) {
+                *best = Some((t, slot));
+            }
+        };
+        for (i, l) in self.lights.iter().enumerate() {
+            test(l.transform.w_axis.truncate(), EntitySlot::Light(i), &mut best);
+        }
+        for (i, e) in self.emitters.iter().enumerate() {
+            test(e.transform.w_axis.truncate(), EntitySlot::Emitter(i), &mut best);
+        }
+        for (i, p) in self.particles.iter().enumerate() {
+            test(p.transform.w_axis.truncate(), EntitySlot::Particles(i), &mut best);
+        }
+        for (i, d) in self.decals.iter().enumerate() {
+            test(d.snapshot.model.w_axis.truncate(), EntitySlot::Decal(i), &mut best);
+        }
+        best
     }
 
     /// Ближайшее пересечение луча с инстансами: bounding-сфера отсекает

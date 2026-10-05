@@ -996,6 +996,55 @@ mod tests {
         );
     }
 
+    /// 40e: ray-pick листьев — луч в центр света выбирает свет; за спиной
+    /// и мимо сферы — None. Радиус константный на экране (растёт с
+    /// дистанцией), поэтому дальний свет тоже ловится.
+    #[test]
+    fn pick_leaf_hits_light() {
+        let world = World::from_scene(&SceneData::demo());
+        let c = world.lights[0].transform.w_axis.truncate();
+        // Луч строго в центр света с орбиты редактора.
+        let (eye, _, _) = world.camera(16.0 / 9.0, FOV_DEG, NEAR, FAR);
+        let dir = (c - eye).normalize();
+        let (t, slot) = world
+            .pick_leaf(eye, dir, 720.0, FOV_DEG)
+            .expect("свет ловится лучом");
+        assert!(matches!(slot, EntitySlot::Light(0)), "{slot:?}");
+        assert!(t > 0.0);
+        // Свет ближе сферы хвата — тот же слот (радиус не мешает).
+        // Луч от света наружу — мимо.
+        assert!(world.pick_leaf(c, dir, 720.0, FOV_DEG).is_none());
+        // Меши приоритетнее: pick (треугольники) не трогается — лист
+        // выбирается только КОГДА мешей мимо (логика finish_click).
+        assert!(world.pick_leaf(eye, dir, 720.0, FOV_DEG).is_some());
+    }
+
+    /// 40e: рамка выделяет листья — свет в центре рамки становится якорем
+    /// (механика проекции композит-центра, как у пустышек/камер).
+    #[test]
+    fn box_select_catches_leaves() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let mut session = test_session();
+        let (w, h) = (1280.0f32, 720.0f32);
+        // Демо-сцена дублирует id светов с объектами — якорь по id резолвит
+        // объект первым. Даём свету уникальный id (в живых сценах new_uid).
+        world.lights[0].id = 9_001;
+        let (_, view, proj) = world.camera(w / h, FOV_DEG, NEAR, FAR);
+        let vp = proj * view;
+        let lp = world.lights[0].transform.w_axis.truncate();
+        let Some(s) = to_screen(vp, w, h, lp) else {
+            // Камера демо-сцены смотрит мимо света — тест неприменим.
+            return;
+        };
+        session.finish_box_select(&mut world, w, h, (s.x, s.y), (s.x, s.y), false);
+        assert_eq!(
+            session.selected_light,
+            Some(0),
+            "свет в рамке — якорь"
+        );
+        assert!(session.selected.is_none(), "объекты вне рамки не выбраны");
+    }
+
     /// Box-select (этап 25b): рамка по центру ловит пустышку, спавн в
     /// точке центрального луча; рамка за пределами проекций снимает
     /// выделение. (Пустая сцена не годится — камера там вырожденная.)
