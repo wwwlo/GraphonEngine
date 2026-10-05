@@ -1,8 +1,12 @@
 // Deferred-освещение: фуллскрин-пасс, аддитивно копит свет в LightBuffer
 // (где уже лежит emissive из GBuffer-пасса — приём Flax).
-// Фаза 1: направленный + цикл до 8 точечных; кластеризация — фаза 3.
+// Фаза 1: направленный + цикл до 8 точечных; кластеризация — фаза 3,
+// с 38b — индексированные списки (счётчик + индексы огней на кластер,
+// зеркалят CLUSTER_STRIDE в resources.rs / build_light_clusters в stage.rs).
 
 #import "common.wgsl"
+
+const CLUSTER_STRIDE: u32 = 17u; // 1 + CLUSTER_LIST_CAP (resources.rs)
 
 @group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
 @group(0) @binding(2) var<storage, read> light_clusters: array<u32>;
@@ -93,12 +97,10 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
         let slice = i32(nd * 16.0);
         let cx = min(i32(in.uv.x * 16.0), 15);
         let cy = min(i32(in.uv.y * 16.0), 15);
-        let bits = light_clusters[(slice * 16 + cy) * 16 + cx];
-        for (var j = 0u; j < 32u; j++) {
-            if ((bits & (1u << j)) == 0u) {
-                continue;
-            }
-            let pl = point_lights[j];
+        let cluster = u32((slice * 16 + cy) * 16 + cx) * CLUSTER_STRIDE;
+        let n_lights = light_clusters[cluster];
+        for (var j = 0u; j < n_lights; j++) {
+            let pl = point_lights[light_clusters[cluster + 1u + j]];
             let to_light = pl.pos_radius.xyz - world;
             let dist = length(to_light);
             if (dist < pl.pos_radius.w && dot(n, to_light / max(dist, 1e-5)) > 0.0) {
@@ -140,19 +142,18 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
         }
 
         // Точечные света через кластеры (фаза 3, приём Bevy): пиксель шейдит
-        // только огни своего кластера 16×16×16 (битовая маска до 32).
+        // только огни своего кластера 16×16×16 (с 38b — индексированные
+        // списки: счётчик + индексы, без перебора 32 бит).
         let dist_frag = linear_depth(depth);
         let nd = clamp((dist_frag - frame.misc.x) / (frame.misc.y - frame.misc.x), 0.0, 0.9999);
         let slice = i32(nd * 16.0);
         let cx = min(i32(in.uv.x * 16.0), 15);
         let cy = min(i32(in.uv.y * 16.0), 15);
-        let bits = light_clusters[(slice * 16 + cy) * 16 + cx];
+        let cluster = u32((slice * 16 + cy) * 16 + cx) * CLUSTER_STRIDE;
+        let n_lights = light_clusters[cluster];
 
-        for (var j = 0u; j < 32u; j++) {
-            if ((bits & (1u << j)) == 0u) {
-                continue;
-            }
-            let pl = point_lights[j];
+        for (var j = 0u; j < n_lights; j++) {
+            let pl = point_lights[light_clusters[cluster + 1u + j]];
             let to_light = pl.pos_radius.xyz - world;
             let dist = length(to_light);
             let r = pl.pos_radius.w;

@@ -14,8 +14,8 @@ use crate::bvh::{self, Aabb};
 use crate::csm::fit_cascades;
 use crate::mesh::{MeshId, MeshLibrary};
 use crate::resources::{
-    self, cull_header_args_words, CLUSTER_SLICES, CLUSTER_TILES, CULL_ARGS_BASE, CULL_ARGS_STRIDE,
-    FrameResources,
+    self, cull_header_args_words, CLUSTER_LIST_CAP, CLUSTER_SLICES, CLUSTER_STRIDE, CLUSTER_TILES,
+    CULL_ARGS_BASE, CULL_ARGS_STRIDE, FrameResources,
 };
 use crate::debug_view::DebugView;
 use crate::snapshot::{MAX_INSTANCES, MAX_POINT_LIGHTS, InstanceSnapshot, RenderSnapshot};
@@ -558,14 +558,18 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     v
 }
 
-/// Сетка кластеров: bit j кластера = «огень №j светит сюда».
-/// Консервативно: AABB проекции светящейся сферы × слайсы по дистанции.
+/// Сетка кластеров света (фаза 3, приём Bevy): на кластер слово-счётчик и
+/// до [`crate::resources::CLUSTER_LIST_CAP`] индексов огней (38b —
+/// индексированные списки вместо битовых масок: шейдер перебирает только
+/// свои огни). Консервативно: AABB проекции светящейся сферы × слайсы по
+/// дистанции. Переполнение капится ёмкостью списка.
 fn build_light_clusters(
     snapshot: &RenderSnapshot,
     aspect: f32,
     tan_half_fov: f32,
 ) -> Vec<u32> {
-    let mut clusters = vec![0u32; (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES) as usize];
+    let mut clusters =
+        vec![0u32; (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * CLUSTER_STRIDE) as usize];
     let cam = &snapshot.camera;
     let near = cam.near;
     let far = cam.far;
@@ -600,12 +604,16 @@ fn build_light_clusters(
         let s0 = ((nd - nd_r) * CLUSTER_SLICES as f32).floor().clamp(0.0, 15.0) as u32;
         let s1 = ((nd + nd_r) * CLUSTER_SLICES as f32).ceil().clamp(0.0, 15.0) as u32;
 
-        let bit = 1u32 << i;
         for s in s0..=s1 {
             for y in y0..=y1 {
                 for x in x0..=x1 {
-                    let idx = ((s * CLUSTER_TILES + y) * CLUSTER_TILES + x) as usize;
-                    clusters[idx] |= bit;
+                    let base =
+                        ((s * CLUSTER_TILES + y) * CLUSTER_TILES + x) as usize * CLUSTER_STRIDE as usize;
+                    let count = clusters[base];
+                    if count < CLUSTER_LIST_CAP {
+                        clusters[base] = count + 1;
+                        clusters[base + 1 + count as usize] = i as u32;
+                    }
                 }
             }
         }
@@ -1805,6 +1813,63 @@ mod pt_scene_tests {
             super::pt_scene_key(&b, false),
             "без temporal: правка сцены обязана сбросить накопитель"
         );
+    }
+
+    /// Кластеры света (38b): индексированные списки — счётчик + индексы
+    /// огней; огонь за far-планом не попадает ни в один кластер;
+    /// переполнение капится ёмкостью списка.
+    #[test]
+    fn light_clusters_build_indexed_lists() {
+        use crate::resources::{CLUSTER_LIST_CAP, CLUSTER_STRIDE};
+        use crate::snapshot::LightSnapshot;
+        let mut snap = snap_with_cube(Mat4::IDENTITY);
+        let proj = Mat4::perspective_rh(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
+        snap.camera.proj = proj;
+        snap.camera.view_proj = proj;
+        let light = |p: Vec3, r: f32| LightSnapshot {
+            position: p,
+            color: Vec3::ONE,
+            radius: r,
+            spot: None,
+            cast_shadows: true,
+        };
+        // Два огня у центра экрана с близкой глубиной + один за far-планом.
+        snap.lights = vec![
+            light(Vec3::new(0.0, 0.0, -10.0), 1.0),
+            light(Vec3::new(0.0, 0.0, -10.5), 1.0),
+            light(Vec3::new(0.0, 0.0, -200.0), 1.0),
+        ];
+        let clusters =
+            super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let cell = |clusters: &[u32], s: u32, x: u32, y: u32| -> (u32, Vec<u32>) {
+            let base = ((s * 16 + y) * 16 + x) as usize * CLUSTER_STRIDE as usize;
+            let count = clusters[base];
+            (count, clusters[base + 1..base + 1 + count as usize].to_vec())
+        };
+        // Слайс огня: nd = (10 − 0.1)/(100 − 0.1) ≈ 0.099 → слайсы 1..2.
+        let (count, list) = cell(&clusters, 1, 8, 8);
+        assert_eq!(count, 2, "оба огня в центральном кластере: {list:?}");
+        assert!(list.contains(&0) && list.contains(&1), "индексы обоих огней: {list:?}");
+        // Огонь за far-планом (индекс 2) не встречается ни в одном списке.
+        for c in 0..(16 * 16 * 16) as usize {
+            let base = c * CLUSTER_STRIDE as usize;
+            let n = clusters[base] as usize;
+            for k in 0..n {
+                assert!(
+                    clusters[base + 1 + k] < 2,
+                    "огонь за far-планом попал в кластер {c}"
+                );
+            }
+        }
+        // Переполнение: 17 огней в одной точке — счётчик капится 16,
+        // раскладка не ломается (все записи в границах stride).
+        snap.lights = (0..17)
+            .map(|i| light(Vec3::new(0.0, 0.0, -10.0 - i as f32 * 0.001), 0.1))
+            .collect();
+        let clusters =
+            super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let (count, list) = cell(&clusters, 1, 8, 8);
+        assert_eq!(count, CLUSTER_LIST_CAP, "переполнение капится ёмкостью: {list:?}");
     }
 
     /// Поле pt_temporal в uniform: temporal вкл → кап истории и пороги из

@@ -42,8 +42,13 @@ pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32
 /// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
 pub const CLUSTER_TILES: u32 = 16;
 pub const CLUSTER_SLICES: u32 = 16;
-/// Битмаски кластеров: u32 на кластер (до 32 огней).
-pub const CLUSTER_BUFFER_SIZE: u64 = (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * 4) as u64;
+/// Индексированные списки кластеров (38b, вместо битмасок): на кластер
+/// слово-счётчик + до 16 индексов огней. Перебор 32 бит на пиксель заменён
+/// циклом по своим огням; скрытый лимит «32 огня на кластер» капится 16.
+pub const CLUSTER_LIST_CAP: u32 = 16;
+pub const CLUSTER_STRIDE: u32 = 1 + CLUSTER_LIST_CAP;
+pub const CLUSTER_BUFFER_SIZE: u64 =
+    (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * CLUSTER_STRIDE * 4) as u64;
 /// Прокси сцены для GI-фолбэка: заголовок + сферы + OBB + узлы BVH (фаза 5).
 /// Буфер растёт динамически — см. `ensure_gi_proxy_capacity`.
 pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
