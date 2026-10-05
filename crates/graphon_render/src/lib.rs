@@ -36,6 +36,7 @@ pub mod passes {
     pub mod pathtrace;
     pub mod post;
     pub mod shadow;
+    pub mod shadow_cull;
     pub mod shadow_taa;
     pub mod sky;
     pub mod gtao;
@@ -75,6 +76,7 @@ mod tests {
             names,
             vec![
                 "gpu_cull",
+                "shadow_cull",
                 "shadow_csm",
                 "depth_prepass",
                 "gbuffer",

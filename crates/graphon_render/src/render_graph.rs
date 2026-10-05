@@ -174,6 +174,7 @@ pub fn format_color(format: &str) -> [f32; 3] {
 fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
     match name {
         "gpu_cull" => ("Куллинг (GPU)", PassCategory::Geometry),
+        "shadow_cull" => ("Куллинг кастеров теней", PassCategory::Shadows),
         "shadow_csm" => ("Тени CSM", PassCategory::Shadows),
         "depth_prepass" => ("Depth prepass", PassCategory::Geometry),
         "gbuffer" => ("GBuffer", PassCategory::Geometry),
@@ -235,6 +236,7 @@ fn build_topology() -> Topology {
         ResourceNode { id: "velocity", title: "Velocity", format: "RG16F", size_hint: "внутр", internal: false },
         ResourceNode { id: "mask", title: "Material Mask", format: "R32U", size_hint: "внутр", internal: false },
         ResourceNode { id: "cull_list", title: "Списки видимого (кулл)", format: "storage", size_hint: "буфер", internal: false },
+        ResourceNode { id: "shadow_cull_buffer", title: "Списки кастеров теней (38c)", format: "storage+indirect", size_hint: "буфер", internal: false },
         ResourceNode { id: "depth_pyramid", title: "Пирамида глубины", format: "R32F", size_hint: "мипы", internal: false },
         ResourceNode { id: "ao_chain", title: "GTAO: интеграл+денойз", format: "R8", size_hint: "внутр", internal: true },
         ResourceNode { id: "sg_chain", title: "SG15: стек compute-графов", format: "RGBA16F", size_hint: "внутр", internal: true },
@@ -269,6 +271,10 @@ fn build_topology() -> Topology {
     // Кулл формирует списки видимого и indirect-аргументы (буфер) — их
     // читают все indirect-дро геометрии.
     w(&mut topo, "gpu_cull", "cull_list");
+    // Кастер-списки (38c): shadow_cull пишет буфер — теневые пассы читают
+    // (indirect-аргументы) и берут из него инстансы (динамический offset).
+    w(&mut topo, "shadow_cull", "shadow_cull_buffer");
+    r(&mut topo, "shadow_csm", "shadow_cull_buffer", EdgeKind::SameFrame);
     w(&mut topo, "shadow_csm", "shadow_atlas");
     w(&mut topo, "gbuffer", "light_buffer");
     for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "velocity", "mask"] {

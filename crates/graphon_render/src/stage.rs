@@ -101,6 +101,8 @@ pub struct Stage {
 pub fn default_stages() -> Vec<Stage> {
     vec![
         Stage { name: "gpu_cull", run: crate::passes::cull::run },
+        // Отсев кастеров теней (38c): до теневых пассов — списки кастеров.
+        Stage { name: "shadow_cull", run: crate::passes::shadow_cull::run },
         Stage { name: "shadow_csm", run: crate::passes::shadow::run },
         Stage { name: "depth_prepass", run: crate::passes::gbuffer::run_depth_prepass },
         Stage { name: "gbuffer", run: crate::passes::gbuffer::run },
@@ -1034,7 +1036,7 @@ impl Renderer {
             csm,
         );
         self.upload_scene_assets(device, queue, snapshot, aspect);
-        self.write_cull_and_graph_data(device, queue, snapshot);
+        self.write_cull_and_graph_data(device, queue, snapshot, csm);
 
         // Декали и матрицы каскадов — финальные uniform'ы кадра.
         for (i, decal) in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS).enumerate() {
@@ -1302,6 +1304,7 @@ impl Renderer {
         device: &Device,
         queue: &Queue,
         snapshot: &RenderSnapshot,
+        csm: &[crate::csm::Cascade],
     ) {
         // Cull-буфер: заголовок (mesh_count) + indirect-аргументы каждый
         // кадр — indexCount статичен, instanceCount = 0 (обнуление счётчиков
@@ -1482,6 +1485,33 @@ impl Renderer {
             queue.write_buffer(self.resources.shadow_mesh_ids(), 0, cluster_bytes(&ids));
             self.shadow_ids_written = mesh_count;
         }
+
+        // Отсев кастеров теней (38c): VP объёмов + заголовок + indirect-
+        // аргументы shadow_cull-буфера. Списки и instanceCount пишет
+        // cs_shadow_cull (обнуление счётчиков — здесь, как у cull-буфера).
+        // Объёмы — каскады CSM; 38d добавит грани точечных источников.
+        self.resources.ensure_shadow_cull_capacity(device, mesh_count as u64);
+        let volumes = csm.len().min(resources::MAX_SHADOW_VOLUMES as usize);
+        let mut vps = vec![0.0f32; (resources::MAX_SHADOW_VOLUMES * 16) as usize];
+        for (v, c) in csm.iter().take(volumes).enumerate() {
+            vps[v * 16..v * 16 + 16].copy_from_slice(&c.view_proj.to_cols_array());
+        }
+        queue.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
+        let mut shadow_args = vec![0u32; (resources::SHADOW_CULL_ARGS_BASE
+            + resources::MAX_SHADOW_VOLUMES * mesh_count as u64 * resources::CULL_ARGS_STRIDE)
+            as usize];
+        shadow_args[0] = volumes as u32;
+        shadow_args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
+        shadow_args[2] = mesh_count as u32;
+        for v in 0..volumes {
+            for m in 0..mesh_count {
+                let slot = (resources::SHADOW_CULL_ARGS_BASE
+                    + (v as u64 * mesh_count as u64 + m as u64) * resources::CULL_ARGS_STRIDE)
+                    as usize;
+                shadow_args[slot] = snapshot.meshes.asset(MeshId(m as u32)).index_count();
+            }
+        }
+        queue.write_buffer(self.resources.shadow_cull_buffer(), 0, cluster_bytes(&shadow_args));
     }
 
     /// Кодирование стадий кадра (self.stages) в командный буфер.

@@ -7,7 +7,7 @@
 use super::gbuffer_spec;
 use super::{
     DECAL_UNIFORM_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE, INSTANCE_RECORD_SIZE,
-    LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_VP_SIZE,
+    LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_LIST_CAP, SHADOW_VP_SIZE,
 };
 use wgpu::{
     BindGroupLayoutEntry, BindingType, BufferBindingType, BufferSize, SamplerBindingType,
@@ -322,6 +322,55 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: true,
                 min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        // Список кастеров (объём, меш) (38c, динамический оффсет):
+        // vs_shadow берёт инстанс косвенно — cs_shadow_cull отобрал его
+        // по фрустуму объёма и флагу cast_shadows (38a).
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(SHADOW_LIST_CAP * 4),
+            },
+            count: None,
+        },
+    ]
+}
+/// `bgl shadow cull` — compute-куллер кастеров (38c): инстансы, буфер
+/// списков/аргументов (атомарная запись), uniform VP теневых объёмов.
+pub(super) fn bgl_shadow_cull_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(INSTANCE_RECORD_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(crate::resources::MAX_SHADOW_VOLUMES * 64),
             },
             count: None,
         },
@@ -1256,6 +1305,7 @@ mod tests {
             "bgl_geometry_sg" => bgl_geometry_sg_entries(),
             "bgl_cull_compute" => bgl_cull_compute_entries(),
             "bgl_shadow_vp" => bgl_shadow_vp_entries(),
+            "bgl_shadow_cull" => bgl_shadow_cull_entries(),
             "bgl_light" => bgl_light_entries(),
             "bgl_sky" => bgl_sky_entries(),
             "bgl_composite" => bgl_composite_entries(),
@@ -1302,7 +1352,8 @@ mod tests {
         ("bgl_geometry", 3),
         ("bgl_geometry_sg", 6),
         ("bgl_cull_compute", 2),
-        ("bgl_shadow_vp", 2),
+        ("bgl_shadow_vp", 3),
+        ("bgl_shadow_cull", 3),
         ("bgl_light", 8),
         ("bgl_sky", 1),
         ("bgl_composite", 19),

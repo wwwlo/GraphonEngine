@@ -1,18 +1,23 @@
-//! `shadow_csm` — каскадные тени солнца в атлас 4096² (2×2 тайла по 2048).
+//! `shadow_csm` — каскадные тени солнца в атласе 4096² (2×2 тайла по 2048).
 //!
 //! Каждый каскад — свой depth-only пасс со своим вьюпортом-тайлом и своей
 //! матрицей cascade_vp (группа 0). Сэмплинг атласа — в shadow_march.wgsl.
+//! Кастеры (38c) — draw_indexed_indirect по per-(каскад, меш) спискам
+//! shadow_cull-буфера: cs_shadow_cull отобрал их по фрустуму каскада
+//! (Z-пэд покрывает кастеров за кадром) и флагу cast_shadows (38a).
 
 use crate::csm::SHADOW_TILE_SIZE;
+use crate::mesh::MeshId;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
     if !has_sun {
         ctx.note_skip("нет солнца");
-        return; // без солнца атлас не нужен
+        return; // без солнца атлас не нужен (volume_count = 0 — списки пусты)
     }
 
+    let mesh_count = ctx.snapshot.meshes.len();
     for cascade in 0..crate::draw_list::SHADOW_CASCADES {
         ctx.note_pass(format!("shadow cascade {cascade}"));
         let (vp_group, _) = ctx.resources.shadow_vp(cascade);
@@ -47,17 +52,19 @@ pub fn run(ctx: &mut FrameContext) {
         let (geometry, list_offset) = ctx.resources.geometry(0);
         pass.set_bind_group(1, geometry, &[list_offset]);
 
-        // Тени — ВСЕ инстансы прямым дро (identity: vs_shadow берёт
-        // instance_index напрямую): кастеры за фрустумом камеры тоже
-        // отбрасывают тень, culled-аргументы здесь неприменимы.
-        // Динамический оффсет выбирает id меша — vs_shadow отбрасывает
-        // инстансы чужих мешей (без фильтра атлас заполняли «линзы»:
-        // матрица земли на сфер/куб-мешах).
+        // Кастеры каскада (38c): indirect по спискам cs_shadow_cull вместо
+        // прежнего полного перебора «все инстансы × каждый меш» с отбросом
+        // чужих в вершинном шейдере. Динамические оффсеты группы 0: слот
+        // mesh_sel + список кастеров (каскад, меш) — vs_shadow берёт
+        // инстансы косвенно; mesh_sel оставлен страховкой от «линз».
         // Скин-меши (этап 13c) — skinned-пайплайн + вторая vertex-запись.
-        let instance_count = ctx.snapshot.instances.len().min(crate::snapshot::MAX_INSTANCES) as u32;
-        for mesh_i in 0..ctx.snapshot.meshes.len() {
-            let gpu = ctx.resources.mesh(crate::mesh::MeshId(mesh_i as u32));
-            pass.set_bind_group(0, vp_group, &[(mesh_i as u32) * 256]);
+        for mesh_i in 0..mesh_count {
+            let gpu = ctx.resources.mesh(MeshId(mesh_i as u32));
+            pass.set_bind_group(
+                0,
+                vp_group,
+                &[(mesh_i as u32) * 256, ctx.resources.shadow_list_offset(cascade, mesh_i)],
+            );
             match &gpu.skin_buffer {
                 Some(skin) => {
                     pass.set_pipeline(&ctx.resources.shadow_skinned_pipeline);
@@ -70,7 +77,10 @@ pub fn run(ctx: &mut FrameContext) {
                 }
             }
             pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..gpu.index_count, 0, 0..instance_count);
+            pass.draw_indexed_indirect(
+                ctx.resources.shadow_cull_buffer(),
+                ctx.resources.shadow_args_offset(cascade, mesh_i),
+            );
         }
     }
 }

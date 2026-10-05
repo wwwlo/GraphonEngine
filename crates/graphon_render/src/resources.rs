@@ -142,6 +142,41 @@ pub fn cull_buffer_size(mesh_count: u64) -> u64 {
 pub fn cull_header_args_words(mesh_count: u64) -> u64 {
     cull_trans_args_base(mesh_count) + mesh_count * CULL_ARGS_STRIDE
 }
+
+/// Теневые объёмы (38c): 4 каскада CSM, с 38d ещё 36 граней точечных.
+pub const MAX_SHADOW_VOLUMES: u64 = 40;
+/// Ёмкость списка кастеров на (объём, меш), слов u32.
+pub const SHADOW_LIST_CAP: u64 = 1024;
+/// Раскладка shadow_cull-буфера (зеркалит shaders/shadow_cull.wgsl):
+/// заголовок [0]=volume_count, [1]=live, [2]=mesh_count, [3] паддинг;
+/// дальше indirect-аргументы (по 8 слов на (объём, меш)), за ними
+/// 256Б-выровненные списки кастеров.
+pub const SHADOW_CULL_ARGS_BASE: u64 = 4;
+/// Слово-смещение indirect-аргумента (объём v, меш m).
+pub fn shadow_args_slot(v: u64, m: u64, mesh_count: u64) -> u64 {
+    SHADOW_CULL_ARGS_BASE + (v * mesh_count + m) * CULL_ARGS_STRIDE
+}
+/// База списков: конец аргументов ВСЕХ 40 объёмов (лейаут не зависит от
+/// активного числа — 38d добавит грани без переезда региона), 256 Б.
+pub fn shadow_list_base(mesh_count: u64) -> u64 {
+    (SHADOW_CULL_ARGS_BASE + MAX_SHADOW_VOLUMES * mesh_count * CULL_ARGS_STRIDE + 63) & !63
+}
+/// Слово-смещение списка (объём v, меш m).
+pub fn shadow_list_slot(v: u64, m: u64, mesh_count: u64) -> u64 {
+    shadow_list_base(mesh_count) + (v * mesh_count + m) * SHADOW_LIST_CAP
+}
+/// Байт-смещение indirect-аргумента (для draw_indexed_indirect).
+pub fn shadow_args_bytes(v: u64, m: u64, mesh_count: u64) -> u64 {
+    shadow_args_slot(v, m, mesh_count) * 4
+}
+/// Байт-смещение списка (динамический offset биндинга b2 vs_shadow).
+pub fn shadow_list_bytes(v: u64, m: u64, mesh_count: u64) -> u32 {
+    (shadow_list_slot(v, m, mesh_count) * 4) as u32
+}
+/// Аргументы всех объёмов + списки всех объёмов.
+pub fn shadow_cull_buffer_size(mesh_count: u64) -> u64 {
+    (shadow_list_base(mesh_count) + MAX_SHADOW_VOLUMES * mesh_count * SHADOW_LIST_CAP) * 4
+}
 /// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
 pub const SSR_MISS_CAP: u64 = 2_073_600;
 /// Workgroup path tracer'а (зеркалит shaders/pathtrace.wgsl).
@@ -998,6 +1033,7 @@ pub struct FrameResources {
     #[allow(dead_code)]
     bgl_cull_compute: BindGroupLayout,
     bgl_shadow_vp: BindGroupLayout,
+    bgl_shadow_cull: BindGroupLayout,
     #[allow(dead_code)]
     bgl_light: BindGroupLayout,
     bgl_sky: BindGroupLayout,
@@ -1094,6 +1130,8 @@ pub struct FrameResources {
     pub cas_pipeline: RenderPipeline,
     /// Куллинг фазы 5: обнуление счётчиков и фрустум-компакция.
     pub cull_pipeline: wgpu::ComputePipeline,
+    /// Отсев кастеров теней (38c): компакция в per-(объём, меш) списки.
+    pub shadow_cull_pipeline: wgpu::ComputePipeline,
     /// FSR 1.0 (фаза 5): апскейл EASU и шарпенинг RCAS.
     pub easu_pipeline: RenderPipeline,
     pub rcas_pipeline: RenderPipeline,
@@ -1137,6 +1175,13 @@ pub struct FrameResources {
     /// Вместимость cull-буфера и слотов теней в мешах; растёт с библиотекой
     /// (`ensure_cull_capacity`).
     cull_capacity: u64,
+    /// Отсев кастеров теней (38c): заголовок + indirect-аргументы +
+    /// per-(объём, меш) списки; пишет cs_shadow_cull, читают shadow-пассы.
+    pub shadow_cull_buffer: Buffer,
+    /// Вместимость shadow_cull_buffer в мешах; растёт с библиотекой.
+    shadow_cull_capacity: u64,
+    /// Uniform VP теневых объёмов (каскады CSM, с 38d грани) для cs_shadow_cull.
+    pub shadow_volume_vps: Buffer,
     /// Частицы (этап 17): записи билбордов (48 Б) + uniforms систем
     /// (слоты по 256 Б) + статичный квад.
     pub particle_buffer: Buffer,
@@ -1207,6 +1252,7 @@ pub struct FrameResources {
     /// Стекло SG-вариантов (SG8): страница параметров вторым offset'ом.
     glass_sg_group: BindGroup,
     cull_group: BindGroup,
+    shadow_cull_group: BindGroup,
     decal_buffers: Vec<Buffer>,
     decal_groups: Vec<BindGroup>,
     shadow_vp_buffers: Vec<Buffer>,
@@ -1242,6 +1288,7 @@ struct FrameLayouts {
     bgl_geometry_sg: BindGroupLayout,
     bgl_cull_compute: BindGroupLayout,
     bgl_shadow_vp: BindGroupLayout,
+    bgl_shadow_cull: BindGroupLayout,
     bgl_light: BindGroupLayout,
     bgl_sky: BindGroupLayout,
     bgl_composite: BindGroupLayout,
@@ -1286,6 +1333,7 @@ struct FrameShaders {
     cas_shader: wgpu::ShaderModule,
     composite_shader: wgpu::ShaderModule,
     cull_shader: wgpu::ShaderModule,
+    shadow_cull_shader: wgpu::ShaderModule,
     decal_shader: wgpu::ShaderModule,
     dof_shader: wgpu::ShaderModule,
     exposure_shader: wgpu::ShaderModule,
@@ -1356,6 +1404,7 @@ struct FramePipelines {
     gi_trace_pipeline: RenderPipeline,
     gi_apply_pipeline: RenderPipeline,
     cull_pipeline: ComputePipeline,
+    shadow_cull_pipeline: ComputePipeline,
     exposure_pipeline: ComputePipeline,
     depth_pyramid_seed_pipeline: ComputePipeline,
     depth_pyramid_down_pipeline: ComputePipeline,
@@ -1385,6 +1434,8 @@ struct FrameBuffers {
     instances_buffer: Buffer,
     graph_params_buffer: Buffer,
     cull_buffer: Buffer,
+    shadow_cull_buffer: Buffer,
+    shadow_volume_vps: Buffer,
     ssr_miss_buffer: Buffer,
     particle_buffer: Buffer,
     particle_params_buffer: Buffer,
@@ -1404,6 +1455,7 @@ struct FrameBuffers {
     frame_group_compute: BindGroup,
     geometry_group: BindGroup,
     cull_group: BindGroup,
+    shadow_cull_group: BindGroup,
     shadow_vp_buffers: Vec<Buffer>,
     shadow_mesh_ids: Buffer,
     shadow_vp_groups: Vec<BindGroup>,
@@ -1474,6 +1526,7 @@ impl FrameResources {
             bgl_geometry_sg,
             bgl_cull_compute,
             bgl_shadow_vp,
+            bgl_shadow_cull,
             bgl_light,
             bgl_sky,
             bgl_composite,
@@ -1554,6 +1607,7 @@ impl FrameResources {
             gi_trace_pipeline,
             gi_apply_pipeline,
             cull_pipeline,
+            shadow_cull_pipeline,
             exposure_pipeline,
             depth_pyramid_seed_pipeline,
             depth_pyramid_down_pipeline,
@@ -1602,6 +1656,9 @@ impl FrameResources {
             shadow_vp_buffers,
             shadow_mesh_ids,
             shadow_vp_groups,
+            shadow_cull_buffer,
+            shadow_volume_vps,
+            shadow_cull_group,
             decal_buffers,
             decal_groups,
         } = buffers;
@@ -1700,6 +1757,7 @@ impl FrameResources {
             gi_apply_pipeline,
             cas_pipeline,
             cull_pipeline,
+            shadow_cull_pipeline,
             easu_pipeline,
             rcas_pipeline,
             shadow_march_pipeline,
@@ -1757,13 +1815,18 @@ impl FrameResources {
             glass_sg_group,
             graph_params_buffer,
             cull_group,
+            shadow_cull_group,
+            shadow_cull_buffer,
             cull_capacity: INITIAL_MESH_CAPACITY,
+            shadow_cull_capacity: INITIAL_MESH_CAPACITY,
+            shadow_volume_vps,
             frame_mesh_count: 0,
             surface_variants: Vec::new(),
             variant_hashes: HashMap::new(),
             graph_draws: Vec::new(),
             glass_graph_draws: Vec::new(),
             bgl_shadow_vp,
+            bgl_shadow_cull,
             decal_buffers,
             decal_groups,
             shadow_vp_buffers,
@@ -1822,6 +1885,11 @@ impl FrameResources {
         let bgl_shadow_vp = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl shadow vp"),
             entries: &bgl_shadow_vp_entries(),
+        });
+
+        let bgl_shadow_cull = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl shadow cull"),
+            entries: &bgl_shadow_cull_entries(),
         });
 
         let bgl_light = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -2026,6 +2094,7 @@ impl FrameResources {
             bgl_geometry_sg,
             bgl_cull_compute,
             bgl_shadow_vp,
+            bgl_shadow_cull,
             bgl_light,
             bgl_sky,
             bgl_composite,
@@ -2211,12 +2280,18 @@ impl FrameResources {
             "cull.wgsl",
             include_str!("../../../shaders/cull.wgsl"),
         );
+        let shadow_cull_shader = shader(
+            device,
+            "shadow_cull.wgsl",
+            include_str!("../../../shaders/shadow_cull.wgsl"),
+        );
         FrameShaders {
             blit_shader,
             bloom_shader,
             cas_shader,
             composite_shader,
             cull_shader,
+            shadow_cull_shader,
             decal_shader,
             dof_shader,
             exposure_shader,
@@ -2258,6 +2333,7 @@ impl FrameResources {
             bgl_geometry,
             bgl_cull_compute,
             bgl_shadow_vp,
+            bgl_shadow_cull,
             bgl_light,
             bgl_sky,
             bgl_composite,
@@ -2297,6 +2373,7 @@ impl FrameResources {
             cas_shader,
             composite_shader,
             cull_shader,
+            shadow_cull_shader,
             decal_shader,
             dof_shader,
             exposure_shader,
@@ -3683,6 +3760,17 @@ impl FrameResources {
             compilation_options: Default::default(),
             cache: None,
         });
+        // Отсев кастеров теней (38c): та же атомарная компакция, что cs_cull,
+        // но по объёмам теней (каскады CSM, с 38d грани точечных) и с фильтром
+        // cast_shadows (38a, params2.w).
+        let shadow_cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("shadow cull"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_shadow_cull)])),
+            module: &shadow_cull_shader,
+            entry_point: Some("cs_shadow_cull"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         FramePipelines {
             shadow_pipeline,
             shadow_skinned_pipeline,
@@ -3726,6 +3814,7 @@ impl FrameResources {
             gi_trace_pipeline,
             gi_apply_pipeline,
             cull_pipeline,
+            shadow_cull_pipeline,
             exposure_pipeline,
             depth_pyramid_seed_pipeline,
             depth_pyramid_down_pipeline,
@@ -3751,6 +3840,7 @@ impl FrameResources {
             bgl_geometry,
             bgl_cull_compute,
             bgl_shadow_vp,
+            bgl_shadow_cull,
             bgl_decal,
             ..
         } = layouts.clone();
@@ -3995,6 +4085,30 @@ impl FrameResources {
         let cull_group =
             Self::build_cull_group(device, &bgl_cull_compute, &instances_buffer, &cull_buffer);
 
+        // Отсев кастеров теней (38c): заголовок/аргументы пишет CPU каждый
+        // кадр, списки — cs_shadow_cull; биндится vs_shadow (динамический
+        // offset списка) и draw_indexed_indirect. Лейаут на ВСЕ 40 объёмов:
+        // 38d добавит грани точечных без переезда региона.
+        let shadow_cull_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("shadow cull buffer"),
+            size: shadow_cull_buffer_size(INITIAL_MESH_CAPACITY),
+            usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // VP теневых объёмов: CPU пишет активные каскады (с 38d — грани)
+        // каждый кадр, cs_shadow_cull тестирует сферы против их плоскостей.
+        let shadow_volume_vps = uniform_buffer(
+            device,
+            "shadow volume vps",
+            MAX_SHADOW_VOLUMES * 64,
+        );
+        let shadow_cull_group = Self::build_shadow_cull_group(
+            device,
+            &bgl_shadow_cull,
+            &instances_buffer,
+            &shadow_cull_buffer,
+            &shadow_volume_vps,
+        );
         let shadow_vp_buffers: Vec<Buffer> = (0..SHADOW_CASCADES)
             .map(|i| uniform_buffer(device, &format!("cascade vp {i}"), SHADOW_VP_SIZE))
             .collect();
@@ -4007,7 +4121,14 @@ impl FrameResources {
             .iter()
             .enumerate()
             .map(|(i, buffer)| {
-                Self::build_shadow_vp_group(device, &bgl_shadow_vp, buffer, &shadow_mesh_ids, i)
+                Self::build_shadow_vp_group(
+                    device,
+                    &bgl_shadow_vp,
+                    buffer,
+                    &shadow_mesh_ids,
+                    &shadow_cull_buffer,
+                    i,
+                )
             })
             .collect();
 
@@ -4059,9 +4180,12 @@ impl FrameResources {
             frame_group_compute,
             geometry_group,
             cull_group,
+            shadow_cull_group,
             shadow_vp_buffers,
             shadow_mesh_ids,
             shadow_vp_groups,
+            shadow_cull_buffer,
+            shadow_volume_vps,
             decal_buffers,
             decal_groups,
         }
@@ -5408,6 +5532,7 @@ impl FrameResources {
     /// растёт со сценой — кап снят). Пересоздаёт cull-буфер вместе с его
     /// группами; содержимое перезаписывается загрузкой текущего кадра.
     pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
+        self.ensure_shadow_cull_capacity(device, mesh_count);
         if mesh_count <= self.cull_capacity {
             return;
         }
@@ -5481,6 +5606,52 @@ impl FrameResources {
                     &self.bgl_shadow_vp,
                     buffer,
                     &self.shadow_mesh_ids,
+                    &self.shadow_cull_buffer,
+                    i,
+                )
+            })
+            .collect();
+    }
+
+    /// Гарантирует вместимость shadow_cull-буфера (38c): библиотека мешей
+    /// растёт — пересоздаёт буфер вместе с группой compute-куллера и группами
+    /// shadow_vp (они биндят буфер списков). Содержимое перезаписывается кадром.
+    pub fn ensure_shadow_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
+        if mesh_count <= self.shadow_cull_capacity {
+            return;
+        }
+        // Округление до 8 слотов — синхронно с cull_capacity.
+        let capacity = (mesh_count + 7) & !7;
+        log::info!(
+            "shadow_cull-буфер: {} → {} слотов мешей (рост библиотеки)",
+            self.shadow_cull_capacity,
+            capacity
+        );
+        self.shadow_cull_capacity = capacity;
+        self.shadow_cull_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("shadow cull buffer"),
+            size: shadow_cull_buffer_size(capacity),
+            usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.shadow_cull_group = Self::build_shadow_cull_group(
+            device,
+            &self.bgl_shadow_cull,
+            &self.instances_buffer,
+            &self.shadow_cull_buffer,
+            &self.shadow_volume_vps,
+        );
+        self.shadow_vp_groups = self
+            .shadow_vp_buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &self.bgl_shadow_vp,
+                    buffer,
+                    &self.shadow_mesh_ids,
+                    &self.shadow_cull_buffer,
                     i,
                 )
             })
@@ -5776,6 +5947,7 @@ impl FrameResources {
         layout: &BindGroupLayout,
         vp: &Buffer,
         shadow_mesh_ids: &Buffer,
+        shadow_cull: &Buffer,
         index: usize,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
@@ -5793,6 +5965,44 @@ impl FrameResources {
                         offset: 0,
                         size: BufferSize::new(16),
                     }),
+                },
+                // Список кастеров (объём, меш): vs_shadow берёт инстанс
+                // косвенно (динамический offset задаёт теневой пасс).
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: shadow_cull,
+                        offset: 0,
+                        size: BufferSize::new(SHADOW_LIST_CAP * 4),
+                    }),
+                },
+            ],
+        })
+    }
+
+    /// Группа compute-куллера кастеров (38c).
+    fn build_shadow_cull_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        shadow_cull: &Buffer,
+        volume_vps: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow cull group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: shadow_cull.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: volume_vps.as_entire_binding(),
                 },
             ],
         })
@@ -6854,6 +7064,36 @@ impl FrameResources {
     /// Буфер id мешей для динамического оффсета теневого пасса.
     pub fn shadow_mesh_ids(&self) -> &Buffer {
         &self.shadow_mesh_ids
+    }
+
+    /// Shadow_cull-буфер: indirect-аргументы + списки кастеров (38c).
+    pub fn shadow_cull_buffer(&self) -> &Buffer {
+        &self.shadow_cull_buffer
+    }
+
+    /// Группа compute-куллера кастеров.
+    pub fn shadow_cull_group(&self) -> &BindGroup {
+        &self.shadow_cull_group
+    }
+
+    /// Пайплайн compute-куллера кастеров.
+    pub fn shadow_cull_pipeline(&self) -> &wgpu::ComputePipeline {
+        &self.shadow_cull_pipeline
+    }
+
+    /// Uniform VP теневых объёмов (cs_shadow_cull).
+    pub fn shadow_volume_vps(&self) -> &Buffer {
+        &self.shadow_volume_vps
+    }
+
+    /// Байт-смещение indirect-аргумента (объём v, меш m).
+    pub fn shadow_args_offset(&self, volume: usize, mesh_index: usize) -> u64 {
+        shadow_args_bytes(volume as u64, mesh_index as u64, self.frame_mesh_count)
+    }
+
+    /// Байт-смещение списка кастеров (динамический offset vs_shadow).
+    pub fn shadow_list_offset(&self, volume: usize, mesh_index: usize) -> u32 {
+        shadow_list_bytes(volume as u64, mesh_index as u64, self.frame_mesh_count)
     }
 
     pub fn decal(&self, index: usize) -> &BindGroup {
