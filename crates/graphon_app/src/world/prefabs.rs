@@ -229,7 +229,7 @@ impl World {
         for a in &content.audio {
             // Attach-эмиттер хранит ЛОКАЛЬНЫЙ offset — не композируется;
             // бездомный — мировая позиция с трансформом инстанса.
-            let pos = if a.attach.is_some() {
+            let pos = if a.parent.is_some() {
                 vec3(a.pos[0], a.pos[1], a.pos[2])
             } else {
                 instance_trs.transform_point3(vec3(a.pos[0], a.pos[1], a.pos[2]))
@@ -239,7 +239,7 @@ impl World {
                 id: id_map[&a.id],
                 name: a.name.clone(),
                 buffer: a.buffer.clone(),
-                parent: a.attach.map(|p| id_map[&p]),
+                parent: a.parent.map(|p| id_map[&p]),
                 local,
                 transform: local,
                 gain: a.gain,
@@ -254,7 +254,7 @@ impl World {
         }
         // Частицы (этап 17): та же семантика attach, что у эмиттеров.
         for pn in &content.particles {
-            let pos = if pn.attach.is_some() {
+            let pos = if pn.parent.is_some() {
                 vec3(pn.pos[0], pn.pos[1], pn.pos[2])
             } else {
                 instance_trs.transform_point3(vec3(pn.pos[0], pn.pos[1], pn.pos[2]))
@@ -263,7 +263,7 @@ impl World {
             self.particles.push(ParticlesNode {
                 id: id_map[&pn.id],
                 name: pn.name.clone(),
-                parent: pn.attach.map(|p| id_map[&p]),
+                parent: pn.parent.map(|p| id_map[&p]),
                 local,
                 transform: local,
                 params: pn.params.clone(),
@@ -627,7 +627,9 @@ impl World {
                     .transform_point3(d.snapshot.model.w_axis.truncate());
                 let a = crate::scene::SceneDecal {
                     id: d.id,
+                    parent: d.parent,
                     center: [crate::scene::trim_zero(c.x), crate::scene::trim_zero(c.y), crate::scene::trim_zero(c.z)],
+                    rot: crate::scene::decompose_trs(d.local).1.to_array(),
                     diameter: d.snapshot.model.x_axis.length(),
                     color: [d.snapshot.color.x, d.snapshot.color.y, d.snapshot.color.z],
                     alpha: d.snapshot.alpha,
@@ -753,7 +755,7 @@ impl World {
             }));
         }
         if let Some(t) = inst.template.audio.iter().find(|a| a.id == link.template_id) {
-            let pos = if t.attach.is_some() {
+            let pos = if t.parent.is_some() {
                 vec3(t.pos[0], t.pos[1], t.pos[2])
             } else {
                 itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2]))
@@ -763,7 +765,7 @@ impl World {
                 id: sid,
                 name: t.name.clone(),
                 buffer: t.buffer.clone(),
-                parent: t.attach.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
                 local,
                 transform: local,
                 gain: t.gain,
@@ -777,7 +779,7 @@ impl World {
             }));
         }
         if let Some(t) = inst.template.particles.iter().find(|p| p.id == link.template_id) {
-            let pos = if t.attach.is_some() {
+            let pos = if t.parent.is_some() {
                 vec3(t.pos[0], t.pos[1], t.pos[2])
             } else {
                 itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2]))
@@ -786,7 +788,7 @@ impl World {
             return Some(EntityValue::Particles(ParticlesNode {
                 id: sid,
                 name: t.name.clone(),
-                parent: t.attach.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
                 local,
                 transform: local,
                 params: t.params.clone(),
@@ -889,7 +891,7 @@ impl World {
                     a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 a.id = map[&a.id];
-                a.attach = remap_parents(a.attach, &map);
+                a.parent = remap_parents(a.parent, &map);
                 audio.push(a);
                 continue;
             }
@@ -901,7 +903,7 @@ impl World {
                     a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 a.id = map[&a.id];
-                a.attach = remap_parents(a.attach, &map);
+                a.parent = remap_parents(a.parent, &map);
                 particles.push(a);
             }
         }

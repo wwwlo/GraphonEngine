@@ -1087,6 +1087,7 @@ mod tests {
         let lamp = crate::scene::SceneLight {
             id: 103,
             name: "Лампа".into(),
+            parent: None,
             pos: [0.0, 2.0, 0.0],
             color: [1.0; 3],
             intensity: 5.0,

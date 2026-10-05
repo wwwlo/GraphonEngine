@@ -229,6 +229,9 @@ impl Default for SceneMaterial {
 pub struct SceneLight {
     pub id: u64,
     pub name: String,
+    /// Родитель — объект/пустышка (этап 39, вложенность нод в .ges);
+    /// None — корень. pos локальный (у корней = мировой).
+    pub parent: Option<u64>,
     pub pos: [f32; 3],
     pub color: [f32; 3],
     pub intensity: f32,
@@ -270,7 +273,12 @@ pub struct SceneAmbient {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneDecal {
     pub id: u64,
+    /// Родитель — объект/пустышка (этап 39, вложенность нод); None — корень.
+    pub parent: Option<u64>,
     pub center: [f32; 3],
+    /// Поворот пятна (Эйлер YXZ, радианы) — 39: сохраняется в transform
+    /// ноды (раньше терялся при save/load).
+    pub rot: [f32; 3],
     pub diameter: f32,
     pub color: [f32; 3],
     pub alpha: f32,
@@ -283,9 +291,10 @@ pub struct SceneDecal {
 pub struct SceneParticles {
     pub id: u64,
     pub name: String,
-    /// id меша-хозяина (attach); None — свободная система.
-    pub attach: Option<u64>,
-    /// Позиция без хозяина (мир); с хозяином — ЛОКАЛЬНЫЙ offset.
+    /// Родитель — объект/пустышка (этап 39; бывший attach с полным
+    /// локальным трансформом); None — свободная система.
+    pub parent: Option<u64>,
+    /// Позиция без родителя (мир); с родителем — ЛОКАЛЬНЫЙ offset.
     pub pos: [f32; 3],
     pub params: ParticleParams,
 }
@@ -302,15 +311,16 @@ pub struct SceneInstance {
     pub patches: Vec<GesPatch>,
 }
 
-/// Эмиттер звука (зеркало [`AudioEmitter`]): буфер — ключ библиотеки звука
-/// («procedural:имя» или путь WAV); attach — id объекта-хозяина.
+/// Эмиттер звука (зеркало [`AudioEmitter`]): буфер — ключ библиотеки
+/// звука («procedural:имя» или путь WAV); parent — объект/пустышка
+/// (этап 39; бывший attach), в файле выражен вложенностью ноды.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneAudioEmitter {
     pub id: u64,
     pub name: String,
     pub buffer: String,
-    pub attach: Option<u64>,
-    /// Позиция без хозяина (мир).
+    pub parent: Option<u64>,
+    /// Позиция без родителя (мир).
     pub pos: [f32; 3],
     pub gain: f32,
     pub pitch: f32,

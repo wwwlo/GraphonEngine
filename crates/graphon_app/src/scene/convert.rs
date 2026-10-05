@@ -214,16 +214,16 @@ impl SceneData {
             }
         }
         for e in &self.audio {
-            if let Some(a) = e.attach {
+            if let Some(a) = e.parent {
                 if !ids.contains(&a) {
-                    log::warn!("сцена: эмиттер «{}» — хозяин id {a} не найден, играет в своей позиции", e.name);
+                    log::warn!("сцена: эмиттер «{}» — родитель id {a} не найден, играет в своей позиции", e.name);
                 }
             }
         }
         for p in &self.particles {
-            if let Some(a) = p.attach {
+            if let Some(a) = p.parent {
                 if !ids.contains(&a) {
-                    log::warn!("сцена: частицы «{}» — хозяин id {a} не найден, работают в своей позиции", p.name);
+                    log::warn!("сцена: частицы «{}» — родитель id {a} не найден, работают в своей позиции", p.name);
                 }
             }
         }
@@ -375,7 +375,8 @@ impl SceneData {
                 nodes.push(node);
             }
         }
-        // Свет и декали — корневые ноды.
+        // Свет и декали (этап 39): с родителем — вложены в меш-ноду/
+        // пустышку (иерархия — лист), без — корень. pos/rot — локальные.
         for l in &self.lights {
             let mut node = GesNode::bare(
                     l.id,
@@ -395,14 +396,34 @@ impl SceneData {
                         soft: trim_zero(s.soft),
                     }),
                 });
-                nodes.push(node);
+                let mut node = Some(node);
+                if let Some(pid) = l.parent {
+                    match find_attach_host_mut(&mut nodes, pid) {
+                        Some(host) => {
+                            host.children.push(node.take().expect("node ещё не вложен"))
+                        }
+                        None => log::warn!(
+                            "сцена: свет «{}» — родитель id {pid} не найден, нода уйдёт в корень",
+                            l.name
+                        ),
+                    }
+                }
+                if let Some(node) = node {
+                    nodes.push(node);
+                }
         }
         for d in &self.decals {
             let mut node = GesNode::bare(
                     d.id,
                     &format!("Декаль {}", d.id),
                     GesKind::Decal,
-                    GesTransform { pos: trim_zero3(d.center), ..Default::default() },
+                    GesTransform {
+                        pos: trim_zero3(d.center),
+                        rot_x: trim_zero(d.rot[0]),
+                        rot_y: trim_zero(d.rot[1]),
+                        rot_z: trim_zero(d.rot[2]),
+                        ..Default::default()
+                    },
                 );
                 node.decal = Some(GesDecal {
                     diameter: d.diameter,
@@ -410,9 +431,23 @@ impl SceneData {
                     alpha: d.alpha,
                     roughness: d.roughness,
                 });
-                nodes.push(node);
+                let mut node = Some(node);
+                if let Some(pid) = d.parent {
+                    match find_attach_host_mut(&mut nodes, pid) {
+                        Some(host) => {
+                            host.children.push(node.take().expect("node ещё не вложен"))
+                        }
+                        None => log::warn!(
+                            "сцена: декаль {} — родитель id {pid} не найден, нода уйдёт в корень",
+                            d.id
+                        ),
+                    }
+                }
+                if let Some(node) = node {
+                    nodes.push(node);
+                }
         }
-            // Эмиттеры: с хозяином — ребёнок меш-ноды, без — корень.
+            // Эмиттеры: с родителем — ребёнок меш-ноды/пустышки, без — корень.
             for e in &self.audio {
                 let mut node = GesNode::bare(
                     e.id,
@@ -432,11 +467,11 @@ impl SceneData {
                     occlusion: e.occlusion,
                 });
                 let mut node = Some(node);
-                if let Some(aid) = e.attach {
-                    match find_attach_host_mut(&mut nodes, aid) {
+                if let Some(pid) = e.parent {
+                    match find_attach_host_mut(&mut nodes, pid) {
                         Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
                         None => log::warn!(
-                            "сцена: эмиттер «{}» — хозяин id {aid} не найден, нода уйдёт в корень",
+                            "сцена: эмиттер «{}» — родитель id {pid} не найден, нода уйдёт в корень",
                             e.name
                         ),
                     }
@@ -445,8 +480,8 @@ impl SceneData {
                     nodes.push(node);
                 }
             }
-        // Частицы (этап 17): та же семантика attach — с хозяином нода
-        // вкладывается в меш, без — корень.
+        // Частицы (этап 17; 39: parent): с родителем нода вкладывается
+        // в меш/пустышку, без — корень.
         for pn in &self.particles {
             let node = GesNode {
                 id: pn.id,
@@ -471,11 +506,11 @@ impl SceneData {
                 children: Vec::new(),
             };
             let mut node = Some(node);
-            if let Some(aid) = pn.attach {
-                match find_attach_host_mut(&mut nodes, aid) {
+            if let Some(pid) = pn.parent {
+                match find_attach_host_mut(&mut nodes, pid) {
                     Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
                     None => log::warn!(
-                        "сцена: частицы «{}» — хозяин id {aid} не найден, нода уйдёт в корень",
+                        "сцена: частицы «{}» — родитель id {pid} не найден, нода уйдёт в корень",
                         pn.name
                     ),
                 }
@@ -784,12 +819,15 @@ pub(crate) fn take_node_id(raw: u64, used: &mut HashSet<u64>, warnings: &mut Vec
 
 /// Обход дерева .ges: композиция трансформ предков, раскладка по типам.
 /// `parent_obj` — id родительской ноды (для SceneObject.parent),
-/// `attach_to` — id меш-предка (для attach эмиттеров: только меш).
+/// `parent_to` — id меш-предка/пустышки (39: родители света/декали/
+/// эмиттеров/частиц).
 pub(crate) fn walk_nodes(
     nodes: &[GesNode],
     parent_world: Mat4,
     parent_obj: Option<u64>,
-    attach_to: Option<u64>,
+    // Родитель для детей-листьев (39: свет/декаль/эмиттер/частицы,
+    // бывший attach_to) — id меш-ноды/пустышки; у детей листьев None.
+    parent_to: Option<u64>,
     used: &mut HashSet<u64>,
     out: &mut SceneData,
     reg: &AssetRegistry,
@@ -900,10 +938,17 @@ pub(crate) fn walk_nodes(
                     out.warnings.push(message);
                     GesLight::default()
                 });
-                let p = world.w_axis.truncate();
+                // 39: с родителем — ЛОКАЛЬНАЯ поза (мир докомпонирует
+                // иерархия мира), без — мировая запекается как раньше.
+                let p = if parent_to.is_some() {
+                    vec3(t.pos[0], t.pos[1], t.pos[2])
+                } else {
+                    world.w_axis.truncate()
+                };
                 out.lights.push(SceneLight {
                     id,
                     name,
+                    parent: parent_to,
                     pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     color: l.color,
                     intensity: l.intensity,
@@ -925,10 +970,18 @@ pub(crate) fn walk_nodes(
                     out.warnings.push(message);
                     GesDecal::default()
                 });
-                let p = world.w_axis.truncate();
+                // 39: локальный центр + поворот пятна (больше не теряется);
+                // без родителя — мировая точка.
+                let p = if parent_to.is_some() {
+                    vec3(t.pos[0], t.pos[1], t.pos[2])
+                } else {
+                    world.w_axis.truncate()
+                };
                 out.decals.push(SceneDecal {
                     id,
+                    parent: parent_to,
                     center: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
+                    rot: [t.rot_x, t.rot_y, t.rot_z],
                     diameter: d.diameter,
                     color: d.color,
                     alpha: d.alpha,
@@ -943,10 +996,9 @@ pub(crate) fn walk_nodes(
                     out.warnings.push(message);
                     GesAudio::default()
                 });
-                let p = if attach_to.is_some() {
+                let p = if parent_to.is_some() {
                     // Эмиттер прицеплен к мешу: храним ЛОКАЛЬНЫЙ offset —
-                    // мир берёт позицию хозяина каждый кадр, запекать её
-                    // нельзя (round-trip прыгуна бы «плавал»).
+                    // запекать нельзя (round-trip прыгуна бы «плавал»).
                     vec3(t.pos[0], t.pos[1], t.pos[2])
                 } else {
                     world.w_axis.truncate()
@@ -955,9 +1007,8 @@ pub(crate) fn walk_nodes(
                     id,
                     name,
                     buffer: asset_key_into(reg, &a.buffer, &mut out.warnings),
-                    // Хозяин — только меш-предок; у света/декали/эмиттера
-                    // позиция уже запечена мировая.
-                    attach: attach_to,
+                    // Родитель — только меш/пустышка-предок (39).
+                    parent: parent_to,
                     pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     gain: a.gain,
                     pitch: a.pitch,
@@ -982,9 +1033,8 @@ pub(crate) fn walk_nodes(
                 params.clamp();
                 params.texture =
                     g.texture.as_ref().map(|t| asset_key_into(reg, t, &mut out.warnings));
-                let p = if attach_to.is_some() {
-                    // Локальный offset хозяина (см. Audio) — мир берёт
-                    // его матрицу каждый кадр.
+                let p = if parent_to.is_some() {
+                    // Локальный offset родителя (см. Audio).
                     vec3(t.pos[0], t.pos[1], t.pos[2])
                 } else {
                     world.w_axis.truncate()
@@ -992,7 +1042,7 @@ pub(crate) fn walk_nodes(
                 out.particles.push(SceneParticles {
                     id,
                     name,
-                    attach: attach_to,
+                    parent: parent_to,
                     pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     params,
                 });
@@ -1298,7 +1348,7 @@ impl SceneData {
             log::warn!("патч add: нода id {parent_id} не найдена — нода «{}» пропущена", child.name);
             return;
         }
-        let attach_to =
+        let parent_to =
             matches!(parent_kind, Some(GesKind::Mesh) | Some(GesKind::Group)).then_some(parent_id);
         let mut added = Self {
             name: String::new(),
@@ -1328,7 +1378,7 @@ impl SceneData {
             std::slice::from_ref(child),
             Mat4::IDENTITY,
             Some(parent_id),
-            attach_to,
+            parent_to,
             &mut used,
             &mut added,
             reg,
@@ -1379,20 +1429,35 @@ impl SceneData {
                 break;
             }
         }
+        // 39: каскад — все листовые виды с родителем в doomed.
         let attached: Vec<u64> = self
             .audio
             .iter()
-            .filter(|a| a.attach.is_some_and(|h| doomed.contains(&h)))
+            .filter(|a| a.parent.is_some_and(|h| doomed.contains(&h)))
             .map(|a| a.id)
             .collect();
         doomed.extend(attached);
         let attached_particles: Vec<u64> = self
             .particles
             .iter()
-            .filter(|p| p.attach.is_some_and(|h| doomed.contains(&h)))
+            .filter(|p| p.parent.is_some_and(|h| doomed.contains(&h)))
             .map(|p| p.id)
             .collect();
         doomed.extend(attached_particles);
+        let attached_lights: Vec<u64> = self
+            .lights
+            .iter()
+            .filter(|l| l.parent.is_some_and(|h| doomed.contains(&h)))
+            .map(|l| l.id)
+            .collect();
+        doomed.extend(attached_lights);
+        let attached_decals: Vec<u64> = self
+            .decals
+            .iter()
+            .filter(|d| d.parent.is_some_and(|h| doomed.contains(&h)))
+            .map(|d| d.id)
+            .collect();
+        doomed.extend(attached_decals);
         self.objects.retain(|o| !doomed.contains(&o.id));
         self.groups.retain(|g| !doomed.contains(&g.id));
         self.lights.retain(|l| !doomed.contains(&l.id));

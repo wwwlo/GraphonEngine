@@ -192,7 +192,7 @@ impl SceneData {
             }
         };
         let light = |name: &str, pos: [f32; 3], color: [f32; 3], intensity: f32, radius: f32| {
-            SceneLight { id: 0, name: name.to_string(), pos, color, intensity, radius, spot: None, cast_shadows: true }
+            SceneLight { id: 0, name: name.to_string(), parent: None, pos, color, intensity, radius, spot: None, cast_shadows: true }
         };
         // Прыгун — девятый объект (id 9): эмиттер «радара» прицеплен к нему.
         let hopper_id = 9;
@@ -262,9 +262,9 @@ impl SceneData {
             },
             decals: vec![
                 // Аномальные пятна на земле: бирюзовая, ржавая, лиловая.
-                SceneDecal { id: 20, center: [3.4, 0.03, 2.6], diameter: 3.2, color: [0.05, 0.65, 0.55], alpha: 0.85, roughness: 0.15 },
-                SceneDecal { id: 21, center: [-3.8, 0.03, 3.1], diameter: 4.0, color: [0.60, 0.22, 0.05], alpha: 0.9, roughness: 0.85 },
-                SceneDecal { id: 22, center: [0.2, 0.03, -4.4], diameter: 3.6, color: [0.38, 0.10, 0.55], alpha: 0.8, roughness: 0.40 },
+                SceneDecal { id: 20, parent: None, center: [3.4, 0.03, 2.6], rot: [0.0; 3], diameter: 3.2, color: [0.05, 0.65, 0.55], alpha: 0.85, roughness: 0.15 },
+                SceneDecal { id: 21, parent: None, center: [-3.8, 0.03, 3.1], rot: [0.0; 3], diameter: 4.0, color: [0.60, 0.22, 0.05], alpha: 0.9, roughness: 0.85 },
+                SceneDecal { id: 22, parent: None, center: [0.2, 0.03, -4.4], rot: [0.0; 3], diameter: 3.6, color: [0.38, 0.10, 0.55], alpha: 0.8, roughness: 0.40 },
             ],
             // Звук демо-сцены (этап 11b): «радар» прыгуна слышен как источник
             // 3D (бегает с кубом), гул — стационарный на западе. Оба буфера —
@@ -274,7 +274,7 @@ impl SceneData {
                     id: 23,
                     name: "Радар прыгуна".to_string(),
                     buffer: "procedural:ping".to_string(),
-                    attach: Some(hopper_id),
+                    parent: Some(hopper_id),
                     pos: [0.0; 3],
                     gain: 0.35,
                     pitch: 1.0,
@@ -289,7 +289,7 @@ impl SceneData {
                     id: 24,
                     name: "Гул запада".to_string(),
                     buffer: "procedural:hum".to_string(),
-                    attach: None,
+                    parent: None,
                     pos: [-4.0, 0.6, 2.0],
                     gain: 0.3,
                     pitch: 1.0,
@@ -318,7 +318,7 @@ impl SceneData {
             particles: vec![SceneParticles {
                 id: 25,
                 name: "Костёр".to_string(),
-                attach: None,
+                parent: None,
                 pos: [1.3, 0.05, 2.9],
                 params: ParticleParams {
                     capacity: 256,
@@ -380,6 +380,7 @@ mod tests {
         s.lights.push(SceneLight {
             id: 300,
             name: "Лампа".into(),
+            parent: None,
             pos: [1.0, 2.5, 3.0],
             color: [1.0, 0.9, 0.8],
             intensity: 6.0,
@@ -389,7 +390,9 @@ mod tests {
         });
         s.decals.push(SceneDecal {
             id: 400,
+            parent: None,
             center: [0.0, 0.01, 0.0],
+            rot: [0.0; 3],
             diameter: 2.0,
             color: [0.2, 0.2, 0.25],
             alpha: 0.8,
@@ -399,7 +402,7 @@ mod tests {
             id: 500,
             name: "Гудок".into(),
             buffer: "procedural:wind".into(),
-            attach: None,
+            parent: None,
             pos: [-2.0, 1.0, 1.0],
             gain: 0.9,
             pitch: 1.1,
@@ -544,6 +547,7 @@ mod tests {
         scene.lights.push(SceneLight {
             id: 77,
             name: "Фонарь".into(),
+            parent: None,
             pos: [1.0, 2.5, 3.0],
             color: [1.0, 0.9, 0.8],
             intensity: 4.0,
@@ -1340,6 +1344,7 @@ nodes:
             .map(|i| SceneLight {
                 id: 2000 + i as u64,
                 name: format!("Огонь {i}"),
+                parent: None,
                 pos: [0.0; 3],
                 color: [1.0; 3],
                 intensity: 1.0,
@@ -1354,7 +1359,9 @@ nodes:
         scene.decals = (0..=MAX_DECALS)
             .map(|i| SceneDecal {
                 id: 3000 + i as u64,
+                parent: None,
                 center: [0.0; 3],
+                rot: [0.0; 3],
                 diameter: 1.0,
                 color: [1.0; 3],
                 alpha: 1.0,
@@ -1420,7 +1427,7 @@ nodes:
         assert_eq!(light_ids(&back), light_ids(&scene), "id огней");
         assert_eq!(decal_ids(&back), decal_ids(&scene), "id декалей");
         assert_eq!(audio_ids(&back), audio_ids(&scene), "id эмиттеров");
-        assert_eq!(back.audio[0].attach, scene.audio[0].attach, "attach по id");
+        assert_eq!(back.audio[0].parent, scene.audio[0].parent, "родитель по id");
     }
 
     /// Иерархия в файле — вложенность: ребёнок читается с parent-id,
@@ -1456,8 +1463,8 @@ nodes:
 
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         let hopper_id = back.objects.iter().find(|o| o.name == HOPPER_NAME).unwrap().id;
-        assert_eq!(back.audio[0].attach, Some(hopper_id));
-        assert_eq!(back.audio[1].attach, None, "гул — корень");
+        assert_eq!(back.audio[0].parent, Some(hopper_id));
+        assert_eq!(back.audio[1].parent, None, "гул — корень");
     }
 
     /// Текстурная ссылка материала резолвится в слой библиотеки (этап 7b):
@@ -1595,7 +1602,7 @@ nodes:
         scene.particles.push(SceneParticles {
             id: 900,
             name: "Все режимы".to_string(),
-            attach: None,
+            parent: None,
             pos: [1.0, 0.0, 2.0],
             params: ParticleParams {
                 speed: MinMaxCurve::Constant(1.5),
@@ -1633,7 +1640,7 @@ nodes:
         scene.particles.push(SceneParticles {
             id: 901,
             name: "Факел".to_string(),
-            attach: Some(hopper_id),
+            parent: Some(hopper_id),
             pos: [0.0, 0.6, 0.0],
             params: ParticleParams::default(),
         });
@@ -1644,7 +1651,7 @@ nodes:
         assert!(torch > hopper && torch < next_root, "частицы вложены в хозяина");
 
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.particles[0].attach, Some(hopper_id));
+        assert_eq!(back.particles[0].parent, Some(hopper_id));
         assert_eq!(back.particles[0].pos, [0.0, 0.6, 0.0], "локальный offset");
     }
 
@@ -1717,7 +1724,7 @@ nodes:
             vec![crate::scene::SceneParticles {
                 id: 2,
                 name: "Пламя".into(),
-                attach: Some(1),
+                parent: Some(1),
                 pos: [0.0, 0.9, 0.0],
                 params: ParticleParams::default(),
             }],
@@ -1778,9 +1785,10 @@ nodes:
         let _ = EntityId::Particles(0);
     }
 
-    /// Свет-нода, вложенная в меш, получает мировую позицию предка.
+    /// Свет-нода, вложенная в меш (39): ЛОКАЛЬНАЯ поза + parent из
+    /// вложенности — мировую докомпонирует иерархия мира при загрузке.
     #[test]
-    fn nested_light_composes_ancestor_transform() {
+    fn nested_light_reads_local_with_parent() {
         let doc: GesDocument = serde_yaml_ng::from_str(
             r#"{
                 scene: { version: 1, name: "т" },
@@ -1801,8 +1809,73 @@ nodes:
         )
         .unwrap();
         let scene = SceneData::from_ges(doc, &AssetRegistry::empty()).unwrap();
-        assert_eq!(scene.lights[0].pos, [10.0, 2.0, 5.0], "свет унаследовал позицию меша");
+        assert_eq!(scene.lights[0].parent, Some(1), "родитель из вложенности");
+        assert_eq!(scene.lights[0].pos, [0.0, 2.0, 0.0], "локальная поза, не мировая");
         assert_eq!(scene.objects[0].pos, [10.0, 0.0, 5.0], "меш — локальный TRS");
+    }
+
+    /// 39: свет с родителем переживает round-trip файла — вложенность в
+    /// меш-ноду, локальная поза; корневой свет пишется в корень как раньше.
+    #[test]
+    fn light_parenting_round_trips_through_ges() {
+        let mut scene = SceneData::demo();
+        let host_id = scene.objects[0].id;
+        scene.lights.push(crate::scene::SceneLight {
+            id: 800,
+            name: "Лампа-ребёнок".into(),
+            parent: Some(host_id),
+            pos: [0.0, 1.5, 0.0],
+            color: [1.0, 0.9, 0.8],
+            intensity: 3.0,
+            radius: 6.0,
+            spot: None,
+            cast_shadows: true,
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        let host = text.find(scene.objects[0].name.as_str()).unwrap();
+        let lamp = text.find("Лампа-ребёнок").unwrap();
+        assert!(lamp > host, "свет вложен в меш-ноду");
+
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        let l = back.lights.iter().find(|l| l.id == 800).unwrap();
+        assert_eq!(l.parent, Some(host_id));
+        assert_eq!(l.pos, [0.0, 1.5, 0.0], "локальная поза сохранена");
+    }
+
+    /// 39: поворот декали больше не теряется — transform ноды несёт rot.
+    #[test]
+    fn decal_rotation_round_trips_through_ges() {
+        let mut scene = SceneData::demo();
+        scene.decals[0].rot = [0.0, 0.7, 0.2];
+        let text = scene.to_ges_string(None).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert!((back.decals[0].rot[1] - 0.7).abs() < 1e-6, "rot_y записан");
+        assert!((back.decals[0].rot[2] - 0.2).abs() < 1e-6, "rot_z записан");
+    }
+
+    /// 39: декаль, вложенная в пустышку, читается с parent + локальным
+    /// центром.
+    #[test]
+    fn decal_parenting_round_trips_through_ges() {
+        let mut scene = SceneData::demo();
+        // В demo пустышек нет — добавляем своего «хозяина».
+        scene.groups.push(crate::scene::SceneGroup {
+            id: 600,
+            name: "Узел".into(),
+            pos: [1.0, 0.0, 1.0],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            parent: None,
+        });
+        let host_id = 600;
+        scene.decals[0].parent = Some(host_id);
+        scene.decals[0].center = [0.5, 0.01, 0.5];
+        let text = scene.to_ges_string(None).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.decals[0].parent, Some(host_id));
+        assert_eq!(back.decals[0].center, [0.5, 0.01, 0.5], "локальный центр");
     }
 
     /// Этап 19: полный поворот (Эйлер YXZ) переживает round-trip через

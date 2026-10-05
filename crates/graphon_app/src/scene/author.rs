@@ -125,7 +125,7 @@ impl SceneData {
                     id: e.id,
                     name: e.name.clone(),
                     buffer: e.buffer.clone(),
-                    parent: e.attach,
+                    parent: e.parent,
                     local,
                     transform: local,
                     gain: e.gain,
@@ -152,7 +152,7 @@ impl SceneData {
                 ParticlesNode {
                     id: p.id,
                     name: p.name.clone(),
-                    parent: p.attach,
+                    parent: p.parent,
                     local,
                     transform: local,
                     params: p.params.clone(),
@@ -189,8 +189,7 @@ impl SceneData {
 
     /// Огни мира: цвет × intensity (как в прежнем коде, бит-в-бит). Имя и
     /// id — авторские: сцена переживает save/load без «Огонь N».
-    /// 39: local = трансляция (авторский pos), parent — в 39b (авторская
-    /// модель ещё не знает родителей света).
+    /// 39: parent — объект/пустышка, local = трансляция (авторский pos).
     pub fn to_point_lights(&self) -> Vec<PointLight> {
         self.lights
             .iter()
@@ -199,7 +198,7 @@ impl SceneData {
                 PointLight {
                     id: l.id,
                     name: l.name.clone(),
-                    parent: None,
+                    parent: l.parent,
                     local,
                     transform: local,
                     color: vec3(l.color[0], l.color[1], l.color[2]),
@@ -276,20 +275,26 @@ impl SceneData {
         ) * self.ambient.ground_gain
     }
 
-    /// Декали мира как узлы иерархии (39): модель + inverse собирает
-    /// `stain()`, local = та же трансляция (декали в авторинге корневые).
+    /// Декали мира как узлы иерархии (39): local = T·R·S(d, 0.08, d)
+    /// (поворот пятна больше не теряется), snapshot.model = local — композит
+    /// докомпонирует recompute_hierarchy.
     pub fn to_decals(&self) -> Vec<DecalNode> {
         self.decals
             .iter()
             .map(|d| {
-                let snap = stain(
+                let local = trs(
                     vec3(d.center[0], d.center[1], d.center[2]),
-                    d.diameter,
-                    vec3(d.color[0], d.color[1], d.color[2]),
-                    d.alpha,
-                    d.roughness,
+                    vec3(d.rot[0], d.rot[1], d.rot[2]),
+                    vec3(d.diameter, 0.08, d.diameter),
                 );
-                DecalNode { id: d.id, parent: None, local: snap.model, snapshot: snap }
+                let snapshot = graphon_render::snapshot::DecalSnapshot {
+                    model: local,
+                    inv_model: local.inverse(),
+                    color: vec3(d.color[0], d.color[1], d.color[2]),
+                    alpha: d.alpha,
+                    roughness: d.roughness,
+                };
+                DecalNode { id: d.id, parent: d.parent, local, snapshot }
             })
             .collect()
     }
@@ -615,13 +620,14 @@ pub(crate) fn author_group(world: &World, idx: usize) -> Option<SceneGroup> {
     })
 }
 
-/// Авторская запись света мира (39: pos — из ЛОКАЛЬНОГО трансформа;
-/// parent допишет 39b — авторская модель его ещё не знает).
+/// Авторская запись света мира (39: pos — из ЛОКАЛЬНОГО трансформа,
+/// parent — объект/пустышка).
 pub(crate) fn author_light(l: &PointLight) -> SceneLight {
     let p = l.local.w_axis.truncate();
     SceneLight {
         id: l.id,
         name: l.name.clone(),
+        parent: l.parent,
         pos: trim_zero3([p.x, p.y, p.z]),
         color: trim_zero3([l.color.x, l.color.y, l.color.z]),
         intensity: trim_zero(l.intensity),
@@ -636,31 +642,32 @@ pub(crate) fn author_light(l: &PointLight) -> SceneLight {
     }
 }
 
-/// Авторская запись декали мира (i в decals).
+/// Авторская запись декали мира (i в decals; 39: TRS-декомпозиция local —
+/// поворот пятна сохраняется, диаметр из X-колонны масштаба).
 pub(crate) fn author_decal(world: &World, i: usize) -> Option<SceneDecal> {
     let d = world.decals.get(i)?;
-    // stain(): model = T(center)·S(d, 0.08, d) — центр из колонки
-    // переноса, диаметр из длины X-колонны масштаба (39: local).
-    let c = d.local.w_axis.truncate();
+    let (p, rot, sc) = decompose_trs(d.local);
     Some(SceneDecal {
         id: d.id,
-        center: trim_zero3([c.x, c.y, c.z]),
-        diameter: trim_zero(d.local.x_axis.truncate().length()),
+        parent: d.parent,
+        center: trim_zero3([p.x, p.y, p.z]),
+        rot: [trim_zero(rot.x), trim_zero(rot.y), trim_zero(rot.z)],
+        diameter: trim_zero(sc.x),
         color: trim_zero3([d.snapshot.color.x, d.snapshot.color.y, d.snapshot.color.z]),
         alpha: trim_zero(d.snapshot.alpha),
         roughness: trim_zero(d.snapshot.roughness),
     })
 }
 
-/// Авторская запись эмиттера мира (39: parent → attach-мост авторинга,
-/// pos — из ЛОКАЛЬНОГО трансформа — семантика attach сохранена).
+/// Авторская запись эмиттера мира (39: parent напрямую, pos — из
+/// ЛОКАЛЬНОГО трансформа).
 pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
     let p = e.local.w_axis.truncate();
     SceneAudioEmitter {
         id: e.id,
         name: e.name.clone(),
         buffer: e.buffer.clone(),
-        attach: e.parent,
+        parent: e.parent,
         pos: trim_zero3([p.x, p.y, p.z]),
         gain: trim_zero(e.gain),
         pitch: trim_zero(e.pitch),
@@ -673,13 +680,13 @@ pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
     }
 }
 
-/// Авторская запись партикл-системы мира (этап 17; 39: parent → attach).
+/// Авторская запись партикл-системы мира (этап 17; 39: parent напрямую).
 pub(crate) fn author_particles(pn: &ParticlesNode) -> SceneParticles {
     let p = pn.local.w_axis.truncate();
     SceneParticles {
         id: pn.id,
         name: pn.name.clone(),
-        attach: pn.parent,
+        parent: pn.parent,
         pos: trim_zero3([p.x, p.y, p.z]),
         params: pn.params.clone(),
     }
