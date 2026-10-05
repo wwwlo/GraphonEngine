@@ -76,6 +76,7 @@ impl EditorUi {
                 selected_emitter: None,
                 selected_particles: None,
                 selected_decal: None,
+                selected_world: false,
                 icon_hits: Vec::new(),
                 extra_selected: Vec::new(),
                 copied: Vec::new(),

@@ -85,6 +85,7 @@ pub(crate) fn test_session() -> EditorSession {
         selected_emitter: None,
         selected_particles: None,
         selected_decal: None,
+        selected_world: false,
         icon_hits: Vec::new(),
         load_error: None,
         load_warnings: Vec::new(),

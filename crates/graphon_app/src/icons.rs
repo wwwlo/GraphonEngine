@@ -10,7 +10,6 @@
 //! камеры значки продолжают рисоваться — гасится только интерактив).
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use glam::Mat4;
 
 use crate::editor::EditorSession;
 use crate::world::{EntitySlot, World};
@@ -709,6 +708,7 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
 mod tests {
     use super::*;
     use crate::scene::SceneData;
+    use glam::Mat4;
     use crate::world::World;
     use glam::vec3;
 
@@ -782,7 +782,6 @@ mod tests {
     fn attached_entities_resolve_host_position() {
         let mut world = World::from_scene(&SceneData::demo());
         let host_id = world.instances[0].id;
-        let host_pos = world.instances[0].instance.transform.w_axis.truncate();
         world.emitters.clear();
         world.particles.clear();
         let el = Mat4::from_translation(vec3(999.0, 0.0, 0.0));

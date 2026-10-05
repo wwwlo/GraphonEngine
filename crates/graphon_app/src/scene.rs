@@ -39,7 +39,7 @@ use crate::particles::{
     ColorGradient, CurveKey, EmitterShape, GradientKey, MinMaxColor, MinMaxCurve,
     ParticleParams,
 };
-use crate::world::{AudioEmitter, DecalNode, EntityId, MeshInstance, ParticlesNode, PointLight, World, stain, trs};
+use crate::world::{AudioEmitter, DecalNode, EntityId, MeshInstance, ParticlesNode, PointLight, World, trs};
 
 
 mod author;

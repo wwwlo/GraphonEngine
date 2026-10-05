@@ -89,13 +89,28 @@ fn mesh_kind(mesh: &str) -> MeshKind {
     }
 }
 
-/// Узел дерева аутлайнера: объект, пустышка (этап 20) или камера
-/// (35c — камера-лист иерархии, вкладывается под объект/пустышку).
+/// Узел дерева аутлайнера: объект, пустышка (этап 20), камера (35c — лист)
+/// и листья этапа 39 — свет/эмиттер/частицы/декаль (вкладываются под
+/// объект/пустышку). Узел «Мир» (глобальные настройки) — вне дерева,
+/// постоянная первая строка.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum OutNode {
     Object(usize),
     Group(usize),
     Camera(usize),
+    Light(usize),
+    Emitter(usize),
+    Particles(usize),
+    Decal(usize),
+}
+
+impl OutNode {
+    /// Лист иерархии: не может быть целью дропа (родителем — только
+    /// объект/пустышка, репарент-валидация мира).
+    fn is_leaf(self) -> bool {
+        matches!(self, OutNode::Camera(_) | OutNode::Light(_) | OutNode::Emitter(_)
+            | OutNode::Particles(_) | OutNode::Decal(_))
+    }
 }
 
 /// Плоский список узлов дерева (объекты, затем пустышки).
@@ -267,6 +282,32 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             {
                 session.add_decal(world, viewport_px);
             }
+            // Частицы (этап 17): «умный костёр» по умолчанию.
+            if ui
+                .button("＋Частицы")
+                .on_hover_text("Партикл-система под прицелом")
+                .clicked()
+            {
+                session.spawn_particles_at(
+                    world,
+                    viewport_px,
+                    (w.max(1.0) as u32, h.max(1.0) as u32),
+                );
+            }
+            // Звук (этап 11d): пинг по умолчанию (буфер меняется в инспекторе).
+            if ui
+                .button("＋Звук")
+                .on_hover_text("Эмиттер звука (ping) под прицелом")
+                .clicked()
+            {
+                session.spawn_emitter_at(
+                    world,
+                    viewport_px,
+                    (w.max(1.0) as u32, h.max(1.0) as u32),
+                    "procedural:ping",
+                    "Пинг",
+                );
+            }
             // Тот же импорт, что в Content Browser: glTF/GLB/.blend
             // копируются в assets/ и попадают в библиотеки мира.
             if ui
@@ -282,7 +323,11 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             ui.checkbox(&mut session.show_camera_frustums, "Фрустумы камер");
             let has_sel = session.selected.is_some()
                 || session.selected_group.is_some()
-                || session.selected_camera.is_some();
+                || session.selected_camera.is_some()
+                || session.selected_light.is_some()
+                || session.selected_emitter.is_some()
+                || session.selected_particles.is_some()
+                || session.selected_decal.is_some();
             if ui
                 .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
                 .on_disabled_hover_text("нет выделения")
@@ -316,12 +361,28 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     for (i, c) in world.cameras.iter().enumerate() {
         flat.push(FlatNode { node: OutNode::Camera(i), id: c.id, parent: c.parent });
     }
+    // Листья этапа 39: свет/эмиттеры/частицы/декали — под родителями.
+    for (i, l) in world.lights.iter().enumerate() {
+        flat.push(FlatNode { node: OutNode::Light(i), id: l.id, parent: l.parent });
+    }
+    for (i, e) in world.emitters.iter().enumerate() {
+        flat.push(FlatNode { node: OutNode::Emitter(i), id: e.id, parent: e.parent });
+    }
+    for (i, pn) in world.particles.iter().enumerate() {
+        flat.push(FlatNode { node: OutNode::Particles(i), id: pn.id, parent: pn.parent });
+    }
+    for (i, d) in world.decals.iter().enumerate() {
+        flat.push(FlatNode { node: OutNode::Decal(i), id: d.id, parent: d.parent });
+    }
     let (roots, children) = build_tree(&flat);
     let query = session.outliner.search.trim().to_lowercase();
     let searching = !query.is_empty();
 
     egui::CentralPanel::no_frame().show(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            // Узел «Мир» (этап 39) — постоянная первая строка: глобальные
+            // настройки сцены (солнце/ambient/звук) в «Параметрах».
+            draw_world_node(ui, session);
             for &r in &roots {
                 draw_node(ui, world, session, &flat, &children, r, 0, &query, searching);
             }
@@ -331,12 +392,25 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             let resp = ui
                 .allocate_response(vec2(ui.available_width(), 48.0), Sense::click());
             if resp.clicked() {
-                session.selected = None;
-                session.selected_group = None;
-                session.selected_camera = None;
+                session.clear_entity_selection();
                 session.extra_selected.clear();
             }
         });
+    });
+}
+
+/// Строка «Мир» (этап 39): выбор — якорь на глобальные настройки.
+fn draw_world_node(ui: &mut egui::Ui, session: &mut EditorSession) {
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        let (ic, _) = ui.allocate_exact_size(vec2(14.0, ROW_H), Sense::hover());
+        paint_world_icon(ui.painter(), ic);
+        let label = ui
+            .selectable_label(session.world_selected(), "Мир")
+            .on_hover_text("Глобальные настройки сцены: солнце, ambient, звук");
+        if label.clicked() {
+            session.select_world();
+        }
     });
 }
 
@@ -355,6 +429,7 @@ fn draw_node(
 ) {
     let node = flat[fi].node;
     // Локальные копии: дальше мир заимствуется мутабельно.
+    // kind — Some только у мешей (иконка формы); у листьев — своя иконка.
     let (name, kind, selected, id) = match node {
         OutNode::Object(idx) => {
             let o = &world.instances[idx];
@@ -383,6 +458,42 @@ fn draw_node(
                 c.id,
             )
         }
+        OutNode::Light(li) => {
+            let l = &world.lights[li];
+            (
+                l.name.clone(),
+                None,
+                session.selected_light == Some(li) || session.extra_selected.contains(&l.id),
+                l.id,
+            )
+        }
+        OutNode::Emitter(ei) => {
+            let e = &world.emitters[ei];
+            (
+                e.name.clone(),
+                None,
+                session.selected_emitter == Some(ei) || session.extra_selected.contains(&e.id),
+                e.id,
+            )
+        }
+        OutNode::Particles(pi) => {
+            let p = &world.particles[pi];
+            (
+                p.name.clone(),
+                None,
+                session.selected_particles == Some(pi) || session.extra_selected.contains(&p.id),
+                p.id,
+            )
+        }
+        OutNode::Decal(di) => {
+            let d = &world.decals[di];
+            (
+                format!("Декаль {}", d.id),
+                None,
+                session.selected_decal == Some(di) || session.extra_selected.contains(&d.id),
+                d.id,
+            )
+        }
     };
     let has_children = !children[fi].is_empty();
     let expanded = searching || session.outliner.expanded.contains(&name);
@@ -402,18 +513,23 @@ fn draw_node(
                 }
             }
         }
-        // Иконка: тип меша, камера (35c) или окружность-пустышка.
+        // Иконка: тип меша, камера (35c), лист этапа 39 или пустышка.
         let (ic, _) = ui.allocate_exact_size(vec2(14.0, ROW_H), Sense::hover());
-        if let OutNode::Camera(_) = node {
-            let c = ic.center();
-            ui.painter().rect_filled(
-                Rect::from_center_size(c, vec2(9.0, 7.0)),
-                1.5,
-                egui::Color32::from_rgb(0xc8, 0xcb, 0xd0),
-            );
-            ui.painter().circle_filled(c + vec2(6.5, 0.0), 2.5, NODE_COLOR);
-        } else {
-            match kind {
+        match node {
+            OutNode::Camera(_) => {
+                let c = ic.center();
+                ui.painter().rect_filled(
+                    Rect::from_center_size(c, vec2(9.0, 7.0)),
+                    1.5,
+                    egui::Color32::from_rgb(0xc8, 0xcb, 0xd0),
+                );
+                ui.painter().circle_filled(c + vec2(6.5, 0.0), 2.5, NODE_COLOR);
+            }
+            OutNode::Light(_) => paint_light_icon(ui.painter(), ic),
+            OutNode::Emitter(_) => paint_emitter_icon(ui.painter(), ic),
+            OutNode::Particles(_) => paint_particles_icon(ui.painter(), ic),
+            OutNode::Decal(_) => paint_decal_icon(ui.painter(), ic),
+            _ => match kind {
                 Some(k) => paint_kind(ui.painter(), ic, k),
                 None => {
                     let c = ic.center();
@@ -423,7 +539,7 @@ fn draw_node(
                         Stroke::new(1.5, egui::Color32::from_rgb(0xc8, 0xcb, 0xd0)),
                     );
                 }
-            }
+            },
         }
         // Строка выбора. Shift-клик (этап 24e/25a) — мультиселект любых
         // сущностей: объекты и пустышки (дерево), камеры (список ниже).
@@ -453,6 +569,38 @@ fn draw_node(
                         session.toggle_extra_id(world, id);
                     } else {
                         session.select_entity_slot(EntitySlot::Camera(ci));
+                        session.extra_selected.clear();
+                    }
+                }
+                OutNode::Light(li) => {
+                    if shift {
+                        session.toggle_extra_id(world, id);
+                    } else {
+                        session.select_entity_slot(EntitySlot::Light(li));
+                        session.extra_selected.clear();
+                    }
+                }
+                OutNode::Emitter(ei) => {
+                    if shift {
+                        session.toggle_extra_id(world, id);
+                    } else {
+                        session.select_entity_slot(EntitySlot::Emitter(ei));
+                        session.extra_selected.clear();
+                    }
+                }
+                OutNode::Particles(pi) => {
+                    if shift {
+                        session.toggle_extra_id(world, id);
+                    } else {
+                        session.select_entity_slot(EntitySlot::Particles(pi));
+                        session.extra_selected.clear();
+                    }
+                }
+                OutNode::Decal(di) => {
+                    if shift {
+                        session.toggle_extra_id(world, id);
+                    } else {
+                        session.select_entity_slot(EntitySlot::Decal(di));
                         session.extra_selected.clear();
                     }
                 }
@@ -531,7 +679,10 @@ fn row_drag_and_menu(
 
     let dragging = egui::DragAndDrop::payload::<OutNode>(ui.ctx()).map(|arc| *arc);
     if let Some(dragged) = dragging {
-        if dragged != node && label.hovered() {
+        // Цель дропа — только структурные узлы: листья (камера, свет,
+        // звук, частицы, декаль) родителями быть не могут (39).
+        let can_host = matches!(node, OutNode::Object(_) | OutNode::Group(_));
+        if dragged != node && can_host && label.hovered() {
             // Единственная наведённая строка становится целью дропа.
             session.outliner.drop_target = Some(id);
             ui.painter()
@@ -547,6 +698,10 @@ fn row_drag_and_menu(
                     OutNode::Object(i) => world.set_parent(i, parent),
                     OutNode::Group(i) => world.set_parent_group(i, parent),
                     OutNode::Camera(i) => world.set_parent_camera(i, parent),
+                    OutNode::Light(i) => world.set_parent_light(i, parent),
+                    OutNode::Emitter(i) => world.set_parent_emitter(i, parent),
+                    OutNode::Particles(i) => world.set_parent_particles(i, parent),
+                    OutNode::Decal(i) => world.set_parent_decal(i, parent),
                 };
                 let ok = res.is_ok();
                 if let Err(e) = res {
@@ -589,6 +744,10 @@ fn row_drag_and_menu(
                     OutNode::Object(_) => crate::world::EntityId::Object(id),
                     OutNode::Group(_) => crate::world::EntityId::Group(id),
                     OutNode::Camera(_) => crate::world::EntityId::Camera(id),
+                    OutNode::Light(_) => crate::world::EntityId::Light(id),
+                    OutNode::Emitter(_) => crate::world::EntityId::Emitter(id),
+                    OutNode::Particles(_) => crate::world::EntityId::Particles(id),
+                    OutNode::Decal(_) => crate::world::EntityId::Decal(id),
                 });
                 if let Some(slot) = slot {
                     session.revert_entity(world, slot);
@@ -633,6 +792,10 @@ fn row_drag_and_menu(
             OutNode::Object(i) => world.instances[i].parent,
             OutNode::Group(i) => world.groups[i].parent,
             OutNode::Camera(i) => world.cameras[i].parent,
+            OutNode::Light(i) => world.lights[i].parent,
+            OutNode::Emitter(i) => world.emitters[i].parent,
+            OutNode::Particles(i) => world.particles[i].parent,
+            OutNode::Decal(i) => world.decals[i].parent,
         };
         if ui
             .add_enabled(
@@ -658,7 +821,7 @@ fn row_drag_and_menu(
     });
 }
 
-/// Имя узла по id (объект или пустышка) — для логов и меню.
+/// Имя узла по id (любая сущность) — для логов и меню.
 fn node_name(world: &World, id: u64) -> String {
     world
         .instances
@@ -667,6 +830,10 @@ fn node_name(world: &World, id: u64) -> String {
         .map(|o| o.name.clone())
         .or_else(|| world.groups.iter().find(|g| g.id == id).map(|g| g.name.clone()))
         .or_else(|| world.cameras.iter().find(|c| c.id == id).map(|c| c.name.clone()))
+        .or_else(|| world.lights.iter().find(|l| l.id == id).map(|l| l.name.clone()))
+        .or_else(|| world.emitters.iter().find(|e| e.id == id).map(|e| e.name.clone()))
+        .or_else(|| world.particles.iter().find(|p| p.id == id).map(|p| p.name.clone()))
+        .or_else(|| world.decals.iter().find(|d| d.id == id).map(|_| format!("Декаль {id}")))
         .unwrap_or_else(|| format!("id {id}"))
 }
 
@@ -676,6 +843,10 @@ fn reparent_node(world: &mut World, src: OutNode, parent: Option<u64>) -> bool {
         OutNode::Object(i) => world.set_parent(i, parent),
         OutNode::Group(i) => world.set_parent_group(i, parent),
         OutNode::Camera(i) => world.set_parent_camera(i, parent),
+        OutNode::Light(i) => world.set_parent_light(i, parent),
+        OutNode::Emitter(i) => world.set_parent_emitter(i, parent),
+        OutNode::Particles(i) => world.set_parent_particles(i, parent),
+        OutNode::Decal(i) => world.set_parent_decal(i, parent),
     };
     if let Err(e) = res {
         log::warn!("{e}");
@@ -778,6 +949,83 @@ fn paint_eye(p: &egui::Painter, rect: Rect, visible: bool, hovered: bool) {
             Stroke::new(1.3, color),
         );
     }
+}
+
+/// Иконка узла «Мир» (39): круг с меридианом — глобальные настройки сцены.
+fn paint_world_icon(p: &egui::Painter, rect: Rect) {
+    let c = rect.center();
+    let color = egui::Color32::from_rgb(0x7e, 0xb8, 0xe8);
+    p.circle_stroke(c, 5.5, Stroke::new(1.4, color));
+    p.add(egui::Shape::line_segment(
+        [egui::pos2(c.x - 5.5, c.y), egui::pos2(c.x + 5.5, c.y)],
+        Stroke::new(1.1, color),
+    ));
+    p.add(egui::Shape::line_segment(
+        [egui::pos2(c.x, c.y - 5.5), egui::pos2(c.x, c.y + 5.5)],
+        Stroke::new(1.1, color),
+    ));
+}
+
+/// Иконка света (26/39): жёлтая точка с четырьмя лучами.
+fn paint_light_icon(p: &egui::Painter, rect: Rect) {
+    let c = rect.center();
+    let color = egui::Color32::from_rgb(0xff, 0xd5, 0x4d);
+    p.circle_filled(c, 2.2, color);
+    for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
+        p.add(egui::Shape::line_segment(
+            [
+                egui::pos2(c.x + dx * 3.4, c.y + dy * 3.4),
+                egui::pos2(c.x + dx * 5.8, c.y + dy * 5.8),
+            ],
+            Stroke::new(1.2, color),
+        ));
+    }
+}
+
+/// Иконка эмиттера звука (39): треугольник-динамик с дугой.
+fn paint_emitter_icon(p: &egui::Painter, rect: Rect) {
+    let c = rect.center();
+    let color = egui::Color32::from_rgb(0x9a, 0xd0, 0x9a);
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x - 5.0, c.y - 2.0),
+            egui::pos2(c.x - 1.0, c.y - 2.0),
+            egui::pos2(c.x + 2.0, c.y - 5.0),
+            egui::pos2(c.x + 2.0, c.y + 5.0),
+            egui::pos2(c.x - 1.0, c.y + 2.0),
+            egui::pos2(c.x - 5.0, c.y + 2.0),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::line_segment(
+        [egui::pos2(c.x + 4.5, c.y - 3.0), egui::pos2(c.x + 4.5, c.y + 3.0)],
+        Stroke::new(1.2, color),
+    ));
+}
+
+/// Иконка частиц (39): три точки-искры.
+fn paint_particles_icon(p: &egui::Painter, rect: Rect) {
+    let c = rect.center();
+    let color = egui::Color32::from_rgb(0xe8, 0xa0, 0x60);
+    p.circle_filled(c + vec2(-3.0, 2.5), 1.8, color);
+    p.circle_filled(c + vec2(3.0, 2.0), 1.4, color);
+    p.circle_filled(c + vec2(0.0, -3.0), 1.6, color);
+}
+
+/// Иконка декали (39): лежащий ромб-пятно.
+fn paint_decal_icon(p: &egui::Painter, rect: Rect) {
+    let c = rect.center();
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x, c.y - 3.5),
+            egui::pos2(c.x + 5.5, c.y),
+            egui::pos2(c.x, c.y + 3.5),
+            egui::pos2(c.x - 5.5, c.y),
+        ],
+        egui::Color32::from_rgb(0xc8, 0xa0, 0xd0),
+        Stroke::NONE,
+    ));
 }
 
 fn paint_kind(p: &egui::Painter, rect: Rect, kind: MeshKind) {
@@ -905,6 +1153,23 @@ mod tests {
         assert!(matches_filter("Глиняный куб", "куб"));
         assert!(matches_filter("ГЛИНЯНЫЙ КУБ", "глин"));
         assert!(!matches_filter("Синяя сфера", "куб"));
+    }
+
+    /// Листья (39) строятся в дереве как дети: свет под объектом виден,
+    /// сирота — в корнях; листья помечены is_leaf (не цель дропа).
+    #[test]
+    fn build_tree_includes_leaves() {
+        let nodes = vec![
+            FlatNode { node: OutNode::Object(0), id: 1, parent: None },
+            FlatNode { node: OutNode::Light(0), id: 2, parent: Some(1) },
+            FlatNode { node: OutNode::Emitter(0), id: 3, parent: Some(999) },
+            FlatNode { node: OutNode::Decal(0), id: 4, parent: Some(1) },
+        ];
+        let (roots, children) = build_tree(&nodes);
+        assert_eq!(roots, vec![0, 2], "сирота-эмиттер — корень");
+        assert_eq!(children[0], vec![1, 3], "свет и декаль под объектом");
+        assert!(OutNode::Light(0).is_leaf() && OutNode::Decal(0).is_leaf());
+        assert!(!OutNode::Object(0).is_leaf() && !OutNode::Group(0).is_leaf());
     }
 
     /// Классификация мешей для иконок: процедурные по имени, остальное —

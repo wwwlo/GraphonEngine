@@ -16,7 +16,7 @@
 //! GPU-текстура: [`MinMaxCurve::bake_lut`] — единая функция оценки для
 //! CPU-панели и шейдера (урок «feature parity» PopcornFX).
 
-use glam::{Mat4, Vec3, vec3};
+use glam::{Vec3, vec3};
 use serde::{Deserialize, Serialize};
 pub use graphon_render::snapshot::{
     ParticleDraw, ParticleFrame, ParticleRecord, PARTICLE_RECORD_FLOATS,
@@ -762,6 +762,7 @@ pub struct ViewBasis {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Mat4;
 
     const TOL: f32 = 1e-5;
 

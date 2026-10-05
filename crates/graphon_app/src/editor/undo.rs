@@ -14,9 +14,12 @@ pub(crate) enum Command {
     Light { idx: usize, before: PointLight, after: PointLight },
     /// Спавн точечного огня (этап 24c): undo — удалить, redo — вернуть.
     LightAdd { idx: usize, light: PointLight },
-    /// Спавн декали (этап 24c): undo — удалить (с id из параллельного
-    /// вектора), redo — вернуть.
+    /// Удаление точечного огня (этап 39, дерево «Иерархии»).
+    LightDelete { idx: usize, light: PointLight },
+    /// Спавн декали (этап 24c): undo — удалить, redo — вернуть.
     DecalAdd { idx: usize, node: DecalNode },
+    /// Удаление декали (этап 39, дерево «Иерархии»).
+    DecalDelete { idx: usize, node: DecalNode },
     /// Правка декали (этап 26): было → стало (id неизменен).
     Decal { idx: usize, before: DecalNode, after: DecalNode },
     /// Пачка команд одной операцией (мультиселект-удаление 24e,
@@ -40,6 +43,8 @@ pub(crate) enum Command {
     BehaviorGraph { rel: String, before: String, after: String },
     /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
     EmitterAdd { idx: usize, emitter: AudioEmitter },
+    /// Удаление эмиттера (этап 39, дерево «Иерархии»).
+    EmitterDelete { idx: usize, emitter: AudioEmitter },
     /// Правка партикл-системы (этап 17): было → стало.
     Particles { idx: usize, before: ParticlesNode, after: ParticlesNode },
     /// Спавн партикл-системы (этап 17).
@@ -178,8 +183,11 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
         Command::Add { .. }
             | Command::Delete { .. }
             | Command::LightAdd { .. }
+            | Command::LightDelete { .. }
             | Command::DecalAdd { .. }
+            | Command::DecalDelete { .. }
             | Command::EmitterAdd { .. }
+            | Command::EmitterDelete { .. }
             | Command::ParticlesAdd { .. }
             | Command::ParticlesDelete { .. }
             | Command::GroupAdd { .. }
@@ -211,6 +219,27 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                     remove_at(&mut world.lights, idx, "индекс огня")?;
                 } else {
                     insert_at(&mut world.lights, idx, light, "индекс огня")?;
+                }
+            }
+            Command::LightDelete { idx, ref light } => {
+                if undo {
+                    insert_at(&mut world.lights, idx, light, "индекс огня")?;
+                } else {
+                    remove_at(&mut world.lights, idx, "индекс огня")?;
+                }
+            }
+            Command::DecalDelete { idx, ref node } => {
+                if undo {
+                    insert_at(&mut world.decals, idx, node, "индекс декали")?;
+                } else {
+                    remove_at(&mut world.decals, idx, "индекс декали")?;
+                }
+            }
+            Command::EmitterDelete { idx, ref emitter } => {
+                if undo {
+                    insert_at(&mut world.emitters, idx, emitter, "индекс эмиттера")?;
+                } else {
+                    remove_at(&mut world.emitters, idx, "индекс эмиттера")?;
                 }
             }
             Command::DecalAdd { idx, ref node } => {

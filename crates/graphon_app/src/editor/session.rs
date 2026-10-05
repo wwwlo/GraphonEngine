@@ -51,6 +51,9 @@ pub struct EditorSession {
     pub selected_particles: Option<usize>,
     /// Выделенная декаль (индекс в World::decals, этап 26).
     pub selected_decal: Option<usize>,
+    /// Выбран узел «Мир» (этап 39): якорь на глобальные настройки сцены
+    /// (солнце/ambient/аудио) — «Параметры» показывают inspect_world.
+    pub selected_world: bool,
     /// Значки сущностей во вьюпорте (этап 26): показ и подписи имён.
     /// GRAPHON_ICONS=0 выключает показ (A/B-смоуки).
     pub show_icons: bool,
@@ -273,6 +276,18 @@ impl EditorSession {
         self.selected_emitter = None;
         self.selected_particles = None;
         self.selected_decal = None;
+        self.selected_world = false;
+    }
+
+    /// Выбор узла «Мир» (этап 39): якорь на глобальные настройки сцены.
+    pub fn select_world(&mut self) {
+        self.clear_entity_selection();
+        self.selected_world = true;
+    }
+
+    /// Выбран ли узел «Мир» (диспетчер «Параметров», подсветка строки).
+    pub fn world_selected(&self) -> bool {
+        self.selected_world
     }
 
     /// Якорь выделения по слоту с приоритетом объект > пустышка > свет >
@@ -391,6 +406,24 @@ impl EditorSession {
         if let Some(i) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
             let id = world.cameras[i].id;
             add(&mut out, &mut seen, EntitySlot::Camera(i), id);
+        }
+        // Листья (39): свет/эмиттер/частицы/декаль в общих операциях
+        // (удаление/дубль мультиселектом).
+        if let Some(i) = self.selected_light.filter(|i| *i < world.lights.len()) {
+            let id = world.lights[i].id;
+            add(&mut out, &mut seen, EntitySlot::Light(i), id);
+        }
+        if let Some(i) = self.selected_emitter.filter(|i| *i < world.emitters.len()) {
+            let id = world.emitters[i].id;
+            add(&mut out, &mut seen, EntitySlot::Emitter(i), id);
+        }
+        if let Some(i) = self.selected_particles.filter(|i| *i < world.particles.len()) {
+            let id = world.particles[i].id;
+            add(&mut out, &mut seen, EntitySlot::Particles(i), id);
+        }
+        if let Some(i) = self.selected_decal.filter(|i| *i < world.decals.len()) {
+            let id = world.decals[i].id;
+            add(&mut out, &mut seen, EntitySlot::Decal(i), id);
         }
         for id in &self.extra_selected {
             if let Some(slot) = Self::entity_slot_of_id(world, *id) {

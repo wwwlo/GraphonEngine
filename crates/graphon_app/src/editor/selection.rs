@@ -118,6 +118,82 @@ impl EditorSession {
             self.select_entity_slot(EntitySlot::Group(new_idx));
             return;
         }
+        // Свет (39): копия — корень, локальная поза со сдвигом.
+        if let Some(li) = self.selected_light.filter(|i| *i < world.lights.len()) {
+            let l = &world.lights[li];
+            let (pos, rot, _) = decompose_trs(l.transform);
+            let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, Vec3::ONE);
+            let mut node = l.clone();
+            node.id = crate::scene::new_scene_id();
+            node.name = format!("{} (копия)", l.name);
+            node.parent = None;
+            node.local = local;
+            node.transform = local;
+            let new_idx = world.lights.len();
+            world.lights.push(node.clone());
+            world.recompute_hierarchy();
+            world.touch();
+            self.push(Command::LightAdd { idx: new_idx, light: node });
+            self.select_entity_slot(EntitySlot::Light(new_idx));
+            return;
+        }
+        // Эмиттер звука (39).
+        if let Some(ei) = self.selected_emitter.filter(|i| *i < world.emitters.len()) {
+            let e = &world.emitters[ei];
+            let (pos, rot, _) = decompose_trs(e.transform);
+            let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, Vec3::ONE);
+            let mut node = e.clone();
+            node.id = crate::scene::new_scene_id();
+            node.name = format!("{} (копия)", e.name);
+            node.parent = None;
+            node.local = local;
+            node.transform = local;
+            let new_idx = world.emitters.len();
+            world.emitters.push(node.clone());
+            world.recompute_hierarchy();
+            world.touch();
+            self.push(Command::EmitterAdd { idx: new_idx, emitter: node });
+            self.select_entity_slot(EntitySlot::Emitter(new_idx));
+            return;
+        }
+        // Партикл-система (39).
+        if let Some(pi) = self.selected_particles.filter(|i| *i < world.particles.len()) {
+            let p = &world.particles[pi];
+            let (pos, rot, _) = decompose_trs(p.transform);
+            let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, Vec3::ONE);
+            let mut node = p.clone();
+            node.id = crate::scene::new_scene_id();
+            node.name = format!("{} (копия)", p.name);
+            node.parent = None;
+            node.local = local;
+            node.transform = local;
+            let new_idx = world.particles.len();
+            world.particles.push(node.clone());
+            world.recompute_hierarchy();
+            world.touch();
+            self.push(Command::ParticlesAdd { idx: new_idx, node: node.clone() });
+            self.select_entity_slot(EntitySlot::Particles(new_idx));
+            return;
+        }
+        // Декаль (39).
+        if let Some(di) = self.selected_decal.filter(|i| *i < world.decals.len()) {
+            let d = &world.decals[di];
+            let (pos, rot, sc) = decompose_trs(d.snapshot.model);
+            let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, sc);
+            let mut node = d.clone();
+            node.id = crate::scene::new_scene_id();
+            node.parent = None;
+            node.local = local;
+            node.snapshot.model = local;
+            node.snapshot.inv_model = local.inverse();
+            let new_idx = world.decals.len();
+            world.decals.push(node.clone());
+            world.recompute_hierarchy();
+            world.touch();
+            self.push(Command::DecalAdd { idx: new_idx, node });
+            self.select_entity_slot(EntitySlot::Decal(new_idx));
+            return;
+        }
         // Камера (этап 21): копия со сдвигом и своим id.
         if let Some(ci) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
             let c = &world.cameras[ci];
@@ -344,6 +420,31 @@ impl EditorSession {
                     _ => None,
                 }
             }
+
+            fn light_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::Light(i) => Some(i),
+                    _ => None,
+                }
+            }
+            fn emitter_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::Emitter(i) => Some(i),
+                    _ => None,
+                }
+            }
+            fn particles_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::Particles(i) => Some(i),
+                    _ => None,
+                }
+            }
+            fn decal_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::Decal(i) => Some(i),
+                    _ => None,
+                }
+            }
             // Объекты: дети (объекты и пустышки) отвязываются с запеканием
             // мирового трансформа — не прыгают.
             for i in pool(&slots, obj_of).into_iter().rev() {
@@ -390,10 +491,26 @@ impl EditorSession {
                 let node = world.groups.remove(gi);
                 cmds.push(Command::GroupDelete { idx: gi, node });
             }
-            // Камеры: детей не имеют — удаляются как есть.
+            // Камеры и листья (39): детей не имеют — удаляются как есть.
             for ci in pool(&slots, cam_of).into_iter().rev() {
                 let node = world.cameras.remove(ci);
                 cmds.push(Command::CameraDelete { idx: ci, node });
+            }
+            for li in pool(&slots, light_of).into_iter().rev() {
+                let node = world.lights.remove(li);
+                cmds.push(Command::LightDelete { idx: li, light: node });
+            }
+            for ei in pool(&slots, emitter_of).into_iter().rev() {
+                let node = world.emitters.remove(ei);
+                cmds.push(Command::EmitterDelete { idx: ei, emitter: node });
+            }
+            for pi in pool(&slots, particles_of).into_iter().rev() {
+                let node = world.particles.remove(pi);
+                cmds.push(Command::ParticlesDelete { idx: pi, node });
+            }
+            for di in pool(&slots, decal_of).into_iter().rev() {
+                let node = world.decals.remove(di);
+                cmds.push(Command::DecalDelete { idx: di, node });
             }
             if cmds.is_empty() {
                 return;
@@ -401,6 +518,11 @@ impl EditorSession {
             self.selected = None;
             self.selected_group = None;
             self.selected_camera = None;
+            self.selected_light = None;
+            self.selected_emitter = None;
+            self.selected_particles = None;
+            self.selected_decal = None;
+            self.selected_world = false;
             self.extra_selected.clear();
             let count = cmds.len();
             self.push(Command::Batch { cmds });
@@ -420,6 +542,50 @@ impl EditorSession {
             self.selected_camera = None;
             self.gizmo_drag = None;
             log::info!("камера «{name}» удалена");
+            return;
+        }
+        // Листья (39): детей не имеют — удаляются как есть.
+        if let Some(li) = self.selected_light.filter(|i| *i < world.lights.len()) {
+            let Some(node) = world.lights.get(li).cloned() else { return };
+            let name = node.name.clone();
+            world.lights.remove(li);
+            world.touch();
+            self.push(Command::LightDelete { idx: li, light: node });
+            self.selected_light = None;
+            self.gizmo_drag = None;
+            log::info!("огонь «{name}» удалён");
+            return;
+        }
+        if let Some(ei) = self.selected_emitter.filter(|i| *i < world.emitters.len()) {
+            let Some(node) = world.emitters.get(ei).cloned() else { return };
+            let name = node.name.clone();
+            world.emitters.remove(ei);
+            world.touch();
+            self.push(Command::EmitterDelete { idx: ei, emitter: node });
+            self.selected_emitter = None;
+            self.gizmo_drag = None;
+            log::info!("эмиттер «{name}» удалён");
+            return;
+        }
+        if let Some(pi) = self.selected_particles.filter(|i| *i < world.particles.len()) {
+            let Some(node) = world.particles.get(pi).cloned() else { return };
+            let name = node.name.clone();
+            world.particles.remove(pi);
+            world.touch();
+            self.push(Command::ParticlesDelete { idx: pi, node });
+            self.selected_particles = None;
+            self.gizmo_drag = None;
+            log::info!("партикл-система «{name}» удалена");
+            return;
+        }
+        if let Some(di) = self.selected_decal.filter(|i| *i < world.decals.len()) {
+            let Some(node) = world.decals.get(di).cloned() else { return };
+            world.decals.remove(di);
+            world.touch();
+            self.push(Command::DecalDelete { idx: di, node });
+            self.selected_decal = None;
+            self.gizmo_drag = None;
+            log::info!("декаль удалена");
             return;
         }
         // Пустышка: дети (объекты/пустышки) отвязываются в корень — репарент
