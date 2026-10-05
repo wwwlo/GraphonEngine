@@ -77,6 +77,7 @@ pub(crate) fn test_session() -> EditorSession {
     EditorSession {
         visible: true,
         selected: None,
+        selected_surface: None,
         selected_group: None,
         selected_camera: None,
         selected_light: None,

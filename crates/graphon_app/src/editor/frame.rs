@@ -70,6 +70,7 @@ impl EditorUi {
             session: EditorSession {
                 visible: true,
                 selected: None,
+                selected_surface: None,
                 selected_group: None,
                 selected_camera: None,
                 selected_light: None,

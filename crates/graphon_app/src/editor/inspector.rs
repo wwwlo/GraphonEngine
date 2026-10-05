@@ -1201,6 +1201,10 @@ struct ObjectEdits {
     dirty_material: bool,
     sg_params: BTreeMap<String, SgParamValue>,
     dirty_sg_params: bool,
+    /// Выделенная поверхность (41d): индекс + рабочая копия оверрайда.
+    /// None — секция «Материал» правит материал объекта.
+    surface: Option<(u32, crate::world::SurfaceMat)>,
+    dirty_surface: bool,
     physics: Option<graphon_physics::BodyParams>,
     dirty_physics: bool,
     /// Рабочая копия оверрайда переменных скрипта (34d).
@@ -1210,7 +1214,7 @@ struct ObjectEdits {
 
 impl ObjectEdits {
     /// Снимок объекта в набор правок кадра (секции пишут в поля).
-    fn snapshot(obj: &WorldObject) -> Self {
+    fn snapshot(obj: &WorldObject, surface: Option<u32>) -> Self {
         let (pos, rot, scale) = decompose_trs(obj.instance.transform);
         Self {
             before: obj.clone(),
@@ -1225,6 +1229,14 @@ impl ObjectEdits {
             dirty_material: false,
             sg_params: obj.instance.sg_params.clone(),
             dirty_sg_params: false,
+            surface: surface.and_then(|i| {
+                obj.instance
+                    .surface_mats
+                    .get(&i)
+                    .cloned()
+                    .map(|sm| (i, sm))
+            }),
+            dirty_surface: false,
             physics: obj.physics,
             dirty_physics: false,
             script_params: obj.script_params.clone(),
@@ -1240,7 +1252,8 @@ impl ObjectEdits {
             || self.dirty_material
             || self.dirty_sg_params
             || self.dirty_physics
-            || self.dirty_script_params)
+            || self.dirty_script_params
+            || self.dirty_surface)
         {
             return;
         }
@@ -1257,9 +1270,14 @@ impl ObjectEdits {
         }
         {
             let obj = &mut world.instances[idx];
-            if self.dirty_material {
+            if self.dirty_material && self.surface.is_none() {
                 obj.instance.material = self.mat;
                 obj.instance.transparent = self.transparent;
+            }
+            if self.dirty_surface {
+                if let Some((si, sm)) = &self.surface {
+                    obj.instance.surface_mats.insert(*si, sm.clone());
+                }
             }
             if self.dirty_physics {
                 obj.physics = self.physics;
@@ -1296,7 +1314,15 @@ pub(crate) fn inspect_object(
     session: &mut EditorSession,
 ) {
     let Some(obj) = world.instances.get(idx) else { return };
-    let mut edits = ObjectEdits::snapshot(obj);
+    // Выделенная поверхность (41d): вне диапазона меша — сброс на объект.
+    let surface_count = world.meshes.asset(obj.instance.mesh).surface_count();
+    if session
+        .selected_surface
+        .is_some_and(|s| s as usize >= surface_count)
+    {
+        session.selected_surface = None;
+    }
+    let mut edits = ObjectEdits::snapshot(obj, session.selected_surface);
     let animated = world.hopper_index == Some(idx);
 
     if !prefab_section(ui, world, session, idx) {
@@ -1315,22 +1341,45 @@ pub(crate) fn inspect_object(
             edits.dirty_transform = true;
         }
     }
-    section_ui(ui, "obj_material", "Материал", |ui| {
+    // Поверхности (41d): список слотов меша — у многосекционных мешей.
+    if surface_count > 1 {
+        surfaces_section(ui, world, session, idx);
+    }
+    let surface_title = session
+        .selected_surface
+        .map(|s| {
+            let name = world
+                .meshes
+                .asset(world.instances[idx].instance.mesh)
+                .surfaces
+                .get(s as usize)
+                .map(|surf| surf.name.clone())
+                .unwrap_or_else(|| format!("surface_{s}"));
+            format!("Материал — поверхность «{name}»")
+        })
+        .unwrap_or_else(|| "Материал".to_string());
+    section_ui(ui, "obj_material", &surface_title, |ui| {
         material_section(ui, world, session, idx, &mut edits);
     });
+    // Активный шейдер: поверхности, если она выбрана, иначе объекта.
+    let active_shader = edits
+        .surface
+        .as_ref()
+        .map(|(_, sm)| sm.material.shader)
+        .unwrap_or(edits.mat.shader);
     // Параметры графа: заголовок показываем только при назначенном графе
     // с параметрами (контекстная секция, как вкладки Unigine по выбору).
-    if !object_graph_params(world, edits.mat.shader).is_empty() {
+    if !object_graph_params(world, active_shader).is_empty() && edits.surface.is_none() {
         section_ui(ui, "obj_sg_params", "Параметры графа", |ui| {
             sg_params_section(ui, world, &mut edits);
         });
     }
     // Параметры инстанса (SG17c): назначен .gsm — правки пишутся в ассет.
-    if world.material_instances.contains_key(&edits.mat.shader)
-        && !object_graph_params(world, edits.mat.shader).is_empty()
+    if world.material_instances.contains_key(&active_shader)
+        && !object_graph_params(world, active_shader).is_empty()
     {
         section_ui(ui, "obj_gsm_params", "Параметры инстанса", |ui| {
-            instance_params_section(ui, world, session, edits.mat.shader);
+            instance_params_section(ui, world, session, active_shader);
         });
     }
     section_ui(ui, "obj_script", "Скрипт и поведения", |ui| {
@@ -1355,7 +1404,7 @@ pub(crate) fn inspect_object_physics(
     session: &mut EditorSession,
 ) {
     let Some(obj) = world.instances.get(idx) else { return };
-    let mut edits = ObjectEdits::snapshot(obj);
+    let mut edits = ObjectEdits::snapshot(obj, None);
     if !prefab_section(ui, world, session, idx) {
         return;
     }
@@ -1437,6 +1486,61 @@ fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
 /// PBR-строки материала (общие для секции «Материал» и мультиселекта
 /// PM5): albedo-пикер, шероховатость, металличность, emissive,
 /// пропускание, IOR, шахматка. true — что-то изменено.
+/// Секция «Поверхности» (41d): слоты меша из SURF, статус оверрайда,
+/// выбор поверхности (секции «Материал» ниже правят её), «Снять».
+fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize) {
+    section_ui(ui, "obj_surfaces", "Поверхности", |ui| {
+        // Данные поверхностей собираются под заёмом мира (статусы могут
+        // звать path_of), рисование и «Снять» — после (мутабельный мир).
+        let rows: Vec<(String, String, bool)> = {
+            let obj = &world.instances[idx];
+            let asset = world.meshes.asset(obj.instance.mesh);
+            (0..asset.surface_count())
+                .map(|si| {
+                    let name = asset
+                        .surfaces
+                        .get(si)
+                        .map(|surf| surf.name.clone())
+                        .unwrap_or_else(|| format!("surface_{si}"));
+                    let desc = match obj.instance.surface_mats.get(&(si as u32)) {
+                        Some(sm) if sm.material.shader != 0 => world
+                            .assets
+                            .path_of(sm.material.shader)
+                            .map(|p| format!("инстанс/граф {p}"))
+                            .unwrap_or_else(|| "граф".to_string()),
+                        Some(_) => "PBR-оверрайд".to_string(),
+                        None => "материал объекта".to_string(),
+                    };
+                    let overridden = obj.instance.surface_mats.contains_key(&(si as u32));
+                    (name, desc, overridden)
+                })
+                .collect()
+        };
+        for (si, (name, override_desc, overridden)) in rows.iter().enumerate() {
+            let selected = session.selected_surface == Some(si as u32);
+            ui.horizontal(|ui| {
+                // Клик по строке — выбор поверхности (правки ниже идут ей).
+                let label = if selected {
+                    egui::RichText::new(format!("▶ {name}")).strong()
+                } else {
+                    egui::RichText::new(format!("   {name}"))
+                };
+                if ui.selectable_label(selected, label).clicked() {
+                    let next = if selected { None } else { Some(si as u32) };
+                    session.selected_surface = next;
+                }
+                ui.small(override_desc);
+                if *overridden
+                    && ui.small_button("Снять").on_hover_text("Вернуть материал объекта").clicked()
+                {
+                    session.assign_surface_shader(world, idx, si as u32, 0);
+                }
+            });
+        }
+        ui.small("DnD .gsm/.gsg на вьюпорт — назначить выбранной поверхности");
+    });
+}
+
 fn material_pbr_rows_ui(
     ui: &mut egui::Ui,
     mat: &mut graphon_render::snapshot::MaterialSnapshot,
@@ -1465,6 +1569,46 @@ fn material_pbr_rows_ui(
 /// числовые поля; статус назначенного шейдер-графа (SG5). Заголовок-секция
 /// рисует вызывающий.
 fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
+    // Поверхность выбрана (41d): PBR-строки и статус графа правят её
+    // оверрайд; текстура поверхности пока наследуется от объекта.
+    if let Some((si, mut sm)) = edits.surface.clone() {
+        let mut transparent = sm.transparent;
+        if material_pbr_rows_ui(ui, &mut sm.material, &mut transparent) {
+            sm.transparent = transparent;
+            edits.dirty_surface = true;
+        }
+        let mut removed = false;
+        ui.horizontal(|ui| {
+            ui.label("Граф:");
+            if sm.material.shader == 0 {
+                ui.label("нет (DnD .gsm/.gsg из браузера)");
+            } else {
+                let path = world
+                    .assets
+                    .path_of(sm.material.shader)
+                    .unwrap_or("<не в реестре>")
+                    .to_string();
+                ui.label(path);
+                if ui.small_button("Снять").on_hover_text("Вернуть материал объекта").clicked() {
+                    session.assign_surface_shader(world, idx, si, 0);
+                    removed = true;
+                }
+            }
+        });
+        // Снимок кадра обновляется из мира: «Снять» мог убрать оверрайд.
+        if removed {
+            if let Some(slot) = world.instances.get(idx) {
+                match slot.instance.surface_mats.get(&si) {
+                    Some(updated) => sm = updated.clone(),
+                    None => edits.surface = None,
+                }
+            }
+            edits.dirty_surface = false;
+        } else if let Some((_, sm_slot)) = edits.surface.as_mut() {
+            *sm_slot = sm;
+        }
+        return;
+    }
     if material_pbr_rows_ui(ui, &mut edits.mat, &mut edits.transparent) {
         edits.dirty_material = true;
     }

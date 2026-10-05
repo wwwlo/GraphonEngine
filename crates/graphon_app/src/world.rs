@@ -885,7 +885,8 @@ impl Default for World {
 mod tests {
     use std::sync::Arc;
 
-    use super::{World, camera_dir, load_file_mesh, sun_angles, sun_dir_from_angles, trs};
+    use super::{SurfaceMat, World, WorldObject, camera_dir, load_file_mesh, sun_angles,
+        sun_dir_from_angles, trs, MeshInstance};
     use glam::{Mat4, Vec3, vec3};
 
     use crate::asset_ids::{ASSETS_ROOT, AssetRegistry};
@@ -2668,4 +2669,180 @@ edges:
         let _ = SgParam { name: String::new(), default: SgParamValue::Scalar(0.0) , is_static: false };
         let _ = std::fs::remove_dir_all(&dir);
     }
+/// Поверхности (41d) end-to-end: оверрайд поверхности через
+    /// назначение → авторинг → .ges → перезагрузка мира сохраняется.
+    #[test]
+    fn surface_override_survives_scene_round_trip() {
+        let mut world = World::from_scene(&scene_with_camera());
+        let cpu = graphon_render::mesh::CpuMesh {
+            vertices: (0..8)
+                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+                .collect(),
+            indices: (0..12).collect(),
+        };
+        let surfaces = vec![
+            graphon_render::mesh::MeshSurface {
+                name: "крышка".into(),
+                first_index: 0,
+                index_count: 6,
+            },
+            graphon_render::mesh::MeshSurface {
+                name: "бок".into(),
+                first_index: 6,
+                index_count: 6,
+            },
+        ];
+        let mesh_id = std::sync::Arc::make_mut(&mut world.meshes).push_full(
+            "тест-roundtrip".into(),
+            graphon_render::mesh::LoadedMesh {
+                cpu,
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces,
+            },
+        );
+        let base = world.instances.len();
+        world.instances.push(WorldObject {
+            id: crate::scene::new_scene_id(),
+            name: "Секции".into(),
+            parent: None,
+            local: Mat4::IDENTITY,
+            instance: MeshInstance {
+                mesh: mesh_id,
+                transform: Mat4::IDENTITY,
+                prev_transform: Mat4::IDENTITY,
+                material: Default::default(),
+                transparent: false,
+                cast_shadows: true,
+                sg_params: std::collections::BTreeMap::new(),
+                surface_mats: std::collections::BTreeMap::from([(
+                    0,
+                    SurfaceMat {
+                        material: graphon_render::snapshot::MaterialSnapshot {
+                            albedo: Vec3::new(0.9, 0.1, 0.1),
+                            ..Default::default()
+                        },
+                        sg_params: std::collections::BTreeMap::new(),
+                        transparent: false,
+                    },
+                )]),
+            },
+            physics: None,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
+            enabled: true,
+        });
+        // Авторинг → файл → мир: оверрайд переживает сохранение.
+        let scene = crate::scene::SceneData::from_world(&world);
+        let text = scene.to_ges_string(None).expect(".ges пишется");
+        assert!(text.contains("крышка"), "имя поверхности в файле: {text}");
+        let back = crate::scene::SceneData::from_ges_str(&text, &AssetRegistry::empty())
+            .expect(".ges читается");
+        let reloaded = World::from_scene(&back);
+        let obj = reloaded
+            .instances
+            .iter()
+            .find(|o| o.name == "Секции")
+            .expect("объект с секциями перезагружен");
+        let sm = obj
+            .instance
+            .surface_mats
+            .get(&0)
+            .expect("оверрайд поверхности перезагружен");
+        assert!((sm.material.albedo.x - 0.9).abs() < 1e-5, "альбедо поверхности");
+        assert!(reloaded.instances.len() >= base + 1);
+    }
+
+    /// Поверхности (41c): extract размножает объект с оверрайдами
+    /// поверхностей на секции (материал секции, прозрачность секции, тени
+    /// только у section 0); объект без оверрайдов остаётся одним снапшотом.
+    #[test]
+    fn extract_splits_sectioned_object_into_surface_snapshots() {
+        let mut world = World::from_scene(&scene_with_camera());
+        // Двухсекционный меш: 12 индексов, диапазоны по 6 (как SURF).
+        let cpu = graphon_render::mesh::CpuMesh {
+            vertices: (0..8)
+                .map(|i| {
+                    [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                })
+                .collect(),
+            indices: (0..12).collect(),
+        };
+        let surfaces = vec![
+            graphon_render::mesh::MeshSurface {
+                name: "a".into(),
+                first_index: 0,
+                index_count: 6,
+            },
+            graphon_render::mesh::MeshSurface {
+                name: "b".into(),
+                first_index: 6,
+                index_count: 6,
+            },
+        ];
+        let mesh_id = std::sync::Arc::make_mut(&mut world.meshes).push_full(
+            "тест-двухсекционный".into(),
+            graphon_render::mesh::LoadedMesh {
+                cpu,
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces,
+            },
+        );
+        let base = world.instances.len();
+        world.instances.push(WorldObject {
+            id: crate::scene::new_scene_id(),
+            name: "Секции".into(),
+            parent: None,
+            local: Mat4::IDENTITY,
+            instance: MeshInstance {
+                mesh: mesh_id,
+                transform: Mat4::IDENTITY,
+                prev_transform: Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot {
+                    albedo: Vec3::new(1.0, 0.0, 0.0),
+                    ..Default::default()
+                },
+                transparent: false,
+                cast_shadows: true,
+                sg_params: std::collections::BTreeMap::new(),
+                surface_mats: std::collections::BTreeMap::from([(
+                    1,
+                    SurfaceMat {
+                        material: graphon_render::snapshot::MaterialSnapshot {
+                            albedo: Vec3::new(0.0, 0.0, 1.0),
+                            ..Default::default()
+                        },
+                        sg_params: std::collections::BTreeMap::new(),
+                        transparent: true,
+                    },
+                )]),
+            },
+            physics: None,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
+            enabled: true,
+        });
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        // Обычный объект демо-сцены — один не-секционный снапшот.
+        assert!(!snap.instances[0].sectioned && snap.instances[0].section == 0);
+        // Секционный — два снапшота с честной раскладкой.
+        let mine = &snap.instances[base..];
+        assert_eq!(mine.len(), 2, "две секции — два снапшота");
+        assert!(mine.iter().all(|s| s.sectioned));
+        assert_eq!(mine[0].section, 0);
+        assert_eq!(mine[1].section, 1);
+        assert!(
+            mine[0].cast_shadows && !mine[1].cast_shadows,
+            "тени несёт только section 0"
+        );
+        // Секция без оверрайда — материал объекта; с оверрайдом — свой,
+        // прозрачность поверхности уходит в снапшот.
+        assert!((mine[0].material.albedo.x - 1.0).abs() < 1e-5);
+        assert!((mine[1].material.albedo.z - 1.0).abs() < 1e-5);
+        assert!(!mine[0].transparent && mine[1].transparent);
+    }
+
 }

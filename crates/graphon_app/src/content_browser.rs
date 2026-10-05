@@ -1915,6 +1915,17 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 log::info!("шейдер-граф назначается выделенному объекту — выделения нет");
                 return;
             };
+            // Поверхность выбрана в инспекторе (41d) — материал едет ей.
+            if let Some(surface) = session.selected_surface {
+                match world.load_shader_graph(&drag.key) {
+                    Ok(uid) => {
+                        session.assign_surface_shader(world, instance, surface, uid);
+                        log::info!("граф «{}» назначен поверхности {surface} инстанса {instance}", drag.label);
+                    }
+                    Err(e) => log::warn!("шейдер-граф «{}»: {e}", drag.label),
+                }
+                return;
+            }
             match world.load_shader_graph(&drag.key) {
                 Ok(uid) => {
                     session.assign_shader(world, instance, uid);
@@ -1930,6 +1941,16 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 log::info!("материал-инстанс назначается выделенному объекту — выделения нет");
                 return;
             };
+            if let Some(surface) = session.selected_surface {
+                match world.load_material_instance(&drag.key) {
+                    Ok(uid) => {
+                        session.assign_surface_shader(world, instance, surface, uid);
+                        log::info!("материал «{}» назначен поверхности {surface} инстанса {instance}", drag.label);
+                    }
+                    Err(e) => log::warn!("материал-инстанс «{}»: {e}", drag.label),
+                }
+                return;
+            }
             match world.load_material_instance(&drag.key) {
                 Ok(uid) => {
                     session.assign_shader(world, instance, uid);
