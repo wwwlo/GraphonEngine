@@ -63,6 +63,8 @@ pub struct SceneData {
     /// без разделов…) — редактор показывает сводкой после загрузки.
     /// Заполняется только из файла: from_world/demo начинают с пустой.
     pub warnings: Vec<String>,
+    /// Кастомные параметры (42a): layout surface/material на проект.
+    pub custom_params: GesCustomParams,
 }
 
 /// Новый стабильный id сущности (реэкспорт реестра — единая точка).
@@ -400,6 +402,37 @@ pub struct GesDocument {
     pub nodes: Vec<GesNode>,
 }
 
+/// Кастомный параметр (42a): имя (латиница/цифры/_ — станет полем
+/// WGSL-структуры), тип и дефолт.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesCustomParam {
+    pub name: String,
+    /// "f32" | "i32" | "u32".
+    #[serde(default = "default_param_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub default: f64,
+}
+
+/// Два независимых layout'а кастомных параметров (42a, как в Unigine 2.20):
+/// поверхностные (у каждой поверхности свои) и материальные (общие для
+/// всех поверхностей материала).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct GesCustomParams {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surface: Vec<GesCustomParam>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub material: Vec<GesCustomParam>,
+}
+
+pub(crate) fn default_param_kind() -> String {
+    "f32".to_string()
+}
+
+pub(crate) fn is_default_custom_params(p: &GesCustomParams) -> bool {
+    p.surface.is_empty() && p.material.is_empty()
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesHeader {
     pub version: u32,
@@ -419,6 +452,10 @@ pub struct GesSettings {
     /// Плотность тумана (этап 24d): дефолт движка не пишется.
     #[serde(default, skip_serializing_if = "is_default_fog")]
     pub fog: SceneFogSettings,
+    /// Кастомные параметры (42a): layout на проект — шейдеры читают по
+    /// Surface ID/Material ID. Пусто — секция не пишется.
+    #[serde(default, skip_serializing_if = "is_default_custom_params")]
+    pub custom_params: GesCustomParams,
     /// Экспозиция композита (этап 24d): 1.0 не пишется.
     #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
     pub exposure: f32,

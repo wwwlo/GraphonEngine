@@ -82,6 +82,12 @@ pub(crate) enum Command {
     CameraDelete { idx: usize, node: CameraNode },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
     AudioSettings { before: AudioSettings, after: AudioSettings },
+    /// Правка layout'а кастомных параметров (42a): было → стало. Смена
+    /// layout — пересборка вариантов шейдеров (проектная настройка).
+    CustomParams {
+        before: crate::world::CustomParamsLayout,
+        after: crate::world::CustomParamsLayout,
+    },
     /// Правка пост-цепочки (SG7c): упорядоченные uid до/после (состав и
     /// порядок fullscreen-эффектов до тонмапа).
     PostStack { before: Vec<u64>, after: Vec<u64> },
@@ -447,6 +453,10 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
         Command::AudioSettings { ref before, ref after } => {
             world.audio = if undo { before.clone() } else { after.clone() };
         }
+        Command::CustomParams { ref before, ref after } => {
+            world.custom_params = if undo { before.clone() } else { after.clone() };
+            world.touch();
+        }
         Command::PostStack { ref before, ref after } => {
             world.post_graph_uids = if undo { before.clone() } else { after.clone() };
             world.touch();
@@ -781,6 +791,24 @@ impl EditorSession {
         }
         world.touch();
         self.push_surface_assign(instance, surface, before, Some(after));
+    }
+
+    /// Layout кастомных параметров (42a): правки окна «Мир» сливаются
+    /// в одну команду (как аудио-настройки).
+    pub(crate) fn push_custom_params(
+        &mut self,
+        before: crate::world::CustomParamsLayout,
+        after: crate::world::CustomParamsLayout,
+    ) {
+        self.merge_push(
+            |c| matches!(c, Command::CustomParams { .. }),
+            |c| {
+                if let Command::CustomParams { after: last_after, .. } = c {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::CustomParams { before: before.clone(), after: after.clone() },
+        );
     }
 
     /// Правка глобальных настроек звука с поглощением цепочки (этап 11c).

@@ -37,6 +37,7 @@ fn template_settings() -> GesSettings {
     GesSettings {
         compute_graphs: Vec::new(),
         compute_params: BTreeMap::new(),
+        custom_params: Default::default(),
         camera: crate::scene::SceneCamera {
             orbit_radius: 9.5,
             height: 4.4,

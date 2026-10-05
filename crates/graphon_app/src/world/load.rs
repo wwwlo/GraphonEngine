@@ -273,6 +273,8 @@ impl World {
             free_cam_yaw: 0.0,
             free_cam_pitch: 0.0,
             hopper_index,
+            // Кастомные параметры проекта (42a): layout из .ges.
+            custom_params: crate::scene::custom_params_of(&scene.custom_params).0,
             scene_version: 0,
             instances,
             animators: Vec::new(),

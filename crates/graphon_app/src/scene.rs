@@ -61,6 +61,7 @@ impl SceneData {
         Self {
             name: "Новая сцена".into(),
             camera: SceneCamera { orbit_radius: 0.0, height: 0.0, target: [0.0; 3] },
+            custom_params: Default::default(),
             objects: Vec::new(),
             lights: Vec::new(),
             sun: SceneSun { dir: [0.0; 3], color: [0.0; 3], intensity: 0.0 },
@@ -200,6 +201,7 @@ impl SceneData {
 
         let mut scene = Self {
             name: "Демо-сцена фазы 1".to_string(),
+            custom_params: Default::default(),
             camera: SceneCamera {
                 orbit_radius: 9.5,
                 height: 4.4,
@@ -372,6 +374,36 @@ impl SceneData {
 mod tests {
     use serde_yaml_ng::Value;
     use super::*;
+
+/// Кастомные параметры (42a): layout пишется в settings.custom_params
+    /// только непустым, round-trip бит-в-бит.
+    #[test]
+    fn custom_params_round_trip_and_skip() {
+        let mut scene = scene_with_camera();
+        scene.custom_params = GesCustomParams {
+            surface: vec![
+                GesCustomParam { name: "class_id".into(), kind: "u32".into(), default: 0.0 },
+                GesCustomParam { name: "heat".into(), kind: "f32".into(), default: 20.0 },
+            ],
+            material: vec![GesCustomParam {
+                name: "radar_gamma_db".into(),
+                kind: "f32".into(),
+                default: -20.0,
+            }],
+        };
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("custom_params:"), "ключ записан: {text}");
+        assert!(text.contains("class_id") && text.contains("radar_gamma_db"));
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.custom_params, scene.custom_params, "бит-в-бит");
+        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+
+        // Пустой layout — ключа нет (обратная совместимость).
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("custom_params:"), "пустой layout не пишется");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(plain_back.custom_params.surface.is_empty());
+    }
 
     /// Поверхности (41b): оверрайды пишутся только переопределённые,
     /// round-trip бит-в-бит; у объектов без оверрайдов ключ в файл не

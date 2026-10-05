@@ -144,6 +144,24 @@ impl World {
         }
     }
 
+    /// FNV-1a хэш layout'а кастомных параметров (42a): имена/типы/дефолты.
+    /// surface=false — материальный набор.
+    pub fn custom_params_hash(&self, surface: bool) -> u64 {
+        let list = if surface { &self.custom_params.surface } else { &self.custom_params.material };
+        let mut h = 0xcbf29ce484222325u64;
+        for p in list {
+            for b in p.name.bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h ^= (p.kind == crate::world::ParamKind::F32) as u64;
+            h = h.wrapping_mul(0x100000001b3);
+            h ^= p.default.to_bits() as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^ (list.len() as u64).wrapping_mul(0x100000001b3)
+    }
+
     /// Загрузка .gsg в мир (SG2): uid — из sidecar .meta (ensure_uid, единый
     /// с будущей ассетной интеграцией SG5). Повторная загрузка того же пути
     /// обновляет граф по тому же uid. Путь нормализуется в rel-ключ
@@ -590,7 +608,11 @@ impl World {
             // сбрасывается при перезагрузке графа (дефолты могли меняться).
             // Стат-подмножество — ключ варианта (SG11b), в страницу не входит.
             let statics = baked.resolve_statics(&overrides);
-            let statics_key = graphon_render::ShaderGraph::static_hash_of(&statics);
+            // Кастомные параметры (42a): layout подмешивается в стат-ключ —
+            // смена layout перестраивает варианты (структура буфера
+            // SurfaceParameters меняется, как Unigine Save → recompile).
+            let statics_key = graphon_render::ShaderGraph::static_hash_of(&statics)
+                ^ self.custom_params_hash(true);
             let dynamic: BTreeMap<String, SgParamValue> = overrides
                 .iter()
                 .filter(|(k, _)| baked.params.iter().any(|p| !p.is_static && &p.name == *k))

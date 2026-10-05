@@ -379,6 +379,10 @@ pub(crate) fn inspect_world(
             session.push_sun(sun_before, world.sun);
         }
     });
+    // Кастомные параметры (42a): layout проекта — таблицы surface/material.
+    section_ui(ui, "world_custom_params", "Кастомные параметры", |ui| {
+        custom_params_section(ui, world, session);
+    });
     // Заполняющий свет неба/земли.
     section_ui(ui, "world_ambient", "Заполняющий свет", |ui| {
         let (sky_before, ground_before) = (world.ambient_sky, world.ambient_ground);
@@ -1486,6 +1490,74 @@ fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
 /// PBR-строки материала (общие для секции «Материал» и мультиселекта
 /// PM5): albedo-пикер, шероховатость, металличность, emissive,
 /// пропускание, IOR, шахматка. true — что-то изменено.
+/// Секция «Кастомные параметры» (42a): таблицы surface/material — имя,
+/// тип, дефолт; правки пишутся в мир одной undo-командой (сливаются).
+/// Смена layout перестраивает варианты шейдеров (extract хэширует layout).
+fn custom_params_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let before = world.custom_params.clone();
+    let mut working = before.clone();
+    let mut add_to: Option<bool> = None; // Some(true)=surface, Some(false)=material
+    let mut remove: Option<(bool, usize)> = None;
+    for (surface, list) in [(true, &mut working.surface), (false, &mut working.material)] {
+        let title = if surface { "Поверхности (Surface ID)" } else { "Материалы (Material ID)" };
+        ui.small(title);
+        let mut remove_local: Option<usize> = None;
+        for (i, p) in list.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut p.name)
+                        .desired_width(110.0)
+                        .hint_text("имя"),
+                );
+                egui::ComboBox::from_id_salt((surface, i))
+                    .selected_text(p.kind.as_str())
+                    .width(52.0)
+                    .show_ui(ui, |ui| {
+                        for k in [crate::world::ParamKind::F32, crate::world::ParamKind::I32, crate::world::ParamKind::U32] {
+                            ui.selectable_value(&mut p.kind, k, k.as_str());
+                        }
+                    });
+                ui.add(egui::DragValue::new(&mut p.default).speed(0.1));
+                if ui.small_button("✕").on_hover_text("Удалить параметр").clicked() {
+                    remove_local = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove_local {
+            remove = Some((surface, i));
+        }
+        if ui.small_button("+ параметр").clicked() {
+            add_to = Some(surface);
+        }
+        ui.add_space(2.0);
+    }
+    if let Some(surface) = add_to {
+        let list = if surface { &mut working.surface } else { &mut working.material };
+        let n = list.len();
+        list.push(crate::world::CustomParam {
+            name: format!("param_{}", n + 1),
+            kind: crate::world::ParamKind::F32,
+            default: 0.0,
+        });
+    }
+    if let Some((surface, i)) = remove {
+        let list = if surface { &mut working.surface } else { &mut working.material };
+        list.remove(i);
+    }
+    // Применение: отличие от мира — undo (ползунки/добавления сливаются).
+    if working != before {
+        let mut errs = working.validate();
+        if errs.is_empty() {
+            world.custom_params = working.clone();
+            world.touch();
+            session.push_custom_params(before, working);
+        } else {
+            errs.truncate(3);
+            ui.small(egui::RichText::new(errs.join("; ")).color(egui::Color32::LIGHT_RED));
+        }
+    }
+}
+
 /// Секция «Поверхности» (41d): слоты меша из SURF, статус оверрайда,
 /// выбор поверхности (секции «Материал» ниже правят её), «Снять».
 fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize) {

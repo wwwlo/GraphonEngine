@@ -344,6 +344,7 @@ impl SceneData {
         let (orbit_radius, height, target) = world.orbit_camera();
         Self {
             name: world.scene_name.clone(),
+            custom_params: ges_custom_params_of(&world.custom_params),
             camera: SceneCamera {
                 orbit_radius: trim_zero(orbit_radius),
                 height: trim_zero(height),
@@ -490,6 +491,7 @@ pub(crate) fn content_scene(
     SceneData {
         name,
         camera: SceneCamera { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.4, 0.0] },
+        custom_params: Default::default(),
         objects,
         lights,
         decals,

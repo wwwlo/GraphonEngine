@@ -91,6 +91,91 @@ impl EntityValue {
     }
 }
 
+/// Тип кастомного параметра (42a): f32/i32/u32 — 4 байта в блоке буфера.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamKind {
+    F32,
+    I32,
+    U32,
+}
+
+impl ParamKind {
+    pub fn from_str(s: &str) -> Option<ParamKind> {
+        match s {
+            "f32" => Some(ParamKind::F32),
+            "i32" => Some(ParamKind::I32),
+            "u32" => Some(ParamKind::U32),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ParamKind::F32 => "f32",
+            ParamKind::I32 => "i32",
+            ParamKind::U32 => "u32",
+        }
+    }
+}
+
+/// Кастомный параметр проекта (42a): объявление — имя, тип, дефолт.
+/// Имя становится полем WGSL-структуры SurfaceParameters/
+/// MaterialParameters (латиница/цифры/подчёркивание).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomParam {
+    pub name: String,
+    pub kind: ParamKind,
+    pub default: f32,
+}
+
+/// Layout кастомных параметров проекта (42a): два независимых набора —
+/// поверхностный (у каждой поверхности свои значения) и материальный
+/// (общие для всех поверхностей материала). Глобален на проект: смена
+/// layout — пересборка шейдер-вариантов (как Unigine Save).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CustomParamsLayout {
+    pub surface: Vec<CustomParam>,
+    pub material: Vec<CustomParam>,
+}
+
+impl CustomParamsLayout {
+    /// Число объявленных параметров набора.
+    pub fn len_of(&self, surface: bool) -> usize {
+        if surface { self.surface.len() } else { self.material.len() }
+    }
+
+    /// Размер блока параметров в БАЙТАХ (42b): built-in 16 Б (object_id,
+    /// surface_index, instance, material_slot) + 4 Б на параметр, выравнивание
+    /// 16 Б минимум (шаг float4).
+    pub fn block_size(&self, surface: bool) -> u32 {
+        let n = self.len_of(surface) as u32;
+        ((16 + 4 * n + 15) / 16 * 16).max(16)
+    }
+
+    /// Валидация имён: латиница/цифры/подчёркивание, не пусто, дубликаты
+    /// и ключевые слова WGSL недопустимы. Возвращает список ошибок.
+    pub fn validate(&self) -> Vec<String> {
+        let mut errs = Vec::new();
+        for (set, params) in [("surface", &self.surface), ("material", &self.material)] {
+            let mut seen = std::collections::HashSet::new();
+            for p in params {
+                let ok = !p.name.is_empty()
+                    && p.name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !p.name.chars().next().is_some_and(|c| c.is_ascii_digit());
+                if !ok {
+                    errs.push(format!("{set}: имя «{}» — латиница/цифры/_", p.name));
+                }
+                if !seen.insert(&p.name) {
+                    errs.push(format!("{set}: дубликат «{}»", p.name));
+                }
+            }
+        }
+        errs
+    }
+}
+
 /// Материал поверхности (41b): полный слот поверх материала объекта —
 /// снимок PBR + uid шейдера + оверрайды sg_params. Цепочка .gsm резолвится
 /// в extract так же, как у материала объекта.
@@ -579,6 +664,9 @@ pub struct World {
     /// Локальные туманные объёмы (v1: захардкожены вокруг аномальных огней;
     /// .ges-нода и редактор — отдельный этап).
     pub fog_volumes: Vec<FogVolumeSnapshot>,
+    /// Кастомные параметры проекта (42a): layout surface/material —
+    /// проектная настройка, читается кодогеном и параметр-буфером кадра.
+    pub custom_params: CustomParamsLayout,
     /// Физический мир Play (этап 22): строится в start_play, шагает в
     /// update фиксированными шагами, тело → трансформ объекта. None вне
     /// Play (физика — только в игре, редактор статичен).

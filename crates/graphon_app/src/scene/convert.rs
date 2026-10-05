@@ -90,6 +90,53 @@ pub(crate) fn asset_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
     GesRef { uid, path: rel.to_string() }
 }
 
+/// GesCustomParams → layout мира (42a): неузнанный kind — warn, параметр
+/// пропускается (шейдер его не прочтёт).
+pub(crate) fn custom_params_of(
+    g: &GesCustomParams,
+) -> (crate::world::CustomParamsLayout, Vec<String>) {
+    use crate::world::{CustomParam, CustomParamsLayout, ParamKind};
+    let mut warnings = Vec::new();
+    let conv = |list: &Vec<GesCustomParam>,
+                warnings: &mut Vec<String>|
+     -> Vec<CustomParam> {
+        list.iter()
+            .filter_map(|p| match ParamKind::from_str(&p.kind) {
+                Some(kind) => Some(CustomParam {
+                    name: p.name.clone(),
+                    kind,
+                    default: p.default as f32,
+                }),
+                None => {
+                    warnings.push(format!(
+                        "кастомный параметр «{}»: тип «{}» — f32/i32/u32",
+                        p.name, p.kind
+                    ));
+                    None
+                }
+            })
+            .collect()
+    };
+    let mut layout = CustomParamsLayout::default();
+    layout.surface = conv(&g.surface, &mut warnings);
+    layout.material = conv(&g.material, &mut warnings);
+    (layout, warnings)
+}
+
+/// Layout мира → GesCustomParams (авторинг, Ctrl+S).
+pub(crate) fn ges_custom_params_of(l: &crate::world::CustomParamsLayout) -> GesCustomParams {
+    let conv = |list: &Vec<crate::world::CustomParam>| -> Vec<GesCustomParam> {
+        list.iter()
+            .map(|p| GesCustomParam {
+                name: p.name.clone(),
+                kind: p.kind.as_str().to_string(),
+                default: p.default as f64,
+            })
+            .collect()
+    };
+    GesCustomParams { surface: conv(&l.surface), material: conv(&l.material) }
+}
+
 pub(crate) fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> GesMaterial {
     GesMaterial {
         albedo: m.albedo,
@@ -537,6 +584,7 @@ impl SceneData {
         GesDocument {
             scene: GesHeader { version: GES_VERSION, name: self.name.clone() },
             settings: GesSettings {
+                custom_params: self.custom_params.clone(),
                 camera: self.camera,
                 sun: self.sun,
                 ambient: self.ambient,
@@ -591,6 +639,7 @@ impl SceneData {
         let mut out = Self {
             name: doc.scene.name.clone(),
             camera: doc.settings.camera,
+            custom_params: doc.settings.custom_params,
             objects: Vec::new(),
             lights: Vec::new(),
             sun: doc.settings.sun,
@@ -1372,6 +1421,7 @@ impl SceneData {
         let mut added = Self {
             name: String::new(),
             camera: SceneCamera { orbit_radius: 0.0, height: 0.0, target: [0.0; 3] },
+            custom_params: Default::default(),
             objects: Vec::new(),
             lights: Vec::new(),
             sun: SceneSun { dir: [0.0; 3], color: [0.0; 3], intensity: 0.0 },

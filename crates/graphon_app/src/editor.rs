@@ -1280,6 +1280,54 @@ mod tests {
         assert_eq!(world.instances[idx].instance.surface_mats[&0].material.shader, 78);
     }
 
+/// Кастомные параметры (42a): валидация имён layout'а, undo правок окна
+    /// «Мир», стат-ключ вариантов реагирует на смену layout.
+    #[test]
+    fn custom_params_validate_undo_and_variant_key() {
+        use crate::world::{CustomParam, CustomParamsLayout, ParamKind};
+        // Валидация: кириллица/цифра в начале/дубликат — ошибки.
+        let mut layout = CustomParamsLayout::default();
+        layout.surface = vec![
+            CustomParam { name: "класс".into(), kind: ParamKind::U32, default: 0.0 },
+            CustomParam { name: "1bad".into(), kind: ParamKind::F32, default: 0.0 },
+            CustomParam { name: "класс".into(), kind: ParamKind::F32, default: 1.0 },
+        ];
+        let errs = layout.validate();
+        assert_eq!(errs.len(), 4, "дубль даёт и ошибку имени, и дубликат: {errs:?}");
+
+        // Undo: правка layout мира откатывается и повторяется.
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let before = world.custom_params.clone();
+        let after = CustomParamsLayout {
+            surface: vec![CustomParam {
+                name: "class_id".into(),
+                kind: ParamKind::U32,
+                default: 0.0,
+            }],
+            material: Vec::new(),
+        };
+        // push_* только пишет историю — применение делает вызывающий
+        // (как у push_audio): мир уже правится секцией.
+        world.custom_params = after.clone();
+        world.touch();
+        session.push_custom_params(before.clone(), after.clone());
+        assert_eq!(world.custom_params, after, "layout применён");
+        session.undo(&mut world);
+        assert_eq!(world.custom_params, before, "undo вернул пустой layout");
+        session.redo(&mut world);
+        assert_eq!(world.custom_params, after, "redo вернул layout");
+
+        // Стат-ключ: смена layout меняет ключ варианта (пересборка).
+        let k0 = world.custom_params_hash(true);
+        world.custom_params.surface.push(CustomParam {
+            name: "heat".into(),
+            kind: ParamKind::F32,
+            default: 20.0,
+        });
+        assert_ne!(world.custom_params_hash(true), k0, "ключ варианта изменился");
+    }
+
     /// Поверхности (41b) + резолв шейдеров из .ges (SG5): загрузка сцены
     /// ставит uid и материалу объекта, и материалу поверхности — раньше
     /// назначение графа через .ges терялось.
