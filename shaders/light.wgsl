@@ -19,6 +19,8 @@ const CLUSTER_STRIDE: u32 = 17u; // 1 + CLUSTER_LIST_CAP (resources.rs)
 @group(1) @binding(5) var linear_sampler: sampler;
 @group(1) @binding(6) var shadow_vis: texture_2d<f32>; // накопленный теневой TAA
 @group(1) @binding(7) var ssao_tex: texture_2d<f32>;
+@group(1) @binding(8) var point_atlas: texture_depth_2d;   // 38d
+@group(1) @binding(9) var point_cmp: sampler_comparison;   // 38d
 
 // Тени — Tiny Glade (фаза 5b): марч и накопление живут в стадии shadow_taa
 // (экранное разрешение); здесь одна билинейная выборка накопленного поля.
@@ -159,8 +161,10 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
             let r = pl.pos_radius.w;
             if (dist < r) {
                 let l = to_light / dist;
+                // Тени точечных (38d): атлас граней, линейная глубина.
+                let shadow = point_shadow_factor(world, n, pl, point_atlas, point_cmp);
                 result += shade(n, l, v, f0, rough, albedo, metal) * pl.color.rgb
-                    * point_light_falloff(dist, r) * spot_factor(pl, l);
+                    * point_light_falloff(dist, r) * spot_factor(pl, l) * shadow;
             }
         }
 

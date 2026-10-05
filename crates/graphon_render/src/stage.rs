@@ -11,7 +11,7 @@ use glam::{Mat4, Vec3, vec3, vec4};
 use wgpu::{CommandBuffer, CommandEncoder, Device, Extent3d, Queue, TextureView};
 
 use crate::bvh::{self, Aabb};
-use crate::csm::fit_cascades;
+use crate::csm::{fit_cascades, point_face_vp, POINT_FACE_FACES};
 use crate::mesh::{MeshId, MeshLibrary};
 use crate::resources::{
     self, cull_header_args_words, CLUSTER_LIST_CAP, CLUSTER_SLICES, CLUSTER_STRIDE, CLUSTER_TILES,
@@ -37,6 +37,9 @@ pub struct FrameContext<'a> {
     /// Масштаб внутреннего рендера (1.0 = натив; <1 — FSR-апскейл в blit).
     pub render_scale: f32,
     pub frame_index: u64,
+    /// Активные грани точечных теней (38d): selection × 6, считают CPU-записи
+    /// кадра; пасс point_shadow пропускается при нуле.
+    pub shadow_point_faces: usize,
     /// Отчёт исполнения кадра (RG-a): стадии отмечают GPU-пассы и ранние
     /// выходы — панель «Конвейер» показывает реальный кадр.
     pub report: crate::render_graph::FrameReport,
@@ -104,6 +107,8 @@ pub fn default_stages() -> Vec<Stage> {
         // Отсев кастеров теней (38c): до теневых пассов — списки кастеров.
         Stage { name: "shadow_cull", run: crate::passes::shadow_cull::run },
         Stage { name: "shadow_csm", run: crate::passes::shadow::run },
+        // Тени точечных (38d): грани кубов в свой атлас.
+        Stage { name: "point_shadow", run: crate::passes::point_shadow::run },
         Stage { name: "depth_prepass", run: crate::passes::gbuffer::run_depth_prepass },
         Stage { name: "gbuffer", run: crate::passes::gbuffer::run },
         Stage { name: "decals", run: crate::passes::decals::run },
@@ -560,6 +565,28 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     v
 }
 
+/// Отбор огней в атлас точечных теней (38d): отмеченные cast_shadows,
+/// ближайшие к камере, стабильная сортировка по (дистанция, индекс) —
+/// границы капа не мигают при равных дистанциях. Вызывается дважды за кадр
+/// (упаковка юниформа света и CPU-запись граней) — чистая и дешёвая.
+fn point_shadow_selection(snapshot: &RenderSnapshot) -> Vec<usize> {
+    let cam = snapshot.camera.position;
+    let mut flagged: Vec<(f32, usize)> = snapshot
+        .lights
+        .iter()
+        .take(MAX_POINT_LIGHTS)
+        .enumerate()
+        .filter(|(_, l)| l.cast_shadows)
+        .map(|(i, l)| ((l.position - cam).length_squared(), i))
+        .collect();
+    flagged.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    flagged
+        .into_iter()
+        .take(crate::csm::POINT_SHADOW_LIGHTS)
+        .map(|(_, i)| i)
+        .collect()
+}
+
 /// Сетка кластеров света (фаза 3, приём Bevy): на кластер слово-счётчик и
 /// до [`crate::resources::CLUSTER_LIST_CAP`] индексов огней (38b —
 /// индексированные списки вместо битовых масок: шейдер перебирает только
@@ -629,6 +656,8 @@ pub struct Renderer {
     resources: FrameResources,
     frame_index: u64,
     warned_instances: bool,
+    /// Активные грани точечных теней кадра (38d): selection × 6 граней.
+    shadow_point_faces: usize,
     /// Число мешей, для которых записаны id-слоты теней: слоты — identity
     /// (m = m), перезаписываются при росте библиотеки (первый кадр; смена
     /// сцены с другим набором мешей). Аргументы cull-буфера пишутся каждый
@@ -676,6 +705,7 @@ impl Renderer {
             ),
             frame_index: 0,
             warned_instances: false,
+            shadow_point_faces: 0,
             shadow_ids_written: 0,
             prev_view_proj: None,
             prev_csm: None,
@@ -1130,8 +1160,14 @@ impl Renderer {
         queue.write_buffer(&self.resources.frame_buffer, 0, frame_uniform_as_bytes(&frame_uniform));
 
         let mut lights_uniform = vec![0.0f32; MAX_POINT_LIGHTS * LIGHT_UNIFORM_STRIDE_F32];
+        // Отбор теневых огней один раз (38d): tile_base = k * 6 граней.
+        let shadow_sel = point_shadow_selection(snapshot);
         for (i, light) in snapshot.lights.iter().take(MAX_POINT_LIGHTS).enumerate() {
             let base = i * LIGHT_UNIFORM_STRIDE_F32;
+            let shadow_tile = shadow_sel
+                .iter()
+                .position(|&li| li == i)
+                .map_or(0.0, |k| (k * POINT_FACE_FACES + 1) as f32);
             lights_uniform[base..base + 4].copy_from_slice(&[
                 light.position.x, light.position.y, light.position.z, light.radius,
             ]);
@@ -1153,8 +1189,10 @@ impl Renderer {
             lights_uniform[base + 8..base + 12].copy_from_slice(&[
                 dir.x, dir.y, dir.z, kind,
             ]);
+            // cone.z — база тайлов точечных теней (38d): 1 + tile_base,
+            // 0 = огонь без тени (point_shadow_factor читает).
             lights_uniform[base + 12..base + 16].copy_from_slice(&[
-                cos_outer, cos_inner, 0.0, 0.0,
+                cos_outer, cos_inner, shadow_tile, 0.0,
             ]);
         }
         queue.write_buffer(
@@ -1489,12 +1527,50 @@ impl Renderer {
         // Отсев кастеров теней (38c): VP объёмов + заголовок + indirect-
         // аргументы shadow_cull-буфера. Списки и instanceCount пишет
         // cs_shadow_cull (обнуление счётчиков — здесь, как у cull-буфера).
-        // Объёмы — каскады CSM; 38d добавит грани точечных источников.
+        // Объёмы: каскады CSM + грани точечных (38d), слоты подряд 0..N.
         self.resources.ensure_shadow_cull_capacity(device, mesh_count as u64);
-        let volumes = csm.len().min(resources::MAX_SHADOW_VOLUMES as usize);
+        let cascade_count = csm.len().min(resources::MAX_SHADOW_VOLUMES as usize);
+        // Отбор огней тот же, что в упаковке юниформа света (чистая функция).
+        let shadow_sel = point_shadow_selection(snapshot);
+        let face_count = shadow_sel.len() * POINT_FACE_FACES;
+        let volumes = (cascade_count + face_count).min(resources::MAX_SHADOW_VOLUMES as usize);
         let mut vps = vec![0.0f32; (resources::MAX_SHADOW_VOLUMES * 16) as usize];
-        for (v, c) in csm.iter().take(volumes).enumerate() {
+        for (v, c) in csm.iter().take(cascade_count).enumerate() {
             vps[v * 16..v * 16 + 16].copy_from_slice(&c.view_proj.to_cols_array());
+        }
+        // Матрицы граней — по буферу на грань (uniform-выравнивание не даёт
+        // один буфер со сдвигами 64 Б), слоты огней — [позиция, 1/радиус].
+        for (k, &li) in shadow_sel.iter().enumerate() {
+            let light = &snapshot.lights[li];
+            let radius = light.radius.max(0.05);
+            for f in 0..POINT_FACE_FACES {
+                let face = k * POINT_FACE_FACES + f;
+                let vp = point_face_vp(light.position, f, radius);
+                queue.write_buffer(
+                    &self.resources.point_face_vp_buffers[face],
+                    0,
+                    frame_uniform_as_bytes(&vp.to_cols_array()),
+                );
+                let mut slot = vec![0u32; mesh_count * 64];
+                let words = [
+                    light.position.x.to_bits(),
+                    light.position.y.to_bits(),
+                    light.position.z.to_bits(),
+                    (1.0 / radius).to_bits(),
+                ];
+                for cell in slot.chunks_exact_mut(64) {
+                    cell[..4].copy_from_slice(&words);
+                }
+                queue.write_buffer(
+                    self.resources.point_face_ids(),
+                    (face * mesh_count * 64 * 4) as u64,
+                    cluster_bytes(&slot),
+                );
+                let v = cascade_count + face;
+                if v < resources::MAX_SHADOW_VOLUMES as usize {
+                    vps[v * 16..v * 16 + 16].copy_from_slice(&vp.to_cols_array());
+                }
+            }
         }
         queue.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
         let mut shadow_args = vec![0u32; (resources::SHADOW_CULL_ARGS_BASE
@@ -1522,6 +1598,8 @@ impl Renderer {
         internal_size: (u32, u32),
         encoder: &mut CommandEncoder,
     ) {
+        // Число граней считает та же чистая функция, что и CPU-запись кадра.
+        self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
         let mut ctx = FrameContext {
             encoder,
             resources: &mut self.resources,
@@ -1530,6 +1608,7 @@ impl Renderer {
             target_size: internal_size,
             render_scale: self.render_scale,
             frame_index: self.frame_index,
+            shadow_point_faces: self.shadow_point_faces,
             report: crate::render_graph::FrameReport::new(
                 self.frame_index,
                 self.render_scale,

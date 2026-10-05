@@ -18,7 +18,7 @@ use wgpu::{
     VertexFormat, VertexState, VertexStepMode,
 };
 
-use crate::csm::SHADOW_ATLAS_SIZE;
+use crate::csm::{POINT_FACE_TOTAL, POINT_SHADOW_ATLAS_SIZE, SHADOW_ATLAS_SIZE};
 use crate::draw_list::SHADOW_CASCADES;
 use crate::mesh::{skin_layout, vertex_layout, GpuMesh, MeshId, MeshLibrary};
 use crate::passes::gbuffer as gbuffer_spec;
@@ -1182,6 +1182,14 @@ pub struct FrameResources {
     shadow_cull_capacity: u64,
     /// Uniform VP теневых объёмов (каскады CSM, с 38d грани) для cs_shadow_cull.
     pub shadow_volume_vps: Buffer,
+    /// Грани точечных теней (38d): матрицы граней (36 × uniform 64Б).
+    pub point_face_vp_buffers: Vec<Buffer>,
+    /// Слоты огней граней: (грань, меш) → [позиция xyz, 1/радиус] (256-Б окна).
+    pub point_face_ids: Buffer,
+    pub point_face_vp_groups: Vec<BindGroup>,
+    /// Пайплайны граней точечных (глубина — линейная дистанция/радиус).
+    pub shadow_point_pipeline: RenderPipeline,
+    pub shadow_point_skinned_pipeline: RenderPipeline,
     /// Частицы (этап 17): записи билбордов (48 Б) + uniforms систем
     /// (слоты по 256 Б) + статичный квад.
     pub particle_buffer: Buffer,
@@ -1261,6 +1269,8 @@ pub struct FrameResources {
 
     pub shadow_atlas: Texture,
     pub shadow_atlas_view: TextureView,
+    /// Атлас теней точечных источников (38d): 4096², тайлы 512².
+    pub point_shadow_atlas_view: TextureView,
 
     pub fog_volume: Texture,
     pub fog_volume_view: TextureView,
@@ -1364,6 +1374,8 @@ struct FrameShaders {
 struct FramePipelines {
     shadow_pipeline: RenderPipeline,
     shadow_skinned_pipeline: RenderPipeline,
+    shadow_point_pipeline: RenderPipeline,
+    shadow_point_skinned_pipeline: RenderPipeline,
     gbuffer_pipeline: RenderPipeline,
     gbuffer_skinned_pipeline: RenderPipeline,
     debug_override_pipeline: RenderPipeline,
@@ -1436,6 +1448,9 @@ struct FrameBuffers {
     cull_buffer: Buffer,
     shadow_cull_buffer: Buffer,
     shadow_volume_vps: Buffer,
+    point_face_vp_buffers: Vec<Buffer>,
+    point_face_ids: Buffer,
+    point_face_vp_groups: Vec<BindGroup>,
     ssr_miss_buffer: Buffer,
     particle_buffer: Buffer,
     particle_params_buffer: Buffer,
@@ -1467,6 +1482,7 @@ struct FrameBuffers {
 struct FrameGroups {
     shadow_atlas: Texture,
     shadow_atlas_view: TextureView,
+    point_shadow_atlas_view: TextureView,
     fog_volume: Texture,
     fog_volume_view: TextureView,
     fog_grid: (u32, u32, u32),
@@ -1567,6 +1583,8 @@ impl FrameResources {
         let FramePipelines {
             shadow_pipeline,
             shadow_skinned_pipeline,
+            shadow_point_pipeline,
+            shadow_point_skinned_pipeline,
             gbuffer_pipeline,
             gbuffer_skinned_pipeline,
             debug_override_pipeline,
@@ -1659,12 +1677,16 @@ impl FrameResources {
             shadow_cull_buffer,
             shadow_volume_vps,
             shadow_cull_group,
+            point_face_vp_buffers,
+            point_face_ids,
+            point_face_vp_groups,
             decal_buffers,
             decal_groups,
         } = buffers;
         let FrameGroups {
             shadow_atlas,
             shadow_atlas_view,
+            point_shadow_atlas_view,
             fog_volume,
             fog_volume_view,
             fog_grid,
@@ -1820,6 +1842,11 @@ impl FrameResources {
             cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_volume_vps,
+            point_face_vp_buffers,
+            point_face_ids,
+            point_face_vp_groups,
+            shadow_point_pipeline,
+            shadow_point_skinned_pipeline,
             frame_mesh_count: 0,
             surface_variants: Vec::new(),
             variant_hashes: HashMap::new(),
@@ -1837,6 +1864,7 @@ impl FrameResources {
             fog_volume,
             fog_volume_view,
             fog_grid,
+            point_shadow_atlas_view,
             meshes,
             mesh_gens,
             linear_sampler,
@@ -2437,6 +2465,60 @@ impl FrameResources {
             vertex: VertexState {
                 module: &shadow_shader,
                 entry_point: Some("vs_shadow_skinned"),
+                buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Грани точечных (38d): те же BGL, глубина — линейная дистанция
+        // (перезапись z в vs_point_shadow; сэмплер сравнивает ту же величину).
+        let shadow_point_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("point shadow depth"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_point_shadow"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Скин-вариант граней (JOINTS/WEIGHTS второй записью).
+        let shadow_point_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("point shadow depth skinned"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_point_shadow_skinned"),
                 buffers: &[Some(vertex_layout()), Some(skin_layout())],
                 compilation_options: Default::default(),
             },
@@ -3774,6 +3856,8 @@ impl FrameResources {
         FramePipelines {
             shadow_pipeline,
             shadow_skinned_pipeline,
+            shadow_point_pipeline,
+            shadow_point_skinned_pipeline,
             gbuffer_pipeline,
             gbuffer_skinned_pipeline,
             debug_override_pipeline,
@@ -4131,6 +4215,31 @@ impl FrameResources {
                 )
             })
             .collect();
+        // Грани точечных (38d): матрица грани — b0 (буфер на грань, uniform
+        // выравнивание 256 Б не позволяет один буфер со сдвигом 64 Б), слот
+        // огня — b1 (позиция + 1/радиус), список кастеров — общий shadow_cull.
+        let point_face_vp_buffers: Vec<Buffer> = (0..POINT_FACE_TOTAL)
+            .map(|i| uniform_buffer(device, &format!("point face vp {i}"), SHADOW_VP_SIZE))
+            .collect();
+        let point_face_ids: Buffer = uniform_buffer(
+            device,
+            "point face ids",
+            POINT_FACE_TOTAL as u64 * INITIAL_MESH_CAPACITY * 256,
+        );
+        let point_face_vp_groups: Vec<BindGroup> = point_face_vp_buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &bgl_shadow_vp,
+                    buffer,
+                    &point_face_ids,
+                    &shadow_cull_buffer,
+                    i,
+                )
+            })
+            .collect();
 
         let decal_buffers: Vec<Buffer> = (0..MAX_DECALS)
             .map(|i| uniform_buffer(device, &format!("decal {i}"), DECAL_UNIFORM_SIZE))
@@ -4186,6 +4295,9 @@ impl FrameResources {
             shadow_vp_groups,
             shadow_cull_buffer,
             shadow_volume_vps,
+            point_face_vp_buffers,
+            point_face_ids,
+            point_face_vp_groups,
             decal_buffers,
             decal_groups,
         }
@@ -4269,6 +4381,15 @@ impl FrameResources {
             (SHADOW_ATLAS_SIZE, SHADOW_ATLAS_SIZE),
             TextureUsages::COPY_SRC, // диагностика: дамп атласа
         );
+        // Атлас точечных (38d): depth, сэмплируется light/fog (TEXTURE_BINDING
+        // внутри rt_texture), дамп для диагностики.
+        let (_point_shadow_atlas, point_shadow_atlas_view) = rt_texture(
+            device,
+            "point shadow atlas",
+            gbuffer_spec::DEPTH_FORMAT,
+            (POINT_SHADOW_ATLAS_SIZE, POINT_SHADOW_ATLAS_SIZE),
+            TextureUsages::COPY_SRC,
+        );
         let (fog_volume, fog_volume_view, fog_grid) = fog_volume(device, size);
 
         let linear_sampler = device.create_sampler(&SamplerDescriptor {
@@ -4306,6 +4427,7 @@ impl FrameResources {
             &rt,
             &graph_params_buffer,
             &shadow_atlas_view,
+            &point_shadow_atlas_view,
             &fog_volume_view,
             &gi_proxy_buffer,
             &ssr_miss_buffer,
@@ -4393,6 +4515,7 @@ impl FrameResources {
         FrameGroups {
             shadow_atlas,
             shadow_atlas_view,
+            point_shadow_atlas_view,
             fog_volume,
             fog_volume_view,
             fog_grid,
@@ -4413,6 +4536,7 @@ impl FrameResources {
         rt: &RenderTargets,
         graph_params_buffer: &Buffer,
         atlas: &TextureView,
+        point_atlas: &TextureView,
         fog_volume_view: &TextureView,
         gi_proxy: &Buffer,
         ssr_miss_buffer: &Buffer,
@@ -4516,6 +4640,8 @@ impl FrameResources {
             linear: &'a Sampler,
             hist: &'a TextureView,
             ssao: &'a TextureView,
+            point_atlas: &'a TextureView,
+            point_cmp: &'a Sampler,
         ) -> Vec<BindGroupEntry<'a>> {
             vec![
                 BindGroupEntry {
@@ -4550,6 +4676,14 @@ impl FrameResources {
                     binding: 7,
                     resource: tex(ssao),
                 },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(point_atlas),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(point_cmp),
+                },
             ]
         }
         let light_entries = |hist| {
@@ -4562,6 +4696,8 @@ impl FrameResources {
                 linear,
                 hist,
                 &rt.ssao,
+                point_atlas,
+                comparison,
             )
         };
         // Пари 0 пишет историю A → свет читает A; пари 1 — B.
@@ -4772,6 +4908,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 3,
                     resource: fog_volumes_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(point_atlas),
                 },
             ],
         });
@@ -5656,6 +5796,28 @@ impl FrameResources {
                 )
             })
             .collect();
+        // Грани точечных (38d): буфер слотов растёт синхронно, группы граней
+        // биндят оба буфера — пересборка.
+        self.point_face_ids = uniform_buffer(
+            device,
+            "point face ids",
+            POINT_FACE_TOTAL as u64 * capacity * 256,
+        );
+        self.point_face_vp_groups = self
+            .point_face_vp_buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &self.bgl_shadow_vp,
+                    buffer,
+                    &self.point_face_ids,
+                    &self.shadow_cull_buffer,
+                    i,
+                )
+            })
+            .collect();
     }
 
     /// Число мешей текущего кадра — базы раскладки cull-буфера (вызывается
@@ -5963,7 +6125,7 @@ impl FrameResources {
                     resource: BindingResource::Buffer(BufferBinding {
                         buffer: shadow_mesh_ids,
                         offset: 0,
-                        size: BufferSize::new(16),
+                        size: BufferSize::new(32),
                     }),
                 },
                 // Список кастеров (объём, меш): vs_shadow берёт инстанс
@@ -6263,6 +6425,7 @@ impl FrameResources {
                 &self.rt,
                 &self.graph_params_buffer,
                 &self.shadow_atlas_view,
+                &self.point_shadow_atlas_view,
                 &self.fog_volume_view,
                 &self.gi_proxy_buffer,
                 &self.ssr_miss_buffer,
@@ -7094,6 +7257,30 @@ impl FrameResources {
     /// Байт-смещение списка кастеров (динамический offset vs_shadow).
     pub fn shadow_list_offset(&self, volume: usize, mesh_index: usize) -> u32 {
         shadow_list_bytes(volume as u64, mesh_index as u64, self.frame_mesh_count)
+    }
+
+    /// Группа грани точечных (38d): VP грани + слот огня + список кастеров.
+    pub fn point_face_vp_group(&self, face: usize) -> &BindGroup {
+        &self.point_face_vp_groups[face]
+    }
+
+    /// Буфер слотов огней граней.
+    pub fn point_face_ids(&self) -> &Buffer {
+        &self.point_face_ids
+    }
+
+    /// Динамический offset слота (грань, меш) в point_face_ids.
+    pub fn point_face_offset(&self, face: usize, mesh_index: usize) -> u32 {
+        ((face as u64 * self.frame_mesh_count + mesh_index as u64) * 256) as u32
+    }
+
+    /// Пайплайны граней точечных (статичный/скин).
+    pub fn shadow_point_pipeline(&self) -> &RenderPipeline {
+        &self.shadow_point_pipeline
+    }
+
+    pub fn shadow_point_skinned_pipeline(&self) -> &RenderPipeline {
+        &self.shadow_point_skinned_pipeline
     }
 
     pub fn decal(&self, index: usize) -> &BindGroup {

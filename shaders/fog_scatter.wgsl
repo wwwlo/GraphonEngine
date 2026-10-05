@@ -14,6 +14,7 @@ struct FogVolume {
     tint_density: vec4f,
 }
 @group(1) @binding(3) var<uniform> fog_volumes: array<FogVolume, 16>;
+@group(1) @binding(4) var point_atlas: texture_depth_2d; // 38d: тени точечных
 
 @compute @workgroup_size(4, 4, 4)
 fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
@@ -103,9 +104,11 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
             let dist = length(to_light);
             if (dist < pl.pos_radius.w) {
                 let l = to_light / dist;
+                // Тени точечных (38d): рассеяние гасится в тени огня.
+                let shadow = point_shadow_factor(world, vec3f(0.0), pl, point_atlas, shadow_sampler);
                 scatter += pl.color.rgb
                     * (point_light_falloff(dist, pl.pos_radius.w) / (3.14159265 * dist * dist))
-                    * spot_factor(pl, l);
+                    * spot_factor(pl, l) * shadow;
             }
         }
     }

@@ -321,7 +321,8 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: true,
-                min_binding_size: BufferSize::new(16),
+                // 32 Б: слот-пара vec4 — mesh id / позиция огня + 1/радиус.
+                min_binding_size: BufferSize::new(32),
             },
             count: None,
         },
@@ -402,6 +403,14 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         color_tex_entry(7, true), // ssao
+        // Атлас теней точечных + компаратор (38d): point_shadow_factor.
+        depth_tex_entry(8),
+        BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Comparison),
+            count: None,
+        },
     ]
 }
 /// `bgl sky` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -775,6 +784,8 @@ pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Атлас теней точечных (38d): точечные гасятся в рассеянии.
+        depth_tex_compute_entry(4),
     ]
 }
 /// `bgl fog apply` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1354,7 +1365,7 @@ mod tests {
         ("bgl_cull_compute", 2),
         ("bgl_shadow_vp", 3),
         ("bgl_shadow_cull", 3),
-        ("bgl_light", 8),
+        ("bgl_light", 10),
         ("bgl_sky", 1),
         ("bgl_composite", 19),
         ("bgl_depth_pyramid_seed", 2),
@@ -1370,7 +1381,7 @@ mod tests {
         ("bgl_dof", 3),
         ("bgl_flares", 3),
         ("bgl_decal", 1),
-        ("bgl_fog_scatter", 4),
+        ("bgl_fog_scatter", 5),
         ("bgl_fog_apply", 4),
         ("bgl_ssr", 5),
         ("bgl_cas", 2),

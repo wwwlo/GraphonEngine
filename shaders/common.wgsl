@@ -45,7 +45,85 @@ struct PointLight {
     pos_radius: vec4f,  // xyz позиция, w радиус
     color: vec4f,       // rgb = цвет × интенсивность
     dir_kind: vec4f,    // xyz ось конуса (прожектор), w = 0 точечный / 1 прожектор
-    cone: vec4f,        // x = cos(внешнего), y = cos(внутреннего), zw резерв
+    cone: vec4f,        // x = cos(внешнего), y = cos(внутреннего),
+                        // z = база тайлов точечных теней (38d: 1 + tile_base,
+                        // 0 = огонь без тени), w = резерв
+}
+
+// === Тени точечных источников (38d) =========================================
+
+// Атлас 4096², тайлы 512² (сетка 8×8), до 6 огней × 6 граней куба. Глубина —
+// ЛИНЕЙНАЯ дистанция/радиус (vs_point_shadow пишет ту же величину), CPU-VP
+// граней — csm.rs point_face_vp; базы граней (s,u,f) совпадают с
+// POINT_FACE_AXES — юнит-тест point_face_uv_matches_view_projection держит
+// пары CPU/формула согласованными. Расхождение формул = выборка мимо тайла.
+const POINT_ATLAS_TILES: u32 = 8u;   // граней по стороне атласа
+const POINT_ATLAS_STEP: f32 = 0.125; // 512 / 4096 — доля тайла в uv атласа
+
+// Теневой фактор огня: 0 — в тени, 1 — светит. world — позиция шейдинга,
+// n — нормаль (normal-offset против self-shadow acne).
+fn point_shadow_factor(
+    world: vec3f,
+    n: vec3f,
+    pl: PointLight,
+    atlas: texture_depth_2d,
+    cmp_sampler: sampler_comparison,
+) -> f32 {
+    let tile1 = pl.cone.z;
+    if (tile1 < 0.5 || frame.shadows.x < 0.5) {
+        return 1.0;
+    }
+    let base = u32(tile1) - 1u;
+    let to_light = pl.pos_radius.xyz;
+    // Смещение вдоль нормали: масштаб в мире ~ тексель тайла (радиус/512),
+    // без него self-shadow acne на гладких поверхностях.
+    let texel_world = pl.pos_radius.w / 512.0;
+    let p = world + n * texel_world * 1.5;
+    let dp = p - to_light;
+    let dist_p = length(dp);
+    let dir_p = dp / max(dist_p, 1e-4);
+
+    let a = abs(dir_p);
+    var face = 0u;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = select(1u, 0u, dir_p.x > 0.0);
+    } else if (a.y >= a.z) {
+        face = select(3u, 2u, dir_p.y > 0.0);
+    } else {
+        face = select(5u, 4u, dir_p.z > 0.0);
+    }
+    // Базы граней: s/u/f — см. POINT_FACE_AXES в csm.rs.
+    var s = vec3f(0.0, 0.0, 1.0);
+    var u = vec3f(0.0, 1.0, 0.0);
+    var fwd = vec3f(1.0, 0.0, 0.0);
+    if (face == 1u) {
+        s = vec3f(0.0, 0.0, -1.0); fwd = vec3f(-1.0, 0.0, 0.0);
+    } else if (face == 2u) {
+        s = vec3f(1.0, 0.0, 0.0); u = vec3f(0.0, 0.0, 1.0); fwd = vec3f(0.0, 1.0, 0.0);
+    } else if (face == 3u) {
+        s = vec3f(-1.0, 0.0, 0.0); u = vec3f(0.0, 0.0, 1.0); fwd = vec3f(0.0, -1.0, 0.0);
+    } else if (face == 4u) {
+        s = vec3f(-1.0, 0.0, 0.0); fwd = vec3f(0.0, 0.0, 1.0);
+    } else if (face == 5u) {
+        s = vec3f(1.0, 0.0, 0.0); fwd = vec3f(0.0, 0.0, -1.0);
+    }
+    let df = max(dot(dir_p, fwd), 1e-4);
+    let ndc = vec2f(dot(dir_p, s), dot(dir_p, u)) / df;
+    // Конвенция атласа (v-flip): v = 0.5 − 0.5·ndc.y.
+    let local = vec2f(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
+    let tile = base + face;
+    let origin = vec2f(f32(tile % POINT_ATLAS_TILES), f32(tile / POINT_ATLAS_TILES));
+    let atlas_uv = (origin + local) * POINT_ATLAS_STEP;
+
+    let z_ref = dist_p / pl.pos_radius.w - 0.004; // bias в нормированной дистанции
+    // PCF 4 тапа крестом (±0.75 текселя тайла).
+    let t = POINT_ATLAS_STEP / 512.0;
+    var sum = 0.0;
+    sum += textureSampleCompareLevel(atlas, cmp_sampler, atlas_uv + vec2f(-0.75, 0.0) * t, z_ref);
+    sum += textureSampleCompareLevel(atlas, cmp_sampler, atlas_uv + vec2f(0.75, 0.0) * t, z_ref);
+    sum += textureSampleCompareLevel(atlas, cmp_sampler, atlas_uv + vec2f(0.0, -0.75) * t, z_ref);
+    sum += textureSampleCompareLevel(atlas, cmp_sampler, atlas_uv + vec2f(0.0, 0.75) * t, z_ref);
+    return clamp(sum * 0.25, 0.0, 1.0);
 }
 
 // Параметры пост-стека (Beautify-каталог): единый буфер всех пост-пассов

@@ -36,6 +36,7 @@ pub mod passes {
     pub mod pathtrace;
     pub mod post;
     pub mod shadow;
+    pub mod point_shadow;
     pub mod shadow_cull;
     pub mod shadow_taa;
     pub mod sky;
@@ -78,6 +79,7 @@ mod tests {
                 "gpu_cull",
                 "shadow_cull",
                 "shadow_csm",
+                "point_shadow",
                 "depth_prepass",
                 "gbuffer",
                 "decals",

@@ -13,6 +13,45 @@ pub const SHADOW_ATLAS_SIZE: u32 = 4096;
 /// Размер одного тайла-каскада в атласе.
 pub const SHADOW_TILE_SIZE: u32 = SHADOW_ATLAS_SIZE / 2;
 
+/// Тени точечных источников (38d): свой атлас 4096², тайлы 512² (сетка
+/// 8×8 = 64), до 6 теневых огней × 6 граней куба = 36 тайлов.
+pub const POINT_SHADOW_ATLAS_SIZE: u32 = 4096;
+pub const POINT_SHADOW_TILE: u32 = 512;
+/// Граней по сторонам атласа (POINT_SHADOW_ATLAS_SIZE / POINT_SHADOW_TILE).
+pub const POINT_SHADOW_GRID: u32 = 8;
+/// Кап теневых огней (ближайшие к камере из отмеченных cast_shadows).
+pub const POINT_SHADOW_LIGHTS: usize = 6;
+/// Граней куба на огонь.
+pub const POINT_FACE_FACES: usize = 6;
+/// Всего тайлов-граней: POINT_SHADOW_LIGHTS * POINT_FACE_FACES.
+pub const POINT_FACE_TOTAL: usize = POINT_SHADOW_LIGHTS * POINT_FACE_FACES;
+
+/// Базы граней куба (38d): (forward, up-подсказка). ЕДИНСТВЕННЫЙ источник —
+/// WGSL point_shadow_factor (shaders/common.wgsl) выводит uv из тех же
+/// направлений: ndc = (dot(d,s), dot(d,u)) / dot(d,f), где s/u —
+/// ортонормированная пара, которую строит look_at_rh из (fwd, hint).
+/// Расхождение формул недопустимо — uv уедет мимо тайла.
+pub const POINT_FACE_AXES: [(Vec3, Vec3); POINT_FACE_FACES] = [
+    (Vec3::X, Vec3::Y),           // 0: +X → s=(0,0,1),  u=(0,1,0)
+    (Vec3::NEG_X, Vec3::Y),       // 1: −X → s=(0,0,−1), u=(0,1,0)
+    (Vec3::Y, Vec3::Z),           // 2: +Y → s=(1,0,0),  u=(0,0,1)
+    (Vec3::NEG_Y, Vec3::Z),       // 3: −Y → s=(−1,0,0), u=(0,0,1)
+    (Vec3::Z, Vec3::Y),           // 4: +Z → s=(−1,0,0), u=(0,1,0)
+    (Vec3::NEG_Z, Vec3::Y),       // 5: −Z → s=(1,0,0),  u=(0,1,0)
+];
+
+/// Матрица одной грани куба: look_at_rh(pos, pos+forward, hint) ×
+/// перспектива 90°. Глубину точечных шейдер ПЕРЕЗАПИСЫВАЕТ линейной
+/// дистанцией (vs_point_shadow): z = dist/радиус — сэмплер сравнивает ту же
+/// величину, так что near/far проекции на xy не влияют (tan 45° = 1).
+pub fn point_face_vp(pos: Vec3, face: usize, radius: f32) -> Mat4 {
+    let (fwd, hint) = POINT_FACE_AXES[face % POINT_FACE_FACES];
+    let view = glam::camera::rh::view::look_at_mat4(pos, pos + fwd, hint);
+    let proj =
+        glam::camera::rh::proj::directx::perspective(std::f32::consts::FRAC_PI_2, 1.0, radius * 0.01, radius);
+    proj * view
+}
+
 /// Один каскад: матрица light→clip (z в [0,1]) и данные для биаса.
 #[derive(Clone, Copy, Debug)]
 pub struct Cascade {
@@ -228,6 +267,43 @@ mod tests {
         // Раньше это давало вырожденный look_at (dir ∥ up).
         let cascades = fit_cascades(inv_vp, vec3(0.0, 1.0, 0.0), 0.1, 60.0);
         assert!(cascades.iter().all(|c| c.radius.is_finite() && c.radius > 0.0));
+    }
+
+    /// Тени точечных (38d): uv-проекция VP грани совпадает с аналитической
+    /// формулой WGSL point_shadow_factor — ndc = (dot(d,s), dot(d,u)) /
+    /// dot(d,f) с s = fwd×hint, u = s×fwd (базы look_at_rh). Расхождение
+    /// увело бы выборку мимо тайла.
+    #[test]
+    fn point_face_uv_matches_view_projection() {
+        let pos = vec3(1.5, -2.0, 3.0);
+        for face in 0..POINT_FACE_FACES {
+            let (fwd, hint) = POINT_FACE_AXES[face];
+            let s = fwd.cross(hint).normalize();
+            let u = s.cross(fwd).normalize();
+            let vp = point_face_vp(pos, face, 10.0);
+            // Направления внутри 90°-конуса грани: смещения от forward.
+            for &tilt in &[
+                (0.0f32, 0.0f32),
+                (0.5, 0.0),
+                (-0.5, 0.3),
+                (0.2, -0.6),
+            ] {
+                // dir = normalize(fwd + tilt_x·s + tilt_y·u)
+                let dir = (fwd + s * tilt.0 + u * tilt.1).normalize();
+                let target = pos + dir * 5.0;
+                let clip = vp * vec4(target.x, target.y, target.z, 1.0);
+                let ndc = glam::Vec2::new(clip.x / clip.w, clip.y / clip.w);
+                let df = dir.dot(fwd);
+                let want = glam::vec2(dir.dot(s) / df, dir.dot(u) / df);
+                assert!(
+                    ndc.abs_diff_eq(want, 1e-4),
+                    "грань {face} tilt {tilt:?}: ndc {ndc:?} ≠ формула {want:?}"
+                );
+                // Дистанция до цели в пределах радиуса — линейная глубина
+                // vs_point_shadow (dist/радиус) попадает в [0,1].
+                assert!(dir.dot(fwd) > 0.0, "цель перед гранью {face}");
+            }
+        }
     }
 
     /// Ключевое свойство Bevy-подгонки: при движении камеры проекция мировой

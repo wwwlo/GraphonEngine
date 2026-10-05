@@ -6,15 +6,18 @@
 // фрустуму объёма и флагу cast_shadows (38a). До 38c тени рисовали ВСЕ
 // инстансы identity-списком: куллинг против фрустума камеры некорректен для
 // кастеров за кадром, поэтому спискам нужен именно объём тени.
-// Фильтр меша (binding 1) оставлен страховкой: при корректных списках все
-// инстансы уже своего меша.
+// Фильтр меша (binding 1, sel[0].x) оставлен страховкой: при корректных
+// списках все инстансы уже своего меша.
 // История «линз» (земля-масштаб-24 на сфер-меше) — причина и фильтра, и
 // per-меш списков.
 
 #import "objects.wgsl"
 
 @group(0) @binding(0) var<uniform> cascade_vp: mat4x4f;
-@group(0) @binding(1) var<uniform> mesh_sel: u32;
+// Слот (объём, меш) — 32 Б в 256-Б окне: каскады пишут id меша в sel[0].x,
+// грани точечных (38d) — позицию огня в sel[0].xyz (биты f32) и 1/радиус в
+// sel[1].x. CPU-запись: stage.rs (shadow ids / point face ids).
+@group(0) @binding(1) var<uniform> sel: array<vec4<u32>, 2u>;
 @group(0) @binding(2) var<storage, read> shadow_list: array<u32>;
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 // binding 1 (cull-буфер) в лейауте группы есть, но depth-only шейдеру не нужен.
@@ -30,7 +33,7 @@ fn vs_shadow(
     let ii = shadow_list[raw];
     // Страховка (списки уже per-меш): инстанс другого меша → вершины за
     // клипом, треугольник вырождается.
-    if (u32(instances[ii].info.x) != mesh_sel) {
+    if (u32(instances[ii].info.x) != sel[0].x) {
         return vec4f(0.0, 0.0, 2.0, 1.0);
     }
     return cascade_vp * instances[ii].model * vec4f(pos, 1.0);
@@ -48,7 +51,7 @@ fn vs_shadow_skinned(
     @builtin(instance_index) raw: u32,
 ) -> @builtin(position) vec4f {
     let ii = shadow_list[raw];
-    if (u32(instances[ii].info.x) != mesh_sel) {
+    if (u32(instances[ii].info.x) != sel[0].x) {
         return vec4f(0.0, 0.0, 2.0, 1.0);
     }
     let object = instances[ii];
@@ -58,4 +61,60 @@ fn vs_shadow_skinned(
              + skin_mats[base + joints.z] * weights.z
              + skin_mats[base + joints.w] * weights.w;
     return cascade_vp * object.model * (skin * vec4f(pos, 1.0));
+}
+
+// === Грани точечных источников (38d) ========================================
+// Тот же пайплайн-лейаут, что у каскадов: cascade_vp — матрица грани
+// (csm.rs point_face_vp, перспектива 90°), но ГЛУБИНА перезаписывается
+// линейной дистанцией до огня: z = |world − light| / радиус ∈ [0,1].
+// Сэмплер (point_shadow_factor в common.wgsl) сравнивает ту же величину —
+// линейная глубина точных куб-теней, без гиперболы перспективы.
+// sel[0].xyz = позиция огня (биты f32), sel[1].x = 1/радиус.
+
+fn point_shadow_vertex(world: vec3f) -> vec4f {
+    let light_pos = vec3f(
+        bitcast<f32>(sel[0].x),
+        bitcast<f32>(sel[0].y),
+        bitcast<f32>(sel[0].z),
+    );
+    let inv_range = bitcast<f32>(sel[1].x);
+    let clip = cascade_vp * vec4f(world, 1.0);
+    // Геометрия за плоскостью грани (df ≤ 0) — вершины за клипом.
+    if (clip.w <= 0.0) {
+        return vec4f(0.0, 0.0, 2.0, 1.0);
+    }
+    let ndc = clip.xy / clip.w;
+    let depth = length(world - light_pos) * inv_range;
+    return vec4f(ndc, depth, 1.0);
+}
+
+@vertex
+fn vs_point_shadow(
+    @location(0) pos: vec3f,
+    @builtin(instance_index) raw: u32,
+) -> @builtin(position) vec4f {
+    let ii = shadow_list[raw];
+    let world_node = instances[ii].model * vec4f(pos, 1.0);
+    return point_shadow_vertex(world_node.xyz);
+}
+
+// Скин-вариант: JOINTS/WEIGHTS второй записью, палитра как у каскадов.
+@vertex
+fn vs_point_shadow_skinned(
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(4) joints: vec4u,
+    @location(5) weights: vec4f,
+    @builtin(instance_index) raw: u32,
+) -> @builtin(position) vec4f {
+    let ii = shadow_list[raw];
+    let object = instances[ii];
+    let base = u32(object.info.y);
+    let skin = skin_mats[base + joints.x] * weights.x
+             + skin_mats[base + joints.y] * weights.y
+             + skin_mats[base + joints.z] * weights.z
+             + skin_mats[base + joints.w] * weights.w;
+    let world_node = object.model * (skin * vec4f(pos, 1.0));
+    return point_shadow_vertex(world_node.xyz);
 }

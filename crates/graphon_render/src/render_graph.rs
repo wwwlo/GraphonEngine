@@ -176,6 +176,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "gpu_cull" => ("Куллинг (GPU)", PassCategory::Geometry),
         "shadow_cull" => ("Куллинг кастеров теней", PassCategory::Shadows),
         "shadow_csm" => ("Тени CSM", PassCategory::Shadows),
+        "point_shadow" => ("Тени точечных (атлас)", PassCategory::Shadows),
         "depth_prepass" => ("Depth prepass", PassCategory::Geometry),
         "gbuffer" => ("GBuffer", PassCategory::Geometry),
         "decals" => ("Декали", PassCategory::Geometry),
@@ -237,6 +238,7 @@ fn build_topology() -> Topology {
         ResourceNode { id: "mask", title: "Material Mask", format: "R32U", size_hint: "внутр", internal: false },
         ResourceNode { id: "cull_list", title: "Списки видимого (кулл)", format: "storage", size_hint: "буфер", internal: false },
         ResourceNode { id: "shadow_cull_buffer", title: "Списки кастеров теней (38c)", format: "storage+indirect", size_hint: "буфер", internal: false },
+        ResourceNode { id: "point_shadow_atlas", title: "Атлас точечных теней (38d)", format: "D32F", size_hint: "4096²", internal: false },
         ResourceNode { id: "depth_pyramid", title: "Пирамида глубины", format: "R32F", size_hint: "мипы", internal: false },
         ResourceNode { id: "ao_chain", title: "GTAO: интеграл+денойз", format: "R8", size_hint: "внутр", internal: true },
         ResourceNode { id: "sg_chain", title: "SG15: стек compute-графов", format: "RGBA16F", size_hint: "внутр", internal: true },
@@ -276,6 +278,7 @@ fn build_topology() -> Topology {
     w(&mut topo, "shadow_cull", "shadow_cull_buffer");
     r(&mut topo, "shadow_csm", "shadow_cull_buffer", EdgeKind::SameFrame);
     w(&mut topo, "shadow_csm", "shadow_atlas");
+    w(&mut topo, "point_shadow", "point_shadow_atlas");
     w(&mut topo, "gbuffer", "light_buffer");
     for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "velocity", "mask"] {
         w(&mut topo, "gbuffer", res);
