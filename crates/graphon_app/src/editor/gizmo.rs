@@ -67,11 +67,45 @@ impl GizmoHandle {
     }
 }
 
-/// Длина стрелок и полуразмер квада — в мировых единицах.
+/// Длина стрелок и полуразмер квада — в мировых единицах, умноженных на
+/// масштаб [`gizmo_world_scale`] (40a: константный экранный размер).
 pub(crate) const GIZMO_AXIS_LEN: f32 = 1.4;
 pub(crate) const GIZMO_PLANE_HALF: f32 = 0.42;
 /// Длина лучей масштаба (этап 24b) — за стрелками переноса.
 pub(crate) const GIZMO_SCALE_LEN: f32 = 2.1;
+/// Гизмо занимает долю высоты экрана (40a): кольцо ≈ 8.5% высоты при любом
+/// удалении — как в Blender/three.js. На дистанции 10 при fov 60° масштаб
+/// ≈ 1.0, т.е. прежние мировые константы сохранялись на «типичном» виде.
+pub(crate) const GIZMO_HEIGHT_FRACTION: f32 = 0.085;
+
+/// Мировой масштаб ручек гизмо: столько мировых единиц в «единичной»
+/// ручке, чтобы кольцо (RING_R=1) занимало [`GIZMO_HEIGHT_FRACTION`] высоты
+/// экрана на данной дистанции. Чистая функция — покрыта тестами.
+pub(crate) fn gizmo_world_scale(cam_pos: Vec3, origin: Vec3, fov_deg: f32) -> f32 {
+    let dist = (origin - cam_pos).length().max(0.5);
+    dist * (fov_deg * 0.5).to_radians().tan() * (2.0 * GIZMO_HEIGHT_FRACTION)
+}
+
+/// Ось, смотрящая почти вдоль взгляда (|dot| больше этого), вырождается в
+/// точку — скрывается целиком (40a; пороги как у three.js 0.99).
+const AXIS_HIDE_DOT: f32 = 0.99;
+/// Ниже этого порога — начинается затухание (альфа ×0.35, как idot у
+/// Blender).
+const AXIS_FADE_DOT: f32 = 0.88;
+/// Квад XZ прячется с ребра: взгляд почти в плоскости (⟂ нормали Y).
+const PLANE_HIDE_DOT: f32 = 0.2;
+
+/// Альфа-множитель оси из направления взгляда: 1.0 / 0.35 / 0 (скрыта).
+fn axis_fade_of(view_dir: Vec3, axis: Vec3) -> f32 {
+    let d = view_dir.dot(axis).abs();
+    if d > AXIS_HIDE_DOT {
+        0.0
+    } else if d > AXIS_FADE_DOT {
+        0.35
+    } else {
+        1.0
+    }
+}
 /// Полуширина квадратного наконечника масштаба, физические px.
 pub(crate) const GIZMO_SCALE_TIP_PX: f32 = 4.0;
 /// Порог попадания в ось (физические пиксели).
@@ -437,42 +471,73 @@ impl GizmoNode {
 
 /// Экранная геометрия гизмо (в физических пикселях): проекция ручек кадра.
 /// Чистая функция от матрицы камеры — покрыта тестами через to_screen.
-struct GizmoScreen {
-    origin_px: egui::Pos2,
+pub(crate) struct GizmoScreen {
+    pub(crate) origin_px: egui::Pos2,
     /// Оси-стрелки переноса.
-    ends: [(GizmoHandle, Option<egui::Pos2>); 3],
+    pub(crate) ends: [(GizmoHandle, Option<egui::Pos2>); 3],
     /// Лучи масштаба (этап 24b) — продолжения осей; у move-only типов нет.
-    scale_ends: Vec<(GizmoHandle, Option<egui::Pos2>)>,
+    pub(crate) scale_ends: Vec<(GizmoHandle, Option<egui::Pos2>)>,
     /// Квад плоскости XZ.
-    plane_quad: Option<[egui::Pos2; 4]>,
+    pub(crate) plane_quad: Option<[egui::Pos2; 4]>,
     /// Кольца поворота: полилинии в экранных px, точки за камерой рвут линию.
-    rings: Vec<(GizmoHandle, Vec<Vec<egui::Pos2>>)>,
+    pub(crate) rings: Vec<(GizmoHandle, Vec<Vec<egui::Pos2>>)>,
+    /// Альфа ручек (40a): 0 — скрыта (ось вдоль взгляда), 0.35 — затухает,
+    /// 1.0 — обычная. Хит-тест пропускает скрытые.
+    pub(crate) fades: Vec<(GizmoHandle, f32)>,
+}
+
+impl GizmoScreen {
+    /// Альфа ручки (нет записи — ручка без затухания, 1.0).
+    pub(crate) fn fade(&self, h: GizmoHandle) -> f32 {
+        self.fades.iter().find(|(k, _)| *k == h).map_or(1.0, |(_, f)| *f)
+    }
+
+    /// Вернуть видимость всем ручкам оси `h` (40a: начатый драг не рвём —
+    /// ось, вдоль которой смотрит камера, остаётся видимой до отпускания).
+    pub(crate) fn set_axis_fade(&mut self, h: GizmoHandle, v: f32) {
+        let axis = h.axis();
+        for (k, f) in &mut self.fades {
+            if k.axis() == axis {
+                *f = v;
+            }
+        }
+    }
 }
 
 /// Проекция всех ручек гизмо на экран (чистая, без egui-состояния).
-fn gizmo_screen_geometry(vp: glam::Mat4, w: f32, h: f32, origin: Vec3, move_only: bool) -> GizmoScreen {
+/// `s` — мировой масштаб ручек ([`gizmo_world_scale`]), `view_dir` —
+/// направление взгляда (фейд осей).
+pub(crate) fn gizmo_screen_geometry(
+    vp: glam::Mat4,
+    w: f32,
+    h: f32,
+    origin: Vec3,
+    move_only: bool,
+    s: f32,
+    view_dir: Vec3,
+) -> GizmoScreen {
     let origin_px = to_screen(vp, w, h, origin);
     let ends = [
-        (GizmoHandle::AxisX, to_screen(vp, w, h, origin + Vec3::X * GIZMO_AXIS_LEN)),
-        (GizmoHandle::AxisY, to_screen(vp, w, h, origin + Vec3::Y * GIZMO_AXIS_LEN)),
-        (GizmoHandle::AxisZ, to_screen(vp, w, h, origin + Vec3::Z * GIZMO_AXIS_LEN)),
+        (GizmoHandle::AxisX, to_screen(vp, w, h, origin + Vec3::X * (GIZMO_AXIS_LEN * s))),
+        (GizmoHandle::AxisY, to_screen(vp, w, h, origin + Vec3::Y * (GIZMO_AXIS_LEN * s))),
+        (GizmoHandle::AxisZ, to_screen(vp, w, h, origin + Vec3::Z * (GIZMO_AXIS_LEN * s))),
     ];
     let scale_ends: Vec<(GizmoHandle, Option<egui::Pos2>)> = if move_only {
         Vec::new()
     } else {
         vec![
-            (GizmoHandle::ScaleX, to_screen(vp, w, h, origin + Vec3::X * GIZMO_SCALE_LEN)),
-            (GizmoHandle::ScaleY, to_screen(vp, w, h, origin + Vec3::Y * GIZMO_SCALE_LEN)),
-            (GizmoHandle::ScaleZ, to_screen(vp, w, h, origin + Vec3::Z * GIZMO_SCALE_LEN)),
+            (GizmoHandle::ScaleX, to_screen(vp, w, h, origin + Vec3::X * (GIZMO_SCALE_LEN * s))),
+            (GizmoHandle::ScaleY, to_screen(vp, w, h, origin + Vec3::Y * (GIZMO_SCALE_LEN * s))),
+            (GizmoHandle::ScaleZ, to_screen(vp, w, h, origin + Vec3::Z * (GIZMO_SCALE_LEN * s))),
         ]
     };
     let plane_quad: Option<[egui::Pos2; 4]> = (|| {
-        let s = GIZMO_PLANE_HALF;
+        let ps = GIZMO_PLANE_HALF * s;
         let corners = [
-            origin + Vec3::new(-s, 0.0, -s),
-            origin + Vec3::new(s, 0.0, -s),
-            origin + Vec3::new(s, 0.0, s),
-            origin + Vec3::new(-s, 0.0, s),
+            origin + Vec3::new(-ps, 0.0, -ps),
+            origin + Vec3::new(ps, 0.0, -ps),
+            origin + Vec3::new(ps, 0.0, ps),
+            origin + Vec3::new(-ps, 0.0, ps),
         ];
         let mut q = [egui::Pos2::ZERO; 4];
         for (i, c) in corners.iter().enumerate() {
@@ -487,11 +552,12 @@ fn gizmo_screen_geometry(vp: glam::Mat4, w: f32, h: f32, origin: Vec3, move_only
     ];
     let ring_screen = |axis: Vec3| -> Vec<Vec<egui::Pos2>> {
         let (u, v) = plane_basis(axis);
+        let r = GIZMO_RING_R * s;
         let mut runs: Vec<Vec<egui::Pos2>> = Vec::new();
         let mut current: Vec<egui::Pos2> = Vec::new();
         for i in 0..=GIZMO_RING_SEG {
             let a = (i as f32 / GIZMO_RING_SEG as f32) * std::f32::consts::TAU;
-            let p = origin + (u * a.cos() + v * a.sin()) * GIZMO_RING_R;
+            let p = origin + (u * a.cos() + v * a.sin()) * r;
             match to_screen(vp, w, h, p) {
                 Some(s) => current.push(s),
                 None => {
@@ -516,22 +582,45 @@ fn gizmo_screen_geometry(vp: glam::Mat4, w: f32, h: f32, origin: Vec3, move_only
             .map(|(h, axis)| (*h, ring_screen(*axis)))
             .collect()
     };
+    // Фейд осей (40a): |dot(взгляд, ось)| — вырожденные в точку оси
+    // скрываются, близкие к вырождению затухают; квад — с ребра.
+    let axis_handles = [
+        GizmoHandle::AxisX,
+        GizmoHandle::AxisY,
+        GizmoHandle::AxisZ,
+        GizmoHandle::RotX,
+        GizmoHandle::RotY,
+        GizmoHandle::RotZ,
+        GizmoHandle::ScaleX,
+        GizmoHandle::ScaleY,
+        GizmoHandle::ScaleZ,
+    ];
+    let mut fades: Vec<(GizmoHandle, f32)> = axis_handles
+        .into_iter()
+        .map(|h| (h, axis_fade_of(view_dir, h.axis())))
+        .collect();
+    let plane_fade = if view_dir.dot(Vec3::Y).abs() < PLANE_HIDE_DOT { 0.0 } else { 1.0 };
+    fades.push((GizmoHandle::PlaneXz, plane_fade));
     GizmoScreen {
         origin_px: origin_px.unwrap_or(egui::Pos2::ZERO),
         ends,
         scale_ends,
         plane_quad,
         rings,
+        fades,
     }
 }
 
 /// Хит-тест по экранным координатам (физические px). Приоритет: ручки
 /// масштаба (наконечники и центр) — они дальше от origin и поверх стрелок
 /// переноса; затем оси, кольца, квад XZ.
-fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) -> Option<GizmoHandle> {
+pub(crate) fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) -> Option<GizmoHandle> {
     let mut best: Option<(f32, GizmoHandle)> = None;
     for (h, end) in g.scale_ends.iter().copied() {
         if let Some(end) = end {
+            if g.fade(h) <= 0.0 {
+                continue;
+            }
             let d = p.distance(end);
             if d <= GIZMO_HIT_PX + GIZMO_SCALE_TIP_PX && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, h));
@@ -547,6 +636,9 @@ fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) -> Option<Giz
     if best.is_none() {
         for (h, end) in g.ends {
             if let Some(end) = end {
+                if g.fade(h) <= 0.0 {
+                    continue;
+                }
                 let d = dist_to_segment(p, g.origin_px, end);
                 if d <= GIZMO_HIT_PX && best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, h));
@@ -556,6 +648,9 @@ fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) -> Option<Giz
     }
     if best.is_none() {
         'rings: for (h, runs) in &g.rings {
+            if g.fade(*h) <= 0.0 {
+                continue;
+            }
             for run in runs {
                 for seg in run.windows(2) {
                     if dist_to_segment(p, seg[0], seg[1]) <= GIZMO_HIT_PX {
@@ -568,7 +663,7 @@ fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) -> Option<Giz
     }
     if best.is_none() {
         if let Some(q) = &g.plane_quad {
-            if point_in_quad(p, q) {
+            if g.fade(GizmoHandle::PlaneXz) > 0.0 && point_in_quad(p, q) {
                 best = Some((GIZMO_HIT_PX, GizmoHandle::PlaneXz));
             }
         }
@@ -577,23 +672,60 @@ fn gizmo_hit_test(g: &GizmoScreen, p: egui::Pos2, move_only: bool) -> Option<Giz
 }
 
 /// Отрисовка гизмо. Экранные px (физические) делятся на ppp — egui-пейнтер
-/// работает в points.
+/// работает в points. Затухающие ручки (40a) рисуются полупрозрачно,
+/// скрытые (альфа 0) — не рисуются вовсе.
 fn gizmo_paint(painter: &egui::Painter, g: &GizmoScreen, ppp: f32, hovered: Option<GizmoHandle>) {
+    // Цвет с альфой затухания: непрозрачный from_rgb превращается в
+    // from_rgba_unmultiplied с долей альфы.
+    fn faded(stroke: egui::Stroke, f: f32) -> egui::Stroke {
+        if f >= 1.0 {
+            return stroke;
+        }
+        let c = stroke.color;
+        egui::Stroke::new(
+            stroke.width,
+            egui::Color32::from_rgba_unmultiplied(
+                c.r(),
+                c.g(),
+                c.b(),
+                (c.a() as f32 * f) as u8,
+            ),
+        )
+    }
     // Квад XZ — полупрозрачный, при ховере ярче.
     if let Some(q) = &g.plane_quad {
-        let q_pts: Vec<egui::Pos2> = q.iter().map(|p| *p / ppp).collect();
-        let active = hovered == Some(GizmoHandle::PlaneXz);
-        let fill = if active {
-            egui::Color32::from_rgba_unmultiplied(235, 200, 70, 80)
-        } else {
-            egui::Color32::from_rgba_unmultiplied(235, 200, 70, 36)
-        };
-        painter.add(egui::Shape::convex_polygon(q_pts, fill, GizmoHandle::PlaneXz.stroke(active)));
+        let f = g.fade(GizmoHandle::PlaneXz);
+        if f > 0.0 {
+            let q_pts: Vec<egui::Pos2> = q.iter().map(|p| *p / ppp).collect();
+            let active = hovered == Some(GizmoHandle::PlaneXz);
+            let mut fill = if active {
+                egui::Color32::from_rgba_unmultiplied(235, 200, 70, 80)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(235, 200, 70, 36)
+            };
+            if f < 1.0 {
+                fill = egui::Color32::from_rgba_unmultiplied(
+                    fill.r(),
+                    fill.g(),
+                    fill.b(),
+                    (fill.a() as f32 * f) as u8,
+                );
+            }
+            painter.add(egui::Shape::convex_polygon(
+                q_pts,
+                fill,
+                faded(GizmoHandle::PlaneXz.stroke(active), f),
+            ));
+        }
     }
     // Кольца поворота.
     for (h, runs) in &g.rings {
+        let f = g.fade(*h);
+        if f <= 0.0 {
+            continue;
+        }
         let active = hovered == Some(*h);
-        let stroke = h.stroke(active);
+        let stroke = faded(h.stroke(active), f);
         for run in runs {
             let pts: Vec<egui::Pos2> = run.iter().map(|q| *q / ppp).collect();
             painter.add(egui::Shape::line(pts, stroke));
@@ -603,8 +735,12 @@ fn gizmo_paint(painter: &egui::Painter, g: &GizmoScreen, ppp: f32, hovered: Opti
     // (этап 24b) — под стрелками переноса.
     for (h, end) in g.scale_ends.iter().copied() {
         if let Some(end) = end {
+            let f = g.fade(h);
+            if f <= 0.0 {
+                continue;
+            }
             let active = hovered == Some(h);
-            let stroke = h.stroke(active);
+            let stroke = faded(h.stroke(active), f);
             painter.line_segment([g.origin_px / ppp, end / ppp], stroke);
             painter.rect_filled(
                 egui::Rect::from_center_size(
@@ -619,8 +755,12 @@ fn gizmo_paint(painter: &egui::Painter, g: &GizmoScreen, ppp: f32, hovered: Opti
     // Оси-стрелки.
     for (h, end) in g.ends {
         if let Some(end) = end {
+            let f = g.fade(h);
+            if f <= 0.0 {
+                continue;
+            }
             let active = hovered == Some(h);
-            let stroke = h.stroke(active);
+            let stroke = faded(h.stroke(active), f);
             painter.line_segment([g.origin_px / ppp, end / ppp], stroke);
             painter.circle_filled(end / ppp, if active { 5.0 } else { 4.0 }, stroke.color);
         }
@@ -828,16 +968,24 @@ pub(crate) fn gizmo_ui(
     let move_only = node.move_only();
 
     let (fov, near, far) = world.view_params();
-    let (_, view, proj) = world.camera(w / h, fov, near, far);
+    let (eye, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
 
-    // Фазы кадра: проекция ручек → хит-тест → отрисовка → драг-машина.
-    let geometry = gizmo_screen_geometry(vp, w, h, origin, move_only);
+    // 40a: константный экранный размер (масштаб ручек по дистанции) и
+    // фейд осей, выродившихся в точку (взгляд вдоль оси).
+    let s = gizmo_world_scale(eye, origin, fov);
+    let view_dir = (origin - eye).normalize_or_zero();
+    let dragging = session.gizmo_drag.as_ref().map(|d| d.handle);
+    let mut geometry = gizmo_screen_geometry(vp, w, h, origin, move_only, s, view_dir);
+    if let Some(dh) = dragging {
+        // Начатый драг не рвём: ось жеста видна, даже если камера смотрит
+        // вдоль неё (кольцо вырождено, но состояние драга живо).
+        geometry.set_axis_fade(dh, 1.0);
+    }
     let Some(origin_px) = to_screen(vp, w, h, origin) else { return };
 
     let pointer = ctx.input(|i| i.pointer.hover_pos().map(|p| p * ppp));
     let ctrl = ctx.input(|i| i.modifiers.ctrl);
-    let dragging = session.gizmo_drag.as_ref().map(|d| d.handle);
     let hovered = pointer
         .and_then(|p| gizmo_hit_test(&geometry, p, move_only))
         .or(dragging);

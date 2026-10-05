@@ -185,11 +185,12 @@ mod tests {
     }
 
     use super::{
-        Command, EditorSession, GizmoHandle, GizmoNode, MultiCommon, MultiTransform, UiFrame,
-        axis_delta, clamp_audio_distances, decompose_trs, lin2srgb, multi_drag_peers,
-        multi_edits_of, multi_edit_of, plane_angle, plane_basis, plane_xz_delta, scale_axis,
-        scale_uniform, snap, snap_angle, srgb2lin, test_session, to_screen, trs, type_label_of,
-        wrap_pi, GIZMO_ROT_SNAP_DEG, TransformClipboard,
+        Command, EditorSession, GizmoHandle, GizmoNode, GizmoScreen, MultiCommon, MultiTransform,
+        UiFrame, axis_delta, clamp_audio_distances, decompose_trs, gizmo_hit_test,
+        gizmo_screen_geometry, gizmo_world_scale, lin2srgb, multi_drag_peers, multi_edits_of,
+        multi_edit_of, plane_angle, plane_basis, plane_xz_delta, scale_axis, scale_uniform, snap,
+        snap_angle, srgb2lin, test_session, to_screen, trs, type_label_of, wrap_pi,
+        GIZMO_ROT_SNAP_DEG, TransformClipboard,
     };
     use crate::scene::SceneData;
     use crate::world::{EntitySlot, FAR, FOV_DEG, NEAR, World};
@@ -325,6 +326,95 @@ mod tests {
         let px = to_screen(proj * view, w, h, world.camera_target).expect("цель перед камерой");
         assert!((px.x - w / 2.0).abs() < 0.5, "x: {}", px.x);
         assert!((px.y - h / 2.0).abs() < 0.5, "y: {}", px.y);
+    }
+
+    /// 40a: константный экранный размер — кольцо гизмо занимает одну долю
+    /// высоты кадра на любой дистанции (масштаб пропорционален dist·tan).
+    #[test]
+    fn gizmo_screen_size_constant_with_distance() {
+        let build = |dist: f32| {
+            let view =
+                glam::camera::rh::view::look_at_mat4(vec3(0.0, 0.0, dist), Vec3::ZERO, Vec3::Y);
+            let proj = glam::camera::rh::proj::directx::perspective(
+                60f32.to_radians(),
+                16.0 / 9.0,
+                0.1,
+                500.0,
+            );
+            let (w, h) = (1280.0f32, 720.0f32);
+            let s = gizmo_world_scale(vec3(0.0, 0.0, dist), Vec3::ZERO, 60.0);
+            gizmo_screen_geometry(proj * view, w, h, Vec3::ZERO, false, s, Vec3::NEG_Z)
+        };
+        let g10 = build(10.0);
+        let g20 = build(20.0);
+        // Экранный радиус кольца RotY: максимум дистанции точек от origin.
+        let radius = |g: &GizmoScreen, h: GizmoHandle| -> f32 {
+            let (_, runs) = g.rings.iter().find(|(k, _)| *k == h).expect("кольцо есть");
+            runs.iter().flatten().map(|p| p.distance(g.origin_px)).fold(0.0f32, f32::max)
+        };
+        let r10 = radius(&g10, GizmoHandle::RotY);
+        let r20 = radius(&g20, GizmoHandle::RotY);
+        assert!((r10 - r20).abs() < 1.0, "r10 {r10} r20 {r20}");
+        // Преемственность: на дистанции 10 при fov 60° масштаб ≈ 1 —
+        // прежние мировые константы соответствовали «типичному» виду.
+        let s10 = gizmo_world_scale(vec3(0.0, 0.0, 10.0), Vec3::ZERO, 60.0);
+        assert!((s10 - 1.0).abs() < 0.1, "{s10}");
+        // Пропорциональность и кламп ближней дистанции.
+        let s20 = gizmo_world_scale(vec3(0.0, 0.0, 20.0), Vec3::ZERO, 60.0);
+        assert!((s20 - 2.0 * s10).abs() < 1e-4);
+        assert!(gizmo_world_scale(Vec3::ZERO, Vec3::ZERO, 60.0) > 0.0);
+    }
+
+    /// 40a: ось вдоль взгляда скрыта (фейд 0 — не рисуется и не
+    /// хит-тестится), квад XZ — с ребра; начатый драг возвращает видимость.
+    #[test]
+    fn view_aligned_axis_hidden_until_dragged() {
+        // Камера на +X: ось X смотрит точно в камеру, квад XZ — с ребра.
+        let view =
+            glam::camera::rh::view::look_at_mat4(vec3(10.0, 0.0, 0.0), Vec3::ZERO, Vec3::Y);
+        let proj = glam::camera::rh::proj::directx::perspective(
+            60f32.to_radians(),
+            16.0 / 9.0,
+            0.1,
+            500.0,
+        );
+        let (w, h) = (1280.0f32, 720.0f32);
+        let s = gizmo_world_scale(vec3(10.0, 0.0, 0.0), Vec3::ZERO, 60.0);
+        let g = gizmo_screen_geometry(proj * view, w, h, Vec3::ZERO, false, s, Vec3::NEG_X);
+        assert_eq!(g.fade(GizmoHandle::AxisX), 0.0);
+        assert_eq!(g.fade(GizmoHandle::ScaleX), 0.0);
+        assert_eq!(g.fade(GizmoHandle::RotX), 0.0);
+        assert_eq!(g.fade(GizmoHandle::AxisY), 1.0);
+        assert_eq!(g.fade(GizmoHandle::PlaneXz), 0.0, "квад с ребра скрыт");
+        // Обычный вид (камера на +Z), move-only геометрия (без лучей
+        // масштаба, перекрывающих стрелки): ось X хит-тестится в середине
+        // отрезка; фейд 0 (как у вырожденной оси) убирает её из хит-теста.
+        let view_z =
+            glam::camera::rh::view::look_at_mat4(vec3(0.0, 0.0, 10.0), Vec3::ZERO, Vec3::Y);
+        let mut g = gizmo_screen_geometry(
+            proj * view_z,
+            w,
+            h,
+            Vec3::ZERO,
+            true,
+            s,
+            Vec3::NEG_Z,
+        );
+        let end_x = g
+            .ends
+            .iter()
+            .find(|(k, _)| *k == GizmoHandle::AxisX)
+            .and_then(|(_, e)| *e)
+            .expect("конец оси X");
+        let mid = egui::pos2((g.origin_px.x + end_x.x) * 0.5, (g.origin_px.y + end_x.y) * 0.5);
+        assert_eq!(gizmo_hit_test(&g, mid, true), Some(GizmoHandle::AxisX));
+        g.set_axis_fade(GizmoHandle::AxisX, 0.0);
+        assert_eq!(gizmo_hit_test(&g, mid, true), None, "скрытая ось не хит-тестится");
+        // Начатый драг: set_axis_fade(AxisX) возвращает видимость всей оси.
+        g.set_axis_fade(GizmoHandle::AxisX, 1.0);
+        assert_eq!(g.fade(GizmoHandle::AxisX), 1.0);
+        assert_eq!(g.fade(GizmoHandle::RotX), 1.0);
+        assert_eq!(gizmo_hit_test(&g, mid, true), Some(GizmoHandle::AxisX));
     }
 
     /// Частицы (этап 17): спавн → правка параметров (push_particles со
