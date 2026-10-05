@@ -133,10 +133,13 @@ impl EditorSession {
         } else {
             format!("Свет {}", self.spawned)
         };
+        let local = Mat4::from_translation(pos);
         let light = PointLight {
             id: crate::scene::new_scene_id(),
             name,
-            position: pos,
+            parent: None,
+            local,
+            transform: local,
             color: vec3(1.0, 0.95, 0.85),
             intensity: 3.0,
             radius: 7.0,
@@ -154,18 +157,22 @@ impl EditorSession {
     }
 
     /// Создать декаль (этап 24c) в точке прицела (пятно 2 м).
-    /// Одна undo-команда ([`Command::DecalAdd`], id — в параллельный
-    /// вектор decal_ids).
+    /// Одна undo-команда ([`Command::DecalAdd`]).
     pub fn add_decal(&mut self, world: &mut World, at_px: (f32, f32)) {
         let pos = Self::ground_target(world, at_px, self.browser.win_px);
         // Пятно на земле: плоский объём декали чуть над плоскостью.
-        let decal = crate::world::stain(pos + Vec3::Y * 0.02, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
-        let id = crate::scene::new_scene_id();
+        let snapshot =
+            crate::world::stain(pos + Vec3::Y * 0.02, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
+        let node = crate::world::DecalNode {
+            id: crate::scene::new_scene_id(),
+            parent: None,
+            local: snapshot.model,
+            snapshot,
+        };
         let idx = world.decals.len();
-        world.decals.push(decal);
-        world.decal_ids.push(id);
+        world.decals.push(node.clone());
         world.touch();
-        self.push(Command::DecalAdd { idx, decal, id });
+        self.push(Command::DecalAdd { idx, node });
         log::info!("декаль создана в {:?}", [pos.x, pos.y, pos.z]);
     }
 
@@ -311,12 +318,14 @@ impl EditorSession {
                 eye + dir * 3.0
             });
         self.spawned += 1;
+        let local = Mat4::from_translation(on_ground);
         let emitter = AudioEmitter {
             id: crate::scene::new_scene_id(),
             name: format!("Звук {}", self.spawned),
             buffer: buffer.to_string(),
-            attach: None,
-            pos: on_ground,
+            parent: None,
+            local,
+            transform: local,
             gain: 1.0,
             pitch: 1.0,
             looping: true,
@@ -350,11 +359,13 @@ impl EditorSession {
                 eye + dir * 3.0
             });
         self.spawned += 1;
+        let local = Mat4::from_translation(pos);
         let node = ParticlesNode {
             id: crate::scene::new_scene_id(),
             name: format!("Частицы {}", self.spawned),
-            attach: None,
-            pos,
+            parent: None,
+            local,
+            transform: local,
             params: crate::particles::ParticleParams::default(),
         };
         let idx = world.particles.len();

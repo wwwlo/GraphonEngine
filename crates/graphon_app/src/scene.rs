@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::textures::TextureLibrary;
 use graphon_render::snapshot::{
-    DecalSnapshot, DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES,
+    DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES,
     MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
 use graphon_render::shader_graph::SgParamValue;
@@ -39,7 +39,7 @@ use crate::particles::{
     ColorGradient, CurveKey, EmitterShape, GradientKey, MinMaxColor, MinMaxCurve,
     ParticleParams,
 };
-use crate::world::{AudioEmitter, EntityId, MeshInstance, ParticlesNode, PointLight, World, stain, trs};
+use crate::world::{AudioEmitter, DecalNode, EntityId, MeshInstance, ParticlesNode, PointLight, World, stain, trs};
 
 
 mod author;
@@ -1531,7 +1531,7 @@ nodes:
         }
         assert_eq!(back.lights.len(), world.lights.len());
         for (a, b) in world.lights.iter().zip(&back.lights) {
-            assert_eq!(a.position, b.position);
+            assert_eq!(a.local, b.local, "позиция огня (39: local)");
             assert_eq!(a.color, b.color, "авторский цвет огня");
             assert_eq!(a.intensity, b.intensity);
             assert_eq!(a.radius, b.radius);
@@ -1542,8 +1542,8 @@ nodes:
         assert_eq!(back.ambient_ground, world.ambient_ground);
         assert_eq!(back.decals.len(), world.decals.len());
         for (a, b) in world.decals.iter().zip(&back.decals) {
-            assert_eq!(a.model, b.model, "декаль восстановлена из матрицы");
-            assert_eq!(a.color, b.color);
+            assert_eq!(a.snapshot.model, b.snapshot.model, "декаль восстановлена из матрицы");
+            assert_eq!(a.snapshot.color, b.snapshot.color);
         }
         // Звук (этап 11b): эмиттеры и настройки переживают round-trip.
         assert_eq!(back.emitters, world.emitters, "эмиттеры без потерь");
@@ -1745,9 +1745,9 @@ nodes:
         let node = world.particles.last().unwrap();
         assert_eq!(node.id, crate::scene::derived_id(500, 2), "id деривирован");
         assert_eq!(
-            node.attach,
+            node.parent,
             Some(crate::scene::derived_id(500, 1)),
-            "attach ремапнут"
+            "родитель ремапнут (39: бывший attach)"
         );
         // Связь с шаблоном: правки уходят в патчи.
         let link = world.link_of(node.id).expect("связь с префабом");

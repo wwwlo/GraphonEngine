@@ -6,7 +6,7 @@
 //! + выбор — по образцу окна «Анимация» (anim_object). Данные, которые
 //! нужны виджетам из мира (имена текстур), собираются ДО mut-заёма.
 
-use glam::vec3;
+use glam::{Mat4, vec3};
 
 use crate::editor::EditorSession;
 use crate::particles::{
@@ -84,7 +84,7 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 .filter(|i| *i < world.particles.len())
                 .or_else(|| (!world.particles.is_empty()).then_some(0));
             for (i, p) in world.particles.iter().enumerate() {
-                let label = match p.attach {
+                let label = match p.parent {
                     Some(host) => format!("{i} · {} ← id {host}", p.name),
                     None => format!("{i} · {}", p.name),
                 };
@@ -301,17 +301,20 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 session.push_particles(idx, before, world.particles[idx].clone());
             }
 
-            // ─── Позиция (как у эмиттера звука: с хозяином — offset) ──
+            // ─── Позиция (39: локальная — с родителем это offset) ──
             ui.separator();
             let before = world.particles[idx].clone();
-            ui.label(if world.particles[idx].attach.is_some() {
-                "Offset от хозяина"
+            ui.label(if world.particles[idx].parent.is_some() {
+                "Offset от родителя"
             } else {
                 "Позиция (мир)"
             });
-            let mut pos_arr = [world.particles[idx].pos.x, world.particles[idx].pos.y, world.particles[idx].pos.z];
+            let wp = world.particles[idx].local.w_axis.truncate();
+            let mut pos_arr = [wp.x, wp.y, wp.z];
             if drag_vec3(ui, "XYZ", &mut pos_arr, 0.05) {
-                world.particles[idx].pos = vec3(pos_arr[0], pos_arr[1], pos_arr[2]);
+                world.particles[idx].local =
+                    Mat4::from_translation(vec3(pos_arr[0], pos_arr[1], pos_arr[2]));
+                world.recompute_hierarchy();
                 world.touch();
                 session.push_particles(idx, before, world.particles[idx].clone());
             }

@@ -195,12 +195,18 @@ impl World {
         };
         // Свет: позиция композируется с инстансом (шаблонная — уже с
         // предками шаблона, см. from_ges); ось конуса прожектора
-        // поворачивается линейной частью инстанса (этап 36).
+        // поворачивается линейной частью инстанса (этап 36). 39: инстанс
+        // запекается в local (свет-лист вне иерархии шаблона).
         for l in &content.lights {
+            let local = Mat4::from_translation(instance_trs.transform_point3(vec3(
+                l.pos[0], l.pos[1], l.pos[2],
+            )));
             self.lights.push(PointLight {
                 id: id_map[&l.id],
                 name: l.name.clone(),
-                position: instance_trs.transform_point3(vec3(l.pos[0], l.pos[1], l.pos[2])),
+                parent: None,
+                local,
+                transform: local,
                 color: vec3(l.color[0], l.color[1], l.color[2]),
                 intensity: l.intensity,
                 radius: l.radius,
@@ -211,14 +217,14 @@ impl World {
         }
         for d in &content.decals {
             let c = instance_trs.transform_point3(vec3(d.center[0], d.center[1], d.center[2]));
-            self.decals.push(stain(
-                c,
-                d.diameter,
-                vec3(d.color[0], d.color[1], d.color[2]),
-                d.alpha,
-                d.roughness,
-            ));
-            self.decal_ids.push(id_map[&d.id]);
+            let snapshot =
+                stain(c, d.diameter, vec3(d.color[0], d.color[1], d.color[2]), d.alpha, d.roughness);
+            self.decals.push(crate::world::DecalNode {
+                id: id_map[&d.id],
+                parent: None,
+                local: snapshot.model,
+                snapshot,
+            });
         }
         for a in &content.audio {
             // Attach-эмиттер хранит ЛОКАЛЬНЫЙ offset — не композируется;
@@ -228,12 +234,14 @@ impl World {
             } else {
                 instance_trs.transform_point3(vec3(a.pos[0], a.pos[1], a.pos[2]))
             };
+            let local = Mat4::from_translation(pos);
             self.emitters.push(AudioEmitter {
                 id: id_map[&a.id],
                 name: a.name.clone(),
                 buffer: a.buffer.clone(),
-                attach: a.attach.map(|p| id_map[&p]),
-                pos,
+                parent: a.attach.map(|p| id_map[&p]),
+                local,
+                transform: local,
                 gain: a.gain,
                 pitch: a.pitch,
                 looping: a.looping,
@@ -251,11 +259,13 @@ impl World {
             } else {
                 instance_trs.transform_point3(vec3(pn.pos[0], pn.pos[1], pn.pos[2]))
             };
+            let local = Mat4::from_translation(pos);
             self.particles.push(ParticlesNode {
                 id: id_map[&pn.id],
                 name: pn.name.clone(),
-                attach: pn.attach.map(|p| id_map[&p]),
-                pos,
+                parent: pn.attach.map(|p| id_map[&p]),
+                local,
+                transform: local,
                 params: pn.params.clone(),
             });
         }
@@ -597,13 +607,16 @@ impl World {
                     return Vec::new();
                 };
                 let mut a = crate::scene::author_light(l);
-                let p = self.instance_trs(link.instance_id).inverse().transform_point3(l.position);
+                let p = self
+                    .instance_trs(link.instance_id)
+                    .inverse()
+                    .transform_point3(l.position());
                 a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 crate::scene::diff_light(t, &a)
             }
             // Декаль: центр/диаметр восстанавливаются из мировой матрицы
             // (stain строит scale = (diameter, 0.08, diameter)).
-            EntityValue::Decal(d, id) => {
+            EntityValue::Decal(d) => {
                 let Some(t) = inst.template.decals.iter().find(|x| x.id == link.template_id)
                 else {
                     return Vec::new();
@@ -611,14 +624,14 @@ impl World {
                 let c = self
                     .instance_trs(link.instance_id)
                     .inverse()
-                    .transform_point3(d.model.w_axis.truncate());
+                    .transform_point3(d.snapshot.model.w_axis.truncate());
                 let a = crate::scene::SceneDecal {
-                    id: *id,
+                    id: d.id,
                     center: [crate::scene::trim_zero(c.x), crate::scene::trim_zero(c.y), crate::scene::trim_zero(c.z)],
-                    diameter: d.model.x_axis.length(),
-                    color: [d.color.x, d.color.y, d.color.z],
-                    alpha: d.alpha,
-                    roughness: d.roughness,
+                    diameter: d.snapshot.model.x_axis.length(),
+                    color: [d.snapshot.color.x, d.snapshot.color.y, d.snapshot.color.z],
+                    alpha: d.snapshot.alpha,
+                    roughness: d.snapshot.roughness,
                 };
                 crate::scene::diff_decal(t, &a)
             }
@@ -628,11 +641,11 @@ impl World {
                     return Vec::new();
                 };
                 let mut a = crate::scene::author_emitter(e);
-                if e.attach.is_none() {
+                if e.parent.is_none() {
                     let p = self
                         .instance_trs(link.instance_id)
                         .inverse()
-                        .transform_point3(e.pos);
+                        .transform_point3(e.position());
                     a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 crate::scene::diff_audio(t, &a)
@@ -643,11 +656,11 @@ impl World {
                     return Vec::new();
                 };
                 let mut a = crate::scene::author_particles(pn);
-                if pn.attach.is_none() {
+                if pn.parent.is_none() {
                     let p = self
                         .instance_trs(link.instance_id)
                         .inverse()
-                        .transform_point3(pn.pos);
+                        .transform_point3(pn.position());
                     a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 crate::scene::diff_particles(t, &a)
@@ -711,10 +724,15 @@ impl World {
             }));
         }
         if let Some(t) = inst.template.lights.iter().find(|l| l.id == link.template_id) {
+            let local = Mat4::from_translation(itr.transform_point3(vec3(
+                t.pos[0], t.pos[1], t.pos[2],
+            )));
             return Some(EntityValue::Light(PointLight {
                 id: sid,
                 name: t.name.clone(),
-                position: itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2])),
+                parent: None,
+                local,
+                transform: local,
                 color: vec3(t.color[0], t.color[1], t.color[2]),
                 intensity: t.intensity,
                 radius: t.radius,
@@ -725,10 +743,14 @@ impl World {
         }
         if let Some(t) = inst.template.decals.iter().find(|d| d.id == link.template_id) {
             let c = itr.transform_point3(vec3(t.center[0], t.center[1], t.center[2]));
-            return Some(EntityValue::Decal(
-                stain(c, t.diameter, vec3(t.color[0], t.color[1], t.color[2]), t.alpha, t.roughness),
-                sid,
-            ));
+            let snapshot =
+                stain(c, t.diameter, vec3(t.color[0], t.color[1], t.color[2]), t.alpha, t.roughness);
+            return Some(EntityValue::Decal(crate::world::DecalNode {
+                id: sid,
+                parent: None,
+                local: snapshot.model,
+                snapshot,
+            }));
         }
         if let Some(t) = inst.template.audio.iter().find(|a| a.id == link.template_id) {
             let pos = if t.attach.is_some() {
@@ -736,12 +758,14 @@ impl World {
             } else {
                 itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2]))
             };
+            let local = Mat4::from_translation(pos);
             return Some(EntityValue::Emitter(AudioEmitter {
                 id: sid,
                 name: t.name.clone(),
                 buffer: t.buffer.clone(),
-                attach: t.attach.map(|p| crate::scene::derived_id(inst.instance_id, p)),
-                pos,
+                parent: t.attach.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                local,
+                transform: local,
                 gain: t.gain,
                 pitch: t.pitch,
                 looping: t.looping,
@@ -758,11 +782,13 @@ impl World {
             } else {
                 itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2]))
             };
+            let local = Mat4::from_translation(pos);
             return Some(EntityValue::Particles(ParticlesNode {
                 id: sid,
                 name: t.name.clone(),
-                attach: t.attach.map(|p| crate::scene::derived_id(inst.instance_id, p)),
-                pos,
+                parent: t.attach.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                local,
+                transform: local,
                 params: t.params.clone(),
             }));
         }
@@ -839,14 +865,14 @@ impl World {
             // Свет: позиция — обратно в локаль шаблона.
             if let Some(l) = self.lights.iter().find(|l| l.id == *sid) {
                 let mut a = crate::scene::author_light(l);
-                let p = itr_inv.transform_point3(l.position);
+                let p = itr_inv.transform_point3(l.position());
                 a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 a.id = map[&a.id];
                 lights.push(a);
                 continue;
             }
             // Декали.
-            if let Some(di) = self.decal_ids.iter().position(|&d| d == *sid) {
+            if let Some(di) = self.decals.iter().position(|d| d.id == *sid) {
                 if let Some(mut d) = crate::scene::author_decal(self, di) {
                     let p = itr_inv.transform_point3(vec3(d.center[0], d.center[1], d.center[2]));
                     d.center = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
@@ -858,8 +884,8 @@ impl World {
             // Эмиттеры: attach хранит локальный offset — не вычитается.
             if let Some(e) = self.emitters.iter().find(|e| e.id == *sid) {
                 let mut a = crate::scene::author_emitter(e);
-                if e.attach.is_none() {
-                    let p = itr_inv.transform_point3(e.pos);
+                if e.parent.is_none() {
+                    let p = itr_inv.transform_point3(e.position());
                     a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 a.id = map[&a.id];
@@ -870,8 +896,8 @@ impl World {
             // Частицы (этап 17): та же семантика attach, что у эмиттеров.
             if let Some(pn) = self.particles.iter().find(|p| p.id == *sid) {
                 let mut a = crate::scene::author_particles(pn);
-                if pn.attach.is_none() {
-                    let p = itr_inv.transform_point3(pn.pos);
+                if pn.parent.is_none() {
+                    let p = itr_inv.transform_point3(pn.position());
                     a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
                 }
                 a.id = map[&a.id];

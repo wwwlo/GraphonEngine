@@ -367,7 +367,7 @@ impl EditorSession {
                         g.parent = None;
                     }
                 }
-                world.detach_camera_children(id);
+                world.detach_leaf_children(id);
                 let obj = world.instances.remove(i);
                 cmds.push(Command::Delete { idx: i, obj });
             }
@@ -386,7 +386,7 @@ impl EditorSession {
                         g.parent = None;
                     }
                 }
-                world.detach_camera_children(gid);
+                world.detach_leaf_children(gid);
                 let node = world.groups.remove(gi);
                 cmds.push(Command::GroupDelete { idx: gi, node });
             }
@@ -448,7 +448,7 @@ impl EditorSession {
             for i in child_groups {
                 let _ = world.set_parent_group(i, None);
             }
-            world.detach_camera_children(gid);
+            world.detach_leaf_children(gid);
             let Some(node) = world.groups.get(gi).cloned() else { return };
             world.groups.remove(gi);
             world.recompute_hierarchy();
@@ -481,7 +481,7 @@ impl EditorSession {
                 c.parent = None;
             }
         }
-        world.detach_camera_children(id);
+        world.detach_leaf_children(id);
         let obj = world.instances.remove(idx);
         self.push(Command::Delete { idx, obj });
         self.selected = None;

@@ -35,7 +35,7 @@ impl World {
         match id {
             EntityId::Object(v) => self.instances.iter().position(|o| o.id == v).map(EntitySlot::Object),
             EntityId::Light(v) => self.lights.iter().position(|l| l.id == v).map(EntitySlot::Light),
-            EntityId::Decal(v) => self.decal_ids.iter().position(|&d| d == v).map(EntitySlot::Decal),
+            EntityId::Decal(v) => self.decals.iter().position(|d| d.id == v).map(EntitySlot::Decal),
             EntityId::Emitter(v) => self.emitters.iter().position(|e| e.id == v).map(EntitySlot::Emitter),
             EntityId::Particles(v) => {
                 self.particles.iter().position(|p| p.id == v).map(EntitySlot::Particles)
@@ -74,9 +74,9 @@ impl World {
                 .get(i)
                 .map_or_else(|| "камера".into(), |c| c.name.clone()),
             EntitySlot::Decal(i) => self
-                .decal_ids
+                .decals
                 .get(i)
-                .map_or_else(|| "декаль".to_string(), |id| format!("Декаль {id}")),
+                .map_or_else(|| "декаль".to_string(), |d| format!("Декаль {}", d.id)),
         }
     }
 
@@ -85,7 +85,7 @@ impl World {
         Some(match slot {
             EntitySlot::Object(i) => EntityValue::Object(self.instances.get(i)?.clone()),
             EntitySlot::Light(i) => EntityValue::Light(self.lights.get(i)?.clone()),
-            EntitySlot::Decal(i) => EntityValue::Decal(self.decals.get(i)?.clone(), *self.decal_ids.get(i)?),
+            EntitySlot::Decal(i) => EntityValue::Decal(self.decals.get(i)?.clone()),
             EntitySlot::Emitter(i) => EntityValue::Emitter(self.emitters.get(i)?.clone()),
             EntitySlot::Particles(i) => EntityValue::Particles(self.particles.get(i)?.clone()),
             EntitySlot::Group(i) => EntityValue::Group(self.groups.get(i)?.clone()),
@@ -106,12 +106,9 @@ impl World {
                     *s = v;
                 }
             }
-            (EntitySlot::Decal(i), EntityValue::Decal(v, id)) => {
+            (EntitySlot::Decal(i), EntityValue::Decal(v)) => {
                 if let Some(s) = self.decals.get_mut(i) {
                     *s = v;
-                }
-                if let Some(s) = self.decal_ids.get_mut(i) {
-                    *s = id;
                 }
             }
             (EntitySlot::Emitter(i), EntityValue::Emitter(v)) => {
@@ -149,10 +146,9 @@ impl World {
                 let i = i.min(self.lights.len());
                 self.lights.insert(i, v);
             }
-            (EntitySlot::Decal(i), EntityValue::Decal(v, id)) => {
+            (EntitySlot::Decal(i), EntityValue::Decal(v)) => {
                 let i = i.min(self.decals.len());
                 self.decals.insert(i, v);
-                self.decal_ids.insert(i, id);
             }
             (EntitySlot::Emitter(i), EntityValue::Emitter(v)) => {
                 let i = i.min(self.emitters.len());
@@ -193,7 +189,7 @@ impl World {
             }
             EntitySlot::Decal(i) => {
                 if i < self.decals.len() {
-                    Some(EntityValue::Decal(self.decals.remove(i), self.decal_ids.remove(i)))
+                    Some(EntityValue::Decal(self.decals.remove(i)))
                 } else {
                     None
                 }

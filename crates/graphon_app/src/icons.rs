@@ -10,6 +10,7 @@
 //! камеры значки продолжают рисоваться — гасится только интерактив).
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use glam::Mat4;
 
 use crate::editor::EditorSession;
 use crate::world::{EntitySlot, World};
@@ -89,7 +90,7 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         out.push(IconDraw {
             kind: if l.spot.is_some() { IconKind::Spot } else { IconKind::Light },
             slot: EntitySlot::Light(i),
-            pos: l.position,
+            pos: l.position(),
             name: l.name.clone(),
         });
     }
@@ -97,7 +98,7 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         out.push(IconDraw {
             kind: IconKind::Emitter,
             slot: EntitySlot::Emitter(i),
-            pos: world.emitter_world_pos(e),
+            pos: e.position(),
             name: e.name.clone(),
         });
     }
@@ -129,7 +130,7 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         out.push(IconDraw {
             kind: IconKind::Decal,
             slot: EntitySlot::Decal(i),
-            pos: d.model.w_axis.truncate(),
+            pos: d.snapshot.model.w_axis.truncate(),
             name: world.entity_name(EntitySlot::Decal(i)),
         });
     }
@@ -586,10 +587,11 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
                     Some(spot) => {
                         // Конус: основание на дистанции радиуса вдоль оси,
                         // радиус основания = radius·tan(угол/2).
-                        let axis = spot.dir();
+                        // Ось в мире (39): локальные углы × поворот родителя.
+                        let axis = l.spot_world_dir().unwrap_or(spot.dir());
                         let len = l.radius;
                         let base_r = (spot.angle_deg.to_radians() * 0.5).tan() * len;
-                        let base_c = l.position + axis * len;
+                        let base_c = l.position() + axis * len;
                         let helper = if axis.y.abs() > 0.9 {
                             glam::Vec3::X
                         } else {
@@ -600,7 +602,7 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
                         if let Some(ring) = wire_circle(base_c, u, v, base_r, vp, w, h) {
                             painter.add(egui::Shape::line(ring, stroke));
                         }
-                        let apex = crate::editor::to_screen(vp, w, h, l.position);
+                        let apex = crate::editor::to_screen(vp, w, h, l.position());
                         for k in 0..4 {
                             let a = k as f32 * std::f32::consts::TAU / 4.0;
                             let edge = base_c + (u * a.cos() + v * a.sin()) * base_r;
@@ -615,12 +617,12 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
                     None => {
                         // Сфера: горизонтальное кольцо XZ + вертикальное XY.
                         if let Some(ring) =
-                            wire_circle(l.position, glam::Vec3::X, glam::Vec3::Z, l.radius, vp, w, h)
+                            wire_circle(l.position(), glam::Vec3::X, glam::Vec3::Z, l.radius, vp, w, h)
                         {
                             painter.add(egui::Shape::line(ring, stroke));
                         }
                         if let Some(ring) =
-                            wire_circle(l.position, glam::Vec3::X, glam::Vec3::Y, l.radius, vp, w, h)
+                            wire_circle(l.position(), glam::Vec3::X, glam::Vec3::Y, l.radius, vp, w, h)
                         {
                             painter.add(egui::Shape::line(ring, stroke));
                         }
@@ -684,7 +686,7 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
                         Color32::from_rgba_unmultiplied(0x4d, 0xc8, 0xff, 55),
                     )
                 };
-                let pos = world.emitter_world_pos(e);
+                let pos = e.position();
                 if e.reference_distance > 0.05 {
                     if let Some(ring) =
                         wire_circle(pos, glam::Vec3::X, glam::Vec3::Z, e.reference_distance, vp, w, h)
@@ -764,18 +766,18 @@ mod tests {
             out.iter().filter(|d| d.kind == IconKind::Decal).count(),
             world.decals.len()
         );
-        // Позиции свободных сущностей — сами точки.
+        // Позиции корневых сущностей — сами точки (39: композит).
         for e in &world.emitters {
-            if e.attach.is_none() {
+            if e.parent.is_none() {
                 assert!(out.iter().any(|d| d.kind == IconKind::Emitter
                     && d.name == e.name
-                    && d.pos.abs_diff_eq(e.pos, 1e-5)));
+                    && d.pos.abs_diff_eq(e.position(), 1e-5)));
             }
         }
     }
 
-    /// attach-эмиттер и attach-частицы резолвятся через мировую матрицу
-    /// хозяина (offset частиц учитывается, у звука важна только точка).
+    /// Эмиттер и частицы с родителем резолвятся через композит иерархии
+    /// (39): локальный offset учитывается, у звука важна только точка.
     #[test]
     fn attached_entities_resolve_host_position() {
         let mut world = World::from_scene(&SceneData::demo());
@@ -783,12 +785,14 @@ mod tests {
         let host_pos = world.instances[0].instance.transform.w_axis.truncate();
         world.emitters.clear();
         world.particles.clear();
+        let el = Mat4::from_translation(vec3(999.0, 0.0, 0.0));
         world.emitters.push(crate::world::AudioEmitter {
             id: 900,
             name: "привязанный".into(),
             buffer: "procedural:ping".into(),
-            attach: Some(host_id),
-            pos: vec3(999.0, 0.0, 0.0),
+            parent: Some(host_id),
+            local: el,
+            transform: el,
             gain: 1.0,
             pitch: 1.0,
             looping: false,
@@ -798,23 +802,25 @@ mod tests {
             send_echo: 0.0,
             occlusion: 0.0,
         });
+        let pl = Mat4::from_translation(vec3(0.0, 2.0, 0.0));
         world.particles.push(crate::world::ParticlesNode {
             id: 901,
             name: "огонёк".into(),
-            attach: Some(host_id),
-            pos: vec3(0.0, 2.0, 0.0),
+            parent: Some(host_id),
+            local: pl,
+            transform: pl,
             params: Default::default(),
         });
+        world.recompute_hierarchy();
         let out = collect_icons(&world);
         let e = out
             .iter()
             .find(|d| d.kind == IconKind::Emitter && d.name == "привязанный")
-            .expect("значок attach-эмиттера");
-        assert!(e.pos.abs_diff_eq(host_pos, 1e-4), "у хозяина, не в своей pos");
-        let expected = (world.instances[0].instance.transform
-            * glam::Mat4::from_translation(vec3(0.0, 2.0, 0.0)))
-        .w_axis
-        .truncate();
+            .expect("значок эмиттера с родителем");
+        // 39: полный родитель — локальный offset УЧИТЫВАЕТСЯ в композите.
+        let expected_e = (world.instances[0].instance.transform * el).w_axis.truncate();
+        assert!(e.pos.abs_diff_eq(expected_e, 1e-4), "композит хозяин × local");
+        let expected = (world.instances[0].instance.transform * pl).w_axis.truncate();
         let p = out
             .iter()
             .find(|d| d.kind == IconKind::Particles && d.name == "огонёк")
@@ -847,10 +853,13 @@ mod tests {
         let fwd = (world.camera_target - eye).normalize_or_zero();
         world.lights.clear();
         for (name, d) in [("близкий", 5.0f32), ("далёкий", 40.0)] {
+            let local = Mat4::from_translation(eye + fwd * d);
             world.lights.push(crate::world::PointLight {
                 id: d as u64,
                 name: name.into(),
-                position: eye + fwd * d,
+                parent: None,
+                local,
+                transform: local,
                 color: vec3(1.0, 1.0, 1.0),
                 intensity: 1.0,
                 radius: 4.0,

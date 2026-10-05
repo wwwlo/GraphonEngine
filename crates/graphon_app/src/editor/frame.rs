@@ -282,10 +282,11 @@ impl EditorUi {
         } else if let Some(i) = session.selected_light.filter(|i| *i < world.lights.len()) {
             Some(GizmoNode::Light(i))
         } else if let Some(i) = session.selected_emitter.filter(|i| *i < world.emitters.len()) {
-            // Привязанный эмиттер наследует позицию хозяина — гизмо скрыто.
-            (world.emitters[i].attach.is_none()).then_some(GizmoNode::Emitter(i))
+            // 39: полный родитель — гизмо у эмиттера всегда (правится
+            // локальная поза, set_world_transform_batch переводит в local).
+            Some(GizmoNode::Emitter(i))
         } else if let Some(i) = session.selected_particles.filter(|i| *i < world.particles.len()) {
-            (world.particles[i].attach.is_none()).then_some(GizmoNode::Particles(i))
+            Some(GizmoNode::Particles(i))
         } else if let Some(i) = session.selected_decal.filter(|i| *i < world.decals.len()) {
             Some(GizmoNode::Decal(i))
         } else {

@@ -16,7 +16,7 @@
 //! GPU-текстура: [`MinMaxCurve::bake_lut`] — единая функция оценки для
 //! CPU-панели и шейдера (урок «feature parity» PopcornFX).
 
-use glam::{Vec3, vec3};
+use glam::{Mat4, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 pub use graphon_render::snapshot::{
     ParticleDraw, ParticleFrame, ParticleRecord, PARTICLE_RECORD_FLOATS,
@@ -935,8 +935,9 @@ mod tests {
         let node = crate::world::ParticlesNode {
             id: 42,
             name: "тест".into(),
-            attach: None,
-            pos: Vec3::ZERO,
+            parent: None,
+            local: Mat4::from_translation(Vec3::ZERO),
+            transform: Mat4::from_translation(Vec3::ZERO),
             params: ParticleParams {
                 capacity: 64,
                 spawn_rate: 200.0,
@@ -971,8 +972,9 @@ mod tests {
         let node = crate::world::ParticlesNode {
             id: 7,
             name: "тест".into(),
-            attach: None,
-            pos: Vec3::ZERO,
+            parent: None,
+            local: Mat4::from_translation(Vec3::ZERO),
+            transform: Mat4::from_translation(Vec3::ZERO),
             params: ParticleParams {
                 capacity: 16,
                 spawn_rate: 1000.0, // захлёбывается пулом
@@ -1024,8 +1026,9 @@ mod tests {
         let node = crate::world::ParticlesNode {
             id: 99,
             name: "дым".into(),
-            attach: None,
-            pos: Vec3::ZERO,
+            parent: None,
+            local: Mat4::from_translation(Vec3::ZERO),
+            transform: Mat4::from_translation(Vec3::ZERO),
             params: base,
         };
         let matrices = [glam::Mat4::IDENTITY];
@@ -1052,8 +1055,9 @@ mod tests {
         let node = crate::world::ParticlesNode {
             id: 5,
             name: "факел".into(),
-            attach: None,
-            pos: Vec3::ZERO,
+            parent: None,
+            local: Mat4::from_translation(Vec3::ZERO),
+            transform: Mat4::from_translation(Vec3::ZERO),
             params: ParticleParams {
                 capacity: 4,
                 spawn_rate: 0.0,

@@ -6,40 +6,16 @@
 use super::*;
 
 impl World {
-    /// Мировая позиция эмиттера звука: attach — колонка переноса хозяина,
-    /// свободный — собственная (аудио-кадр и значки редактора, этап 26).
-    pub fn emitter_world_pos(&self, e: &AudioEmitter) -> Vec3 {
-        match e.attach.and_then(|id| self.world_transform_of(id)) {
-            Some(host) => host.w_axis.truncate(),
-            None => e.pos,
-        }
-    }
-
-    /// Мировая ТОЧКА партикл-системы (значки редактора, этап 26): attach —
-    /// хозяин × локальный offset. Для матрицы факела с поворотом хозяина
-    /// см. [`Self::particle_matrices`] — там полная композиция.
+    /// Мировая ТОЧКА партикл-системы (значки редактора, этап 26):
+    /// колонка переноса композита (39: полный родитель в transform).
     pub fn particles_world_pos(&self, p: &ParticlesNode) -> Vec3 {
-        match p.attach.and_then(|id| self.world_transform_of(id)) {
-            Some(host) => (host * Mat4::from_translation(p.pos)).w_axis.truncate(),
-            None => p.pos,
-        }
+        p.position()
     }
 
-    /// Матрицы эмиттеров частиц кадра: attach-хозяин — его ПОЛНАЯ мировая
-    /// матрица × локальный offset (конус факела едет и с поворотом
-    /// хозяина, в отличие от звука — там важна только точка), свободная
-    /// система — трансляция в собственную позицию.
+    /// Матрицы эмиттеров частиц кадра: композит ноды целиком (39) —
+    /// конус факела едет с переносом И поворотом хозяина.
     pub(crate) fn particle_matrices(&self) -> Vec<Mat4> {
-        self.particles
-            .iter()
-            .map(|p| {
-                let local = Mat4::from_translation(p.pos);
-                match p.attach.and_then(|id| self.world_transform_of(id)) {
-                    Some(host) => host * local,
-                    None => local,
-                }
-            })
-            .collect()
+        self.particles.iter().map(|p| p.transform).collect()
     }
 
     /// Базис камеры кадра (сортировка alpha-систем, растяжка по скорости):
@@ -106,13 +82,13 @@ impl World {
             library: Arc::clone(&self.audio_buffers),
             emitters: Vec::with_capacity(self.emitters.len() + self.bg_sounds.len()),
         };
-        // Эмиттеры: позиция хозяина (мировая матрица, колонка переноса) или
-        // собственная. Хозяин не найден (удалён) — своя pos.
+        // Эмиттеры: колонка переноса композита (39: локальный трансформ ×
+        // родитель; корень — собственная позиция).
         frame.emitters = self
             .emitters
             .iter()
             .map(|e| {
-                let pos = self.emitter_world_pos(e);
+                let pos = e.position();
                 graphon_audio::EmitterFrame {
                     name: e.name.clone(),
                     buffer: e.buffer.clone(),
@@ -287,7 +263,7 @@ impl World {
             skin_palette,
             particles_enabled: self.particles_enabled,
             particles: self.particle_frame.clone(),
-            decals: self.decals.clone(),
+            decals: self.decals.iter().map(|d| d.snapshot.clone()).collect(),
             sun: Some(self.sun),
             ambient_sky: self.ambient_sky,
             ambient_ground: self.ambient_ground,
@@ -295,7 +271,7 @@ impl World {
                 .lights
                 .iter()
                 .map(|l| LightSnapshot {
-                    position: l.position,
+                    position: l.position(),
                     // Баланс против солнца 8.0: цвета ×5-8 с радиусами до 8
                     // заливали весь пол цветным светом — тени не читались.
                     // Огни остаются цветными акцентами, не основным светом.
@@ -303,8 +279,10 @@ impl World {
                     // прежнему (raw×intensity)×GAIN.)
                     color: (l.color * l.intensity) * (l.pulse * POINT_LIGHT_GAIN),
                     radius: l.radius * POINT_LIGHT_RADIUS_GAIN,
+                    // Ось прожектора в мире (39): локальные yaw/pitch
+                    // наследуют поворот родителя.
                     spot: l.spot.map(|s| SpotSnapshot {
-                        dir: s.dir(),
+                        dir: l.transform.transform_vector3(s.dir()).normalize_or_zero(),
                         angle_deg: s.angle_deg,
                         softness: s.softness,
                     }),

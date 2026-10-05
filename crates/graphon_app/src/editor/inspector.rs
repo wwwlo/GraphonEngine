@@ -145,7 +145,8 @@ pub(crate) fn inspect_emitter(
     }
     let before = world.emitters[ei].clone();
     let mut name_edit = before.name.clone();
-    let mut pos = before.pos;
+    // 39: правится ЛОКАЛЬНАЯ поза (полный родитель; у корней = мировой).
+    let mut pos = before.local.w_axis.truncate();
     let mut gain = before.gain;
     let mut pitch = before.pitch;
     let mut looping = before.looping;
@@ -177,11 +178,10 @@ pub(crate) fn inspect_emitter(
             ui.small(format!("{:.2} с · {} Гц · {}", a.duration_secs(), a.freq, kind));
         }
         ui.small("смена буфера — панель «Звук»");
-        if let Some(host) = attach_host_name(world, before.attach) {
-            ui.small(format!("привязан к «{host}» — едет с хозяином"));
-        } else {
-            dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+        if let Some(host) = attach_host_name(world, before.parent) {
+            ui.small(format!("привязан к «{host}» — позиция локальная"));
         }
+        dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
         ui.label("Голос");
         dirty |= drag_f32(ui, "Громкость", &mut gain, 0.02);
         dirty |= drag_f32(ui, "Питч", &mut pitch, 0.02);
@@ -207,7 +207,7 @@ pub(crate) fn inspect_emitter(
     }
     let mut after = before.clone();
     after.name = name_edit;
-    after.pos = pos;
+    after.local = Mat4::from_translation(pos);
     after.gain = gain;
     after.pitch = pitch;
     after.looping = looping;
@@ -219,6 +219,7 @@ pub(crate) fn inspect_emitter(
     let slot = EntitySlot::Emitter(ei);
     let Some(before_v) = world.get_entity(slot) else { return };
     world.set_entity(slot, EntityValue::Emitter(after.clone()));
+    world.recompute_hierarchy();
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Emitter(after));
 }
@@ -243,17 +244,17 @@ pub(crate) fn inspect_particles(
     }
     let before = world.particles[pi].clone();
     let mut name_edit = before.name.clone();
-    let mut pos = before.pos;
+    // 39: правится ЛОКАЛЬНАЯ поза (полный родитель; у корней = мировой).
+    let mut pos = before.local.w_axis.truncate();
 
     let mut dirty = name_edit_ui(ui, &mut name_edit);
     type_id_rows_ui(ui, type_label_of(EntitySlot::Particles(pi)), before.id);
     ui.add_space(4.0);
     section_ui(ui, "particles_pos", "Позиция", |ui| {
-        if let Some(host) = attach_host_name(world, before.attach) {
-            ui.small(format!("привязана к «{host}» — едет с хозяином"));
-        } else {
-            dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
+        if let Some(host) = attach_host_name(world, before.parent) {
+            ui.small(format!("привязана к «{host}» — позиция локальная"));
         }
+        dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
     });
     ui.small("редактор системы — панель «Частицы» (Ctrl+P)");
 
@@ -262,10 +263,11 @@ pub(crate) fn inspect_particles(
     }
     let mut after = before.clone();
     after.name = name_edit;
-    after.pos = pos;
+    after.local = Mat4::from_translation(pos);
     let slot = EntitySlot::Particles(pi);
     let Some(before_v) = world.get_entity(slot) else { return };
     world.set_entity(slot, EntityValue::Particles(after.clone()));
+    world.recompute_hierarchy();
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Particles(after));
 }
@@ -279,21 +281,22 @@ pub(crate) fn inspect_decal(
     session: &mut EditorSession,
 ) {
     let Some(_) = world.decals.get(di) else { return };
-    if prefab_badge_ui(ui, world, session, *world.decal_ids.get(di).unwrap_or(&0), EntitySlot::Decal(di)) {
+    if prefab_badge_ui(ui, world, session, world.decals[di].id, EntitySlot::Decal(di)) {
         return;
     }
-    let before = world.decals[di];
-    let (mut pos, rot, mut scale) = decompose_trs(before.model);
+    let before = world.decals[di].clone();
+    // 39: правится ЛОКАЛЬНЫЙ трансформ пятна (полный родитель).
+    let (mut pos, rot, mut scale) = decompose_trs(before.local);
     let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
-    let mut color = srgb_of(before.color);
-    let mut alpha = before.alpha;
-    let mut roughness = before.roughness;
+    let mut color = srgb_of(before.snapshot.color);
+    let mut alpha = before.snapshot.alpha;
+    let mut roughness = before.snapshot.roughness;
 
     // Общая секция: у декали нет имени — только тип и id.
     type_id_rows_ui(
         ui,
         type_label_of(EntitySlot::Decal(di)),
-        *world.decal_ids.get(di).unwrap_or(&0),
+        before.id,
     );
     ui.add_space(4.0);
 
@@ -319,16 +322,16 @@ pub(crate) fn inspect_decal(
         rot_deg.y.to_radians(),
         rot_deg.z.to_radians(),
     );
-    after.model = trs(pos, rot_rad, scale);
-    after.inv_model = after.model.inverse();
-    after.color = lin_of(color);
-    after.alpha = alpha;
-    after.roughness = roughness;
+    after.local = trs(pos, rot_rad, scale);
+    after.snapshot.color = lin_of(color);
+    after.snapshot.alpha = alpha;
+    after.snapshot.roughness = roughness;
     let slot = EntitySlot::Decal(di);
     let Some(before_v) = world.get_entity(slot) else { return };
-    world.set_entity(slot, EntityValue::Decal(after, *world.decal_ids.get(di).unwrap_or(&0)));
+    world.set_entity(slot, EntityValue::Decal(after.clone()));
+    world.recompute_hierarchy();
     world.touch();
-    session.push_entity_edit(world, slot, before_v, EntityValue::Decal(after, *world.decal_ids.get(di).unwrap_or(&0)));
+    session.push_entity_edit(world, slot, before_v, EntityValue::Decal(after));
 }
 
 
@@ -694,40 +697,40 @@ pub(crate) fn multi_edit_of(
             Some((EntityValue::Camera(c.clone()), EntityValue::Camera(after)))
         }
         EntitySlot::Decal(i) => {
-            let id = *world.decal_ids.get(i).unwrap_or(&0);
             let d = world.decals.get(i)?;
-            let (p, r, s) = decompose_trs(d.model);
-            let mut after = *d;
-            after.model = matrix(p, r, s, t);
-            after.inv_model = after.model.inverse();
-            Some((EntityValue::Decal(*d, id), EntityValue::Decal(after, id)))
+            let (p, r, s) = decompose_trs(d.local);
+            let mut after = d.clone();
+            after.local = matrix(p, r, s, t);
+            Some((EntityValue::Decal(d.clone()), EntityValue::Decal(after)))
         }
-        // Векторные сущности: только перенос.
+        // Листья (39): перенос — ЛОКАЛЬНЫЙ (родители во время мульти-драга
+        // статичны — то же допущение, что в set_world_transform_batch).
+        // Композит докомпонирует recompute у применяющего.
         EntitySlot::Light(i) => {
             let l = world.lights.get(i)?;
             if !t.move_pos {
                 return None;
             }
             let mut after = l.clone();
-            after.position += t.delta;
+            after.local = Mat4::from_translation(l.local.w_axis.truncate() + t.delta);
             Some((EntityValue::Light(l.clone()), EntityValue::Light(after)))
         }
         EntitySlot::Emitter(i) => {
             let e = world.emitters.get(i)?;
-            if !t.move_pos || e.attach.is_some() {
+            if !t.move_pos {
                 return None;
             }
             let mut after = e.clone();
-            after.pos += t.delta;
+            after.local = Mat4::from_translation(e.local.w_axis.truncate() + t.delta);
             Some((EntityValue::Emitter(e.clone()), EntityValue::Emitter(after)))
         }
         EntitySlot::Particles(i) => {
             let n = world.particles.get(i)?;
-            if !t.move_pos || n.attach.is_some() {
+            if !t.move_pos {
                 return None;
             }
             let mut after = n.clone();
-            after.pos += t.delta;
+            after.local = Mat4::from_translation(n.local.w_axis.truncate() + t.delta);
             Some((EntityValue::Particles(n.clone()), EntityValue::Particles(after)))
         }
     }
@@ -1010,7 +1013,12 @@ pub(crate) fn drag_vec3(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32
 /// «Освещение»: позиция, цвет (sRGB-пикер), интенсивность, радиус.
 /// true — что-то менялось.
 pub(crate) fn light_rows(ui: &mut egui::Ui, light: &mut PointLight) -> bool {
-    let mut dirty = drag_vec3(ui, "Позиция", &mut light.position, 0.05);
+    // 39: правится ЛОКАЛЬНАЯ поза (полный родитель; у корней = мировой).
+    let mut pos = light.local.w_axis.truncate();
+    let mut dirty = drag_vec3(ui, "Позиция", &mut pos, 0.05);
+    if dirty {
+        light.local = Mat4::from_translation(pos);
+    }
     let mut color = srgb_of(light.color);
     ui.horizontal(|ui| {
         ui.label("Цвет");

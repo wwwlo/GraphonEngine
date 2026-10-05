@@ -149,13 +149,7 @@ impl World {
             )
             .collect();
         let hopper_index = instances.iter().position(|o| o.name == HOPPER_NAME);
-        let (decals, decal_ids) = {
-            let with_ids = scene.to_decals_with_ids();
-            (
-                with_ids.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>(),
-                with_ids.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
-            )
-        };
+        let decals = scene.to_decals();
         let mut world = Self {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
@@ -304,7 +298,6 @@ impl World {
             pt_temporal_enabled: true,
             pt_denoise_enabled: true,
             decals,
-            decal_ids,
             prefab_instances: Vec::new(),
             prefab_links: std::collections::HashMap::new(),
         };

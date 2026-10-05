@@ -616,11 +616,13 @@ pub(crate) fn lights_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut
         // Прожектор помечен в заголовке (36c): конус настраивается
         // в light_rows внутри.
         let kind_label = if light.spot.is_some() { "Прожектор" } else { "Огонь" };
+        // 39: локальная поза (окна уходят в 39d — минимальная правка).
+        let lp = light.local.w_axis.truncate();
         let header = format!(
             "{kind_label} {i} · ({:.1}, {:.1}, {:.1}) ×{:.0}",
-            light.position.x,
-            light.position.y,
-            light.position.z,
+            lp.x,
+            lp.y,
+            lp.z,
             light.intensity
         );
         // Авторские поля сравниваются вручную: pulse —
@@ -741,7 +743,7 @@ pub(crate) fn sound_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut 
     let mut emitter_edits: Vec<(usize, AudioEmitter, AudioEmitter)> = Vec::new();
     for (i, emitter) in world.emitters.iter_mut().enumerate() {
         let emitter_before = emitter.clone();
-        let header = match emitter.attach {
+        let header = match emitter.parent {
             Some(host) => format!(
                 "{i} · {} ← {}",
                 emitter.name,

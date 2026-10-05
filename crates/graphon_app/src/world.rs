@@ -69,7 +69,7 @@ pub enum EntitySlot {
 pub enum EntityValue {
     Object(WorldObject),
     Light(PointLight),
-    Decal(DecalSnapshot, u64),
+    Decal(DecalNode),
     Emitter(AudioEmitter),
     Particles(ParticlesNode),
     Group(GroupNode),
@@ -82,7 +82,7 @@ impl EntityValue {
         match self {
             EntityValue::Object(v) => v.id,
             EntityValue::Light(v) => v.id,
-            EntityValue::Decal(_, id) => *id,
+            EntityValue::Decal(v) => v.id,
             EntityValue::Emitter(v) => v.id,
             EntityValue::Particles(v) => v.id,
             EntityValue::Group(v) => v.id,
@@ -243,13 +243,21 @@ impl SpotParams {
 /// умножается на extract (у пульса — отдельный множитель). Имя и id —
 /// авторские (из сцены): save/load не порождает «Огонь N».
 /// `spot: Some` превращает огонь в прожектор (конус; этап 36).
+/// С этапа 39 — лист иерархии как камеры (35a): `parent` — объект/пустышка
+/// (свет едет вместе с хозяином), ребёнком света никто быть не может.
 #[derive(Clone, PartialEq, Debug)]
 pub struct PointLight {
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
     pub id: u64,
     /// Авторское имя из сцены.
     pub name: String,
-    pub position: Vec3,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. Свет — лист:
+    /// родителем сам быть не может (reparent-валидация).
+    pub parent: Option<u64>,
+    /// Локальный трансформ (относительно родителя; у корней = мировой).
+    pub local: Mat4,
+    /// Композированный мир (recompute_hierarchy); читают extract/гизмо.
+    pub transform: Mat4,
     pub color: Vec3,
     /// Базовая интенсивность из сцены (у аномальных огней — база дыхания).
     pub intensity: f32,
@@ -261,6 +269,19 @@ pub struct PointLight {
     /// Отбрасывает тени (этап 38a): рендер отбирает такие огни в атлас
     /// точечных теней; чекбокс «Тени» в light_rows.
     pub cast_shadows: bool,
+}
+
+impl PointLight {
+    /// Мировая позиция (колонка переноса композита).
+    pub fn position(&self) -> Vec3 {
+        self.transform.w_axis.truncate()
+    }
+
+    /// Мировая ось прожектора: локальные yaw/pitch наследуют поворот
+    /// родителя (масштаб не косит направление — нормализация).
+    pub fn spot_world_dir(&self) -> Option<Vec3> {
+        self.spot.map(|s| self.transform.transform_vector3(s.dir()).normalize_or_zero())
+    }
 }
 
 /// Баланс огней-аномалий против солнца (intensity 8.0): исходные цвета ×5-8
@@ -357,9 +378,10 @@ impl GiMode {
 pub type AudioSettings = graphon_audio::AudioSettings;
 
 /// Эмиттер звука (этап 11b): точка мира, играющая буфер из библиотеки.
-/// `attach` — id объекта-хозяина (этап 14a): позиция эмиттера каждый кадр
-/// берётся из его мировой матрицы; иначе используется собственная `pos`.
-/// Данные авторские (как у огней): позиция хозяина НЕ запекается.
+/// С этапа 39 — полный родитель как AudioSource в Unity: `parent` —
+/// объект/пустышка, наследуется ЛОКАЛЬНЫЙ трансформ целиком (бывший
+/// `attach` наследовал только позицию хозяина). Данные авторские (как у
+/// огней): позиция хозяина НЕ запекается.
 #[derive(Clone, PartialEq, Debug)]
 pub struct AudioEmitter {
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
@@ -367,9 +389,13 @@ pub struct AudioEmitter {
     pub name: String,
     /// Ключ буфера в библиотеке звука («procedural:ping» или путь WAV).
     pub buffer: String,
-    pub attach: Option<u64>,
-    /// Позиция без хозяина (мир).
-    pub pos: Vec3,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. Эмиттер —
+    /// лист иерархии: родителем сам быть не может (reparent-валидация).
+    pub parent: Option<u64>,
+    /// Локальный трансформ (относительно родителя; у корней = мировой).
+    pub local: Mat4,
+    /// Композированный мир (recompute_hierarchy); читают аудио-кадр/гизмо.
+    pub transform: Mat4,
     pub gain: f32,
     pub pitch: f32,
     pub looping: bool,
@@ -385,8 +411,16 @@ pub struct AudioEmitter {
     pub occlusion: f32,
 }
 
-/// Партикл-система (этап 17): авторские данные ноды — позиция/attach как
-/// у эмиттера звука, поведение — [`crate::particles::ParticleParams`].
+impl AudioEmitter {
+    /// Мировая позиция (колонка переноса композита).
+    pub fn position(&self) -> Vec3 {
+        self.transform.w_axis.truncate()
+    }
+}
+
+/// Партикл-система (этап 17): авторские данные ноды. С этапа 39 — полный
+/// родитель (как у эмиттера звука): `parent` — объект/пустышка, вместо
+/// бывших attach+pos. Поведение — [`crate::particles::ParticleParams`].
 /// Runtime-состояние симуляции (пулы, время) живёт в
 /// [`World::particle_sim`] и не сериализуется.
 #[derive(Clone, PartialEq, Debug)]
@@ -395,11 +429,38 @@ pub struct ParticlesNode {
     /// он же seed симуляции — одинаковые системы детерминированы.
     pub id: u64,
     pub name: String,
-    /// id объекта-хозяина (как attach эмиттера); None — свободная.
-    pub attach: Option<u64>,
-    /// Позиция без хозяина (мир); с хозяином — ЛОКАЛЬНЫЙ offset.
-    pub pos: Vec3,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. Система —
+    /// лист иерархии: родителем сам быть не может (reparent-валидация).
+    pub parent: Option<u64>,
+    /// Локальный трансформ (относительно родителя; у корней = мировой).
+    pub local: Mat4,
+    /// Композированный мир (recompute_hierarchy); читают симуляция/гизмо.
+    pub transform: Mat4,
     pub params: crate::particles::ParticleParams,
+}
+
+impl ParticlesNode {
+    /// Мировая точка системы (колонка переноса композита).
+    pub fn position(&self) -> Vec3 {
+        self.transform.w_axis.truncate()
+    }
+}
+
+/// Декаль мира (этап 39): обёртка для иерархии — [`DecalSnapshot`] — тип
+/// рендера и не знает ни стабильного id, ни родителя. Позиция/поворот/
+/// масштаб живут в `local`/`transform`; цвет/альфа/шероховатость и
+/// композит (model/inv_model) — в `snapshot`. Имени нет (как и было):
+/// в дереве показывается «Декаль {id}».
+#[derive(Clone, Debug)]
+pub struct DecalNode {
+    /// Стабильный идентификатор сущности (из файла сцены / new_uid).
+    pub id: u64,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. Декаль —
+    /// лист иерархии: родителем сам быть не может (reparent-валидация).
+    pub parent: Option<u64>,
+    /// Локальный трансформ (относительно родителя; у корней = мировой).
+    pub local: Mat4,
+    pub snapshot: DecalSnapshot,
 }
 
 /// Одноразовый звук поведений (37b): запрос в очередь мира; главный
@@ -644,11 +705,8 @@ pub struct World {
     /// Пространственный денойз свежего сэмпла трассировщика (à-trous,
     /// порядок Unigine «денойз → temporal»), KeyR. Default — вкл.
     pub pt_denoise_enabled: bool,
-    /// Аномальные пятна (deferred-декали).
-    pub decals: Vec<DecalSnapshot>,
-    /// Стабильные id декалей (параллельно `decals`): DecalSnapshot — тип
-    /// рендера без авторских данных, id держится рядом.
-    pub decal_ids: Vec<u64>,
+    /// Аномальные пятна (deferred-декали) — узлы иерархии (39).
+    pub decals: Vec<DecalNode>,
     /// Живые инстансы префабов (этап 14b).
     pub prefab_instances: Vec<PrefabInstance>,
     /// Карта scene-id → связь с шаблоном (общая для всех типов сущностей).
@@ -685,8 +743,7 @@ pub struct WorldSnapshot {
     pub cameras: Vec<CameraNode>,
     pub emitters: Vec<AudioEmitter>,
     pub particles: Vec<ParticlesNode>,
-    pub decals: Vec<DecalSnapshot>,
-    pub decal_ids: Vec<u64>,
+    pub decals: Vec<DecalNode>,
     pub animators: Vec<Animator>,
     pub time_s: f32,
 }
@@ -812,7 +869,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{World, camera_dir, load_file_mesh, sun_angles, sun_dir_from_angles, trs};
-    use glam::{Vec3, vec3};
+    use glam::{Mat4, Vec3, vec3};
 
     use crate::asset_ids::{ASSETS_ROOT, AssetRegistry};
     use crate::input::{GameAction, InputState};
@@ -938,12 +995,12 @@ mod tests {
         // Правки «за время Play».
         world.instances[0].instance.transform = trs(vec3(50.0, 0.0, 0.0), Vec3::ZERO, Vec3::ONE);
         world.instances[0].local = world.instances[0].instance.transform;
-        world.lights[0].position = vec3(99.0, 1.0, 99.0);
+        world.lights[0].local = Mat4::from_translation(vec3(99.0, 1.0, 99.0));
         world.cameras[0].transform = trs(vec3(-40.0, 3.0, 0.0), Vec3::ZERO, Vec3::ONE);
         world.time_s = 123.5;
         world.restore(snap);
         assert!((world.time_s - 0.0).abs() < TOL, "время откатилось");
-        assert_eq!(world.lights[0].position, vec3(3.5, 0.5, -2.6), "свет из демо-сцены");
+        assert_eq!(world.lights[0].position(), vec3(3.5, 0.5, -2.6), "свет из демо-сцены");
         let (pos, _, _) = {
             world.playing = false;
             world.camera(1.0, 50.0, 0.1, 80.0)
@@ -2251,7 +2308,7 @@ mod tests {
     fn decal_matrices_are_invertible() {
         let world = World::new();
         for d in &world.decals {
-            assert!(d.inv_model.to_cols_array().iter().all(|v| v.is_finite()));
+            assert!(d.snapshot.inv_model.to_cols_array().iter().all(|v| v.is_finite()));
         }
     }
 

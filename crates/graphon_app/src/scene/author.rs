@@ -114,38 +114,49 @@ impl SceneData {
     }
 
     /// Эмиттеры мира из авторских записей (позиция хозяина не запекается).
+    /// 39: attach → полный родитель (local = трансляция; композит
+    /// докомпонирует recompute_hierarchy после сборки мира).
     pub fn to_audio_emitters(&self) -> Vec<AudioEmitter> {
         self.audio
             .iter()
-            .map(|e| AudioEmitter {
-                id: e.id,
-                name: e.name.clone(),
-                buffer: e.buffer.clone(),
-                attach: e.attach,
-                pos: vec3(e.pos[0], e.pos[1], e.pos[2]),
-                gain: e.gain,
-                pitch: e.pitch,
-                looping: e.looping,
-                reference_distance: e.reference_distance,
-                max_distance: e.max_distance,
-                send_reverb: e.send_reverb,
-                send_echo: e.send_echo,
-                occlusion: e.occlusion,
+            .map(|e| {
+                let local = Mat4::from_translation(vec3(e.pos[0], e.pos[1], e.pos[2]));
+                AudioEmitter {
+                    id: e.id,
+                    name: e.name.clone(),
+                    buffer: e.buffer.clone(),
+                    parent: e.attach,
+                    local,
+                    transform: local,
+                    gain: e.gain,
+                    pitch: e.pitch,
+                    looping: e.looping,
+                    reference_distance: e.reference_distance,
+                    max_distance: e.max_distance,
+                    send_reverb: e.send_reverb,
+                    send_echo: e.send_echo,
+                    occlusion: e.occlusion,
+                }
             })
             .collect()
     }
 
     /// Партикл-системы мира из авторских записей (позиция хозяина не
-    /// запекается; params — как есть, кламп на вызывавшем).
+    /// запекается; params — как есть, кламп на вызывавшем). 39: attach →
+    /// полный родитель, как у эмиттеров.
     pub fn to_particles(&self) -> Vec<ParticlesNode> {
         self.particles
             .iter()
-            .map(|p| ParticlesNode {
-                id: p.id,
-                name: p.name.clone(),
-                attach: p.attach,
-                pos: vec3(p.pos[0], p.pos[1], p.pos[2]),
-                params: p.params.clone(),
+            .map(|p| {
+                let local = Mat4::from_translation(vec3(p.pos[0], p.pos[1], p.pos[2]));
+                ParticlesNode {
+                    id: p.id,
+                    name: p.name.clone(),
+                    parent: p.attach,
+                    local,
+                    transform: local,
+                    params: p.params.clone(),
+                }
             })
             .collect()
     }
@@ -178,24 +189,31 @@ impl SceneData {
 
     /// Огни мира: цвет × intensity (как в прежнем коде, бит-в-бит). Имя и
     /// id — авторские: сцена переживает save/load без «Огонь N».
+    /// 39: local = трансляция (авторский pos), parent — в 39b (авторская
+    /// модель ещё не знает родителей света).
     pub fn to_point_lights(&self) -> Vec<PointLight> {
         self.lights
             .iter()
-            .map(|l| PointLight {
-                id: l.id,
-                name: l.name.clone(),
-                position: vec3(l.pos[0], l.pos[1], l.pos[2]),
-                color: vec3(l.color[0], l.color[1], l.color[2]),
-                intensity: l.intensity,
-                radius: l.radius,
-                pulse: 1.0,
-                spot: l.spot.map(|s| crate::world::SpotParams {
-                    yaw: s.yaw,
-                    pitch: s.pitch,
-                    angle_deg: s.angle,
-                    softness: s.soft,
-                }),
-                cast_shadows: l.cast_shadows,
+            .map(|l| {
+                let local = Mat4::from_translation(vec3(l.pos[0], l.pos[1], l.pos[2]));
+                PointLight {
+                    id: l.id,
+                    name: l.name.clone(),
+                    parent: None,
+                    local,
+                    transform: local,
+                    color: vec3(l.color[0], l.color[1], l.color[2]),
+                    intensity: l.intensity,
+                    radius: l.radius,
+                    pulse: 1.0,
+                    spot: l.spot.map(|s| crate::world::SpotParams {
+                        yaw: s.yaw,
+                        pitch: s.pitch,
+                        angle_deg: s.angle,
+                        softness: s.soft,
+                    }),
+                    cast_shadows: l.cast_shadows,
+                }
             })
             .collect()
     }
@@ -258,8 +276,9 @@ impl SceneData {
         ) * self.ambient.ground_gain
     }
 
-    /// Декали мира с их id (модель + inverse собирает `stain()`).
-    pub fn to_decals_with_ids(&self) -> Vec<(u64, DecalSnapshot)> {
+    /// Декали мира как узлы иерархии (39): модель + inverse собирает
+    /// `stain()`, local = та же трансляция (декали в авторинге корневые).
+    pub fn to_decals(&self) -> Vec<DecalNode> {
         self.decals
             .iter()
             .map(|d| {
@@ -270,7 +289,7 @@ impl SceneData {
                     d.alpha,
                     d.roughness,
                 );
-                (d.id, snap)
+                DecalNode { id: d.id, parent: None, local: snap.model, snapshot: snap }
             })
             .collect()
     }
@@ -316,7 +335,7 @@ impl SceneData {
                 ground_gain: 1.0,
             },
             decals: (0..world.decals.len())
-                .filter(|&i| !world.is_prefab_linked(EntityId::Decal(world.decal_ids[i])))
+                .filter(|&i| !world.is_prefab_linked(EntityId::Decal(world.decals[i].id)))
                 .map(|i| author_decal(world, i).expect("индекс из диапазона"))
                 .collect(),
             // Звук (этап 11b): авторские данные эмиттеров (позиция хозяина
@@ -596,12 +615,14 @@ pub(crate) fn author_group(world: &World, idx: usize) -> Option<SceneGroup> {
     })
 }
 
-/// Авторская запись света мира.
+/// Авторская запись света мира (39: pos — из ЛОКАЛЬНОГО трансформа;
+/// parent допишет 39b — авторская модель его ещё не знает).
 pub(crate) fn author_light(l: &PointLight) -> SceneLight {
+    let p = l.local.w_axis.truncate();
     SceneLight {
         id: l.id,
         name: l.name.clone(),
-        pos: trim_zero3([l.position.x, l.position.y, l.position.z]),
+        pos: trim_zero3([p.x, p.y, p.z]),
         color: trim_zero3([l.color.x, l.color.y, l.color.z]),
         intensity: trim_zero(l.intensity),
         radius: trim_zero(l.radius),
@@ -615,30 +636,32 @@ pub(crate) fn author_light(l: &PointLight) -> SceneLight {
     }
 }
 
-/// Авторская запись декали мира (i в decals; id — из decal_ids).
+/// Авторская запись декали мира (i в decals).
 pub(crate) fn author_decal(world: &World, i: usize) -> Option<SceneDecal> {
     let d = world.decals.get(i)?;
     // stain(): model = T(center)·S(d, 0.08, d) — центр из колонки
-    // переноса, диаметр из длины X-колонны масштаба.
-    let c = d.model.w_axis.truncate();
+    // переноса, диаметр из длины X-колонны масштаба (39: local).
+    let c = d.local.w_axis.truncate();
     Some(SceneDecal {
-        id: *world.decal_ids.get(i)?,
+        id: d.id,
         center: trim_zero3([c.x, c.y, c.z]),
-        diameter: trim_zero(d.model.x_axis.truncate().length()),
-        color: trim_zero3([d.color.x, d.color.y, d.color.z]),
-        alpha: trim_zero(d.alpha),
-        roughness: trim_zero(d.roughness),
+        diameter: trim_zero(d.local.x_axis.truncate().length()),
+        color: trim_zero3([d.snapshot.color.x, d.snapshot.color.y, d.snapshot.color.z]),
+        alpha: trim_zero(d.snapshot.alpha),
+        roughness: trim_zero(d.snapshot.roughness),
     })
 }
 
-/// Авторская запись эмиттера мира.
+/// Авторская запись эмиттера мира (39: parent → attach-мост авторинга,
+/// pos — из ЛОКАЛЬНОГО трансформа — семантика attach сохранена).
 pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
+    let p = e.local.w_axis.truncate();
     SceneAudioEmitter {
         id: e.id,
         name: e.name.clone(),
         buffer: e.buffer.clone(),
-        attach: e.attach,
-        pos: trim_zero3([e.pos.x, e.pos.y, e.pos.z]),
+        attach: e.parent,
+        pos: trim_zero3([p.x, p.y, p.z]),
         gain: trim_zero(e.gain),
         pitch: trim_zero(e.pitch),
         looping: e.looping,
@@ -650,13 +673,14 @@ pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
     }
 }
 
-/// Авторская запись партикл-системы мира (этап 17).
+/// Авторская запись партикл-системы мира (этап 17; 39: parent → attach).
 pub(crate) fn author_particles(pn: &ParticlesNode) -> SceneParticles {
+    let p = pn.local.w_axis.truncate();
     SceneParticles {
         id: pn.id,
         name: pn.name.clone(),
-        attach: pn.attach,
-        pos: trim_zero3([pn.pos.x, pn.pos.y, pn.pos.z]),
+        attach: pn.parent,
+        pos: trim_zero3([p.x, p.y, p.z]),
         params: pn.params.clone(),
     }
 }

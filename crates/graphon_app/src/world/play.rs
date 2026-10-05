@@ -31,8 +31,13 @@ impl World {
         self.time_s += dt;
         let t = self.time_s;
         // Тёплый орбитальный свет; у кастомных сцен огней может не быть.
+        // Демо-огонь — корень (39): local = мир, композит ниже по update().
         if let Some(light) = self.lights.get_mut(1) {
-            light.position = vec3(t.cos() * 3.4, 1.6 + t.sin() * 0.5, t.sin() * 3.4);
+            light.local = Mat4::from_translation(vec3(
+                t.cos() * 3.4,
+                1.6 + t.sin() * 0.5,
+                t.sin() * 3.4,
+            ));
         }
         // Пульс трёх аномальных огней (дыхание) — прежние индексы 2-4.
         // Множитель отдельным полем: цвет остаётся авторским, сохранение
@@ -777,8 +782,9 @@ impl World {
                 g.parent = None;
             }
         }
-        // Камеры-дети (35a): хозяин удалён — в корни, мировая запекается.
-        self.detach_camera_children(id);
+        // Дети-листья (35a камеры, 39 свет/звук/частицы/декали): хозяин
+        // удалён — в корни, мировая запекается.
+        self.detach_leaf_children(id);
         if let Some(phys) = self.play_physics.as_mut() {
             phys.remove_body(id);
         }
@@ -888,7 +894,6 @@ impl World {
             emitters: self.emitters.clone(),
             particles: self.particles.clone(),
             decals: self.decals.clone(),
-            decal_ids: self.decal_ids.clone(),
             animators: self.animators.clone(),
             time_s: self.time_s,
         }
@@ -904,7 +909,6 @@ impl World {
         self.emitters = s.emitters;
         self.particles = s.particles;
         self.decals = s.decals;
-        self.decal_ids = s.decal_ids;
         self.animators = s.animators;
         self.time_s = s.time_s;
         self.particle_sim = crate::particles::ParticleSimulator::default();

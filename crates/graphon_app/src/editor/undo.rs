@@ -16,9 +16,9 @@ pub(crate) enum Command {
     LightAdd { idx: usize, light: PointLight },
     /// Спавн декали (этап 24c): undo — удалить (с id из параллельного
     /// вектора), redo — вернуть.
-    DecalAdd { idx: usize, decal: DecalSnapshot, id: u64 },
+    DecalAdd { idx: usize, node: DecalNode },
     /// Правка декали (этап 26): было → стало (id неизменен).
-    Decal { idx: usize, before: DecalSnapshot, after: DecalSnapshot },
+    Decal { idx: usize, before: DecalNode, after: DecalNode },
     /// Пачка команд одной операцией (мультиселект-удаление 24e,
     /// вставка копипастом): redo — по порядку, undo — в обратном.
     Batch { cmds: Vec<Command> },
@@ -213,13 +213,11 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                     insert_at(&mut world.lights, idx, light, "индекс огня")?;
                 }
             }
-            Command::DecalAdd { idx, ref decal, id } => {
+            Command::DecalAdd { idx, ref node } => {
                 if undo {
                     remove_at(&mut world.decals, idx, "индекс декали")?;
-                    world.decal_ids.remove(idx);
                 } else {
-                    insert_at(&mut world.decals, idx, decal, "индекс декали")?;
-                    world.decal_ids.insert(idx, id);
+                    insert_at(&mut world.decals, idx, node, "индекс декали")?;
                 }
             }
             Command::EmitterAdd { idx, ref emitter } => {
@@ -503,8 +501,7 @@ impl EditorSession {
 
     /// Правка декали с поглощением непрерывной цепочки (этап 26, гизмо и
     /// «Параметры»): слияние по индексу, как у огней.
-    pub(crate) fn push_decal(&mut self, idx: usize, id: u64, before: DecalSnapshot, after: DecalSnapshot) {
-        let _ = id; // id декали правками не меняется, в команду не входит
+    pub(crate) fn push_decal(&mut self, idx: usize, before: DecalNode, after: DecalNode) {
         self.merge_push(
             |c| matches!(c, Command::Decal { idx: last_idx, .. } if *last_idx == idx),
             |c| if let Command::Decal { after: last_after, .. } = c { *last_after = after.clone(); },
@@ -790,8 +787,8 @@ impl EditorSession {
                 (EntitySlot::Particles(i), EntityValue::Particles(b), EntityValue::Particles(a)) => {
                     self.push_particles(i, b, a);
                 }
-                (EntitySlot::Decal(i), EntityValue::Decal(b, bid), EntityValue::Decal(a, _)) => {
-                    self.push_decal(i, bid, b, a);
+                (EntitySlot::Decal(i), EntityValue::Decal(b), EntityValue::Decal(a)) => {
+                    self.push_decal(i, b, a);
                 }
                 (EntitySlot::Group(i), EntityValue::Group(b), EntityValue::Group(a)) => {
                     self.push(Command::Group { idx: i, before: b, after: a });
@@ -930,7 +927,7 @@ fn batch_replace_after(c: &mut Command, after: EntityValue) {
     match (c, after) {
         (Command::Edit { after: a, .. }, EntityValue::Object(v)) => *a = v,
         (Command::Light { after: a, .. }, EntityValue::Light(v)) => *a = v,
-        (Command::Decal { after: a, .. }, EntityValue::Decal(v, _)) => *a = v,
+        (Command::Decal { after: a, .. }, EntityValue::Decal(v)) => *a = v,
         (Command::Emitter { after: a, .. }, EntityValue::Emitter(v)) => *a = v,
         (Command::Particles { after: a, .. }, EntityValue::Particles(v)) => *a = v,
         (Command::Group { after: a, .. }, EntityValue::Group(v)) => *a = v,

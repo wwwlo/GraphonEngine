@@ -22,9 +22,7 @@ use glam::{Mat4, Vec3, vec3};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-use graphon_render::snapshot::{
-    DecalSnapshot, DirectionalSnapshot, MaterialSnapshot, MAX_POINT_LIGHTS,
-};
+use graphon_render::snapshot::{DirectionalSnapshot, MaterialSnapshot, MAX_POINT_LIGHTS};
 
 use graphon_audio::{AudioSettings, ReverbPreset};
 
@@ -32,7 +30,7 @@ use crate::content_browser::Browser;
 use crate::outliner::Outliner;
 use crate::scene::{GesPatch, GesRef, SceneData, decompose_trs};
 use crate::world::{
-    FAR, FOV_DEG, NEAR, AudioEmitter, CameraNode, EntitySlot, EntityValue, GroupNode,
+    FAR, FOV_DEG, NEAR, AudioEmitter, CameraNode, DecalNode, EntitySlot, EntityValue, GroupNode,
     MeshInstance, ParticlesNode, PointLight, PrefabInstance, SpotParams, World, WorldObject,
     camera_basis, sun_angles, sun_dir_from_angles, trs,
 };
@@ -446,19 +444,16 @@ mod tests {
         session.add_decal(&mut world, (50.0, 50.0));
         assert_eq!(world.lights.len(), lights0 + 1);
         assert_eq!(world.decals.len(), decals0 + 1);
-        assert_eq!(world.decal_ids.len(), world.decals.len(), "id параллелен");
 
         session.undo(&mut world);
         session.undo(&mut world);
         assert_eq!(world.lights.len(), lights0, "undo убрал огонь");
         assert_eq!(world.decals.len(), decals0, "undo убрал декаль");
-        assert_eq!(world.decal_ids.len(), world.decals.len());
 
         session.redo(&mut world);
         session.redo(&mut world);
         assert_eq!(world.lights.len(), lights0 + 1, "redo вернул огонь");
         assert_eq!(world.decals.len(), decals0 + 1, "redo вернул декаль");
-        assert_eq!(world.decal_ids.len(), world.decals.len());
     }
 
     /// Новая сцена (этап 24d): мир пуст, история и путь файла сброшены.
@@ -971,7 +966,7 @@ mod tests {
         assert_eq!(world.emitters.len(), before_count + 1);
         let spawned = world.emitters.last().unwrap().clone();
         assert_eq!(spawned.buffer, "assets/sounds/x.wav");
-        assert!(spawned.looping && spawned.attach.is_none());
+        assert!(spawned.looping && spawned.parent.is_none());
 
         session.undo(&mut world);
         assert_eq!(world.emitters.len(), before_count, "undo удалил эмиттер");
@@ -1163,8 +1158,8 @@ mod tests {
             .iter()
             .find(|l| l.id == crate::scene::derived_id(777, 103))
             .expect("свет инстанса");
-        assert!((lamp.position.x - 3.0).abs() < 1e-4);
-        assert!((lamp.position.z + 2.0).abs() < 1e-4);
+        assert!((lamp.position().x - 3.0).abs() < 1e-4);
+        assert!((lamp.position().z + 2.0).abs() < 1e-4);
 
         // Ребёнок шаблона: мир = инстанс ∘ корень ∘ [0, 1.3, 0].
         let child = world
@@ -1619,17 +1614,17 @@ mod tests {
         assert!(!world.lights.is_empty(), "в демо есть огни");
         let slot = EntitySlot::Light(0);
         let before = world.get_entity(slot).unwrap();
-        let before_pos = world.lights[0].position;
+        let before_pos = world.lights[0].position();
 
         let target = vec3(before_pos.x + 3.0, 2.5, before_pos.z - 1.0);
         world.set_world_transform_batch(&[(slot, Mat4::from_translation(target))]);
-        assert!(world.lights[0].position.abs_diff_eq(target, 1e-5), "позиция перенесена");
+        assert!(world.lights[0].position().abs_diff_eq(target, 1e-5), "позиция перенесена");
 
         let after = world.get_entity(slot).unwrap();
         let mut session = test_session();
         session.push_entity_edit(&mut world, slot, before, after);
         session.undo(&mut world);
-        assert!(world.lights[0].position.abs_diff_eq(before_pos, 1e-5), "undo вернул огонь");
+        assert!(world.lights[0].position().abs_diff_eq(before_pos, 1e-5), "undo вернул огонь");
     }
 
     /// Правка декали через слот: гизмо-путь (batch) двигает центр,
@@ -1642,16 +1637,16 @@ mod tests {
         }
         let slot = EntitySlot::Decal(0);
         let before = world.get_entity(slot).unwrap();
-        let before_center = world.decals[0].model.w_axis.truncate();
+        let before_center = world.decals[0].snapshot.model.w_axis.truncate();
 
         let target = before_center + vec3(1.0, 0.0, 0.0);
         world.set_world_transform_batch(&[(slot, Mat4::from_translation(target))]);
         assert!(
-            world.decals[0].model.w_axis.truncate().abs_diff_eq(target, 1e-5),
+            world.decals[0].snapshot.model.w_axis.truncate().abs_diff_eq(target, 1e-5),
             "центр декали перенесён"
         );
         // inv_model согласован с model.
-        let m = world.decals[0].model * world.decals[0].inv_model;
+        let m = world.decals[0].snapshot.model * world.decals[0].snapshot.inv_model;
         assert!(m.abs_diff_eq(Mat4::IDENTITY, 1e-4), "inverse пересчитан");
 
         let after = world.get_entity(slot).unwrap();
@@ -1659,7 +1654,7 @@ mod tests {
         session.push_entity_edit(&mut world, slot, before, after);
         session.undo(&mut world);
         assert!(
-            world.decals[0].model.w_axis.truncate().abs_diff_eq(before_center, 1e-5),
+            world.decals[0].snapshot.model.w_axis.truncate().abs_diff_eq(before_center, 1e-5),
             "undo вернул декаль"
         );
     }
@@ -1837,8 +1832,10 @@ mod tests {
         )
         .expect("перенос света участвует");
         match (b, a) {
+            // multi_edit_of правит ЛОКАЛЬНЫЙ трансформ (39); композит
+            // докомпонирует recompute при применении пачки.
             (EntityValue::Light(b), EntityValue::Light(a)) => {
-                assert!((a.position.x - b.position.x - 1.0).abs() < 1e-5);
+                assert!((a.local.w_axis.x - b.local.w_axis.x - 1.0).abs() < 1e-5);
             }
             _ => panic!("слот света дал не свет"),
         }
@@ -1902,18 +1899,21 @@ mod tests {
         assert!(node.move_only());
         let t = node.world_transform(&world).expect("свет в демо");
         let (p, r, s) = decompose_trs(t);
-        assert!(p.abs_diff_eq(world.lights[0].position, 1e-5));
+        assert!(p.abs_diff_eq(world.lights[0].position(), 1e-5));
         assert!(r.abs_diff_eq(Vec3::ZERO, 1e-5) && s.abs_diff_eq(Vec3::ONE, 1e-5));
 
-        // attach-эмиттер: world_transform None (гизмо скрыт), свободный — Some.
+        // 39: полный родитель — гизмо у эмиттера есть всегда; у привязанного
+        // композит = хозяин × local, у свободного — собственная позиция.
         world.emitters.clear();
         let host_id = world.instances[0].id;
+        let local_a = Mat4::from_translation(vec3(1.0, 2.0, 3.0));
         world.emitters.push(crate::world::AudioEmitter {
             id: 950,
             name: "привязан".into(),
             buffer: "procedural:ping".into(),
-            attach: Some(host_id),
-            pos: vec3(1.0, 2.0, 3.0),
+            parent: Some(host_id),
+            local: local_a,
+            transform: local_a,
             gain: 1.0,
             pitch: 1.0,
             looping: false,
@@ -1923,12 +1923,14 @@ mod tests {
             send_echo: 0.0,
             occlusion: 0.0,
         });
+        let local_b = Mat4::from_translation(vec3(5.0, 6.0, 7.0));
         world.emitters.push(crate::world::AudioEmitter {
             id: 951,
             name: "свободен".into(),
             buffer: "procedural:ping".into(),
-            attach: None,
-            pos: vec3(5.0, 6.0, 7.0),
+            parent: None,
+            local: local_b,
+            transform: local_b,
             gain: 1.0,
             pitch: 1.0,
             looping: false,
@@ -1938,7 +1940,10 @@ mod tests {
             send_echo: 0.0,
             occlusion: 0.0,
         });
-        assert_eq!(GizmoNode::Emitter(0).world_transform(&world), None, "attach — гизмо скрыт");
+        world.recompute_hierarchy();
+        let attached = GizmoNode::Emitter(0).world_transform(&world).expect("гизмо есть (39)");
+        let expected = world.instances[0].instance.transform * local_a;
+        assert!(attached.abs_diff_eq(expected, 1e-4), "композит с хозяином");
         let free = GizmoNode::Emitter(1).world_transform(&world).expect("свободный");
         assert!(free.w_axis.truncate().abs_diff_eq(vec3(5.0, 6.0, 7.0), 1e-5));
     }

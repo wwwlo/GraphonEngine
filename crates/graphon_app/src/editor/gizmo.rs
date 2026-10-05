@@ -209,11 +209,12 @@ pub(crate) fn push_drag_edit(
             }
             (EntityValue::Group(a), EntityValue::Group(b)) => a.transform != b.transform,
             (EntityValue::Camera(a), EntityValue::Camera(b)) => a.transform != b.transform,
-            // Move-only типы (этап 26): правка — только позиция.
-            (EntityValue::Light(a), EntityValue::Light(b)) => a.position != b.position,
-            (EntityValue::Emitter(a), EntityValue::Emitter(b)) => a.pos != b.pos,
-            (EntityValue::Particles(a), EntityValue::Particles(b)) => a.pos != b.pos,
-            (EntityValue::Decal(a, _), EntityValue::Decal(b, _)) => a.model != b.model,
+            // Листья (26/39): правка — локальный трансформ (гизмо двигает
+            // мир, set_world_transform_batch переводит в local).
+            (EntityValue::Light(a), EntityValue::Light(b)) => a.local != b.local,
+            (EntityValue::Emitter(a), EntityValue::Emitter(b)) => a.local != b.local,
+            (EntityValue::Particles(a), EntityValue::Particles(b)) => a.local != b.local,
+            (EntityValue::Decal(a), EntityValue::Decal(b)) => a.local != b.local,
             _ => true,
         };
     if changed {
@@ -403,19 +404,12 @@ impl GizmoNode {
             GizmoNode::Object(i) => world.instances.get(i).map(|o| o.instance.transform),
             GizmoNode::Group(i) => world.groups.get(i).map(|g| g.transform),
             GizmoNode::Camera(i) => world.cameras.get(i).map(|c| c.transform),
-            // Не-мешевые сущности: чистый перенос (позиция — весь их
-            // трансформ), декаль — модель с поворотом/масштабом пятна.
-            GizmoNode::Light(i) => world
-                .lights
-                .get(i)
-                .map(|l| Mat4::from_translation(l.position)),
-            GizmoNode::Emitter(i) => world.emitters.get(i).and_then(|e| {
-                e.attach.is_none().then(|| Mat4::from_translation(e.pos))
-            }),
-            GizmoNode::Particles(i) => world.particles.get(i).and_then(|p| {
-                p.attach.is_none().then(|| Mat4::from_translation(p.pos))
-            }),
-            GizmoNode::Decal(i) => world.decals.get(i).map(|d| d.model),
+            // Листья (26/39): композит целиком (у света — локальная поза +
+            // поворот родителя; у декали — модель пятна с поворотом).
+            GizmoNode::Light(i) => world.lights.get(i).map(|l| l.transform),
+            GizmoNode::Emitter(i) => world.emitters.get(i).map(|e| e.transform),
+            GizmoNode::Particles(i) => world.particles.get(i).map(|p| p.transform),
+            GizmoNode::Decal(i) => world.decals.get(i).map(|d| d.snapshot.model),
         }
     }
 
