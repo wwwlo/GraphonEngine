@@ -1388,12 +1388,25 @@ pub(crate) fn inspect_object(
     section_ui(ui, "obj_material", &surface_title, |ui| {
         material_section(ui, world, session, idx, &mut edits);
     });
-    // Активный шейдер: поверхности, если она выбрана, иначе объекта.
-    let active_shader = edits
-        .surface
-        .as_ref()
-        .map(|(_, sm)| sm.material.shader)
-        .unwrap_or(edits.mat.shader);
+    // Активный шейдер: назначенный материал-ассет (43) определяет его,
+    // иначе — поверхности (если выбрана) или объекта.
+    let active_asset = if edits.surface.is_some() {
+        edits.surface.as_ref().map(|(_, sm)| sm.material_asset)
+    } else {
+        world.instances.get(idx).map(|o| o.instance.material_asset)
+    }
+    .filter(|u| *u != 0);
+    let active_shader = active_asset
+        .and_then(|u| world.resolve_material_asset(u))
+        .map(|r| r.shader)
+        .filter(|s| *s != 0)
+        .unwrap_or_else(|| {
+            edits
+                .surface
+                .as_ref()
+                .map(|(_, sm)| sm.material.shader)
+                .unwrap_or(edits.mat.shader)
+        });
     // Параметры графа: заголовок показываем только при назначенном графе
     // с параметрами (контекстная секция, как вкладки Unigine по выбору).
     if !object_graph_params(world, active_shader).is_empty() && edits.surface.is_none() {
@@ -1535,16 +1548,22 @@ fn custom_value_widget_ui(
 }
 
 /// Строки значений набора кастомных параметров (42c поверхностного, 42d
-/// материального): имя + DragValue, фолбэк — дефолты layout'а. true —
-/// что-то изменено (вызывающий пишет dirty/undo).
+/// материального): имя + DragValue, фолбэк — значения назначенного
+/// материала-ассета (43), затем дефолты layout'а. true — что-то изменено
+/// (вызывающий пишет dirty/undo).
 fn custom_value_rows_ui(
     ui: &mut egui::Ui,
     params: &[crate::world::CustomParam],
     values: &mut BTreeMap<String, f32>,
+    fallback: &BTreeMap<String, f32>,
 ) -> bool {
     let mut dirty = false;
     for p in params {
-        let mut value = values.get(&p.name).copied().unwrap_or(p.default);
+        let mut value = values
+            .get(&p.name)
+            .copied()
+            .or_else(|| fallback.get(&p.name).copied())
+            .unwrap_or(p.default);
         let changed = ui
             .horizontal(|ui| {
                 ui.label(&p.name);
@@ -1557,6 +1576,59 @@ fn custom_value_rows_ui(
         }
     }
     dirty
+}
+
+/// PBR-строки материала-ассета .gmat (43): те же поля, что у inline-
+/// материала; правки едет в ассет (все пользователи обновляются).
+fn gmat_rows_ui(ui: &mut egui::Ui, m: &mut crate::graphon_material::GraphonMaterial) -> bool {
+    let mut dirty = false;
+    let mut albedo_srgb = srgb_of(glam::Vec3::new(m.albedo[0], m.albedo[1], m.albedo[2]));
+    ui.horizontal(|ui| {
+        ui.label("Albedo");
+        if ui.color_edit_button_srgb(&mut albedo_srgb).changed() {
+            let lin = lin_of(albedo_srgb);
+            m.albedo = [lin.x, lin.y, lin.z];
+            dirty = true;
+        }
+    });
+    dirty |= drag_f32(ui, "Шероховатость", &mut m.roughness, 0.01);
+    dirty |= drag_f32(ui, "Металличность", &mut m.metalness, 0.01);
+    dirty |= drag_f32(ui, "Emissive", &mut m.emissive, 0.1);
+    dirty |= drag_f32(ui, "Пропускание", &mut m.transmission, 0.01);
+    dirty |= drag_f32(ui, "IOR", &mut m.ior, 0.01);
+    dirty |= ui.checkbox(&mut m.checker, "Шахматка").changed();
+    dirty |= ui.checkbox(&mut m.transparent, "Прозрачный (стекло)").changed();
+    dirty
+}
+
+/// Цикл правки материала-ассета (43): снапшот с диска → сериализация →
+/// запись → перезагрузка в мир → undo (сливается, как у .gsm).
+fn save_material_asset(
+    world: &mut World,
+    session: &mut EditorSession,
+    rel: &str,
+    working: crate::graphon_material::GraphonMaterial,
+) {
+    let path = crate::gltf::resolve_asset_path(rel);
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    let after = match working.to_gmat_string() {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("{rel}: {e}");
+            return;
+        }
+    };
+    if after == before {
+        return;
+    }
+    if let Err(e) = std::fs::write(&path, &after) {
+        log::warn!("запись {rel}: {e}");
+        return;
+    }
+    if let Err(e) = world.load_material_asset(rel) {
+        log::warn!("{e}");
+    }
+    session.push_material_asset(rel.to_string(), before, after);
 }
 
 /// Секция «Кастомные параметры» (42a): таблицы surface/material — имя,
@@ -1721,29 +1793,61 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
     // Поверхность выбрана (41d): PBR-строки и статус графа правят её
     // оверрайд; текстура поверхности пока наследуется от объекта.
     if let Some((si, mut sm)) = edits.surface.clone() {
-        let mut transparent = sm.transparent;
-        if material_pbr_rows_ui(ui, &mut sm.material, &mut transparent) {
-            sm.transparent = transparent;
-            edits.dirty_surface = true;
-        }
+        // Материал-ассет (43): назначен — секция правит ассет (обновляются
+        // все пользователи материала); строки PBR/«Граф» скрыты.
+        let asset_fallback = if sm.material_asset != 0 {
+            world
+                .resolve_material_asset(sm.material_asset)
+                .map(|a| a.material_params)
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
         let mut removed = false;
-        ui.horizontal(|ui| {
-            ui.label("Граф:");
-            if sm.material.shader == 0 {
-                ui.label("нет (DnD .gsm/.gsg из браузера)");
-            } else {
-                let path = world
-                    .assets
-                    .path_of(sm.material.shader)
-                    .unwrap_or("<не в реестре>")
-                    .to_string();
-                ui.label(path);
-                if ui.small_button("Снять").on_hover_text("Вернуть материал объекта").clicked() {
-                    session.assign_surface_shader(world, idx, si, 0);
-                    removed = true;
+        if sm.material_asset != 0 {
+            if let Some(rel) = world.material_paths.get(&sm.material_asset).cloned() {
+                ui.horizontal(|ui| {
+                    ui.label("Материал:");
+                    ui.label(&rel);
+                    if ui
+                        .small_button("Снять")
+                        .on_hover_text("Вернуть материал объекта")
+                        .clicked()
+                    {
+                        session.assign_surface_material(world, idx, si, 0);
+                        removed = true;
+                    }
+                });
+                if let Some(mut working) = world.materials.get(&sm.material_asset).cloned() {
+                    if gmat_rows_ui(ui, &mut working) {
+                        save_material_asset(world, session, &rel, working);
+                    }
                 }
             }
-        });
+        } else {
+            let mut transparent = sm.transparent;
+            if material_pbr_rows_ui(ui, &mut sm.material, &mut transparent) {
+                sm.transparent = transparent;
+                edits.dirty_surface = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label("Граф:");
+                if sm.material.shader == 0 {
+                    ui.label("нет (DnD .gsm/.gsg из браузера)");
+                } else {
+                    let path = world
+                        .assets
+                        .path_of(sm.material.shader)
+                        .unwrap_or("<не в реестре>")
+                        .to_string();
+                    ui.label(path);
+                    if ui.small_button("Снять").on_hover_text("Вернуть материал объекта").clicked() {
+                        session.assign_surface_shader(world, idx, si, 0);
+                        removed = true;
+                    }
+                }
+            });
+        }
         // Кастомные параметры поверхности (42c): значения per-surface,
         // без оверрайда — дефолты layout'а «Мир → Кастомные параметры».
         if !world.custom_params.surface.is_empty() {
@@ -1754,18 +1858,24 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 .clone()
                 .map(|(_, m)| m)
                 .unwrap_or_default();
-            let dirty = custom_value_rows_ui(ui, &world.custom_params.surface, &mut values);
+            let dirty =
+                custom_value_rows_ui(ui, &world.custom_params.surface, &mut values, &BTreeMap::new());
             if dirty || ui.small_button("Сбросить параметры").clicked() {
                 edits.surface_params = Some((si, values));
                 edits.dirty_surface_params = true;
             }
         }
-        // Значения материального набора (42d): оверрайд материала
-        // поверхности — цепочка .gsm её шейдера не видит правок объекта.
+        // Значения материального набора (42d): оверрайд поверхности поверх
+        // назначенного материала-ассета (43) или цепочки .gsm её шейдера.
         if !world.custom_params.material.is_empty() {
             ui.separator();
             ui.small("Кастомные параметры материала");
-            if custom_value_rows_ui(ui, &world.custom_params.material, &mut sm.material_params) {
+            if custom_value_rows_ui(
+                ui,
+                &world.custom_params.material,
+                &mut sm.material_params,
+                &asset_fallback,
+            ) {
                 edits.dirty_surface = true;
             }
             if ui.small_button("Сбросить параметры материала").clicked() {
@@ -1787,6 +1897,71 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         }
         return;
     }
+    // Материал-ассет (43): назначен — инспектор правит ассет (обновляются
+    // все пользователи); inline-поля объекта не используются.
+    let asset_uid = world
+        .instances
+        .get(idx)
+        .map(|o| o.instance.material_asset)
+        .unwrap_or(0);
+    let asset_fallback = if asset_uid != 0 {
+        world
+            .resolve_material_asset(asset_uid)
+            .map(|a| a.material_params)
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    if asset_uid != 0 {
+        if let Some(rel) = world.material_paths.get(&asset_uid).cloned() {
+            ui.horizontal(|ui| {
+                ui.label("Материал:");
+                ui.label(&rel);
+                if ui
+                    .small_button("Снять")
+                    .on_hover_text("Вернуть inline-материал объекта")
+                    .clicked()
+                {
+                    session.assign_material(world, idx, 0);
+                    // Материал перечитан из мира — обновим копию кадра.
+                    if let Some(slot) = world.instances.get(idx) {
+                        edits.mat = slot.instance.material;
+                    }
+                    edits.dirty_material = false;
+                }
+            });
+            if let Some(mut working) = world.materials.get(&asset_uid).cloned() {
+                ui.label(format!(
+                    "Текстура: {}",
+                    working
+                        .texture
+                        .as_ref()
+                        .map(|t| t.path.as_str())
+                        .unwrap_or("нет")
+                ));
+                if gmat_rows_ui(ui, &mut working) {
+                    save_material_asset(world, session, &rel, working);
+                }
+            }
+        }
+        // Значения материального набора (42d): оверрайды объекта поверх
+        // назначенного материала.
+        if !world.custom_params.material.is_empty() {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Параметры материала").weak());
+            let mut values = edits.material_params.clone();
+            if custom_value_rows_ui(ui, &world.custom_params.material, &mut values, &asset_fallback)
+            {
+                edits.material_params = values;
+                edits.dirty_material_params = true;
+            }
+            if ui.small_button("Сбросить параметры").clicked() {
+                edits.material_params.clear();
+                edits.dirty_material_params = true;
+            }
+        }
+        return;
+    }
     if material_pbr_rows_ui(ui, &mut edits.mat, &mut edits.transparent) {
         edits.dirty_material = true;
     }
@@ -1805,7 +1980,7 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         ui.add_space(4.0);
         ui.label(egui::RichText::new("Параметры материала").weak());
         let mut values = edits.material_params.clone();
-        if custom_value_rows_ui(ui, &world.custom_params.material, &mut values) {
+        if custom_value_rows_ui(ui, &world.custom_params.material, &mut values, &BTreeMap::new()) {
             edits.material_params = values;
             edits.dirty_material_params = true;
         }

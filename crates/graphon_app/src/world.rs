@@ -183,6 +183,10 @@ impl CustomParamsLayout {
 pub struct SurfaceMat {
     pub material: MaterialSnapshot,
     pub sg_params: BTreeMap<String, SgParamValue>,
+    /// Материал-ассет (.gmat, этап 43): uid — поверхность полностью
+    /// определяется ассетом (PBR/текстура/шейдер/параметры); 0 — оверрайд
+    /// из полей ниже.
+    pub material_asset: u64,
     /// Значения кастомных параметров материального набора (42d): оверрайд
     /// материала поверхности — extract мержит его с цепочкой .gsm поверх
     /// дефолтов layout'а; материал объекта не участвует.
@@ -191,6 +195,46 @@ pub struct SurfaceMat {
     /// forward-ветку, даже если объект непрозрачный. У SG-поверхностей
     /// прозрачность решает класс графа — флаг игнорируется.
     pub transparent: bool,
+}
+
+/// Результат резолва материала-ассета (43): снапшот поверхности —
+/// PBR/текстура/прозрачность ассета + резолвнутый uid шейдера + значения.
+#[derive(Clone, Debug)]
+pub struct ResolvedMaterialAsset {
+    pub albedo: Vec3,
+    pub roughness: f32,
+    pub metalness: f32,
+    pub emissive: f32,
+    pub checker: bool,
+    pub transmission: f32,
+    pub ior: f32,
+    pub texture_layer: u32,
+    pub transparent: bool,
+    /// Сырой uid шейдера ассета (.gsg / .gsm-инстанс / .wgsl); 0 —
+    /// дефолтная PBR-поверхность. Цепочку .gsm резолвит resolve_shader.
+    pub shader: u64,
+    pub sg_params: BTreeMap<String, SgParamValue>,
+    /// Материальные значения: цепочка .gsm шейдера + custom_params ассета.
+    pub material_params: BTreeMap<String, f32>,
+}
+
+impl ResolvedMaterialAsset {
+    /// Снапшот рендера: ключи страниц нулевые — их расставит resolve_shader.
+    pub(crate) fn snapshot(&self) -> MaterialSnapshot {
+        MaterialSnapshot {
+            albedo: self.albedo,
+            roughness: self.roughness,
+            metalness: self.metalness,
+            emissive_intensity: self.emissive,
+            checker: self.checker,
+            transmission: self.transmission,
+            ior: self.ior,
+            texture: self.texture_layer,
+            shader: self.shader,
+            sg_params_key: 0,
+            sg_statics_key: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +266,11 @@ pub struct MeshInstance {
     /// материала < эта карта; у поверхности с оверрайдом вместо неё —
     /// `SurfaceMat::material_params`.
     pub material_params: BTreeMap<String, f32>,
+    /// Материал-ассет (.gmat, этап 43): uid — поверхность объекта
+    /// полностью определяется ассетом (PBR/текстура/шейдер/параметры),
+    /// inline-поля выше игнорируются, как назначенный материал в Unity;
+    /// 0 — материал из inline-полей (как раньше).
+    pub material_asset: u64,
 }
 
 /// Объект мира: именованная обёртка инстанса. Имя — для панелей и логов,
@@ -721,6 +770,15 @@ pub struct World {
     pub material_instances: HashMap<u64, crate::material_instance::MaterialInstance>,
     /// Пути .gsm по uid (SG17b): rel-ключ для обратного поиска и вотчера.
     pub material_instance_paths: HashMap<u64, String>,
+    /// Материалы-ассеты (.gmat, этап 43): полный материал (шейдер+текстура+
+    /// PBR+параметры) по uid; объекты/поверхности ссылаются material_asset.
+    pub materials: HashMap<u64, crate::graphon_material::GraphonMaterial>,
+    /// Пути .gmat по uid: rel-ключ для обратного поиска и вотчера.
+    pub material_paths: HashMap<u64, String>,
+    /// Кэш резолва материалов-ассетов (43): uid → снапшот поверхности;
+    /// сбрасывается загрузкой/правкой .gmat и шейдеров.
+    material_asset_cache:
+        std::cell::RefCell<HashMap<u64, Option<crate::world::ResolvedMaterialAsset>>>,
     /// Графы-функции (SG19): загруженные .gsf по uid — тела для эмиссии
     /// `fn sg_fn_*` (кодоген surface-вариантов резолвит FunctionCall).
     pub shader_functions: HashMap<u64, ShaderFunctionAsset>,
@@ -1161,6 +1219,7 @@ mod tests {
             material: crate::scene::SceneMaterial {
                 sg_params: std::collections::BTreeMap::new(),
                 params: std::collections::BTreeMap::new(),
+                material: None,
                 albedo: [0.8, 0.4, 0.2],
                 roughness: 0.5,
                 metalness: 0.0,
@@ -2560,6 +2619,7 @@ mod tests {
         let mat = crate::scene::SceneMaterial {
             sg_params: std::collections::BTreeMap::new(),
             params: std::collections::BTreeMap::new(),
+            material: None,
             albedo: [0.5; 3],
             roughness: 1.0,
             metalness: 0.0,
@@ -2821,6 +2881,7 @@ edges:
                 cast_shadows: true,
                 sg_params: std::collections::BTreeMap::new(),
                 material_params: std::collections::BTreeMap::new(),
+                material_asset: 0,
                 surface_mats: std::collections::BTreeMap::from([(
                     0,
                     SurfaceMat {
@@ -2829,6 +2890,7 @@ edges:
                             ..Default::default()
                         },
                         sg_params: std::collections::BTreeMap::new(),
+                        material_asset: 0,
                         material_params: std::collections::BTreeMap::new(),
                         transparent: false,
                     },
@@ -2916,6 +2978,7 @@ edges:
                 cast_shadows: true,
                 sg_params: std::collections::BTreeMap::new(),
                 material_params: std::collections::BTreeMap::new(),
+                material_asset: 0,
                 surface_mats: std::collections::BTreeMap::from([(
                     1,
                     SurfaceMat {
@@ -2924,6 +2987,7 @@ edges:
                             ..Default::default()
                         },
                         sg_params: std::collections::BTreeMap::new(),
+                        material_asset: 0,
                         material_params: std::collections::BTreeMap::new(),
                         transparent: true,
                     },

@@ -146,12 +146,13 @@ fn main() {
                 cast_shadows: std::env::var("GRAPHON_SG_NOSHADOW").is_err(),
                 sg_params: Default::default(),
                 material_params: Default::default(),
+                material_asset: 0,
                 surface_mats: if single {
                     Default::default()
                 } else {
                     [
-                    (0, graphon_app::world::SurfaceMat { material: red, sg_params: Default::default(), material_params: Default::default(), transparent: false }),
-                    (1, graphon_app::world::SurfaceMat { material: blue, sg_params: Default::default(), material_params: Default::default(), transparent: false }),
+                    (0, graphon_app::world::SurfaceMat { material: red, sg_params: Default::default(), material_asset: 0, material_params: Default::default(), transparent: false }),
+                    (1, graphon_app::world::SurfaceMat { material: blue, sg_params: Default::default(), material_asset: 0, material_params: Default::default(), transparent: false }),
                 ]
                 .into_iter()
                 .collect()
@@ -251,6 +252,34 @@ fn main() {
             }
             Err(e) => panic!("demo_params.gsg: {e}"),
         }
+    }
+    // Материал-ассет (43): GRAPHON_SG_MAT=1 — два .gmat пишутся на лету во
+    // временный каталог (без шейдера — дефолтная PBR-поверхность, альбедо
+    // маджента/циан) и назначаются дальним кубам; в Unlit-виде кубы красятся
+    // альбедо ассета (путь файл→лоадер→extract→кадр).
+    if std::env::var("GRAPHON_SG_MAT").as_deref() == Ok("1") {
+        let write_gmat = |name: &str, albedo: [f32; 3]| -> String {
+            let mut mat = graphon_app::graphon_material::GraphonMaterial::new(name);
+            mat.albedo = albedo;
+            let path = std::env::temp_dir().join(format!("graphon_smoke_{name}.gmat"));
+            std::fs::write(&path, mat.to_gmat_string().unwrap()).unwrap();
+            path.to_string_lossy().replace('\\', "/")
+        };
+        let magenta = write_gmat("маджента", [0.95, 0.1, 0.95]);
+        let cyan = write_gmat("циан", [0.1, 0.95, 0.95]);
+        let assign = |world: &mut World, cube: &str, rel: &str| {
+            let uid = world
+                .load_material_asset(rel)
+                .unwrap_or_else(|e| panic!("материал {rel}: {e}"));
+            for o in &mut world.instances {
+                if o.name == cube {
+                    o.instance.material_asset = uid;
+                }
+            }
+        };
+        assign(&mut world, "Дальний куб (запад)", &magenta);
+        assign(&mut world, "Дальний куб (восток)", &cyan);
+        log::info!("материалы-ассеты: .gmat назначены дальним кубам");
     }
     if std::env::var("GRAPHON_SHADOWS").as_deref() == Ok("0") {
         world.shadows_enabled = false;
@@ -414,6 +443,28 @@ fn main() {
                 );
             }
         }
+    }
+    // 43: материал-ассет — GRAPHON_SG_MAT=1 (VIEW=1): дальние кубы несут
+    // .gmat (маджента/циан, дефолтная PBR-поверхность); в Unlit два
+    // цветовых кластера (серые фон/пол мимо обоих фильтров). Вне блока
+    // CUSTOM — материал работает без кастомных параметров.
+    if view_unlit && std::env::var("GRAPHON_SG_MAT").as_deref() == Ok("1") {
+        let mut magenta = 0usize;
+        let mut cyan = 0usize;
+        for px in data.chunks_exact(4) {
+            let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+            if r > 200 && b > 200 && g < 100 {
+                magenta += 1;
+            }
+            if g > 200 && b > 200 && r < 100 {
+                cyan += 1;
+            }
+        }
+        log::info!("материал-ассет: маджента {magenta}, циан {cyan}");
+        assert!(
+            magenta > 30 && cyan > 30,
+            "кластеров .gmat нет — материал-ассет не доехал до кадра"
+        );
     }
     drop(data);
     readback.unmap();

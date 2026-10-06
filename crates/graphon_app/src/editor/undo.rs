@@ -49,12 +49,23 @@ pub(crate) enum Command {
         before: Option<SurfaceMat>,
         after: Option<SurfaceMat>,
     },
+    /// Назначение материала-ассета .gmat (43): uid 0 = inline-материал.
+    /// Семантика ShaderAssign: назначение объекту перекрывает поверхности,
+    /// `surfaces_before` — их снимок до назначения.
+    MaterialAssign {
+        idx: usize,
+        before: u64,
+        after: u64,
+        surfaces_before: BTreeMap<u32, SurfaceMat>,
+    },
     /// Назначение визуального скрипта сущности (23b): None — снят.
     BehaviorAssign { idx: usize, before: Option<u64>, after: Option<u64> },
     /// Правка шейдер-графа (SG6): снапшоты YAML-текста .gsg по rel-пути.
     ShaderGraph { rel: String, before: String, after: String },
     /// Правка материала-инстанса (SG17c): снапшоты YAML-текста .gsm.
     MaterialInstance { rel: String, before: String, after: String },
+    /// Правка материала-ассета (43): снапшоты YAML-текста .gmat.
+    MaterialAsset { rel: String, before: String, after: String },
     /// Правка визуального скрипта (23b): снапшоты YAML-текста .geb.
     BehaviorGraph { rel: String, before: String, after: String },
     /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
@@ -334,6 +345,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
         Command::ShaderGraph { .. }
             | Command::BehaviorGraph { .. }
             | Command::MaterialInstance { .. }
+            | Command::MaterialAsset { .. }
     );
     if !is_graph {
         return None;
@@ -348,6 +360,9 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
             }
             Command::MaterialInstance { ref rel, ref before, ref after } => {
                 world.store_material_instance(rel, if undo { before } else { after })?;
+            }
+            Command::MaterialAsset { ref rel, ref before, ref after } => {
+                world.store_material_asset(rel, if undo { before } else { after })?;
             }
             _ => unreachable!("is_graph отсёк чужие варианты"),
         }
@@ -491,6 +506,18 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
                 None => {
                     slot.instance.surface_mats.remove(&surface);
                 }
+            }
+            world.touch();
+        }
+        Command::MaterialAssign { idx, before, after, ref surfaces_before } => {
+            let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
+            slot.instance.material_asset = if undo { before } else { after };
+            // Как ShaderAssign: redo чистит оверрайды поверхностей, undo
+            // возвращает снимок до назначения.
+            if undo {
+                slot.instance.surface_mats = surfaces_before.clone();
+            } else {
+                slot.instance.surface_mats.clear();
             }
             world.touch();
         }
@@ -733,6 +760,16 @@ impl EditorSession {
         );
     }
 
+    /// Правка материала-ассета (43): непрерывные правки .gmat схлопываются
+    /// в один шаг — как у .gsm.
+    pub(crate) fn push_material_asset(&mut self, rel: String, before: String, after: String) {
+        self.merge_push(
+            |c| matches!(c, Command::MaterialAsset { rel: last_rel, .. } if *last_rel == rel),
+            |c| if let Command::MaterialAsset { after: last_after, .. } = c { *last_after = after.clone(); },
+            || Command::MaterialAsset { rel: rel.clone(), before: before.clone(), after: after.clone() },
+        );
+    }
+
     /// Назначить шейдер-граф объекту (SG5): cmd + touch. Перекрывает
     /// оверрайды поверхностей (41b) — undo их возвращает.
     pub fn assign_shader(&mut self, world: &mut World, instance: usize, uid: u64) {
@@ -784,8 +821,75 @@ impl EditorSession {
         let after = SurfaceMat {
             material,
             sg_params: BTreeMap::new(),
+            material_asset: 0,
             material_params: BTreeMap::new(),
             transparent: before.as_ref().is_some_and(|b| b.transparent),
+        };
+        if let Some(slot) = world.instances.get_mut(instance) {
+            slot.instance.surface_mats.insert(surface, after.clone());
+        }
+        world.touch();
+        self.push_surface_assign(instance, surface, before, Some(after));
+    }
+
+    /// Назначить материал-ассет .gmat объекту (43): поверхность полностью
+    /// определяется ассетом (как назначенный материал в Unity); uid 0
+    /// возвращает inline-материал. Назначение чистит оверрайды поверхностей
+    /// (undo возвращает) — семантика assign_shader.
+    pub fn assign_material(&mut self, world: &mut World, instance: usize, uid: u64) {
+        let Some(slot) = world.instances.get(instance) else { return };
+        let before = slot.instance.material_asset;
+        if before == uid {
+            return;
+        }
+        let surfaces_before = slot.instance.surface_mats.clone();
+        if let Some(slot) = world.instances.get_mut(instance) {
+            slot.instance.material_asset = uid;
+            slot.instance.surface_mats.clear();
+        }
+        world.touch();
+        self.push(Command::MaterialAssign {
+            idx: instance,
+            before,
+            after: uid,
+            surfaces_before,
+        });
+    }
+
+    /// Назначить материал-ассет .gmat поверхности (43): секция полностью
+    /// определяется ассетом; uid 0 — обычный оверрайд снят.
+    pub fn assign_surface_material(
+        &mut self,
+        world: &mut World,
+        instance: usize,
+        surface: u32,
+        uid: u64,
+    ) {
+        let Some(slot) = world.instances.get(instance) else { return };
+        let before = slot.instance.surface_mats.get(&surface).cloned();
+        if uid == 0 {
+            // Снять можно только оверрайд с назначенным ассетом; оверрайд
+            // шейдера/inline снимается assign_surface_shader (не путать).
+            if before.as_ref().is_some_and(|b| b.material_asset == 0) {
+                return;
+            }
+            if let Some(slot) = world.instances.get_mut(instance) {
+                slot.instance.surface_mats.remove(&surface);
+            }
+            world.touch();
+            self.push_surface_assign(instance, surface, before, None);
+            return;
+        }
+        // Повторное назначение того же материала — no-op.
+        if before.as_ref().is_some_and(|b| b.material_asset == uid) {
+            return;
+        }
+        let after = SurfaceMat {
+            material: slot.instance.material,
+            sg_params: BTreeMap::new(),
+            material_asset: uid,
+            material_params: BTreeMap::new(),
+            transparent: false,
         };
         if let Some(slot) = world.instances.get_mut(instance) {
             slot.instance.surface_mats.insert(surface, after.clone());

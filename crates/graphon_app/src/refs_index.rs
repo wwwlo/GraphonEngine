@@ -32,6 +32,9 @@ impl RefsIndex {
         // индекс «используется в».
         let mut instances = Vec::new();
         walk_material_instances(root, "", &mut instances);
+        // Материалы-ассеты (43): тот же приём — shader/texture ссылки.
+        let mut mats = Vec::new();
+        walk_material_assets(root, "", &mut mats);
         // Пустой реестр: резолв ссылок парсеру не нужен — берём сырые пути.
         let empty = AssetRegistry::empty();
         // .gsm: ссылка на родителя + текстурные значения params.
@@ -55,6 +58,39 @@ impl RefsIndex {
                     if let Some(asset) = asset_rel_from_key(p) {
                         uses.push(asset);
                     }
+                }
+            }
+            uses.sort();
+            uses.dedup();
+            uses.retain(|a| a != &rel);
+            index.uses_of.insert(rel.clone(), uses.clone());
+            for asset in uses {
+                let users = index.users_of.entry(asset).or_default();
+                if !users.contains(&rel) {
+                    users.push(rel.clone());
+                }
+            }
+        }
+        // .gmat: ссылки на шейдер и текстуру.
+        for rel in mats {
+            let path = root.join(&rel);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                log::warn!("индекс ссылок: {rel} не читается");
+                continue;
+            };
+            let Ok(mat) = crate::graphon_material::GraphonMaterial::from_gmat_str(&text) else {
+                log::warn!("индекс ссылок: {rel} не разбирается как .gmat");
+                continue;
+            };
+            let mut uses: Vec<String> = Vec::new();
+            if let Some(g) = &mat.shader {
+                if let Some(asset) = asset_rel_from_key(&g.path) {
+                    uses.push(asset);
+                }
+            }
+            if let Some(t) = &mat.texture {
+                if let Some(asset) = asset_rel_from_key(&t.path) {
+                    uses.push(asset);
                 }
             }
             uses.sort();
@@ -95,6 +131,12 @@ impl RefsIndex {
             }
             // Шейдер-графы материалов (SG7e): .gsg виден в «Используется в».
             for key in scene.shader_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
+            // Материалы-ассеты (43): .gmat виден в «Используется в».
+            for key in scene.material_refs() {
                 if let Some(asset) = asset_rel_from_key(key) {
                     uses.push(asset);
                 }
@@ -192,6 +234,25 @@ fn walk_material_instances(root: &Path, rel: &str, out: &mut Vec<String>) {
         if ft.is_dir() {
             walk_material_instances(root, &child, out);
         } else if name.ends_with(".gsm") {
+            out.push(child);
+        }
+    }
+}
+
+/// Обход дерева: только .gmat (43) — ссылки материала-ассета.
+fn walk_material_assets(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
+    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    for e in read.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if ft.is_dir() {
+            walk_material_assets(root, &child, out);
+        } else if name.ends_with(".gmat") {
             out.push(child);
         }
     }

@@ -128,6 +128,17 @@ impl World {
                     Err(e) => log::warn!("шейдер «{path}»: {e}"),
                 }
             }
+            // Материал-ассет (43): прогрузка до push — как шейдер выше.
+            let material_asset = match &o.material.material {
+                Some(path) => match self.load_material_asset(path) {
+                    Ok(uid) => uid,
+                    Err(e) => {
+                        log::warn!("материал «{path}»: {e}");
+                        0
+                    }
+                },
+                None => 0,
+            };
             // Поверхности (41b): PBR-снимки + резолв шейдеров — шаблон
             // несёт полный слот каждой поверхности.
             let mut surface_mats = std::collections::BTreeMap::new();
@@ -139,11 +150,19 @@ impl World {
                         Err(e) => log::warn!("поверхность {} «{}»: {e}", s.index, o.name),
                     }
                 }
+                let sm_asset = match &s.material.material {
+                    Some(path) => self.load_material_asset(path).unwrap_or_else(|e| {
+                        log::warn!("поверхность {} «{}»: {e}", s.index, o.name);
+                        0
+                    }),
+                    None => 0,
+                };
                 surface_mats.insert(
                     s.index,
                     crate::world::SurfaceMat {
                         material: sm_material,
                         sg_params: s.material.sg_params.clone(),
+                        material_asset: sm_asset,
                         material_params: s.material.params.clone(),
                         transparent: false,
                     },
@@ -167,6 +186,7 @@ impl World {
                 instance: MeshInstance {
                     sg_params: o.material.sg_params.clone(),
                     material_params: o.material.params.clone(),
+                    material_asset,
                     mesh: crate::scene::resolve_mesh(&self.meshes, &o.mesh),
                     transform: world_local,
                     prev_transform: world_local,
@@ -719,6 +739,13 @@ impl World {
                 instance: MeshInstance {
                     sg_params: t.material.sg_params.clone(),
                     material_params: t.material.params.clone(),
+                    // 43: без прогрузки — только uid-lookup по пути шаблона.
+                    material_asset: t
+                        .material
+                        .material
+                        .as_ref()
+                        .and_then(|p| self.material_asset_uid_of(p))
+                        .unwrap_or(0),
                     mesh: crate::scene::resolve_mesh(&self.meshes, &t.mesh),
                     transform: world_local,
                     prev_transform: world_local,

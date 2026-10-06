@@ -183,16 +183,50 @@ impl World {
         // варианта — вариант не собирался, секция исчезала из кадра).
         let mut graph_reqs: Vec<(u64, BTreeMap<String, SgParamValue>)> = Vec::new();
         for o in self.instances.iter().filter(|o| o.enabled) {
-            let (uid, params) =
-                self.effective_material(o.instance.material.shader, &o.instance.sg_params);
-            if uid != 0 && self.graph_applies(uid, o.instance.transparent) {
+            // Материал-ассет (43): шейдер/параметры ассета вместо inline,
+            // оверрайды объекта поверх; uid — корень цепочки (как у .gsm).
+            let object_asset = (o.instance.material_asset != 0)
+                .then(|| self.resolve_material_asset(o.instance.material_asset))
+                .flatten();
+            let (uid, params, transparent) = match &object_asset {
+                Some(a) => {
+                    let mut overrides = a.sg_params.clone();
+                    for (k, v) in &o.instance.sg_params {
+                        overrides.insert(k.clone(), v.clone());
+                    }
+                    let (root, merged) = self.effective_material(a.shader, &overrides);
+                    (root, merged, o.instance.transparent || a.transparent)
+                }
+                None => {
+                    let (uid, params) =
+                        self.effective_material(o.instance.material.shader, &o.instance.sg_params);
+                    (uid, params, o.instance.transparent)
+                }
+            };
+            if uid != 0 && self.graph_applies(uid, transparent) {
                 graph_reqs.push((uid, params));
             }
             for sm in o.instance.surface_mats.values() {
-                let transparent = o.instance.transparent || sm.transparent;
-                let (uid, params) = self.effective_material(sm.material.shader, &sm.sg_params);
-                if uid != 0 && self.graph_applies(uid, transparent) {
-                    graph_reqs.push((uid, params));
+                let sm_asset = (sm.material_asset != 0)
+                    .then(|| self.resolve_material_asset(sm.material_asset))
+                    .flatten();
+                let (suid, sparams, stransparent) = match &sm_asset {
+                    Some(a) => {
+                        let mut overrides = a.sg_params.clone();
+                        for (k, v) in &sm.sg_params {
+                            overrides.insert(k.clone(), v.clone());
+                        }
+                        let (root, merged) = self.effective_material(a.shader, &overrides);
+                        (root, merged, o.instance.transparent || a.transparent)
+                    }
+                    None => {
+                        let transparent = o.instance.transparent || sm.transparent;
+                        let (uid, params) = self.effective_material(sm.material.shader, &sm.sg_params);
+                        (uid, params, transparent)
+                    }
+                };
+                if suid != 0 && self.graph_applies(suid, stransparent) {
+                    graph_reqs.push((suid, sparams));
                 }
             }
         }
@@ -244,14 +278,37 @@ impl World {
         let mut surface_values: Vec<u32> = Vec::new();
         let mut material_values: Vec<u32> = Vec::new();
         for (i, o) in self.instances.iter().enumerate().filter(|(_, o)| o.enabled) {
-            let mut object_material = o.instance.material;
-            resolve_shader(&mut object_material, &o.instance.sg_params, o.instance.transparent);
-            // Материальные значения объекта (42d): цепочка .gsm + оверрайд
-            // объекта (у снапшота секции без оверрайда — его).
-            let object_mat_params = self.effective_material_params(
-                o.instance.material.shader,
-                &o.instance.material_params,
-            );
+            // Материал-ассет (43): задан — поверхность объекта полностью
+            // определяется ассетом (PBR/текстура/шейдер/параметры); оверрайды
+            // объекта (SG9/42d) мержатся поверх. Нет — inline-материал.
+            let object_asset = (o.instance.material_asset != 0)
+                .then(|| self.resolve_material_asset(o.instance.material_asset))
+                .flatten();
+            let (mut object_material, object_sg, object_mat_params, asset_transparent) =
+                match &object_asset {
+                    Some(a) => {
+                        let mut sg = a.sg_params.clone();
+                        for (k, v) in &o.instance.sg_params {
+                            sg.insert(k.clone(), v.clone());
+                        }
+                        let mut mp = a.material_params.clone();
+                        for (k, v) in &o.instance.material_params {
+                            mp.insert(k.clone(), *v);
+                        }
+                        (a.snapshot(), sg, mp, a.transparent)
+                    }
+                    None => (
+                        o.instance.material,
+                        o.instance.sg_params.clone(),
+                        self.effective_material_params(
+                            o.instance.material.shader,
+                            &o.instance.material_params,
+                        ),
+                        false,
+                    ),
+                };
+            let object_transparent = o.instance.transparent || asset_transparent;
+            resolve_shader(&mut object_material, &object_sg, object_transparent);
             let surface_count = self.meshes.asset(o.instance.mesh).surface_count();
             let sectioned = !o.instance.surface_mats.is_empty() && surface_count > 1;
             let mut push = |material,
@@ -298,7 +355,7 @@ impl World {
             if !sectioned {
                 push(
                     object_material,
-                    o.instance.transparent,
+                    object_transparent,
                     o.instance.cast_shadows,
                     0,
                     false,
@@ -308,29 +365,51 @@ impl World {
                 for si in 0..surface_count as u32 {
                     match o.instance.surface_mats.get(&si) {
                         Some(sm) => {
-                            let mut material = sm.material;
-                            let transparent = o.instance.transparent || sm.transparent;
-                            resolve_shader(&mut material, &sm.sg_params, transparent);
-                            // Поверхность с оверрайдом несёт и свои
-                            // материальные значения (42d): цепочка .gsm
-                            // её материала + оверрайд поверхности.
-                            let mat_params = self.effective_material_params(
-                                sm.material.shader,
-                                &sm.material_params,
-                            );
+                            // Материал-ассет поверхности (43): задан — секция
+                            // определяется ассетом; оверрайды sm поверх.
+                            let sm_asset = (sm.material_asset != 0)
+                                .then(|| self.resolve_material_asset(sm.material_asset))
+                                .flatten();
+                            let (mut material, sm_sg, sm_mat_params, sm_asset_transparent) =
+                                match &sm_asset {
+                                    Some(a) => {
+                                        let mut sg = a.sg_params.clone();
+                                        for (k, v) in &sm.sg_params {
+                                            sg.insert(k.clone(), v.clone());
+                                        }
+                                        let mut mp = a.material_params.clone();
+                                        for (k, v) in &sm.material_params {
+                                            mp.insert(k.clone(), *v);
+                                        }
+                                        (a.snapshot(), sg, mp, a.transparent)
+                                    }
+                                    None => (
+                                        sm.material,
+                                        sm.sg_params.clone(),
+                                        self.effective_material_params(
+                                            sm.material.shader,
+                                            &sm.material_params,
+                                        ),
+                                        false,
+                                    ),
+                                };
+                            let transparent = object_transparent
+                                || sm.transparent
+                                || sm_asset_transparent;
+                            resolve_shader(&mut material, &sm_sg, transparent);
                             push(
                                 material,
                                 transparent,
                                 o.instance.cast_shadows && si == 0,
                                 si,
                                 true,
-                                &mat_params,
+                                &sm_mat_params,
                             );
                         }
                         None => {
                             push(
                                 object_material,
-                                o.instance.transparent,
+                                object_transparent,
                                 o.instance.cast_shadows && si == 0,
                                 si,
                                 true,

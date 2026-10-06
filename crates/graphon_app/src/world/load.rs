@@ -247,6 +247,9 @@ impl World {
             shader_codes: HashMap::new(),
             material_instances: HashMap::new(),
             material_instance_paths: HashMap::new(),
+            materials: HashMap::new(),
+            material_paths: HashMap::new(),
+            material_asset_cache: std::cell::RefCell::new(HashMap::new()),
             shader_functions: HashMap::new(),
             shader_function_paths: HashMap::new(),
             post_graph_uids: Vec::new(),
@@ -335,6 +338,40 @@ impl World {
             for (index, uid) in surface_shaders {
                 if let Some(sm) = inst.instance.surface_mats.get_mut(&index) {
                     sm.material.shader = uid;
+                }
+            }
+        }
+        // Материалы-ассеты (43): в файле путь, в мире — uid; резолв тем же
+        // загрузчиком (он прогружает шейдер и текстуру ассета). Сборка
+        // после построения мира — как у шейдеров выше.
+        for o in &scene.objects {
+            let object_material = match &o.material.material {
+                Some(path) => match world.load_material_asset(path) {
+                    Ok(uid) => Some(uid),
+                    Err(e) => {
+                        log::warn!("материал «{}»: {e}", o.name);
+                        None
+                    }
+                },
+                None => None,
+            };
+            let mut surface_materials: Vec<(u32, u64)> = Vec::new();
+            for s in &o.surfaces {
+                let Some(path) = &s.material.material else { continue };
+                match world.load_material_asset(path) {
+                    Ok(uid) => surface_materials.push((s.index, uid)),
+                    Err(e) => log::warn!("поверхность {} «{}»: {e}", s.index, o.name),
+                }
+            }
+            let Some(inst) = world.instances.iter_mut().find(|i| i.id == o.id) else {
+                continue;
+            };
+            if let Some(uid) = object_material {
+                inst.instance.material_asset = uid;
+            }
+            for (index, uid) in surface_materials {
+                if let Some(sm) = inst.instance.surface_mats.get_mut(&index) {
+                    sm.material_asset = uid;
                 }
             }
         }

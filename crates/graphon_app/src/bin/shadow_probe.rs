@@ -141,6 +141,7 @@ fn main() {
                 surface_params: std::collections::BTreeMap::new(),
                         sg_params: std::collections::BTreeMap::new(),
                         material_params: std::collections::BTreeMap::new(),
+                        material_asset: 0,
                     },
                 });
             }

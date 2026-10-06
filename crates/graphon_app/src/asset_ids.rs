@@ -53,6 +53,10 @@ pub enum MetaKind {
     /// Материал-инстанс (.gsm, SG17b): оверрайды параметров поверх
     /// .gsg-графа или другого .gsm (цепочки).
     MaterialInstance,
+    /// Материал-ассет (.gmat, этап 43): полный материал — шейдер
+    /// (опционален) + текстура + PBR + параметры; назначается объекту
+    /// ссылкой и обновляет всех пользователей.
+    Material,
     /// Визуальный скрипт (.geb, этап 23b): узловой граф поведения.
     BehaviorGraph,
     /// Исходник шейдера (.wgsl, SG14b): источник «Импорта как граф»;
@@ -79,6 +83,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "wav" | "ogg" | "mp3" | "flac" => Some(MetaKind::Sound),
         "gsg" => Some(MetaKind::ShaderGraph),
         "gsm" => Some(MetaKind::MaterialInstance),
+        "gmat" => Some(MetaKind::Material),
         "geb" => Some(MetaKind::BehaviorGraph),
         "wgsl" => Some(MetaKind::ShaderCode),
         "gsf" => Some(MetaKind::ShaderFunction),

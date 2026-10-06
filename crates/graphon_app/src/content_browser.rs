@@ -77,6 +77,8 @@ pub struct KindFilters {
     pub skeleton: bool,
     /// Шейдер-графы (.gsg, этап SG5).
     pub shader: bool,
+    /// Материалы-ассеты (.gmat, этап 43).
+    pub material: bool,
     /// Визуальные скрипты (.geb, этап 23b).
     pub behavior: bool,
 }
@@ -91,6 +93,7 @@ impl Default for KindFilters {
             sound: true,
             skeleton: true,
             shader: true,
+            material: true,
             behavior: true,
         }
     }
@@ -113,6 +116,7 @@ impl KindFilters {
             | AssetKind::ShaderFunction => {
                 self.shader
             }
+            AssetKind::Material => self.material,
             AssetKind::BehaviorGraph => self.behavior,
         }
     }
@@ -179,6 +183,9 @@ pub enum AssetKind {
     /// Материал-инстанс .gsm (SG17b): оверрайды параметров поверх .gsg /
     /// другого .gsm; драг на объект — назначить (extract резолвит цепочку).
     MaterialInstance,
+    /// Материал-ассет .gmat (этап 43): полный материал — шейдер+текстура+
+    /// PBR+параметры; драг на объект/поверхность — назначить ссылкой.
+    Material,
     /// Визуальный скрипт .geb (этап 23b): двойной клик — редактор скрипта,
     /// драг на выделенный объект — назначить сущности.
     BehaviorGraph,
@@ -213,6 +220,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gesk" => Some(AssetKind::Skeleton),
         "gsg" => Some(AssetKind::ShaderGraph),
         "gsm" => Some(AssetKind::MaterialInstance),
+        "gmat" => Some(AssetKind::Material),
         "geb" => Some(AssetKind::BehaviorGraph),
         "wgsl" => Some(AssetKind::ShaderCode),
         "gsf" => Some(AssetKind::ShaderFunction),
@@ -228,6 +236,8 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::Scene => "scenes",
         AssetKind::Prefab => "prefabs",
         AssetKind::Sound => "sounds",
+        // Материалы — своя папка (43): не шейдеры, ссылается на них.
+        AssetKind::Material => "materials",
         AssetKind::ShaderGraph
         | AssetKind::ShaderCode
         | AssetKind::MaterialInstance
@@ -1279,6 +1289,51 @@ fn tree_dir_rows(
 }
 
 /// Тайлы текущей папки: папки — навигация, файлы — по типу.
+/// Превью-шар (SG7d): дескриптор из кэша, готовый кадр из стора или
+/// запрос рендера (≤2/кадр на render-thread). None — превью не будет
+/// (нет графа/ключа) или кадр ещё печётся.
+fn preview_tile_id(
+    ui: &mut egui::Ui,
+    world: &World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    request: Option<SgPreviewRequest>,
+) -> Option<(egui::TextureId, f32, f32)> {
+    let req = request?;
+    let key = req.key.clone();
+    if let Some(handle) = session.browser.thumbs.get(&key) {
+        return Some((handle.id(), handle.size()[0] as f32, handle.size()[1] as f32));
+    }
+    let mut store = previews.lock().unwrap();
+    match store.remove(&key) {
+        Some(image) => {
+            let (w, h) = (image.width() as f32, image.height() as f32);
+            let handle = ui.ctx().load_texture(
+                format!("preview:{key}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            let id = (handle.id(), w, h);
+            session.browser.thumbs.insert(key, handle);
+            Some(id)
+        }
+        None => {
+            if session.browser.pending_previews.insert(key.clone()) {
+                let mut g = req.graph;
+                graphon_render::shader_graph::bake_textures(
+                    &mut g,
+                    &mut |p| world.textures.id_of(p),
+                );
+                session
+                    .browser
+                    .sg_preview_requests
+                    .push(SgPreviewRequest { graph: g, ..req });
+            }
+            None
+        }
+    }
+}
+
 fn entry_tiles(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1582,46 +1637,15 @@ fn entry_tiles(
                 }
                 _ => (0, String::new()),
             };
-            let preview_id = match (uid, key.as_str()) {
-                (0, _) | (_, "") => None,
-                (u, k) => {
-                    if let Some(handle) = session.browser.thumbs.get(k) {
-                        Some((handle.id(), handle.size()[0] as f32, handle.size()[1] as f32))
-                    } else {
-                        let mut store = previews.lock().unwrap();
-                        match store.remove(k) {
-                            Some(image) => {
-                                let (w, h) = (image.width() as f32, image.height() as f32);
-                                let handle = ui.ctx().load_texture(
-                                    format!("preview:{k}"),
-                                    image,
-                                    egui::TextureOptions::LINEAR,
-                                );
-                                let id = (handle.id(), w, h);
-                                session.browser.thumbs.insert(k.to_string(), handle);
-                                Some(id)
-                            }
-                            None => {
-                                if session.browser.pending_previews.insert(k.to_string()) {
-                                    if let Some(mut g) = root_graph.clone() {
-                                        graphon_render::shader_graph::bake_textures(
-                                            &mut g,
-                                            &mut |p| world.textures.id_of(p),
-                                        );
-                                        session.browser.sg_preview_requests.push(SgPreviewRequest {
-                                            uid: u,
-                                            key: k.to_string(),
-                                            graph: g,
-                                            overrides: resolved.as_ref().map(|r| r.merged.clone()).unwrap_or_default(),
-                                        });
-                                    }
-                                }
-                                None
-                            }
-                        }
-                    }
-                }
-            };
+            let request = root_graph
+                .clone()
+                .map(|g| SgPreviewRequest {
+                    uid,
+                    key: key.clone(),
+                    graph: g,
+                    overrides: resolved.as_ref().map(|r| r.merged.clone()).unwrap_or_default(),
+                });
+            let preview_id = preview_tile_id(ui, world, session, previews, request);
             let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| {
                 match preview_id {
                     Some((id, w, h)) => paint_image(p, r, id, w, h),
@@ -1640,6 +1664,84 @@ fn entry_tiles(
                         key: rel.clone(),
                         label: e.name.clone(),
                         kind: AssetKind::MaterialInstance,
+                        rel: rel.clone(),
+                    },
+                );
+            }
+            if resp.drag_stopped() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                drop_payload(ui, world, session, pos);
+            }
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
+        // Материал-ассет .gmat (43): превью-шар его шейдера (граф или
+        // корень цепочки .gsm с params ассета); без шейдера — иконка.
+        // Драг — назначить выделенному объекту/поверхности.
+        AssetKind::Material => {
+            let rel = e.rel.clone();
+            // Ленивая загрузка — как у .gsm: uid есть — из мира, нет —
+            // одна загрузка (лоадер сбрасывает кэши страниц).
+            let mat = match world.material_asset_uid_of(&rel) {
+                Some(u) => world.materials.get(&u).cloned(),
+                None => world
+                    .load_material_asset(&rel)
+                    .ok()
+                    .and_then(|u| world.materials.get(&u).cloned()),
+            };
+            // Шейдер ассета: явный uid (если прогружен) или путь через
+            // реестры графов/инстансов.
+            let shader_uid = mat
+                .as_ref()
+                .and_then(|m| m.shader.as_ref())
+                .and_then(|g| {
+                    if g.uid != 0
+                        && (world.shader_graphs.contains_key(&g.uid)
+                            || world.material_instances.contains_key(&g.uid))
+                    {
+                        Some(g.uid)
+                    } else {
+                        world
+                            .shader_uid_of(&g.path)
+                            .or_else(|| world.material_instance_uid_of(&g.path))
+                    }
+                });
+            // .gsm — корень цепочки и мерж оверрайдов; .gsg — сам граф.
+            let (root_uid, overrides) = match shader_uid.and_then(|u| world.resolve_material(u)) {
+                Some(r) => (r.root_uid, r.merged),
+                None => (
+                    shader_uid.unwrap_or(0),
+                    mat.as_ref().map(|m| m.sg_params.clone()).unwrap_or_default(),
+                ),
+            };
+            let oh = crate::world::sg_overrides_hash(&overrides);
+            let key = if root_uid != 0 {
+                format!("sgpreview:{root_uid}:{oh}")
+            } else {
+                String::new()
+            };
+            let request = world.shader_graphs.get(&root_uid).cloned().map(|g| {
+                SgPreviewRequest {
+                    uid: root_uid,
+                    key: key.clone(),
+                    graph: g,
+                    overrides,
+                }
+            });
+            let preview_id = preview_tile_id(ui, world, session, previews, request);
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| {
+                match preview_id {
+                    Some((id, w, h)) => paint_image(p, r, id, w, h),
+                    None => paint_graph_big(p, r),
+                }
+            });
+            // Драг — груз: дроп на выделенный объект назначает материал.
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset {
+                        key: rel.clone(),
+                        label: e.name.clone(),
+                        kind: AssetKind::Material,
                         rel: rel.clone(),
                     },
                 );
@@ -1959,6 +2061,34 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 Err(e) => log::warn!("материал-инстанс «{}»: {e}", drag.label),
             }
         }
+        // Материал-ассет (43): назначение ссылкой — объект (или выбранная
+        // поверхность) полностью рисуется материалом.
+        AssetKind::Material => {
+            let Some(instance) = session.selected else {
+                log::info!("материал назначается выделенному объекту — выделения нет");
+                return;
+            };
+            if let Some(surface) = session.selected_surface {
+                match world.load_material_asset(&drag.key) {
+                    Ok(uid) => {
+                        session.assign_surface_material(world, instance, surface, uid);
+                        log::info!(
+                            "материал «{}» назначен поверхности {surface} инстанса {instance}",
+                            drag.label
+                        );
+                    }
+                    Err(e) => log::warn!("материал «{}»: {e}", drag.label),
+                }
+                return;
+            }
+            match world.load_material_asset(&drag.key) {
+                Ok(uid) => {
+                    session.assign_material(world, instance, uid);
+                    log::info!("материал «{}» назначен инстансу {instance}", drag.label);
+                }
+                Err(e) => log::warn!("материал «{}»: {e}", drag.label),
+            }
+        }
         // Рукописный шейдер (SG16): тот же uid-механизм; класс обязан совпасть
         // с веткой рендера (surface — непрозрачный, glass — прозрачный),
         // пост/compute назначаются в стеках сцены. Ошибка договора — в
@@ -2152,6 +2282,8 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         AssetKind::ShaderGraph => {}
         // Материал-инстанс (SG17b): данные без загрузки — при назначении.
         AssetKind::MaterialInstance => {}
+        // Материал-ассет (43): данные без загрузки — при назначении.
+        AssetKind::Material => {}
         // Исходник шейдера (SG14b): данные без загрузки — «Импорт как граф».
         AssetKind::ShaderCode => {}
         // Функция (SG19): данные без загрузки — загрузит потребитель.
@@ -2504,6 +2636,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Skeleton => "Скелет",
         AssetKind::ShaderGraph => "Шейдер-граф",
         AssetKind::MaterialInstance => "Материал-инстанс",
+        AssetKind::Material => "Материал",
         AssetKind::BehaviorGraph => "Визуальный скрипт",
         AssetKind::ShaderCode => "Шейдер (wgsl)",
         AssetKind::ShaderFunction => "Шейдер-функция",
@@ -2811,6 +2944,51 @@ fn new_material_instance(world: &mut World, session: &mut EditorSession, parent_
     rel
 }
 
+/// Создать материал-ассет (43) рядом с шейдером: <stem>.gmat с шейдером =
+/// uid+путь источника (.gsg или .gsm), прогрузка, обновление браузера.
+/// Возвращает rel.
+fn new_material_asset(world: &mut World, session: &mut EditorSession, shader_rel: &str) -> String {
+    let root = PathBuf::from(ROOT);
+    let dir = match shader_rel.rfind('/') {
+        Some(i) => &shader_rel[..i],
+        None => "",
+    };
+    let stem = last_seg(shader_rel)
+        .strip_suffix(".gsg")
+        .or_else(|| last_seg(shader_rel).strip_suffix(".gsm"))
+        .unwrap_or_else(|| last_seg(shader_rel));
+    let mut rel = String::new();
+    for i in 0..1000 {
+        let name = if i == 0 {
+            format!("{stem}.gmat")
+        } else {
+            format!("{stem}_{i}.gmat")
+        };
+        let candidate = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        if !root.join(&candidate).exists() {
+            rel = candidate;
+            break;
+        }
+    }
+    let mut mat = crate::graphon_material::GraphonMaterial::new(stem);
+    mat.shader = Some(crate::scene::GesRef {
+        uid: 0,
+        path: shader_rel.to_string(),
+    });
+    if let Err(e) = std::fs::write(root.join(&rel), mat.to_gmat_string().unwrap()) {
+        log::warn!("создание {rel}: {e}");
+        return rel;
+    }
+    match world.load_material_asset(&rel) {
+        Ok(_) => log::info!("создан материал {rel}"),
+        Err(e) => log::warn!("создан {rel}, но загрузка не прошла: {e}"),
+    }
+    session.browser.listing = None;
+    session.browser.selected = Some(rel.clone());
+    session.refs_dirty = true;
+    rel
+}
+
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
 fn asset_context_menu(
     resp: &egui::Response,
@@ -2867,6 +3045,17 @@ fn asset_context_menu(
                 .clicked()
         {
             new_material_instance(world, session, rel);
+            ui.close();
+        }
+        // Создать материал (43): .gmat с этим шейдером — полный материал
+        // (текстура/PBR/параметры), назначаемый объектам и поверхностям.
+        if matches!(kind, AssetKind::ShaderGraph | AssetKind::MaterialInstance)
+            && ui
+                .button("Создать материал (.gmat)")
+                .on_hover_text("Материал-ассет: шейдер + текстура + PBR, назначается объектам")
+                .clicked()
+        {
+            new_material_asset(world, session, rel);
             ui.close();
         }
         // Импорт как сцену (этапы 18b/18c): иерархия glTF → префаб .gesp

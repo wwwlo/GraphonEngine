@@ -270,18 +270,78 @@ impl World {
         Ok(uid)
     }
 
+    /// Загрузка материала-ассета .gmat (этап 43): uid из sidecar .meta;
+    /// перезагрузка сбрасывает кэши резолва и страниц (материал изменился
+    /// у всех пользователей). Шейдер ассета прогружается сразу (load_shader_any
+    /// — граф/.gsm/.wgsl), текстура доливается в библиотеку, если ещё не
+    /// загружена (сцена грузит только свои texture_refs). Ошибка возвращается
+    /// наружу, старый ассет под тем же uid не затирается.
+    pub fn load_material_asset(&mut self, path: &str) -> Result<u64, String> {
+        use crate::asset_ids::{ensure_uid, MetaKind};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::Material)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let text =
+            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+        let mat = crate::graphon_material::GraphonMaterial::from_gmat_str(&text)
+            .map_err(|e| format!("{path}: {e}"))?;
+        // Шейдер материала: прогрузка до регистрации (extract резолвит
+        // uid без повторных чтений); ошибка — материал без шейдера.
+        if let Some(gesref) = &mat.shader {
+            if let Err(e) = self.load_shader_any(&gesref.path) {
+                log::warn!("материал «{path}»: шейдер «{}»: {e}", gesref.path);
+            }
+        }
+        // Текстура: долив в библиотеку по ключу (тот же формат, что у
+        // texture_refs сцены; ключ резолвится реестром — uid/путь GesRef).
+        if let Some(tex) = &mat.texture {
+            let key = crate::scene::asset_key(&self.assets, tex);
+            if self.textures.id_of(&key).is_none() {
+                match crate::gltf::load_png_rgba(&key) {
+                    Ok((rgba, w, h)) => {
+                        log::info!("текстура «{key}»: {w}×{h} → слой {}", self.textures.len());
+                        std::sync::Arc::make_mut(&mut self.textures).push(key, &rgba, w, h);
+                    }
+                    Err(e) => log::warn!("{e} — материал останется без текстуры"),
+                }
+            }
+        }
+        self.materials.insert(uid, mat);
+        self.material_paths.insert(uid, graph_rel_key(path));
+        self.material_resolve_cache.borrow_mut().clear();
+        self.material_asset_cache.borrow_mut().clear();
+        self.sg_param_cache.borrow_mut().clear();
+        self.touch();
+        Ok(uid)
+    }
+
+    /// uid загруженного .gmat по rel-пути (вотчер, браузер, инспектор).
+    pub fn material_asset_uid_of(&self, rel: &str) -> Option<u64> {
+        let key = graph_rel_key(rel);
+        self.material_paths
+            .iter()
+            .find(|(_, p)| **p == key)
+            .map(|(uid, _)| *uid)
+    }
+
     /// Загрузка шейдера любого типа по расширению (41b, сборщик мира):
     /// .wgsl — рукописный код (SG16), .gsm — материал-инстанс (SG17),
     /// остальное — .gsg-граф. Тот же диспетчер, что у спавна префабов —
     /// теперь и .ges-сцены не теряют назначенные материалы.
     pub fn load_shader_any(&mut self, path: &str) -> Result<u64, String> {
-        if path.ends_with(".wgsl") {
+        let uid = if path.ends_with(".wgsl") {
             self.load_shader_code(path)
         } else if path.ends_with(".gsm") {
             self.load_material_instance(path)
         } else {
             self.load_shader_graph(path)
+        };
+        // Шейдер мог появиться позже загрузки .gmat (у которого он тогда
+        // не резолвнулся) — кэш резолва ассетов сбрасываем всегда.
+        if uid.is_ok() {
+            self.material_asset_cache.borrow_mut().clear();
         }
+        uid
     }
 
     /// Загрузка графа-функции .gsf (SG19): uid из sidecar .meta; повторная
@@ -497,6 +557,78 @@ impl World {
         }
     }
 
+    /// Резолв материала-ассета (43): uid → снапшот поверхности. Шейдер
+    /// резолвится по uid/пути (прогружен load_material_asset'ом), текстура —
+    /// слой библиотеки, материальные значения — цепочка .gsm шейдера +
+    /// custom_params ассета. Кэшируется до перезагрузки ассетов.
+    pub(crate) fn resolve_material_asset(
+        &self,
+        uid: u64,
+    ) -> Option<crate::world::ResolvedMaterialAsset> {
+        if let Some(hit) = self.material_asset_cache.borrow().get(&uid) {
+            return hit.clone();
+        }
+        let resolved = self.resolve_material_asset_uncached(uid);
+        self.material_asset_cache
+            .borrow_mut()
+            .insert(uid, resolved.clone());
+        resolved
+    }
+
+    fn resolve_material_asset_uncached(
+        &self,
+        uid: u64,
+    ) -> Option<crate::world::ResolvedMaterialAsset> {
+        use crate::world::ResolvedMaterialAsset;
+        let mat = self.materials.get(&uid)?;
+        // Шейдер ассета: явный uid (если действительно прогружен) или путь
+        // через реестры — прецедент material_instance_parent_uid.
+        let shader_uid = mat.shader.as_ref().and_then(|g| {
+            if g.uid != 0
+                && (self.shader_graphs.contains_key(&g.uid)
+                    || self.material_instances.contains_key(&g.uid)
+                    || self.shader_codes.contains_key(&g.uid))
+            {
+                return Some(g.uid);
+            }
+            self.shader_uid_of(&g.path)
+                .or_else(|| self.material_instance_uid_of(&g.path))
+                .or_else(|| self.shader_code_uid_of(&g.path))
+        });
+        // Материальные значения: цепочка .gsm шейдера сильнее дефолтов
+        // layout'а, значения ассета — поверх цепочки.
+        let mut material_params = BTreeMap::new();
+        if let Some(s) = shader_uid {
+            if let Some(r) = self.resolve_material(s) {
+                for (k, v) in &r.material_params {
+                    material_params.insert(k.clone(), *v);
+                }
+            }
+        }
+        for (k, v) in &mat.custom_params {
+            material_params.insert(k.clone(), *v);
+        }
+        let texture_layer = mat
+            .texture
+            .as_ref()
+            .and_then(|t| self.textures.id_of(&crate::scene::asset_key(&self.assets, t)))
+            .unwrap_or(0);
+        Some(ResolvedMaterialAsset {
+            albedo: glam::Vec3::new(mat.albedo[0], mat.albedo[1], mat.albedo[2]),
+            roughness: mat.roughness,
+            metalness: mat.metalness,
+            emissive: mat.emissive,
+            checker: mat.checker,
+            transmission: mat.transmission,
+            ior: mat.ior,
+            texture_layer,
+            transparent: mat.transparent,
+            shader: shader_uid.unwrap_or(0),
+            sg_params: mat.sg_params.clone(),
+            material_params,
+        })
+    }
+
     /// Класс шейдера по uid — граф или рукописный код (SG16); None — uid
     /// не загружен. Единая точка для классификации цепочек и материалов.
     pub fn shader_kind_of(&self, uid: u64) -> Option<graphon_render::SgKind> {
@@ -573,6 +705,25 @@ impl World {
         self.material_instance_paths
             .insert(uid, graph_rel_key(path));
         self.material_resolve_cache.borrow_mut().clear();
+        self.sg_param_cache.borrow_mut().clear();
+        self.touch();
+        Ok(uid)
+    }
+
+    /// Обновить .gmat в мире из текста (undo/redo 43: Command::MaterialAsset)
+    /// — по образцу store_material_instance: диск пишет вызывающий, мир
+    /// получает распарсенный ассет под тем же uid.
+    pub fn store_material_asset(&mut self, path: &str, text: &str) -> Result<u64, String> {
+        use crate::asset_ids::{ensure_uid, MetaKind};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::Material)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let mat = crate::graphon_material::GraphonMaterial::from_gmat_str(text)
+            .map_err(|e| format!("{path}: {e}"))?;
+        self.materials.insert(uid, mat);
+        self.material_paths.insert(uid, graph_rel_key(path));
+        self.material_resolve_cache.borrow_mut().clear();
+        self.material_asset_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
         self.touch();
         Ok(uid)
@@ -1242,6 +1393,7 @@ mod sg16_tests {
                 cast_shadows: true,
                 sg_params: Default::default(),
                 material_params: Default::default(),
+                material_asset: 0,
                 surface_mats: Default::default(),
                 surface_params: params,
             },
@@ -1275,6 +1427,7 @@ mod sg16_tests {
             crate::world::SurfaceMat {
                 material: Default::default(),
                 sg_params: Default::default(),
+                material_asset: 0,
                 material_params: Default::default(),
                 transparent: false,
             },
@@ -1327,6 +1480,7 @@ mod sg16_tests {
                 cast_shadows: true,
                 sg_params: Default::default(),
                 material_params: mat_params,
+                material_asset: 0,
                 surface_mats: Default::default(),
                 surface_params: Default::default(),
             },
@@ -1385,6 +1539,7 @@ mod sg16_tests {
                     ..Default::default()
                 },
                 sg_params: Default::default(),
+                material_asset: 0,
                 material_params: sm_params,
                 transparent: false,
             },
@@ -1414,5 +1569,117 @@ mod sg16_tests {
             0.2f32.to_bits(),
             "секция с оверрайдом SurfaceMat берёт значения своего материала"
         );
+    }
+
+    /// 43: материал-ассет определяет снапшот — PBR/шейдер/значения из
+    /// .gmat (цепочка .gsm шейдера < custom_params ассета < оверрайды
+    /// объекта); без ассета — inline-материал.
+    #[test]
+    fn extract_material_asset_overrides_inline() {
+        use crate::world::WorldObject;
+        use graphon_render::mesh::MeshId;
+        use graphon_render::shader_graph::SgParamValue;
+        let t = TempInst::new("gmat");
+        let mut world = empty_world();
+        world.instances.clear();
+        let root = world.load_shader_graph(&t.gsg).unwrap();
+        // Инстанс с материальным значением — шейдер ассета.
+        let mut inst = MaterialInstance::new("инстанс", 0, &t.gsg);
+        inst.material_params.insert("mat_g".into(), 0.4);
+        let ip = t.write("inst.gsm", &inst);
+        let _iu = world.load_material_instance(&ip).unwrap();
+        // .gmat: шейдер — .gsm-инстанс, PBR, значения ассета поверх цепочки.
+        let mut mat = crate::graphon_material::GraphonMaterial::new("тест");
+        mat.shader = Some(crate::scene::GesRef { uid: 0, path: ip.clone() });
+        mat.albedo = [0.2, 0.4, 0.8];
+        mat.roughness = 0.25;
+        mat.custom_params.insert("mat_g".into(), 0.7);
+        let gmat_path = t.root.join("тест.gmat");
+        std::fs::write(&gmat_path, mat.to_gmat_string().unwrap()).unwrap();
+        let gmat_rel = gmat_path.to_string_lossy().replace('\\', "/");
+        let muid = world.load_material_asset(&gmat_rel).unwrap();
+        world.custom_params.material = vec![CustomParam {
+            name: "mat_g".into(),
+            kind: ParamKind::F32,
+            default: 0.6,
+        }];
+
+        let mk = |id: u64,
+                  asset: u64,
+                  albedo: glam::Vec3,
+                  sg: std::collections::BTreeMap<String, SgParamValue>,
+                  mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
+            id,
+            name: "объект".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            instance: crate::world::MeshInstance {
+                mesh: MeshId::CUBE,
+                transform: glam::Mat4::IDENTITY,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot {
+                    albedo,
+                    ..Default::default()
+                },
+                transparent: false,
+                cast_shadows: true,
+                sg_params: sg,
+                material_params: mat_params,
+                material_asset: asset,
+                surface_mats: Default::default(),
+                surface_params: Default::default(),
+            },
+            physics: None,
+            behavior_graph: None,
+            script_params: Default::default(),
+            enabled: true,
+        };
+        // 1: ассет; 2: ассет + оверрайды объекта; 3: inline без ассета.
+        let mut obj_sg = std::collections::BTreeMap::new();
+        obj_sg.insert("tint".to_string(), SgParamValue::Scalar(3.0));
+        let mut obj_mp = std::collections::BTreeMap::new();
+        obj_mp.insert("mat_g".to_string(), 0.9f32);
+        world.instances.push(mk(
+            crate::scene::new_scene_id(),
+            muid,
+            glam::Vec3::new(1.0, 0.0, 0.0),
+            Default::default(),
+            Default::default(),
+        ));
+        world.instances.push(mk(
+            crate::scene::new_scene_id(),
+            muid,
+            glam::Vec3::new(1.0, 0.0, 0.0),
+            obj_sg,
+            obj_mp,
+        ));
+        world.instances.push(mk(
+            crate::scene::new_scene_id(),
+            0,
+            glam::Vec3::new(0.5, 0.5, 0.5),
+            Default::default(),
+            Default::default(),
+        ));
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        // Объект 1: PBR/шейдер из ассета (шейдер ассета — .gsm → корень).
+        let m0 = &snap.instances[0].material;
+        assert_eq!(m0.shader, root, "цепочка .gsm шейдера ассета резолвится");
+        assert_eq!(m0.albedo, glam::Vec3::new(0.2, 0.4, 0.8), "PBR из ассета");
+        assert!((m0.roughness - 0.25).abs() < 1e-6, "шероховатость из ассета");
+        // Значения: ассет (0.7) сильнее цепочки .gsm (0.4).
+        assert_eq!(snap.custom_params.material_values[0], 0.7f32.to_bits());
+        // Объект 2: оверрайды объекта поверх ассета — другая страница.
+        let m1 = &snap.instances[1].material;
+        assert_eq!(m1.shader, root);
+        assert_ne!(
+            m1.sg_params_key, m0.sg_params_key,
+            "оверрайд объекта различает страницу"
+        );
+        assert_eq!(snap.custom_params.material_values[1], 0.9f32.to_bits());
+        // Объект 3: inline-материал без ассета.
+        let m2 = &snap.instances[2].material;
+        assert_eq!(m2.shader, 0);
+        assert_eq!(m2.albedo, glam::Vec3::new(0.5, 0.5, 0.5));
+        assert_eq!(snap.custom_params.material_values[2], 0.6f32.to_bits());
     }
 }

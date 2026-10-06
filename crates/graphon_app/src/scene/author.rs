@@ -40,6 +40,9 @@ impl SceneData {
                     MeshInstance {
                         sg_params: o.material.sg_params.clone(),
                         material_params: o.material.params.clone(),
+                        // Материал-ассет (43): в файле путь, uid ставит
+                        // сборщик мира (load.rs) — как у шейдера.
+                        material_asset: 0,
                         mesh: resolve_mesh(library, &o.mesh),
                         transform,
                         prev_transform: transform,
@@ -57,6 +60,7 @@ impl SceneData {
                                     SurfaceMat {
                                         material: s.material.to_material(textures),
                                         sg_params: s.material.sg_params.clone(),
+                                        material_asset: 0,
                                         material_params: s.material.params.clone(),
                                         transparent: false,
                                     },
@@ -136,6 +140,27 @@ impl SceneData {
         for o in &self.objects {
             if o.mesh.starts_with("file:") && !out.contains(&o.mesh.as_str()) {
                 out.push(&o.mesh);
+            }
+        }
+        out
+    }
+
+    /// Уникальные ссылки на материалы-ассеты (43) — refs_index видит
+    /// «Используется в» для .gmat. Поверхности — тоже.
+    pub fn material_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if let Some(m) = &o.material.material {
+                if !out.contains(&m.as_str()) {
+                    out.push(m);
+                }
+            }
+            for s in &o.surfaces {
+                if let Some(m) = &s.material.material {
+                    if !out.contains(&m.as_str()) {
+                        out.push(m);
+                    }
+                }
             }
         }
         out
@@ -597,6 +622,12 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
     };
     let (pos, rot, scale) = decompose_trs(local);
     let m = o.instance.material;
+    // Материал-ассет объекта (43): задан — материал в файле сводится к
+    // ссылке (оверрайды sg_params/материальных значений сохраняются).
+    let obj_asset_rel = (o.instance.material_asset != 0)
+        .then(|| world.material_paths.get(&o.instance.material_asset))
+        .flatten()
+        .cloned();
     // Поверхности (41b): оверрайды → авторский вид; имя поверхности — из
     // ассета меша (SURF), без списка — surface_N. 42c: объединение с
     // поверхностями, у которых есть только кастомные параметры (суррогат
@@ -617,6 +648,12 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                 .map(|s| s.material)
                 .unwrap_or_else(graphon_render::snapshot::MaterialSnapshot::default);
             let sg_params = sm.map(|s| s.sg_params.clone()).unwrap_or_default();
+            // Материал-ассет поверхности (43): задан — материал в файле
+            // сводится к ссылке (inline-поля не используются, как Unity).
+            let asset_rel = sm
+                .filter(|s| s.material_asset != 0)
+                .and_then(|s| world.material_paths.get(&s.material_asset))
+                .cloned();
             SceneSurface {
                 index: *i,
                 name: asset
@@ -624,26 +661,36 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                     .get(*i as usize)
                     .map(|s| s.name.clone())
                     .unwrap_or_else(|| format!("surface_{i}")),
-                material: SceneMaterial {
-                    albedo: trim_zero3([mm.albedo.x, mm.albedo.y, mm.albedo.z]),
-                    roughness: trim_zero(mm.roughness),
-                    metalness: trim_zero(mm.metalness),
-                    emissive: trim_zero(mm.emissive_intensity),
-                    checker: mm.checker,
-                    transmission: trim_zero(mm.transmission),
-                    ior: trim_zero(mm.ior),
-                    texture: if mm.texture == 0 {
-                        None
-                    } else {
-                        Some(world.textures.name_of(mm.texture).to_string())
-                    },
-                    shader: if mm.shader == 0 {
-                        None
-                    } else {
-                        world.assets.path_of(mm.shader).map(str::to_string)
-                    },
-                    sg_params,
-                    params: sm.map(|s| s.material_params.clone()).unwrap_or_default(),
+                material: if let Some(rel) = asset_rel {
+                    SceneMaterial {
+                        material: Some(rel),
+                        sg_params,
+                        params: sm.map(|s| s.material_params.clone()).unwrap_or_default(),
+                        ..Default::default()
+                    }
+                } else {
+                    SceneMaterial {
+                        albedo: trim_zero3([mm.albedo.x, mm.albedo.y, mm.albedo.z]),
+                        roughness: trim_zero(mm.roughness),
+                        metalness: trim_zero(mm.metalness),
+                        emissive: trim_zero(mm.emissive_intensity),
+                        checker: mm.checker,
+                        transmission: trim_zero(mm.transmission),
+                        ior: trim_zero(mm.ior),
+                        texture: if mm.texture == 0 {
+                            None
+                        } else {
+                            Some(world.textures.name_of(mm.texture).to_string())
+                        },
+                        shader: if mm.shader == 0 {
+                            None
+                        } else {
+                            world.assets.path_of(mm.shader).map(str::to_string)
+                        },
+                        material: None,
+                        sg_params,
+                        params: sm.map(|s| s.material_params.clone()).unwrap_or_default(),
+                    }
                 },
                 params: o
                     .instance
@@ -663,26 +710,36 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         rot_y: rot.y,
         rot_z: rot.z,
         scale: [scale.x, scale.y, scale.z],
-        material: SceneMaterial {
-            albedo: trim_zero3([m.albedo.x, m.albedo.y, m.albedo.z]),
-            roughness: trim_zero(m.roughness),
-            metalness: trim_zero(m.metalness),
-            emissive: trim_zero(m.emissive_intensity),
-            checker: m.checker,
-            transmission: trim_zero(m.transmission),
-            ior: trim_zero(m.ior),
-            texture: if m.texture == 0 {
-                None
-            } else {
-                Some(world.textures.name_of(m.texture).to_string())
-            },
-            shader: if m.shader == 0 {
-                None
-            } else {
-                world.assets.path_of(m.shader).map(str::to_string)
-            },
-            sg_params: o.instance.sg_params.clone(),
-            params: o.instance.material_params.clone(),
+        material: if let Some(rel) = obj_asset_rel {
+            SceneMaterial {
+                material: Some(rel),
+                sg_params: o.instance.sg_params.clone(),
+                params: o.instance.material_params.clone(),
+                ..Default::default()
+            }
+        } else {
+            SceneMaterial {
+                albedo: trim_zero3([m.albedo.x, m.albedo.y, m.albedo.z]),
+                roughness: trim_zero(m.roughness),
+                metalness: trim_zero(m.metalness),
+                emissive: trim_zero(m.emissive_intensity),
+                checker: m.checker,
+                transmission: trim_zero(m.transmission),
+                ior: trim_zero(m.ior),
+                texture: if m.texture == 0 {
+                    None
+                } else {
+                    Some(world.textures.name_of(m.texture).to_string())
+                },
+                shader: if m.shader == 0 {
+                    None
+                } else {
+                    world.assets.path_of(m.shader).map(str::to_string)
+                },
+                material: None,
+                sg_params: o.instance.sg_params.clone(),
+                params: o.instance.material_params.clone(),
+            }
         },
         transparent: o.instance.transparent,
         cast_shadows: o.instance.cast_shadows,

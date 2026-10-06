@@ -219,6 +219,11 @@ pub struct SceneMaterial {
     /// Шейдер-граф (SG5): путь .gsg относительно корня ассетов; None —
     /// дефолтная поверхность.
     pub shader: Option<String>,
+    /// Материал-ассет (.gmat, этап 43): путь относительно корня ассетов.
+    /// Задан — поверхность объекта/поверхности полностью определяется
+    /// ассетом, inline-поля не используются (как назначенный материал
+    /// в Unity).
+    pub material: Option<String>,
     /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
     /// ассета — материал-«инстанс» в духе Unigine .mat / UE MaterialInstance.
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -241,6 +246,7 @@ impl Default for SceneMaterial {
             ior: 1.5,
             texture: None,
             shader: None,
+            material: None,
             sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
         }
@@ -769,6 +775,10 @@ pub struct GesMaterial {
     /// Шейдер-граф (SG5): uid-ссылка на .gsg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shader: Option<GesRef>,
+    /// Материал-ассет (.gmat, этап 43): uid-ссылка; задан — поверхность
+    /// определяется ассетом.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<GesRef>,
     /// Оверрайды параметров графа (SG9); пустая — не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -1188,6 +1198,7 @@ impl Default for GesMaterial {
             ior: 1.5,
             texture: None,
             shader: None,
+            material: None,
             sg_params: BTreeMap::new(),
             custom_params: BTreeMap::new(),
         }

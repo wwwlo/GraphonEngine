@@ -140,6 +140,12 @@ impl World {
                 .load_material_instance(rel)
                 .map(|_| ())
                 .map_err(|e| format!("реимпорт {rel}: {e}")),
+            // Материал-ассет (43): перезагрузка .gmat — uid тот же, все
+            // пользователи (объекты/поверхности) обновляются на кадре.
+            Some(crate::content_browser::AssetKind::Material) => self
+                .load_material_asset(rel)
+                .map(|_| ())
+                .map_err(|e| format!("реимпорт {rel}: {e}")),
             // Граф-функция (SG19): перезагрузка .gsf — тело в снапшоте
             // кадра обновится, потребитель пересоберётся по structure_key.
             Some(crate::content_browser::AssetKind::ShaderFunction) => self

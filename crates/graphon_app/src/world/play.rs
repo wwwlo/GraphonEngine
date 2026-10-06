@@ -244,6 +244,7 @@ impl World {
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
+                material_asset: 0,
                 mesh: crate::scene::resolve_mesh(&self.meshes, mesh),
                 transform,
                 prev_transform: transform,

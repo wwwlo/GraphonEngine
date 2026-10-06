@@ -99,6 +99,7 @@ impl SceneData {
         let checker_gray = SceneMaterial {
         sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
+            material: None,
             albedo: [0.7, 0.7, 0.7],
             roughness: 0.9,
             metalness: 0.0,
@@ -112,6 +113,7 @@ impl SceneData {
         let clay = SceneMaterial {
         sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
+            material: None,
             albedo: [0.78, 0.36, 0.20],
             roughness: 0.5,
             metalness: 0.0,
@@ -125,6 +127,7 @@ impl SceneData {
         let rough_blue = SceneMaterial {
         sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
+            material: None,
             albedo: [0.18, 0.42, 0.85],
             roughness: 0.55,
             metalness: 0.0,
@@ -138,6 +141,7 @@ impl SceneData {
         let metal = SceneMaterial {
         sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
+            material: None,
             albedo: [0.95, 0.93, 0.90],
             roughness: 0.22,
             metalness: 1.0,
@@ -151,6 +155,7 @@ impl SceneData {
         let glowing = SceneMaterial {
         sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
+            material: None,
             albedo: [1.0, 0.45, 0.10],
             roughness: 1.0,
             metalness: 0.0,
@@ -165,6 +170,7 @@ impl SceneData {
         let glass = SceneMaterial {
         sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
+            material: None,
             albedo: [1.0, 1.0, 1.0],
             roughness: 0.05,
             metalness: 0.0,
@@ -477,6 +483,33 @@ mod tests {
             plain_back.objects.iter().all(|o| o.material.params.is_empty()),
             "без значений ключа custom_params нет"
         );
+    }
+
+    /// 43: ссылка на материал-ассет в .ges — round-trip бит-в-бит (ключ —
+    /// «assets/…», как у texture/shader); у объектов без материала
+    /// вложенного ключа material в файле нет.
+    #[test]
+    fn material_asset_ref_round_trip() {
+        let mut scene = scene_with_camera();
+        scene.objects[0].material.material = Some("assets/materials/rust.gmat".into());
+        scene.objects[0].material.sg_params.insert(
+            "tint".into(),
+            graphon_render::shader_graph::SgParamValue::Scalar(0.5),
+        );
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("rust.gmat"), "ссылка записана: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(
+            back.objects[0].material.material.as_deref(),
+            Some("assets/materials/rust.gmat")
+        );
+        assert_eq!(back.objects[0].material, scene.objects[0].material, "бит-в-бит");
+        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+
+        // Без материала — вложенного ключа material у GesMaterial нет.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(plain_back.objects[0].material.material.is_none());
     }
 
     /// Сцена с камерой (этап 21) — база тестов round-trip и Play.
@@ -1431,6 +1464,7 @@ nodes:
                 material: SceneMaterial {
                 sg_params: BTreeMap::new(),
                 params: BTreeMap::new(),
+                material: None,
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,
@@ -1815,6 +1849,7 @@ nodes:
                 material: crate::scene::SceneMaterial {
                 sg_params: BTreeMap::new(),
                 params: BTreeMap::new(),
+                material: None,
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,
