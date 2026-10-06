@@ -117,9 +117,54 @@ impl World {
                     graph.nodes.len(),
                     fns.len()
                 );
-                self.free_light = Some(graphon_render::snapshot::FreeLightSnapshot { graph, fns });
+                self.free_light = Some(graphon_render::snapshot::FreeGraphSnapshot { graph, fns });
             }
             Err(e) => log::error!("GRAPHON_SG_PASS: импорт light.wgsl не сошёлся: {e}"),
+        }
+    }
+
+    /// Хук свободного compute-стека (SG21d): GRAPHON_SG_COMPUTE=flat —
+    /// демо-граф «плоский AO»: собственный uniform-буфер (opts.level)
+    /// + textureStore в chain_out (последний шаг стека пишет rt.ssao).
+    pub(crate) fn apply_sg_compute_env(&mut self) {
+        if std::env::var("GRAPHON_SG_COMPUTE").as_deref() != Ok("flat") {
+            return;
+        }
+        self.load_flat_ao_compute();
+    }
+
+    /// Демо-граф «плоский AO» (SG21d): собственный uniform (opts.level) +
+    /// textureStore в chain_out. Отдельный метод — смок включает его без env.
+    pub fn load_flat_ao_compute(&mut self) {
+        let src = r#"
+#import "common.wgsl"
+
+struct Flat { level: f32 }
+@group(1) @binding(0) var<uniform> opts: Flat;
+@group(1) @binding(1) var chain_out: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
+    textureStore(chain_out, vec2<i32>(gid.xy), vec4f(vec3f(opts.level), 1.0));
+}
+"#;
+        match graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "flat_ao") {
+            Ok((mut graph, fns)) => {
+                // Значение собственного uniform: AO = 0.5 (кадр темнее GTAO —
+                // смок это ловит).
+                for r in &mut graph.resources {
+                    if r.name == "opts" {
+                        r.values = vec![0.5];
+                    }
+                }
+                log::info!(
+                    "свободный compute: +«flat_ao» ({} нод)",
+                    graph.nodes.len()
+                );
+                self.free_compute
+                    .push(graphon_render::snapshot::FreeGraphSnapshot { graph, fns });
+            }
+            Err(e) => log::error!("flat_ao: импорт не сошёлся: {e}"),
         }
     }
 

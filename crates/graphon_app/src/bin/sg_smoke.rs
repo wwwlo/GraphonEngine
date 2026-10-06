@@ -564,7 +564,7 @@ fn main() {
             )
             .expect("дамп free light");
         }
-        world.free_light = Some(graphon_render::snapshot::FreeLightSnapshot { graph, fns });
+        world.free_light = Some(graphon_render::snapshot::FreeGraphSnapshot { graph, fns });
         render_frames(
             &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
         );
@@ -606,6 +606,86 @@ fn main() {
         );
         drop(data);
         readback.unmap();
+    }
+
+    // ── SG21d: свободный compute-стек — «плоский AO 0.5» из собственного
+    // uniform-буфера, textureStore в chain_out (последний шаг → rt.ssao).
+    // Кадр обязан СУЩЕСТВЕННО отличаться от базового (GTAO): иначе стек
+    // молча не отработал. Автоэкспозиция гасится — она компенсирует общее
+    // затемнение AO, и эффект становится невидим в финальном кадре.
+    // Не-чёрный: upload значений собственного uniform дошёл до GPU
+    // (уровень 0 дал бы чёрный AO).
+    {
+        world.post.auto_exposure = 0.0;
+        // Сцена = чистый ambient (AO красит именно ambient; при слабом
+        // ambient демо-сцены эффект 0.5 тонет в солнечном свете).
+        world.sun.intensity = 0.0;
+        world.ambient_sky = glam::Vec3::ONE;
+        world.ambient_ground = glam::Vec3::ONE;
+        world.free_compute.clear();
+        render_frames(
+            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+        );
+        let (tx, rx) = mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().expect("map callback").expect("map failed");
+        let manual_base = {
+            let m = readback.slice(..).get_mapped_range().expect("map failed");
+            m.to_vec()
+        };
+        readback.unmap();
+
+        world.load_flat_ao_compute();
+        assert!(!world.free_compute.is_empty(), "flat_ao не загрузился");
+        render_frames(
+            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+        );
+        let (tx, rx) = mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().expect("map callback").expect("map failed");
+        let data = readback.slice(..).get_mapped_range().expect("map failed");
+        write_png(
+            &out_dir.join(format!("sg7_{tag}_freecompute.png")),
+            &data,
+            WIDTH,
+            HEIGHT,
+            true,
+        );
+        let mut sum = 0u64;
+        let mut brightness = 0u64;
+        for (a, b) in manual_base.chunks_exact(4).zip(data.chunks_exact(4)) {
+            for (x, y) in a.iter().zip(b.iter()) {
+                sum += (*x as i64 - *y as i64).unsigned_abs() as u64;
+                brightness += *y as u64;
+            }
+        }
+        let channels = (WIDTH * HEIGHT * 4) as f64;
+        let mean = sum as f64 / channels;
+        let bright = brightness as f64 / channels;
+        log::info!("SG21d A/B: mean={mean:.3}, яркость свободного кадра={bright:.2}");
+        // Калибровка 2026-10-06: живой стек с AO 0.5 (сцена=ambient, солнце
+        // выключено) даёт mean=13; мёртвый — 0.2 (кадр = built-in GTAO).
+        assert!(
+            mean > 8.0,
+            "свободный compute-стек не повлиял на кадр (mean={mean}) — textureStore/chain не доехали"
+        );
+        assert!(
+            bright > 10.0,
+            "свободный compute выдал чёрный AO (яркость {bright}) — собственный uniform не залился"
+        );
+        drop(data);
+        readback.unmap();
+        world.free_compute.clear();
     }
 
     // Превью материал-шара (SG7d): тот же Renderer, мини-конвейер 128².

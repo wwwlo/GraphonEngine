@@ -504,6 +504,8 @@ pub enum SgResourceClass {
     SampledTexture,
     /// var tex: texture_depth_2d.
     DepthTexture,
+    /// var tex: texture_storage_2d<f…, write> (SG21d): запись из compute.
+    StorageTexture,
     /// var s: sampler.
     Sampler,
     /// var s: sampler_comparison.
@@ -527,6 +529,10 @@ pub struct SgResource {
     /// сэмплеров 0 (BGL размер не требует).
     #[serde(default)]
     pub min_size: u64,
+    /// Значения граф-собственного буфера (SG21d), f32-плоским массивом
+    /// (инспектор редактирует; пусто — нули). У движковых ресурсов пусто.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<f32>,
 }
 
 impl SgResource {
@@ -546,6 +552,7 @@ impl SgResource {
             SgResourceClass::StorageRw => "var<storage, read_write>",
             SgResourceClass::SampledTexture
             | SgResourceClass::DepthTexture
+            | SgResourceClass::StorageTexture
             | SgResourceClass::Sampler
             | SgResourceClass::ComparisonSampler => "var",
         };
@@ -1078,6 +1085,15 @@ pub enum SgNodeKind {
         /// Путь с дырками {0},{1}… под индексы.
         path: String,
     },
+    /// Запись свободного compute-графа (SG21d): «data[{0}] = v» или
+    /// «textureStore(цель, {0}, v)». Порты i0..iN — дырки пути (у текстуры
+    /// i0 — координата), последний порт v — значение.
+    FreeStore {
+        /// Путь цели записи; у текстуры — имя ресурса целиком.
+        path: String,
+        /// true — textureStore (i0 = координата), false — присваивание.
+        texture: bool,
+    },
 }
 
 /// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
@@ -1302,6 +1318,31 @@ impl SgNodeKind {
                         default: zero_expr(SgType::Scalar),
                     })
                     .collect()
+            }
+            // Запись (SG21d): у буфера i0..iN — дырки пути; у текстуры
+            // «xy» — координата; последний порт v — значение.
+            SgNodeKind::FreeStore { path, texture } => {
+                let mut ports: Vec<SgPortVal> = if *texture {
+                    vec![SgPortVal {
+                        name: "xy".into(),
+                        ty: SgType::Vec2,
+                        default: zero_expr(SgType::Vec2),
+                    }]
+                } else {
+                    (0..path.matches('{').count())
+                        .map(|i| SgPortVal {
+                            name: format!("i{i}"),
+                            ty: SgType::Scalar,
+                            default: zero_expr(SgType::Scalar),
+                        })
+                        .collect()
+                };
+                ports.push(SgPortVal {
+                    name: "v".into(),
+                    ty: SgType::Vec4,
+                    default: zero_expr(SgType::Vec4),
+                });
+                ports
             }
             // Выход свободного графа: те же правила (SG20a).
             SgNodeKind::FreeOutput { outputs } => outputs
@@ -1983,6 +2024,8 @@ impl SgNodeKind {
             SgNodeKind::FreeCall { .. } | SgNodeKind::FreeAccess { .. } => {
                 vec![SgType::Scalar]
             }
+            // Запись (SG21d): side-effect, выходов нет.
+            SgNodeKind::FreeStore { .. } => Vec::new(),
             SgNodeKind::FunctionCall { rets, .. } => rets.iter().map(|p| p.sg_type()).collect(),
             // Кастомные параметры (42a/42b): 4 built-in + параметры снапшота —
             // всё скаляры (int-слова прозрачно конвертируются кодогеном).
@@ -2630,6 +2673,32 @@ pub struct ShaderGraph {
     /// Модули `#import`, необходимые исходнику (порядок исходника).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imports: Vec<String>,
+    /// Workgroup свободного compute-entry (SG21d); [0,0,0] — фрагментный
+    /// граф (дефолт: старые ассеты целы).
+    #[serde(default, skip_serializing_if = "is_zero_workgroup")]
+    pub entry_workgroup: [u32; 3],
+    /// Builtin-параметры compute-entry (SG21d): «@builtin(global_
+    /// invocation_id) gid: vec3<u32>» по порядку объявления.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_args: Vec<SgEntryArg>,
+    /// Пользовательские структуры исходника (SG21d) — дословные WGSL-
+    /// определения (типы собственных ресурсов). Структуры #import-модулей
+    /// не дублируются (приносит сам импорт).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structs: Vec<String>,
+}
+
+/// Builtin-параметр compute-entry (SG21d).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgEntryArg {
+    /// Дословный WGSL-атрибут («@builtin(global_invocation_id)»).
+    pub attr: String,
+    pub name: String,
+    pub ty: String,
+}
+
+fn is_zero_workgroup(w: &[u32; 3]) -> bool {
+    w[0] == 0 && w[1] == 0 && w[2] == 0
 }
 
 impl ShaderGraph {
@@ -2648,6 +2717,9 @@ impl ShaderGraph {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
         }
     }
 
@@ -2667,6 +2739,9 @@ impl ShaderGraph {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
         }
     }
 
@@ -5188,6 +5263,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5228,6 +5306,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5259,6 +5340,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5283,6 +5367,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert_eq!(
@@ -5315,6 +5402,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert_eq!(err, SgError::Cycle { node: 1 });
@@ -5366,6 +5456,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5438,6 +5531,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5477,6 +5573,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)),
@@ -5531,6 +5630,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5568,6 +5670,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&mk("zza"))),
@@ -5620,6 +5725,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(post, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5670,6 +5778,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&surface)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5696,6 +5807,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let psrc = fragment_source(post_tpl, Some(&post)).unwrap();
         validate_wgsl(&psrc).unwrap();
@@ -5737,6 +5851,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5763,6 +5880,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -5795,6 +5915,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5839,6 +5962,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -5865,6 +5991,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -5892,6 +6021,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&double)).unwrap_err(),
@@ -5912,6 +6044,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(POST_WGSL, Some(&in_post)).unwrap_err(),
@@ -5938,6 +6073,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(GLASS_WGSL, Some(&glass)).unwrap_err(),
@@ -5973,6 +6111,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert!(matches!(err, SgError::BadEdge { .. }));
@@ -5996,6 +6137,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -6048,6 +6192,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let s = g.to_gsg_string().unwrap();
         let back = ShaderGraph::from_gsg_str(&s).unwrap();
@@ -6094,6 +6241,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             norm(&fragment_source(MESH_WGSL, Some(&g)).unwrap()),
@@ -6114,6 +6264,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             norm(&fragment_source(GLASS_WGSL, Some(&gg)).unwrap()),
@@ -6131,6 +6284,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             norm(&fragment_source(COMPUTE_WGSL, Some(&gc)).unwrap()),
@@ -6154,6 +6310,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6180,6 +6339,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             fragment_source(COMPUTE_WGSL, Some(&g)).unwrap_err(),
@@ -6238,6 +6400,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6298,6 +6463,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -6334,6 +6502,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6360,6 +6531,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             fragment_source(GLASS_WGSL, Some(&g)).unwrap_err(),
@@ -6383,6 +6557,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6423,6 +6600,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         validate_wgsl(&fragment_source(POST_WGSL, Some(&g2)).unwrap()).unwrap();
     }
@@ -6461,6 +6641,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let missing = bake_textures(&mut g, &mut |p| {
             (p == "assets/textures/grid.png").then_some(3)
@@ -6503,6 +6686,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let missing = bake_textures(&mut g, &mut |_| None);
         assert_eq!(missing, vec!["assets/textures/нет.png".to_string()]);
@@ -6530,6 +6716,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6607,6 +6796,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         // Сортировка по имени: scale=0, tex=1, tint=2 — независимо от
         // порядка в файле.
@@ -6655,6 +6847,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let a = mk([1.0, 0.0, 0.0, 1.0], "tint");
         let b = mk([0.0, 1.0, 0.0, 0.5], "tint");
@@ -6710,6 +6905,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         // Слоты по возрастанию id: n2 → 16, n6 → 17.
         let g = mk(8.0);
@@ -6768,6 +6966,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(g.buffered_consts().len(), MAX_SG_CONSTS);
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -6814,6 +7015,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert!(g.params_use(), "константы требуют декларации sg_params");
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -6908,6 +7112,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let mut resolve = |p: &str| (p == "assets/t.png").then_some(7);
         let (page, missing, key) = params_page(&g, &mut resolve, &BTreeMap::new());
@@ -6960,6 +7167,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -7003,6 +7213,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -7049,6 +7262,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         // Стат false (0.0): live-ветка — roughness материала; sin не эмитится.
         let off = mk(0.0);
@@ -7115,6 +7331,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -7153,6 +7372,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -7200,6 +7422,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -7241,6 +7466,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -7280,6 +7508,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -7325,6 +7556,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -7371,6 +7605,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -7405,6 +7642,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -7595,6 +7835,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         g.nodes.push(SgNode::new(
             1,
@@ -7885,6 +8128,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         fn_g.nodes.push(SgNode::new(
             1,
@@ -8065,6 +8311,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let custom = custom_layout(&[
             ("wipe", SgCustomKind::F32),
@@ -8112,6 +8361,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g))
             .unwrap_err()
@@ -8138,6 +8390,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let custom = custom_layout(&[("другое", SgCustomKind::F32)]);
         let err = fragment_source_with(MESH_WGSL, &g, &BTreeMap::new(), &NoFnSource, &custom)
@@ -8165,6 +8420,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let err = fragment_source(GLASS_WGSL, Some(&g))
             .unwrap_err()
@@ -8194,6 +8452,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             g.nodes[0].kind.outputs().len(),
@@ -8261,6 +8522,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let custom = SgCustomParams {
             surface: vec![SgCustomParam {
@@ -8326,6 +8590,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         assert_eq!(
             g.nodes[0].kind.outputs().len(),

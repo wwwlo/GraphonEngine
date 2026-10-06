@@ -257,6 +257,7 @@ impl World {
             compute_graph_uids: Vec::new(),
             compute_sg_params: HashMap::new(),
             free_light: None,
+            free_compute: Vec::new(),
             last_view_source: std::cell::Cell::new((false, None)),
             warned_sg_textures: std::cell::RefCell::new(std::collections::HashSet::new()),
             sg_param_cache: std::cell::RefCell::new(HashMap::new()),

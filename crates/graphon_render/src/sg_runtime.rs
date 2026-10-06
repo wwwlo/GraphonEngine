@@ -17,6 +17,10 @@ use crate::resources::{FRAME_UNIFORM_SIZE, LIGHTS_UNIFORM_SIZE};
 use crate::shader_graph::{SgResource, SgResourceClass};
 use crate::snapshot::MAX_POINT_LIGHTS;
 
+/// Кэп граф-собственного буфера (SG21d, план): структуры данных графа —
+/// маленькие (настройки/счётчики); большие данные — движковые ресурсы.
+pub const GRAPH_OWNED_BUFFER_CAP: u64 = 4096;
+
 /// Тип огней в реестре — литеральная строка; рассинхрон с константой
 /// ёмкости буфера ловим на компиляции.
 const _: () = assert!(MAX_POINT_LIGHTS == 32);
@@ -126,6 +130,12 @@ pub enum SgResourceSource {
     LinearSampler,
     /// Comparison-сэмплер точечных теней.
     PointComparisonSampler,
+    /// Буфер самой цели Storage/StorageRW цепочки SG15 (read-write view
+    /// текущего шага; последний шаг пишет rt.ssao).
+    SgChainOut,
+    /// Граф-собственный буфер (SG21d): var<uniform>/<storage>, которого нет
+    /// в реестре — пасс создаёт и наполняет его сам (кэп 4 КиБ).
+    GraphOwned,
 }
 
 /// View, который движок подставит в биндинг.
@@ -160,6 +170,8 @@ impl SgResourceSource {
             SgResourceSource::RtView(v) => v.class(),
             SgResourceSource::LinearSampler => SgResourceClass::Sampler,
             SgResourceSource::PointComparisonSampler => SgResourceClass::ComparisonSampler,
+            SgResourceSource::SgChainOut => SgResourceClass::StorageTexture,
+            SgResourceSource::GraphOwned => SgResourceClass::Uniform,
         }
     }
 
@@ -173,17 +185,19 @@ impl SgResourceSource {
             SgResourceSource::LightClusters => "array<u32>",
             SgResourceSource::LinearSampler => "sampler",
             SgResourceSource::PointComparisonSampler => "sampler_comparison",
+            SgResourceSource::SgChainOut => "texture_storage_2d<rgba8unorm, write>",
+            SgResourceSource::GraphOwned => "",
         }
     }
 
     /// Ёмкость буфера в байтах; None — размер определяется в кадре
-    /// (runtime-sized storage).
+    /// (runtime-sized storage) либо это не буфер.
     pub fn buffer_capacity(&self) -> Option<u64> {
         match self {
             SgResourceSource::FrameUniform => Some(FRAME_UNIFORM_SIZE),
             SgResourceSource::PointLights => Some(LIGHTS_UNIFORM_SIZE),
-            SgResourceSource::LightClusters | SgResourceSource::RtView(_) => None,
-            SgResourceSource::LinearSampler | SgResourceSource::PointComparisonSampler => None,
+            SgResourceSource::GraphOwned => Some(GRAPH_OWNED_BUFFER_CAP),
+            _ => None,
         }
     }
 }
@@ -228,6 +242,8 @@ pub fn engine_resource(name: &str) -> Option<SgResourceSource> {
         "ssao_tex" => SgResourceSource::RtView(RtView::SsaoTex),
         "linear_sampler" => SgResourceSource::LinearSampler,
         "point_cmp" => SgResourceSource::PointComparisonSampler,
+        // Цель записи свободного compute-графа в стеке SG15 (SG21d).
+        "chain_out" => SgResourceSource::SgChainOut,
         _ => return None,
     })
 }
@@ -261,13 +277,35 @@ fn canonical_ty(ty: &str) -> String {
 pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResource>, String> {
     let mut out = Vec::new();
     for r in resources {
-        let Some(src) = engine_resource(&r.name) else {
-            return Err(format!(
-                "ресурс {:?}: нет в реестре движка (bindable неизвестен)",
-                r.name
-            ));
+        let src = match engine_resource(&r.name) {
+            Some(src) => src,
+            // SG21d: неизвестный БУФЕР — собственность графа (пасс создаёт
+            // и наполняет сам); текстуры/сэмплеры движок подставить не может.
+            None if is_buffer_class(r.class) => {
+                if r.group == 0 {
+                    return Err(format!(
+                        "ресурс {:?}: собственный буфер в группе 0 — она забрана движком (frame)",
+                        r.name
+                    ));
+                }
+                if r.min_size > GRAPH_OWNED_BUFFER_CAP {
+                    return Err(format!(
+                        "ресурс {:?}: собственный буфер {} Б > кэпа {} Б",
+                        r.name, r.min_size, GRAPH_OWNED_BUFFER_CAP
+                    ));
+                }
+                SgResourceSource::GraphOwned
+            }
+            None => {
+                return Err(format!(
+                    "ресурс {:?}: нет в реестре движка (bindable неизвестен)",
+                    r.name
+                ))
+            }
         };
-        if src.class() != r.class {
+        // Собственный буфер — класса графа (GraphOwned сам режим не несёт,
+        // ёмкость уже проверена); движковые сверяются строго.
+        if src != SgResourceSource::GraphOwned && src.class() != r.class {
             return Err(format!(
                 "ресурс {:?}: граф просит {:?}, движок даёт {:?}",
                 r.name,
@@ -298,6 +336,14 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
         });
     }
     Ok(out)
+}
+
+/// Буферные классы: их граф может владеть сам (SG21d).
+fn is_buffer_class(class: SgResourceClass) -> bool {
+    matches!(
+        class,
+        SgResourceClass::Uniform | SgResourceClass::StorageRead | SgResourceClass::StorageRw
+    )
 }
 
 /// Ресурс графа вместе со слотом движка (порядок — порядок таблицы).
@@ -334,6 +380,11 @@ fn entry_of(r: &SgResource, stages: ShaderStages) -> BindGroupLayoutEntry {
             sample_type: TextureSampleType::Depth,
             view_dimension: view_dimension(&r.ty),
             multisampled: r.ty.contains("multisampled"),
+        },
+        SgResourceClass::StorageTexture => BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format: storage_format(&r.ty),
+            view_dimension: view_dimension(&r.ty),
         },
         SgResourceClass::Sampler => BindingType::Sampler(SamplerBindingType::Filtering),
         SgResourceClass::ComparisonSampler => {
@@ -381,6 +432,27 @@ fn view_dimension(ty: &str) -> TextureViewDimension {
     }
 }
 
+/// Формат storage-текстуры из WGSL-имени («texture_storage_2d<rgba8unorm,
+/// write>»). Неизвестный — rgba8unorm (несовпадение поймает биндинг).
+fn storage_format(ty: &str) -> wgpu::TextureFormat {
+    let inner = ty
+        .split('<')
+        .nth(1)
+        .unwrap_or("")
+        .split('>')
+        .next()
+        .unwrap_or("");
+    let fmt = inner.split(',').next().unwrap_or("").trim();
+    match fmt {
+        "rgba8unorm" => wgpu::TextureFormat::Rgba8Unorm,
+        "rgba16float" => wgpu::TextureFormat::Rgba16Float,
+        "r32float" => wgpu::TextureFormat::R32Float,
+        "rgba32float" => wgpu::TextureFormat::Rgba32Float,
+        "r32uint" => wgpu::TextureFormat::R32Uint,
+        _ => wgpu::TextureFormat::Rgba8Unorm,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +465,7 @@ mod tests {
             group,
             binding,
             min_size: min,
+            values: Vec::new(),
         }
     }
 
@@ -552,6 +625,7 @@ mod tests {
             group: 1,
             binding: 0,
             min_size: min,
+            values: Vec::new(),
         };
         let unknown = vec![one("my_custom_tex", SgResourceClass::SampledTexture, "texture_2d<f32>", 0)];
         assert!(
@@ -592,6 +666,7 @@ mod tests {
             group: 0,
             binding: 1,
             min_size: 1024,
+            values: Vec::new(),
         }];
         assert!(resolve_resources(&r).is_ok());
     }

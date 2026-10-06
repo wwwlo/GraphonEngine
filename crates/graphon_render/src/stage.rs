@@ -925,6 +925,7 @@ impl Renderer {
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
             free_light: None,
+            free_compute: Vec::new(),
             custom_params: Default::default(),
             time_s: 0.0,
             meshes: std::sync::Arc::new(lib),
@@ -1536,7 +1537,10 @@ impl Renderer {
         );
         // Универсальный пасс (SG21c): свободный граф-замена deferred light.
         self.resources
-            .ensure_free_light(device, snapshot.free_light.as_ref());
+            .ensure_free_light(device, queue, snapshot.free_light.as_ref());
+        // Свободные compute-графы (SG21d): стек SG15-стиля.
+        self.resources
+            .ensure_free_compute(device, queue, &snapshot.free_compute);
         let variant_of: HashMap<(u64, u64), usize> = self
             .resources
             .surface_variants
@@ -1987,6 +1991,7 @@ mod pt_scene_tests {
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
             free_light: None,
+            free_compute: Vec::new(),
             custom_params: Default::default(),
             meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
             textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),

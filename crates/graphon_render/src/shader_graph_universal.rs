@@ -266,7 +266,16 @@ fn wgsl_type(module: &Module, ty: naga::Handle<naga::Type>) -> Option<String> {
                         format!("texture_depth_{dim}")
                     }
                 }
-                ImageClass::Storage { .. } | ImageClass::External => return None,
+                ImageClass::Storage { format, access } => {
+                    let fmt = storage_format_wgsl(*format)?;
+                    let acc = if access.contains(naga::StorageAccess::STORE) {
+                        "write"
+                    } else {
+                        "read"
+                    };
+                    format!("texture_storage_{dim}{arr}<{fmt}, {acc}>")
+                }
+                ImageClass::External => return None,
             }
         }
         TypeInner::Sampler { comparison } => {
@@ -276,6 +285,44 @@ fn wgsl_type(module: &Module, ty: naga::Handle<naga::Type>) -> Option<String> {
                 "sampler".to_string()
             }
         }
+        _ => return None,
+    })
+}
+
+/// WGSL-имя формата storage-текстуры (SG21d); экзотика — не поддержана.
+fn storage_format_wgsl(f: naga::StorageFormat) -> Option<&'static str> {
+    use naga::StorageFormat as F;
+    Some(match f {
+        F::R8Unorm => "r8unorm",
+        F::R8Snorm => "r8snorm",
+        F::R8Uint => "r8uint",
+        F::R8Sint => "r8sint",
+        F::R16Uint => "r16uint",
+        F::R16Sint => "r16sint",
+        F::R16Float => "r16float",
+        F::Rg8Unorm => "rg8unorm",
+        F::Rg8Snorm => "rg8snorm",
+        F::Rg8Uint => "rg8uint",
+        F::Rg8Sint => "rg8sint",
+        F::R32Uint => "r32uint",
+        F::R32Sint => "r32sint",
+        F::R32Float => "r32float",
+        F::Rg16Uint => "rg16uint",
+        F::Rg16Sint => "rg16sint",
+        F::Rg16Float => "rg16float",
+        F::Rgba8Unorm => "rgba8unorm",
+        F::Rgba8Snorm => "rgba8snorm",
+        F::Rgba8Uint => "rgba8uint",
+        F::Rgba8Sint => "rgba8sint",
+        F::Rgba16Uint => "rgba16uint",
+        F::Rgba16Sint => "rgba16sint",
+        F::Rgba16Float => "rgba16float",
+        F::Rg32Uint => "rg32uint",
+        F::Rg32Sint => "rg32sint",
+        F::Rg32Float => "rg32float",
+        F::Rgba32Uint => "rgba32uint",
+        F::Rgba32Sint => "rgba32sint",
+        F::Rgba32Float => "rgba32float",
         _ => return None,
     })
 }
@@ -303,7 +350,8 @@ fn resource_class_and_ty(
                 let class = match class {
                     ImageClass::Depth { .. } => SgResourceClass::DepthTexture,
                     ImageClass::Sampled { .. } => SgResourceClass::SampledTexture,
-                    _ => return None,
+                    ImageClass::Storage { .. } => SgResourceClass::StorageTexture,
+                    ImageClass::External { .. } => return None,
                 };
                 (class, ty_name)
             }
@@ -356,6 +404,7 @@ fn collect_resources(
             group: binding.group,
             binding: binding.binding,
             min_size,
+            values: Vec::new(),
         });
     }
     Ok(out)
@@ -468,8 +517,18 @@ struct Unsupported {
 /// ptr-параметры — дополнительные выходные пины).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum FnMode {
+    /// @fragment-entry (SG20a): return-значение → FreeOutput.
     Entry,
+    /// @compute-entry (SG21d): return-ов нет, side-effect ноды (записи)
+    /// сами — корни кан-эмиссии.
+    EntryCompute,
     Function,
+}
+
+impl FnMode {
+    fn is_entry(self) -> bool {
+        matches!(self, FnMode::Entry | FnMode::EntryCompute)
+    }
 }
 
 /// Пользовательская fn исходника (SG20e).
@@ -1640,25 +1699,18 @@ impl<'a> FreeLower<'a> {
         let mut args: Vec<Val> = Vec::new();
         self.flatten_access(h, &mut segs, &mut args)
             .ok_or_else(|| self.err(span, "цепочка доступов не распознана"))?;
-        let mut path = String::new();
-        let mut hole = 0usize;
-        for (i, seg) in segs.iter().enumerate() {
-            if seg == "[HOLE]" {
-                path.push_str(&format!("[{{{hole}}}]"));
-                hole += 1;
-            } else if seg.starts_with('.') || seg.starts_with('[') && !seg.starts_with("[HOLE]") {
-                path.push_str(seg);
-            } else {
-                // корень; после дырки имя поля — через точку не нужно
-                // (поле уже в следующем сегменте «.name»)
-                if i > 0 && !path.is_empty() {
-                    path.push('.');
-                }
-                path.push_str(seg);
-            }
-        }
-        let id = self.push_node(SgNodeKind::FreeAccess { path }, &args);
+        let id = self.push_node(SgNodeKind::FreeAccess { path: path_from_segments(&segs) }, &args);
         Ok(Val::Node(id, 0))
+    }
+
+    /// Цель записи (SG21d): путь с дырками {k} + значения дырок по порядку.
+    /// Корень обязан быть ресурсом/глобалом (flatten_access иначе не
+    /// распознаёт цепочку).
+    fn access_target(&mut self, h: naga::Handle<Expression>) -> Option<(String, Vec<Val>)> {
+        let mut segs: Vec<String> = Vec::new();
+        let mut args: Vec<Val> = Vec::new();
+        self.flatten_access(h, &mut segs, &mut args)?;
+        Some((path_from_segments(&segs), args))
     }
 
     /// Новая нода FreeAccess с путём базовой + член (те же дырки-рёбра).
@@ -2296,12 +2348,41 @@ impl<'a> FreeLower<'a> {
                     self.build_call(*function, arguments, *result, *span)?;
                 }
                 naga::Statement::Return { value: Some(v) } => {
+                    if self.mode == FnMode::EntryCompute {
+                        return Err(self.err(*span, "compute-entry не возвращает значений"));
+                    }
                     let val = self.lower(*v)?;
                     pends.push(Pending { cond: None, val });
                     returned = true;
                 }
                 naga::Statement::Return { value: None } => {
+                    // Compute (SG21d): guard-ранний выход (`if (oob) { return; }`).
+                    if self.mode == FnMode::EntryCompute {
+                        returned = true;
+                        continue;
+                    }
                     return Err(self.err(*span, "return без значения"));
+                }
+                naga::Statement::ImageStore {
+                    image,
+                    coordinate,
+                    array_index: _,
+                    value,
+                } => {
+                    // textureStore(цель, coord, value) (SG21d): цель — путь
+                    // ресурса (текстура целиком), coord/value — порты.
+                    let Some((path, holes)) = self.access_target(*image) else {
+                        return Err(self.err(*span, "цель textureStore — не ресурс"));
+                    };
+                    if !holes.is_empty() {
+                        return Err(self.err(*span, "textureStore: дырки в цели записи"));
+                    }
+                    let coord = self.lower(*coordinate)?;
+                    let v = self.lower(*value)?;
+                    self.push_node(
+                        SgNodeKind::FreeStore { path, texture: true },
+                        &[coord, v],
+                    );
                 }
                 naga::Statement::Store { pointer, value } => {
                     // Запись *ptr-параметра (SG20e, режим Function).
@@ -2317,6 +2398,20 @@ impl<'a> FreeLower<'a> {
                         _ => None,
                     };
                     let Some(lv) = lv else {
+                        // Запись в storage свободного графа (SG21d):
+                        // «data[i] = v» — нода FreeStore с дырками пути.
+                        if self.mode.is_entry() {
+                            if let Some((path, holes)) = self.access_target(*pointer) {
+                                let v = self.lower(*value)?;
+                                let mut inputs = holes;
+                                inputs.push(v);
+                                self.push_node(
+                                    SgNodeKind::FreeStore { path, texture: false },
+                                    &inputs,
+                                );
+                                continue;
+                            }
+                        }
                         return Err(self.err(
                             *span,
                             "присваивание не локальной переменной (элементы массивов — SG20d)",
@@ -2617,64 +2712,123 @@ pub fn wgsl_to_free_graph_impl(
         FreeImportError::Parse { line, message }
     })?;
 
-    // 3. Entry: ровно одна @fragment-функция ИСХОДНИКА (vs_fullscreen из
-    //    common.wgsl — vertex, не считается; проверка по тексту исходника).
-    let mut frags: Vec<&naga::EntryPoint> = module
+    // 3. Entry: ровно одна entry-функция ИСХОДНИКА — @fragment (SG20a) или
+    //    @compute (SG21d). vs_fullscreen из common.wgsl — vertex, не
+    //    считается (проверка по тексту исходника).
+    let mut entries: Vec<&naga::EntryPoint> = module
         .entry_points
         .iter()
         .filter(|e| {
-            e.stage == naga::ShaderStage::Fragment && src.contains(&format!("fn {}", e.name))
+            matches!(
+                e.stage,
+                naga::ShaderStage::Fragment | naga::ShaderStage::Compute
+            ) && src.contains(&format!("fn {}", e.name))
         })
         .collect();
-    if frags.len() != 1 {
+    if entries.len() != 1 {
         return Err(FreeImportError::NoFragmentEntry(format!(
-            "найдено @fragment-функций исходника: {}",
-            frags.len()
+            "найдено fragment/compute-entry исходника: {}",
+            entries.len()
         )));
     }
-    let entry = frags.remove(0);
-
-    // 4. Сигнатура: один структурный аргумент, один @location(0)-результат.
-    if entry.function.arguments.len() != 1 {
-        return Err(FreeImportError::UnsupportedConstruct {
-            line: 0,
-            text: "entry обязан иметь ровно один аргумент-структуру".into(),
-        });
-    }
-    let arg_ty = entry.function.arguments[0].ty;
-    if !matches!(module.types[arg_ty].inner, TypeInner::Struct { .. }) {
-        return Err(FreeImportError::UnsupportedConstruct {
-            line: 0,
-            text: "аргумент entry — не структура".into(),
-        });
-    }
-    let Some(result) = &entry.function.result else {
-        return Err(FreeImportError::UnsupportedConstruct {
-            line: 0,
-            text: "entry без возвращаемого значения".into(),
-        });
+    let entry = entries.remove(0);
+    let compute = entry.stage == naga::ShaderStage::Compute;
+    let mode = if compute {
+        FnMode::EntryCompute
+    } else {
+        FnMode::Entry
     };
-    let ret_location = match &result.binding {
-        Some(naga::Binding::Location { location, .. }) => *location,
-        _ => {
+
+    // 4. Сигнатура: фрагмент — один структурный аргумент и один
+    //    @location(0)-результат; compute — только builtin-параметры
+    //    (@builtin(global_invocation_id) и т.п.), результата нет.
+    let mut entry_args: Vec<crate::shader_graph::SgEntryArg> = Vec::new();
+    let mut param_ty = String::new();
+    let mut result_ty = String::new();
+    if compute {
+        for a in &entry.function.arguments {
+            let Some(name) = &a.name else {
+                return Err(FreeImportError::UnsupportedConstruct {
+                    line: 0,
+                    text: "builtin-параметр compute-entry без имени".into(),
+                });
+            };
+            let attr = match &a.binding {
+                Some(naga::Binding::BuiltIn(naga::BuiltIn::GlobalInvocationId)) => {
+                    "@builtin(global_invocation_id)".to_string()
+                }
+                Some(naga::Binding::BuiltIn(naga::BuiltIn::LocalInvocationId)) => {
+                    "@builtin(local_invocation_id)".to_string()
+                }
+                Some(naga::Binding::BuiltIn(naga::BuiltIn::WorkGroupId)) => {
+                    "@builtin(workgroup_id)".to_string()
+                }
+                Some(naga::Binding::BuiltIn(naga::BuiltIn::NumWorkGroups)) => {
+                    "@builtin(num_workgroups)".to_string()
+                }
+                _ => {
+                    return Err(FreeImportError::UnsupportedConstruct {
+                        line: 0,
+                        text: "параметр compute-entry — не @builtin".into(),
+                    })
+                }
+            };
+            entry_args.push(crate::shader_graph::SgEntryArg {
+                attr,
+                name: name.clone(),
+                ty: wgsl_type(&module, a.ty).unwrap_or_default(),
+            });
+        }
+        if entry.function.result.is_some() {
             return Err(FreeImportError::UnsupportedConstruct {
                 line: 0,
-                text: "результат entry — без @location".into(),
-            })
+                text: "compute-entry с возвращаемым значением".into(),
+            });
         }
-    };
-    if ret_location != 0 {
-        return Err(FreeImportError::UnsupportedConstruct {
-            line: 0,
-            text: format!("@location({ret_location}): свободный граф v0 — один выход @location(0)"),
-        });
+    } else {
+        if entry.function.arguments.len() != 1 {
+            return Err(FreeImportError::UnsupportedConstruct {
+                line: 0,
+                text: "entry обязан иметь ровно один аргумент-структуру".into(),
+            });
+        }
+        let arg_ty = entry.function.arguments[0].ty;
+        if !matches!(module.types[arg_ty].inner, TypeInner::Struct { .. }) {
+            return Err(FreeImportError::UnsupportedConstruct {
+                line: 0,
+                text: "аргумент entry — не структура".into(),
+            });
+        }
+        let Some(result) = &entry.function.result else {
+            return Err(FreeImportError::UnsupportedConstruct {
+                line: 0,
+                text: "entry без возвращаемого значения".into(),
+            });
+        };
+        let ret_location = match &result.binding {
+            Some(naga::Binding::Location { location, .. }) => *location,
+            _ => {
+                return Err(FreeImportError::UnsupportedConstruct {
+                    line: 0,
+                    text: "результат entry — без @location".into(),
+                })
+            }
+        };
+        if ret_location != 0 {
+            return Err(FreeImportError::UnsupportedConstruct {
+                line: 0,
+                text: format!(
+                    "@location({ret_location}): свободный граф v0 — один выход @location(0)"
+                ),
+            });
+        }
+        param_ty = wgsl_type(&module, arg_ty).ok_or(FreeImportError::Inconsistent {
+            reason: "имя типа параметра entry".into(),
+        })?;
+        result_ty = wgsl_type(&module, result.ty).ok_or(FreeImportError::Inconsistent {
+            reason: "имя типа результата entry".into(),
+        })?;
     }
-    let param_ty = wgsl_type(&module, arg_ty).ok_or(FreeImportError::Inconsistent {
-        reason: "имя типа параметра entry".into(),
-    })?;
-    let result_ty = wgsl_type(&module, result.ty).ok_or(FreeImportError::Inconsistent {
-        reason: "имя типа результата entry".into(),
-    })?;
 
     // 5. Пользовательские fn (SG20e): функции, объявленные в СТРОКАХ
     //    исходника (функции common/objects/proxies — движковые, их спаны
@@ -2728,7 +2882,7 @@ pub fn wgsl_to_free_graph_impl(
     let mut lower = FreeLower {
         module: &module,
         func: &entry.function,
-        mode: FnMode::Entry,
+        mode,
         user_fns: &user_fns,
         nodes: Vec::new(),
         edges: Vec::new(),
@@ -2741,6 +2895,24 @@ pub fn wgsl_to_free_graph_impl(
         call_tys: BTreeMap::new(),
         sfn_ret: None,
     };
+    // Compute-entry (SG21d): builtin-параметры — готовые WGSL-имена
+    // (param в сигнатуре экспорта), лоузер только ссылается.
+    if compute {
+        // Хэндлы аргументов — выражения FunctionArgument(i) в арене; имена —
+        // из сигнатуры (builtin-параметр = готовое WGSL-имя).
+        for (eh, expr) in entry.function.expressions.iter() {
+            if let Expression::FunctionArgument(i) = expr {
+                if let Some(name) = entry
+                    .function
+                    .arguments
+                    .get(*i as usize)
+                    .and_then(|a| a.name.clone())
+                {
+                    lower.memo.insert(eh, Val::Expr(name));
+                }
+            }
+        }
+    }
     // Значения var на входе в тело: init-выражения (в порядке арены —
     // WGSL запрещает ссылку на ещё не объявленный var). Без этого var,
     // впервые прочитанный ПОСЛЕ if, не попал бы в base-состояние веток.
@@ -2765,30 +2937,41 @@ pub fn wgsl_to_free_graph_impl(
             text: u.text,
         }
     })?;
-    if pends.is_empty() {
+    // Compute (SG21d): корни кан-эмиссии — сами записи; выхода-ноды нет.
+    if !compute {
+        if pends.is_empty() {
+            return Err(FreeImportError::UnsupportedConstruct {
+                line: 0,
+                text: "entry без return".into(),
+            });
+        }
+        let ret_val =
+            lower
+                .combine_pends(pends)
+                .map_err(|u| FreeImportError::UnsupportedConstruct {
+                    line: map_err_line(u.span),
+                    text: u.text,
+                })?;
+        let out_pin = SgFnPin {
+            name: "color".into(),
+            ty: result_ty.clone(),
+            default: String::new(),
+        };
+        lower.push_node(
+            SgNodeKind::FreeOutput {
+                outputs: vec![out_pin],
+            },
+            &[ret_val],
+        );
+    } else if pends
+        .iter()
+        .any(|p| p.cond.is_none())
+    {
         return Err(FreeImportError::UnsupportedConstruct {
             line: 0,
-            text: "entry без return".into(),
+            text: "compute-entry вернул значение".into(),
         });
     }
-    let ret_val =
-        lower
-            .combine_pends(pends)
-            .map_err(|u| FreeImportError::UnsupportedConstruct {
-                line: map_err_line(u.span),
-                text: u.text,
-            })?;
-    let out_pin = SgFnPin {
-        name: "color".into(),
-        ty: result_ty.clone(),
-        default: String::new(),
-    };
-    lower.push_node(
-        SgNodeKind::FreeOutput {
-            outputs: vec![out_pin],
-        },
-        &[ret_val],
-    );
 
     // 7. Ресурсы и импорты.
     let resources = collect_resources(&module, &|off| {
@@ -2812,6 +2995,10 @@ pub fn wgsl_to_free_graph_impl(
         imports.push(n.trim().trim_matches('"').to_string());
     }
 
+    // Пользовательские структуры (SG21d): дословные блоки исходника —
+    // типы собственных ресурсов экспорта (модули #import приносит сам).
+    let user_structs = harvest_structs(&lm);
+
     let mut graph = ShaderGraph {
         version: SG_VERSION,
         kind: SgKind::Free,
@@ -2824,6 +3011,13 @@ pub fn wgsl_to_free_graph_impl(
         entry_param_ty: param_ty,
         entry_result_ty: result_ty,
         imports,
+        entry_workgroup: if compute {
+            entry.workgroup_size
+        } else {
+            [0; 3]
+        },
+        entry_args,
+        structs: user_structs,
     };
     for (id, d) in lower.defaults {
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
@@ -2846,6 +3040,66 @@ pub fn wgsl_to_free_graph_impl(
     }
 
     Ok((graph, fns))
+}
+
+/// Блоки `struct Имя { … };` из строк ИСХОДНИКА (SG21d) — дословно, для
+/// экспорта типов собственных ресурсов; структуры #import-модулей не
+/// дублируются (их приносит сам импорт).
+fn harvest_structs(lm: &LineMap) -> Vec<String> {
+    let lines: Vec<&str> = lm.resolved.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let user = lm.origins.get(i).copied().flatten().is_some();
+        // SgFnOut_* — структуры кодогена fn (SG20e): переэммитит fn-эмиссия,
+        // харвест их не переносит (иначе задвоение на реимпорте).
+        let is_fn_out = lines[i]
+            .trim_start()
+            .strip_prefix("struct ")
+            .and_then(|r| r.split_whitespace().next())
+            .is_some_and(|n| n.starts_with("SgFnOut_"));
+        if user && !is_fn_out && lines[i].trim_start().starts_with("struct ") {
+            // Блок — до балансировки скобок (WGSL-структура НЕ заканчивается
+            // «;»: `struct S { … }`).
+            let start = i;
+            let mut depth = 0i32;
+            loop {
+                depth += lines[i].matches('{').count() as i32;
+                depth -= lines[i].matches('}').count() as i32;
+                if depth <= 0 || i + 1 >= lines.len() {
+                    break;
+                }
+                i += 1;
+            }
+            if depth <= 0 {
+                out.push(lines[start..=i].join("\n"));
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Путь из сегментов flatten_access: «[HOLE]» → «[{k}]», члены через точку.
+fn path_from_segments(segs: &[String]) -> String {
+    let mut path = String::new();
+    let mut hole = 0usize;
+    for (i, seg) in segs.iter().enumerate() {
+        if seg == "[HOLE]" {
+            path.push_str(&format!("[{{{hole}}}]"));
+            hole += 1;
+        } else if seg.starts_with('.') || seg.starts_with('[') && !seg.starts_with("[HOLE]") {
+            path.push_str(seg);
+        } else {
+            // корень; после дырки имя поля — через точку не нужно
+            // (поле уже в следующем сегменте «.name»)
+            if i > 0 && !path.is_empty() {
+                path.push('.');
+            }
+            path.push_str(seg);
+        }
+    }
+    path
 }
 
 /// Пины возврата пользовательской fn по сигнатуре: возврат-структура
@@ -2988,6 +3242,9 @@ fn lower_user_fn<'a>(
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
         imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
     };
     for (id, d) in lower.defaults {
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
@@ -3130,6 +3387,26 @@ fn emit_node_lines(
                 v
             }
         }
+        // Запись свободного compute-графа (SG21d): «data[i] = v» либо
+        // «textureStore(цель, coord, v)». Порты: дырки пути, последняя —
+        // значение (у текстуры: координата, значение).
+        SgNodeKind::FreeStore { path, texture } => {
+            let value = inputs
+                .last()
+                .ok_or_else(|| format!("free_source: запись {id} без значения"))?;
+            if *texture {
+                let coord = inputs
+                    .first()
+                    .ok_or_else(|| format!("free_source: textureStore {id} без координаты"))?;
+                vec![format!("{indent}textureStore({path}, {coord}, {value});")]
+            } else {
+                let mut spliced = path.clone();
+                for (i, arg) in inputs[..inputs.len() - 1].iter().enumerate() {
+                    spliced = spliced.replace(&format!("{{{i}}}"), arg);
+                }
+                vec![format!("{indent}{spliced} = {value};")]
+            }
+        }
         kind => {
             let expr = kind.expr(&inputs, 0, dom_of(kind));
             if expr.is_empty() {
@@ -3233,11 +3510,16 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
     if graph.entry.is_empty() {
         return Err("free_source: нет entry".into());
     }
+    // Compute-entry (SG21d): @workgroup_size из атрибутов исходника,
+    // builtin-параметры — в сигнатуре.
+    let is_compute = graph.entry_workgroup[0] > 0;
     let mut out = String::new();
     out.push_str(&format!(
-        "// Шейдер-граф «{}» (свободный, SG20a): {} нод, {} ресурсов.\n",
+        "// Шейдер-граф «{}» (свободный{}, SG20a): {} нод, {} ресурсов.\n",
         graph.name,
-        graph.nodes.len().saturating_sub(1), // без выходной
+        if is_compute { " compute, SG21d" } else { "" },
+        graph.nodes.len()
+            - usize::from(!is_compute), // фрагментная несёт выходную ноду
         graph.resources.len()
     ));
     for imp in &graph.imports {
@@ -3249,6 +3531,14 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
         out.push('\n');
     }
     if !graph.resources.is_empty() {
+        out.push('\n');
+    }
+    // Пользовательские структуры (SG21d): типы собственных ресурсов.
+    for s in &graph.structs {
+        out.push_str(s);
+        out.push('\n');
+    }
+    if !graph.structs.is_empty() {
         out.push('\n');
     }
     // Функции (SG20e): много-пинные — через return-структуру.
@@ -3362,28 +3652,59 @@ fn sg_fn_{}({}) -> {} {{
 ",
         );
     }
-    out.push_str(&format!(
-        "@fragment\nfn {}(in: {}) -> @location(0) {} {{\n",
-        graph.entry, graph.entry_param_ty, graph.entry_result_ty
-    ));
+    if is_compute {
+        let wg = graph.entry_workgroup;
+        let args = graph
+            .entry_args
+            .iter()
+            .map(|a| format!("{} {}: {}", a.attr, a.name, a.ty))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(
+            "@compute\n@workgroup_size({}, {}, {})\nfn {}({}) {{\n",
+            wg[0], wg[1], wg[2], graph.entry, args
+        ));
+    } else {
+        out.push_str(&format!(
+            "@fragment\nfn {}(in: {}) -> @location(0) {} {{\n",
+            graph.entry, graph.entry_param_ty, graph.entry_result_ty
+        ));
+    }
 
     // Кан-эмиссия: нода печатается, когда все её входящие рёбра готовы.
-    // Выходная нода не эмитится — её вход и есть return.
-    let output = graph
-        .nodes
-        .iter()
-        .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
-        .ok_or("free_source: нет ноды FreeOutput")?;
+    // Выходная нода не эмитится — её вход и есть return. Compute (SG21d):
+    // return-ов нет — корни достижимости сами записи и циклы (side effects).
+    let output = if is_compute {
+        None
+    } else {
+        Some(
+            graph
+                .nodes
+                .iter()
+                .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
+                .ok_or("free_source: нет ноды FreeOutput")?,
+        )
+    };
     let mut emitted: Vec<u64> = Vec::new();
-    // Достижимость от выхода: промежуточные let'ы исходника могли оставить
+    // Достижимость от корней: промежуточные let'ы исходника могли оставить
     // ноды-сироты (значение нигде не используется) — они не эмитятся.
     let mut reach: BTreeSet<u64> = BTreeSet::new();
-    let mut stack: Vec<u64> = graph
-        .edges
-        .iter()
-        .filter(|e| e.to_node == output.id)
-        .map(|e| e.from_node)
-        .collect();
+    let mut stack: Vec<u64> = match &output {
+        Some(o) => graph
+            .edges
+            .iter()
+            .filter(|e| e.to_node == o.id)
+            .map(|e| e.from_node)
+            .collect(),
+        None => graph
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(n.kind, SgNodeKind::FreeStore { .. } | SgNodeKind::Loop { .. })
+            })
+            .map(|n| n.id)
+            .collect(),
+    };
     while let Some(id) = stack.pop() {
         if reach.insert(id) {
             stack.extend(
@@ -3489,8 +3810,11 @@ fn sg_fn_{}({}) -> {} {{
         ));
     }
 
-    let ret = input_expr(graph, output, 0);
-    out.push_str(&format!("    return {ret};\n}}\n"));
+    if let Some(output) = &output {
+        let ret = input_expr(graph, output, 0);
+        out.push_str(&format!("    return {ret};\n"));
+    }
+    out.push_str("}\n");
     Ok(out)
 }
 
@@ -3775,6 +4099,62 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(src2.contains("_acc = (sg"));
         assert!(src2.contains("var sg2_acc = 0.0;") || src2.contains("_acc = 0.0;"));
         crate::shader_graph::validate_wgsl(&src2).unwrap();
+    }
+
+    /// SG21d: compute-entry — builtin-параметр gid, textureStore в
+    /// storage-текстуру, собственный uniform-буфер. Экспорт несёт
+    /// @workgroup_size и сигнатуру с @builtin; кодоген валиден naga,
+    /// реимпорт — снова compute.
+    #[test]
+    fn compute_entry_lowers_to_free_store() {
+        let src = r#"
+#import "common.wgsl"
+
+struct Flat { level: f32 }
+@group(1) @binding(0) var<uniform> opts: Flat;
+@group(1) @binding(1) var chain_out: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
+    textureStore(chain_out, vec2<i32>(gid.xy), vec4f(vec3f(opts.level), 1.0));
+}
+"#;
+        let (g, fns) = wgsl_to_free_graph(src, "flat").expect("импорт compute-графа");
+        assert_eq!(g.entry, "cs_main");
+        assert_eq!(g.entry_workgroup, [8, 8, 1]);
+        assert_eq!(g.entry_args.len(), 1);
+        assert_eq!(g.entry_args[0].name, "gid");
+        // Ресурсы: собственный uniform + storage-текстура записи.
+        assert!(g
+            .resources
+            .iter()
+            .any(|r| r.name == "opts"
+                && r.class == SgResourceClass::Uniform
+                && r.min_size == 4));
+        assert!(g.resources.iter().any(|r| r.name == "chain_out"
+            && r.class == SgResourceClass::StorageTexture));
+        // Резолв: opts — собственность графа, chain_out — движковый слот.
+        let resolved = crate::sg_runtime::resolve_resources(&g.resources)
+            .expect("реестр принимает compute-таблицу");
+        assert!(resolved.iter().any(|r| r.resource.name == "opts"
+            && r.source == crate::sg_runtime::SgResourceSource::GraphOwned));
+        assert!(resolved.iter().any(|r| r.resource.name == "chain_out"
+            && r.source == crate::sg_runtime::SgResourceSource::SgChainOut));
+        // Экспорт: compute-заголовок + запись, naga-валиден.
+        let src2 = free_source(&g, &fns).unwrap();
+        assert!(src2.contains("@compute"), "{src2}");
+        assert!(src2.contains("@workgroup_size(8, 8, 1)"), "{src2}");
+        assert!(
+            src2.contains("@builtin(global_invocation_id) gid: vec3u"),
+            "{src2}"
+        );
+        assert!(src2.contains("textureStore(chain_out,"), "{src2}");
+        assert!(src2.contains("opts.level"), "{src2}");
+        crate::shader_graph::validate_wgsl(&src2).unwrap();
+        // Реимпорт экспорта — снова compute с той же формой.
+        let (g2, _) = wgsl_to_free_graph(&src2, "flat").unwrap();
+        assert_eq!(g2.entry_workgroup, [8, 8, 1]);
+        assert_eq!(g2.entry_args.len(), 1);
     }
 
     /// Регрессия SG21c: условное накопление с НЕнулевым аккумулятором до

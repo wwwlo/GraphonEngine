@@ -71,7 +71,8 @@ name: "Демо: текстура, полосы roughness, пульс свече
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(),
+        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        structs: Vec::new(),
     }
 }
 
@@ -92,7 +93,8 @@ name: "Демо-стекло: холодный tint".into(),
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(),
+        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        structs: Vec::new(),
     }
 }
 
@@ -130,7 +132,8 @@ name: "Демо-пост: пульс яркости".into(),
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(),
+        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        structs: Vec::new(),
     }
 }
 
@@ -259,7 +262,8 @@ fn demo_toon() -> ShaderGraph {
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(),
+        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        structs: Vec::new(),
     }
 }
 
@@ -290,7 +294,8 @@ fn demo_compute() -> ShaderGraph {
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(),
+        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        structs: Vec::new(),
     }
 }
 

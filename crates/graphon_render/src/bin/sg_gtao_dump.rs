@@ -152,7 +152,8 @@ impl Gb {
             entry: String::new(),
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
-            imports: Vec::new(),
+            imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        structs: Vec::new(),
         }
     }
 }

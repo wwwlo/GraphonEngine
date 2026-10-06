@@ -1701,6 +1701,9 @@ impl BlockParse {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
             nodes: nodes
                 .into_iter()
                 .map(|(id, kind, _ports)| crate::shader_graph::SgNode {
@@ -1990,6 +1993,9 @@ impl BlockParse {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
             nodes: nodes
                 .iter()
                 .map(|(id, kind, _)| {
@@ -3841,6 +3847,9 @@ impl BlockParse {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
             nodes: nodes
                 .into_iter()
                 .map(|(id, kind, _ports)| crate::shader_graph::SgNode {
@@ -3915,6 +3924,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
@@ -4070,6 +4082,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Post);
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4133,6 +4148,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Compute);
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4304,6 +4322,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
         }
     }
 
@@ -4410,6 +4431,9 @@ mod tests {
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+        structs: Vec::new(),
         };
         let mut map = FnMap(std::collections::HashMap::new());
         map.0.insert(

@@ -1045,8 +1045,14 @@ fn fnv1a(data: &str) -> u64 {
 pub struct SgFreeLightPass {
     /// Хэш кодогена: правки графа перекомпилируют пасс.
     hash: u64,
+    /// Хэш значений собственных буферов (SG21d): смена = upload без
+    /// перекомпиляции пайплайна.
+    values_hash: u64,
     pub pipeline: RenderPipeline,
     groups: [BindGroup; 2],
+    /// Граф-собственные буферы (SG21d) — держатель живости биндингов.
+    #[allow(dead_code)]
+    owned: Vec<Buffer>,
 }
 
 impl SgFreeLightPass {
@@ -1058,6 +1064,18 @@ impl SgFreeLightPass {
             &self.groups[1]
         }
     }
+}
+
+/// Рантайм свободного compute-графа (SG21d): пайплайн + группа 1 шага
+/// (chain_out → view цепочки/ssao) + собственные буферы.
+pub struct SgFreeComputePass {
+    hash: u64,
+    values_hash: u64,
+    pub pipeline: ComputePipeline,
+    pub workgroup: [u32; 3],
+    pub group1: BindGroup,
+    /// Граф-собственные буферы (имя → буфер) — живость биндингов + upload.
+    owned: Vec<(String, Buffer)>,
 }
 
 pub struct FrameResources {
@@ -1144,6 +1162,8 @@ pub struct FrameResources {
     /// Универсальный пасс (SG21c): свободный граф-замена deferred light.
     /// None — встроенный (нет графа, реестр не сошёлся, компиляция упала).
     pub sg_free_light: Option<SgFreeLightPass>,
+    /// Свободные compute-графы (SG21d): стек SG15-стиля, по шагу на граф.
+    pub sg_free_compute: Vec<SgFreeComputePass>,
     pub sky_pipeline: RenderPipeline,
     pub composite_pipeline: RenderPipeline,
     pub blit_pipeline: RenderPipeline,
@@ -1812,6 +1832,7 @@ impl FrameResources {
             grid_vertex_capacity,
             light_pipeline,
             sg_free_light: None,
+            sg_free_compute: Vec::new(),
             sky_pipeline,
             composite_pipeline,
             bloom_down0_pipeline,
@@ -6837,7 +6858,8 @@ impl FrameResources {
     pub fn ensure_free_light(
         &mut self,
         device: &Device,
-        free: Option<&crate::snapshot::FreeLightSnapshot>,
+        queue: &Queue,
+        free: Option<&crate::snapshot::FreeGraphSnapshot>,
     ) {
         let Some(free) = free else {
             self.sg_free_light = None;
@@ -6853,10 +6875,21 @@ impl FrameResources {
             }
         };
         let hash = crate::hash::fnv1a(src.as_bytes());
+        // Хэш значений собственных буферов (SG21d): смена = upload без
+        // перекомпиляции.
+        let values_hash = {
+            let mut t = String::new();
+            for r in &free.graph.resources {
+                for v in &r.values {
+                    t.push_str(&format!("{}:{:x}\n", r.name, v.to_bits()));
+                }
+            }
+            crate::hash::fnv1a(t.as_bytes())
+        };
         if self
             .sg_free_light
             .as_ref()
-            .is_some_and(|p| p.hash == hash)
+            .is_some_and(|p| p.hash == hash && p.values_hash == values_hash)
         {
             return;
         }
@@ -6873,6 +6906,15 @@ impl FrameResources {
         let max_group = free.graph.resources.iter().map(|r| r.group).max().unwrap_or(0);
         if max_group > 1 {
             log::error!("free light: группы до {max_group} — фуллскрин-хелпер биндит 0 и 1");
+            self.sg_free_light = None;
+            return;
+        }
+        // chain_out — цель compute-записи (SG21d), фрагменту не биндится.
+        if resolved
+            .iter()
+            .any(|r| r.source == crate::sg_runtime::SgResourceSource::SgChainOut)
+        {
+            log::error!("free light: chain_out — ресурс compute-графа, не фрагментного");
             self.sg_free_light = None;
             return;
         }
@@ -6893,6 +6935,22 @@ impl FrameResources {
                 return;
             }
         }
+        // Граф-собственные буферы (SG21d): пасс владеет, наполняет values.
+        let owned: Vec<(String, Buffer)> = resolved
+            .iter()
+            .filter(|r| r.source == crate::sg_runtime::SgResourceSource::GraphOwned)
+            .map(|r| {
+                (
+                    r.resource.name.clone(),
+                    device.create_buffer(&BufferDescriptor {
+                        label: Some(&format!("sg owned {}", r.resource.name)),
+                        size: r.resource.min_size.max(4),
+                        usage: Self::owned_buffer_usage(r.resource.class),
+                        mapped_at_creation: false,
+                    }),
+                )
+            })
+            .collect();
         // Группа 1 — лейаут из таблицы (SG21a); пустой граф frame-класса
         // получает пустой лейаут (fullscreen_draw всегда биндит слот 1).
         let higher: Vec<crate::shader_graph::SgResource> = free
@@ -6953,17 +7011,33 @@ impl FrameResources {
             let entries: Vec<BindGroupEntry> = resolved
                 .iter()
                 .filter(|r| r.resource.group == 1)
-                .map(|r| BindGroupEntry {
-                    binding: r.resource.binding,
-                    resource: Self::free_bindable(
-                        r.source,
-                        &self.rt,
-                        hist,
-                        &self.shadow_atlas_view,
-                        &self.point_shadow_atlas_view,
-                        &self.linear_sampler,
-                        &self.comparison_sampler,
-                    ),
+                .map(|r| {
+                    let resource = match r.source {
+                        crate::sg_runtime::SgResourceSource::GraphOwned => {
+                            let (_, buf) = owned
+                                .iter()
+                                .find(|(n, _)| *n == r.resource.name)
+                                .expect("собственный буфер создан выше");
+                            BindingResource::Buffer(BufferBinding {
+                                buffer: buf,
+                                offset: 0,
+                                size: BufferSize::new(r.resource.min_size.max(4)),
+                            })
+                        }
+                        src => Self::free_bindable(
+                            src,
+                            &self.rt,
+                            hist,
+                            &self.shadow_atlas_view,
+                            &self.point_shadow_atlas_view,
+                            &self.linear_sampler,
+                            &self.comparison_sampler,
+                        ),
+                    };
+                    BindGroupEntry {
+                        binding: r.resource.binding,
+                        resource,
+                    }
                 })
                 .collect();
             device.create_bind_group(&BindGroupDescriptor {
@@ -6981,8 +7055,25 @@ impl FrameResources {
             free.graph.nodes.len(),
             free.graph.resources.len()
         );
+        // Значения собственных буферов (SG21d): смена хэша — upload.
+        if self.sg_free_light.as_ref().map(|p| p.values_hash) != Some(values_hash) {
+            for (name, buf) in &owned {
+                let values = resolved
+                    .iter()
+                    .find(|r| {
+                        r.source == crate::sg_runtime::SgResourceSource::GraphOwned
+                            && r.resource.name == *name
+                    })
+                    .map(|r| r.resource.values.as_slice())
+                    .unwrap_or(&[]);
+                let bytes = Self::pack_owned_values(values, buf.size());
+                queue.write_buffer(buf, 0, &bytes);
+            }
+        }
         self.sg_free_light = Some(SgFreeLightPass {
             hash,
+            values_hash,
+            owned: owned.into_iter().map(|(_, b)| b).collect(),
             pipeline,
             groups,
         });
@@ -6990,6 +7081,206 @@ impl FrameResources {
 
     /// Аддитивный блендинг накопителя света (встроенный и свободный пассы
     /// пишут LightBuffer одинаково — приёмка A/B).
+    /// Свободные compute-графы (SG21d) в стеке SG15-стиля: шаг i пишет
+    /// chain[i%2], последний — rt.ssao. Несошедшийся шаг убирает весь
+    /// стек (откат на шаблонный/built-in GTAO) с ошибкой в логе.
+    pub fn ensure_free_compute(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        free: &[crate::snapshot::FreeGraphSnapshot],
+    ) {
+        // Быстрый путь: состав и код стека не менялись.
+        if self.sg_free_compute.len() == free.len()
+            && free.iter().zip(self.sg_free_compute.iter()).all(|(f, p)| {
+                free_source(&f.graph, &f.fns)
+                    .map(|s| crate::hash::fnv1a(s.as_bytes()) == p.hash)
+                    .unwrap_or(false)
+                    && Self::free_values_hash(&f.graph) == p.values_hash
+            })
+        {
+            return;
+        }
+        self.sg_free_compute = Vec::new();
+        let last = free.len().saturating_sub(1);
+        let mut out: Vec<SgFreeComputePass> = Vec::new();
+        for (i, fc) in free.iter().enumerate() {
+            let is_last = i == last;
+            let workgroup = fc.graph.entry_workgroup;
+            if workgroup == [0, 0, 0] {
+                log::error!("free compute[{i}]: {:?} — не compute-entry", fc.graph.entry);
+                self.sg_free_compute = Vec::new();
+                return;
+            }
+            let src = match free_source(&fc.graph, &fc.fns) {
+                Ok(src) => src,
+                Err(reason) => {
+                    log::error!("free compute[{i}]: кодоген не сошёлся: {reason}");
+                    return;
+                }
+            };
+            let hash = crate::hash::fnv1a(src.as_bytes());
+            let values_hash = Self::free_values_hash(&fc.graph);
+            let resolved = match crate::sg_runtime::resolve_resources(&fc.graph.resources) {
+                Ok(r) => r,
+                Err(reason) => {
+                    log::error!("free compute[{i}]: {reason}");
+                    return;
+                }
+            };
+            // Группа 0 — покрытие слотами bgl_frame_compute (frame из #import
+            // + собственные буферы графа там запрещены, как у фрагмента).
+            for r in resolved.iter().filter(|r| r.resource.group == 0) {
+                let covered = bgl_specs::bgl_frame_compute_entries()
+                    .iter()
+                    .find(|e| e.binding == r.resource.binding)
+                    .is_some_and(|e| Self::frame_slot_accepts(e, r.resource.class));
+                if !covered {
+                    log::error!(
+                        "free compute[{i}]: группа 0 @{} ({:?}) не покрывается bgl_frame_compute",
+                        r.resource.binding,
+                        r.resource.name
+                    );
+                    return;
+                }
+            }
+            // Собственные буферы графа (SG21d).
+            let owned: Vec<(String, Buffer)> = resolved
+                .iter()
+                .filter(|r| r.source == crate::sg_runtime::SgResourceSource::GraphOwned)
+                .map(|r| {
+                    (
+                        r.resource.name.clone(),
+                        device.create_buffer(&BufferDescriptor {
+                            label: Some(&format!("sg owned {}", r.resource.name)),
+                            size: r.resource.min_size.max(4),
+                            usage: Self::owned_buffer_usage(r.resource.class),
+                            mapped_at_creation: false,
+                        }),
+                    )
+                })
+                .collect();
+            // Группа 1: chain_out — цель записи шага (chain[p] или ssao).
+            let higher: Vec<crate::shader_graph::SgResource> = fc
+                .graph
+                .resources
+                .iter()
+                .filter(|r| r.group == 1)
+                .cloned()
+                .collect();
+            let mut bgl_cache = crate::sg_runtime::SgBglCache::new();
+            let bgls = bgl_cache.bgl_map(device, &higher, wgpu::ShaderStages::COMPUTE);
+            let group1_layout = bgls.get(&1).cloned().unwrap_or_else(|| {
+                device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: Some("sg free compute (пустая группа 1)"),
+                    entries: &[],
+                })
+            });
+            let parity = i % 2;
+            let module = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(&format!("sg free compute {i}")),
+                source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolve_imports(&src))),
+            });
+            let slots = [Some(&self.bgl_frame_compute), Some(&group1_layout)];
+            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(&format!("sg free compute {i}")),
+                layout: Some(&pipeline_layout(device, &slots)),
+                module: &module,
+                entry_point: Some(&fc.graph.entry),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            if let Some(e) = captured_validation_error(device, guard) {
+                log::error!("free compute[{i}]: пайплайн не собрался: {e}");
+                return;
+            }
+            let group1 = {
+                let entries: Vec<BindGroupEntry> = resolved
+                    .iter()
+                    .filter(|r| r.resource.group == 1)
+                    .map(|r| {
+                        let resource = match r.source {
+                            crate::sg_runtime::SgResourceSource::SgChainOut => BindingResource::TextureView(
+                                if is_last {
+                                    &self.rt.ssao
+                                } else {
+                                    &self.rt.sg_chain[parity]
+                                },
+                            ),
+                            crate::sg_runtime::SgResourceSource::GraphOwned => {
+                                let (_, buf) = owned
+                                    .iter()
+                                    .find(|(n, _)| *n == r.resource.name)
+                                    .expect("собственный буфер создан выше");
+                                BindingResource::Buffer(BufferBinding {
+                                    buffer: buf,
+                                    offset: 0,
+                                    size: BufferSize::new(r.resource.min_size.max(4)),
+                                })
+                            }
+                            src => Self::free_bindable(
+                                src,
+                                &self.rt,
+                                &self.rt.shadow_hist_a,
+                                &self.shadow_atlas_view,
+                                &self.point_shadow_atlas_view,
+                                &self.linear_sampler,
+                                &self.comparison_sampler,
+                            ),
+                        };
+                        BindGroupEntry {
+                            binding: r.resource.binding,
+                            resource,
+                        }
+                    })
+                    .collect();
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some(&format!("sg free compute {i} group")),
+                    layout: &group1_layout,
+                    entries: &entries,
+                })
+            };
+            log::info!(
+                "free compute[{i}]: пайплайн собран ({:?}, workgroup {workgroup:?})",
+                fc.graph.entry
+            );
+            out.push(SgFreeComputePass {
+                hash,
+                values_hash,
+                pipeline,
+                workgroup,
+                group1,
+                owned,
+            });
+        }
+        // Значения собственных буферов (SG21d): стек собран заново —
+        // заливаем все values.
+        for (i, pass) in out.iter().enumerate() {
+            for r in &free[i].graph.resources {
+                if r.values.is_empty() {
+                    continue;
+                }
+                if let Some((_, buf)) = pass.owned.iter().find(|(n, _)| *n == r.name) {
+                    let bytes = Self::pack_owned_values(&r.values, buf.size());
+                    queue.write_buffer(buf, 0, &bytes);
+                }
+            }
+        }
+        self.sg_free_compute = out;
+    }
+
+    /// Хэш значений собственных буферов графа (SG21d).
+    fn free_values_hash(graph: &ShaderGraph) -> u64 {
+        let mut t = String::new();
+        for r in &graph.resources {
+            for v in &r.values {
+                t.push_str(&format!("{}:{:x}\n", r.name, v.to_bits()));
+            }
+        }
+        crate::hash::fnv1a(t.as_bytes())
+    }
+
     fn light_blend() -> BlendState {
         BlendState {
             color: BlendComponent {
@@ -7027,6 +7318,18 @@ impl FrameResources {
         )
     }
 
+    /// Usage собственного буфера по классу (SG21d); COPY_DST — под upload
+    /// значений из инспектора.
+    fn owned_buffer_usage(class: crate::shader_graph::SgResourceClass) -> wgpu::BufferUsages {
+        use crate::shader_graph::SgResourceClass as C;
+        let base = wgpu::BufferUsages::COPY_DST;
+        match class {
+            C::Uniform => base | wgpu::BufferUsages::UNIFORM,
+            C::StorageRead | C::StorageRw => base | wgpu::BufferUsages::STORAGE,
+            _ => base | wgpu::BufferUsages::UNIFORM,
+        }
+    }
+
     /// Фактический bindable движкового ресурса для бинд-группы 1.
     /// Буферные источники (frame/огни/кластеры) сюда не попадают — они
     /// в движковой frame-группе 0.
@@ -7054,7 +7357,22 @@ impl FrameResources {
             S::FrameUniform | S::PointLights | S::LightClusters => {
                 unreachable!("буферные слоты живут в группе 0")
             }
+            S::GraphOwned | S::SgChainOut => {
+                unreachable!("собственные буферы и chain_out разбирает вызывающий")
+            }
         }
+    }
+
+    /// Значения собственного буфера в байты (f32 LE, хвост — нули).
+    fn pack_owned_values(values: &[f32], size: u64) -> Vec<u8> {
+        let mut bytes = vec![0u8; size as usize];
+        for (i, v) in values.iter().enumerate() {
+            let o = i * 4;
+            if o + 4 <= bytes.len() {
+                bytes[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        bytes
     }
 
     fn compile_surface_variant(

@@ -5,6 +5,8 @@
 //! и пишет chain[p]; последний шаг пишет сразу rt.ssao — потребители AO
 //! (deferred_light, композит mode 3, gi_apply) не меняются. Хотя бы один
 //! битый вариант — весь стек заменяется built-in GTAO (без AO света нет).
+//! SG21d: свободные compute-графы (snapshot.free_compute) вытесняют
+//! шаблонный стек целиком — те же цепочка и dispatch, свои ресурсы/entry.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,6 +17,36 @@ const WORKGROUP: u32 = 8;
 static FALLBACK_WARNED: AtomicBool = AtomicBool::new(false);
 
 pub fn run(ctx: &mut FrameContext) {
+    // Свободный стек (SG21d): пайплайны собраны ensure_free_compute; битый
+    // шаг там выпадает весь (пустой вектор = откат ниже).
+    if !ctx.snapshot.free_compute.is_empty() {
+        let steps: Vec<wgpu::ComputePipeline> = ctx
+            .resources
+            .sg_free_compute
+            .iter()
+            .map(|p| p.pipeline.clone())
+            .collect();
+        if steps.len() == ctx.snapshot.free_compute.len() {
+            let (w, h) = ctx.target_size;
+            for (i, pipeline) in steps.iter().enumerate() {
+                let (group1, wg) = {
+                    let p = &ctx.resources.sg_free_compute[i];
+                    (p.group1.clone(), p.workgroup)
+                };
+                let (gw, gh) = (w.div_ceil(wg[0].max(1)), h.div_ceil(wg[1].max(1)));
+                ctx.note_pass(format!("sg free compute {i}"));
+                let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("sg free compute stack"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+                pass.set_bind_group(1, &group1, &[]);
+                pass.dispatch_workgroups(gw, gh, 1);
+            }
+            return;
+        }
+    }
     if ctx.snapshot.compute_graphs.is_empty() {
         crate::passes::gtao::run(ctx);
         return;

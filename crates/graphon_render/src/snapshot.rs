@@ -355,16 +355,20 @@ pub struct RenderSnapshot {
     /// считает кодоген свободного графа (приёмка — light.wgsl, A/B ≡
     /// встроенному в смоке sg_smoke). Не сошёлся с реестром — пасс
     /// откатывается на встроенный с ошибкой в логе.
-    pub free_light: Option<FreeLightSnapshot>,
+    pub free_light: Option<FreeGraphSnapshot>,
+    /// Свободные compute-графы кадра (SG21d): стек в SG15-стиле — шаг i
+    /// пишет chain[i%2] (последний — rt.ssao); непустой стек вытесняет
+    /// шаблонный compute-стек и built-in GTAO.
+    pub free_compute: Vec<FreeGraphSnapshot>,
     /// Кастомные параметры кадра (42a/42b): layout + дефолты обоих наборов
     /// для буферов блоков и смещений нод «Параметры поверхности/материала».
     pub custom_params: SgCustomParamsFrame,
 }
 
-/// Свободный light-граф кадра (SG21c): граф + тела его функций
-/// (FunctionCall резолвится по ним, мимо общей библиотеки .gsf).
+/// Свободный граф кадра (SG21c/d): граф + тела его функций (FunctionCall
+/// резолвится по ним, мимо общей библиотеки .gsf).
 #[derive(Clone, Debug)]
-pub struct FreeLightSnapshot {
+pub struct FreeGraphSnapshot {
     pub graph: ShaderGraph,
     pub fns: Vec<ShaderGraph>,
 }
