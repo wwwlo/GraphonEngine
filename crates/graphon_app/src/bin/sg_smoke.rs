@@ -117,7 +117,14 @@ fn main() {
         // ветки по умолчанию: если с графом плита рисуется, сломана именно
         // default-ветка, а не диапазоны/секции).
         if std::env::var("GRAPHON_SG_SURF").as_deref() == Ok("1") {
-            if let Ok(uid) = world.load_shader_graph("shader_graphs/demo.gsg") {
+            // SURFVAL (42c): поверхностям — demo_params (граф с wipe),
+            // чтобы per-surface значения были видны цветом половин.
+            let surf_graph = if std::env::var("GRAPHON_SG_SURFVAL").as_deref() == Ok("1") {
+                "shader_graphs/demo_params.gsg"
+            } else {
+                "shader_graphs/demo.gsg"
+            };
+            if let Ok(uid) = world.load_shader_graph(surf_graph) {
                 red.shader = uid;
                 blue.shader = uid;
             }
@@ -147,6 +154,20 @@ fn main() {
                 ]
                 .into_iter()
                 .collect()
+                },
+                // Per-surface значения (42c): GRAPHON_SG_SURFVAL=1 — wipe
+                // левой/правой половины 0.9/0.3 (смок различимости половин).
+                surface_params: if std::env::var("GRAPHON_SG_SURFVAL").as_deref() == Ok("1")
+                    && !single
+                {
+                    [
+                        (0, [("wipe".to_string(), 0.9f32)].into_iter().collect()),
+                        (1, [("wipe".to_string(), 0.3f32)].into_iter().collect()),
+                    ]
+                    .into_iter()
+                    .collect()
+                } else {
+                    Default::default()
                 },
             },
             physics: None,
@@ -322,6 +343,32 @@ fn main() {
                 best > 60,
                 "{what} нет — вариант с кастомными параметрами сфолбэкал"
             );
+            // 42c: per-surface значения — GRAPHON_SG_SURFVAL=1 (с SECTIONS=1
+            // SURF=1 SOLO=1: в полной сцене плита в центре перекрыта сферой).
+            // Половины плиты с wipe 0.9/0.3 дают два разных красных кластера
+            // (sRGB R ≈ 243 и ≈ 147).
+            if std::env::var("GRAPHON_SG_SURFVAL").as_deref() == Ok("1")
+                && std::env::var("GRAPHON_SG_SOLO").as_deref() == Ok("1")
+            {
+                let mut bright = 0usize;
+                let mut dim = 0usize;
+                for px in data.chunks_exact(4) {
+                    let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+                    if r - g.max(b) > 60 {
+                        if r > 200 {
+                            bright += 1;
+                        }
+                        if (120..190).contains(&r) {
+                            dim += 1;
+                        }
+                    }
+                }
+                log::info!("surfaces значения: ярких {bright}, тусклых {dim}");
+                assert!(
+                    bright > 30 && dim > 30,
+                    "двух красных кластеров нет — surface_params не доехали до буфера"
+                );
+            }
         }
     }
     drop(data);

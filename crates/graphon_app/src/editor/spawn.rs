@@ -290,6 +290,7 @@ impl EditorSession {
                 transparent: source_material.is_some_and(|mi| mi.transparent),
                 cast_shadows: true,
                 surface_mats,
+                surface_params: std::collections::BTreeMap::new(),
             },
             // Спавн без физики: включается в «Параметрах».
             physics: None,

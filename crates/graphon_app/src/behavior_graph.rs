@@ -2129,6 +2129,7 @@ mod tests {
                 transparent: false,
                 cast_shadows: true,
                 surface_mats: std::collections::BTreeMap::new(),
+                surface_params: std::collections::BTreeMap::new(),
             },
         });
         (world, id)
@@ -2348,6 +2349,7 @@ mod tests {
                 transparent: false,
                 cast_shadows: true,
                 surface_mats: std::collections::BTreeMap::new(),
+                surface_params: std::collections::BTreeMap::new(),
             },
         });
         let char_m = crate::world::trs(glam::vec3(0.0, 3.0, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
@@ -2369,6 +2371,7 @@ mod tests {
                 transparent: false,
                 cast_shadows: true,
                 surface_mats: std::collections::BTreeMap::new(),
+                surface_params: std::collections::BTreeMap::new(),
             },
         });
         world.start_play();
@@ -2731,6 +2734,7 @@ mod tests {
                 transparent: false,
                 cast_shadows: true,
                 surface_mats: std::collections::BTreeMap::new(),
+                surface_params: std::collections::BTreeMap::new(),
             },
         });
         let mut g = BehaviorGraph::new("кара");

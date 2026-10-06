@@ -1351,6 +1351,7 @@ mod tests {
                 shader: Some(gsg_path),
                 ..Default::default()
             },
+            params: Default::default(),
         });
         let world = World::from_scene(&scene);
         let object_uid = world.instances[1].instance.material.shader;

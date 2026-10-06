@@ -442,6 +442,16 @@ impl SgCustomParams {
         self.block_rows_of(surface) as u64 * 16
     }
 
+    /// Упаковка значения в слово блока (зеркало биткастов шейдера):
+    /// f32 — биты, i32/u32 — усечение (Rust-каст сатурацией).
+    pub fn pack_custom_value(kind: SgCustomKind, value: f32) -> u32 {
+        match kind {
+            SgCustomKind::F32 => value.to_bits(),
+            SgCustomKind::I32 => (value as i32) as u32,
+            SgCustomKind::U32 => value as u32,
+        }
+    }
+
     /// Хэш layout'а (FNV-1a): подмешивается в хэш варианта — смена layout
     /// перекомпилирует варианты, не трогая ключ их регистрации
     /// (uid + стат-хэш), чтобы поиск варианта инстансом сходился.

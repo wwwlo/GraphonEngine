@@ -178,17 +178,25 @@ impl World {
         // Материалы-инстансы (SG17b): material.shader может быть .gsm —
         // резолвим цепочку до корневого графа, мердж поверх — оверрайды
         // сущности.
-        let surface_entries = self.sg_frame_entries(
-            self.instances
-                .iter()
-                .filter(|o| o.enabled)
-                .filter_map(|o| {
-                    let (uid, params) =
-                        self.effective_material(o.instance.material.shader, &o.instance.sg_params);
-                    (uid != 0 && self.graph_applies(uid, o.instance.transparent))
-                        .then(|| (uid, params))
-                }),
-        );
+        // Кандидаты на варианты кадра: материалы объектов И материалов
+        // поверхностей (42c-фикс: секции с SG-материалом оставались без
+        // варианта — вариант не собирался, секция исчезала из кадра).
+        let mut graph_reqs: Vec<(u64, BTreeMap<String, SgParamValue>)> = Vec::new();
+        for o in self.instances.iter().filter(|o| o.enabled) {
+            let (uid, params) =
+                self.effective_material(o.instance.material.shader, &o.instance.sg_params);
+            if uid != 0 && self.graph_applies(uid, o.instance.transparent) {
+                graph_reqs.push((uid, params));
+            }
+            for sm in o.instance.surface_mats.values() {
+                let transparent = o.instance.transparent || sm.transparent;
+                let (uid, params) = self.effective_material(sm.material.shader, &sm.sg_params);
+                if uid != 0 && self.graph_applies(uid, transparent) {
+                    graph_reqs.push((uid, params));
+                }
+            }
+        }
+        let surface_entries = self.sg_frame_entries(graph_reqs.into_iter());
         let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
             (*uid, self.post_sg_params.get(uid).cloned().unwrap_or_default())
         }));
@@ -228,6 +236,11 @@ impl World {
         // 24c): выключенные не попадают в кадр вовсе. skin_bases параллелен
         // исходному instances — индекс i честный до фильтра.
         let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
+        // Значения кастомных параметров поверхностей (42c): по снапшоту —
+        // дефолты layout'а + оверрайды surface_params объекта (секции дают
+        // разные наборы). Упаковка — по типу слова (зеркало шейдера).
+        let custom_frame = self.custom_params_frame();
+        let mut surface_values: Vec<u32> = Vec::new();
         for (i, o) in self.instances.iter().enumerate().filter(|(_, o)| o.enabled) {
             let mut object_material = o.instance.material;
             resolve_shader(&mut object_material, &o.instance.sg_params, o.instance.transparent);
@@ -245,6 +258,18 @@ impl World {
                     section,
                     sectioned,
                 });
+                let overrides = o.instance.surface_params.get(&section);
+                for (w, p) in custom_frame.layout.surface.iter().enumerate() {
+                    let value = overrides
+                        .and_then(|m| m.get(&p.name))
+                        .copied()
+                        .unwrap_or(custom_frame.surface_defaults[w]);
+                    surface_values.push(
+                        graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                            p.kind, value,
+                        ),
+                    );
+                }
             };
             if !sectioned {
                 push(object_material, o.instance.transparent, o.instance.cast_shadows, 0, false);
@@ -350,8 +375,12 @@ impl World {
             compute_graphs: compute_entries,
             fn_graphs: fn_entries,
             // Кастомные параметры кадра (42a/42b): layout + дефолты обоих
-            // наборов — буферы блоков и смещения нод кодогена.
-            custom_params: self.custom_params_frame(),
+            // наборов — буферы блоков и смещения нод кодогена; 42c —
+            // значения поверхностей по снапшотам.
+            custom_params: graphon_render::snapshot::SgCustomParamsFrame {
+                surface_values,
+                ..custom_frame
+            },
         }
     }
 }

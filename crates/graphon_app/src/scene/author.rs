@@ -61,6 +61,14 @@ impl SceneData {
                                 )
                             })
                             .collect(),
+                        // Кастомные параметры поверхностей (42c): индекс →
+                        // имя → значение (только переопределённые).
+                        surface_params: o
+                            .surfaces
+                            .iter()
+                            .filter(|s| !s.params.is_empty())
+                            .map(|s| (s.index, s.params.clone()))
+                            .collect(),
                     },
                     o.physics.map(physics_to_body),
                     o.enabled,
@@ -588,14 +596,25 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
     let (pos, rot, scale) = decompose_trs(local);
     let m = o.instance.material;
     // Поверхности (41b): оверрайды → авторский вид; имя поверхности — из
-    // ассета меша (SURF), без списка — surface_N.
+    // ассета меша (SURF), без списка — surface_N. 42c: объединение с
+    // поверхностями, у которых есть только кастомные параметры (суррогат
+    // с пустым материалом).
     let asset = world.meshes.asset(o.instance.mesh);
-    let surfaces = o
-        .instance
-        .surface_mats
+    let mut surface_indices: Vec<u32> = o.instance.surface_mats.keys().copied().collect();
+    for i in o.instance.surface_params.keys() {
+        if !surface_indices.contains(i) {
+            surface_indices.push(*i);
+        }
+    }
+    surface_indices.sort_unstable();
+    let surfaces = surface_indices
         .iter()
-        .map(|(i, sm)| {
-            let mm = sm.material;
+        .map(|i| {
+            let sm = o.instance.surface_mats.get(i);
+            let mm = sm
+                .map(|s| s.material)
+                .unwrap_or_else(graphon_render::snapshot::MaterialSnapshot::default);
+            let sg_params = sm.map(|s| s.sg_params.clone()).unwrap_or_default();
             SceneSurface {
                 index: *i,
                 name: asset
@@ -621,8 +640,14 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                     } else {
                         world.assets.path_of(mm.shader).map(str::to_string)
                     },
-                    sg_params: sm.sg_params.clone(),
+                    sg_params,
                 },
+                params: o
+                    .instance
+                    .surface_params
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_default(),
             }
         })
         .collect();

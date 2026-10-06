@@ -43,11 +43,14 @@ pub enum DebugCategory {
     /// Пространства (этап 34f, аналог Transform Space UNIGINE): позиция
     /// в разных системах координат + тангент-базис.
     Spaces,
+    /// Сегментация (42c): объекты/классы/материалы по id инстанса —
+    /// различимость дро-путей, секций и материалов одним взглядом.
+    Segmentation,
 }
 
 impl DebugCategory {
     /// Порядок обхода клавишей `B`.
-    pub const ALL: [DebugCategory; 9] = [
+    pub const ALL: [DebugCategory; 10] = [
         DebugCategory::Frame,
         DebugCategory::Geometry,
         DebugCategory::Shadows,
@@ -57,6 +60,7 @@ impl DebugCategory {
         DebugCategory::Perf,
         DebugCategory::Material,
         DebugCategory::Spaces,
+        DebugCategory::Segmentation,
     ];
 
     /// Короткое русское имя для заголовка окна.
@@ -71,6 +75,7 @@ impl DebugCategory {
             DebugCategory::Perf => "Производительность",
             DebugCategory::Material => "Материал",
             DebugCategory::Spaces => "Пространства",
+            DebugCategory::Segmentation => "Сегментация",
         }
     }
 
@@ -86,6 +91,7 @@ impl DebugCategory {
             DebugCategory::Perf => "perf",
             DebugCategory::Material => "material",
             DebugCategory::Spaces => "spaces",
+            DebugCategory::Segmentation => "segmentation",
         }
     }
 
@@ -140,6 +146,11 @@ impl DebugCategory {
                 DebugView::PosView,
                 DebugView::PosAbsWorld,
                 DebugView::TangentBasis,
+            ],
+            DebugCategory::Segmentation => &[
+                DebugView::SegObjects,
+                DebugView::SegClasses,
+                DebugView::SegMaterials,
             ],
         }
     }
@@ -239,11 +250,21 @@ pub enum DebugView {
     /// Тангент-базис целиком: канал = выравнивание оси по мировой
     /// диагонали (экранный котангент-базис SG7b, override).
     TangentBasis,
+    // --- Сегментация (mode 39–41, 42c) ---
+    /// Каждый инстанс — свой цвет (палитра по id): различимость дро-путей
+    /// и секций (41c) одним взглядом.
+    SegObjects,
+    /// Класс инстанса: прозрачный/скин/шейдер-граф/без теней — по флагам
+    /// записи Object.
+    SegClasses,
+    /// Материал: палитра по (слой текстуры, SG-флаг, шероховатость) —
+    /// разные материалы различимы даже с равным альбедо.
+    SegMaterials,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 39] = [
+    pub const ALL: [DebugView; 42] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -292,6 +313,10 @@ impl DebugView {
         DebugView::PosView,
         DebugView::PosAbsWorld,
         DebugView::TangentBasis,
+        // Сегментация
+        DebugView::SegObjects,
+        DebugView::SegClasses,
+        DebugView::SegMaterials,
     ];
 
     /// Группа режима.
@@ -333,6 +358,9 @@ impl DebugView {
             | DebugView::PosView
             | DebugView::PosAbsWorld
             | DebugView::TangentBasis => DebugCategory::Spaces,
+            DebugView::SegObjects | DebugView::SegClasses | DebugView::SegMaterials => {
+                DebugCategory::Segmentation
+            }
         }
     }
 
@@ -379,6 +407,9 @@ impl DebugView {
             DebugView::PosView => 36,
             DebugView::PosAbsWorld => 37,
             DebugView::TangentBasis => 38,
+            DebugView::SegObjects => 39,
+            DebugView::SegClasses => 40,
+            DebugView::SegMaterials => 41,
         }
     }
 
@@ -424,6 +455,9 @@ impl DebugView {
             DebugView::PosView => "позиция (View, fract)",
             DebugView::PosAbsWorld => "позиция (Absolute World, fract)",
             DebugView::TangentBasis => "тангент-базис (TBN)",
+            DebugView::SegObjects => "сегментация: объекты",
+            DebugView::SegClasses => "сегментация: классы",
+            DebugView::SegMaterials => "сегментация: материалы",
         }
     }
 
@@ -521,6 +555,9 @@ impl DebugView {
             DebugView::PosView => "pos_view",
             DebugView::PosAbsWorld => "pos_abs_world",
             DebugView::TangentBasis => "tangent_basis",
+            DebugView::SegObjects => "seg_objects",
+            DebugView::SegClasses => "seg_classes",
+            DebugView::SegMaterials => "seg_materials",
         }
     }
 }
@@ -542,7 +579,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 39);
+        assert_eq!(DebugView::ALL.len(), 42);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

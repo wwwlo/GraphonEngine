@@ -208,6 +208,11 @@ pub struct MeshInstance {
     /// Пусто — все поверхности рисуются материалом объекта (единый
     /// indirect-вызов); непусто — extract рисует секции бакетами.
     pub surface_mats: BTreeMap<u32, SurfaceMat>,
+    /// Значения кастомных параметров поверхностей (42c): индекс
+    /// поверхности → имя → значение. Только отличия от дефолтов layout'а
+    /// («Мир → Кастомные параметры»); extract мержит с дефолтами в буфер
+    /// блоков. Материальный набор общих правок не имеет (дефолты).
+    pub surface_params: BTreeMap<u32, BTreeMap<String, f32>>,
 }
 
 /// Объект мира: именованная обёртка инстанса. Имя — для панелей и логов,
@@ -2815,6 +2820,7 @@ edges:
                         transparent: false,
                     },
                 )]),
+                surface_params: std::collections::BTreeMap::new(),
             },
             physics: None,
             behavior_graph: None,
@@ -2907,6 +2913,7 @@ edges:
                         transparent: true,
                     },
                 )]),
+                surface_params: std::collections::BTreeMap::new(),
             },
             physics: None,
             behavior_graph: None,

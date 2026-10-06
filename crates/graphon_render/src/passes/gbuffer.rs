@@ -34,7 +34,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
 /// интерполированного вариинга (глубинная реконструкция давала швы),
 /// TBN и локальной позиции в композите нет.
 fn override_mode(mode: u32) -> bool {
-    matches!(mode, 22 | 27..=30 | 34..=38)
+    matches!(mode, 22 | 27..=30 | 34..=38 | 39..=41)
 }
 
 /// Заполнение GBuffer списком `Opaque`.

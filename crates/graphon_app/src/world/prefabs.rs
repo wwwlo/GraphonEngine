@@ -172,6 +172,12 @@ impl World {
                     transparent: o.transparent,
                     cast_shadows: o.cast_shadows,
                     surface_mats,
+                    surface_params: o
+                        .surfaces
+                        .iter()
+                        .filter(|s| !s.params.is_empty())
+                        .map(|s| (s.index, s.params.clone()))
+                        .collect(),
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
                 behavior_graph,
@@ -717,6 +723,7 @@ impl World {
                     transparent: t.transparent,
                     cast_shadows: t.cast_shadows,
                 surface_mats: std::collections::BTreeMap::new(),
+                surface_params: std::collections::BTreeMap::new(),
                 },
                 physics: t.physics.map(crate::scene::physics_to_body),
                 behavior_graph: t.behavior_graph.as_ref().and_then(|p| self.behavior_uid_of(p)),

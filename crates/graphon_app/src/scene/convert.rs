@@ -777,6 +777,7 @@ pub(crate) fn tree_node(
                             name: s.name.clone(),
                             material: ges_material(&s.material, assets),
                             transparent: false,
+                            params: s.params.clone(),
                         })
                         .collect(),
                 }),
@@ -983,6 +984,7 @@ pub(crate) fn walk_nodes(
                             index: s.index,
                             name: s.name.clone(),
                             material: scene_material(&s.material, reg),
+                            params: s.params.clone(),
                         })
                         .collect(),
                     transparent: mesh.transparent,

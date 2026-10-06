@@ -148,6 +148,34 @@ fn fs_override(in: OverrideVertex) -> OverrideOut {
         // pos_object (Пространства, 34f): локальная позиция вершины
         // (сырой атрибут), fract — метровая сетка как у world_pos (22).
         color = fract(in.local);
+    } else if (mode == 39 || mode == 41) {
+        // сегментация: объекты (39) / материалы (41), 42c. Палитра
+        // косинусом по хэшу id: у соседних инстансов цвета далеки.
+        // Материалы — хэш (слой текстуры, SG-флаг, шероховатость):
+        // разные материалы различимы при равном альбедо.
+        let object = instances[in.obj];
+        let obj_key = fract(f32(in.obj) * 0.6180339887);
+        let mat_key = fract(
+            object.info.w * 0.6180339887 + object.params2.z * 0.37 + object.params.x * 0.11,
+        );
+        let key = select(obj_key, mat_key, mode == 41);
+        color = 0.55 + 0.45 * cos(6.2831853 * (vec3f(0.0, 0.33, 0.67) + vec3f(key)));
+    } else if (mode == 40) {
+        // сегментация: классы (40), 42c — флаги записи Object: прозрачный
+        // (magenta), скин (зелёный), шейдер-граф/секции (синий), без теней
+        // (тёмно-красный), прочие — серый по id (дубликаты классов видны).
+        let object = instances[in.obj];
+        if object.info.z > 0.5 {
+            color = vec3f(1.0, 0.2, 1.0);
+        } else if object.info.y > 0.5 {
+            color = vec3f(0.2, 1.0, 0.3);
+        } else if object.params2.z > 0.5 {
+            color = vec3f(0.25, 0.45, 1.0);
+        } else if object.params2.w < 0.5 {
+            color = vec3f(0.55, 0.12, 0.12);
+        } else {
+            color = vec3f(0.6 + 0.3 * fract(f32(in.obj) * 0.618));
+        }
     } else if (mode == 38) {
         // tangent_basis (Пространства, 34f): полный котангент-базис SG7b.
         // Три оси-вектора в RGB не влезают, поэтому канал показывает

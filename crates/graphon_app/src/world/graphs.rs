@@ -196,6 +196,8 @@ impl World {
                 .iter()
                 .map(|p| p.default)
                 .collect(),
+            // Заполняется в extract (слияние с surface_params инстансов).
+            surface_values: Vec::new(),
         }
     }
 
@@ -1157,5 +1159,75 @@ mod sg16_tests {
         let mut empty = World::new();
         assert_eq!(empty.custom_params_hash(true), empty.custom_params_hash(true));
         assert_eq!(empty.custom_params_hash(false), empty.custom_params_hash(false));
+    }
+
+    /// 42c: extract мержит дефолты layout'а с оверрайдами surface_params
+    /// инстансов в плоский массив слов (выровнен по снапшотам).
+    #[test]
+    fn extract_merges_surface_param_overrides() {
+        use crate::world::{CustomParam, ParamKind, WorldObject};
+        use graphon_render::mesh::MeshId;
+        let mut world = World::new();
+        world.instances.clear();
+        world.custom_params.surface = vec![CustomParam {
+            name: "wipe".into(),
+            kind: ParamKind::F32,
+            default: 0.75,
+        }];
+        type ParamMap = std::collections::BTreeMap<u32, std::collections::BTreeMap<String, f32>>;
+        let mk_object = |id: u64, params: ParamMap| WorldObject {
+            id,
+            name: "объект".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            instance: crate::world::MeshInstance {
+                mesh: MeshId::CUBE,
+                transform: glam::Mat4::IDENTITY,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: Default::default(),
+                transparent: false,
+                cast_shadows: true,
+                sg_params: Default::default(),
+                surface_mats: Default::default(),
+                surface_params: params,
+            },
+            physics: None,
+            behavior_graph: None,
+            script_params: Default::default(),
+            enabled: true,
+        };
+        // Первый — с оверрайдом, второй — на дефолте.
+        let mut overrides = std::collections::BTreeMap::new();
+        let mut wipe = std::collections::BTreeMap::new();
+        wipe.insert("wipe".to_string(), 0.9f32);
+        overrides.insert(0, wipe);
+        world
+            .instances
+            .push(mk_object(crate::scene::new_scene_id(), overrides));
+        world
+            .instances
+            .push(mk_object(crate::scene::new_scene_id(), Default::default()));
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        // Два снапшота × один параметр; первый — оверрайд, второй — дефолт.
+        assert_eq!(snap.custom_params.surface_values.len(), 2);
+        assert_eq!(snap.custom_params.surface_values[0], 0.9f32.to_bits());
+        assert_eq!(snap.custom_params.surface_values[1], 0.75f32.to_bits());
+        // Секционные оверрайды: поверхность 1 берёт своё значение.
+        let mut second_overrides = std::collections::BTreeMap::new();
+        second_overrides.insert(0, [("wipe".to_string(), 0.1f32)].into_iter().collect());
+        second_overrides.insert(1, [("wipe".to_string(), 0.3f32)].into_iter().collect());
+        world.instances[1].instance.surface_mats.insert(
+            1,
+            crate::world::SurfaceMat {
+                material: Default::default(),
+                sg_params: Default::default(),
+                transparent: false,
+            },
+        );
+        world.instances[1].instance.surface_params = second_overrides;
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        // У меша одна поверхность — секционности нет; проверяем суррогат
+        // surface_mats[1]: снапшот по-прежнему section 0, значения — его.
+        assert_eq!(snap.custom_params.surface_values[1], 0.1f32.to_bits());
     }
 }

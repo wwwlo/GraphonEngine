@@ -477,32 +477,43 @@ fn build_custom_param_blocks(
         return Vec::new();
     }
     let words_per_block = frame.block_bytes_of(surface) as usize / 4;
-    let defaults = if surface {
-        &frame.surface_defaults
+    let set = frame.layout.set_of(surface);
+    // Поверхностный набор (42c): упакованные значения по инстансам
+    // (extract слил дефолты с оверрайдами surface_params); неполный/пустой
+    // хвост — дефолты. Материальный — общие дефолты.
+    let words_per_param = set.len();
+    let per_instance = if surface {
+        frame
+            .surface_values
+            .chunks(words_per_param.max(1))
+            .collect::<Vec<_>>()
     } else {
-        &frame.material_defaults
+        Vec::new()
     };
-    // Значения упаковываются по типу слова (зеркало биткастов шейдера):
-    // f32 — биты, i32/u32 — усечение (Rust-каст сатурацией).
-    let values: Vec<u32> = frame
-        .layout
-        .set_of(surface)
-        .iter()
-        .zip(defaults.iter().copied().chain(std::iter::repeat(0.0)))
-        .map(|(p, default)| match p.kind {
-            crate::shader_graph::SgCustomKind::F32 => default.to_bits(),
-            crate::shader_graph::SgCustomKind::I32 => (default as i32) as u32,
-            crate::shader_graph::SgCustomKind::U32 => default as u32,
-        })
-        .collect();
     let mut out = Vec::with_capacity(instance_count * words_per_block);
     for (i, instance) in instances.iter().take(instance_count).enumerate() {
         let start = out.len();
-        out.push(0); // object_id: id сущности придёт с per-surface значениями (42c)
+        out.push(0); // object_id: id сущности не нужен нодам (см. план 42)
         out.push(instance.section);
         out.push(i as u32);
         out.push(instance.section);
-        out.extend_from_slice(&values);
+        for (w, p) in set.iter().enumerate() {
+            let value = per_instance
+                .get(i)
+                .and_then(|words| words.get(w).copied())
+                .unwrap_or_else(|| {
+                    let defaults = if surface {
+                        &frame.surface_defaults
+                    } else {
+                        &frame.material_defaults
+                    };
+                    crate::shader_graph::SgCustomParams::pack_custom_value(
+                        p.kind,
+                        defaults.get(w).copied().unwrap_or(0.0),
+                    )
+                });
+            out.push(value);
+        }
         out.resize(start + words_per_block, 0);
     }
     out
@@ -2300,15 +2311,24 @@ mod tests_41c {
         let frame = crate::snapshot::SgCustomParamsFrame {
             layout: SgCustomParams {
                 surface: vec![
-                    SgCustomParam { name: "wipe".into(), kind: SgCustomKind::F32 },
-                    SgCustomParam { name: "count".into(), kind: SgCustomKind::I32 },
+                    SgCustomParam {
+                        name: "wipe".into(),
+                        kind: SgCustomKind::F32,
+                    },
+                    SgCustomParam {
+                        name: "count".into(),
+                        kind: SgCustomKind::I32,
+                    },
                 ],
-                material: vec![
-                    SgCustomParam { name: "mat_g".into(), kind: SgCustomKind::F32 },
-                ],
+                material: vec![SgCustomParam {
+                    name: "mat_g".into(),
+                    kind: SgCustomKind::F32,
+                }],
             },
             surface_defaults: vec![0.75, -3.0],
             material_defaults: vec![0.6],
+            // 42c: оверрайд wipe первого снапшота; count — дефолт.
+            surface_values: vec![0.9f32.to_bits()],
         };
         let plain = || InstanceSnapshot {
             mesh: crate::mesh::MeshId::CUBE,
@@ -2334,12 +2354,17 @@ mod tests_41c {
                 2,                        // surface_index = section
                 0,                        // instance = obj
                 2,                        // material_slot = section
-                0.75f32.to_bits(),        // f32 — биты
-                (-3.0f32 as i32) as u32,  // i32 — усечение
+                0.9f32.to_bits(),         // 42c: оверрайд из surface_values
+                (-3.0f32 as i32) as u32,  // i32 — усечение (дефолт)
                 0, 0,                     // паддинг до кратности 16 Б
             ]
         );
         assert_eq!(&words[8..12], &[0, 0, 1, 0], "второй блок: section 0, obj 1");
+        assert_eq!(
+            words[12],
+            0.75f32.to_bits(),
+            "второй инстанс без оверрайда — дефолт"
+        );
         // Материальный набор (42b): те же built-in, слова — из material.
         let mat = build_custom_param_blocks(&instances, &frame, 2, false);
         assert_eq!(mat.len(), 16, "5 слов → 2 строки vec4 → 8 слов на блок");

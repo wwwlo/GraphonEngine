@@ -386,6 +386,10 @@ pub struct SgCustomParamsFrame {
     pub surface_defaults: Vec<f32>,
     /// Дефолты материального набора (len == layout.material.len()).
     pub material_defaults: Vec<f32>,
+    /// Значения поверхностного набора ПО ИНСТАНСАМ (42c): плоский массив
+    /// упакованных слов, выровнен по порядку `instances` — блок инстанса i
+    /// занимает `surface.len()` слов с i·len. Пуст — все берут дефолты.
+    pub surface_values: Vec<u32>,
 }
 
 impl SgCustomParamsFrame {

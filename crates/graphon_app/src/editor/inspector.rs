@@ -1209,6 +1209,10 @@ struct ObjectEdits {
     /// None — секция «Материал» правит материал объекта.
     surface: Option<(u32, crate::world::SurfaceMat)>,
     dirty_surface: bool,
+    /// Кастомные параметры выделенной поверхности (42c): индекс + рабочая
+    /// копия оверрайдов значений (пустая карта = сброс на дефолты).
+    surface_params: Option<(u32, BTreeMap<String, f32>)>,
+    dirty_surface_params: bool,
     physics: Option<graphon_physics::BodyParams>,
     dirty_physics: bool,
     /// Рабочая копия оверрайда переменных скрипта (34d).
@@ -1233,14 +1237,12 @@ impl ObjectEdits {
             dirty_material: false,
             sg_params: obj.instance.sg_params.clone(),
             dirty_sg_params: false,
-            surface: surface.and_then(|i| {
-                obj.instance
-                    .surface_mats
-                    .get(&i)
-                    .cloned()
-                    .map(|sm| (i, sm))
-            }),
+            surface: surface
+                .and_then(|i| obj.instance.surface_mats.get(&i).cloned().map(|sm| (i, sm))),
             dirty_surface: false,
+            surface_params: surface
+                .and_then(|i| obj.instance.surface_params.get(&i).cloned().map(|m| (i, m))),
+            dirty_surface_params: false,
             physics: obj.physics,
             dirty_physics: false,
             script_params: obj.script_params.clone(),
@@ -1257,7 +1259,8 @@ impl ObjectEdits {
             || self.dirty_sg_params
             || self.dirty_physics
             || self.dirty_script_params
-            || self.dirty_surface)
+            || self.dirty_surface
+            || self.dirty_surface_params)
         {
             return;
         }
@@ -1281,6 +1284,16 @@ impl ObjectEdits {
             if self.dirty_surface {
                 if let Some((si, sm)) = &self.surface {
                     obj.instance.surface_mats.insert(*si, sm.clone());
+                }
+            }
+            if self.dirty_surface_params {
+                if let Some((si, map)) = &self.surface_params {
+                    // Пустая карта — сброс оверрайдов значений (дефолты).
+                    if map.is_empty() {
+                        obj.instance.surface_params.remove(si);
+                    } else {
+                        obj.instance.surface_params.insert(*si, map.clone());
+                    }
                 }
             }
             if self.dirty_physics {
@@ -1584,6 +1597,11 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                         None => "материал объекта".to_string(),
                     };
                     let overridden = obj.instance.surface_mats.contains_key(&(si as u32));
+                    let desc = if obj.instance.surface_params.contains_key(&(si as u32)) {
+                        format!("{desc} · параметры")
+                    } else {
+                        desc
+                    };
                     (name, desc, overridden)
                 })
                 .collect()
@@ -1667,6 +1685,56 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 }
             }
         });
+        // Кастомные параметры поверхности (42c): значения per-surface,
+        // без оверрайда — дефолты layout'а «Мир → Кастомные параметры».
+        if !world.custom_params.surface.is_empty() {
+            ui.separator();
+            ui.small("Кастомные параметры поверхности");
+            let mut values = edits
+                .surface_params
+                .clone()
+                .map(|(_, m)| m)
+                .unwrap_or_default();
+            let mut dirty = false;
+            for p in &world.custom_params.surface {
+                let mut value = values.get(&p.name).copied().unwrap_or(p.default);
+                let changed = match p.kind {
+                    crate::world::ParamKind::F32 => drag_f32(ui, &p.name, &mut value, 0.01),
+                    crate::world::ParamKind::I32 => {
+                        let mut as_i32 = value as i32;
+                        let hit = ui
+                            .horizontal(|ui| {
+                                ui.label(&p.name);
+                                ui.add(egui::DragValue::new(&mut as_i32).speed(0.2))
+                                    .changed()
+                            })
+                            .inner;
+                        value = as_i32 as f32;
+                        hit
+                    }
+                    crate::world::ParamKind::U32 => {
+                        let mut as_u32 = value as u32;
+                        let hit = ui
+                            .horizontal(|ui| {
+                                ui.label(&p.name);
+                                ui.add(egui::DragValue::new(&mut as_u32).speed(0.2))
+                                    .changed()
+                            })
+                            .inner;
+                        value = as_u32 as f32;
+                        hit
+                    }
+                };
+                if changed {
+                    values.insert(p.name.clone(), value);
+                    dirty = true;
+                }
+            }
+            if dirty || ui.small_button("Сбросить параметры").clicked() {
+                edits.surface_params = Some((si, values));
+                edits.dirty_surface_params = true;
+            }
+        }
         // Снимок кадра обновляется из мира: «Снять» мог убрать оверрайд.
         if removed {
             if let Some(slot) = world.instances.get(idx) {

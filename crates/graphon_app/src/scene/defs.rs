@@ -134,11 +134,14 @@ pub struct SceneObject {
 
 /// Оверрайд материала одной поверхности (41b): индекс в списке поверхностей
 /// ассета + материал. Имя — из ассета при авторинге, в логике не участвует.
+/// `params` (42c) — кастомные параметры поверхности: имя → значение,
+/// пишутся только отличия от дефолтов layout'а «Мира».
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneSurface {
     pub index: u32,
     pub name: String,
     pub material: SceneMaterial,
+    pub params: std::collections::BTreeMap<String, f32>,
 }
 
 /// Пустышка (этап 20): transform-only нода — группирует детей и несёт
@@ -689,6 +692,9 @@ pub struct GesSurface {
     pub material: GesMaterial,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transparent: bool,
+    /// Кастомные параметры поверхности (42c): только отличия от дефолтов.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: std::collections::BTreeMap<String, f32>,
 }
 
 /// Стартовый слой анимации инстанса (этап 31c): клип по имени + скорость,

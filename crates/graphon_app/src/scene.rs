@@ -412,16 +412,20 @@ mod tests {
     fn surfaces_round_trip_and_skip() {
         let mut scene = scene_with_camera();
         let mut o = scene.objects[0].clone();
+        let mut params = std::collections::BTreeMap::new();
+        params.insert("wipe".to_string(), 0.9f32);
         o.surfaces = vec![
             SceneSurface {
                 index: 0,
                 name: "Красный".into(),
                 material: SceneMaterial { albedo: [0.8, 0.1, 0.1], ..Default::default() },
+                params,
             },
             SceneSurface {
                 index: 2,
                 name: String::new(),
                 material: SceneMaterial { roughness: 0.25, ..Default::default() },
+                params: Default::default(),
             },
         ];
         scene.objects[0] = o;
@@ -435,6 +439,12 @@ mod tests {
         // Пустой список — ключа нет.
         let plain = scene_with_camera().to_ges_string(None).unwrap();
         assert!(!plain.contains("surfaces:"), "пустой список не пишется");
+        assert!(text.contains("params:"), "params пишутся: {text}");
+        assert_eq!(
+            text.matches("params:").count(),
+            1,
+            "пустой params не пишется"
+        );
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.objects.iter().all(|o| o.surfaces.is_empty()));
     }
