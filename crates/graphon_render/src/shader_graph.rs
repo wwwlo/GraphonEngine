@@ -550,7 +550,8 @@ impl SgResource {
 /// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
 pub fn sg_type_of_wgsl_public(ty: &str) -> SgType {
     sg_type_of_wgsl(ty)
-}/// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
+}
+/// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
 pub(crate) fn sg_type_of_wgsl(ty: &str) -> SgType {
     match ty {
         "f32" | "i32" | "u32" | "abstract-float" => SgType::Scalar,
@@ -1042,6 +1043,15 @@ pub enum SgNodeKind {
     /// значения по порядку @location.
     FreeOutput {
         outputs: Vec<SgFnPin>,
+    },
+
+    // ── Свободные графы (SG20c) ──
+    /// Приведение скаляра: `i32(x)`, `u32(x)`, `f32(x)` — целые значения
+    /// текут через скалярные порты (точность типов проверяет naga).
+    /// Биткасты (convert=None) не выражаются.
+    Cast {
+        /// WGSL-имя целевого скалярного типа («i32», «u32», «f32»).
+        ty: String,
     },
 }
 
@@ -1893,6 +1903,12 @@ impl SgNodeKind {
                     default: "vec3f(0.0)",
                 },
             ],
+            // Каст свободного графа (SG20c): скаляр-источник.
+            SgNodeKind::Cast { .. } => &[SgPort {
+                name: "x",
+                ty: SgType::Scalar,
+                default: "0.0",
+            }],
             _ => &[],
         }
     }
@@ -1907,6 +1923,8 @@ impl SgNodeKind {
             SgNodeKind::FreeIn { ty, .. } | SgNodeKind::FreeGlobal { ty, .. } => {
                 vec![sg_type_of_wgsl(ty)]
             }
+            // Каст (SG20c): тип — целевой скаляр.
+            SgNodeKind::Cast { ty } => vec![sg_type_of_wgsl(ty)],
             SgNodeKind::FunctionCall { rets, .. } => rets.iter().map(|p| p.sg_type()).collect(),
             // Кастомные параметры (42a/42b): 4 built-in + параметры снапшота —
             // всё скаляры (int-слова прозрачно конвертируются кодогеном).
@@ -2013,6 +2031,7 @@ impl SgNodeKind {
             SgNodeKind::VertexOutput => &[],
             SgNodeKind::FunctionOutput { .. } => &[],
             SgNodeKind::FreeOutput { .. } => &[],
+            SgNodeKind::Cast { .. } => &[],
             // Арифметика и унарные — полиморфные, тип выводится при генерации.
             _ => &[SgType::Scalar],
         }
@@ -2384,6 +2403,8 @@ impl SgNodeKind {
             SgNodeKind::Asin => format!("asin({})", ins[0]),
             SgNodeKind::Acos => format!("acos({})", ins[0]),
             SgNodeKind::Distance => format!("distance({}, {})", ins[0], ins[1]),
+            // Каст свободного графа (SG20c): дословный вызов приведения.
+            SgNodeKind::Cast { ty } => format!("{ty}({})", ins[0]),
             SgNodeKind::Dpdx => format!("dpdx({})", ins[0]),
             SgNodeKind::Dpdy => format!("dpdy({})", ins[0]),
             SgNodeKind::Fwidth => format!("fwidth({})", ins[0]),
