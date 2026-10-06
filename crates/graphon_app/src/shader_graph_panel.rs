@@ -182,7 +182,7 @@ impl PanelState {
         let g = self.model();
         // Свободный граф (SG20a): шаблона нет — свой кодоген.
         if g.kind == shader_graph::SgKind::Free {
-            return match graphon_render::shader_graph_universal::free_source(&g) {
+            return match graphon_render::shader_graph_universal::free_source(&g, &[]) {
                 Ok(src) => {
                     let err = shader_graph::validate_wgsl(&src).err();
                     (src, err)
