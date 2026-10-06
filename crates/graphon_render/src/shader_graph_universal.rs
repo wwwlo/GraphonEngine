@@ -601,19 +601,22 @@ impl<'a> FreeLower<'a> {
             Expression::Constant(c) => self.constant(*c, span),
 
             // Лист-путь (вход/ресурс и статические доступы поверх них;
-            // Load прозрачен). Пустой путь = корень как значение: структура
-            // входа и ресурсы-значения (текстуры/сэмплеры) — не ноды v0.
+            // Load прозрачен). Пустой путь = корень как значение: вход-структура
+            // и буферы целиком нельзя, текстуры/сэмплеры (Handle) — можно
+            // (аргументы вызовов, SG20d).
             _ if self.leaf_path(h).is_some() => {
                 let path = self.leaf_path(h).expect("проверено выше");
                 if path.path.is_empty() {
-                    return Err(self.err(
-                        span,
-                        if path.root == "in" {
-                            "структура входа как значение".to_string()
-                        } else {
-                            "ресурс как значение — этап SG20d".to_string()
-                        },
-                    ));
+                    if path.root == "in" {
+                        return Err(self.err(span, "структура входа как значение"));
+                    }
+                    let is_handle = self.module.global_variables.iter().any(|(_, gv)| {
+                        gv.name.as_deref() == Some(path.root.as_str())
+                            && matches!(gv.space, AddressSpace::Handle)
+                    });
+                    if !is_handle {
+                        return Err(self.err(span, "буфер как значение целиком"));
+                    }
                 }
                 let ty = path
                     .wgsl_ty(self.module)
@@ -802,17 +805,137 @@ impl<'a> FreeLower<'a> {
                     return Err(self.err(span, "приведение к bool не выражается"));
                 }
                 let v = self.lower(*expr)?;
-                let ty = scalar_kind_wgsl(*kind)
-                    .ok_or_else(|| self.err(span, "неизвестный тип приведения"))?;
-                let id = self.push_node(SgNodeKind::Cast { ty: ty.to_string() }, &[v]);
+                // Векторный операнд — векторная форма конверсии
+                // (vec2<f32>(v)); f32(vec) в WGSL невалиден. Для FreeCall
+                // текстурных вызовов тип выводится по ресурсу-аргументу.
+                let expr_ty = match &self.func.expressions[*expr] {
+                    _ => self
+                        .texture_call_ty(*expr)
+                        .unwrap_or_else(|| self.ty_of(*expr)),
+                };
+                let ty = match expr_ty {
+                    TypeInner::Vector { size, .. } => {
+                        let k = scalar_kind_wgsl(*kind)
+                            .ok_or_else(|| self.err(span, "неизвестный тип приведения"))?;
+                        if *kind == ScalarKind::Bool {
+                            format!("vec{}<bool>", size_wgsl(size))
+                        } else {
+                            format!("vec{}<{}>", size_wgsl(size), k)
+                        }
+                    }
+                    _ => scalar_kind_wgsl(*kind)
+                        .ok_or_else(|| self.err(span, "неизвестный тип приведения"))?
+                        .to_string(),
+                };
+                let id = self.push_node(SgNodeKind::Cast { ty }, &[v]);
                 Ok(Val::Node(id, 0))
             }
-            Expression::Access { .. } => {
-                Err(self.err(span, "динамическая индексация — этап SG20d"))
+            // Динамическая индексация (SG20d): цепочка доступов → нода
+            // FreeAccess с дырками-портами под индексы.
+            Expression::Access { .. } => self.access_chain(h, span),
+            Expression::Load { pointer, .. }
+                if matches!(&self.func.expressions[*pointer], Expression::Access { .. }) =>
+            {
+                // Чтение ЗНАЧЕНИЯ элемента (point_lights[i]): Load прозрачен.
+                self.access_chain(*pointer, span)
             }
-            Expression::ImageSample { .. } => Err(self.err(span, "сэмплы текстур — этап SG20d")),
-            Expression::ImageLoad { .. } => Err(self.err(span, "чтение текстур — этап SG20d")),
-            Expression::ImageQuery { .. } => Err(self.err(span, "запросы текстур — этап SG20d")),
+            Expression::ImageSample {
+                image,
+                sampler,
+                gather,
+                coordinate,
+                array_index,
+                level,
+                depth_ref,
+                clamp_to_edge,
+                ..
+            } => {
+                if *clamp_to_edge
+                    || gather.is_some()
+                    || depth_ref.is_some()
+                    || array_index.is_some()
+                {
+                    return Err(self.err(span, "gather/compare/array-сэмплы не выражаются (SG20d)"));
+                }
+                let (name, arity) = match level {
+                    naga::SampleLevel::Auto => ("textureSample", 3usize),
+                    naga::SampleLevel::Zero => ("textureSampleLevel", 4),
+                    naga::SampleLevel::Exact(l) => {
+                        self.lower(*l)?;
+                        ("textureSampleLevel", 4)
+                    }
+                    _ => return Err(self.err(span, "bias/gradient-сэмплы не выражаются")),
+                };
+                let img = self.lower(*image)?;
+                let sam = self.lower(*sampler)?;
+                let uv = self.lower(*coordinate)?;
+                let mut vals = vec![img, sam, uv];
+                if arity == 4 {
+                    let lvl = match level {
+                        naga::SampleLevel::Exact(l) => self.lower(*l)?,
+                        _ => Val::Expr("0.0".into()),
+                    };
+                    vals.push(lvl);
+                }
+                let id = self.push_node(
+                    SgNodeKind::FreeCall {
+                        name: name.into(),
+                        args: arity as u32,
+                    },
+                    &vals,
+                );
+                Ok(Val::Node(id, 0))
+            }
+            Expression::ImageLoad {
+                image,
+                coordinate,
+                array_index,
+                sample,
+                level,
+            } => {
+                if array_index.is_some() || sample.is_some() {
+                    return Err(
+                        self.err(span, "array/multisampled textureLoad не выражаются (SG20d)")
+                    );
+                }
+                let img = self.lower(*image)?;
+                let coord = self.lower(*coordinate)?;
+                let lvl = match level {
+                    Some(l) => self.lower(*l)?,
+                    None => Val::Expr("0".into()),
+                };
+                let id = self.push_node(
+                    SgNodeKind::FreeCall {
+                        name: "textureLoad".into(),
+                        args: 3,
+                    },
+                    &[img, coord, lvl],
+                );
+                Ok(Val::Node(id, 0))
+            }
+            Expression::ImageQuery { image, query } => {
+                let (name, arity) = match query {
+                    naga::ImageQuery::Size { level: None } => ("textureDimensions", 1usize),
+                    naga::ImageQuery::Size { level: Some(_) } => {
+                        return Err(
+                            self.err(span, "textureDimensions с уровнем — вручную (FreeCall)")
+                        );
+                    }
+                    naga::ImageQuery::NumLevels => ("textureNumLevels", 1),
+                    _ => {
+                        return Err(self.err(span, "layers/samples запросы не выражаются"));
+                    }
+                };
+                let img = self.lower(*image)?;
+                let id = self.push_node(
+                    SgNodeKind::FreeCall {
+                        name: name.into(),
+                        args: arity as u32,
+                    },
+                    &[img],
+                );
+                Ok(Val::Node(id, 0))
+            }
             Expression::CallResult(_) => Err(self.err(span, "вызовы функций — этап SG20e")),
             Expression::LocalVariable(_) => {
                 Err(self.err(span, "локальные переменные — этап SG20b"))
@@ -995,10 +1118,24 @@ impl<'a> FreeLower<'a> {
                 base: self.func.local_variables[*lv].ty,
                 space: naga::AddressSpace::Function,
             },
-            Expression::As { kind, .. } => TypeInner::Scalar(naga::Scalar {
-                kind: *kind,
-                width: 4,
-            }),
+            Expression::As { expr, kind, .. } => {
+                let scalar = naga::Scalar {
+                    kind: *kind,
+                    width: 4,
+                };
+                match self.ty_of(*expr) {
+                    TypeInner::Vector { size, .. } => TypeInner::Vector { size, scalar },
+                    _ => TypeInner::Scalar(scalar),
+                }
+            }
+            // Текстурные вызовы (SG20d): тип из ресурса-аргумента (для
+            // векторных форм конверсий над результатом).
+            Expression::CallResult(_) => {
+                // вызовы функций — SG20e; форма заглушки — скаляр
+                TypeInner::Scalar(f32s)
+            }
+            // (FreeCall-ноды создаются импортёром напрямую — их IR-тип
+            // восстанавливается ниже по ресурсу при нужде; здесь заглушка.)
             // Арифметика: доминирующая ширина операндов; сравнения — bool.
             Expression::Binary { op, left, right } => {
                 let (l, r) = (self.ty_of(*left), self.ty_of(*right));
@@ -1062,6 +1199,10 @@ impl<'a> FreeLower<'a> {
             _ => TypeInner::Scalar(f32s),
         }
     }
+}
+
+fn kind_scalar(k: ScalarKind) -> naga::Scalar {
+    naga::Scalar { kind: k, width: 4 }
 }
 
 fn node_of_val(v: &Val) -> u64 {
@@ -1157,6 +1298,187 @@ impl<'a> FreeLower<'a> {
             self.node_arg(node, 1)
         } else {
             Some(a0)
+        }
+    }
+
+    /// Цепочка доступов с динамикой (SG20d) → нода FreeAccess: статические
+    /// члены запекаются в путь, каждый индекс — дырка {k} и ребро.
+    fn access_chain(
+        &mut self,
+        h: naga::Handle<Expression>,
+        span: naga::Span,
+    ) -> Result<Val, Unsupported> {
+        let mut segs: Vec<String> = Vec::new();
+        let mut args: Vec<Val> = Vec::new();
+        self.flatten_access(h, &mut segs, &mut args)
+            .ok_or_else(|| self.err(span, "цепочка доступов не распознана"))?;
+        let mut path = String::new();
+        let mut hole = 0usize;
+        for (i, seg) in segs.iter().enumerate() {
+            if seg == "[HOLE]" {
+                path.push_str(&format!("[{{{hole}}}]"));
+                hole += 1;
+            } else if seg.starts_with('.') || seg.starts_with('[') && !seg.starts_with("[HOLE]") {
+                path.push_str(seg);
+            } else {
+                // корень; после дырки имя поля — через точку не нужно
+                // (поле уже в следующем сегменте «.name»)
+                if i > 0 && !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(seg);
+            }
+        }
+        let id = self.push_node(SgNodeKind::FreeAccess { path }, &args);
+        Ok(Val::Node(id, 0))
+    }
+
+    /// Сегменты цепочки сверху вниз: текст-корень/члены, «[HOLE]» — индекс.
+    fn flatten_access(
+        &mut self,
+        h: naga::Handle<Expression>,
+        segs: &mut Vec<String>,
+        args: &mut Vec<Val>,
+    ) -> Option<()> {
+        match &self.func.expressions[h].clone() {
+            Expression::AccessIndex { base, index } => {
+                self.flatten_access(*base, segs, args)?;
+                let base_ty = self.leaf_path(*base).map(|p| p.ty);
+                let member = match base_ty.map(|t| &self.module.types[t].inner) {
+                    Some(TypeInner::Struct { members, .. }) => {
+                        members.get(*index as usize)?.name.clone()?
+                    }
+                    Some(TypeInner::Vector { size, .. }) => {
+                        if *index as usize >= size_len(*size) {
+                            return None;
+                        }
+                        ["x", "y", "z", "w"][*index as usize].to_string()
+                    }
+                    Some(TypeInner::Matrix { columns, .. }) => {
+                        if *index >= *columns as u32 {
+                            return None;
+                        }
+                        format!("c{index}")
+                    }
+                    Some(TypeInner::Array { .. }) => format!("[{index}]"),
+                    _ => return None,
+                };
+                if member.starts_with('[') {
+                    segs.push(member);
+                } else {
+                    segs.push(format!(".{member}"));
+                }
+                Some(())
+            }
+            Expression::Swizzle {
+                size,
+                vector,
+                pattern,
+            } => {
+                self.flatten_access(*vector, segs, args)?;
+                let mask: String = pattern[..size_len(*size)]
+                    .iter()
+                    .map(|c| component_char(*c))
+                    .collect();
+                segs.push(format!(".{mask}"));
+                Some(())
+            }
+            Expression::Access { base, index } => {
+                self.flatten_access(*base, segs, args)?;
+                let v = self.lower(*index).ok()?;
+                args.push(v);
+                segs.push("[HOLE]".into());
+                Some(())
+            }
+            Expression::Load { pointer } => self.flatten_access(*pointer, segs, args),
+            Expression::FunctionArgument(0) => {
+                segs.push("in".into());
+                Some(())
+            }
+            Expression::GlobalVariable(g) => {
+                // Корень цепи: любой именованный ресурс (текстура — значение,
+                // буфер — только под индексом; голый корень flatten не
+                // возвращает: он зовётся только с Access/AccessIndex сверху).
+                let gv = &self.module.global_variables[*g];
+                let name = gv.name.clone()?;
+                segs.push(name);
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
+    /// Тип результата текстурного FreeCall-вызова (для векторных конверсий
+    /// vecNf(vecNu) над его результатом): по ресурсу-аргументу.
+    fn texture_call_ty(&self, h: naga::Handle<Expression>) -> Option<TypeInner> {
+        let (name, arg0) = match &self.func.expressions[h] {
+            // FreeCall не виден в IR — смотрим узлы, созданные из ЭТОГО
+            // выражения: в memo лежит Node(id, 0).
+            _ => {
+                let Val::Node(id, 0) = self.memo.get(&h)? else {
+                    return None;
+                };
+                let SgNodeKind::FreeCall { name, .. } =
+                    &self.nodes.iter().find(|n| n.id == *id)?.kind
+                else {
+                    return None;
+                };
+                let arg0 = self.node_arg(*id, 0)?;
+                let Val::Node(gid, 0) = arg0 else {
+                    return None;
+                };
+                let SgNodeKind::FreeGlobal { path, .. } =
+                    &self.nodes.iter().find(|n| n.id == gid)?.kind
+                else {
+                    return None;
+                };
+                (name.clone(), path.clone())
+            }
+        };
+        // Тип текстуры — из ресурсной таблицы модуля.
+        let tex_ty = self
+            .module
+            .global_variables
+            .iter()
+            .find(|(_, gv)| gv.name.as_deref() == Some(arg0.as_str()))
+            .map(|(_, gv)| &self.module.types[gv.ty].inner)?;
+        let (dim_len, scalar) = match tex_ty {
+            TypeInner::Image { dim, class, .. } => {
+                let len = match dim {
+                    ImageDimension::D1 => 1usize,
+                    ImageDimension::D2 => 2,
+                    ImageDimension::D3 | ImageDimension::Cube => 3,
+                };
+                let k = match class {
+                    ImageClass::Depth { .. } => naga::Scalar {
+                        kind: ScalarKind::Float,
+                        width: 4,
+                    },
+                    ImageClass::Sampled { kind, .. } => kind_scalar(*kind),
+                    ImageClass::Storage { .. } | ImageClass::External => return None,
+                };
+                (len, k)
+            }
+            _ => return None,
+        };
+        match name.as_str() {
+            "textureDimensions" => Some(TypeInner::Vector {
+                size: match dim_len {
+                    2 => naga::VectorSize::Bi,
+                    3 => naga::VectorSize::Tri,
+                    _ => return None,
+                },
+                scalar,
+            }),
+            "textureNumLevels" | "textureNumSamples" => Some(TypeInner::Scalar(naga::Scalar {
+                kind: ScalarKind::Uint,
+                width: 4,
+            })),
+            "textureLoad" | "textureSample" | "textureSampleLevel" => Some(TypeInner::Vector {
+                size: naga::VectorSize::Quad,
+                scalar,
+            }),
+            _ => None,
         }
     }
 
@@ -2677,6 +2999,83 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             .filter(|n| matches!(n.kind, SgNodeKind::Cast { .. }))
             .count();
         assert_eq!(casts, 2, "i32() и f32() — два каста");
+        crate::shader_graph::validate_wgsl(&free_source(&g).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn texture_load_query_and_storage_index() {
+        let src = r#"
+#import "common.wgsl"
+
+@group(1) @binding(3) var g_depth: texture_depth_2d;
+@group(0) @binding(2) var<storage, read> light_clusters: array<u32>;
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let dims = textureDimensions(g_depth);
+    let pix = vec2i(in.uv * vec2f(dims));
+    let depth = textureLoad(g_depth, pix, 0);
+    let n = light_clusters[u32(in.uv.x * 4.0)];
+    var lit = 0.0;
+    if (depth >= 0.5) {
+        lit = f32(n);
+    }
+    return vec4f(vec3f(lit), 1.0);
+}
+"#;
+        let g = import_ok(src);
+        // FreeCall: textureDimensions + textureLoad.
+        let calls: Vec<String> = g
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::FreeCall { name, args } => Some(format!("{name}×{args}")),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            calls.contains(&"textureDimensions×1".to_string()),
+            "{calls:?}"
+        );
+        assert!(calls.contains(&"textureLoad×3".to_string()), "{calls:?}");
+        // Динамическая индексация storage — FreeAccess с дыркой.
+        assert!(
+            g.nodes
+                .iter()
+                .any(|n| matches!(&n.kind, SgNodeKind::FreeAccess { path }
+                    if path == "light_clusters[{0}]")),
+            "{:?}",
+            g.nodes.iter().map(|n| &n.kind).collect::<Vec<_>>()
+        );
+        crate::shader_graph::validate_wgsl(&free_source(&g).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn texture_sample_lowers_to_free_call() {
+        let src = r#"
+#import "common.wgsl"
+
+@group(1) @binding(0) var g_albedo_ao: texture_2d<f32>;
+@group(1) @binding(5) var linear_sampler: sampler;
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let albedo = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0.0);
+    return vec4f(albedo.rgb, 1.0);
+}
+"#;
+        let g = import_ok(src);
+        assert!(g.nodes.iter().any(|n| matches!(
+            &n.kind,
+            SgNodeKind::FreeCall { name, args } if name == "textureSampleLevel" && *args == 4
+        )));
+        // Текстура/сэмплер — узлы-значения (FreeGlobal).
+        assert!(g.nodes.iter().any(
+            |n| matches!(&n.kind, SgNodeKind::FreeGlobal { path, .. } if path == "g_albedo_ao")
+        ));
+        assert!(g.nodes.iter().any(
+            |n| matches!(&n.kind, SgNodeKind::FreeGlobal { path, .. } if path == "linear_sampler")
+        ));
         crate::shader_graph::validate_wgsl(&free_source(&g).unwrap()).unwrap();
     }
 

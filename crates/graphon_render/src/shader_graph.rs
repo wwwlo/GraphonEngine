@@ -1053,6 +1053,25 @@ pub enum SgNodeKind {
         /// WGSL-имя целевого скалярного типа («i32», «u32», «f32»).
         ty: String,
     },
+
+    // ── Свободные графы (SG20d) ──
+    /// Вызов именованной WGSL-функции: textureSampleLevel/textureLoad/
+    /// textureDimensions и движковые хелперы (point_shadow_factor…).
+    /// Порты a0..a{args-1} — скаляры в редакторе; реальные типы проверяет
+    /// naga на компиляции.
+    FreeCall {
+        /// Имя функции (дословно в WGSL).
+        name: String,
+        /// Число аргументов (= число портов).
+        args: u32,
+    },
+    /// Цепочка доступов с динамическими индексами: «point_lights[{0}].
+    /// pos_radius» — статические члены запечены в путь, каждый индекс —
+    /// порт i0..iN (ребро). Только для свободных графов.
+    FreeAccess {
+        /// Путь с дырками {0},{1}… под индексы.
+        path: String,
+    },
 }
 
 /// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
@@ -1080,6 +1099,15 @@ impl SgNodeKind {
         }
         if let SgNodeKind::FreeGlobal { path, .. } = self {
             return Cow::Owned(format!("Ресурс {path}"));
+        }
+        if let SgNodeKind::Cast { ty } = self {
+            return Cow::Owned(format!("Каст {ty}"));
+        }
+        if let SgNodeKind::FreeCall { name, args } = self {
+            return Cow::Owned(format!("ƒ {name}×{args}"));
+        }
+        if let SgNodeKind::FreeAccess { path } = self {
+            return Cow::Owned(format!("Доступ {path}"));
         }
         Cow::Borrowed(match self {
             SgNodeKind::Uv => "UV",
@@ -1250,6 +1278,25 @@ impl SgNodeKind {
                     }
                 })
                 .collect(),
+            // Вызов функции (SG20d): порты a0..a{args-1}.
+            SgNodeKind::FreeCall { args, .. } => (0..*args)
+                .map(|i| SgPortVal {
+                    name: format!("a{i}"),
+                    ty: SgType::Scalar,
+                    default: zero_expr(SgType::Scalar),
+                })
+                .collect(),
+            // Доступ с индексами (SG20d): порты i0..iN по дыркам пути.
+            SgNodeKind::FreeAccess { path } => {
+                let holes = path.matches('{').count();
+                (0..holes)
+                    .map(|i| SgPortVal {
+                        name: format!("i{i}"),
+                        ty: SgType::Scalar,
+                        default: zero_expr(SgType::Scalar),
+                    })
+                    .collect()
+            }
             // Выход свободного графа: те же правила (SG20a).
             SgNodeKind::FreeOutput { outputs } => outputs
                 .iter()
@@ -1925,6 +1972,11 @@ impl SgNodeKind {
             }
             // Каст (SG20c): тип — целевой скаляр.
             SgNodeKind::Cast { ty } => vec![sg_type_of_wgsl(ty)],
+            // Свободные вызовы/доступы (SG20d): реальные типы проверяет
+            // naga — редактору достаточно скаляра-заглушки.
+            SgNodeKind::FreeCall { .. } | SgNodeKind::FreeAccess { .. } => {
+                vec![SgType::Scalar]
+            }
             SgNodeKind::FunctionCall { rets, .. } => rets.iter().map(|p| p.sg_type()).collect(),
             // Кастомные параметры (42a/42b): 4 built-in + параметры снапшота —
             // всё скаляры (int-слова прозрачно конвертируются кодогеном).
@@ -2405,6 +2457,17 @@ impl SgNodeKind {
             SgNodeKind::Distance => format!("distance({}, {})", ins[0], ins[1]),
             // Каст свободного графа (SG20c): дословный вызов приведения.
             SgNodeKind::Cast { ty } => format!("{ty}({})", ins[0]),
+            // Вызов/доступ свободного графа (SG20d).
+            SgNodeKind::FreeCall { name, .. } => {
+                format!("{name}({})", ins.join(", "))
+            }
+            SgNodeKind::FreeAccess { path } => {
+                let mut out = path.clone();
+                for (i, arg) in ins.iter().enumerate() {
+                    out = out.replace(&format!("{{{i}}}"), arg);
+                }
+                out
+            }
             SgNodeKind::Dpdx => format!("dpdx({})", ins[0]),
             SgNodeKind::Dpdy => format!("dpdy({})", ins[0]),
             SgNodeKind::Fwidth => format!("fwidth({})", ins[0]),
