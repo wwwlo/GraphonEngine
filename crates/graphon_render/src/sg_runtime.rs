@@ -13,7 +13,13 @@ use wgpu::{
 };
 
 use crate::hash::fnv1a;
+use crate::resources::{FRAME_UNIFORM_SIZE, LIGHTS_UNIFORM_SIZE};
 use crate::shader_graph::{SgResource, SgResourceClass};
+use crate::snapshot::MAX_POINT_LIGHTS;
+
+/// Тип огней в реестре — литеральная строка; рассинхрон с константой
+/// ёмкости буфера ловим на компиляции.
+const _: () = assert!(MAX_POINT_LIGHTS == 32);
 
 /// Записи BGL по группам: `@group` → входы по возрастанию binding.
 pub fn bgl_entries(
@@ -99,6 +105,206 @@ impl Default for SgBglCache {
     fn default() -> Self {
         Self::new()
     }
+}
+
+// ─── Реестр движковых ресурсов (SG21b) ───────────────────────────────────
+
+/// Производитель движкового ресурса: что именно движок кладёт в биндинг
+/// свободного графа. Бинд-группы по плану собирает пасс (SG21c); реестр —
+/// единственный источник соответствия «имя в шейдере → слот движка».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SgResourceSource {
+    /// uniform-буфер кадра (bgl_frame@0).
+    FrameUniform,
+    /// uniform-буфер точечных огней (bgl_frame@1).
+    PointLights,
+    /// storage-список кластеров (bgl_frame@2), размер определяется в кадре.
+    LightClusters,
+    /// View кадра.
+    RtView(RtView),
+    /// Линейный сэмплер FrameResources.
+    LinearSampler,
+    /// Comparison-сэмплер точечных теней.
+    PointComparisonSampler,
+}
+
+/// View, который движок подставит в биндинг.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtView {
+    /// rt.gbuffer0 (альбедо+AO).
+    GAlbedoAo,
+    /// rt.gbuffer1 (нормаль+шероховатость).
+    GNormalRough,
+    /// rt.gbuffer2 (металличность).
+    GMetal,
+    /// rt.depth (главная глубина).
+    GDepth,
+    /// Атлас каскадных теней.
+    ShadowAtlas,
+    /// Атлас точечных теней.
+    PointAtlas,
+    /// Накопленная видимость теней (shadow TAA, по паритету кадра).
+    ShadowVis,
+    /// Денойзенный AO/GTAO-выход.
+    SsaoTex,
+}
+
+impl SgResourceSource {
+    /// Класс ресурса, который движок кладёт в слот.
+    pub fn class(&self) -> SgResourceClass {
+        match self {
+            SgResourceSource::FrameUniform | SgResourceSource::PointLights => {
+                SgResourceClass::Uniform
+            }
+            SgResourceSource::LightClusters => SgResourceClass::StorageRead,
+            SgResourceSource::RtView(v) => v.class(),
+            SgResourceSource::LinearSampler => SgResourceClass::Sampler,
+            SgResourceSource::PointComparisonSampler => SgResourceClass::ComparisonSampler,
+        }
+    }
+
+    /// Канонический WGSL-тип слота (для текстур/сэмплеров — сверка с
+    /// типом графа; буферы сверяются ёмкостью).
+    pub fn ty(&self) -> &'static str {
+        match self {
+            SgResourceSource::RtView(v) => v.ty(),
+            SgResourceSource::FrameUniform => "Frame",
+            SgResourceSource::PointLights => "array<PointLight, 32>",
+            SgResourceSource::LightClusters => "array<u32>",
+            SgResourceSource::LinearSampler => "sampler",
+            SgResourceSource::PointComparisonSampler => "sampler_comparison",
+        }
+    }
+
+    /// Ёмкость буфера в байтах; None — размер определяется в кадре
+    /// (runtime-sized storage).
+    pub fn buffer_capacity(&self) -> Option<u64> {
+        match self {
+            SgResourceSource::FrameUniform => Some(FRAME_UNIFORM_SIZE),
+            SgResourceSource::PointLights => Some(LIGHTS_UNIFORM_SIZE),
+            SgResourceSource::LightClusters | SgResourceSource::RtView(_) => None,
+            SgResourceSource::LinearSampler | SgResourceSource::PointComparisonSampler => None,
+        }
+    }
+}
+
+impl RtView {
+    pub fn class(&self) -> SgResourceClass {
+        match self {
+            RtView::GDepth | RtView::ShadowAtlas | RtView::PointAtlas => {
+                SgResourceClass::DepthTexture
+            }
+            _ => SgResourceClass::SampledTexture,
+        }
+    }
+
+    pub fn ty(&self) -> &'static str {
+        match self {
+            RtView::GAlbedoAo
+            | RtView::GNormalRough
+            | RtView::GMetal
+            | RtView::ShadowVis
+            | RtView::SsaoTex => "texture_2d<f32>",
+            RtView::GDepth | RtView::ShadowAtlas | RtView::PointAtlas => "texture_depth_2d",
+        }
+    }
+}
+
+/// Реестр: имя ресурса исходника → производитель. light.wgsl покрывается
+/// целиком; пополнение — новая запись здесь (паритет-тест в bgl_specs
+/// держит соответствие классов/типов со встроенными лейаутами).
+pub fn engine_resource(name: &str) -> Option<SgResourceSource> {
+    Some(match name {
+        "frame" => SgResourceSource::FrameUniform,
+        "point_lights" => SgResourceSource::PointLights,
+        "light_clusters" => SgResourceSource::LightClusters,
+        "g_albedo_ao" => SgResourceSource::RtView(RtView::GAlbedoAo),
+        "g_normal_rough" => SgResourceSource::RtView(RtView::GNormalRough),
+        "g_metal" => SgResourceSource::RtView(RtView::GMetal),
+        "g_depth" => SgResourceSource::RtView(RtView::GDepth),
+        "shadow_atlas" => SgResourceSource::RtView(RtView::ShadowAtlas),
+        "point_atlas" => SgResourceSource::RtView(RtView::PointAtlas),
+        "shadow_vis" => SgResourceSource::RtView(RtView::ShadowVis),
+        "ssao_tex" => SgResourceSource::RtView(RtView::SsaoTex),
+        "linear_sampler" => SgResourceSource::LinearSampler,
+        "point_cmp" => SgResourceSource::PointComparisonSampler,
+        _ => return None,
+    })
+}
+
+/// Канонизация WGSL-имени типа для сравнения: пробелы выкидываются,
+/// шортхэнды разворачиваются (vec2f → vec2<f32>).
+fn canonical_ty(ty: &str) -> String {
+    let t: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
+    match t.as_str() {
+        "vec2f" => "vec2<f32>".into(),
+        "vec3f" => "vec3<f32>".into(),
+        "vec4f" => "vec4<f32>".into(),
+        "vec2i" => "vec2<i32>".into(),
+        "vec3i" => "vec3<i32>".into(),
+        "vec4i" => "vec4<i32>".into(),
+        "vec2u" => "vec2<u32>".into(),
+        "vec3u" => "vec3<u32>".into(),
+        "vec4u" => "vec4<u32>".into(),
+        "vec2h" => "vec2<f16>".into(),
+        "vec3h" => "vec3<f16>".into(),
+        "vec4h" => "vec4<f16>".into(),
+        "vec2b" | "vec2<bool>" => "vec2<bool>".into(),
+        _ => t,
+    }
+}
+
+/// Сверка ресурсной таблицы графа с реестром: на каждый ресурс — слот
+/// движка с проверкой класса, типа (текстуры/сэмплеры) и ёмкости
+/// (буферы). Ошибка — причина; потребитель (SG21c) уводит граф на
+/// error-путь, тихо подменять биндинги нельзя.
+pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResource>, String> {
+    let mut out = Vec::new();
+    for r in resources {
+        let Some(src) = engine_resource(&r.name) else {
+            return Err(format!(
+                "ресурс {:?}: нет в реестре движка (bindable неизвестен)",
+                r.name
+            ));
+        };
+        if src.class() != r.class {
+            return Err(format!(
+                "ресурс {:?}: граф просит {:?}, движок даёт {:?}",
+                r.name,
+                r.class,
+                src.class()
+            ));
+        }
+        match src.buffer_capacity() {
+            Some(cap) if cap < r.min_size => {
+                return Err(format!(
+                    "ресурс {:?}: буферу нужно {} Б, движок выделяет {} Б",
+                    r.name, r.min_size, cap
+                ));
+            }
+            _ => {}
+        }
+        if src.buffer_capacity().is_none() && canonical_ty(src.ty()) != canonical_ty(&r.ty) {
+            return Err(format!(
+                "ресурс {:?}: тип {} ≠ движкового {}",
+                r.name,
+                r.ty,
+                src.ty()
+            ));
+        }
+        out.push(ResolvedResource {
+            resource: r.clone(),
+            source: src,
+        });
+    }
+    Ok(out)
+}
+
+/// Ресурс графа вместе со слотом движка (порядок — порядок таблицы).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedResource {
+    pub resource: SgResource,
+    pub source: SgResourceSource,
 }
 
 /// Запись одного ресурса.
@@ -296,5 +502,104 @@ mod tests {
         assert_ne!(SgBglCache::key(&other_class, ShaderStages::FRAGMENT), k);
         // Видимость — часть ключа (compute-вариант в SG21d).
         assert_ne!(SgBglCache::key(&base, ShaderStages::COMPUTE), k);
+    }
+
+    // ── Реестр движковых ресурсов (SG21b) ──
+
+    #[test]
+    fn light_wgsl_resources_fully_resolve() {
+        let src = include_str!("../../../shaders/light.wgsl");
+        let (graph, _fns) =
+            crate::shader_graph_universal::wgsl_to_free_graph(src, "light").expect("импорт");
+        let resolved = resolve_resources(&graph.resources)
+            .expect("все ресурсы light.wgsl покрыты реестром");
+        assert_eq!(resolved.len(), graph.resources.len());
+        let by_name = |n: &str| {
+            resolved
+                .iter()
+                .find(|r| r.resource.name == n)
+                .map(|r| r.source)
+        };
+        assert_eq!(by_name("point_lights"), Some(SgResourceSource::PointLights));
+        assert_eq!(
+            by_name("light_clusters"),
+            Some(SgResourceSource::LightClusters)
+        );
+        assert_eq!(
+            by_name("g_depth"),
+            Some(SgResourceSource::RtView(RtView::GDepth))
+        );
+        assert_eq!(
+            by_name("shadow_vis"),
+            Some(SgResourceSource::RtView(RtView::ShadowVis))
+        );
+        assert_eq!(
+            by_name("point_cmp"),
+            Some(SgResourceSource::PointComparisonSampler)
+        );
+        assert_eq!(
+            by_name("linear_sampler"),
+            Some(SgResourceSource::LinearSampler)
+        );
+    }
+
+    #[test]
+    fn unknown_and_mismatched_resources_are_rejected() {
+        let one = |name: &str, class: SgResourceClass, ty: &str, min: u64| SgResource {
+            name: name.into(),
+            class,
+            ty: ty.into(),
+            group: 1,
+            binding: 0,
+            min_size: min,
+        };
+        let unknown = vec![one("my_custom_tex", SgResourceClass::SampledTexture, "texture_2d<f32>", 0)];
+        assert!(
+            resolve_resources(&unknown)
+                .unwrap_err()
+                .contains("нет в реестре")
+        );
+        // Глубина, объявленная цветной текстурой, — несовпадение класса.
+        let wrong_class = vec![one("g_depth", SgResourceClass::SampledTexture, "texture_2d<f32>", 0)];
+        assert!(
+            resolve_resources(&wrong_class)
+                .unwrap_err()
+                .contains("граф просит")
+        );
+        // Цветная текстура с u32-сэмплом — несовпадение типа.
+        let wrong_ty = vec![one("g_albedo_ao", SgResourceClass::SampledTexture, "texture_2d<u32>", 0)];
+        assert!(
+            resolve_resources(&wrong_ty)
+                .unwrap_err()
+                .contains("≠ движкового")
+        );
+        // Огни сверх ёмкости движкового буфера.
+        let too_big = vec![one("point_lights", SgResourceClass::Uniform, "array<PointLight, 32>", 4096)];
+        assert!(
+            resolve_resources(&too_big)
+                .unwrap_err()
+                .contains("выделяет")
+        );
+    }
+
+    #[test]
+    fn smaller_light_array_is_allowed() {
+        // Меньший массив читает начало того же движкового буфера.
+        let r = vec![SgResource {
+            name: "point_lights".into(),
+            class: SgResourceClass::Uniform,
+            ty: "array<PointLight, 16>".into(),
+            group: 0,
+            binding: 1,
+            min_size: 1024,
+        }];
+        assert!(resolve_resources(&r).is_ok());
+    }
+
+    #[test]
+    fn canonical_ty_expands_shorthands() {
+        assert_eq!(canonical_ty("vec2f"), "vec2<f32>");
+        assert_eq!(canonical_ty("texture_2d <f32>"), "texture_2d<f32>");
+        assert_eq!(canonical_ty("sampler_comparison"), "sampler_comparison");
     }
 }

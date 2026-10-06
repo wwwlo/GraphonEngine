@@ -93,6 +93,18 @@ fn main() {
         for (group, group_entries) in &entries {
             log::info!("sg21a: BGL группы {group}: {} биндингов", group_entries.len());
         }
+        // SG21b: каждый ресурс таблицы ложится на слот движка.
+        let resolved = graphon_render::sg_runtime::resolve_resources(&graph.resources)
+            .expect("ресурсы light.wgsl сходятся с реестром движка");
+        for r in &resolved {
+            log::info!(
+                "sg21b: {} @g{}b{} → {:?}",
+                r.resource.name,
+                r.resource.group,
+                r.resource.binding,
+                r.source
+            );
+        }
     }
 
     // Мир с env-хуками (графы, пост-цепочка). Фиксированный момент демо —
