@@ -183,6 +183,10 @@ impl CustomParamsLayout {
 pub struct SurfaceMat {
     pub material: MaterialSnapshot,
     pub sg_params: BTreeMap<String, SgParamValue>,
+    /// Значения кастомных параметров материального набора (42d): оверрайд
+    /// материала поверхности — extract мержит его с цепочкой .gsm поверх
+    /// дефолтов layout'а; материал объекта не участвует.
+    pub material_params: BTreeMap<String, f32>,
     /// Прозрачная поверхность PBR-импорта (alpha blend): секция уходит в
     /// forward-ветку, даже если объект непрозрачный. У SG-поверхностей
     /// прозрачность решает класс графа — флаг игнорируется.
@@ -213,6 +217,11 @@ pub struct MeshInstance {
     /// («Мир → Кастомные параметры»); extract мержит с дефолтами в буфер
     /// блоков. Материальный набор общих правок не имеет (дефолты).
     pub surface_params: BTreeMap<u32, BTreeMap<String, f32>>,
+    /// Значения кастомных параметров материального набора (42d): имя →
+    /// значение. Приоритет снизу вверх: дефолты layout'а < цепочка .gsm
+    /// материала < эта карта; у поверхности с оверрайдом вместо неё —
+    /// `SurfaceMat::material_params`.
+    pub material_params: BTreeMap<String, f32>,
 }
 
 /// Объект мира: именованная обёртка инстанса. Имя — для панелей и логов,
@@ -1151,6 +1160,7 @@ mod tests {
             scale: [1.0; 3],
             material: crate::scene::SceneMaterial {
                 sg_params: std::collections::BTreeMap::new(),
+                params: std::collections::BTreeMap::new(),
                 albedo: [0.8, 0.4, 0.2],
                 roughness: 0.5,
                 metalness: 0.0,
@@ -2549,6 +2559,7 @@ mod tests {
         use crate::scene::{SceneGroup, content_scene};
         let mat = crate::scene::SceneMaterial {
             sg_params: std::collections::BTreeMap::new(),
+            params: std::collections::BTreeMap::new(),
             albedo: [0.5; 3],
             roughness: 1.0,
             metalness: 0.0,
@@ -2809,6 +2820,7 @@ edges:
                 transparent: false,
                 cast_shadows: true,
                 sg_params: std::collections::BTreeMap::new(),
+                material_params: std::collections::BTreeMap::new(),
                 surface_mats: std::collections::BTreeMap::from([(
                     0,
                     SurfaceMat {
@@ -2817,6 +2829,7 @@ edges:
                             ..Default::default()
                         },
                         sg_params: std::collections::BTreeMap::new(),
+                        material_params: std::collections::BTreeMap::new(),
                         transparent: false,
                     },
                 )]),
@@ -2902,6 +2915,7 @@ edges:
                 transparent: false,
                 cast_shadows: true,
                 sg_params: std::collections::BTreeMap::new(),
+                material_params: std::collections::BTreeMap::new(),
                 surface_mats: std::collections::BTreeMap::from([(
                     1,
                     SurfaceMat {
@@ -2910,6 +2924,7 @@ edges:
                             ..Default::default()
                         },
                         sg_params: std::collections::BTreeMap::new(),
+                        material_params: std::collections::BTreeMap::new(),
                         transparent: true,
                     },
                 )]),

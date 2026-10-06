@@ -324,6 +324,7 @@ impl EditorSession {
                         enabled: obj.enabled,
                         instance: MeshInstance {
                             sg_params: BTreeMap::new(),
+                            material_params: BTreeMap::new(),
                             mesh: crate::scene::resolve_mesh(&world.meshes, &obj.mesh),
                             transform,
                             prev_transform: transform,

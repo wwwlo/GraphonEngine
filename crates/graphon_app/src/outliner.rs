@@ -1081,6 +1081,7 @@ mod tests {
             enabled: true,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
                 mesh: MeshId::CUBE,
                 transform: t,
                 prev_transform: t,

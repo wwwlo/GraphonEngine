@@ -39,6 +39,10 @@ pub struct MaterialInstance {
     /// Оверрайды параметров; пустая карта не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, SgParamValue>,
+    /// Значения кастомных параметров материального набора (42d): мержится
+    /// по цепочке как `params`; пустая карта не пишется.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub material_params: BTreeMap<String, f32>,
 }
 
 /// Результат резолва цепочки .gsm: корневой граф и мердж оверрайдов
@@ -47,6 +51,8 @@ pub struct MaterialInstance {
 pub struct ResolvedMaterial {
     pub root_uid: u64,
     pub merged: BTreeMap<String, SgParamValue>,
+    /// Мерж значений материального набора по той же цепочке (42d).
+    pub material_params: BTreeMap<String, f32>,
 }
 
 impl MaterialInstance {
@@ -59,6 +65,7 @@ impl MaterialInstance {
                 path: parent_path.to_string(),
             },
             params: BTreeMap::new(),
+            material_params: BTreeMap::new(),
         }
     }
 
@@ -95,5 +102,25 @@ mod tests {
         let with_uid = MaterialInstance::new("x", 42, "shader_graphs/x.gsg");
         let t2 = with_uid.to_gsm_string().unwrap();
         assert!(t2.contains("uid: 42"));
+    }
+
+    /// 42d: значения материального набора в .gsm — round-trip бит-в-байт,
+    /// пустая карта не пишется (обратная совместимость старых ассетов).
+    #[test]
+    fn gsm_material_params_round_trip() {
+        let mut inst = MaterialInstance::new("инстанс", 0, "shader_graphs/crate.gsg");
+        inst.material_params.insert("mat_g".into(), 0.4);
+        inst.material_params.insert("heat".into(), -3.5);
+        let text = inst.to_gsm_string().unwrap();
+        assert!(text.contains("material_params:"), "ключ записан: {text}");
+        let back = MaterialInstance::from_gsm_str(&text).unwrap();
+        assert_eq!(back, inst);
+        assert_eq!(back.to_gsm_string().unwrap(), text, "байт-стабильность");
+
+        let plain = MaterialInstance::new("x", 0, "shader_graphs/crate.gsg");
+        let t2 = plain.to_gsm_string().unwrap();
+        assert!(!t2.contains("material_params:"), "пустая карта не пишется");
+        let plain_back = MaterialInstance::from_gsm_str(&t2).unwrap();
+        assert!(plain_back.material_params.is_empty());
     }
 }

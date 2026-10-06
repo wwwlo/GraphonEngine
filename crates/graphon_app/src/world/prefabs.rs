@@ -144,6 +144,7 @@ impl World {
                     crate::world::SurfaceMat {
                         material: sm_material,
                         sg_params: s.material.sg_params.clone(),
+                        material_params: s.material.params.clone(),
                         transparent: false,
                     },
                 );
@@ -165,6 +166,7 @@ impl World {
                 local: world_local,
                 instance: MeshInstance {
                     sg_params: o.material.sg_params.clone(),
+                    material_params: o.material.params.clone(),
                     mesh: crate::scene::resolve_mesh(&self.meshes, &o.mesh),
                     transform: world_local,
                     prev_transform: world_local,
@@ -716,6 +718,7 @@ impl World {
                 local: world_local,
                 instance: MeshInstance {
                     sg_params: t.material.sg_params.clone(),
+                    material_params: t.material.params.clone(),
                     mesh: crate::scene::resolve_mesh(&self.meshes, &t.mesh),
                     transform: world_local,
                     prev_transform: world_local,

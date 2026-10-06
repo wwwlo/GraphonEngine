@@ -464,7 +464,7 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
 /// Блоки кастомных параметров (42a поверхностного набора, 42b
 /// материального): по одному на инстанс-снапшот — built-in (object_id,
 /// surface_index, instance, material_slot) + слова значений набора
-/// layout'а (пока дефолты; per-surface значения — 42c). Хвост блока до
+/// layout'а (42c/42d — per-instance значения из кадра). Хвост блока до
 /// кратности 16 Б — нули. u32-плоский массив: шейдер читает
 /// `sg_surface_params`/`sg_material_params` (зеркало *_params_decls).
 fn build_custom_param_blocks(
@@ -478,9 +478,9 @@ fn build_custom_param_blocks(
     }
     let words_per_block = frame.block_bytes_of(surface) as usize / 4;
     let set = frame.layout.set_of(surface);
-    // Поверхностный набор (42c): упакованные значения по инстансам
-    // (extract слил дефолты с оверрайдами surface_params); неполный/пустой
-    // хвост — дефолты. Материальный — общие дефолты.
+    // Значения по инстансам (42c/42d): extract слил дефолты с оверрайдами
+    // (surface_params / цепочка .gsm + material_params); неполный/пустой
+    // хвост — дефолты набора.
     let words_per_param = set.len();
     let per_instance = if surface {
         frame
@@ -488,7 +488,10 @@ fn build_custom_param_blocks(
             .chunks(words_per_param.max(1))
             .collect::<Vec<_>>()
     } else {
-        Vec::new()
+        frame
+            .material_values
+            .chunks(words_per_param.max(1))
+            .collect::<Vec<_>>()
     };
     let mut out = Vec::with_capacity(instance_count * words_per_block);
     for (i, instance) in instances.iter().take(instance_count).enumerate() {
@@ -2329,6 +2332,8 @@ mod tests_41c {
             material_defaults: vec![0.6],
             // 42c: оверрайд wipe первого снапшота; count — дефолт.
             surface_values: vec![0.9f32.to_bits()],
+            // 42d: оверрайд mat_g первого снапшота; второй — дефолт.
+            material_values: vec![0.95f32.to_bits()],
         };
         let plain = || InstanceSnapshot {
             mesh: crate::mesh::MeshId::CUBE,
@@ -2365,7 +2370,8 @@ mod tests_41c {
             0.75f32.to_bits(),
             "второй инстанс без оверрайда — дефолт"
         );
-        // Материальный набор (42b): те же built-in, слова — из material.
+        // Материальный набор (42b): те же built-in, слова — из material;
+        // 42d: первый инстанс — оверрайд из material_values, второй — дефолт.
         let mat = build_custom_param_blocks(&instances, &frame, 2, false);
         assert_eq!(mat.len(), 16, "5 слов → 2 строки vec4 → 8 слов на блок");
         assert_eq!(&mat[0..6], &[
@@ -2373,9 +2379,14 @@ mod tests_41c {
             2,
             0,
             2,
-            0.6f32.to_bits(), // материальный дефолт
-            0,                // паддинг
+            0.95f32.to_bits(), // 42d: оверрайд из material_values
+            0,                 // паддинг
         ]);
+        assert_eq!(
+            mat[8 + 4],
+            0.6f32.to_bits(),
+            "второй инстанс без значения — материальный дефолт"
+        );
         // Нет инстансов — нет записи в буфер (быстрый путь).
         assert!(build_custom_param_blocks(&instances, &frame, 0, true).is_empty());
         assert!(build_custom_param_blocks(&instances, &frame, 0, false).is_empty());

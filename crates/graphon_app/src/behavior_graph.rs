@@ -2122,6 +2122,7 @@ mod tests {
             enabled: true,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
                 mesh: graphon_render::mesh::MeshId::CUBE,
                 transform: glam::Mat4::IDENTITY,
                 prev_transform: glam::Mat4::IDENTITY,
@@ -2342,6 +2343,7 @@ mod tests {
             enabled: true,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
                 mesh: graphon_render::mesh::MeshId::CUBE,
                 transform: floor_m,
                 prev_transform: glam::Mat4::IDENTITY,
@@ -2364,6 +2366,7 @@ mod tests {
             enabled: true,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
                 mesh: graphon_render::mesh::MeshId::CUBE,
                 transform: char_m,
                 prev_transform: glam::Mat4::IDENTITY,
@@ -2727,6 +2730,7 @@ mod tests {
             enabled: true,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
                 mesh: graphon_render::mesh::MeshId::CUBE,
                 transform: glam::Mat4::IDENTITY,
                 prev_transform: glam::Mat4::IDENTITY,

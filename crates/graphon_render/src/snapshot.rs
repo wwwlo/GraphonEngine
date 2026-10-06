@@ -378,7 +378,8 @@ impl crate::shader_graph::SgFnSource for FrameFnSource<'_> {
 
 /// Кастомные параметры кадра (42a/42b): layout обоих наборов проекта +
 /// значения по умолчанию (порядок = порядок слов блока после built-in vec4).
-/// 42a/42b пишут дефолты всем инстансам; per-surface значения — 42c.
+/// 42a/42b пишут дефолты всем инстансам; per-surface значения — 42c,
+/// per-instance материальные — 42d.
 #[derive(Clone, Debug, Default)]
 pub struct SgCustomParamsFrame {
     pub layout: crate::shader_graph::SgCustomParams,
@@ -390,6 +391,10 @@ pub struct SgCustomParamsFrame {
     /// упакованных слов, выровнен по порядку `instances` — блок инстанса i
     /// занимает `surface.len()` слов с i·len. Пуст — все берут дефолты.
     pub surface_values: Vec<u32>,
+    /// Значения материального набора ПО ИНСТАНСАМ (42d): мерж цепочки
+    /// .gsm и оверрайдов сущности/поверхности; выравнивание то же.
+    /// Пуст — все берут дефолты.
+    pub material_values: Vec<u32>,
 }
 
 impl SgCustomParamsFrame {

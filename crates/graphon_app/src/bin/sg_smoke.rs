@@ -145,12 +145,13 @@ fn main() {
                 transparent: false,
                 cast_shadows: std::env::var("GRAPHON_SG_NOSHADOW").is_err(),
                 sg_params: Default::default(),
+                material_params: Default::default(),
                 surface_mats: if single {
                     Default::default()
                 } else {
                     [
-                    (0, graphon_app::world::SurfaceMat { material: red, sg_params: Default::default(), transparent: false }),
-                    (1, graphon_app::world::SurfaceMat { material: blue, sg_params: Default::default(), transparent: false }),
+                    (0, graphon_app::world::SurfaceMat { material: red, sg_params: Default::default(), material_params: Default::default(), transparent: false }),
+                    (1, graphon_app::world::SurfaceMat { material: blue, sg_params: Default::default(), material_params: Default::default(), transparent: false }),
                 ]
                 .into_iter()
                 .collect()
@@ -204,6 +205,24 @@ fn main() {
                 );
             }
             Err(e) => panic!("demo_params_mat.gsg: {e}"),
+        }
+        // Значения материального набора (42d): GRAPHON_SG_MATVAL=1 — двум
+        // дальним кубам оверрайды mat_g 0.95/0.1 поверх дефолта 0.6; в
+        // Unlit-виде это два зелёных кластера разной яркости.
+        if std::env::var("GRAPHON_SG_MATVAL").as_deref() == Ok("1") {
+            let paint = |world: &mut World, name: &str, value: f32| {
+                let mut hit = false;
+                for o in &mut world.instances {
+                    if o.name == name {
+                        o.instance.material_params.insert("mat_g".to_string(), value);
+                        hit = true;
+                    }
+                }
+                assert!(hit, "объект «{name}» не найден в демо-сцене");
+            };
+            paint(&mut world, "Дальний куб (запад)", 0.95);
+            paint(&mut world, "Дальний куб (восток)", 0.1);
+            log::info!("материальные значения: mat_g 0.95/0.1 на дальних кубах");
         }
     }
     if std::env::var("GRAPHON_SG_CUSTOM").as_deref() == Ok("1") {
@@ -367,6 +386,31 @@ fn main() {
                 assert!(
                     bright > 30 && dim > 30,
                     "двух красных кластеров нет — surface_params не доехали до буфера"
+                );
+            }
+            // 42d: per-instance материальные значения — GRAPHON_SG_MATVAL=1
+            // (с CUSTOM=2): дальние кубы с mat_g 0.95/0.1 дают зелёные
+            // кластеры яркости ≥240 и ≤120; дефолт 0.6 — зелёный ≈203, мимо
+            // обоих бакетов (фон Unlit чёрный, туман в виде не участвует).
+            if std::env::var("GRAPHON_SG_MATVAL").as_deref() == Ok("1")
+                && std::env::var("GRAPHON_SG_CUSTOM").as_deref() == Ok("2")
+            {
+                let mut bright = 0usize;
+                let mut dim = 0usize;
+                for px in data.chunks_exact(4) {
+                    let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+                    let offset = g - r.max(b);
+                    if offset > 60 && g >= 240 {
+                        bright += 1;
+                    }
+                    if offset > 15 && g <= 120 {
+                        dim += 1;
+                    }
+                }
+                log::info!("material значения: ярких {bright}, тусклых {dim}");
+                assert!(
+                    bright > 30 && dim > 30,
+                    "двух зелёных кластеров нет — material_params не доехали до буфера"
                 );
             }
         }

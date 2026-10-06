@@ -39,6 +39,7 @@ impl SceneData {
                     o.parent,
                     MeshInstance {
                         sg_params: o.material.sg_params.clone(),
+                        material_params: o.material.params.clone(),
                         mesh: resolve_mesh(library, &o.mesh),
                         transform,
                         prev_transform: transform,
@@ -56,6 +57,7 @@ impl SceneData {
                                     SurfaceMat {
                                         material: s.material.to_material(textures),
                                         sg_params: s.material.sg_params.clone(),
+                                        material_params: s.material.params.clone(),
                                         transparent: false,
                                     },
                                 )
@@ -641,6 +643,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                         world.assets.path_of(mm.shader).map(str::to_string)
                     },
                     sg_params,
+                    params: sm.map(|s| s.material_params.clone()).unwrap_or_default(),
                 },
                 params: o
                     .instance
@@ -679,6 +682,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                 world.assets.path_of(m.shader).map(str::to_string)
             },
             sg_params: o.instance.sg_params.clone(),
+            params: o.instance.material_params.clone(),
         },
         transparent: o.instance.transparent,
         cast_shadows: o.instance.cast_shadows,

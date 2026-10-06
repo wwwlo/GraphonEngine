@@ -269,6 +269,7 @@ impl EditorSession {
                         crate::world::SurfaceMat {
                             material: sm,
                             sg_params: std::collections::BTreeMap::new(),
+                            material_params: std::collections::BTreeMap::new(),
                             transparent: s.transparent,
                         },
                     );
@@ -283,6 +284,7 @@ impl EditorSession {
             local: transform,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
                 mesh: crate::scene::resolve_mesh(&world.meshes, mesh),
                 transform,
                 prev_transform: transform,

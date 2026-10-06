@@ -1213,6 +1213,10 @@ struct ObjectEdits {
     /// копия оверрайдов значений (пустая карта = сброс на дефолты).
     surface_params: Option<(u32, BTreeMap<String, f32>)>,
     dirty_surface_params: bool,
+    /// Значения материального набора объекта (42d): оверрайд поверх
+    /// цепочки .gsm (пустая карта = только цепочка/дефолты).
+    material_params: BTreeMap<String, f32>,
+    dirty_material_params: bool,
     physics: Option<graphon_physics::BodyParams>,
     dirty_physics: bool,
     /// Рабочая копия оверрайда переменных скрипта (34d).
@@ -1243,6 +1247,8 @@ impl ObjectEdits {
             surface_params: surface
                 .and_then(|i| obj.instance.surface_params.get(&i).cloned().map(|m| (i, m))),
             dirty_surface_params: false,
+            material_params: obj.instance.material_params.clone(),
+            dirty_material_params: false,
             physics: obj.physics,
             dirty_physics: false,
             script_params: obj.script_params.clone(),
@@ -1260,7 +1266,8 @@ impl ObjectEdits {
             || self.dirty_physics
             || self.dirty_script_params
             || self.dirty_surface
-            || self.dirty_surface_params)
+            || self.dirty_surface_params
+            || self.dirty_material_params)
         {
             return;
         }
@@ -1295,6 +1302,9 @@ impl ObjectEdits {
                         obj.instance.surface_params.insert(*si, map.clone());
                     }
                 }
+            }
+            if self.dirty_material_params {
+                obj.instance.material_params = self.material_params.clone();
             }
             if self.dirty_physics {
                 obj.physics = self.physics;
@@ -1500,9 +1510,55 @@ fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
     edits.dirty_transform |= drag_vec3_reset(ui, "Масштаб", &mut edits.scale, 0.05, Vec3::ONE);
 }
 
-/// PBR-строки материала (общие для секции «Материал» и мультиселекта
-/// PM5): albedo-пикер, шероховатость, металличность, emissive,
-/// пропускание, IOR, шахматка. true — что-то изменено.
+/// DragValue одного кастомного параметра по типу слова (42a): f32 —
+/// дробная скорость, i32/u32 — целые. true — значение изменено.
+fn custom_value_widget_ui(
+    ui: &mut egui::Ui,
+    kind: crate::world::ParamKind,
+    value: &mut f32,
+) -> bool {
+    match kind {
+        crate::world::ParamKind::F32 => ui.add(egui::DragValue::new(value).speed(0.01)).changed(),
+        crate::world::ParamKind::I32 => {
+            let mut as_i32 = *value as i32;
+            let hit = ui.add(egui::DragValue::new(&mut as_i32).speed(0.2)).changed();
+            *value = as_i32 as f32;
+            hit
+        }
+        crate::world::ParamKind::U32 => {
+            let mut as_u32 = *value as u32;
+            let hit = ui.add(egui::DragValue::new(&mut as_u32).speed(0.2)).changed();
+            *value = as_u32 as f32;
+            hit
+        }
+    }
+}
+
+/// Строки значений набора кастомных параметров (42c поверхностного, 42d
+/// материального): имя + DragValue, фолбэк — дефолты layout'а. true —
+/// что-то изменено (вызывающий пишет dirty/undo).
+fn custom_value_rows_ui(
+    ui: &mut egui::Ui,
+    params: &[crate::world::CustomParam],
+    values: &mut BTreeMap<String, f32>,
+) -> bool {
+    let mut dirty = false;
+    for p in params {
+        let mut value = values.get(&p.name).copied().unwrap_or(p.default);
+        let changed = ui
+            .horizontal(|ui| {
+                ui.label(&p.name);
+                custom_value_widget_ui(ui, p.kind, &mut value)
+            })
+            .inner;
+        if changed {
+            values.insert(p.name.clone(), value);
+            dirty = true;
+        }
+    }
+    dirty
+}
+
 /// Секция «Кастомные параметры» (42a): таблицы surface/material — имя,
 /// тип, дефолт; правки пишутся в мир одной undo-командой (сливаются).
 /// Смена layout перестраивает варианты шейдеров (extract хэширует layout).
@@ -1631,6 +1687,9 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
     });
 }
 
+/// PBR-строки материала (общие для секции «Материал» и мультиселекта
+/// PM5): albedo-пикер, шероховатость, металличность, emissive,
+/// пропускание, IOR, шахматка. true — что-то изменено.
 fn material_pbr_rows_ui(
     ui: &mut egui::Ui,
     mat: &mut graphon_render::snapshot::MaterialSnapshot,
@@ -1695,44 +1754,23 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 .clone()
                 .map(|(_, m)| m)
                 .unwrap_or_default();
-            let mut dirty = false;
-            for p in &world.custom_params.surface {
-                let mut value = values.get(&p.name).copied().unwrap_or(p.default);
-                let changed = match p.kind {
-                    crate::world::ParamKind::F32 => drag_f32(ui, &p.name, &mut value, 0.01),
-                    crate::world::ParamKind::I32 => {
-                        let mut as_i32 = value as i32;
-                        let hit = ui
-                            .horizontal(|ui| {
-                                ui.label(&p.name);
-                                ui.add(egui::DragValue::new(&mut as_i32).speed(0.2))
-                                    .changed()
-                            })
-                            .inner;
-                        value = as_i32 as f32;
-                        hit
-                    }
-                    crate::world::ParamKind::U32 => {
-                        let mut as_u32 = value as u32;
-                        let hit = ui
-                            .horizontal(|ui| {
-                                ui.label(&p.name);
-                                ui.add(egui::DragValue::new(&mut as_u32).speed(0.2))
-                                    .changed()
-                            })
-                            .inner;
-                        value = as_u32 as f32;
-                        hit
-                    }
-                };
-                if changed {
-                    values.insert(p.name.clone(), value);
-                    dirty = true;
-                }
-            }
+            let dirty = custom_value_rows_ui(ui, &world.custom_params.surface, &mut values);
             if dirty || ui.small_button("Сбросить параметры").clicked() {
                 edits.surface_params = Some((si, values));
                 edits.dirty_surface_params = true;
+            }
+        }
+        // Значения материального набора (42d): оверрайд материала
+        // поверхности — цепочка .gsm её шейдера не видит правок объекта.
+        if !world.custom_params.material.is_empty() {
+            ui.separator();
+            ui.small("Кастомные параметры материала");
+            if custom_value_rows_ui(ui, &world.custom_params.material, &mut sm.material_params) {
+                edits.dirty_surface = true;
+            }
+            if ui.small_button("Сбросить параметры материала").clicked() {
+                sm.material_params.clear();
+                edits.dirty_surface = true;
             }
         }
         // Снимок кадра обновляется из мира: «Снять» мог убрать оверрайд.
@@ -1761,6 +1799,21 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             world.textures.name_of(edits.mat.texture).to_string()
         }
     ));
+    // Значения материального набора (42d): оверрайд объекта поверх цепочки
+    // .gsm; без оверрайда — дефолты layout'а «Мир → Кастомные параметры».
+    if !world.custom_params.material.is_empty() {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Параметры материала").weak());
+        let mut values = edits.material_params.clone();
+        if custom_value_rows_ui(ui, &world.custom_params.material, &mut values) {
+            edits.material_params = values;
+            edits.dirty_material_params = true;
+        }
+        if ui.small_button("Сбросить параметры").clicked() {
+            edits.material_params.clear();
+            edits.dirty_material_params = true;
+        }
+    }
     // Шейдер-граф (SG5): назначение драгом .gsg/.wgsl из браузера на
     // выделенный объект; здесь — статус и снятие. Открытие редактора — SG6.
     ui.horizontal(|ui| {
@@ -2011,6 +2064,61 @@ fn instance_params_section(
                     log::warn!("{e}");
                 }
                 session.push_material_instance(rel.clone(), before, after);
+            }
+        }
+    }
+    // Значения материального набора (42d): тот же цикл записи в .gsm —
+    // общие для всех пользователей материала, сильнее дефолтов layout'а,
+    // слабее оверрайдов объектов/поверхностей.
+    let mat_layout = world.custom_params.material.clone();
+    if !mat_layout.is_empty() {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Кастомные параметры").weak());
+        for p in &mat_layout {
+            let overridden = inst.material_params.contains_key(&p.name);
+            let mut value = inst
+                .material_params
+                .get(&p.name)
+                .copied()
+                .unwrap_or(p.default);
+            let mut edit: Option<f32> = None;
+            let mut reset = false;
+            ui.horizontal(|ui| {
+                ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
+                ui.label(&p.name);
+                if custom_value_widget_ui(ui, p.kind, &mut value) {
+                    edit = Some(value);
+                }
+                if overridden && ui.small_button("сброс").clicked() {
+                    reset = true;
+                }
+            });
+            if edit.is_some() || reset {
+                // Снапшот «до» — с диска (мир мог отстать от ручной правки).
+                let path = crate::gltf::resolve_asset_path(&rel);
+                let before = std::fs::read_to_string(&path).unwrap_or_default();
+                if reset {
+                    inst.material_params.remove(&p.name);
+                } else if let Some(v) = edit {
+                    inst.material_params.insert(p.name.clone(), v);
+                }
+                let after = match inst.to_gsm_string() {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log::warn!("{rel}: {e}");
+                        continue;
+                    }
+                };
+                if after != before {
+                    if let Err(e) = std::fs::write(&path, &after) {
+                        log::warn!("запись {rel}: {e}");
+                        continue;
+                    }
+                    if let Err(e) = world.load_material_instance(&rel) {
+                        log::warn!("{e}");
+                    }
+                    session.push_material_instance(rel.clone(), before, after);
+                }
             }
         }
     }

@@ -198,6 +198,8 @@ impl World {
                 .collect(),
             // Заполняется в extract (слияние с surface_params инстансов).
             surface_values: Vec::new(),
+            // 42d: заполняется в extract (мерж цепочки .gsm + оверрайдов).
+            material_values: Vec::new(),
         }
     }
 
@@ -374,6 +376,7 @@ impl World {
             return None;
         }
         let mut merged = BTreeMap::new();
+        let mut mat_merged = BTreeMap::new();
         let mut visited: Vec<u64> = vec![uid];
         let mut cur = uid;
         let root_uid = loop {
@@ -385,6 +388,9 @@ impl World {
             for (k, v) in &inst.params {
                 merged.entry(k.clone()).or_insert_with(|| v.clone());
             }
+            for (k, v) in &inst.material_params {
+                mat_merged.entry(k.clone()).or_insert(*v);
+            }
             let parent_uid = self.material_instance_parent_uid(inst);
             match parent_uid {
                 Some(p) if visited.contains(&p) => {
@@ -392,6 +398,7 @@ impl World {
                     return Some(ResolvedMaterial {
                         root_uid: 0,
                         merged,
+                        material_params: mat_merged,
                     });
                 }
                 Some(p) => {
@@ -406,11 +413,16 @@ impl World {
                     return Some(ResolvedMaterial {
                         root_uid: 0,
                         merged,
+                        material_params: mat_merged,
                     });
                 }
             }
         };
-        Some(ResolvedMaterial { root_uid, merged })
+        Some(ResolvedMaterial {
+            root_uid,
+            merged,
+            material_params: mat_merged,
+        })
     }
 
     /// uid родителя .gsm: явный uid (если грузился) или путь через карты
@@ -462,6 +474,26 @@ impl World {
                 (r.root_uid, merged)
             }
             None => (shader_uid, entity_params.clone()),
+        }
+    }
+
+    /// Эффективные значения материального набора кастомных параметров
+    /// (42d): мерж цепочки .gsm (если material.shader — инстанс), поверх —
+    /// оверрайд сущности/поверхности. Не инстанс — оверрайд без изменений.
+    pub fn effective_material_params(
+        &self,
+        shader_uid: u64,
+        entity_params: &BTreeMap<String, f32>,
+    ) -> BTreeMap<String, f32> {
+        match self.resolve_material(shader_uid) {
+            Some(r) => {
+                let mut merged = r.material_params;
+                for (k, v) in entity_params {
+                    merged.insert(k.clone(), *v);
+                }
+                merged
+            }
+            None => entity_params.clone(),
         }
     }
 
@@ -996,11 +1028,15 @@ mod sg16_tests {
         let mut mid = MaterialInstance::new("mid", 0, &t.gsg);
         mid.params.insert("tint".into(), SgParamValue::Scalar(0.8));
         mid.params.insert("rough".into(), SgParamValue::Scalar(0.2));
+        mid.material_params.insert("mat_g".into(), 0.4);
         let mid_path = t.write("mid.gsm", &mid);
 
         let mut leaf = MaterialInstance::new("leaf", 0, &mid_path);
         leaf.params
             .insert("rough".into(), SgParamValue::Scalar(0.9));
+        // 42d: материальные значения мержатся по той же цепочке.
+        leaf.material_params.insert("mat_g".into(), 0.8);
+        leaf.material_params.insert("heat".into(), -2.0);
         let leaf_path = t.write("leaf.gsm", &leaf);
 
         let mid_uid = world.load_material_instance(&mid_path).unwrap();
@@ -1029,6 +1065,23 @@ mod sg16_tests {
         assert_eq!(uid, root);
         assert_eq!(eff.get("tint"), Some(&SgParamValue::Scalar(1.0)));
         assert_eq!(eff.get("rough"), Some(&SgParamValue::Scalar(0.9)));
+
+        // Значения материального набора (42d): цепочка в резолве, оверрайд
+        // сущности сильнее; у не-инстанса — оверрайд без изменений.
+        assert_eq!(
+            r.material_params.get("mat_g"),
+            Some(&0.8),
+            "mat_g от leaf (у mid 0.4)"
+        );
+        assert_eq!(r.material_params.get("heat"), Some(&-2.0));
+        let mut vals = BTreeMap::new();
+        vals.insert("mat_g".into(), 1.2f32);
+        let merged = world.effective_material_params(leaf_uid, &vals);
+        assert_eq!(merged.get("mat_g"), Some(&1.2));
+        assert_eq!(merged.get("heat"), Some(&-2.0), "хвост цепочки сохранён");
+        assert!(world
+            .effective_material_params(root, &BTreeMap::new())
+            .is_empty());
 
         // Не-инстанс проходит без изменений.
         let (uid, eff) = world.effective_material(root, &BTreeMap::new());
@@ -1188,6 +1241,7 @@ mod sg16_tests {
                 transparent: false,
                 cast_shadows: true,
                 sg_params: Default::default(),
+                material_params: Default::default(),
                 surface_mats: Default::default(),
                 surface_params: params,
             },
@@ -1221,6 +1275,7 @@ mod sg16_tests {
             crate::world::SurfaceMat {
                 material: Default::default(),
                 sg_params: Default::default(),
+                material_params: Default::default(),
                 transparent: false,
             },
         );
@@ -1229,5 +1284,135 @@ mod sg16_tests {
         // У меша одна поверхность — секционности нет; проверяем суррогат
         // surface_mats[1]: снапшот по-прежнему section 0, значения — его.
         assert_eq!(snap.custom_params.surface_values[1], 0.1f32.to_bits());
+    }
+
+    /// 42d: extract мержит значения материального набора — приоритет
+    /// дефолты layout'а < цепочка .gsm < оверрайд объекта; секция с
+    /// оверрайдом SurfaceMat берёт значения своего материала.
+    #[test]
+    fn extract_merges_material_param_values() {
+        use crate::world::{CustomParam, ParamKind, WorldObject};
+        use graphon_render::mesh::MeshId;
+        let t = TempInst::new("matval");
+        let mut world = empty_world();
+        world.instances.clear();
+        world.custom_params.material = vec![CustomParam {
+            name: "mat_g".into(),
+            kind: ParamKind::F32,
+            default: 0.6,
+        }];
+        // Инстанс с материальным значением в цепочке.
+        let mut inst = MaterialInstance::new("инстанс", 0, &t.gsg);
+        inst.material_params.insert("mat_g".into(), 0.4);
+        let ip = t.write("inst.gsm", &inst);
+        let iu = world.load_material_instance(&ip).unwrap();
+
+        let mk_object = |id: u64,
+                         mesh: MeshId,
+                         shader: u64,
+                         mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
+            id,
+            name: "объект".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            instance: crate::world::MeshInstance {
+                mesh,
+                transform: glam::Mat4::IDENTITY,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot {
+                    shader,
+                    ..Default::default()
+                },
+                transparent: false,
+                cast_shadows: true,
+                sg_params: Default::default(),
+                material_params: mat_params,
+                surface_mats: Default::default(),
+                surface_params: Default::default(),
+            },
+            physics: None,
+            behavior_graph: None,
+            script_params: Default::default(),
+            enabled: true,
+        };
+        // Двухсекционный меш: секция 1 несёт оверрайд SurfaceMat.
+        let cpu = graphon_render::mesh::CpuMesh {
+            vertices: (0..8)
+                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+                .collect(),
+            indices: (0..12).collect(),
+        };
+        let surfaces = vec![
+            graphon_render::mesh::MeshSurface {
+                name: "a".into(),
+                first_index: 0,
+                index_count: 6,
+            },
+            graphon_render::mesh::MeshSurface {
+                name: "b".into(),
+                first_index: 6,
+                index_count: 6,
+            },
+        ];
+        let two = std::sync::Arc::make_mut(&mut world.meshes).push_full(
+            "тест-материальные".into(),
+            graphon_render::mesh::LoadedMesh {
+                cpu,
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces,
+            },
+        );
+        // 1: цепочка .gsm без оверрайда → 0.4; 2: оверрайд объекта → 0.9;
+        // 3: без инстанса → дефолт 0.6; секция 1 — SurfaceMat 0.2.
+        let mut ovr = std::collections::BTreeMap::new();
+        ovr.insert("mat_g".to_string(), 0.9f32);
+        let mut sm_params = std::collections::BTreeMap::new();
+        sm_params.insert("mat_g".to_string(), 0.2f32);
+        world
+            .instances
+            .push(mk_object(crate::scene::new_scene_id(), MeshId::CUBE, iu, Default::default()));
+        world
+            .instances
+            .push(mk_object(crate::scene::new_scene_id(), MeshId::CUBE, iu, ovr));
+        let mut third = mk_object(crate::scene::new_scene_id(), two, 0, Default::default());
+        third.instance.surface_mats.insert(
+            1,
+            crate::world::SurfaceMat {
+                material: graphon_render::snapshot::MaterialSnapshot {
+                    shader: iu,
+                    ..Default::default()
+                },
+                sg_params: Default::default(),
+                material_params: sm_params,
+                transparent: false,
+            },
+        );
+        world.instances.push(third);
+
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        // Снапшоты: 1 + 1 + 2 секции = 4, по words_per_param на каждый.
+        assert_eq!(snap.custom_params.material_values.len(), 4);
+        assert_eq!(
+            snap.custom_params.material_values[0],
+            0.4f32.to_bits(),
+            "цепочка .gsm"
+        );
+        assert_eq!(
+            snap.custom_params.material_values[1],
+            0.9f32.to_bits(),
+            "оверрайд объекта сильнее цепочки"
+        );
+        assert_eq!(
+            snap.custom_params.material_values[2],
+            0.6f32.to_bits(),
+            "без инстанса и оверрайда — дефолт layout'а"
+        );
+        assert_eq!(
+            snap.custom_params.material_values[3],
+            0.2f32.to_bits(),
+            "секция с оверрайдом SurfaceMat берёт значения своего материала"
+        );
     }
 }

@@ -236,17 +236,30 @@ impl World {
         // 24c): выключенные не попадают в кадр вовсе. skin_bases параллелен
         // исходному instances — индекс i честный до фильтра.
         let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
-        // Значения кастомных параметров поверхностей (42c): по снапшоту —
-        // дефолты layout'а + оверрайды surface_params объекта (секции дают
-        // разные наборы). Упаковка — по типу слова (зеркало шейдера).
+        // Значения кастомных параметров (42c поверхностного набора, 42d
+        // материального) по снапшотам: дефолты layout'а + оверрайды
+        // (surface_params / цепочка .gsm + material_params). Упаковка — по
+        // типу слова (зеркало шейдера).
         let custom_frame = self.custom_params_frame();
         let mut surface_values: Vec<u32> = Vec::new();
+        let mut material_values: Vec<u32> = Vec::new();
         for (i, o) in self.instances.iter().enumerate().filter(|(_, o)| o.enabled) {
             let mut object_material = o.instance.material;
             resolve_shader(&mut object_material, &o.instance.sg_params, o.instance.transparent);
+            // Материальные значения объекта (42d): цепочка .gsm + оверрайд
+            // объекта (у снапшота секции без оверрайда — его).
+            let object_mat_params = self.effective_material_params(
+                o.instance.material.shader,
+                &o.instance.material_params,
+            );
             let surface_count = self.meshes.asset(o.instance.mesh).surface_count();
             let sectioned = !o.instance.surface_mats.is_empty() && surface_count > 1;
-            let mut push = |material, transparent, cast_shadows, section, sectioned| {
+            let mut push = |material,
+                            transparent,
+                            cast_shadows,
+                            section,
+                            sectioned,
+                            mat_values: &BTreeMap<String, f32>| {
                 instance_snaps.push(InstanceSnapshot {
                     mesh: o.instance.mesh,
                     model: o.instance.transform,
@@ -270,9 +283,27 @@ impl World {
                         ),
                     );
                 }
+                for (w, p) in custom_frame.layout.material.iter().enumerate() {
+                    let value = mat_values
+                        .get(&p.name)
+                        .copied()
+                        .unwrap_or(custom_frame.material_defaults[w]);
+                    material_values.push(
+                        graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                            p.kind, value,
+                        ),
+                    );
+                }
             };
             if !sectioned {
-                push(object_material, o.instance.transparent, o.instance.cast_shadows, 0, false);
+                push(
+                    object_material,
+                    o.instance.transparent,
+                    o.instance.cast_shadows,
+                    0,
+                    false,
+                    &object_mat_params,
+                );
             } else {
                 for si in 0..surface_count as u32 {
                     match o.instance.surface_mats.get(&si) {
@@ -280,7 +311,21 @@ impl World {
                             let mut material = sm.material;
                             let transparent = o.instance.transparent || sm.transparent;
                             resolve_shader(&mut material, &sm.sg_params, transparent);
-                            push(material, transparent, o.instance.cast_shadows && si == 0, si, true);
+                            // Поверхность с оверрайдом несёт и свои
+                            // материальные значения (42d): цепочка .gsm
+                            // её материала + оверрайд поверхности.
+                            let mat_params = self.effective_material_params(
+                                sm.material.shader,
+                                &sm.material_params,
+                            );
+                            push(
+                                material,
+                                transparent,
+                                o.instance.cast_shadows && si == 0,
+                                si,
+                                true,
+                                &mat_params,
+                            );
                         }
                         None => {
                             push(
@@ -289,6 +334,7 @@ impl World {
                                 o.instance.cast_shadows && si == 0,
                                 si,
                                 true,
+                                &object_mat_params,
                             );
                         }
                     }
@@ -376,9 +422,10 @@ impl World {
             fn_graphs: fn_entries,
             // Кастомные параметры кадра (42a/42b): layout + дефолты обоих
             // наборов — буферы блоков и смещения нод кодогена; 42c —
-            // значения поверхностей по снапшотам.
+            // значения поверхностей, 42d — материальных по снапшотам.
             custom_params: graphon_render::snapshot::SgCustomParamsFrame {
                 surface_values,
+                material_values,
                 ..custom_frame
             },
         }

@@ -1615,6 +1615,7 @@ mod tests {
             scale: [1.0; 3],
             material: crate::scene::SceneMaterial {
                 sg_params: std::collections::BTreeMap::new(),
+                params: std::collections::BTreeMap::new(),
                 albedo: [0.8, 0.8, 0.8],
                 roughness: 0.8,
                 metalness: 0.0,

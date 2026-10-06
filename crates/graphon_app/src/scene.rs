@@ -98,6 +98,7 @@ impl SceneData {
     pub fn demo() -> Self {
         let checker_gray = SceneMaterial {
         sg_params: BTreeMap::new(),
+            params: BTreeMap::new(),
             albedo: [0.7, 0.7, 0.7],
             roughness: 0.9,
             metalness: 0.0,
@@ -110,6 +111,7 @@ impl SceneData {
         };
         let clay = SceneMaterial {
         sg_params: BTreeMap::new(),
+            params: BTreeMap::new(),
             albedo: [0.78, 0.36, 0.20],
             roughness: 0.5,
             metalness: 0.0,
@@ -122,6 +124,7 @@ impl SceneData {
         };
         let rough_blue = SceneMaterial {
         sg_params: BTreeMap::new(),
+            params: BTreeMap::new(),
             albedo: [0.18, 0.42, 0.85],
             roughness: 0.55,
             metalness: 0.0,
@@ -134,6 +137,7 @@ impl SceneData {
         };
         let metal = SceneMaterial {
         sg_params: BTreeMap::new(),
+            params: BTreeMap::new(),
             albedo: [0.95, 0.93, 0.90],
             roughness: 0.22,
             metalness: 1.0,
@@ -146,6 +150,7 @@ impl SceneData {
         };
         let glowing = SceneMaterial {
         sg_params: BTreeMap::new(),
+            params: BTreeMap::new(),
             albedo: [1.0, 0.45, 0.10],
             roughness: 1.0,
             metalness: 0.0,
@@ -159,6 +164,7 @@ impl SceneData {
         // webray KDielectricMat: прозрачность, ior 1.5 (стекло).
         let glass = SceneMaterial {
         sg_params: BTreeMap::new(),
+            params: BTreeMap::new(),
             albedo: [1.0, 1.0, 1.0],
             roughness: 0.05,
             metalness: 0.0,
@@ -407,18 +413,29 @@ mod tests {
 
     /// Поверхности (41b): оверрайды пишутся только переопределённые,
     /// round-trip бит-в-бит; у объектов без оверрайдов ключ в файл не
-    /// пишется (обратная совместимость старых сцен).
+    /// пишется (обратная совместимость старых сцен). 42d: значения
+    /// материального набора — на объекте и материале поверхности, ключ
+    /// `custom_params` (имя `params` занято sg_params), пустые не пишутся.
     #[test]
     fn surfaces_round_trip_and_skip() {
         let mut scene = scene_with_camera();
         let mut o = scene.objects[0].clone();
         let mut params = std::collections::BTreeMap::new();
         params.insert("wipe".to_string(), 0.9f32);
+        let mut obj_params = std::collections::BTreeMap::new();
+        obj_params.insert("mat_g".to_string(), 0.95f32);
+        o.material.params = obj_params.clone();
+        let mut surf_params = std::collections::BTreeMap::new();
+        surf_params.insert("mat_g".to_string(), 0.2f32);
         o.surfaces = vec![
             SceneSurface {
                 index: 0,
                 name: "Красный".into(),
-                material: SceneMaterial { albedo: [0.8, 0.1, 0.1], ..Default::default() },
+                material: SceneMaterial {
+                    albedo: [0.8, 0.1, 0.1],
+                    params: surf_params.clone(),
+                    ..Default::default()
+                },
                 params,
             },
             SceneSurface {
@@ -435,18 +452,31 @@ mod tests {
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.objects[0].surfaces, scene.objects[0].surfaces, "бит-в-бит");
         assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        // 42d: материальные значения доехали и обратно.
+        assert_eq!(back.objects[0].material.params, obj_params, "значения объекта");
+        assert_eq!(
+            back.objects[0].surfaces[0].material.params, surf_params,
+            "значения материала поверхности"
+        );
+        assert!(back.objects[0].surfaces[1].material.params.is_empty());
 
         // Пустой список — ключа нет.
         let plain = scene_with_camera().to_ges_string(None).unwrap();
         assert!(!plain.contains("surfaces:"), "пустой список не пишется");
         assert!(text.contains("params:"), "params пишутся: {text}");
+        // 1 surface-params + 2 custom_params (подстрока «params:» входит в ключ).
+        assert_eq!(text.matches("params:").count(), 3, "пустые карты не пишутся");
         assert_eq!(
-            text.matches("params:").count(),
-            1,
-            "пустой params не пишется"
+            text.matches("custom_params:").count(),
+            2,
+            "объект + поверхность 0, поверхность 2 — пусто"
         );
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.objects.iter().all(|o| o.surfaces.is_empty()));
+        assert!(
+            plain_back.objects.iter().all(|o| o.material.params.is_empty()),
+            "без значений ключа custom_params нет"
+        );
     }
 
     /// Сцена с камерой (этап 21) — база тестов round-trip и Play.
@@ -1400,6 +1430,7 @@ nodes:
                 scale: [1.0; 3],
                 material: SceneMaterial {
                 sg_params: BTreeMap::new(),
+                params: BTreeMap::new(),
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,
@@ -1783,6 +1814,7 @@ nodes:
                 scale: [1.0; 3],
                 material: crate::scene::SceneMaterial {
                 sg_params: BTreeMap::new(),
+                params: BTreeMap::new(),
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,

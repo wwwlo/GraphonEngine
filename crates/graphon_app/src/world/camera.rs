@@ -149,6 +149,7 @@ impl World {
                 enabled: true,
                 instance: MeshInstance {
                     sg_params: BTreeMap::new(),
+                    material_params: BTreeMap::new(),
                     mesh,
                     transform,
                     prev_transform: transform, // статичный камень: velocity = 0

@@ -784,6 +784,7 @@ impl EditorSession {
         let after = SurfaceMat {
             material,
             sg_params: BTreeMap::new(),
+            material_params: BTreeMap::new(),
             transparent: before.as_ref().is_some_and(|b| b.transparent),
         };
         if let Some(slot) = world.instances.get_mut(instance) {

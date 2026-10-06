@@ -222,6 +222,11 @@ pub struct SceneMaterial {
     /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
     /// ассета — материал-«инстанс» в духе Unigine .mat / UE MaterialInstance.
     pub sg_params: BTreeMap<String, SgParamValue>,
+    /// Значения кастомных параметров материального набора (42d): только
+    /// отличия от дефолтов layout'а «Мира»; в файле — ключ `custom_params`
+    /// (имя `params` занято sg_params). Мировое зеркало —
+    /// [`crate::world::MeshInstance::material_params`].
+    pub params: BTreeMap<String, f32>,
 }
 
 impl Default for SceneMaterial {
@@ -237,6 +242,7 @@ impl Default for SceneMaterial {
             texture: None,
             shader: None,
             sg_params: BTreeMap::new(),
+            params: BTreeMap::new(),
         }
     }
 }
@@ -766,6 +772,10 @@ pub struct GesMaterial {
     /// Оверрайды параметров графа (SG9); пустая — не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
     pub sg_params: BTreeMap<String, SgParamValue>,
+    /// Значения кастомных параметров материального набора (42d); пустая —
+    /// не пишется. Ключ `custom_params`: `params` занят sg_params.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_params: BTreeMap<String, f32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1179,6 +1189,7 @@ impl Default for GesMaterial {
             texture: None,
             shader: None,
             sg_params: BTreeMap::new(),
+            custom_params: BTreeMap::new(),
         }
     }
 }
