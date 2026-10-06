@@ -342,15 +342,42 @@ fn collect_resources(
                 gv.name.as_deref().unwrap_or("?")
             )
         })?;
+        // SG21a: размер биндинга буфера для min_binding_size BGL.
+        let min_size = match class {
+            SgResourceClass::Uniform | SgResourceClass::StorageRead | SgResourceClass::StorageRw => {
+                buffer_min_size(module, gv.ty)
+            }
+            _ => 0,
+        };
         out.push(SgResource {
             name: gv.name.clone().unwrap_or_default(),
             class,
             ty,
             group: binding.group,
             binding: binding.binding,
+            min_size,
         });
     }
     Ok(out)
+}
+
+/// Размер биндинга буфера (SG21a): sizeof типа; у runtime-sized массива —
+/// размер элемента (биндинг обязан вмещать хотя бы один). naga считает
+/// storage-раскладку: у uniform-буферов со strict-выравниванием (vec3 в
+/// структурах) размер может занизиться — такое словит создание пайплайна.
+fn buffer_min_size(module: &Module, ty: naga::Handle<naga::Type>) -> u64 {
+    let mut ty = ty;
+    loop {
+        match &module.types[ty].inner {
+            TypeInner::Pointer { base, .. } => ty = *base,
+            TypeInner::Array {
+                base,
+                size: naga::ArraySize::Dynamic,
+                ..
+            } => return module.types[*base].inner.size(module.to_ctx()) as u64,
+            _ => return module.types[ty].inner.size(module.to_ctx()) as u64,
+        }
+    }
 }
 
 // ─── Лоузер entry-тела ───────────────────────────────────────────────────

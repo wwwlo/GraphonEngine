@@ -522,6 +522,11 @@ pub struct SgResource {
     pub ty: String,
     pub group: u32,
     pub binding: u32,
+    /// Минимальный размер биндинга буфера в байтах (SG21a), снимается с IR
+    /// при импорте; runtime-sized массив — размер элемента. У текстур и
+    /// сэмплеров 0 (BGL размер не требует).
+    #[serde(default)]
+    pub min_size: u64,
 }
 
 impl SgResource {
@@ -533,6 +538,7 @@ impl SgResource {
             ty,
             group,
             binding,
+            ..
         } = self;
         let space = match class {
             SgResourceClass::Uniform => "var<uniform>",

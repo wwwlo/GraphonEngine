@@ -50,6 +50,7 @@ pub mod passes {
 }
 pub mod resources;
 pub mod render_graph;
+pub mod sg_runtime;
 pub mod shader_code;
 pub mod shader_graph;
 pub mod shader_graph_import;

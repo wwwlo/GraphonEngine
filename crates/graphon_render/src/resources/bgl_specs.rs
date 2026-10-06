@@ -1573,4 +1573,33 @@ mod tests {
             );
         }
     }
+
+    /// SG21a: BGL ресурсной таблицы light.wgsl — группа 1 в точности
+    /// равна bgl_light (импортёра таблица ≡ встроенному пассу света),
+    /// группа 0 — подмножество bgl_frame с теми же классами/размерами
+    /// (frame-uniform b0 в таблице графа нет — его приносит #import).
+    #[test]
+    fn free_graph_light_resources_match_engine_bgls() {
+        let src = include_str!("../../../../shaders/light.wgsl");
+        let (graph, _fns) = crate::shader_graph_universal::wgsl_to_free_graph(src, "light")
+            .expect("импорт light.wgsl");
+        let groups = crate::sg_runtime::bgl_entries(&graph.resources, ShaderStages::FRAGMENT);
+
+        assert_eq!(groups.len(), 2, "light.wgsl: группы 0 и 1");
+        assert_eq!(
+            groups[&1],
+            bgl_light_entries(),
+            "группа 1 light.wgsl не совпала с bgl_light"
+        );
+
+        let frame = bgl_frame_entries();
+        assert_eq!(groups[&0].len(), 2, "группа 0: point_lights + light_clusters");
+        for e in &groups[&0] {
+            let engine = frame
+                .iter()
+                .find(|f| f.binding == e.binding)
+                .unwrap_or_else(|| panic!("bgl_frame@{}: биндинг отсутствует", e.binding));
+            assert_eq!(e, engine, "группа 0 light.wgsl@{} ≠ bgl_frame", e.binding);
+        }
+    }
 }

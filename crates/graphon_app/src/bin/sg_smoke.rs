@@ -60,6 +60,41 @@ fn main() {
     let out_dir = std::path::Path::new("artifacts");
     std::fs::create_dir_all(out_dir).expect("artifacts/");
 
+    // SG21a: BGL ресурсной таблицы свободного графа строится на реальном
+    // устройстве (юнит-тесты Device не создают; несоответствие классов
+    // текстур/размеров wgpu отверг бы именно здесь).
+    {
+        let src = include_str!("../../../../shaders/light.wgsl");
+        let (graph, _fns) =
+            graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "light")
+                .expect("импорт light.wgsl для SG21a");
+        let entries = graphon_render::sg_runtime::bgl_entries(
+            &graph.resources,
+            wgpu::ShaderStages::FRAGMENT,
+        );
+        let mut cache = graphon_render::sg_runtime::SgBglCache::new();
+        let bgls = cache.bgl_map(&device, &graph.resources, wgpu::ShaderStages::FRAGMENT);
+        assert_eq!(bgls.len(), entries.len(), "созданы BGL всех групп");
+        // Повторный запрос той же таблицы — бейтов из кэша, новых BGL нет.
+        let again = cache.bgl_map(&device, &graph.resources, wgpu::ShaderStages::FRAGMENT);
+        assert_eq!(cache.len(), entries.len(), "кэш: одна запись на группу");
+        assert_eq!(again.len(), bgls.len());
+        // Пайплайн-лейаут из сгенерированных групп принимается wgpu
+        // (дырки групп — None: номера @group не обязаны быть плотными).
+        let max_group = *bgls.keys().last().expect("есть группы") as usize;
+        let slots: Vec<Option<&wgpu::BindGroupLayout>> =
+            (0..=max_group).map(|g| bgls.get(&(g as u32))).collect();
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sg21a free graph layout"),
+            bind_group_layouts: &slots,
+            immediate_size: 0,
+        });
+        drop(layout);
+        for (group, group_entries) in &entries {
+            log::info!("sg21a: BGL группы {group}: {} биндингов", group_entries.len());
+        }
+    }
+
     // Мир с env-хуками (графы, пост-цепочка). Фиксированный момент демо —
     // как в screenshot.rs; сеттл — огни/прыгун доходят до стеди-стейта.
     let mut world = World::new();
