@@ -53,6 +53,7 @@ pub mod render_graph;
 pub mod shader_code;
 pub mod shader_graph;
 pub mod shader_graph_import;
+pub mod shader_graph_universal;
 pub mod snapshot;
 pub mod stage;
 pub mod textures;

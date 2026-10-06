@@ -32,6 +32,9 @@ pub fn starter(kind: SgKind) -> &'static str {
         SgKind::Compute => STARTER_COMPUTE,
         // Функция (SG19) рукописного стартера не имеет: .gsf — узловой граф.
         SgKind::Function => unreachable!("starter(Function): у функции нет рукописного шаблона"),
+        // Свободный граф (SG20a) тоже: исходник — произвольный .wgsl,
+        // стартера не требуется.
+        SgKind::Free => unreachable!("starter(Free): у свободного графа нет рукописного шаблона"),
     }
 }
 
@@ -97,6 +100,7 @@ fn required_entries(kind: SgKind) -> &'static [(&'static str, naga::ShaderStage)
         SgKind::Post => &[("fs_post", Fragment)],
         SgKind::Compute => &[("cs_main", Compute)],
         SgKind::Function => &[], // .gsf — не рукописный шейдер, проверки нет
+        SgKind::Free => &[],     // свободный граф (SG20a) — свои entry, проверок нет
     }
 }
 
@@ -237,6 +241,8 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
         ],
         // .gsf (SG19) не проверяется как рукописный шейдер.
         SgKind::Function => vec![],
+        // Свободный граф (SG20a): ресурсы — собственная таблица графа.
+        SgKind::Free => vec![],
     };
     all.extend(group1);
     all
@@ -545,6 +551,8 @@ fn check_entry_io(module: &naga::Module, kind: SgKind) -> Result<(), String> {
         }
         // .gsf (SG19) рукописной проверке не подлежит.
         SgKind::Function => Ok(()),
+        // Свободный граф (SG20a) — свои entry/ресурсы, не проверяется.
+        SgKind::Free => Ok(()),
     }
 }
 

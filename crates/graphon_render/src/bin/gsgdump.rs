@@ -67,6 +67,11 @@ name: "Демо: текстура, полосы roughness, пульс свече
             e(12, 0, 18, 1),
             e(18, 0, 8, 3), // emissive
         ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
     }
 }
 
@@ -83,6 +88,11 @@ name: "Демо-стекло: холодный tint".into(),
             n(2, 340.0, 80.0, SgNodeKind::GlassOutput),
         ],
         edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
     }
 }
 
@@ -116,6 +126,11 @@ name: "Демо-пост: пульс яркости".into(),
             e(7, 0, 9, 1),
             e(9, 0, 10, 0),
         ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
     }
 }
 
@@ -240,6 +255,11 @@ fn demo_toon() -> ShaderGraph {
             e(59, 0, 55, 3), // emissive
             e(43, 0, 55, 5), // custom_lighting = 2
         ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
     }
 }
 
@@ -266,6 +286,11 @@ fn demo_compute() -> ShaderGraph {
             e(5, 0, 4, 1),
             e(4, 0, 6, 0),
         ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
     }
 }
 

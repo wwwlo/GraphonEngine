@@ -148,6 +148,11 @@ impl Gb {
             params,
             nodes: self.nodes,
             edges: self.edges,
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         }
     }
 }

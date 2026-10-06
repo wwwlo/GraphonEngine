@@ -197,7 +197,9 @@ pub const FOG_TILE: u32 = 16;
 /// Модули, доступные шейдерам для `#import "имя.wgsl"` (имя → исходник).
 /// Общие структуры/функции живут в shaders/common.wgsl; здесь они лишь
 /// вкомпиливаются в бинарник — wgpu не имеет своего include-механизма.
-const SHADER_MODULES: &[(&str, &str)] = &[
+/// pub(crate): universal-импортёр (SG20a) раскрывает импорты с картой
+/// смещений строк — ошибки lowering указывают строки ИСХОДНИКА.
+pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
     (
         "objects.wgsl",
@@ -6911,6 +6913,14 @@ impl FrameResources {
             SgKind::Function => {
                 Self::error_variant(uid, static_key, "граф-функция не рендерится сам".into())
             }
+            // Свободные графы (SG20a): конвертер без рантайма до SG21;
+            // исполнение из собственной ресурсной таблицы появится с
+            // sg_pass (SG21c).
+            SgKind::Free => Self::error_variant(
+                uid,
+                static_key,
+                "свободный граф не исполняется (SG21 не реализован)".into(),
+            ),
             SgKind::Surface => {
                 let (gbuffer, gbuffer_skinned) =
                     self.build_surface_pipelines(device, module, label);

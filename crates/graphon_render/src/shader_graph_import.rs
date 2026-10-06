@@ -1704,6 +1704,11 @@ impl BlockParse {
             kind: SgKind::Function,
             name: String::new(),
             params: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
             nodes: nodes
                 .into_iter()
                 .map(|(id, kind, _ports)| crate::shader_graph::SgNode {
@@ -1865,6 +1870,10 @@ impl BlockParse {
             SgKind::Function => SgNodeKind::FunctionOutput {
                 outputs: Vec::new(),
             },
+            // Свободный граф (SG20a) — universal-импортёр, не SG14.
+            SgKind::Free => SgNodeKind::FreeOutput {
+                outputs: Vec::new(),
+            },
         };
         let mut nodes = std::mem::take(&mut self.nodes);
         let output_id = nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1;
@@ -1984,6 +1993,11 @@ impl BlockParse {
             kind,
             name: String::new(),
             params,
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
             nodes: nodes
                 .iter()
                 .map(|(id, kind, _)| {
@@ -3830,6 +3844,11 @@ impl BlockParse {
             kind: SgKind::Surface,
             name: String::new(),
             params: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
             nodes: nodes
                 .into_iter()
                 .map(|(id, kind, _ports)| crate::shader_graph::SgNode {
@@ -3899,6 +3918,11 @@ mod tests {
                 e(7, 0, 6, 0), // ...и фрагмент
                 e(2, 0, 6, 1),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
@@ -4049,6 +4073,11 @@ mod tests {
                 e(8, 0, 9, 0),
                 e(9, 0, 10, 0),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Post);
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4107,6 +4136,11 @@ mod tests {
                 e(7, 0, 9, 0),
                 e(10, 0, 11, 0),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Compute);
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4273,6 +4307,11 @@ mod tests {
                 ),
             ],
             edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         }
     }
 
@@ -4374,6 +4413,11 @@ mod tests {
                     to_port: 0,
                 },
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let mut map = FnMap(std::collections::HashMap::new());
         map.0.insert(

@@ -116,6 +116,11 @@ pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
                 "template_for(Function): у функции нет своего шаблона — эмиссия через FunctionCall"
             )
         }
+        // Свободный граф (SG20a): источник — собственная кодоген-ветка
+        // shader_graph_universal::free_source, шаблон не нужен.
+        SgKind::Free => {
+            panic!("template_for(Free): у свободного графа нет шаблона — эмиссия через free_source")
+        }
     }
 }
 
@@ -214,6 +219,12 @@ pub enum SgKind {
     /// кодоген эмитит как `fn sg_fn_*` в consumers' исходник (нода
     /// FunctionCall surface-графа). Выход — нода FunctionOutput.
     Function,
+    /// Свободный граф (SG20a): разобран из произвольного рукописного .wgsl,
+    /// не привязан к шаблонам surface/glass/post/compute. Ресурсы —
+    /// собственная таблица [`ShaderGraph::resources`] (@group/@binding из
+    /// исходника), вход/выход — entry-функция. До SG21 пайплайна не имеет
+    /// (как Function); кодоген — [`crate::shader_graph_universal::free_source`].
+    Free,
 }
 
 /// Операция свёртки узла [`SgNodeKind::Loop`] (SG12).
@@ -254,8 +265,8 @@ pub enum SgCmp {
 }
 
 impl SgCmp {
-    /// WGSL-оператор.
-    fn op(self) -> &'static str {
+    /// WGSL-оператор (universal-кодоген тоже — SG20a).
+    pub(crate) fn op(self) -> &'static str {
         match self {
             SgCmp::Less => "<",
             SgCmp::LessEqual => "<=",
@@ -476,12 +487,70 @@ impl SgCustomParams {
     }
 }
 
-/// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
-pub fn sg_type_of_wgsl_public(ty: &str) -> SgType {
-    sg_type_of_wgsl(ty)
+// ─── Ресурсы свободного графа (SG20a) ────────────────────────────────────
+
+/// Класс ресурса свободного графа: определяет форму декларации в WGSL и
+/// (SG21a) запись BindGroupLayout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgResourceClass {
+    /// var<uniform>.
+    Uniform,
+    /// var<storage, read>.
+    StorageRead,
+    /// var<storage, read_write>.
+    StorageRw,
+    /// var tex: texture_…<…>.
+    SampledTexture,
+    /// var tex: texture_depth_2d.
+    DepthTexture,
+    /// var s: sampler.
+    Sampler,
+    /// var s: sampler_comparison.
+    ComparisonSampler,
+}
+
+/// Декларация `@group/@binding` свободного графа, снятая с исходника при
+/// импорте. Тип хранится дословной WGSL-строкой («array<PointLight, 32>»,
+/// «texture_2d<f32>») — структуры приходят из `#import`, своих определений
+/// свободный граф не несёт.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgResource {
+    pub name: String,
+    pub class: SgResourceClass,
+    /// Полный WGSL-тип (для буферов — целиком, с массивом).
+    pub ty: String,
+    pub group: u32,
+    pub binding: u32,
+}
+
+impl SgResource {
+    /// Строка декларации в шапке модуля.
+    pub fn decl(&self) -> String {
+        let Self {
+            name,
+            class,
+            ty,
+            group,
+            binding,
+        } = self;
+        let space = match class {
+            SgResourceClass::Uniform => "var<uniform>",
+            SgResourceClass::StorageRead => "var<storage, read>",
+            SgResourceClass::StorageRw => "var<storage, read_write>",
+            SgResourceClass::SampledTexture
+            | SgResourceClass::DepthTexture
+            | SgResourceClass::Sampler
+            | SgResourceClass::ComparisonSampler => "var",
+        };
+        format!("@group({group}) @binding({binding}) {space} {name}: {ty};")
+    }
 }
 
 /// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
+pub fn sg_type_of_wgsl_public(ty: &str) -> SgType {
+    sg_type_of_wgsl(ty)
+}/// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
 pub(crate) fn sg_type_of_wgsl(ty: &str) -> SgType {
     match ty {
         "f32" | "i32" | "u32" | "abstract-float" => SgType::Scalar,
@@ -948,6 +1017,32 @@ pub enum SgNodeKind {
         #[serde(default)]
         params: Vec<SgFnPin>,
     },
+
+    // ── Свободные графы (SG20a) ──
+    /// Поле входа entry-функции свободного графа («in.uv» свободного
+    /// .wgsl). `name` — путь поля без корня «in.» («uv», «pos»);
+    /// корень всегда называется «in» — кодоген экспорта нормализует имя
+    /// параметра.
+    FreeIn {
+        name: String,
+        /// WGSL-тип поля.
+        ty: String,
+    },
+    /// Глобальный ресурс свободного графа или его статический путь
+    /// («frame», «frame.camera_pos»): поле структуры/компонента вектора —
+    /// статический AccessIndex; динамическая индексация массивов —
+    /// отдельные ноды (SG20d).
+    FreeGlobal {
+        /// Дословный путь от имени ресурса.
+        path: String,
+        /// WGSL-тип значения.
+        ty: String,
+    },
+    /// Выход свободного графа: ровно одна нода, входы — возвращаемые
+    /// значения по порядку @location.
+    FreeOutput {
+        outputs: Vec<SgFnPin>,
+    },
 }
 
 /// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
@@ -969,6 +1064,12 @@ impl SgNodeKind {
         }
         if let SgNodeKind::FunctionCall { name, .. } = self {
             return Cow::Owned(format!("ƒ {name}"));
+        }
+        if let SgNodeKind::FreeIn { name, .. } = self {
+            return Cow::Owned(format!("Вход in.{name}"));
+        }
+        if let SgNodeKind::FreeGlobal { path, .. } = self {
+            return Cow::Owned(format!("Ресурс {path}"));
         }
         Cow::Borrowed(match self {
             SgNodeKind::Uv => "UV",
@@ -1129,6 +1230,18 @@ impl SgNodeKind {
                 .collect(),
             // Выход функции: возвращаемые пины (непоключённый — ноль типа).
             SgNodeKind::FunctionOutput { outputs } => outputs
+                .iter()
+                .map(|p| {
+                    let ty = p.sg_type();
+                    SgPortVal {
+                        name: p.name.clone(),
+                        ty,
+                        default: zero_expr(ty),
+                    }
+                })
+                .collect(),
+            // Выход свободного графа: те же правила (SG20a).
+            SgNodeKind::FreeOutput { outputs } => outputs
                 .iter()
                 .map(|p| {
                     let ty = p.sg_type();
@@ -1789,6 +1902,11 @@ impl SgNodeKind {
     pub fn outputs(&self) -> Vec<SgType> {
         match self {
             SgNodeKind::FunctionInput { ty, .. } => vec![sg_type_of_wgsl(ty)],
+            // Свободные графы (SG20a): чтение поля входа/ресурса — один
+            // выход WGSL-типа.
+            SgNodeKind::FreeIn { ty, .. } | SgNodeKind::FreeGlobal { ty, .. } => {
+                vec![sg_type_of_wgsl(ty)]
+            }
             SgNodeKind::FunctionCall { rets, .. } => rets.iter().map(|p| p.sg_type()).collect(),
             // Кастомные параметры (42a/42b): 4 built-in + параметры снапшота —
             // всё скаляры (int-слова прозрачно конвертируются кодогеном).
@@ -1894,6 +2012,7 @@ impl SgNodeKind {
             SgNodeKind::ComputeOutput => &[],
             SgNodeKind::VertexOutput => &[],
             SgNodeKind::FunctionOutput { .. } => &[],
+            SgNodeKind::FreeOutput { .. } => &[],
             // Арифметика и унарные — полиморфные, тип выводится при генерации.
             _ => &[SgType::Scalar],
         }
@@ -2057,7 +2176,10 @@ impl SgNodeKind {
     /// (Loop — много-стейтментно в surface_block/Codegen::loop_lines;
     /// параметры SG8 и переключатель SG11b — в Codegen::out_expr, им нужны
     /// таблица статов/params), дают пустую строку.
-    fn expr(&self, ins: &[String], out: usize, dom: SgType) -> String {
+    /// эмиссия выражения узла: единый словарь кодогена шаблонов и свободных
+    /// графов (SG20a) — universal-ветка вызывает её же, чтобы значения узлов
+    /// совпадали байт-в-байт с шаблонным кодогеном.
+    pub(crate) fn expr(&self, ins: &[String], out: usize, dom: SgType) -> String {
         self.expr_input(ins, out)
             .or_else(|| self.expr_compute(ins, out))
             .or_else(|| self.expr_texture(ins, out))
@@ -2090,6 +2212,10 @@ impl SgNodeKind {
             // Аргумент функции (SG19): голый идентификатор параметра
             // эмиттированной fn. Имя валидируется на кодогене.
             SgNodeKind::FunctionInput { name, .. } => name.clone(),
+            // Свободные графы (SG20a): поле входа (корень всегда «in») и
+            // дословный путь ресурса.
+            SgNodeKind::FreeIn { name, .. } => format!("in.{name}"),
+            SgNodeKind::FreeGlobal { path, .. } => path.clone(),
             _ => return None,
         })
     }
@@ -2396,6 +2522,24 @@ pub struct ShaderGraph {
     pub nodes: Vec<SgNode>,
     #[serde(default)]
     pub edges: Vec<SgEdge>,
+    // ── Свободные графы (SG20a): пусто у всех остальных классов ──
+    /// Ресурсы (@group/@binding), снятые с исходника; кодоген free_source
+    /// эмитит их шапкой модуля, SG21a строит по ним BGL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<SgResource>,
+    /// Имя entry-функции («fs_deferred_light»).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry: String,
+    /// WGSL-тип единственного структурного параметра entry («VsOut»);
+    /// кодоген экспорта нормализует имя параметра в «in».
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry_param_ty: String,
+    /// WGSL-тип результата entry с location («vec4f»).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry_result_ty: String,
+    /// Модули `#import`, необходимые исходнику (порядок исходника).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<String>,
 }
 
 impl ShaderGraph {
@@ -2409,6 +2553,11 @@ impl ShaderGraph {
             params: Vec::new(),
             nodes: vec![SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput)],
             edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         }
     }
 
@@ -2423,6 +2572,11 @@ impl ShaderGraph {
             params: Vec::new(),
             nodes: Vec::new(),
             edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         }
     }
 
@@ -2490,9 +2644,10 @@ impl ShaderGraph {
                 p.default = p.default.zeroed();
             }
         }
-        // У функций (SG19) страницы нет — константы всегда литералы,
-        // то есть структурны: в ключе не обнуляются.
-        let slotted: BTreeSet<u64> = if self.kind == SgKind::Function {
+        // У функций (SG19) и свободных графов (SG20a) страницы нет —
+        // константы всегда литералы, то есть структурны: в ключе не
+        // обнуляются.
+        let slotted: BTreeSet<u64> = if matches!(self.kind, SgKind::Function | SgKind::Free) {
             BTreeSet::new()
         } else {
             self.buffered_consts()
@@ -3273,6 +3428,8 @@ pub(crate) fn sg_params_decls(kind: SgKind) -> String {
         SgKind::Compute => 5,
         // Функция своей страницы не имеет (параметры запрещены, SG19).
         SgKind::Function => 3,
+        // Свободный граф (SG20a) тоже — ресурсов страниц не занимает.
+        SgKind::Free => 3,
     };
     format!(
         "// Параметры и константы шейдер-графа (SG8/SG17a): страница uniform \
@@ -3722,6 +3879,11 @@ impl<'g> Codegen<'g> {
                 SgKind::Post => SgNodeKind::PostOutput,
                 SgKind::Compute => SgNodeKind::ComputeOutput,
                 SgKind::Function => SgNodeKind::FunctionOutput {
+                    outputs: Vec::new(),
+                },
+                // Свободный граф (SG20a) шаблонным кодогеном не генерится;
+                // рукав — чтобы матч был полным.
+                SgKind::Free => SgNodeKind::FreeOutput {
                     outputs: Vec::new(),
                 },
             },
@@ -4931,6 +5093,11 @@ mod tests {
                 e(10, 0, 11, 0),
                 e(11, 0, 8, 3), // emissive
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -4966,6 +5133,11 @@ mod tests {
                 e(4, 0, 5, 1),
                 e(5, 0, 6, 0),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -4992,6 +5164,11 @@ mod tests {
                 n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5011,6 +5188,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 1)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert_eq!(
@@ -5038,6 +5220,11 @@ mod tests {
                 n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 0), e(2, 0, 1, 1), e(1, 0, 3, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert_eq!(err, SgError::Cycle { node: 1 });
@@ -5084,6 +5271,11 @@ mod tests {
                 e(9, 0, 12, 1),
                 e(12, 0, 3, 5), // custom_lighting = mod(atan2(t, c), 0.8)
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5151,6 +5343,11 @@ mod tests {
                 e(12, 0, 15, 2),
                 e(15, 0, 6, 1), // roughness
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5185,6 +5382,11 @@ mod tests {
                 e(3, 0, 4, 0), // any(scalar bool)
                 e(4, 0, 5, 1),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)),
@@ -5234,6 +5436,11 @@ mod tests {
                 e(14, 0, 15, 0),
                 e(15, 1, 3, 5), // custom_lighting = vec2(t, 8).y
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5266,6 +5473,11 @@ mod tests {
                 e(1, 0, 2, 0),
                 e(2, 0, 3, 3), // emissive vec3… ширина маски проверит кодоген
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&mk("zza"))),
@@ -5313,6 +5525,11 @@ mod tests {
                 e(9, 0, 6, 2), // t = 0.5 * dims.x
                 e(6, 0, 11, 0),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(post, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5358,6 +5575,11 @@ mod tests {
                 e(7, 0, 8, 0),
                 e(8, 0, 6, 2), // metallic = length(world_pos(uv, 0.5))
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&surface)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5379,6 +5601,11 @@ mod tests {
                 n(5, 0.0, 0.0, SgNodeKind::PostOutput),
             ],
             edges: vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(3, 0, 4, 0), e(4, 0, 5, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let psrc = fragment_source(post_tpl, Some(&post)).unwrap();
         validate_wgsl(&psrc).unwrap();
@@ -5415,6 +5642,11 @@ mod tests {
                 e(6, 0, 7, 0),
                 e(7, 0, 4, 2), // metallic = abs(fwidth(uv.x))
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5436,6 +5668,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -5463,6 +5700,11 @@ mod tests {
                 n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 0), e(4, 0, 5, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5502,6 +5744,11 @@ mod tests {
                 n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -5523,6 +5770,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -5545,6 +5797,11 @@ mod tests {
                 n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&double)).unwrap_err(),
@@ -5560,6 +5817,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::PostOutput),
             ],
             edges: vec![],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert!(matches!(
             fragment_source(POST_WGSL, Some(&in_post)).unwrap_err(),
@@ -5581,6 +5843,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert!(matches!(
             fragment_source(GLASS_WGSL, Some(&glass)).unwrap_err(),
@@ -5611,6 +5878,11 @@ mod tests {
             params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
             edges: vec![e(99, 0, 1, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert!(matches!(err, SgError::BadEdge { .. }));
@@ -5629,6 +5901,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 1)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -5676,6 +5953,11 @@ mod tests {
                 n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(2, 0, 1, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let s = g.to_gsg_string().unwrap();
         let back = ShaderGraph::from_gsg_str(&s).unwrap();
@@ -5717,6 +5999,11 @@ mod tests {
                 n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             norm(&fragment_source(MESH_WGSL, Some(&g)).unwrap()),
@@ -5732,6 +6019,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             norm(&fragment_source(GLASS_WGSL, Some(&gg)).unwrap()),
@@ -5744,6 +6036,11 @@ mod tests {
             params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::ComputeOutput)],
             edges: vec![],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             norm(&fragment_source(COMPUTE_WGSL, Some(&gc)).unwrap()),
@@ -5762,6 +6059,11 @@ mod tests {
             params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::ComputeOutput)],
             edges: vec![],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5783,6 +6085,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::ComputeOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             fragment_source(COMPUTE_WGSL, Some(&g)).unwrap_err(),
@@ -5836,6 +6143,11 @@ mod tests {
                 e(7, 0, 9, 0),
                 e(10, 0, 11, 0),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5891,6 +6203,11 @@ mod tests {
             params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::ComputeOutput)],
             edges: vec![],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -5922,6 +6239,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5943,6 +6265,11 @@ mod tests {
             params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
             edges: vec![],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             fragment_source(GLASS_WGSL, Some(&g)).unwrap_err(),
@@ -5961,6 +6288,11 @@ mod tests {
             params: Vec::new(),
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::PostOutput)],
             edges: vec![],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -5996,6 +6328,11 @@ mod tests {
                 e(7, 0, 9, 1),
                 e(9, 0, 10, 0),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         validate_wgsl(&fragment_source(POST_WGSL, Some(&g2)).unwrap()).unwrap();
     }
@@ -6029,6 +6366,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let missing = bake_textures(&mut g, &mut |p| {
             (p == "assets/textures/grid.png").then_some(3)
@@ -6066,6 +6408,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let missing = bake_textures(&mut g, &mut |_| None);
         assert_eq!(missing, vec!["assets/textures/нет.png".to_string()]);
@@ -6088,6 +6435,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 4)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6160,6 +6512,11 @@ mod tests {
                 n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 4, 0), e(3, 0, 4, 1), e(4, 0, 5, 0), e(2, 0, 5, 1)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         // Сортировка по имени: scale=0, tex=1, tint=2 — независимо от
         // порядка в файле.
@@ -6203,6 +6560,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let a = mk([1.0, 0.0, 0.0, 1.0], "tint");
         let b = mk([0.0, 1.0, 0.0, 0.5], "tint");
@@ -6253,6 +6615,11 @@ mod tests {
                 e(6, 0, 4, 1),
                 e(4, 0, 5, 0),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         // Слоты по возрастанию id: n2 → 16, n6 → 17.
         let g = mk(8.0);
@@ -6306,6 +6673,11 @@ mod tests {
             params: Vec::new(),
             nodes,
             edges,
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(g.buffered_consts().len(), MAX_SG_CONSTS);
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -6347,6 +6719,11 @@ mod tests {
                 n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert!(g.params_use(), "константы требуют декларации sg_params");
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -6436,6 +6813,11 @@ mod tests {
             ],
             nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
             edges: vec![],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let mut resolve = |p: &str| (p == "assets/t.png").then_some(7);
         let (page, missing, key) = params_page(&g, &mut resolve, &BTreeMap::new());
@@ -6483,6 +6865,11 @@ mod tests {
                 e(3, 0, 4, 0),
                 e(4, 0, 5, 0),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6521,6 +6908,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 4)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6562,6 +6954,11 @@ mod tests {
                 e(4, 0, 3, 1), // false-ветка: константа материала
                 e(3, 0, 5, 1), // roughness
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         // Стат false (0.0): live-ветка — roughness материала; sin не эмитится.
         let off = mk(0.0);
@@ -6623,6 +7020,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 0, 2, 5)], // custom_lighting
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6656,6 +7058,11 @@ mod tests {
                 e(5, 0, 7, 3), // emissive
                 e(6, 0, 7, 0), // base_color (демо-проводка)
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6698,6 +7105,11 @@ mod tests {
                 e(4, 2, 2, 2), // color → body
                 e(2, 0, 5, 3), // сумма → emissive
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6734,6 +7146,11 @@ mod tests {
                 e(2, 0, 5, 1), // → roughness (скаляр)
                 e(2, 0, 5, 3), // → emissive (вектор: сплат)
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -6768,6 +7185,11 @@ mod tests {
                 e(2, 0, 5, 3), // сумма → emissive
                 e(4, 0, 5, 0), // УТЕЧКА: pos → base_color снаружи
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -6808,6 +7230,11 @@ mod tests {
                 e(2, 0, 5, 3),
                 e(2, 1, 5, 1), // УТЕЧКА: index → roughness (вне тела)
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -6849,6 +7276,11 @@ mod tests {
                 e(3, 0, 2, 2), // внутренний цикл — ТЕЛО внешнего
                 e(2, 0, 5, 3),
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -6878,6 +7310,11 @@ mod tests {
                 e(3, 0, 4, 3), // emissive = солнце × тень
                 e(5, 0, 4, 5), // custom_lighting = 1
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -7063,6 +7500,11 @@ mod tests {
             params: Vec::new(),
             nodes: Vec::new(),
             edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         g.nodes.push(SgNode::new(
             1,
@@ -7348,6 +7790,11 @@ mod tests {
             params: Vec::new(),
             nodes: Vec::new(),
             edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         fn_g.nodes.push(SgNode::new(
             1,
@@ -7523,6 +7970,11 @@ mod tests {
                 e(1, 5, 2, 2), // count i32 → metalness
                 e(1, 6, 2, 3), // mask u32 → emissive
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let custom = custom_layout(&[
             ("wipe", SgCustomKind::F32),
@@ -7565,6 +8017,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 4, 2, 1)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g))
             .unwrap_err()
@@ -7586,6 +8043,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 4, 2, 1)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let custom = custom_layout(&[("другое", SgCustomKind::F32)]);
         let err = fragment_source_with(MESH_WGSL, &g, &BTreeMap::new(), &NoFnSource, &custom)
@@ -7608,6 +8070,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
             ],
             edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let err = fragment_source(GLASS_WGSL, Some(&g))
             .unwrap_err()
@@ -7632,6 +8099,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 4, 2, 1)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             g.nodes[0].kind.outputs().len(),
@@ -7694,6 +8166,11 @@ mod tests {
                 e(1, 4, 2, 1), // gain f32 → roughness
                 e(1, 5, 2, 2), // seed i32 → metalness
             ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         let custom = SgCustomParams {
             surface: vec![SgCustomParam {
@@ -7754,6 +8231,11 @@ mod tests {
                 n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(1, 4, 2, 1)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         };
         assert_eq!(
             g.nodes[0].kind.outputs().len(),

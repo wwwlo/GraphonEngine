@@ -167,12 +167,29 @@ impl PanelState {
             params: self.params.clone(),
             nodes,
             edges,
+            // Ресурсы/entry свободного графа (SG20a) панель пока не правит —
+            // модель из открытого ассета сохраняется целиком (SG20f).
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
         }
     }
 
     /// Сгенерированный WGSL + ошибка (кодоген/naga).
     pub fn generated(&self) -> (String, Option<String>) {
         let g = self.model();
+        // Свободный граф (SG20a): шаблона нет — свой кодоген.
+        if g.kind == shader_graph::SgKind::Free {
+            return match graphon_render::shader_graph_universal::free_source(&g) {
+                Ok(src) => {
+                    let err = shader_graph::validate_wgsl(&src).err();
+                    (src, err)
+                }
+                Err(reason) => (String::new(), Some(reason)),
+            };
+        }
         let (template, _) = shader_graph::template_for(g.kind);
         match shader_graph::fragment_source(template, Some(&g)) {
             Ok(src) => {
@@ -943,6 +960,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             SgKind::Compute => &[SgNodeKind::ComputeOutput],
             // Функция (SG19): выход в палитре — «Функция (выход)».
             SgKind::Function => &[SgNodeKind::FunctionOutput {
+                outputs: Vec::new(),
+            }],
+            // Свободный граф (SG20a): выход — FreeOutput.
+            SgKind::Free => &[SgNodeKind::FreeOutput {
                 outputs: Vec::new(),
             }],
         };

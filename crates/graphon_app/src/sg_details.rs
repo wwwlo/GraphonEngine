@@ -54,6 +54,7 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
                     SgKind::Post => "пост-обработка",
                     SgKind::Compute => "вычисления",
                     SgKind::Function => "функция",
+                    SgKind::Free => "свободный",
                 })
                 .show_ui(ui, |ui| {
                     for (k, label) in [
@@ -74,6 +75,10 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
                     SgKind::Post => SgNodeKind::PostOutput,
                     SgKind::Compute => SgNodeKind::ComputeOutput,
                     SgKind::Function => SgNodeKind::FunctionOutput {
+                        outputs: Vec::new(),
+                    },
+                    // Свободный граф (SG20a) не создаётся сменой класса.
+                    SgKind::Free => SgNodeKind::FreeOutput {
                         outputs: Vec::new(),
                     },
                 };

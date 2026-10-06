@@ -2732,8 +2732,9 @@ fn new_shader_code(world: &mut World, session: &mut EditorSession, dir: &str, ki
         SgKind::Glass => "glass",
         SgKind::Post => "post",
         SgKind::Compute => "compute",
-        // Функция (SG19) рукописного стартера не имеет.
-        SgKind::Function => "function",
+        // Функция (SG19) и свободный граф (SG20a) рукописного стартера
+        // не имеют.
+        SgKind::Function | SgKind::Free => "function",
     };
     let root = PathBuf::from(ROOT);
     let mut rel = String::new();
