@@ -3671,10 +3671,31 @@ fn sg_fn_{}({}) -> {} {{
         ));
     }
 
-    // Кан-эмиссия: нода печатается, когда все её входящие рёбра готовы.
-    // Выходная нода не эмитится — её вход и есть return. Compute (SG21d):
-    // return-ов нет — корни достижимости сами записи и циклы (side effects).
-    let output = if is_compute {
+    // Кан-эмиссия тела: строки нод от корней (SG20a). Вынесено — тот же
+    // Кан работает на материал-режим (SG21e, free_source_surface).
+    let (body, output_id) = free_can_body(graph, is_compute)?;
+    out.push_str(&body);
+
+    if let Some(output_id) = output_id {
+        let output = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == output_id)
+            .expect("выход из кан-эмиссии");
+        let ret = input_expr(graph, output, 0);
+        out.push_str(&format!("    return {ret};\n"));
+    }
+    out.push_str("}\n");
+    Ok(out)
+}
+
+/// Кан-эмиссия тела свободного графа: нода печатается, когда все её
+/// входящие рёбра готовы. Выходная нода не эмитится — её вход и есть
+/// return. Compute (SG21d): return-ов нет — корни достижимости сами
+/// записи и циклы (side effects). Возвращает (тело, id выхода).
+fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u64>), String> {
+    let mut out = String::new();
+    let output = if compute {
         None
     } else {
         Some(
@@ -3809,12 +3830,125 @@ fn sg_fn_{}({}) -> {} {{
             remaining.len()
         ));
     }
+    Ok((out, output.map(|o| o.id)))
+}
 
-    if let Some(output) = &output {
-        let ret = input_expr(graph, output, 0);
-        out.push_str(&format!("    return {ret};\n"));
+/// Пины поверхностного контракта (SG21e): тело %SG% mesh-шаблона обязано
+/// определить эти переменные (эпилог собирает из них GBufferOut).
+const SURFACE_CONTRACT: &[&str] =
+    &["sg_albedo", "sg_rough", "sg_metal", "sg_emissive", "sg_normal"];
+
+/// Недостающие пины поверхностного контракта (пусто — сошёлся); None —
+/// графа вообще не поверхностной формы (нет FreeOutput).
+fn free_surface_missing(graph: &ShaderGraph) -> Option<Vec<&'static str>> {
+    let out = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))?;
+    let SgNodeKind::FreeOutput { outputs } = &out.kind else {
+        unreachable!("найденная нода — FreeOutput")
+    };
+    Some(
+        SURFACE_CONTRACT
+            .iter()
+            .copied()
+            .filter(|need| !outputs.iter().any(|p| &p.name == need))
+            .collect(),
+    )
+}
+
+/// Свободный граф — материал поверхности (SG21e): пины FreeOutput покрывают
+/// контракт, собственных ресурсов нет (лейаут gbuffer-пасса фиксирован),
+/// compute-entry нет. Вызовы fn пока не поддержаны.
+pub fn is_free_surface(graph: &ShaderGraph) -> bool {
+    graph.kind == SgKind::Free
+        && graph.resources.is_empty()
+        && graph.entry_workgroup == [0; 3]
+        && free_surface_missing(graph).is_some_and(|m| m.is_empty())
+}
+
+/// WGSL материала поверхности из свободного графа (SG21e): кан-тело +
+/// привязка пинов контракта вставляются в %SG-блок шаблона поверхности
+/// (владелец текста — template_for(Surface)). Необязательные n_view и
+/// sg_shading_model достраиваются из sg_normal/константы — как в дефолтном
+/// блоке шаблона.
+pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String, String> {
+    if graph.kind != SgKind::Free {
+        return Err("free_source_surface: класс графа не Free".into());
     }
-    out.push_str("}\n");
+    if !graph.resources.is_empty() {
+        return Err(
+            "free_source_surface: surface-граф не несёт ресурсов (лейаут gbuffer-пасса фиксирован)"
+                .into(),
+        );
+    }
+    if graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::FunctionCall { .. }))
+    {
+        return Err("free_source_surface: fn-вызовы в surface-графе пока не поддержаны".into());
+    }
+    let missing = free_surface_missing(graph);
+    match missing {
+        None => return Err("free_source_surface: нет ноды FreeOutput".into()),
+        Some(m) if !m.is_empty() => {
+            return Err(format!("free_source_surface: пины контракта не покрыты: {m:?}"))
+        }
+        Some(_) => {}
+    }
+    let (body, out_id) = free_can_body(graph, false)?;
+    let out_node = graph
+        .nodes
+        .iter()
+        .find(|n| Some(n.id) == out_id)
+        .expect("выход есть — контракт сошёлся");
+    let SgNodeKind::FreeOutput { outputs } = &out_node.kind else {
+        unreachable!("нода выхода — FreeOutput")
+    };
+
+    let mut block = body;
+    for (i, p) in outputs.iter().enumerate() {
+        let e = input_expr(graph, out_node, i);
+        block.push_str(&format!("    let {} = {e};\n", p.name));
+    }
+    let has = |name: &str| outputs.iter().any(|p| p.name == name);
+    if !has("n_view") {
+        block.push_str(
+            "    let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;\n",
+        );
+    }
+    if !has("sg_shading_model") {
+        block.push_str("    let sg_shading_model = 0.0;\n");
+    }
+
+    // Инжекция в %SG-блок шаблона. Точное совпадение маркеров: текст
+    // шаблона УПОМИНАЕТ маркеры в комментарии над блоком — contains()
+    // ловит его и вставляет тело на уровень модуля.
+    let mut out = String::with_capacity(template.len() + block.len());
+    let mut inside = false;
+    for line in template.lines() {
+        if line.trim_start().starts_with("//%SG_BEGIN%") {
+            inside = true;
+            out.push_str(line);
+            out.push('\n');
+            out.push_str(&block);
+            continue;
+        }
+        if line.trim_start().starts_with("//%SG_END%") {
+            inside = false;
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if !inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if inside {
+        return Err("free_source_surface: %SG_END% не найден в шаблоне".into());
+    }
     Ok(out)
 }
 
@@ -4155,6 +4289,71 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let (g2, _) = wgsl_to_free_graph(&src2, "flat").unwrap();
         assert_eq!(g2.entry_workgroup, [8, 8, 1]);
         assert_eq!(g2.entry_args.len(), 1);
+    }
+
+    /// SG21e: поверхностный контракт свободного графа — FreeOutput с пинами
+    /// sg_*; экспорт инжектирует тело в %SG-блок шаблона поверхности,
+    /// собранный модуль валиден naga. Граф без ресурсов/fn — материал
+    /// gbuffer-пасса.
+    #[test]
+    fn free_surface_contract_assembles_into_template() {
+        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.into(),
+        };
+        let graph = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Free,
+            name: "red".into(),
+            params: Vec::new(),
+            nodes: vec![SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::FreeOutput {
+                    outputs: vec![
+                        pin("sg_albedo", "vec3f", "vec3f(0.75, 0.08, 0.08)"),
+                        pin("sg_rough", "f32", "0.6"),
+                        pin("sg_metal", "f32", "0.0"),
+                        pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                        pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                    ],
+                },
+            )],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+        };
+        assert!(is_free_surface(&graph));
+        let (template, _) = crate::shader_graph::template_for(SgKind::Surface);
+        let src = free_source_surface(&graph, template).expect("сборка surface-материала");
+        // Тело в блоке: дефолты пинов + достроенные n_view/shading_model.
+        assert!(src.contains("let sg_albedo = vec3f(0.75, 0.08, 0.08);"), "{src}");
+        assert!(
+            src.contains("let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;"),
+            "{src}"
+        );
+        assert!(src.contains("let sg_shading_model = 0.0;"), "{src}");
+        // Дефолтный блок шаблона вырезан (одно определение sg_albedo).
+        assert_eq!(src.matches("let sg_albedo").count(), 1, "{src}");
+        crate::shader_graph::validate_wgsl(&src).expect("surface-материал валиден naga");
+        // Негатив: пин контракта не покрыт.
+        let mut broken = graph.clone();
+        if let Some(n) = broken.nodes.iter_mut().find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. })) {
+            if let SgNodeKind::FreeOutput { outputs } = &mut n.kind {
+                outputs.remove(0);
+            }
+        }
+        assert!(!is_free_surface(&broken));
+        assert!(free_source_surface(&broken, template)
+            .unwrap_err()
+            .contains("не покрыты"));
     }
 
     /// Регрессия SG21c: условное накопление с НЕнулевым аккумулятором до

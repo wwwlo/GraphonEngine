@@ -1352,7 +1352,13 @@ impl SgNodeKind {
                     SgPortVal {
                         name: p.name.clone(),
                         ty,
-                        default: zero_expr(ty),
+                        // Явный дефолт пина (SG21e: значения материала в
+                        // дефолтах контракта) сильнее нуля типа.
+                        default: if p.default.is_empty() {
+                            zero_expr(ty)
+                        } else {
+                            p.default.clone()
+                        },
                     }
                 })
                 .collect(),

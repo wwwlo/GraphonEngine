@@ -7387,6 +7387,43 @@ impl FrameResources {
         use crate::shader_graph::{self, template_for};
         let static_key = crate::shader_graph::ShaderGraph::static_hash_of(statics);
         let label = format!("sg {uid}@{static_key:x}");
+        // SG21e: свободный граф с пинами поверхностного контракта —
+        // материал: кан-тело инжектируется в %SG-блок шаблона поверхности.
+        if graph.kind == SgKind::Free {
+            if !crate::shader_graph_universal::is_free_surface(graph) {
+                return Self::error_variant(
+                    uid,
+                    static_key,
+                    "свободный граф не поверхностный контракт — пассы света/compute материалами не назначаются".into(),
+                );
+            }
+            let (template, _) = template_for(SgKind::Surface);
+            let src =
+                match crate::shader_graph_universal::free_source_surface(graph, template) {
+                    Ok(s) => s,
+                    Err(e) => return Self::error_variant(uid, static_key, e),
+                };
+            if let Err(e) = shader_graph::validate_wgsl(&src) {
+                return Self::error_variant(uid, static_key, e);
+            }
+            let module = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(&label),
+                source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+            });
+            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let variant = self.variant_with_pipelines(
+                device,
+                SgKind::Surface,
+                uid,
+                static_key,
+                &label,
+                &module,
+            );
+            return match captured_validation_error(device, guard) {
+                Some(e) => Self::error_variant(uid, static_key, e),
+                None => variant,
+            };
+        }
         let (template, _) = template_for(graph.kind);
         let src =
             match shader_graph::fragment_source_with(template, graph, statics, fns, custom) {

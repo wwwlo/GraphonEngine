@@ -541,6 +541,12 @@ fn main() {
     readback.unmap();
     log::info!("кадр: artifacts/sg7_{tag}.png");
 
+    // Исходное освещение демо-сцены: фазы SG21d/21e его меняют и
+    // восстанавливают.
+    let sun_was = world.sun.intensity;
+    let sky_was = world.ambient_sky;
+    let ground_was = world.ambient_ground;
+
     // ── SG21c: A/B — deferred light из свободного графа против встроенного.
     // Кадр импортирует shaders/light.wgsl целиком (кодоген + реестр + BGL);
     // расхождение допустимо в пределах допуска (TAA-джиттер фаз и порядок
@@ -618,7 +624,8 @@ fn main() {
     {
         world.post.auto_exposure = 0.0;
         // Сцена = чистый ambient (AO красит именно ambient; при слабом
-        // ambient демо-сцены эффект 0.5 тонет в солнечном свете).
+        // ambient демо-сцены эффект 0.5 тонет в солнечном свете). Исходное
+        // освещение восстанавливает фаза SG21e.
         world.sun.intensity = 0.0;
         world.ambient_sky = glam::Vec3::ONE;
         world.ambient_ground = glam::Vec3::ONE;
@@ -686,6 +693,54 @@ fn main() {
         drop(data);
         readback.unmap();
         world.free_compute.clear();
+    }
+
+    // ── SG21e: свободный граф-материал на объектах. Демо-граф «красная
+    // поверхность» (FreeOutput с пинами контракта, дефолты = значения)
+    // назначается первым объектам: их пиксели обязаны покраснеть.
+    {
+        world.sun.intensity = sun_was;
+        world.ambient_sky = sky_was;
+        world.ambient_ground = ground_was;
+        let uid = world.register_red_surface_demo().expect("демо-материал");
+        let assigned = world.instances.len().min(4);
+        for inst in &mut world.instances[..assigned] {
+            inst.instance.material.shader = uid;
+        }
+        render_frames(
+            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+        );
+        let (tx, rx) = mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().expect("map callback").expect("map failed");
+        let data = readback.slice(..).get_mapped_range().expect("map failed");
+        write_png(
+            &out_dir.join(format!("sg7_{tag}_freesurface.png")),
+            &data,
+            WIDTH,
+            HEIGHT,
+            true,
+        );
+        // Красные пиксели: R заметно доминирует над G/B.
+        let red = data
+            .chunks_exact(4)
+            .filter(|px| {
+                let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+                r > 90 && r - g.max(b) > 60
+            })
+            .count();
+        log::info!("SG21e: красных пикселей {red} (назначено объектов: {assigned})");
+        assert!(
+            red > 300,
+            "свободный surface-граф не покрасил объекты (красных {red}) — вариант не собрался/не применился"
+        );
+        drop(data);
+        readback.unmap();
     }
 
     // Превью материал-шара (SG7d): тот же Renderer, мини-конвейер 128².

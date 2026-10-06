@@ -168,6 +168,50 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 
+    /// Демо-материал из свободного графа (SG21e): красная поверхность одним
+    /// FreeOutput — значения задаются дефолтами пинов контракта, нод нет.
+    /// Регистрируется в shader_graphs под демо-uid (SG21e-метка в старшем
+    /// полубайте — с ассетскими fnv1a-uid не пересекается).
+    pub fn register_red_surface_demo(&mut self) -> Result<u64, String> {
+        use graphon_render::shader_graph::{SgFnPin, SgKind, SgNode, SgNodeKind, SG_VERSION};
+        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.into(),
+        };
+        let graph = graphon_render::ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Free,
+            name: "red-surface".into(),
+            params: Vec::new(),
+            nodes: vec![SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::FreeOutput {
+                    outputs: vec![
+                        pin("sg_albedo", "vec3f", "vec3f(0.75, 0.08, 0.08)"),
+                        pin("sg_rough", "f32", "0.6"),
+                        pin("sg_metal", "f32", "0.0"),
+                        pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                        pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                    ],
+                },
+            )],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+        };
+        let uid = 0xF21E_0000_0000_0001;
+        self.shader_graphs.insert(uid, graph);
+        Ok(uid)
+    }
+
     /// Смоук-хук шейдер-графов (SG2): GRAPHON_SHADER_GRAPH=путь.gsg —
     /// загрузить граф и назначить всем меш-инстансам (A/B-фототесты).
     /// SG16: путь .wgsl — то же с рукописным шейдером.
@@ -973,6 +1017,14 @@ impl World {
     /// рендера (Surface — непрозрачные, Glass — прозрачные) и быть загружен.
     pub(crate) fn graph_applies(&self, uid: u64, transparent: bool) -> bool {
         match self.shader_kind_of(uid) {
+            // Свободный surface-граф (SG21e): контракт пинов + непрозрачный.
+            Some(graphon_render::SgKind::Free) => {
+                !transparent
+                    && self
+                        .shader_graphs
+                        .get(&uid)
+                        .is_some_and(graphon_render::shader_graph_universal::is_free_surface)
+            }
             Some(k) => matches!(
                 (k, transparent),
                 (graphon_render::SgKind::Surface, false) | (graphon_render::SgKind::Glass, true)
