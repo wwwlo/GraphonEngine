@@ -368,6 +368,9 @@ struct GraphViewer<'a> {
     kind: SgKind,
     textures: &'a [String],
     params: &'a [shader_graph::SgParam],
+    /// Кастомные параметры проекта (42a): снапшот пинов ноды
+    /// «Параметры поверхности» на момент создания (из layout'а «Мира»).
+    custom: Vec<shader_graph::SgFnPin>,
 }
 
 impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
@@ -415,7 +418,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     ) -> impl SnarlPin + 'static {
         let (name, ty) = match snarl.get_node(pin.id.node) {
             Some(node) => (
-                match node.kind {
+                match &node.kind {
                     SgNodeKind::SampleTexture
                     | SgNodeKind::ConstantTexture { .. }
                     | SgNodeKind::BakedTexture { .. }
@@ -427,6 +430,21 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     SgNodeKind::Loop { .. } => ["out", "i"][pin.id.output as usize % 2],
                     SgNodeKind::PointLightByIndex => {
                         ["pos", "radius", "color"][pin.id.output as usize % 3]
+                    }
+                    // Кастомные параметры (42a): built-in слова, затем —
+                    // имена параметров снапшота.
+                    SgNodeKind::SurfaceParameters { params } => {
+                        const BUILTINS: [&str; 4] =
+                            ["object_id", "surface_index", "instance", "material_slot"];
+                        BUILTINS
+                            .get(pin.id.output as usize)
+                            .copied()
+                            .or_else(|| {
+                                params
+                                    .get(pin.id.output as usize - BUILTINS.len())
+                                    .map(|p| p.name.as_str())
+                            })
+                            .unwrap_or("?")
                     }
                     _ => "out",
                 },
@@ -633,6 +651,16 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::VertexNormal,
                 SgNodeKind::VertexTangent,
             ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+            // Кастомные параметры (42a): пины — снапшот layout'а проекта,
+            // только surface-графам (буфер блоков биндит geometry-группа).
+            if panel_kind == SgKind::Surface {
+                let k = SgNodeKind::SurfaceParameters {
+                    params: self.custom.clone(),
+                };
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
                 }
@@ -1611,11 +1639,24 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     let tex_names: Vec<String> = (0..world.textures.len() as u32)
         .map(|l| world.textures.name_of(l).to_string())
         .collect();
+    // Снапшот пинов «Параметров поверхности» (42a): имена/типы layout'а
+    // «Мира» на момент создания ноды.
+    let custom: Vec<shader_graph::SgFnPin> = world
+        .custom_params
+        .surface
+        .iter()
+        .map(|p| shader_graph::SgFnPin {
+            name: p.name.clone(),
+            ty: p.kind.as_str().to_string(),
+            default: String::new(),
+        })
+        .collect();
     let mut viewer = GraphViewer {
         events: &mut events,
         kind: panel.kind,
         textures: &tex_names,
         params: &panel.params,
+        custom,
     };
     panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
     panel.selected =

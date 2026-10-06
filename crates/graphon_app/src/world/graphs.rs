@@ -162,6 +162,31 @@ impl World {
         h ^ (list.len() as u64).wrapping_mul(0x100000001b3)
     }
 
+    /// Кастомные параметры кадра (42a): layout + дефолты поверхностного
+    /// набора — рендер пишет из них блоки буфера и резолвит смещения
+    /// ноды «Параметры поверхности».
+    pub fn surface_params_frame(&self) -> graphon_render::snapshot::SgSurfaceParamsFrame {
+        use graphon_render::shader_graph::{SgCustomKind, SgCustomParam, SgCustomParams};
+        graphon_render::snapshot::SgSurfaceParamsFrame {
+            layout: SgCustomParams {
+                surface: self
+                    .custom_params
+                    .surface
+                    .iter()
+                    .map(|p| SgCustomParam {
+                        name: p.name.clone(),
+                        kind: match p.kind {
+                            crate::world::ParamKind::F32 => SgCustomKind::F32,
+                            crate::world::ParamKind::I32 => SgCustomKind::I32,
+                            crate::world::ParamKind::U32 => SgCustomKind::U32,
+                        },
+                    })
+                    .collect(),
+            },
+            defaults: self.custom_params.surface.iter().map(|p| p.default).collect(),
+        }
+    }
+
     /// Загрузка .gsg в мир (SG2): uid — из sidecar .meta (ensure_uid, единый
     /// с будущей ассетной интеграцией SG5). Повторная загрузка того же пути
     /// обновляет граф по тому же uid. Путь нормализуется в rel-ключ
@@ -1076,5 +1101,36 @@ mod sg16_tests {
             "мердж перечитан, uid тот же"
         );
         assert_eq!(world.material_instance_uid_of(&ip), Some(uid));
+    }
+
+    /// 42a: layout «Мира» едет в кадр — имена/типы/порядок слов и дефолты;
+    /// хэш layout различает наборы (ключ варианта, смена = пересборка).
+    #[test]
+    fn custom_params_surface_frame_and_hash() {
+        use crate::world::{CustomParam, ParamKind};
+        use graphon_render::shader_graph::SgCustomKind;
+        let mut world = World::new();
+        world.custom_params.surface = vec![
+            CustomParam { name: "wipe".into(), kind: ParamKind::F32, default: 0.75 },
+            CustomParam { name: "count".into(), kind: ParamKind::I32, default: -3.0 },
+        ];
+        let frame = world.surface_params_frame();
+        assert_eq!(frame.layout.surface.len(), 2);
+        assert_eq!(frame.layout.surface[0].name, "wipe");
+        assert_eq!(frame.layout.surface[1].name, "count");
+        assert_eq!(frame.defaults, vec![0.75, -3.0]);
+        // Слова: built-in vec4, wipe — слово 4, count — слово 5.
+        assert_eq!(frame.layout.word_of("wipe"), Some((4, SgCustomKind::F32)));
+        assert_eq!(frame.layout.word_of("count"), Some((5, SgCustomKind::I32)));
+        assert_eq!(frame.layout.word_of("нет"), None);
+        // Блок: 6 слов → 2 строки vec4 → 32 байта.
+        assert_eq!(frame.layout.block_rows(), 2);
+        assert_eq!(frame.layout.block_bytes(), 32);
+        // Хэш различает наборы; пустой layout стабилен.
+        let with_wipe = world.custom_params_hash(true);
+        world.custom_params.surface.remove(0);
+        assert_ne!(world.custom_params_hash(true), with_wipe);
+        let mut empty = World::new();
+        assert_eq!(empty.custom_params_hash(true), empty.custom_params_hash(true));
     }
 }

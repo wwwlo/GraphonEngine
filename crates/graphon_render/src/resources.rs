@@ -1184,6 +1184,13 @@ pub struct FrameResources {
     pub skin_palette_buffer: Buffer,
     /// Вместимость палитры (матриц); растёт по требованию.
     skin_palette_capacity: u64,
+    /// Кастомные параметры поверхностей (42a): блок на инстанс-снапшот,
+    /// размер блока зависит от layout'а проекта. Растёт/меняется через
+    /// [`FrameResources::ensure_surface_params_capacity`] (пересоздание
+    /// обновляет geometry_sg_group).
+    pub sg_surface_params_buffer: Buffer,
+    sg_surface_params_blocks: u64,
+    sg_surface_params_block_bytes: u64,
     pub instances_buffer: Buffer,
     pub cull_buffer: Buffer,
     /// Вместимость cull-буфера и слотов теней в мешах; растёт с библиотекой
@@ -1457,6 +1464,7 @@ struct FrameBuffers {
     cluster_buffer: Buffer,
     gi_proxy_buffer: Buffer,
     skin_palette_buffer: Buffer,
+    sg_surface_params_buffer: Buffer,
     instances_buffer: Buffer,
     graph_params_buffer: Buffer,
     cull_buffer: Buffer,
@@ -1663,6 +1671,7 @@ impl FrameResources {
             cluster_buffer,
             gi_proxy_buffer,
             skin_palette_buffer,
+            sg_surface_params_buffer,
             instances_buffer,
             graph_params_buffer,
             cull_buffer,
@@ -1820,6 +1829,9 @@ impl FrameResources {
             gi_proxy_capacity: GI_PROXY_BUFFER_SIZE,
             skin_palette_buffer,
             skin_palette_capacity: SKIN_PALETTE_INITIAL,
+            sg_surface_params_buffer,
+            sg_surface_params_blocks: 1,
+            sg_surface_params_block_bytes: 16,
             instances_buffer,
             cull_buffer,
             particle_buffer,
@@ -3976,6 +3988,15 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Кастомные параметры поверхностей (42a): минимальный блок 16 Б —
+        // лейаут проекта неизвестен до кадра; растёт через
+        // ensure_surface_params_capacity (смена layout тоже).
+        let sg_surface_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("sg surface params"),
+            size: 16,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // Инстансы (фаза 5): один storage-буфер записей по 256 байт.
         let instances_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("instances storage"),
@@ -4281,6 +4302,7 @@ impl FrameResources {
             cluster_buffer,
             gi_proxy_buffer,
             skin_palette_buffer,
+            sg_surface_params_buffer,
             instances_buffer,
             graph_params_buffer,
             cull_buffer,
@@ -4370,6 +4392,7 @@ impl FrameResources {
             exposure_buffer,
             gi_proxy_buffer,
             skin_palette_buffer,
+            sg_surface_params_buffer,
             instances_buffer,
             graph_params_buffer,
             cull_buffer,
@@ -4433,6 +4456,7 @@ impl FrameResources {
             &graph_params_buffer,
             &shadow_atlas_view,
             &linear_sampler,
+            &sg_surface_params_buffer,
         );
 
         let rt = RenderTargets::new(device, target_format, size, full);
@@ -5637,6 +5661,47 @@ impl FrameResources {
             &self.graph_params_buffer,
             &self.shadow_atlas_view,
             &self.linear_sampler,
+            &self.sg_surface_params_buffer,
+        );
+    }
+
+    /// Гарантирует вместимость буфера кастомных параметров (42a): рост сцены
+    /// ИЛИ смена layout (размер блока) пересоздают буфер и geometry_sg_group
+    /// — блоки другого размера в старом буфере бессмысленны. Содержимое
+    /// перезаписывается загрузкой кадра.
+    pub fn ensure_surface_params_capacity(&mut self, device: &Device, blocks: u64, block_bytes: u64) {
+        let block_bytes = block_bytes.max(16);
+        if blocks <= self.sg_surface_params_blocks && block_bytes == self.sg_surface_params_block_bytes
+        {
+            return;
+        }
+        // Округление до 256 блоков — пересоздание не на каждый объект/layout.
+        let capacity = (blocks + 255) & !255;
+        log::info!(
+            "буфер кастомных параметров: {}×{} Б → {}×{} Б",
+            self.sg_surface_params_blocks,
+            self.sg_surface_params_block_bytes,
+            capacity,
+            block_bytes
+        );
+        self.sg_surface_params_blocks = capacity;
+        self.sg_surface_params_block_bytes = block_bytes;
+        self.sg_surface_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("sg surface params"),
+            size: capacity * block_bytes,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.sg_surface_params_buffer,
         );
     }
 
@@ -5723,6 +5788,7 @@ impl FrameResources {
             &self.graph_params_buffer,
             &self.shadow_atlas_view,
             &self.linear_sampler,
+            &self.sg_surface_params_buffer,
         );
         self.cull_group = Self::build_cull_group(
             device,
@@ -5874,6 +5940,7 @@ impl FrameResources {
     }
 
     /// SG-вариант geometry-группы (SG8): + страница параметров (b3).
+    #[allow(clippy::too_many_arguments)]
     fn build_geometry_sg_group(
         device: &Device,
         layout: &BindGroupLayout,
@@ -5883,6 +5950,7 @@ impl FrameResources {
         params: &Buffer,
         shadow_atlas_view: &TextureView,
         linear: &Sampler,
+        surface_params: &Buffer,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("geometry sg group"),
@@ -5921,6 +5989,11 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 7,
                     resource: BindingResource::Sampler(linear),
+                },
+                // Кастомные параметры поверхностей (42a): блоки по инстансам.
+                BindGroupEntry {
+                    binding: 9,
+                    resource: surface_params.as_entire_binding(),
                 },
             ],
         })
@@ -6618,11 +6691,14 @@ impl FrameResources {
     /// Графы кадра: (uid, статические значения, граф) — SG11b: у одного
     /// uid может быть несколько вариантов (по наборам статов).
     /// `fns` (SG19): тела функций .gsf для эмиссии вызовов.
+    /// `custom` (42a): layout кастомных параметров — смещения ноды
+    /// «Параметры поверхности».
     pub fn ensure_surface_variants(
         &mut self,
         device: &Device,
         frames: &[&SgFrameGraph],
         fns: &[SgFnGraph],
+        custom: &crate::shader_graph::SgCustomParams,
     ) {
         let fn_source = FrameFnSource(fns);
         for fg in frames {
@@ -6641,9 +6717,14 @@ impl FrameResources {
             }
             let variant = match &fg.code {
                 Some(code) => self.compile_raw_variant(device, fg.uid, fg.graph.kind, code),
-                None => {
-                    self.compile_surface_variant(device, fg.uid, &fg.graph, &fg.statics, &fn_source)
-                }
+                None => self.compile_surface_variant(
+                    device,
+                    fg.uid,
+                    &fg.graph,
+                    &fg.statics,
+                    &fn_source,
+                    custom,
+                ),
             };
             match self
                 .surface_variants
@@ -6664,15 +6745,17 @@ impl FrameResources {
         graph: &ShaderGraph,
         statics: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
         fns: &dyn crate::shader_graph::SgFnSource,
+        custom: &crate::shader_graph::SgCustomParams,
     ) -> SurfaceVariant {
         use crate::shader_graph::{self, template_for};
         let static_key = crate::shader_graph::ShaderGraph::static_hash_of(statics);
         let label = format!("sg {uid}@{static_key:x}");
         let (template, _) = template_for(graph.kind);
-        let src = match shader_graph::fragment_source_with(template, graph, statics, fns) {
-            Ok(s) => s,
-            Err(e) => return Self::error_variant(uid, static_key, e.to_string()),
-        };
+        let src =
+            match shader_graph::fragment_source_with(template, graph, statics, fns, custom) {
+                Ok(s) => s,
+                Err(e) => return Self::error_variant(uid, static_key, e.to_string()),
+            };
         if let Err(e) = shader_graph::validate_wgsl(&src) {
             return Self::error_variant(uid, static_key, e);
         }

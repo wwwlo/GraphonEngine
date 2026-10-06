@@ -461,6 +461,52 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
     u
 }
 
+/// Блоки кастомных параметров (42a): по одному на инстанс-снапшот —
+/// built-in (object_id, surface_index, instance, material_slot) + слова
+/// значений layout'а (42a — дефолты; per-surface значения — 42c). Хвост
+/// блока до кратности 16 Б — нули. u32-плоский массив: шейдер читает
+/// `sg_surface_params[in.obj]` (зеркало surface_params_decls).
+fn build_surface_param_blocks(
+    instances: &[InstanceSnapshot],
+    frame: &crate::snapshot::SgSurfaceParamsFrame,
+    instance_count: usize,
+) -> Vec<u32> {
+    if instance_count == 0 {
+        return Vec::new();
+    }
+    let words_per_block = frame.block_bytes() as usize / 4;
+    // Значения упаковываются по типу слова (зеркало биткастов шейдера):
+    // f32 — биты, i32/u32 — усечение (Rust-каст сатурацией).
+    let values: Vec<u32> = frame
+        .layout
+        .surface
+        .iter()
+        .zip(
+            frame
+                .defaults
+                .iter()
+                .copied()
+                .chain(std::iter::repeat(0.0)),
+        )
+        .map(|(p, default)| match p.kind {
+            crate::shader_graph::SgCustomKind::F32 => default.to_bits(),
+            crate::shader_graph::SgCustomKind::I32 => (default as i32) as u32,
+            crate::shader_graph::SgCustomKind::U32 => default as u32,
+        })
+        .collect();
+    let mut out = Vec::with_capacity(instance_count * words_per_block);
+    for (i, instance) in instances.iter().take(instance_count).enumerate() {
+        let start = out.len();
+        out.push(0); // object_id: id сущности придёт с per-surface значениями (42c)
+        out.push(instance.section);
+        out.push(i as u32);
+        out.push(instance.section);
+        out.extend_from_slice(&values);
+        out.resize(start + words_per_block, 0);
+    }
+    out
+}
+
 /// Сцена для GI-фолбэка и path-трассировщика (фаза 5): прокси + BVH +
 /// материалы в одном f32-плоском буфере.
 /// Раскладка (vec4-слоты): [0] заголовок (ns, nb, num_nodes, 0); сферы по
@@ -863,6 +909,7 @@ impl Renderer {
             reset_history: false,
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
+            surface_params: Default::default(),
             time_s: 0.0,
             meshes: std::sync::Arc::new(lib),
             textures: textures.clone(),
@@ -1308,6 +1355,24 @@ impl Renderer {
             );
         }
 
+        // Кастомные параметры поверхностей (42a): блок на инстанс-снапшот —
+        // built-in (object_id, surface_index, instance, material_slot) +
+        // значения layout'а. 42a пишет дефолты всем; per-surface — 42c.
+        let surface_param_words =
+            build_surface_param_blocks(&snapshot.instances, &snapshot.surface_params, instance_count);
+        if !surface_param_words.is_empty() {
+            self.resources.ensure_surface_params_capacity(
+                device,
+                instance_count as u64,
+                snapshot.surface_params.block_bytes(),
+            );
+            queue.write_buffer(
+                &self.resources.sg_surface_params_buffer,
+                0,
+                cluster_bytes(&surface_param_words),
+            );
+        }
+
         // Палитра скиннинга (этап 13c): joint-матрицы кадра, буфер растёт
         // с числом анимированных инстансов.
         if !snapshot.skin_palette.is_empty() {
@@ -1424,7 +1489,12 @@ impl Renderer {
             }
             out
         };
-        self.resources.ensure_surface_variants(device, &graph_variants, &snapshot.fn_graphs);
+        self.resources.ensure_surface_variants(
+            device,
+            &graph_variants,
+            &snapshot.fn_graphs,
+            &snapshot.surface_params.layout,
+        );
         let variant_of: HashMap<(u64, u64), usize> = self
             .resources
             .surface_variants
@@ -1874,6 +1944,7 @@ mod pt_scene_tests {
             time_s: 0.0,
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
+            surface_params: Default::default(),
             meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
             textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             camera: CameraSnapshot {
@@ -2195,6 +2266,55 @@ mod pt_scene_tests {
 #[cfg(test)]
 mod tests_41c {
     use super::*;
+
+    /// 42a: блоки кастомных параметров — built-in (object_id, surface_index,
+    /// instance, material_slot) + упакованные по типу слова дефолты, хвост
+    /// блока — паддинг; порядок блоков = порядок инстансов.
+    #[test]
+    fn surface_param_blocks_pack_layout_words() {
+        use crate::shader_graph::{SgCustomKind, SgCustomParam, SgCustomParams};
+        let frame = crate::snapshot::SgSurfaceParamsFrame {
+            layout: SgCustomParams {
+                surface: vec![
+                    SgCustomParam { name: "wipe".into(), kind: SgCustomKind::F32 },
+                    SgCustomParam { name: "count".into(), kind: SgCustomKind::I32 },
+                ],
+            },
+            defaults: vec![0.75, -3.0],
+        };
+        let plain = || InstanceSnapshot {
+            mesh: crate::mesh::MeshId::CUBE,
+            model: Mat4::IDENTITY,
+            prev_model: Mat4::IDENTITY,
+            material: crate::snapshot::MaterialSnapshot::default(),
+            transparent: false,
+            cast_shadows: true,
+            skin_base: 0,
+            section: 0,
+            sectioned: false,
+        };
+        let mut second = plain();
+        second.section = 2;
+        let instances = vec![second, plain()];
+        let words = build_surface_param_blocks(&instances, &frame, 2);
+        // Блок: 4 built-in + 2 параметра → 6 слов → 2 строки vec4 → 8 слов.
+        assert_eq!(words.len(), 16);
+        assert_eq!(
+            &words[0..8],
+            &[
+                0,                        // object_id (придёт с per-surface, 42c)
+                2,                        // surface_index = section
+                0,                        // instance = obj
+                2,                        // material_slot = section
+                0.75f32.to_bits(),        // f32 — биты
+                (-3.0f32 as i32) as u32,  // i32 — усечение
+                0, 0,                     // паддинг до кратности 16 Б
+            ]
+        );
+        assert_eq!(&words[8..12], &[0, 0, 1, 0], "второй блок: section 0, obj 1");
+        // Нет инстансов — нет записи в буфер (быстрый путь).
+        assert!(build_surface_param_blocks(&instances, &frame, 0).is_empty());
+    }
 
     /// Секции (41c): params2.z — «рисуется из CPU-бакетов» — взводится и
     /// шейдер-графом, и секционностью; раскладка записи не изменилась.

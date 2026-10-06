@@ -156,6 +156,38 @@ fn main() {
         });
         log::info!("секционный смок: двухсекционный меш + 2 оверрайда");
     }
+    // Кастомные параметры (42a): GRAPHON_SG_CUSTOM=1 — layout проекта
+    // («Мир → Кастомные параметры»: wipe 0.75, grit 0.35) + demo_params.gsg
+    // всем инстансам (альбедо = wipe × красный, roughness = grit). Смоук
+    // пути буфера блоков: вариант с нодой «Параметры поверхности» обязан
+    // собраться без фолбэка (ошибка кодогена/валидации = warn в лог).
+    if std::env::var("GRAPHON_SG_CUSTOM").as_deref() == Ok("1") {
+        use graphon_app::world::{CustomParam, ParamKind};
+        world.custom_params.surface = vec![
+            CustomParam {
+                name: "wipe".into(),
+                kind: ParamKind::F32,
+                default: 0.75,
+            },
+            CustomParam {
+                name: "grit".into(),
+                kind: ParamKind::F32,
+                default: 0.35,
+            },
+        ];
+        match world.load_shader_graph("shader_graphs/demo_params.gsg") {
+            Ok(uid) => {
+                for o in &mut world.instances {
+                    o.instance.material.shader = uid;
+                }
+                log::info!(
+                    "кастомные параметры: demo_params.gsg (uid {uid}) на {} инстансах",
+                    world.instances.len()
+                );
+            }
+            Err(e) => panic!("demo_params.gsg: {e}"),
+        }
+    }
     if std::env::var("GRAPHON_SHADOWS").as_deref() == Ok("0") {
         world.shadows_enabled = false;
     }
@@ -236,6 +268,25 @@ fn main() {
     rx.recv().expect("map callback").expect("map failed");
     let data = readback.slice(..).get_mapped_range().expect("map failed");
     write_png(&out_dir.join(format!("sg7_{tag}.png")), &data, WIDTH, HEIGHT, true);
+    // Кастомные параметры (42a): в Unlit-виде хоть один пиксель обязан быть
+    // альбедо графа (wipe 0.75 × красный) — в Bgra8-риде R по смещению 2.
+    // Провал = фолбэк варианта (дефолтный PBR серый/текстурный — R≈G≈B).
+    if std::env::var("GRAPHON_SG_CUSTOM").as_deref() == Ok("1")
+        && std::env::var("GRAPHON_SG_VIEW").as_deref() == Ok("1")
+    {
+        let best = data
+            .chunks_exact(4)
+            .map(|px| px[2] as i32 - px[0].max(px[1]) as i32)
+            .max()
+            .unwrap_or(0);
+        log::info!("кастомные параметры: max(R−max(B,G)) = {best}");
+        // Порог 60: wipe 0.75 × красный даёт max ~75 (AA/тонмап debug-вида);
+        // фолбэк на дефолтный PBR давал бы ~0–20.
+        assert!(
+            best > 60,
+            "красного от wipe нет — вариант с «Параметрами поверхности» сфолбэкал"
+        );
+    }
     drop(data);
     readback.unmap();
     log::info!("кадр: artifacts/sg7_{tag}.png");

@@ -351,6 +351,9 @@ pub struct RenderSnapshot {
     /// Графы-функции кадра (SG19, .gsf): тела для эмиссии `fn sg_fn_*` —
     /// кодоген вариантов резолвит вызовы FunctionCall по ним.
     pub fn_graphs: Vec<SgFnGraph>,
+    /// Кастомные параметры кадра (42a): layout + дефолты для буфера блоков
+    /// поверхностей и смещений ноды «Параметры поверхности».
+    pub surface_params: SgSurfaceParamsFrame,
 }
 
 /// Граф-функция кадра (SG19): клон .gsf + ключ ассета (uid, путь).
@@ -370,6 +373,24 @@ impl crate::shader_graph::SgFnSource for FrameFnSource<'_> {
             .iter()
             .find(|f| (uid != 0 && f.uid == uid) || f.path == path)
             .map(|f| &f.graph)
+    }
+}
+
+/// Кастомные параметры кадра (42a): layout поверхностного набора проекта +
+/// значения по умолчанию (порядок = порядок слов блока после built-in vec4).
+/// 42a пишет дефолты всем инстансам; per-surface значения — 42c.
+#[derive(Clone, Debug, Default)]
+pub struct SgSurfaceParamsFrame {
+    pub layout: crate::shader_graph::SgCustomParams,
+    /// Дефолты параметров layout'а (len == layout.surface.len()).
+    pub defaults: Vec<f32>,
+}
+
+impl SgSurfaceParamsFrame {
+    /// Размер блока; пустой layout — один built-in vec4 (биндинг обязан
+    /// указывать на валидный буфер даже без нод-потребителей).
+    pub fn block_bytes(&self) -> u64 {
+        self.layout.block_bytes().max(16)
     }
 }
 

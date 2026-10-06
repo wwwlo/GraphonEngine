@@ -349,6 +349,9 @@ impl World {
             post_graphs: post_entries,
             compute_graphs: compute_entries,
             fn_graphs: fn_entries,
+            // Кастомные параметры кадра (42a): layout + дефолты поверхностного
+            // набора — буфер блоков и смещения нод кодогена.
+            surface_params: self.surface_params_frame(),
         }
     }
 }

@@ -253,6 +253,19 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Кастомные параметры поверхностей (42a): блоки по инстансам,
+        // индекс — obj (flat из vs). Читают только surface-варианты с
+        // нодой «Параметры поверхности»; остальным биндинг не объявляется.
+        BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
         // Теневой атлас (SG12): декларируют только SG-варианты с
         // нодой shadow-atten (инжект shader_graph::SG_SHADOW_DECLS).
         // Лейаутовый лимит сэмпл-текстур — см. NB в bgl_frame.
@@ -1361,7 +1374,7 @@ mod tests {
         ("bgl_frame", 6),
         ("bgl_frame_compute", 3),
         ("bgl_geometry", 3),
-        ("bgl_geometry_sg", 6),
+        ("bgl_geometry_sg", 7),
         ("bgl_cull_compute", 2),
         ("bgl_shadow_vp", 3),
         ("bgl_shadow_cull", 3),

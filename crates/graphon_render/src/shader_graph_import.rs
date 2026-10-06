@@ -3976,6 +3976,16 @@ mod tests {
             }
             let text = std::fs::read_to_string(&path).unwrap();
             let g = ShaderGraph::from_gsg_str(&text).unwrap();
+            // 42a: чтения буфера кастомных параметров — не грамматика
+            // обратного импортера (SG14), demo_params.gsg пропускается.
+            if g.nodes.iter().any(|n| {
+                matches!(
+                    n.kind,
+                    shader_graph::SgNodeKind::SurfaceParameters { .. }
+                )
+            }) {
+                continue;
+            }
             let (tpl, _) = shader_graph::template_for(g.kind);
             let src = fragment_source_export(tpl, &g, &repo_fn_map()).unwrap();
             let imported = match wgsl_to_graph(&src) {
