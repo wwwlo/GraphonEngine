@@ -17,6 +17,46 @@ const FOV_DEG: f32 = 50.0;
 const NEAR: f32 = 0.1;
 const FAR: f32 = 80.0;
 
+/// 9 кадров (8 прогрев + сохраняемый): последний копируется в readback —
+/// общая ступень кадра и A/B-фазы SG21c.
+fn render_frames(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+    target: &wgpu::Texture,
+    readback: &wgpu::Buffer,
+) {
+    for i in 0..9 {
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT));
+        if i + 1 < 9 {
+            queue.submit([commands]);
+            continue;
+        }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(WIDTH * 4),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        );
+        queue.submit([commands, encoder.finish()]);
+    }
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
@@ -358,6 +398,13 @@ fn main() {
     if std::env::var("GRAPHON_TAA").as_deref() == Ok("0") {
         world.taa_enabled = false;
     }
+    // Диагностика: GRAPHON_SHADOW_DEBUG=1|2|3 — LightBuffer = карта теней.
+    if let Ok(level) = std::env::var("GRAPHON_SHADOW_DEBUG") {
+        world.shadow_debug = true;
+        if let Ok(level) = level.parse::<f32>() {
+            world.shadow_debug_level = level;
+        }
+    }
     // Диагностика: GRAPHON_SG_VIEW=N — debug-вид по индексу DebugView::ALL
     // (Unlit=1 показывает сырой альбедо — проверка записи материалов секций).
     if let Ok(n) = std::env::var("GRAPHON_SG_VIEW") {
@@ -370,34 +417,9 @@ fn main() {
     }
 
     // Кадр: 8 прогревочных (TAA/тени на стеди-стейт) + сохраняемый.
-    for i in 0..9 {
-        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands =
-            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
-        if i + 1 < 9 {
-            queue.submit([commands]);
-            continue;
-        }
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(WIDTH * 4),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
-        );
-        queue.submit([commands, encoder.finish()]);
-    }
+    render_frames(
+        &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+    );
     let (tx, rx) = mpsc::channel();
     readback
         .slice(..)
@@ -513,9 +535,78 @@ fn main() {
             "кластеров .gmat нет — материал-ассет не доехал до кадра"
         );
     }
+    // Байты базового кадра (встроенный свет) — эталон A/B SG21c.
+    let base_frame = data.to_vec();
     drop(data);
     readback.unmap();
     log::info!("кадр: artifacts/sg7_{tag}.png");
+
+    // ── SG21c: A/B — deferred light из свободного графа против встроенного.
+    // Кадр импортирует shaders/light.wgsl целиком (кодоген + реестр + BGL);
+    // расхождение допустимо в пределах допуска (TAA-джиттер фаз и порядок
+    // float-операций кодогена, но не «другая картинка»).
+    {
+        // GRAPHON_SG_NOLIGHTS=1 — сцена без точечных огней (бисекция цикла
+        // кластеров: солнце+ambient против точечных источников).
+        if std::env::var("GRAPHON_SG_NOLIGHTS").as_deref() == Ok("1") {
+            world.lights.clear();
+        }
+        let src = include_str!("../../../../shaders/light.wgsl");
+        let (graph, fns) =
+            graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "light")
+                .expect("импорт light.wgsl для SG21c");
+        // GRAPHON_SG_DUMP=1 — исходник свободного пасса в artifacts/.
+        if std::env::var("GRAPHON_SG_DUMP").as_deref() == Ok("1") {
+            std::fs::write(
+                out_dir.join("free_light_src.wgsl"),
+                graphon_render::shader_graph_universal::free_source(&graph, &fns)
+                    .expect("кодоген"),
+            )
+            .expect("дамп free light");
+        }
+        world.free_light = Some(graphon_render::snapshot::FreeLightSnapshot { graph, fns });
+        render_frames(
+            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+        );
+        let (tx, rx) = mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().expect("map callback").expect("map failed");
+        let data = readback.slice(..).get_mapped_range().expect("map failed");
+        write_png(
+            &out_dir.join(format!("sg7_{tag}_freelight.png")),
+            &data,
+            WIDTH,
+            HEIGHT,
+            true,
+        );
+        let mut max_diff = 0i64;
+        let mut sum_diff = 0u64;
+        for (a, b) in base_frame.chunks_exact(4).zip(data.chunks_exact(4)) {
+            for (x, y) in a.iter().zip(b.iter()) {
+                let d = (*x as i64 - *y as i64).abs();
+                max_diff = max_diff.max(d);
+                sum_diff += d as u64;
+            }
+        }
+        let pixels = (WIDTH * HEIGHT) as u64;
+        let mean = sum_diff as f64 / (pixels * 4) as f64;
+        log::info!("SG21c A/B: max={max_diff}, mean={mean:.4} (на канал, 0..255)");
+        // Калибровка 2026-10-06: идентичные кадры дают max=32, mean=0.68 —
+        // фазы A/B сняты на разных кадрах TAA-джиттера (краевой шум ≤32 на
+        // границах геометрии). Реальные расхождения (потерянный цикл огней:
+        // max=155/mean=16; сломанные тени/AO) пробивают с запасом.
+        assert!(
+            max_diff <= 48 && mean <= 1.5,
+            "импортированный light.wgsl разошёлся со встроенным светом: max={max_diff}, mean={mean}"
+        );
+        drop(data);
+        readback.unmap();
+    }
 
     // Превью материал-шара (SG7d): тот же Renderer, мини-конвейер 128².
     // Граф — GRAPHON_SG_PREVIEW (rel), дефолт — demo.gsg; клон запекается

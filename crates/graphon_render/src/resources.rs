@@ -23,6 +23,7 @@ use crate::draw_list::SHADOW_CASCADES;
 use crate::mesh::{skin_layout, vertex_layout, GpuMesh, MeshId, MeshLibrary};
 use crate::passes::gbuffer as gbuffer_spec;
 use crate::shader_graph::{SgKind, ShaderGraph};
+use crate::shader_graph_universal::free_source;
 use crate::snapshot::{FrameFnSource, SgFnGraph, SgFrameGraph, MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
 mod bgl_specs;
 
@@ -1039,6 +1040,26 @@ fn fnv1a(data: &str) -> u64 {
     crate::hash::fnv1a(data.as_bytes())
 }
 
+/// Рантайм свободного light-графа (SG21c): пайплайн + бинд-группы 1 по
+/// паритету (shadow_vis читает историю shadow TAA своего паритета).
+pub struct SgFreeLightPass {
+    /// Хэш кодогена: правки графа перекомпилируют пасс.
+    hash: u64,
+    pub pipeline: RenderPipeline,
+    groups: [BindGroup; 2],
+}
+
+impl SgFreeLightPass {
+    /// Группа 1 по паритету кадра.
+    pub fn group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups[0]
+        } else {
+            &self.groups[1]
+        }
+    }
+}
+
 pub struct FrameResources {
     // Лейауты (публичные используются тестами/расширениями).
     pub bgl_frame: BindGroupLayout,
@@ -1120,6 +1141,9 @@ pub struct FrameResources {
     /// Ёмкость `grid_vertex_buffer` в f32; растёт при необходимости.
     grid_vertex_capacity: u64,
     pub light_pipeline: RenderPipeline,
+    /// Универсальный пасс (SG21c): свободный граф-замена deferred light.
+    /// None — встроенный (нет графа, реестр не сошёлся, компиляция упала).
+    pub sg_free_light: Option<SgFreeLightPass>,
     pub sky_pipeline: RenderPipeline,
     pub composite_pipeline: RenderPipeline,
     pub blit_pipeline: RenderPipeline,
@@ -1787,6 +1811,7 @@ impl FrameResources {
             grid_vertex_count: 0,
             grid_vertex_capacity,
             light_pipeline,
+            sg_free_light: None,
             sky_pipeline,
             composite_pipeline,
             bloom_down0_pipeline,
@@ -2959,18 +2984,7 @@ impl FrameResources {
         });
 
         // Свет копится аддитивно в LightBuffer, где уже лежит emissive (Flax).
-        let additive = BlendState {
-            color: BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
+        let additive = Self::light_blend();
         let light_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("deferred light"),
             layout: Some(&pipeline_layout(
@@ -6813,6 +6827,233 @@ impl FrameResources {
                 None => self.surface_variants.push(variant),
             }
             self.variant_hashes.insert(cache_key, hash);
+        }
+    }
+
+    /// Универсальный пасс (SG21c): собрать/обновить рантайм свободного
+    /// light-графа. Любая несостыковка (кодоген, реестр, покрытие группы 0,
+    /// компиляция) откатывает на встроенный deferred light с ошибкой в
+    /// логе — тихо подменять биндинги нельзя.
+    pub fn ensure_free_light(
+        &mut self,
+        device: &Device,
+        free: Option<&crate::snapshot::FreeLightSnapshot>,
+    ) {
+        let Some(free) = free else {
+            self.sg_free_light = None;
+            return;
+        };
+        // Шейдер пасса — кодоген графа (+ тела его функций).
+        let src = match free_source(&free.graph, &free.fns) {
+            Ok(src) => src,
+            Err(reason) => {
+                log::error!("free light: кодоген не сошёлся: {reason}");
+                self.sg_free_light = None;
+                return;
+            }
+        };
+        let hash = crate::hash::fnv1a(src.as_bytes());
+        if self
+            .sg_free_light
+            .as_ref()
+            .is_some_and(|p| p.hash == hash)
+        {
+            return;
+        }
+        // Реестр: каждый ресурс — на слот движка.
+        let resolved = match crate::sg_runtime::resolve_resources(&free.graph.resources) {
+            Ok(r) => r,
+            Err(reason) => {
+                log::error!("free light: {reason}");
+                self.sg_free_light = None;
+                return;
+            }
+        };
+        // fullscreen_draw биндит ровно группу 0 (frame) и группу 1.
+        let max_group = free.graph.resources.iter().map(|r| r.group).max().unwrap_or(0);
+        if max_group > 1 {
+            log::error!("free light: группы до {max_group} — фуллскрин-хелпер биндит 0 и 1");
+            self.sg_free_light = None;
+            return;
+        }
+        // Группа 0 таблицы обязана покрываться слотами bgl_frame (паритет
+        // SG21a): бинд-группа 0 — движковая frame_group.
+        for r in resolved.iter().filter(|r| r.resource.group == 0) {
+            let covered = bgl_specs::bgl_frame_entries()
+                .iter()
+                .find(|e| e.binding == r.resource.binding)
+                .is_some_and(|e| Self::frame_slot_accepts(e, r.resource.class));
+            if !covered {
+                log::error!(
+                    "free light: группа 0 @{} ({:?}) не покрывается bgl_frame",
+                    r.resource.binding,
+                    r.resource.name
+                );
+                self.sg_free_light = None;
+                return;
+            }
+        }
+        // Группа 1 — лейаут из таблицы (SG21a); пустой граф frame-класса
+        // получает пустой лейаут (fullscreen_draw всегда биндит слот 1).
+        let higher: Vec<crate::shader_graph::SgResource> = free
+            .graph
+            .resources
+            .iter()
+            .filter(|r| r.group == 1)
+            .cloned()
+            .collect();
+        let mut bgl_cache = crate::sg_runtime::SgBglCache::new();
+        let bgls = bgl_cache.bgl_map(device, &higher, wgpu::ShaderStages::FRAGMENT);
+        // Пустой граф frame-класса: fullscreen_draw всегда биндит слот 1 —
+        // даём пустой лейаут.
+        let group1_layout = bgls.get(&1).cloned().unwrap_or_else(|| {
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("sg free light (пустая группа 1)"),
+                entries: &[],
+            })
+        });
+        let slots = [Some(&self.bgl_frame), Some(&group1_layout)];
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("sg free light"),
+            source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolve_imports(&src))),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("deferred light (sg free)"),
+            layout: Some(&pipeline_layout(device, &slots)),
+            vertex: fullscreen_vertex_state(&module),
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: Some(&free.graph.entry),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: Some(Self::light_blend()),
+                    write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        if let Some(e) = captured_validation_error(device, guard) {
+            log::error!("free light: пайплайн не собрался: {e}");
+            self.sg_free_light = None;
+            return;
+        }
+        // Бинд-группы 1 по паритету (shadow_vis — история shadow TAA).
+        let groups = std::array::from_fn(|i| {
+            let hist = if i == 0 {
+                &self.rt.shadow_hist_a
+            } else {
+                &self.rt.shadow_hist_b
+            };
+            let entries: Vec<BindGroupEntry> = resolved
+                .iter()
+                .filter(|r| r.resource.group == 1)
+                .map(|r| BindGroupEntry {
+                    binding: r.resource.binding,
+                    resource: Self::free_bindable(
+                        r.source,
+                        &self.rt,
+                        hist,
+                        &self.shadow_atlas_view,
+                        &self.point_shadow_atlas_view,
+                        &self.linear_sampler,
+                        &self.comparison_sampler,
+                    ),
+                })
+                .collect();
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(if i == 0 {
+                    "sg free light group (hist a)"
+                } else {
+                    "sg free light group (hist b)"
+                }),
+                layout: &group1_layout,
+                entries: &entries,
+            })
+        });
+        log::info!(
+            "free light: пайплайн собран ({} нод, {} ресурсов)",
+            free.graph.nodes.len(),
+            free.graph.resources.len()
+        );
+        self.sg_free_light = Some(SgFreeLightPass {
+            hash,
+            pipeline,
+            groups,
+        });
+    }
+
+    /// Аддитивный блендинг накопителя света (встроенный и свободный пассы
+    /// пишут LightBuffer одинаково — приёмка A/B).
+    fn light_blend() -> BlendState {
+        BlendState {
+            color: BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        }
+    }
+
+    /// Слот bgl_frame принимает ресурс такого класса (группа 0 свободного
+    /// графа биндится движковой frame-группой).
+    fn frame_slot_accepts(entry: &wgpu::BindGroupLayoutEntry, class: crate::shader_graph::SgResourceClass) -> bool {
+        use crate::shader_graph::SgResourceClass as C;
+        matches!(
+            (class, &entry.ty),
+            (
+                C::Uniform,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    ..
+                }
+            ) | (
+                C::StorageRead,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    ..
+                }
+            )
+        )
+    }
+
+    /// Фактический bindable движкового ресурса для бинд-группы 1.
+    /// Буферные источники (frame/огни/кластеры) сюда не попадают — они
+    /// в движковой frame-группе 0.
+    fn free_bindable<'a>(
+        src: crate::sg_runtime::SgResourceSource,
+        rt: &'a RenderTargets,
+        hist: &'a TextureView,
+        atlas: &'a TextureView,
+        point_atlas: &'a TextureView,
+        linear: &'a Sampler,
+        point_cmp: &'a Sampler,
+    ) -> BindingResource<'a> {
+        use crate::sg_runtime::{RtView, SgResourceSource as S};
+        match src {
+            S::RtView(RtView::GAlbedoAo) => BindingResource::TextureView(&rt.gbuffer0),
+            S::RtView(RtView::GNormalRough) => BindingResource::TextureView(&rt.gbuffer1),
+            S::RtView(RtView::GMetal) => BindingResource::TextureView(&rt.gbuffer2),
+            S::RtView(RtView::GDepth) => BindingResource::TextureView(&rt.depth),
+            S::RtView(RtView::ShadowAtlas) => BindingResource::TextureView(atlas),
+            S::RtView(RtView::PointAtlas) => BindingResource::TextureView(point_atlas),
+            S::RtView(RtView::ShadowVis) => BindingResource::TextureView(hist),
+            S::RtView(RtView::SsaoTex) => BindingResource::TextureView(&rt.ssao),
+            S::LinearSampler => BindingResource::Sampler(linear),
+            S::PointComparisonSampler => BindingResource::Sampler(point_cmp),
+            S::FrameUniform | S::PointLights | S::LightClusters => {
+                unreachable!("буферные слоты живут в группе 0")
+            }
         }
     }
 

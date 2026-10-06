@@ -790,6 +790,10 @@ pub struct World {
     /// Стек compute-графов сцены (SG15): uid в порядке применения; непустой
     /// стек заменяет built-in GTAO (passes/sg_compute.rs).
     pub compute_graph_uids: Vec<u64>,
+    /// Свободный граф-замена deferred light (SG21c): GRAPHON_SG_PASS=light
+    /// (позже — поле сцены). Не сошёлся с реестром — пасс сам откатится
+    /// на встроенный с ошибкой в логе.
+    pub free_light: Option<graphon_render::snapshot::FreeLightSnapshot>,
     /// Оверрайды параметров compute-графов (SG9): uid → значения.
     pub compute_sg_params: HashMap<u64, BTreeMap<String, SgParamValue>>,
     /// Источник вида прошлого кадра (35c): (playing, камера id). Смена —
@@ -996,6 +1000,7 @@ impl World {
         world.apply_shader_graph_env();
         world.apply_post_graph_env();
         world.apply_compute_graph_env();
+        world.apply_sg_pass_env();
         world
     }
 

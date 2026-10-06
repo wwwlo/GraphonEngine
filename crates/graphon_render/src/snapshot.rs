@@ -351,9 +351,22 @@ pub struct RenderSnapshot {
     /// Графы-функции кадра (SG19, .gsf): тела для эмиссии `fn sg_fn_*` —
     /// кодоген вариантов резолвит вызовы FunctionCall по ним.
     pub fn_graphs: Vec<SgFnGraph>,
+    /// Свободный граф-замена deferred light (SG21c): непустой — свет
+    /// считает кодоген свободного графа (приёмка — light.wgsl, A/B ≡
+    /// встроенному в смоке sg_smoke). Не сошёлся с реестром — пасс
+    /// откатывается на встроенный с ошибкой в логе.
+    pub free_light: Option<FreeLightSnapshot>,
     /// Кастомные параметры кадра (42a/42b): layout + дефолты обоих наборов
     /// для буферов блоков и смещений нод «Параметры поверхности/материала».
     pub custom_params: SgCustomParamsFrame,
+}
+
+/// Свободный light-граф кадра (SG21c): граф + тела его функций
+/// (FunctionCall резолвится по ним, мимо общей библиотеки .gsf).
+#[derive(Clone, Debug)]
+pub struct FreeLightSnapshot {
+    pub graph: ShaderGraph,
+    pub fns: Vec<ShaderGraph>,
 }
 
 /// Граф-функция кадра (SG19): клон .gsf + ключ ассета (uid, путь).

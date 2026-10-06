@@ -499,6 +499,9 @@ impl World {
             post_graphs: post_entries,
             compute_graphs: compute_entries,
             fn_graphs: fn_entries,
+            // Универсальный пасс (SG21c): свободный граф-замена deferred
+            // light (GRAPHON_SG_PASS=light; позже — сцена).
+            free_light: self.free_light.clone(),
             // Кастомные параметры кадра (42a/42b): layout + дефолты обоих
             // наборов — буферы блоков и смещения нод кодогена; 42c —
             // значения поверхностей, 42d — материальных по снапшотам.

@@ -924,6 +924,7 @@ impl Renderer {
             reset_history: false,
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
+            free_light: None,
             custom_params: Default::default(),
             time_s: 0.0,
             meshes: std::sync::Arc::new(lib),
@@ -1533,6 +1534,9 @@ impl Renderer {
             &snapshot.fn_graphs,
             &snapshot.custom_params.layout,
         );
+        // Универсальный пасс (SG21c): свободный граф-замена deferred light.
+        self.resources
+            .ensure_free_light(device, snapshot.free_light.as_ref());
         let variant_of: HashMap<(u64, u64), usize> = self
             .resources
             .surface_variants
@@ -1982,6 +1986,7 @@ mod pt_scene_tests {
             time_s: 0.0,
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
+            free_light: None,
             custom_params: Default::default(),
             meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
             textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),

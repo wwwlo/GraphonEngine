@@ -361,6 +361,36 @@ fn collect_resources(
     Ok(out)
 }
 
+/// Аддитивный ноль типа — нейтраль условного накопления в цикле (SG20c).
+/// Числовое вне — «0.0»: не-числовой аккумулятор отвергнет naga при экспорте.
+fn additive_zero(inner: &TypeInner) -> String {
+    let scalar = |s: naga::Scalar| match s.kind {
+        ScalarKind::Sint => "0i".to_string(),
+        ScalarKind::Uint => "0u".to_string(),
+        ScalarKind::Bool => "false".to_string(),
+        _ => "0.0".to_string(),
+    };
+    match inner {
+        TypeInner::Scalar(s) => scalar(*s),
+        TypeInner::Vector { size, scalar: s } => {
+            let z = scalar(*s);
+            let (ctor, suffix, args) = match size {
+                VectorSize::Bi => ("vec2", "", format!("{z}, {z}")),
+                VectorSize::Tri => ("vec3", "", format!("{z}, {z}, {z}")),
+                VectorSize::Quad => ("vec4", "", format!("{z}, {z}, {z}, {z}")),
+            };
+            let typed = match s.kind {
+                ScalarKind::Sint => "<i32>",
+                ScalarKind::Uint => "<u32>",
+                ScalarKind::Bool => "<bool>",
+                _ => suffix,
+            };
+            format!("{ctor}{typed}({args})")
+        }
+        _ => "0.0".into(),
+    }
+}
+
 /// Размер биндинга буфера (SG21a): sizeof типа; у runtime-sized массива —
 /// размер элемента (биндинг обязан вмещать хотя бы один). naga считает
 /// storage-раскладку: у uniform-буферов со strict-выравниванием (vec3 в
@@ -2152,8 +2182,14 @@ impl<'a> FreeLower<'a> {
                 let x = self
                     .other_arg(node_of_val(&t), &acc_in)
                     .ok_or_else(|| self.err(span, "не хватает операнда накопления"))?;
-                // Нейтраль — ноль ТИПА аккумулятора (стартовое значение).
-                let neutral = init_val.clone();
+                // Нейтраль — аддитивный ноль ТИПА аккумулятора, не стартовое
+                // значение: к циклу аккумулятор уже может нести вклад
+                // (в light.wgsl солнце копится до цикла огней) — стартовое
+                // значение вне условия прибавлялось бы заново.
+                let acc_inner = self.module.types[self.func.local_variables[acc].ty]
+                    .inner
+                    .clone();
+                let neutral = Val::Expr(additive_zero(&acc_inner));
                 (
                     crate::shader_graph::SgFold::Add,
                     self.select_val(neutral, x, c),
@@ -3738,6 +3774,35 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(src2.contains("< u32(max("));
         assert!(src2.contains("_acc = (sg"));
         assert!(src2.contains("var sg2_acc = 0.0;") || src2.contains("_acc = 0.0;"));
+        crate::shader_graph::validate_wgsl(&src2).unwrap();
+    }
+
+    /// Регрессия SG21c: условное накопление с НЕнулевым аккумулятором до
+    /// цикла (в light.wgsl солнце копится до цикла огней). Нейтраль
+    /// select-тела — аддитивный ноль типа, а не стартовое значение: иначе
+    /// каждый вне-условный шаг прибавлял весь накопленный результат заново.
+    #[test]
+    fn conditional_accumulation_nonzero_base() {
+        let src = r#"
+#import "common.wgsl"
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    var acc = frame.params.x;
+    for (var j = 0u; j < 8u; j += 1u) {
+        if (frame.params.y > 0.5) {
+            acc += 0.25;
+        }
+    }
+    return vec4f(vec3f(acc), 1.0);
+}
+"#;
+        let (g, fns) = import_ok(src);
+        let src2 = free_source(&g, &fns).unwrap();
+        assert!(
+            src2.contains("select(0.0, 0.25, "),
+            "нейтраль условного накопления — ноль, не база аккумулятора: {src2}"
+        );
         crate::shader_graph::validate_wgsl(&src2).unwrap();
     }
 

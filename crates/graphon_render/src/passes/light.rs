@@ -9,8 +9,25 @@ use crate::stage::{fullscreen_draw, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
+    // Универсальный пасс (SG21c): свободный граф заменяет встроенный свет.
+    // Несошедшийся граф отсеян в ensure_free_light — здесь Option не
+    // встречается вместе с битым пайплайном.
+    if ctx.resources.sg_free_light.is_some() {
+        ctx.note_pass("deferred light (sg free)");
+        let free = ctx.resources.sg_free_light.as_ref().expect("проверено выше");
+        fullscreen_draw(
+            ctx.encoder,
+            ctx.resources,
+            "deferred light (sg free)",
+            &free.pipeline,
+            free.group(parity),
+            &ctx.resources.rt.light_buffer,
+            wgpu::LoadOp::Load,
+        );
+        return;
+    }
     ctx.note_pass("deferred light");
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(ctx.encoder, ctx.resources,
         "deferred light",
         &ctx.resources.light_pipeline,
         ctx.resources.light_group(parity),

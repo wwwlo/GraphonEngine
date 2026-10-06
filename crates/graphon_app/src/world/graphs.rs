@@ -101,6 +101,28 @@ impl World {
         );
     }
 
+    /// Хук универсального пасса (SG21c): GRAPHON_SG_PASS=light — deferred
+    /// light считает кодоген свободного графа (импорт shaders/light.wgsl
+    /// целиком, с его функциями). Сценарное значение пока одно; произвольные
+    /// .gsg придут с редакторской интеграцией (SG21e).
+    pub(crate) fn apply_sg_pass_env(&mut self) {
+        if std::env::var("GRAPHON_SG_PASS").as_deref() != Ok("light") {
+            return;
+        }
+        let src = include_str!("../../../../shaders/light.wgsl");
+        match graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "light") {
+            Ok((graph, fns)) => {
+                log::info!(
+                    "GRAPHON_SG_PASS: deferred light → свободный граф ({} нод, {} fn)",
+                    graph.nodes.len(),
+                    fns.len()
+                );
+                self.free_light = Some(graphon_render::snapshot::FreeLightSnapshot { graph, fns });
+            }
+            Err(e) => log::error!("GRAPHON_SG_PASS: импорт light.wgsl не сошёлся: {e}"),
+        }
+    }
+
     /// Смоук-хук шейдер-графов (SG2): GRAPHON_SHADER_GRAPH=путь.gsg —
     /// загрузить граф и назначить всем меш-инстансам (A/B-фототесты).
     /// SG16: путь .wgsl — то же с рукописным шейдером.
