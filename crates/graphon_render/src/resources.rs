@@ -1191,6 +1191,10 @@ pub struct FrameResources {
     pub sg_surface_params_buffer: Buffer,
     sg_surface_params_blocks: u64,
     sg_surface_params_block_bytes: u64,
+    /// Материальный набор (42b): b10, зеркально поверхностному.
+    pub sg_material_params_buffer: Buffer,
+    sg_material_params_blocks: u64,
+    sg_material_params_block_bytes: u64,
     pub instances_buffer: Buffer,
     pub cull_buffer: Buffer,
     /// Вместимость cull-буфера и слотов теней в мешах; растёт с библиотекой
@@ -1465,6 +1469,7 @@ struct FrameBuffers {
     gi_proxy_buffer: Buffer,
     skin_palette_buffer: Buffer,
     sg_surface_params_buffer: Buffer,
+    sg_material_params_buffer: Buffer,
     instances_buffer: Buffer,
     graph_params_buffer: Buffer,
     cull_buffer: Buffer,
@@ -1672,6 +1677,7 @@ impl FrameResources {
             gi_proxy_buffer,
             skin_palette_buffer,
             sg_surface_params_buffer,
+            sg_material_params_buffer,
             instances_buffer,
             graph_params_buffer,
             cull_buffer,
@@ -1832,6 +1838,9 @@ impl FrameResources {
             sg_surface_params_buffer,
             sg_surface_params_blocks: 1,
             sg_surface_params_block_bytes: 16,
+            sg_material_params_buffer,
+            sg_material_params_blocks: 1,
+            sg_material_params_block_bytes: 16,
             instances_buffer,
             cull_buffer,
             particle_buffer,
@@ -3997,6 +4006,13 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Материальный набор (42b) — зеркально поверхностному.
+        let sg_material_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("sg material params"),
+            size: 16,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // Инстансы (фаза 5): один storage-буфер записей по 256 байт.
         let instances_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("instances storage"),
@@ -4303,6 +4319,7 @@ impl FrameResources {
             gi_proxy_buffer,
             skin_palette_buffer,
             sg_surface_params_buffer,
+            sg_material_params_buffer,
             instances_buffer,
             graph_params_buffer,
             cull_buffer,
@@ -4393,6 +4410,7 @@ impl FrameResources {
             gi_proxy_buffer,
             skin_palette_buffer,
             sg_surface_params_buffer,
+            sg_material_params_buffer,
             instances_buffer,
             graph_params_buffer,
             cull_buffer,
@@ -4457,6 +4475,7 @@ impl FrameResources {
             &shadow_atlas_view,
             &linear_sampler,
             &sg_surface_params_buffer,
+            &sg_material_params_buffer,
         );
 
         let rt = RenderTargets::new(device, target_format, size, full);
@@ -5662,36 +5681,80 @@ impl FrameResources {
             &self.shadow_atlas_view,
             &self.linear_sampler,
             &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
         );
     }
 
-    /// Гарантирует вместимость буфера кастомных параметров (42a): рост сцены
-    /// ИЛИ смена layout (размер блока) пересоздают буфер и geometry_sg_group
-    /// — блоки другого размера в старом буфере бессмысленны. Содержимое
-    /// перезаписывается загрузкой кадра.
+    /// Гарантирует вместимость буфера кастомных параметров (42a): рост
+    /// сцены ИЛИ смена layout (размер блока) пересоздают буфер и
+    /// geometry_sg_group — блоки другого размера в старом буфере
+    /// бессмысленны. Содержимое перезаписывается загрузкой кадра.
     pub fn ensure_surface_params_capacity(&mut self, device: &Device, blocks: u64, block_bytes: u64) {
-        let block_bytes = block_bytes.max(16);
-        if blocks <= self.sg_surface_params_blocks && block_bytes == self.sg_surface_params_block_bytes
-        {
-            return;
+        let grew = Self::realloc_custom_params(
+            &mut self.sg_surface_params_buffer,
+            &mut self.sg_surface_params_blocks,
+            &mut self.sg_surface_params_block_bytes,
+            device,
+            blocks,
+            block_bytes,
+        );
+        if grew {
+            self.rebuild_geometry_sg_group(device);
+        }
+    }
+
+    /// Материальный набор (42b) — зеркально поверхностному.
+    pub fn ensure_material_params_capacity(&mut self, device: &Device, blocks: u64, block_bytes: u64) {
+        let grew = Self::realloc_custom_params(
+            &mut self.sg_material_params_buffer,
+            &mut self.sg_material_params_blocks,
+            &mut self.sg_material_params_block_bytes,
+            device,
+            blocks,
+            block_bytes,
+        );
+        if grew {
+            self.rebuild_geometry_sg_group(device);
+        }
+    }
+
+    /// Пересоздаёт буфер кастомных параметров при нехватке блоков или смене
+    /// размера блока; true — буфер новый (группу надо пересобрать).
+    fn realloc_custom_params(
+        buffer: &mut Buffer,
+        blocks: &mut u64,
+        block_bytes: &mut u64,
+        device: &Device,
+        blocks_wanted: u64,
+        bytes_wanted: u64,
+    ) -> bool {
+        let bytes_wanted = bytes_wanted.max(16);
+        if blocks_wanted <= *blocks && bytes_wanted == *block_bytes {
+            return false;
         }
         // Округление до 256 блоков — пересоздание не на каждый объект/layout.
-        let capacity = (blocks + 255) & !255;
+        let capacity = (blocks_wanted + 255) & !255;
         log::info!(
             "буфер кастомных параметров: {}×{} Б → {}×{} Б",
-            self.sg_surface_params_blocks,
-            self.sg_surface_params_block_bytes,
+            blocks,
+            block_bytes,
             capacity,
-            block_bytes
+            bytes_wanted
         );
-        self.sg_surface_params_blocks = capacity;
-        self.sg_surface_params_block_bytes = block_bytes;
-        self.sg_surface_params_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("sg surface params"),
-            size: capacity * block_bytes,
+        *blocks = capacity;
+        *block_bytes = bytes_wanted;
+        *buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("sg custom params"),
+            size: capacity * bytes_wanted,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        true
+    }
+
+    /// geometry_sg_group биндит оба буфера кастомных параметров (b9/b10) —
+    /// пересборка при любом их пересоздании.
+    fn rebuild_geometry_sg_group(&mut self, device: &Device) {
         self.geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &self.bgl_geometry_sg,
@@ -5702,6 +5765,7 @@ impl FrameResources {
             &self.shadow_atlas_view,
             &self.linear_sampler,
             &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
         );
     }
 
@@ -5789,6 +5853,7 @@ impl FrameResources {
             &self.shadow_atlas_view,
             &self.linear_sampler,
             &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
         );
         self.cull_group = Self::build_cull_group(
             device,
@@ -5951,6 +6016,7 @@ impl FrameResources {
         shadow_atlas_view: &TextureView,
         linear: &Sampler,
         surface_params: &Buffer,
+        material_params: &Buffer,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("geometry sg group"),
@@ -5990,10 +6056,15 @@ impl FrameResources {
                     binding: 7,
                     resource: BindingResource::Sampler(linear),
                 },
-                // Кастомные параметры поверхностей (42a): блоки по инстансам.
+                // Кастомные параметры поверхностей (42a) и материала (42b):
+                // блоки по инстансам.
                 BindGroupEntry {
                     binding: 9,
                     resource: surface_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: material_params.as_entire_binding(),
                 },
             ],
         })
@@ -6708,7 +6779,12 @@ impl FrameResources {
                 Some(code) => (0, fnv1a(code.as_ref())),
                 None => {
                     let sk = crate::shader_graph::ShaderGraph::static_hash_of(&fg.statics);
-                    (sk, fnv1a(&fg.graph.structure_key_with(&fg.statics, &fn_source)))
+                    // Хэш layout'а кастомных параметров (42a/42b) — в ХЭШ
+                    // варианта (смена layout = перекомпиляция), не в ключ
+                    // регистрации: инстанс ищет вариант по чистому стат-ключу.
+                    let h = fnv1a(&fg.graph.structure_key_with(&fg.statics, &fn_source))
+                        ^ custom.layout_hash();
+                    (sk, h)
                 }
             };
             let cache_key = (fg.uid, static_key);
@@ -6803,6 +6879,7 @@ impl FrameResources {
     /// Битый вариант: пайплайнов нет, текст ошибки — пользователю (панель,
     /// модалка ассетов). Пассы рисуют его инстансы дефолтным пайплайном.
     fn error_variant(uid: u64, static_key: u64, error: String) -> SurfaceVariant {
+        log::warn!("ВАРИАНТ ОШИБКА uid {uid}@{static_key:x}: {error}");
         SurfaceVariant {
             uid,
             static_key,

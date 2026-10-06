@@ -162,28 +162,40 @@ impl World {
         h ^ (list.len() as u64).wrapping_mul(0x100000001b3)
     }
 
-    /// Кастомные параметры кадра (42a): layout + дефолты поверхностного
-    /// набора — рендер пишет из них блоки буфера и резолвит смещения
-    /// ноды «Параметры поверхности».
-    pub fn surface_params_frame(&self) -> graphon_render::snapshot::SgSurfaceParamsFrame {
+    /// Кастомные параметры кадра (42a/42b): layout + дефолты обоих наборов —
+    /// рендер пишет из них блоки буферов и резолвит смещения нод
+    /// «Параметры поверхности/материала».
+    pub fn custom_params_frame(&self) -> graphon_render::snapshot::SgCustomParamsFrame {
         use graphon_render::shader_graph::{SgCustomKind, SgCustomParam, SgCustomParams};
-        graphon_render::snapshot::SgSurfaceParamsFrame {
+        let convert = |list: &[crate::world::CustomParam]| {
+            list.iter()
+                .map(|p| SgCustomParam {
+                    name: p.name.clone(),
+                    kind: match p.kind {
+                        crate::world::ParamKind::F32 => SgCustomKind::F32,
+                        crate::world::ParamKind::I32 => SgCustomKind::I32,
+                        crate::world::ParamKind::U32 => SgCustomKind::U32,
+                    },
+                })
+                .collect::<Vec<SgCustomParam>>()
+        };
+        graphon_render::snapshot::SgCustomParamsFrame {
             layout: SgCustomParams {
-                surface: self
-                    .custom_params
-                    .surface
-                    .iter()
-                    .map(|p| SgCustomParam {
-                        name: p.name.clone(),
-                        kind: match p.kind {
-                            crate::world::ParamKind::F32 => SgCustomKind::F32,
-                            crate::world::ParamKind::I32 => SgCustomKind::I32,
-                            crate::world::ParamKind::U32 => SgCustomKind::U32,
-                        },
-                    })
-                    .collect(),
+                surface: convert(&self.custom_params.surface),
+                material: convert(&self.custom_params.material),
             },
-            defaults: self.custom_params.surface.iter().map(|p| p.default).collect(),
+            surface_defaults: self
+                .custom_params
+                .surface
+                .iter()
+                .map(|p| p.default)
+                .collect(),
+            material_defaults: self
+                .custom_params
+                .material
+                .iter()
+                .map(|p| p.default)
+                .collect(),
         }
     }
 
@@ -633,11 +645,11 @@ impl World {
             // сбрасывается при перезагрузке графа (дефолты могли меняться).
             // Стат-подмножество — ключ варианта (SG11b), в страницу не входит.
             let statics = baked.resolve_statics(&overrides);
-            // Кастомные параметры (42a): layout подмешивается в стат-ключ —
-            // смена layout перестраивает варианты (структура буфера
-            // SurfaceParameters меняется, как Unigine Save → recompile).
-            let statics_key = graphon_render::ShaderGraph::static_hash_of(&statics)
-                ^ self.custom_params_hash(true);
+            // Стат-ключ инстанса — БЕЗ хэшей кастомных параметров: по нему
+            // инстанс ищет вариант в рендере (регистрация тоже по чистому
+            // стат-хэшу). Смена layout перестраивает варианты через хэш
+            // варианта (layout_hash в ensure_surface_variants).
+            let statics_key = graphon_render::ShaderGraph::static_hash_of(&statics);
             let dynamic: BTreeMap<String, SgParamValue> = overrides
                 .iter()
                 .filter(|(k, _)| baked.params.iter().any(|p| !p.is_static && &p.name == *k))
@@ -1103,8 +1115,9 @@ mod sg16_tests {
         assert_eq!(world.material_instance_uid_of(&ip), Some(uid));
     }
 
-    /// 42a: layout «Мира» едет в кадр — имена/типы/порядок слов и дефолты;
-    /// хэш layout различает наборы (ключ варианта, смена = пересборка).
+    /// 42a/42b: layout «Мира» едет в кадр — имена/типы/порядок слов и
+    /// дефолты ОБОИХ наборов; хэш layout различает наборы (ключ варианта,
+    /// смена = пересборка).
     #[test]
     fn custom_params_surface_frame_and_hash() {
         use crate::world::{CustomParam, ParamKind};
@@ -1114,23 +1127,35 @@ mod sg16_tests {
             CustomParam { name: "wipe".into(), kind: ParamKind::F32, default: 0.75 },
             CustomParam { name: "count".into(), kind: ParamKind::I32, default: -3.0 },
         ];
-        let frame = world.surface_params_frame();
+        world.custom_params.material = vec![CustomParam {
+            name: "mat_g".into(),
+            kind: ParamKind::F32,
+            default: 0.6,
+        }];
+        let frame = world.custom_params_frame();
         assert_eq!(frame.layout.surface.len(), 2);
-        assert_eq!(frame.layout.surface[0].name, "wipe");
-        assert_eq!(frame.layout.surface[1].name, "count");
-        assert_eq!(frame.defaults, vec![0.75, -3.0]);
-        // Слова: built-in vec4, wipe — слово 4, count — слово 5.
-        assert_eq!(frame.layout.word_of("wipe"), Some((4, SgCustomKind::F32)));
-        assert_eq!(frame.layout.word_of("count"), Some((5, SgCustomKind::I32)));
-        assert_eq!(frame.layout.word_of("нет"), None);
-        // Блок: 6 слов → 2 строки vec4 → 32 байта.
-        assert_eq!(frame.layout.block_rows(), 2);
-        assert_eq!(frame.layout.block_bytes(), 32);
+        assert_eq!(frame.layout.material.len(), 1);
+        assert_eq!(frame.layout.material[0].name, "mat_g");
+        assert_eq!(frame.surface_defaults, vec![0.75, -3.0]);
+        assert_eq!(frame.material_defaults, vec![0.6]);
+        // Слова: built-in vec4, wipe — слово 4, count — слово 5; материальный
+        // набор нумеруется с того же built-in vec4 своего буфера.
+        assert_eq!(frame.layout.word_of("wipe", true), Some((4, SgCustomKind::F32)));
+        assert_eq!(frame.layout.word_of("count", true), Some((5, SgCustomKind::I32)));
+        assert_eq!(frame.layout.word_of("mat_g", false), Some((4, SgCustomKind::F32)));
+        assert_eq!(frame.layout.word_of("wipe", false), None, "наборы независимы");
+        // Блоки: surface 6 слов → 32 Б, material 5 слов → тоже 32 Б (кратность).
+        assert_eq!(frame.layout.block_rows_of(true), 2);
+        assert_eq!(frame.layout.block_bytes_of(true), 32);
+        assert_eq!(frame.block_bytes_of(false), 32);
         // Хэш различает наборы; пустой layout стабилен.
         let with_wipe = world.custom_params_hash(true);
+        let with_mat = world.custom_params_hash(false);
         world.custom_params.surface.remove(0);
         assert_ne!(world.custom_params_hash(true), with_wipe);
+        assert_eq!(world.custom_params_hash(false), with_mat, "наборы независимы");
         let mut empty = World::new();
         assert_eq!(empty.custom_params_hash(true), empty.custom_params_hash(true));
+        assert_eq!(empty.custom_params_hash(false), empty.custom_params_hash(false));
     }
 }

@@ -393,41 +393,76 @@ pub enum SgCustomKind {
 }
 
 /// Кастомный параметр кадра (42a): имя + тип. Порядок = порядок слов блока
-/// после built-in vec4; единый источник смещений для кодогена ноды
-/// «Параметры поверхности» и записи буфера в stage.
+/// после built-in vec4; единый источник смещений для кодогена нод
+/// «Параметры поверхности/материала» и записи буферов в stage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SgCustomParam {
     pub name: String,
     pub kind: SgCustomKind,
 }
 
-/// Поверхностный набор кастомных параметров кадра (42a). Пустой — нода
-/// «Параметры поверхности» даёт ошибку варианта (имя не резолвится).
+/// Наборы кастомных параметров кадра (42a/42b): поверхностный (у каждой
+/// поверхности свои значения) и материальный (общие для материала).
+/// Пустой набор — соответствующая нода даёт ошибку варианта (имя не
+/// резолвится).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SgCustomParams {
     pub surface: Vec<SgCustomParam>,
+    pub material: Vec<SgCustomParam>,
 }
 
 impl SgCustomParams {
+    /// Набор layout'а: поверхностный или материальный.
+    pub(crate) fn set_of(&self, surface: bool) -> &[SgCustomParam] {
+        if surface {
+            &self.surface
+        } else {
+            &self.material
+        }
+    }
+
     /// Слово параметра в блоке по имени: built-in vec4 (слова 0..4), далее
-    /// по одному слову на параметр layout'а. Нет имени — None (ошибку
+    /// по одному слову на параметр набора. Нет имени — None (ошибку
     /// варианта даёт кодоген).
-    pub fn word_of(&self, name: &str) -> Option<(u32, SgCustomKind)> {
-        self.surface
-            .iter()
+    pub fn word_of(&self, name: &str, surface: bool) -> Option<(u32, SgCustomKind)> {
+        let set = self.set_of(surface);
+        set.iter()
             .position(|p| p.name == name)
-            .map(|i| (4 + i as u32, self.surface[i].kind))
+            .map(|i| (4 + i as u32, set[i].kind))
     }
 
     /// Блок на инстанс в строках vec4<u32>: built-in vec4 + параметры,
     /// хвост — паддинг до кратности 16 байт.
-    pub fn block_rows(&self) -> u32 {
-        (4 + self.surface.len() as u32).div_ceil(4)
+    pub fn block_rows_of(&self, surface: bool) -> u32 {
+        (4 + self.set_of(surface).len() as u32).div_ceil(4)
     }
 
     /// Размер блока в байтах (кратен 16).
-    pub fn block_bytes(&self) -> u64 {
-        self.block_rows() as u64 * 16
+    pub fn block_bytes_of(&self, surface: bool) -> u64 {
+        self.block_rows_of(surface) as u64 * 16
+    }
+
+    /// Хэш layout'а (FNV-1a): подмешивается в хэш варианта — смена layout
+    /// перекомпилирует варианты, не трогая ключ их регистрации
+    /// (uid + стат-хэш), чтобы поиск варианта инстансом сходился.
+    pub fn layout_hash(&self) -> u64 {
+        let mut h = 0xcbf29ce484222325u64;
+        for set in [&self.surface, &self.material] {
+            h = h.wrapping_mul(0x100000001b3) ^ set.len() as u64;
+            for p in set {
+                for b in p.name.bytes() {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+                h ^= match p.kind {
+                    SgCustomKind::F32 => 0,
+                    SgCustomKind::I32 => 1,
+                    SgCustomKind::U32 => 2,
+                };
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        h
     }
 }
 
@@ -891,6 +926,18 @@ pub enum SgNodeKind {
         #[serde(default)]
         params: Vec<SgFnPin>,
     },
+
+    // ── Кастомные параметры (42b) ──
+    /// Параметры материала: те же built-in идентификаторы снапшота и чтение
+    /// буфера блоков по obj, но слова параметров — материальный набор
+    /// layout'а (общие для всех поверхностей материала). `params` — снапшот
+    /// на момент создания ноды; смещения — по живому layout'у, как у
+    /// «Параметров поверхности».
+    MaterialParameters {
+        /// Снапшот материального набора: имя + WGSL-тип.
+        #[serde(default)]
+        params: Vec<SgFnPin>,
+    },
 }
 
 /// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
@@ -1038,6 +1085,7 @@ impl SgNodeKind {
             SgNodeKind::ParamTexture { .. } => "Параметр (текстура)",
             SgNodeKind::SurfaceOutput => "Поверхность (выход)",
             SgNodeKind::SurfaceParameters { .. } => "Параметры поверхности",
+            SgNodeKind::MaterialParameters { .. } => "Параметры материала",
             SgNodeKind::GlassOutput => "Стекло (выход)",
             SgNodeKind::PostOutput => "Пост (выход)",
             SgNodeKind::ComputeOutput => "Compute (выход)",
@@ -1732,9 +1780,12 @@ impl SgNodeKind {
         match self {
             SgNodeKind::FunctionInput { ty, .. } => vec![sg_type_of_wgsl(ty)],
             SgNodeKind::FunctionCall { rets, .. } => rets.iter().map(|p| p.sg_type()).collect(),
-            // Параметры поверхности (42a): 4 built-in + параметры снапшота —
+            // Кастомные параметры (42a/42b): 4 built-in + параметры снапшота —
             // всё скаляры (int-слова прозрачно конвертируются кодогеном).
-            SgNodeKind::SurfaceParameters { params } => vec![SgType::Scalar; 4 + params.len()],
+            SgNodeKind::SurfaceParameters { params }
+            | SgNodeKind::MaterialParameters { params } => {
+                vec![SgType::Scalar; 4 + params.len()]
+            }
             _ => Self::static_outputs(self).to_vec(),
         }
     }
@@ -1887,9 +1938,10 @@ impl SgNodeKind {
                 | SgNodeKind::FunctionInput { .. }
                 | SgNodeKind::FunctionOutput { .. }
                 | SgNodeKind::FunctionCall { .. }
-                // Параметры поверхности (42a): читают буфер блоков по obj —
+                // Кастомные параметры (42a/42b): читают буферы блоков по obj —
                 // varying живёт только в фрагменте.
                 | SgNodeKind::SurfaceParameters { .. }
+                | SgNodeKind::MaterialParameters { .. }
         )
     }
 
@@ -3137,14 +3189,21 @@ fn generate_fragment(
     if graph.params_use() {
         out.insert_str(0, &sg_params_decls(graph.kind));
     }
-    // Кастомные параметры (42a): буфер блоков тоже уровня модуля — графам
-    // с нодой «Параметры поверхности»; остальным биндинг не объявляется.
-    let uses_custom = graph
+    // Кастомные параметры (42a/42b): буферы блоков тоже уровня модуля —
+    // графам с соответствующими нодами; остальным биндинг не объявляется.
+    if graph
         .nodes
         .iter()
-        .any(|n| matches!(n.kind, SgNodeKind::SurfaceParameters { .. }));
-    if uses_custom {
+        .any(|n| matches!(n.kind, SgNodeKind::SurfaceParameters { .. }))
+    {
         out.insert_str(0, &surface_params_decls(custom));
+    }
+    if graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::MaterialParameters { .. }))
+    {
+        out.insert_str(0, &material_params_decls(custom));
     }
     // Тени (SG12c) + тела функций (SG19): оба фрагмента встают после
     // раскрытия #import; функции ПОСЛЕ теневых деклараций — тело функции
@@ -3215,21 +3274,36 @@ pub(crate) fn sg_params_decls(kind: SgKind) -> String {
     )
 }
 
-/// Декларация буфера кастомных параметров (42a). Блок на инстанс-снапшот —
-/// built-in vec4 (object_id, surface_index, instance, material_slot) + по
-/// слову u32 на параметр layout'а; индекс блока — obj (flat-индекс из vs).
-/// Плоский массив vec4<u32> (элемент 16 Б): min_binding_size лейаута
-/// фиксирован при любом layout — число строк блока умножается в индексе и
-/// запекается в вариант (смена layout перестраивает варианты,
-/// custom_params_hash в стат-ключе app).
+/// Декларация буфера кастомных параметров поверхностей (42a) — b9.
 pub(crate) fn surface_params_decls(custom: &SgCustomParams) -> String {
+    custom_params_decls(
+        custom.block_rows_of(true),
+        9,
+        "sg_surface_params",
+        "поверхностей (42a)",
+    )
+}
+
+/// Декларация буфера материальных параметров (42b) — b10, зеркально
+/// поверхностному.
+pub(crate) fn material_params_decls(custom: &SgCustomParams) -> String {
+    custom_params_decls(
+        custom.block_rows_of(false),
+        10,
+        "sg_material_params",
+        "материала (42b)",
+    )
+}
+
+/// Общая форма декларации (42a/42b): плоский array<vec4<u32>> (элемент
+/// 16 Б — min_binding_size лейаута не зависит от layout), блоки по строкам
+/// на инстанс, индекс — obj (flat-индекс из vs).
+fn custom_params_decls(rows: u32, binding: u32, name: &str, what: &str) -> String {
     format!(
-        "// Кастомные параметры поверхностей (42a): блоки по {} строк vec4<u32> \
-         на инстанс — built-in (object_id, surface_index, instance, \
-         material_slot) + по слову u32 на параметр layout'а проекта \
-         («Мир → Кастомные параметры»). Индекс блока — obj (flat из vs).\n\
-         @group(1) @binding(9) var<storage, read> sg_surface_params: array<vec4<u32>>;\n\n",
-        custom.block_rows()
+        "// Кастомные параметры {what}: блоки по {rows} строк vec4<u32>          на инстанс — built-in (object_id, surface_index, instance,          material_slot) + по слову u32 на параметр layout'а проекта          («Мир → Кастомные параметры»). Индекс блока — obj (flat из vs).
+         @group(1) @binding({binding}) var<storage, read> {name}: array<vec4<u32>>;
+
+"
     )
 }
 
@@ -3852,6 +3926,11 @@ impl<'g> Codegen<'g> {
                 // 42a: буфер блоков биндит только geometry-группа surface-
                 // пайплайнов; glass/post/compute классов в v1 нет.
                 Some("параметры поверхности доступны только surface-графам".to_string())
+            } else if matches!(kind, SgNodeKind::MaterialParameters { .. })
+                && graph.kind != SgKind::Surface
+            {
+                // 42b: тот же буфер geometry-группы; стекло/пост — позже.
+                Some("параметры материала доступны только surface-графам".to_string())
             } else {
                 None
             };
@@ -4009,8 +4088,10 @@ impl<'g> Codegen<'g> {
             SgNodeKind::ConstantScalar { .. } => SgType::Scalar,
             SgNodeKind::ConstantColor { .. } => SgType::Vec3,
             SgNodeKind::ConstantVec2 { .. } => SgType::Vec2,
-            // Параметры поверхности (42a): все выходы — скаляры.
-            SgNodeKind::SurfaceParameters { .. } => SgType::Scalar,
+            // Кастомные параметры (42a/42b): все выходы — скаляры.
+            SgNodeKind::SurfaceParameters { .. } | SgNodeKind::MaterialParameters { .. } => {
+                SgType::Scalar
+            }
             // Полиморфная арифметика/функции: доминирующий тип входов.
             // SG11b: тип переключателя — тип ВЫБРАННОЙ ветки (мёртвая не
             // считается).
@@ -4251,22 +4332,30 @@ impl<'g> Codegen<'g> {
         )
     }
 
-    /// Чтение кастомного параметра поверхности (42a). Слова 0..4 —
-    /// built-in идентификаторы снапшота, дальше — параметры layout'а кадра
-    /// (смещение по имени; нет имени — ошибка варианта). u32/i32-слова
-    /// конвертируются в скаляр биткастом — система типов графа float-only.
-    fn surface_param_expr(&self, id: u64, port: u32) -> Result<String, SgError> {
+    /// Чтение кастомного параметра (42a поверхностного набора, 42b
+    /// материального). Слова 0..4 — built-in идентификаторы снапшота,
+    /// дальше — параметры набора layout'а кадра (смещение по имени; нет
+    /// имени — ошибка варианта). u32/i32-слова конвертируются в скаляр
+    /// биткастом — система типов графа float-only.
+    fn custom_param_expr(&self, id: u64, port: u32, surface: bool) -> Result<String, SgError> {
         const BUILTINS: [&str; 4] = ["object_id", "surface_index", "instance", "material_slot"];
-        let rows = self.custom.block_rows();
+        let buffer = if surface {
+            "sg_surface_params"
+        } else {
+            "sg_material_params"
+        };
+        let rows = self.custom.block_rows_of(surface);
         let read_word = move |word: u32| {
             let comp = ["x", "y", "z", "w"][(word % 4) as usize];
-            format!("sg_surface_params[in.obj * {rows} + {}].{comp}", word / 4)
+            format!("{buffer}[in.obj * {rows} + {}].{comp}", word / 4)
         };
         if let Some(builtin) = BUILTINS.get(port as usize) {
             let word = BUILTINS.iter().position(|b| b == builtin).unwrap() as u32;
             return Ok(format!("f32({})", read_word(word)));
         }
-        let SgNodeKind::SurfaceParameters { params } = &self.node(id).kind else {
+        let (SgNodeKind::SurfaceParameters { params } | SgNodeKind::MaterialParameters { params }) =
+            &self.node(id).kind
+        else {
             return Ok(String::new());
         };
         let pin = params
@@ -4276,15 +4365,15 @@ impl<'g> Codegen<'g> {
                 name: format!("выход {port}"),
                 reason: "порт вне снапшота параметров ноды".into(),
             })?;
-        let (word, kind) = self
-            .custom
-            .word_of(&pin.name)
-            .ok_or_else(|| SgError::BadParam {
-                node: id,
-                name: pin.name.clone(),
-                reason: "нет в layout кастомных параметров проекта («Мир») — пересоздай ноду"
-                    .into(),
-            })?;
+        let (word, kind) =
+            self.custom
+                .word_of(&pin.name, surface)
+                .ok_or_else(|| SgError::BadParam {
+                    node: id,
+                    name: pin.name.clone(),
+                    reason: "нет в layout кастомных параметров проекта («Мир») — пересоздай ноду"
+                        .into(),
+                })?;
         let raw = read_word(word);
         Ok(match kind {
             SgCustomKind::F32 => format!("bitcast<f32>({raw})"),
@@ -4300,7 +4389,10 @@ impl<'g> Codegen<'g> {
         // строки — позиция имени в отсортированной таблице.
         match &node.kind {
             SgNodeKind::SurfaceParameters { .. } => {
-                return self.surface_param_expr(id, out_port as u32);
+                return self.custom_param_expr(id, out_port as u32, true);
+            }
+            SgNodeKind::MaterialParameters { .. } => {
+                return self.custom_param_expr(id, out_port as u32, false);
             }
             SgNodeKind::ParamScalar { name } => {
                 let i = self.param_slot(name, id)?;
@@ -6827,25 +6919,31 @@ mod tests {
     /// Layout из снапшотов «Параметров поверхности» самого графа
     /// (repo-тесты: каноничность не зависит от layout'а «Мира»).
     fn repo_custom_of(g: &ShaderGraph) -> SgCustomParams {
-        SgCustomParams {
-            surface: g
-                .nodes
-                .iter()
-                .filter_map(|n| match &n.kind {
-                    SgNodeKind::SurfaceParameters { params } => Some(params.clone()),
-                    _ => None,
-                })
-                .flatten()
+        let convert = |pins: &[SgFnPin]| {
+            pins.iter()
                 .map(|p| SgCustomParam {
-                    name: p.name,
+                    name: p.name.clone(),
                     kind: match p.ty.as_str() {
                         "i32" => SgCustomKind::I32,
                         "u32" => SgCustomKind::U32,
                         _ => SgCustomKind::F32,
                     },
                 })
-                .collect(),
+                .collect::<Vec<SgCustomParam>>()
+        };
+        let mut custom = SgCustomParams::default();
+        for n in &g.nodes {
+            match &n.kind {
+                SgNodeKind::SurfaceParameters { params } => {
+                    custom.surface.extend(convert(params));
+                }
+                SgNodeKind::MaterialParameters { params } => {
+                    custom.material.extend(convert(params));
+                }
+                _ => {}
+            }
         }
+        custom
     }
 
     #[test]
@@ -7391,6 +7489,7 @@ mod tests {
                     kind: *k,
                 })
                 .collect(),
+            material: Vec::new(),
         }
     }
 
@@ -7546,6 +7645,119 @@ mod tests {
                 default: String::new(),
             }],
         };
+        assert_ne!(g.structure_key(), other.structure_key());
+    }
+
+    /// 42b: «Параметры материала» — слова из материального набора layout'а,
+    /// буфер b10 sg_material_params; декларация зеркальна поверхностной.
+    #[test]
+    fn material_parameters_emits_block_reads() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "материал".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(
+                    1,
+                    0.0,
+                    0.0,
+                    SgNodeKind::MaterialParameters {
+                        params: vec![
+                            SgFnPin {
+                                name: "gain".into(),
+                                ty: "f32".into(),
+                                default: String::new(),
+                            },
+                            SgFnPin {
+                                name: "seed".into(),
+                                ty: "i32".into(),
+                                default: String::new(),
+                            },
+                        ],
+                    },
+                ),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0), // object_id → base_color (сплат)
+                e(1, 4, 2, 1), // gain f32 → roughness
+                e(1, 5, 2, 2), // seed i32 → metalness
+            ],
+        };
+        let custom = SgCustomParams {
+            surface: vec![SgCustomParam {
+                name: "чужое".into(),
+                kind: SgCustomKind::F32,
+            }],
+            material: vec![
+                SgCustomParam {
+                    name: "gain".into(),
+                    kind: SgCustomKind::F32,
+                },
+                SgCustomParam {
+                    name: "seed".into(),
+                    kind: SgCustomKind::I32,
+                },
+            ],
+        };
+        let src =
+            fragment_source_with(MESH_WGSL, &g, &BTreeMap::new(), &NoFnSource, &custom).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(
+            src.contains("f32(sg_material_params[in.obj * 2 + 0].x)"),
+            "object_id из материального буфера: {src}"
+        );
+        assert!(src.contains("bitcast<f32>(sg_material_params[in.obj * 2 + 1].x)"));
+        assert!(src.contains("f32(bitcast<i32>(sg_material_params[in.obj * 2 + 1].y))"));
+        // Декларация b10; поверхностный буфер граф не использует.
+        assert!(
+            src.contains(
+                "@group(1) @binding(10) var<storage, read> sg_material_params: array<vec4<u32>>;"
+            ),
+            "декларация b10: {src}"
+        );
+        assert!(!src.contains("@binding(9)"), "лишний b9: {src}");
+    }
+
+    /// 42b: материальный набор едет через YAML и меняет структуру варианта.
+    #[test]
+    fn material_parameters_round_trip_and_key() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "материал-снапшот".into(),
+            params: Vec::new(),
+            nodes: vec![
+                n(
+                    1,
+                    0.0,
+                    0.0,
+                    SgNodeKind::MaterialParameters {
+                        params: vec![SgFnPin {
+                            name: "mat_g".into(),
+                            ty: "f32".into(),
+                            default: String::new(),
+                        }],
+                    },
+                ),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 4, 2, 1)],
+        };
+        assert_eq!(
+            g.nodes[0].kind.outputs().len(),
+            5,
+            "4 built-in + 1 параметр"
+        );
+        let text = g.to_gsg_string().unwrap();
+        let back = ShaderGraph::from_gsg_str(&text).unwrap();
+        let SgNodeKind::MaterialParameters { params } = &back.nodes[0].kind else {
+            panic!("нода потерялась при round-trip");
+        };
+        assert_eq!(params[0].name, "mat_g");
+        let mut other = g.clone();
+        other.nodes[0].kind = SgNodeKind::MaterialParameters { params: Vec::new() };
         assert_ne!(g.structure_key(), other.structure_key());
     }
 }

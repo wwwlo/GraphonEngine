@@ -161,6 +161,30 @@ fn main() {
     // всем инстансам (альбедо = wipe × красный, roughness = grit). Смоук
     // пути буфера блоков: вариант с нодой «Параметры поверхности» обязан
     // собраться без фолбэка (ошибка кодогена/валидации = warn в лог).
+    //
+    // GRAPHON_SG_CUSTOM=2 — материальный набор (42b): mat_g 0.6 +
+    // demo_params_mat.gsg (альбедо = vec3(mat_g), зелёный) — симметричная
+    // проверка буфера b10.
+    if std::env::var("GRAPHON_SG_CUSTOM").as_deref() == Ok("2") {
+        use graphon_app::world::{CustomParam, ParamKind};
+        world.custom_params.material = vec![CustomParam {
+            name: "mat_g".into(),
+            kind: ParamKind::F32,
+            default: 0.6,
+        }];
+        match world.load_shader_graph("shader_graphs/demo_params_mat.gsg") {
+            Ok(uid) => {
+                for o in &mut world.instances {
+                    o.instance.material.shader = uid;
+                }
+                log::info!(
+                    "материальные параметры: demo_params_mat.gsg (uid {uid}) на {} инстансах",
+                    world.instances.len()
+                );
+            }
+            Err(e) => panic!("demo_params_mat.gsg: {e}"),
+        }
+    }
     if std::env::var("GRAPHON_SG_CUSTOM").as_deref() == Ok("1") {
         use graphon_app::world::{CustomParam, ParamKind};
         world.custom_params.surface = vec![
@@ -268,24 +292,37 @@ fn main() {
     rx.recv().expect("map callback").expect("map failed");
     let data = readback.slice(..).get_mapped_range().expect("map failed");
     write_png(&out_dir.join(format!("sg7_{tag}.png")), &data, WIDTH, HEIGHT, true);
-    // Кастомные параметры (42a): в Unlit-виде хоть один пиксель обязан быть
-    // альбедо графа (wipe 0.75 × красный) — в Bgra8-риде R по смещению 2.
-    // Провал = фолбэк варианта (дефолтный PBR серый/текстурный — R≈G≈B).
-    if std::env::var("GRAPHON_SG_CUSTOM").as_deref() == Ok("1")
-        && std::env::var("GRAPHON_SG_VIEW").as_deref() == Ok("1")
-    {
-        let best = data
-            .chunks_exact(4)
-            .map(|px| px[2] as i32 - px[0].max(px[1]) as i32)
-            .max()
-            .unwrap_or(0);
-        log::info!("кастомные параметры: max(R−max(B,G)) = {best}");
-        // Порог 60: wipe 0.75 × красный даёт max ~75 (AA/тонмап debug-вида);
-        // фолбэк на дефолтный PBR давал бы ~0–20.
-        assert!(
-            best > 60,
-            "красного от wipe нет — вариант с «Параметрами поверхности» сфолбэкал"
-        );
+    // Кастомные параметры (42a/42b): в Unlit-виде хоть один пиксель обязан
+    // нести альбедо графа — режим 1 красный (wipe, в Bgra8-риде R по
+    // смещению 2), режим 2 зелёный (mat_g, смещение 1). Провал = фолбэк
+    // варианта (дефолтный PBR серый/текстурный — каналы близки).
+    let view_unlit = std::env::var("GRAPHON_SG_VIEW").as_deref() == Ok("1");
+    if view_unlit && std::env::var("GRAPHON_SG_CUSTOM").is_ok() {
+        let mode = std::env::var("GRAPHON_SG_CUSTOM").unwrap_or_default();
+        // (канал в Bgra8-риде, имя для лога/ошибки).
+        let (channel, what) = match mode.as_str() {
+            "1" => (2usize, "красного от wipe"),
+            "2" => (1usize, "зелёного от mat_g"),
+            _ => (0usize, ""),
+        };
+        if channel != 0 {
+            let best = data
+                .chunks_exact(4)
+                .map(|px| match channel {
+                    2 => px[2] as i32 - px[0].max(px[1]) as i32,
+                    _ => px[1] as i32 - px[0].max(px[2]) as i32,
+                })
+                .max()
+                .unwrap_or(0);
+            log::info!("кастомные параметры ({mode}): max отрыв канала = {best}");
+            // Порог 60: wipe 0.75 даёт отрыв ~128, mat_g 0.6 — ~153; фолбэк
+            // на дефолтный PBR давал бы ~0–20 (у демо-сцены есть оранжевые
+            // пиксели с отрывом ~64 — порог не должен пробиваться ими).
+            assert!(
+                best > 60,
+                "{what} нет — вариант с кастомными параметрами сфолбэкал"
+            );
+        }
     }
     drop(data);
     readback.unmap();

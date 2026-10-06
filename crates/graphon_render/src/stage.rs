@@ -461,33 +461,34 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
     u
 }
 
-/// Блоки кастомных параметров (42a): по одному на инстанс-снапшот —
-/// built-in (object_id, surface_index, instance, material_slot) + слова
-/// значений layout'а (42a — дефолты; per-surface значения — 42c). Хвост
-/// блока до кратности 16 Б — нули. u32-плоский массив: шейдер читает
-/// `sg_surface_params[in.obj]` (зеркало surface_params_decls).
-fn build_surface_param_blocks(
+/// Блоки кастомных параметров (42a поверхностного набора, 42b
+/// материального): по одному на инстанс-снапшот — built-in (object_id,
+/// surface_index, instance, material_slot) + слова значений набора
+/// layout'а (пока дефолты; per-surface значения — 42c). Хвост блока до
+/// кратности 16 Б — нули. u32-плоский массив: шейдер читает
+/// `sg_surface_params`/`sg_material_params` (зеркало *_params_decls).
+fn build_custom_param_blocks(
     instances: &[InstanceSnapshot],
-    frame: &crate::snapshot::SgSurfaceParamsFrame,
+    frame: &crate::snapshot::SgCustomParamsFrame,
     instance_count: usize,
+    surface: bool,
 ) -> Vec<u32> {
     if instance_count == 0 {
         return Vec::new();
     }
-    let words_per_block = frame.block_bytes() as usize / 4;
+    let words_per_block = frame.block_bytes_of(surface) as usize / 4;
+    let defaults = if surface {
+        &frame.surface_defaults
+    } else {
+        &frame.material_defaults
+    };
     // Значения упаковываются по типу слова (зеркало биткастов шейдера):
     // f32 — биты, i32/u32 — усечение (Rust-каст сатурацией).
     let values: Vec<u32> = frame
         .layout
-        .surface
+        .set_of(surface)
         .iter()
-        .zip(
-            frame
-                .defaults
-                .iter()
-                .copied()
-                .chain(std::iter::repeat(0.0)),
-        )
+        .zip(defaults.iter().copied().chain(std::iter::repeat(0.0)))
         .map(|(p, default)| match p.kind {
             crate::shader_graph::SgCustomKind::F32 => default.to_bits(),
             crate::shader_graph::SgCustomKind::I32 => (default as i32) as u32,
@@ -909,7 +910,7 @@ impl Renderer {
             reset_history: false,
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
-            surface_params: Default::default(),
+            custom_params: Default::default(),
             time_s: 0.0,
             meshes: std::sync::Arc::new(lib),
             textures: textures.clone(),
@@ -1357,19 +1358,42 @@ impl Renderer {
 
         // Кастомные параметры поверхностей (42a): блок на инстанс-снапшот —
         // built-in (object_id, surface_index, instance, material_slot) +
-        // значения layout'а. 42a пишет дефолты всем; per-surface — 42c.
-        let surface_param_words =
-            build_surface_param_blocks(&snapshot.instances, &snapshot.surface_params, instance_count);
-        if !surface_param_words.is_empty() {
+        // значения layout'а. 42a/42b пишут дефолты всем; per-surface — 42c.
+        let surface_words = build_custom_param_blocks(
+            &snapshot.instances,
+            &snapshot.custom_params,
+            instance_count,
+            true,
+        );
+        if !surface_words.is_empty() {
             self.resources.ensure_surface_params_capacity(
                 device,
                 instance_count as u64,
-                snapshot.surface_params.block_bytes(),
+                snapshot.custom_params.block_bytes_of(true),
             );
             queue.write_buffer(
                 &self.resources.sg_surface_params_buffer,
                 0,
-                cluster_bytes(&surface_param_words),
+                cluster_bytes(&surface_words),
+            );
+        }
+        // Материальный набор (42b) — зеркально, b10.
+        let material_words = build_custom_param_blocks(
+            &snapshot.instances,
+            &snapshot.custom_params,
+            instance_count,
+            false,
+        );
+        if !material_words.is_empty() {
+            self.resources.ensure_material_params_capacity(
+                device,
+                instance_count as u64,
+                snapshot.custom_params.block_bytes_of(false),
+            );
+            queue.write_buffer(
+                &self.resources.sg_material_params_buffer,
+                0,
+                cluster_bytes(&material_words),
             );
         }
 
@@ -1493,7 +1517,7 @@ impl Renderer {
             device,
             &graph_variants,
             &snapshot.fn_graphs,
-            &snapshot.surface_params.layout,
+            &snapshot.custom_params.layout,
         );
         let variant_of: HashMap<(u64, u64), usize> = self
             .resources
@@ -1944,7 +1968,7 @@ mod pt_scene_tests {
             time_s: 0.0,
             compute_graphs: Vec::new(),
             fn_graphs: Vec::new(),
-            surface_params: Default::default(),
+            custom_params: Default::default(),
             meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
             textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             camera: CameraSnapshot {
@@ -2273,14 +2297,18 @@ mod tests_41c {
     #[test]
     fn surface_param_blocks_pack_layout_words() {
         use crate::shader_graph::{SgCustomKind, SgCustomParam, SgCustomParams};
-        let frame = crate::snapshot::SgSurfaceParamsFrame {
+        let frame = crate::snapshot::SgCustomParamsFrame {
             layout: SgCustomParams {
                 surface: vec![
                     SgCustomParam { name: "wipe".into(), kind: SgCustomKind::F32 },
                     SgCustomParam { name: "count".into(), kind: SgCustomKind::I32 },
                 ],
+                material: vec![
+                    SgCustomParam { name: "mat_g".into(), kind: SgCustomKind::F32 },
+                ],
             },
-            defaults: vec![0.75, -3.0],
+            surface_defaults: vec![0.75, -3.0],
+            material_defaults: vec![0.6],
         };
         let plain = || InstanceSnapshot {
             mesh: crate::mesh::MeshId::CUBE,
@@ -2296,7 +2324,7 @@ mod tests_41c {
         let mut second = plain();
         second.section = 2;
         let instances = vec![second, plain()];
-        let words = build_surface_param_blocks(&instances, &frame, 2);
+        let words = build_custom_param_blocks(&instances, &frame, 2, true);
         // Блок: 4 built-in + 2 параметра → 6 слов → 2 строки vec4 → 8 слов.
         assert_eq!(words.len(), 16);
         assert_eq!(
@@ -2312,8 +2340,20 @@ mod tests_41c {
             ]
         );
         assert_eq!(&words[8..12], &[0, 0, 1, 0], "второй блок: section 0, obj 1");
+        // Материальный набор (42b): те же built-in, слова — из material.
+        let mat = build_custom_param_blocks(&instances, &frame, 2, false);
+        assert_eq!(mat.len(), 16, "5 слов → 2 строки vec4 → 8 слов на блок");
+        assert_eq!(&mat[0..6], &[
+            0,
+            2,
+            0,
+            2,
+            0.6f32.to_bits(), // материальный дефолт
+            0,                // паддинг
+        ]);
         // Нет инстансов — нет записи в буфер (быстрый путь).
-        assert!(build_surface_param_blocks(&instances, &frame, 0).is_empty());
+        assert!(build_custom_param_blocks(&instances, &frame, 0, true).is_empty());
+        assert!(build_custom_param_blocks(&instances, &frame, 0, false).is_empty());
     }
 
     /// Секции (41c): params2.z — «рисуется из CPU-бакетов» — взводится и

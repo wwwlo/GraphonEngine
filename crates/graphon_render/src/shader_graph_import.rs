@@ -3976,12 +3976,13 @@ mod tests {
             }
             let text = std::fs::read_to_string(&path).unwrap();
             let g = ShaderGraph::from_gsg_str(&text).unwrap();
-            // 42a: чтения буфера кастомных параметров — не грамматика
-            // обратного импортера (SG14), demo_params.gsg пропускается.
+            // 42a/42b: чтения буферов кастомных параметров — не грамматика
+            // обратного импортера (SG14), demo_params*.gsg пропускаются.
             if g.nodes.iter().any(|n| {
                 matches!(
                     n.kind,
                     shader_graph::SgNodeKind::SurfaceParameters { .. }
+                        | shader_graph::SgNodeKind::MaterialParameters { .. }
                 )
             }) {
                 continue;
