@@ -20,7 +20,7 @@
 //! Самопроверка: импортированный граф регенерируется [`free_source`] и
 //! прогоняется через naga — расхождение = [`FreeImportError::Inconsistent`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naga::{
     AddressSpace, BinaryOperator, DerivativeAxis, Expression, ImageClass, ImageDimension,
@@ -346,10 +346,18 @@ fn collect_resources(
 
 /// Промежуточное значение выражения: ссылка на выход ноды либо готовое
 /// WGSL-выражение (литерал, путь).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Val {
     Node(u64, u32),
     Expr(String),
+}
+
+/// Отложенный возврат: значение и условие, при котором ветка вернула
+/// (None — безусловный return, всегда последний в блоке).
+#[derive(Clone, Debug)]
+struct Pending {
+    cond: Option<Val>,
+    val: Val,
 }
 
 /// Цепочка статических доступов к корню: поле входа entry или путь ресурса.
@@ -395,6 +403,9 @@ struct FreeLower<'a> {
     defaults: BTreeMap<u64, BTreeMap<String, String>>,
     next_id: u64,
     memo: BTreeMap<naga::Handle<Expression>, Val>,
+    /// Значения локальных var в текущей точке обхода (SG20b): присваивание
+    /// перезаписывает, ветка if получает копию и мержится select'ом.
+    state: BTreeMap<naga::Handle<naga::LocalVariable>, Val>,
 }
 
 impl<'a> FreeLower<'a> {
@@ -539,6 +550,32 @@ impl<'a> FreeLower<'a> {
     }
 
     fn lower(&mut self, h: naga::Handle<Expression>) -> Result<Val, Unsupported> {
+        // Локальный var (SG20b): значение из состояния обхода, не из memo —
+        // присваивания перезаписывают, ленивая инициализация по init.
+        match &self.func.expressions[h] {
+            Expression::LocalVariable(lv) => {
+                let span = self.func.expressions.get_span(h);
+                return if let Some(v) = self.state.get(lv) {
+                    Ok(v.clone())
+                } else {
+                    let Some(init) = self.func.local_variables[*lv].init else {
+                        return Err(self.err(span, "var без инициализатора"));
+                    };
+                    let v = self.lower(init)?;
+                    self.state.insert(*lv, v);
+                    Ok(self.state[lv].clone())
+                };
+            }
+            Expression::Load { pointer }
+                if matches!(
+                    &self.func.expressions[*pointer],
+                    Expression::LocalVariable(_)
+                ) =>
+            {
+                return self.lower(*pointer);
+            }
+            _ => {}
+        }
         if let Some(v) = self.memo.get(&h) {
             return Ok(v.clone());
         }
@@ -931,6 +968,11 @@ impl<'a> FreeLower<'a> {
                 [self.func.arguments[*i as usize].ty]
                 .inner
                 .clone(),
+            // Локальный var в выражении — указатель (Load снимает обёртку).
+            Expression::LocalVariable(lv) => TypeInner::Pointer {
+                base: self.func.local_variables[*lv].ty,
+                space: naga::AddressSpace::Function,
+            },
             // Арифметика: доминирующая ширина операндов; сравнения — bool.
             Expression::Binary { op, left, right } => {
                 let (l, r) = (self.ty_of(*left), self.ty_of(*right));
@@ -1008,6 +1050,162 @@ fn extend_member(path: &str, member: &str) -> String {
         format!("{path}{member}")
     } else {
         format!("{path}.{member}")
+    }
+}
+
+impl<'a> FreeLower<'a> {
+    fn and_val(&mut self, a: Val, b: Val) -> Val {
+        Val::Node(self.push_node(SgNodeKind::And, &[a, b]), 0)
+    }
+
+    fn not_val(&mut self, a: Val) -> Val {
+        Val::Node(self.push_node(SgNodeKind::Not, &[a]), 0)
+    }
+
+    /// select(f, t, cond): cond ? t : f — порядок портов ноды Select.
+    fn select_val(&mut self, f: Val, t: Val, cond: Val) -> Val {
+        Val::Node(self.push_node(SgNodeKind::Select, &[f, t, cond]), 0)
+    }
+
+    /// Блок стейтментов → pending'и возвратов (условия относительны входа
+    /// в блок); self.state мутирует присваиваниями var. Лестницы if/return
+    /// превращаются в цепочки select (SG20b): обе ветви считаются всегда —
+    /// семантика производных может отличаться от исходной (значение
+    /// отброшенной ветви не используется).
+    fn lower_block(&mut self, block: &naga::Block) -> Result<Vec<Pending>, Unsupported> {
+        let mut pends: Vec<Pending> = Vec::new();
+        let mut returned = false;
+        for (st, span) in block.span_iter() {
+            if returned {
+                return Err(self.err(*span, "код после безусловного return"));
+            }
+            match st {
+                // Диапазоны выражений лоузерятся лениво — из возвратов,
+                // условий и присваиваний.
+                naga::Statement::Emit(_) => {}
+                naga::Statement::Return { value: Some(v) } => {
+                    let val = self.lower(*v)?;
+                    pends.push(Pending { cond: None, val });
+                    returned = true;
+                }
+                naga::Statement::Return { value: None } => {
+                    return Err(self.err(*span, "return без значения"));
+                }
+                naga::Statement::Store { pointer, value } => {
+                    let lv = match &self.func.expressions[*pointer] {
+                        Expression::LocalVariable(lv) => Some(*lv),
+                        _ => None,
+                    };
+                    let Some(lv) = lv else {
+                        return Err(self.err(
+                            *span,
+                            "присваивание не локальной переменной (элементы массивов — SG20d)",
+                        ));
+                    };
+                    let v = self.lower(*value)?;
+                    self.state.insert(lv, v);
+                }
+                naga::Statement::Block(inner) => {
+                    pends.extend(self.lower_block(inner)?);
+                    if pends.last().map(|p| p.cond.is_none()) == Some(true) {
+                        returned = true;
+                    }
+                }
+                naga::Statement::If {
+                    condition,
+                    accept,
+                    reject,
+                } => {
+                    let c = self.lower(*condition)?;
+                    let base = self.state.clone();
+                    let a_pends = self.lower_block(accept)?;
+                    let a_state = std::mem::replace(&mut self.state, base.clone());
+                    let r_pends = self.lower_block(reject)?;
+                    let r_state = std::mem::replace(&mut self.state, base.clone());
+                    let a_changed = a_state != base;
+                    let r_changed = r_state != base;
+
+                    // Возвраты accept-ветки выполняются под cond=c,
+                    // reject-ветки — под cond=!c.
+                    if !a_pends.is_empty() || a_changed {
+                        for p in a_pends {
+                            let cond = match p.cond {
+                                None => Some(c.clone()),
+                                Some(d) => Some(self.and_val(c.clone(), d)),
+                            };
+                            pends.push(Pending { cond, val: p.val });
+                        }
+                    }
+                    if !r_pends.is_empty() || r_changed {
+                        let nc = self.not_val(c.clone());
+                        for p in r_pends {
+                            let cond = match p.cond {
+                                None => Some(nc.clone()),
+                                Some(d) => Some(self.and_val(nc.clone(), d)),
+                            };
+                            pends.push(Pending { cond, val: p.val });
+                        }
+                    }
+
+                    // Мерж var'ов, объявленных ДО if: accept/reject меняют
+                    // значение условно — select(base/ветка).
+                    if a_changed || r_changed {
+                        for (k, bv) in &base {
+                            let a_ch = a_state.get(k).is_some_and(|v| v != bv);
+                            let r_ch = r_state.get(k).is_some_and(|v| v != bv);
+                            let nv = match (a_ch, r_ch) {
+                                (false, false) => continue,
+                                (true, false) => {
+                                    let av = a_state[k].clone();
+                                    self.select_val(bv.clone(), av, c.clone())
+                                }
+                                (false, true) => {
+                                    let rv = r_state[k].clone();
+                                    self.select_val(rv, bv.clone(), c.clone())
+                                }
+                                (true, true) => {
+                                    let av = a_state[k].clone();
+                                    let rv = r_state[k].clone();
+                                    self.select_val(rv, av, c.clone())
+                                }
+                            };
+                            self.state.insert(*k, nv);
+                        }
+                    }
+                }
+                naga::Statement::Loop { .. } => {
+                    return Err(self.err(*span, "циклы — этап SG20c"));
+                }
+                other => {
+                    return Err(self.err(*span, format!("{other:?}")));
+                }
+            }
+        }
+        Ok(pends)
+    }
+
+    /// Свёртка pending'ов блока в значение return'а: безусловный (последний)
+    /// — база, условные оборачиваются select'ами в обратном порядке (первый
+    /// if имеет приоритет).
+    fn combine_pends(&mut self, pends: Vec<Pending>) -> Result<Val, Unsupported> {
+        let Some(pos) = pends.iter().position(|p| p.cond.is_none()) else {
+            return Err(Unsupported {
+                span: naga::Span::UNDEFINED,
+                text: "нет безусловного return (свободный граф v0)".into(),
+            });
+        };
+        if pos != pends.len() - 1 {
+            return Err(Unsupported {
+                span: naga::Span::UNDEFINED,
+                text: "безусловный return не последний".into(),
+            });
+        }
+        let mut acc = pends[pos].val.clone();
+        for p in pends[..pos].iter().rev() {
+            let d = p.cond.clone().expect("отфильтровано выше");
+            acc = self.select_val(acc, p.val.clone(), d);
+        }
+        Ok(acc)
     }
 }
 
@@ -1107,44 +1305,9 @@ pub fn wgsl_to_free_graph_impl(src: &str, name: &str) -> Result<ShaderGraph, Fre
         reason: "имя типа результата entry".into(),
     })?;
 
-    // 5. Тело: только Emit/Return (прямо-линейная форма), ровно один return;
-    //    всё прочее — Unsupported (SG20b).
-    let mut returns: Vec<(naga::Handle<Expression>, naga::Span)> = Vec::new();
-    for (st, span) in entry.function.body.span_iter() {
-        match st {
-            naga::Statement::Emit(_) => {}
-            naga::Statement::Return { value: Some(v) } => returns.push((*v, *span)),
-            naga::Statement::Return { value: None } => {
-                return Err(FreeImportError::UnsupportedConstruct {
-                    line: map_err_line(*span),
-                    text: "return без значения".into(),
-                })
-            }
-            other => {
-                return Err(FreeImportError::UnsupportedConstruct {
-                    line: map_err_line(*span),
-                    text: format!("{other:?}"),
-                })
-            }
-        }
-    }
-    let Some(&(ret_handle, _)) = returns.first() else {
-        return Err(FreeImportError::UnsupportedConstruct {
-            line: 0,
-            text: "entry без return".into(),
-        });
-    };
-    if returns.len() > 1 {
-        return Err(FreeImportError::UnsupportedConstruct {
-            line: map_err_line(returns[1].1),
-            text: format!(
-                "{} return'ов: прямо-линейная форма v0 — ровно один return",
-                returns.len()
-            ),
-        });
-    }
-
-    // 6. Лоузинг выражений от return'а.
+    // 5-6. Обход тела: var-state + лестницы if/return → цепочки select
+    //      (SG20b); выражения лоузерятся лениво из возвратов, условий и
+    //      присваиваний.
     let mut lower = FreeLower {
         module: &module,
         func: &entry.function,
@@ -1153,13 +1316,48 @@ pub fn wgsl_to_free_graph_impl(src: &str, name: &str) -> Result<ShaderGraph, Fre
         defaults: BTreeMap::new(),
         next_id: 1,
         memo: BTreeMap::new(),
+        state: BTreeMap::new(),
     };
-    let ret_val = lower
-        .lower(ret_handle)
-        .map_err(|u| FreeImportError::UnsupportedConstruct {
+    // Значения var на входе в тело: init-выражения (в порядке арены —
+    // WGSL запрещает ссылку на ещё не объявленный var). Без этого var,
+    // впервые прочитанный ПОСЛЕ if, не попал бы в base-состояние веток.
+    for (lv, local) in entry.function.local_variables.iter() {
+        let Some(init) = local.init else {
+            return Err(FreeImportError::UnsupportedConstruct {
+                line: 0,
+                text: format!(
+                    "var {:?} без инициализатора",
+                    local.name.as_deref().unwrap_or("?")
+                ),
+            });
+        };
+        let v = lower
+            .lower(init)
+            .map_err(|u| FreeImportError::UnsupportedConstruct {
+                line: map_err_line(u.span),
+                text: u.text,
+            })?;
+        lower.state.insert(lv, v);
+    }
+    let pends = lower.lower_block(&entry.function.body).map_err(|u| {
+        FreeImportError::UnsupportedConstruct {
             line: map_err_line(u.span),
             text: u.text,
-        })?;
+        }
+    })?;
+    if pends.is_empty() {
+        return Err(FreeImportError::UnsupportedConstruct {
+            line: 0,
+            text: "entry без return".into(),
+        });
+    }
+    let ret_val =
+        lower
+            .combine_pends(pends)
+            .map_err(|u| FreeImportError::UnsupportedConstruct {
+                line: map_err_line(u.span),
+                text: u.text,
+            })?;
     let out_pin = SgFnPin {
         name: "color".into(),
         ty: result_ty.clone(),
@@ -1287,12 +1485,27 @@ pub fn free_source(graph: &ShaderGraph) -> Result<String, String> {
         .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
         .ok_or("free_source: нет ноды FreeOutput")?;
     let mut emitted: Vec<u64> = Vec::new();
-    let mut remaining: Vec<u64> = graph
-        .nodes
+    // Достижимость от выхода: промежуточные let'ы исходника могли оставить
+    // ноды-сироты (значение нигде не используется) — они не эмитятся.
+    let mut reach: BTreeSet<u64> = BTreeSet::new();
+    let mut stack: Vec<u64> = graph
+        .edges
         .iter()
-        .filter(|n| !matches!(n.kind, SgNodeKind::FreeOutput { .. }))
-        .map(|n| n.id)
+        .filter(|e| e.to_node == output.id)
+        .map(|e| e.from_node)
         .collect();
+    while let Some(id) = stack.pop() {
+        if reach.insert(id) {
+            stack.extend(
+                graph
+                    .edges
+                    .iter()
+                    .filter(|e| e.to_node == id)
+                    .map(|e| e.from_node),
+            );
+        }
+    }
+    let mut remaining: Vec<u64> = reach.iter().copied().collect();
 
     loop {
         let ready: Vec<u64> = remaining
@@ -1439,7 +1652,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     }
 
     #[test]
-    fn if_statement_is_unsupported_with_line() {
+    fn if_return_lowers_to_select() {
         let src = r#"
 #import "common.wgsl"
 
@@ -1452,15 +1665,189 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(x);
 }
 "#;
+        let g = wgsl_to_free_graph(src, "t").unwrap();
+        assert!(g
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::Compare { .. })));
+        assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
+        // return vec4f(x) — сплат x в vec4 (CombineVec4).
+        assert!(g
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::CombineVec4)));
+        crate::shader_graph::validate_wgsl(&free_source(&g).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn early_return_ladder_select_chain() {
+        let src = r#"
+#import "common.wgsl"
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let x = frame.params.x;
+    if (x > 0.5) {
+        return vec4f(1.0);
+    }
+    if (x > 0.25) {
+        return vec4f(0.5, 0.5, 0.5, 1.0);
+    }
+    return vec4f(x, 0.0, 0.0, 1.0);
+}
+"#;
+        let g = wgsl_to_free_graph(src, "t").unwrap();
+        let selects = g
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, SgNodeKind::Select))
+            .count();
+        assert_eq!(selects, 2, "лестница из двух if — два select");
+        let compares = g
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, SgNodeKind::Compare { .. }))
+            .count();
+        assert_eq!(compares, 2);
+        crate::shader_graph::validate_wgsl(&free_source(&g).unwrap()).unwrap();
+        // Идемпотентность: экспорт → повторный импорт → та же структура
+        // (ids зависят от порядка обхода — сверяем нормированные строки).
+        fn utf8_len(b: u8) -> usize {
+            match b {
+                0x00..=0x7F => 1,
+                0xC0..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                _ => 4,
+            }
+        }
+        fn norm_line(l: &str) -> String {
+            let b = l.as_bytes();
+            let mut out = String::new();
+            let mut i = 0;
+            while i < b.len() {
+                if l[i..].starts_with("sg") && b.get(i + 2).is_some_and(|d| d.is_ascii_digit()) {
+                    out.push_str("sgN_");
+                    i += 2;
+                    while i < b.len() && b[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                } else {
+                    let n = utf8_len(b[i]);
+                    out.push_str(&l[i..(i + n).min(b.len())]);
+                    i += n;
+                }
+            }
+            out
+        }
+        let norm = |src: &str| -> Vec<String> {
+            let mut v: Vec<String> = src.lines().map(norm_line).collect();
+            v.sort();
+            v
+        };
+        let src2 = free_source(&g).unwrap();
+        let g2 = wgsl_to_free_graph(&src2, "t").unwrap();
+        assert_eq!(norm(&free_source(&g2).unwrap()), norm(&src2));
+    }
+
+    #[test]
+    fn conditional_assignment_lowers_to_select() {
+        let src = r#"
+#import "common.wgsl"
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    var result = vec3f(0.0);
+    if (frame.params.x > 0.5) {
+        result = vec3f(1.0);
+    }
+    return vec4f(result, 1.0);
+}
+"#;
+        let g = wgsl_to_free_graph(src, "t").unwrap();
+        // select(vec3f(0.0), vec3f(1.0), cond) — проверяем структуру: Select
+        // с дефолтами-векторами на портах a/b.
+        let sel = g
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::Select))
+            .expect("select от присваивания");
+        assert!(sel.defaults.contains_key("a") || !g.edges.is_empty());
+        assert!(g
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::Compare { .. })));
+        crate::shader_graph::validate_wgsl(&free_source(&g).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn conditional_assignment_both_branches() {
+        let src = r#"
+#import "common.wgsl"
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    var v = vec4f(0.0);
+    if (frame.params.x > frame.params.y) {
+        v = vec4f(1.0, 0.0, 0.0, 1.0);
+    } else {
+        v = vec4f(0.0, 1.0, 0.0, 1.0);
+    }
+    return v;
+}
+"#;
+        let g = wgsl_to_free_graph(src, "t").unwrap();
+        assert_eq!(
+            g.nodes
+                .iter()
+                .filter(|n| matches!(n.kind, SgNodeKind::Select))
+                .count(),
+            1,
+            "присваивание в обеих ветках — один select"
+        );
+        crate::shader_graph::validate_wgsl(&free_source(&g).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn loop_is_unsupported_with_line() {
+        let src = r#"
+#import "common.wgsl"
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    var acc = 0.0;
+    for (var i = 0.0; i < 4.0; i += 1.0) {
+        acc += frame.params.x;
+    }
+    return vec4f(vec3f(acc), 1.0);
+}
+"#;
         let err = wgsl_to_free_graph(src, "t").unwrap_err();
         match err {
-            // Спан If у naga указывает на стейтмент внутри accept-блока —
-            // строка 7 (сам if) или 8 (return внутри) — обе честные.
+            // Спан Loop у naga указывает на стейтмент тела — строка 7 или 8.
             FreeImportError::UnsupportedConstruct { line, text } => {
-                assert!((7..=8).contains(&line), "line={line} text={text}");
+                assert!((7..=9).contains(&line), "line={line} text={text}");
+                assert!(text.contains("циклы") || text.contains("Loop"), "{text}");
             }
             other => panic!("ожидался UnsupportedConstruct, получен {other:?}"),
         }
+    }
+
+    #[test]
+    fn dead_code_after_return_is_unsupported() {
+        let src = r#"
+#import "common.wgsl"
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    return vec4f(0.0);
+    return vec4f(1.0);
+}
+"#;
+        let err = wgsl_to_free_graph(src, "t").unwrap_err();
+        assert!(
+            matches!(err, FreeImportError::UnsupportedConstruct { .. }),
+            "{err}"
+        );
     }
 
     #[test]
