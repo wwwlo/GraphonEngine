@@ -708,6 +708,51 @@ mod tests {
             assert!(!Path::new("assets/shader_graphs/raw.gsg").exists());
         });
     }
+
+    /// SG20f: рукописный .wgsl (движковый light-пасс) — ни шаблон кодогена,
+    /// ни контракт SG16 → универсальный импорт в свободный граф: .gsg
+    /// (kind=free), .gsf функций в библиотеку, вызовы привязаны к ней
+    /// (не плейсхолдеры fn:), вотчер перегенерирует соседний .gsg.
+    #[test]
+    fn wgsl_import_free_fallback_light() {
+        let src = include_str!("../../../shaders/light.wgsl");
+        let root = std::env::temp_dir().join(format!("ge_import_free_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets").join("shader_graphs")).unwrap();
+        std::fs::write(
+            root.join("assets").join("shader_graphs").join("light.wgsl"),
+            src,
+        )
+        .unwrap();
+        struct T(PathBuf);
+        impl Drop for T {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let t = T(root);
+        with_cwd(&t.0, || {
+            let gsg_rel = import_wgsl_as_graph("shader_graphs/light.wgsl").expect("импорт");
+            assert_eq!(gsg_rel, "shader_graphs/light.gsg");
+            let text = std::fs::read_to_string(Path::new("assets").join(&gsg_rel)).unwrap();
+            let back = graphon_render::shader_graph::ShaderGraph::from_gsg_str(&text)
+                .expect("канонический .gsg");
+            assert_eq!(back.kind, graphon_render::shader_graph::SgKind::Free);
+            let gsf_count = std::fs::read_dir("assets/shader_graphs/functions")
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("gsf"))
+                .count();
+            assert!(gsf_count >= 3, "функции не легли в библиотеку: {gsf_count}");
+            assert!(back.nodes.iter().any(|n| matches!(
+                &n.kind,
+                graphon_render::shader_graph::SgNodeKind::FunctionCall { path, .. }
+                    if !path.starts_with("fn:")
+            )));
+            // Вотчер: правка .wgsl перегенерирует соседний .gsg.
+            assert!(regen_wgsl_graph_if_exists("shader_graphs/light.wgsl").is_some());
+        });
+    }
 }
 
 /// «Импорт как граф» (SG14a/b): .wgsl, порождённый кодогеном шейдер-графов,
@@ -720,7 +765,8 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
     }
     let text = std::fs::read_to_string(&source).map_err(|e| format!("импорт графа {rel}: {e}"))?;
     // SG19c: сперва кодоген-вывод (round-trip), при NotTemplate — рукописный
-    // шейдер по контракту SG16 (функции исходника → .gsf «ищи-создавай»).
+    // шейдер по контракту SG16; не сошёлся и он — универсальный импорт
+    // (SG20f): произвольный .wgsl → свободный граф (kind=free).
     let (mut graph, fn_graphs) =
         match graphon_render::shader_graph_import::wgsl_to_graph_full(&text) {
             Ok(r) => r,
@@ -734,8 +780,14 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("импорт");
-                graphon_render::shader_graph_import::handwritten_to_graph(&text, stem)
-                    .map_err(|e| format!("импорт графа {rel}: {e}"))?
+                match graphon_render::shader_graph_import::handwritten_to_graph(&text, stem)
+                {
+                    Ok(r) => r,
+                    Err(_) => graphon_render::shader_graph_universal::wgsl_to_free_graph(
+                        &text, stem,
+                    )
+                    .map_err(|e| format!("импорт графа {rel}: {e}"))?,
+                }
             }
             Err(e) => return Err(format!("импорт графа {rel}: {e}")),
         };

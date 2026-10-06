@@ -195,14 +195,6 @@ fn codegen_fn_arity(name: &str) -> Option<usize> {
     }
 }
 
-/// Число аргументов верхнеуровневого вызова (для предиката match_let).
-fn rhs_call_arity(r: &Rhs) -> usize {
-    match r {
-        Rhs::Call(_, a) => a.len(),
-        _ => 0,
-    }
-}
-
 /// Верхнеуровневое разбиение по запятым (со скобочной глубиной).
 fn split_top_commas(s: &str) -> Vec<String> {
     let mut out = Vec::new();
