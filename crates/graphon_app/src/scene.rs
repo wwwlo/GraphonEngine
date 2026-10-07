@@ -108,6 +108,9 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
         shader: None,
         };
         let clay = SceneMaterial {
@@ -122,6 +125,9 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
         shader: None,
         };
         let rough_blue = SceneMaterial {
@@ -136,6 +142,9 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
         shader: None,
         };
         let metal = SceneMaterial {
@@ -150,6 +159,9 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
         shader: None,
         };
         let glowing = SceneMaterial {
@@ -164,6 +176,9 @@ impl SceneData {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
         shader: None,
         };
         // webray KDielectricMat: прозрачность, ior 1.5 (стекло).
@@ -179,6 +194,9 @@ impl SceneData {
             transmission: 1.0,
             ior: 1.5,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
         shader: None,
         };
         let obj = |name: &str, mesh: &str, pos: [f32; 3], rot_y: f32, scale: [f32; 3], material: &SceneMaterial, transparent: bool| {
@@ -1473,6 +1491,9 @@ nodes:
                     transmission: 0.0,
                     ior: 1.5,
                     texture: None,
+                    texture_normal: None,
+                    texture_mr: None,
+                    texture_emissive: None,
                 shader: None,
                 },
                 transparent: false,
@@ -1635,14 +1656,45 @@ nodes:
 
         let mut textures = TextureLibrary::with_white_layer();
         textures.push("assets/textures/grid.png".into(), &[1, 2, 3, 255], 1, 1);
+        let textures_data = TextureLibrary::with_white_layer();
         let library = MeshLibrary::procedural();
-        let instances = scene.to_instances(&library, &textures);
+        let instances = scene.to_instances(&library, &textures, &textures_data);
         assert_eq!(instances[0].3.material.texture, 1, "слой сетки");
 
         // Неизвестное имя материала — белый слой (0).
         let unknown = scene_for("нет такой текстуры");
-        let instances = unknown.to_instances(&library, &textures);
+        let instances = unknown.to_instances(&library, &textures, &textures_data);
         assert_eq!(instances[0].3.material.texture, 0, "фолбэк на белый");
+    }
+
+    /// 44b: normal/MR резолвятся в data-библиотеке, emissive — в цветной;
+    /// data_texture_refs собирает только карты данных.
+    #[test]
+    fn material_map_slots_resolve_by_role() {
+        let mut scene = SceneData::demo();
+        scene.objects.truncate(1);
+        scene.lights.clear();
+        scene.decals.clear();
+        scene.audio.clear();
+        scene.objects[0].material.texture_normal = Some("assets/textures/n.png".into());
+        scene.objects[0].material.texture_mr = Some("assets/textures/m.png".into());
+        scene.objects[0].material.texture_emissive = Some("assets/textures/e.png".into());
+        assert_eq!(
+            scene.data_texture_refs(),
+            vec!["assets/textures/n.png", "assets/textures/m.png"]
+        );
+        assert!(scene.texture_refs().contains(&"assets/textures/e.png"));
+
+        let textures = TextureLibrary::with_white_layer();
+        let mut textures_data = TextureLibrary::with_white_layer();
+        textures_data.push("assets/textures/n.png".into(), &[128, 128, 255, 255], 1, 1);
+        textures_data.push("assets/textures/m.png".into(), &[0, 200, 255, 255], 1, 1);
+        let library = MeshLibrary::procedural();
+        let instances = scene.to_instances(&library, &textures, &textures_data);
+        let mat = instances[0].3.material;
+        assert_eq!(mat.texture_normal, 1, "нормали — слой data-библиотеки");
+        assert_eq!(mat.texture_mr, 2, "MR — слой data-библиотеки");
+        assert_eq!(mat.texture_emissive, 0, "emissive не загружен — белый");
     }
 
     /// Мир → сцена → мир: контент бит-в-бит (этап 5, Ctrl+S/Ctrl+O).
@@ -1858,6 +1910,9 @@ nodes:
                     transmission: 0.0,
                     ior: 1.5,
                     texture: None,
+                    texture_normal: None,
+                    texture_mr: None,
+                    texture_emissive: None,
                 shader: None,
                 },
                 transparent: false,

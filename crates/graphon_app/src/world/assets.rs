@@ -246,17 +246,26 @@ impl World {
             "{}/{rel}",
             root.file_name().and_then(|n| n.to_str()).unwrap_or(crate::content_browser::ROOT)
         );
-        let Some(layer) = self.textures.id_of(&name) else {
+        // Слот по роли (44b): альбедо/emissive живут в цветной библиотеке,
+        // normal/MR — в линейной data-библиотеке; PNG может быть в обеих.
+        let color = self.textures.id_of(&name);
+        let data = self.textures_data.id_of(&name);
+        if color.is_none() && data.is_none() {
             self.refresh_asset_record_in(root, rel);
             log::info!("реимпорт {rel}: текстура не загружена — обновлена запись");
             return Ok(());
-        };
+        }
         let (rgba, w, h) = crate::gltf::load_png_rgba(path.to_str().unwrap_or_default())
             .map_err(|e| format!("реимпорт {rel}: {e}"))?;
-        Arc::make_mut(&mut self.textures).replace_layer(layer as usize, &rgba, w, h);
+        if let Some(layer) = color {
+            Arc::make_mut(&mut self.textures).replace_layer(layer as usize, &rgba, w, h);
+        }
+        if let Some(layer) = data {
+            Arc::make_mut(&mut self.textures_data).replace_layer(layer as usize, &rgba, w, h);
+        }
         self.refresh_asset_record_in(root, rel);
         self.touch();
-        log::info!("реимпорт {rel}: слой {layer} обновлён");
+        log::info!("реимпорт {rel}: слои обновлены");
         Ok(())
     }
 

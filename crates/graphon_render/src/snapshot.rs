@@ -40,6 +40,15 @@ pub struct MaterialSnapshot {
     /// Слой альбедо-текстуры в material-массиве (этап 7b); 0 — без текстуры
     /// (белый слой: albedo × 1).
     pub texture: u32,
+    /// Слой карты нормалей в ЛИНЕЙНОМ data-массиве (этап 44b); 0 — нет
+    /// (гладкая поверхность). Тангент-пространство, RGB = тангент-нормаль.
+    pub texture_normal: u32,
+    /// Слой металл-шероховатости в data-массиве (44b); 0 — нет. Конвенция
+    /// glTF: G = шероховатость, B = металличность; скаляры — множители.
+    pub texture_mr: u32,
+    /// Слой emissive-карты в material-массиве (44b, цветной sRGB); 0 — нет
+    /// (свечение = albedo × интенсивность, как раньше).
+    pub texture_emissive: u32,
     /// Шейдер-граф поверхности (этап SG2): uid ассета .gsg, 0 — дефолтный
     /// PBR-путь. CPU-поле: вариант пайплайна выбирает draw-группировка,
     /// GPU-запись Object не меняется (флаг в params2.z ставит stage).
@@ -64,6 +73,9 @@ impl Default for MaterialSnapshot {
             transmission: 0.0,
             ior: 1.5,
             texture: 0,
+            texture_normal: 0,
+            texture_mr: 0,
+            texture_emissive: 0,
             shader: 0,
             sg_params_key: 0,
             sg_statics_key: 0,
@@ -272,6 +284,9 @@ pub struct RenderSnapshot {
     /// Библиотека текстур материалов (этап 7b): декодированные RGBA, рендер
     /// лениво заливает слои массива.
     pub textures: Arc<TextureLibrary>,
+    /// Библиотека карт данных (44b): normal/MR, ЛИНЕЙНАЯ (rgba8unorm) —
+    /// рендер держит второй массив без sRGB-декода.
+    pub textures_data: Arc<TextureLibrary>,
     pub instances: Vec<InstanceSnapshot>,
     /// Палитра скиннинга кадра (этап 13c): плоский массив joint-матриц,
     /// блоки адресуются Object.info.y (= InstanceSnapshot.skin_base).

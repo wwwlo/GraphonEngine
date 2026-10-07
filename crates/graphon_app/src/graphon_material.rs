@@ -46,6 +46,16 @@ pub struct GraphonMaterial {
     /// Альбедо-текстура (ключ библиотеки, как texture в .ges).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<GesRef>,
+    /// Карта нормалей (44b, тангент-пространство) — линейный data-массив.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_normal: Option<GesRef>,
+    /// Металл-шероховатость (44b): G = шероховатость, B = металличность
+    /// (glTF) — линейный data-массив; скаляры ниже — множители.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_mr: Option<GesRef>,
+    /// Emissive-карта (44b): RGB свечения × emissive — material-массив.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_emissive: Option<GesRef>,
     #[serde(default = "default_white3", skip_serializing_if = "is_white3")]
     pub albedo: [f32; 3],
     #[serde(default = "default_one", skip_serializing_if = "is_one")]
@@ -106,6 +116,9 @@ impl Default for GraphonMaterial {
             name: String::new(),
             shader: None,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
             albedo: [1.0; 3],
             roughness: 1.0,
             metalness: 0.0,
@@ -155,6 +168,15 @@ mod tests {
             uid: 0,
             path: "textures/rust.png".into(),
         });
+        // Карты (44b): пишутся только заданные, пустые не мусорят диффы.
+        mat.texture_normal = Some(GesRef {
+            uid: 7,
+            path: "textures/rust_normal.png".into(),
+        });
+        mat.texture_mr = Some(GesRef {
+            uid: 0,
+            path: "textures/rust_mr.png".into(),
+        });
         mat.albedo = [0.8, 0.35, 0.2];
         mat.roughness = 0.85;
         mat.sg_params
@@ -164,6 +186,9 @@ mod tests {
         let text = mat.to_gmat_string().unwrap();
         assert!(text.contains("shader:") && text.contains("rust.gsg"));
         assert!(text.contains("textures/rust.png"));
+        assert!(text.contains("texture_normal:") && text.contains("rust_normal.png"));
+        assert!(text.contains("texture_mr:"));
+        assert!(!text.contains("texture_emissive"), "пустой слот не пишется");
         assert!(text.contains("albedo:") && text.contains("roughness: 0.85"));
         // Дефолты не пишутся.
         assert!(!text.contains("metalness"), "дефолтный metalness не пишется");

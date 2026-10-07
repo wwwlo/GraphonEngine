@@ -246,7 +246,17 @@ impl EditorSession {
             material.metalness = mi.metalness;
             material.emissive_intensity = mi.emissive;
             if let Some((key, _)) = &mi.texture {
-                material.texture = texture_layer_of(world, key);
+                material.texture = texture_layer_of(world, key, false);
+            }
+            // Карты (44b): normal/MR — data-библиотека, emissive — цветная.
+            if let Some((key, _)) = &mi.texture_normal {
+                material.texture_normal = texture_layer_of(world, key, true);
+            }
+            if let Some((key, _)) = &mi.texture_mr {
+                material.texture_mr = texture_layer_of(world, key, true);
+            }
+            if let Some((key, _)) = &mi.texture_emissive {
+                material.texture_emissive = texture_layer_of(world, key, false);
             }
         }
         // Поверхности (41b): материалы всех примитивов источника — спавн
@@ -262,7 +272,16 @@ impl EditorSession {
                     sm.metalness = s.metalness;
                     sm.emissive_intensity = s.emissive;
                     if let Some((key, _)) = &s.texture {
-                        sm.texture = texture_layer_of(world, key);
+                        sm.texture = texture_layer_of(world, key, false);
+                    }
+                    if let Some((key, _)) = &s.texture_normal {
+                        sm.texture_normal = texture_layer_of(world, key, true);
+                    }
+                    if let Some((key, _)) = &s.texture_mr {
+                        sm.texture_mr = texture_layer_of(world, key, true);
+                    }
+                    if let Some((key, _)) = &s.texture_emissive {
+                        sm.texture_emissive = texture_layer_of(world, key, false);
                     }
                     surface_mats.insert(
                         i as u32,
@@ -596,8 +615,14 @@ fn source_material_of_ref(mesh: &str) -> Option<crate::gltf::MeshMaterialInfo> {
 
 /// Слой текстуры по ключу библиотеки («assets/…»): уже загружена — индекс,
 /// иначе PNG читается и добавляется слой (как двойной клик в браузере).
-fn texture_layer_of(world: &mut World, key: &str) -> u32 {
-    if let Some(layer) = world.textures.id_of(key) {
+/// data = true — карта normal/MR: грузится в ЛИНЕЙНУЮ data-библиотеку (44b).
+fn texture_layer_of(world: &mut World, key: &str, data: bool) -> u32 {
+    let loaded = if data {
+        world.textures_data.id_of(key)
+    } else {
+        world.textures.id_of(key)
+    };
+    if let Some(layer) = loaded {
         return layer;
     }
     let rel = key
@@ -609,7 +634,12 @@ fn texture_layer_of(world: &mut World, key: &str) -> u32 {
         log::warn!("текстура {key}: файл не читается — слой не назначен");
         return 0;
     };
-    std::sync::Arc::make_mut(&mut world.textures).push(key.to_string(), &rgba, w, h);    world.touch();
+    let len = if data {
+        std::sync::Arc::make_mut(&mut world.textures_data).push(key.to_string(), &rgba, w, h)
+    } else {
+        std::sync::Arc::make_mut(&mut world.textures).push(key.to_string(), &rgba, w, h)
+    };
+    world.touch();
     log::info!("текстура {key} добавлена в библиотеку (спавн)");
-    (world.textures.len() - 1) as u32
+    len
 }

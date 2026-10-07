@@ -11,8 +11,12 @@
 @group(1) @binding(2) var<storage, read> skin_mats: array<mat4x4f>;
 
 // Альбедо-текстуры материалов (этап 7b): массив слоёв, слой в info.w.
+// Карты данных (44b): normal/MR — ЛИНЕЙНЫЙ массив (rgba8unorm, без sRGB-
+// декода), слои в params3.x/.y; emissive-карта — в material_tex (sRGB),
+// слой params3.z. Сэмплер общий.
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
+@group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
 
 // Точечные огни кадра (SG12): нодам освещения шейдер-графа — те же данные,
 // что и deferred-пассу. Биндинг уже был в bgl_frame (b1), объявляем
@@ -154,15 +158,38 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
         albedo = albedo * tex.rgb;
     }
     let sg_albedo = albedo;
-    let sg_emissive = albedo * object.params.z;
-    let sg_normal = vec3f(0.0, 0.0, 1.0);
-    // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.
+    // Emissive-карта (44b): RGB свечения × интенсивность; без карты —
+    // albedo × интенсивность (слой 0 — белый, гасится селектом).
+    let e_layer = i32(object.params3.z + 0.5);
+    let e_tex = textureSample(material_tex, material_sampler, in.uv, e_layer);
+    let sg_emissive = select(albedo, e_tex.rgb, e_layer > 0) * object.params.z;
+    // MR-карта (44b): G = шероховатость, B = металличность (glTF) —
+    // множители поверх скаляров; data-массив линейный, декод не нужен.
+    let mr_layer = i32(object.params3.y + 0.5);
+    let mr_tex = textureSample(material_data_tex, material_sampler, in.uv, mr_layer);
+    sg_rough = sg_rough * select(1.0, mr_tex.g, mr_layer > 0);
+    sg_metal = sg_metal * select(1.0, mr_tex.b, mr_layer > 0);
+    // Нормаль-карта (44b): тангент-пространство (битангент = cross(N, T),
+    // допущение handedness +1 — атрибут тангента без w). Мир → проекция на
+    // эпиложный базис (sg_tan, sg_bit, N): нейтральная карта даёт (0,0,1) —
+    // бит-в-бит прежняя геометрия.
     let sg_t1 = dpdx(in.world);
     let sg_t2 = dpdy(in.world);
     let sg_u1 = dpdx(in.uv);
     let sg_u2 = dpdy(in.uv);
     let sg_tan = normalize(sg_t1 * sg_u2.y - sg_t2 * sg_u1.y);
     let sg_bit = normalize(sg_t2 * sg_u1.x - sg_t1 * sg_u2.x);
+    let n_layer = i32(object.params3.x + 0.5);
+    let map_n = textureSample(material_data_tex, material_sampler, in.uv, n_layer).rgb * 2.0 - 1.0;
+    let tan_w = normalize(in.tangent);
+    let map_tbn = mat3x3f(tan_w, normalize(cross(in.normal, tan_w)), in.normal);
+    let map_n_world = normalize(map_tbn * map_n);
+    let sg_normal = select(
+        vec3f(0.0, 0.0, 1.0),
+        vec3f(dot(map_n_world, sg_tan), dot(map_n_world, sg_bit), dot(map_n_world, in.normal)),
+        n_layer > 0,
+    );
+    // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.
     let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);
     let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;

@@ -121,7 +121,7 @@ impl World {
             // мутацию). SG16: .wgsl — рукописный шейдер, SG17: .gsm —
             // материал-инстанс (каждый своим загрузчиком; uid — тот же
             // механизм .meta).
-            let mut material = o.material.to_material(&self.textures);
+            let mut material = o.material.to_material(&self.textures, &self.textures_data);
             if let Some(path) = &o.material.shader {
                 match self.load_shader_any(path) {
                     Ok(uid) => material.shader = uid,
@@ -143,7 +143,7 @@ impl World {
             // несёт полный слот каждой поверхности.
             let mut surface_mats = std::collections::BTreeMap::new();
             for s in &o.surfaces {
-                let mut sm_material = s.material.to_material(&self.textures);
+                let mut sm_material = s.material.to_material(&self.textures, &self.textures_data);
                 if let Some(path) = &s.material.shader {
                     match self.load_shader_any(path) {
                         Ok(uid) => sm_material.shader = uid,
@@ -749,7 +749,7 @@ impl World {
                     mesh: crate::scene::resolve_mesh(&self.meshes, &t.mesh),
                     transform: world_local,
                     prev_transform: world_local,
-                    material: t.material.to_material(&self.textures),
+                    material: t.material.to_material(&self.textures, &self.textures_data),
                     transparent: t.transparent,
                     cast_shadows: t.cast_shadows,
                 surface_mats: std::collections::BTreeMap::new(),

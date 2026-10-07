@@ -403,15 +403,45 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 log::warn!("материал «{path}»: шейдер «{}»: {e}", gesref.path);
             }
         }
-        // Текстура: долив в библиотеку по ключу (тот же формат, что у
+        // Текстуры: долив в библиотеки по ключу (тот же формат, что у
         // texture_refs сцены; ключ резолвится реестром — uid/путь GesRef).
-        if let Some(tex) = &mat.texture {
+        // Роли слоёв (44b): альбедо/emissive — цветная sRGB, normal/MR —
+        // линейная data-библиотека.
+        for (tex, data) in [
+            (mat.texture.as_ref(), false),
+            (mat.texture_normal.as_ref(), true),
+            (mat.texture_mr.as_ref(), true),
+            (mat.texture_emissive.as_ref(), false),
+        ]
+        .into_iter()
+        .filter(|(t, _)| t.is_some())
+        {
+            let tex = tex.unwrap();
             let key = crate::scene::asset_key(&self.assets, tex);
-            if self.textures.id_of(&key).is_none() {
+            let loaded = if data {
+                self.textures_data.id_of(&key)
+            } else {
+                self.textures.id_of(&key)
+            };
+            if loaded.is_none() {
                 match crate::gltf::load_png_rgba(&key) {
                     Ok((rgba, w, h)) => {
-                        log::info!("текстура «{key}»: {w}×{h} → слой {}", self.textures.len());
-                        std::sync::Arc::make_mut(&mut self.textures).push(key, &rgba, w, h);
+                        let len = if data {
+                            self.textures_data.len()
+                        } else {
+                            self.textures.len()
+                        };
+                        log::info!(
+                            "текстура «{key}»: {w}×{h} → слой {}{}",
+                            len,
+                            if data { " (data)" } else { "" }
+                        );
+                        if data {
+                            std::sync::Arc::make_mut(&mut self.textures_data)
+                                .push(key, &rgba, w, h);
+                        } else {
+                            std::sync::Arc::make_mut(&mut self.textures).push(key, &rgba, w, h);
+                        }
                     }
                     Err(e) => log::warn!("{e} — материал останется без текстуры"),
                 }
@@ -724,6 +754,22 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .as_ref()
             .and_then(|t| self.textures.id_of(&crate::scene::asset_key(&self.assets, t)))
             .unwrap_or(0);
+        // Карты (44b): normal/MR — data-библиотека, emissive — цветная.
+        let texture_normal_layer = mat
+            .texture_normal
+            .as_ref()
+            .and_then(|t| self.textures_data.id_of(&crate::scene::asset_key(&self.assets, t)))
+            .unwrap_or(0);
+        let texture_mr_layer = mat
+            .texture_mr
+            .as_ref()
+            .and_then(|t| self.textures_data.id_of(&crate::scene::asset_key(&self.assets, t)))
+            .unwrap_or(0);
+        let texture_emissive_layer = mat
+            .texture_emissive
+            .as_ref()
+            .and_then(|t| self.textures.id_of(&crate::scene::asset_key(&self.assets, t)))
+            .unwrap_or(0);
         Some(ResolvedMaterialAsset {
             albedo: glam::Vec3::new(mat.albedo[0], mat.albedo[1], mat.albedo[2]),
             roughness: mat.roughness,
@@ -733,6 +779,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             transmission: mat.transmission,
             ior: mat.ior,
             texture_layer,
+            texture_normal_layer,
+            texture_mr_layer,
+            texture_emissive_layer,
             transparent: mat.transparent,
             shader: shader_uid.unwrap_or(0),
             sg_params: mat.sg_params.clone(),
@@ -1800,5 +1849,42 @@ mod sg16_tests {
         assert_eq!(m2.shader, 0);
         assert_eq!(m2.albedo, glam::Vec3::new(0.5, 0.5, 0.5));
         assert_eq!(snap.custom_params.material_values[2], 0.6f32.to_bits());
+    }
+
+    /// 44b: слоты текстур материала-ассета резолвятся по ролям — альбедо и
+    /// emissive в цветной библиотеке, normal/MR в линейной data-библиотеке;
+    /// снапшот переносит все четыре слоя.
+    #[test]
+    fn material_asset_texture_slots_resolve_by_role() {
+        let mut world = empty_world();
+        // Ключи как у сцены («assets/…»); слои наливаем руками — роли
+        // проверяет резолв, файловая прогрузка — load_material_asset.
+        let albedo = std::sync::Arc::make_mut(&mut world.textures)
+            .push("assets/textures/a.png".into(), &[255, 0, 0, 255], 1, 1);
+        let emissive = std::sync::Arc::make_mut(&mut world.textures)
+            .push("assets/textures/e.png".into(), &[255, 255, 0, 255], 1, 1);
+        let normal = std::sync::Arc::make_mut(&mut world.textures_data)
+            .push("assets/textures/n.png".into(), &[128, 128, 255, 255], 1, 1);
+        let mr = std::sync::Arc::make_mut(&mut world.textures_data)
+            .push("assets/textures/m.png".into(), &[0, 200, 255, 255], 1, 1);
+        let mut mat = crate::graphon_material::GraphonMaterial::new("роли");
+        let ref_of = |p: &str| crate::scene::GesRef {
+            uid: 0,
+            path: p.into(),
+        };
+        mat.texture = Some(ref_of("textures/a.png"));
+        mat.texture_normal = Some(ref_of("textures/n.png"));
+        mat.texture_mr = Some(ref_of("textures/m.png"));
+        mat.texture_emissive = Some(ref_of("textures/e.png"));
+        let uid = 0xAC;
+        world.materials.insert(uid, mat);
+        let r = world.resolve_material_asset(uid).expect("резолв");
+        assert_eq!(r.texture_layer, albedo, "альбедо — цветная библиотека");
+        assert_eq!(r.texture_emissive_layer, emissive, "emissive — цветная");
+        assert_eq!(r.texture_normal_layer, normal, "нормали — data");
+        assert_eq!(r.texture_mr_layer, mr, "MR — data");
+        let s = r.snapshot();
+        assert_eq!((s.texture, s.texture_emissive), (albedo, emissive));
+        assert_eq!((s.texture_normal, s.texture_mr), (normal, mr));
     }
 }

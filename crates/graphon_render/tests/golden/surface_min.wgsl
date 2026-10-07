@@ -11,8 +11,12 @@
 @group(1) @binding(2) var<storage, read> skin_mats: array<mat4x4f>;
 
 // Альбедо-текстуры материалов (этап 7b): массив слоёв, слой в info.w.
+// Карты данных (44b): normal/MR — ЛИНЕЙНЫЙ массив (rgba8unorm, без sRGB-
+// декода), слои в params3.x/.y; emissive-карта — в material_tex (sRGB),
+// слой params3.z. Сэмплер общий.
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
+@group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
 
 // Точечные огни кадра (SG12): нодам освещения шейдер-графа — те же данные,
 // что и deferred-пассу. Биндинг уже был в bgl_frame (b1), объявляем

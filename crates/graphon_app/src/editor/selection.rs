@@ -329,7 +329,7 @@ impl EditorSession {
                             mesh: crate::scene::resolve_mesh(&world.meshes, &obj.mesh),
                             transform,
                             prev_transform: transform,
-                            material: obj.material.to_material(&world.textures),
+                            material: obj.material.to_material(&world.textures, &world.textures_data),
                             transparent: obj.transparent,
                             cast_shadows: obj.cast_shadows,
                 surface_mats: std::collections::BTreeMap::new(),

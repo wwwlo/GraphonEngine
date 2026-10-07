@@ -209,6 +209,11 @@ pub struct ResolvedMaterialAsset {
     pub transmission: f32,
     pub ior: f32,
     pub texture_layer: u32,
+    /// Слои карт (44b): normal/MR — линейный data-массив, emissive —
+    /// material-массив (sRGB); 0 — карты нет.
+    pub texture_normal_layer: u32,
+    pub texture_mr_layer: u32,
+    pub texture_emissive_layer: u32,
     pub transparent: bool,
     /// Сырой uid шейдера ассета (.gsg / .gsm-инстанс / .wgsl); 0 —
     /// дефолтная PBR-поверхность. Цепочку .gsm резолвит resolve_shader.
@@ -230,6 +235,9 @@ impl ResolvedMaterialAsset {
             transmission: self.transmission,
             ior: self.ior,
             texture: self.texture_layer,
+            texture_normal: self.texture_normal_layer,
+            texture_mr: self.texture_mr_layer,
+            texture_emissive: self.texture_emissive_layer,
             shader: self.shader,
             sg_params_key: 0,
             sg_statics_key: 0,
@@ -687,6 +695,9 @@ pub struct World {
     pub meshes: Arc<MeshLibrary>,
     /// Библиотека альбедо-текстур (этап 7b): слой 0 — белый.
     pub textures: Arc<TextureLibrary>,
+    /// Библиотека карт данных (44b): normal/MR — ЛИНЕЙНАЯ (без sRGB-декода
+    /// GPU: данные, не цвет); слой 0 — нейтральный (нормаль +Y, MR = 0).
+    pub textures_data: Arc<TextureLibrary>,
     /// Библиотека звука (этап 11b): процедурные тоны + WAV сцены.
     pub audio_buffers: Arc<graphon_audio::AudioLibrary>,
     /// Эмиттеры звука (этап 11b): что звучит и где.
@@ -1237,6 +1248,9 @@ mod tests {
                 transmission: 0.0,
                 ior: 1.5,
                 texture: None,
+                texture_normal: None,
+                texture_mr: None,
+                texture_emissive: None,
             shader: None,
             },
             transparent: false,
@@ -2637,6 +2651,9 @@ mod tests {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
         shader: None,
         };
         let template = content_scene(

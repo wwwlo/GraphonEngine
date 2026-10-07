@@ -13,4 +13,7 @@ struct Object {
     bounds: vec4f,      // center.xyz, radius — консервативная сфера куллинга
     info: vec4f,        // x = индекс меша, y = база палитры скиннинга (этап 13c),
                         // z = transparent (1 = forward-пасс), w = слой альбедо-текстуры
+    params3: vec4f,     // x = слой normal-карты (data-массив), y = слой MR-карты
+                        // (G=roughness, B=metalness, glTF), z = слой emissive-карты
+                        // (material-массив); 0 = нет карты (этап 44b)
 };

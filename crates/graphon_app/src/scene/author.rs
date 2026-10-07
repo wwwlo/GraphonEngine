@@ -17,6 +17,7 @@ impl SceneData {
         &self,
         library: &MeshLibrary,
         textures: &TextureLibrary,
+        textures_data: &TextureLibrary,
     ) -> Vec<(
         u64,
         String,
@@ -46,7 +47,7 @@ impl SceneData {
                         mesh: resolve_mesh(library, &o.mesh),
                         transform,
                         prev_transform: transform,
-                        material: o.material.to_material(textures),
+                        material: o.material.to_material(textures, textures_data),
                         transparent: o.transparent,
                         cast_shadows: o.cast_shadows,
                         // Поверхности (41b): PBR-снимки сейчас, uid шейдеров
@@ -58,7 +59,7 @@ impl SceneData {
                                 (
                                     s.index,
                                     SurfaceMat {
-                                        material: s.material.to_material(textures),
+                                        material: s.material.to_material(textures, textures_data),
                                         sg_params: s.material.sg_params.clone(),
                                         material_asset: 0,
                                         material_params: s.material.params.clone(),
@@ -85,11 +86,17 @@ impl SceneData {
 
     /// Уникальные ссылки на текстуры материалов И частиц (None не
     /// считается) — по ним сборщик мира грузит PNG в библиотеку, а
-    /// refs_index видит «Используется в» (этап 17f).
+    /// refs_index видит «Используется в» (этап 17f). Цветные слоты:
+    /// альбедо + emissive-карта (44b).
     pub fn texture_refs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for o in &self.objects {
             if let Some(t) = &o.material.texture {
+                if !out.contains(&t.as_str()) {
+                    out.push(t);
+                }
+            }
+            if let Some(t) = &o.material.texture_emissive {
                 if !out.contains(&t.as_str()) {
                     out.push(t);
                 }
@@ -100,12 +107,42 @@ impl SceneData {
                         out.push(t);
                     }
                 }
+                if let Some(t) = &s.material.texture_emissive {
+                    if !out.contains(&t.as_str()) {
+                        out.push(t);
+                    }
+                }
             }
         }
         for p in &self.particles {
             if let Some(t) = &p.params.texture {
                 if !out.contains(&t.as_str()) {
                     out.push(t);
+                }
+            }
+        }
+        out
+    }
+
+    /// Уникальные ссылки на карты данных (44b): normal/MR — грузятся в
+    /// ЛИНЕЙНУЮ data-библиотеку (sRGB-декод цвета там вреден).
+    pub fn data_texture_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            for slot in [&o.material.texture_normal, &o.material.texture_mr] {
+                if let Some(t) = slot {
+                    if !out.contains(&t.as_str()) {
+                        out.push(t);
+                    }
+                }
+            }
+            for s in &o.surfaces {
+                for slot in [&s.material.texture_normal, &s.material.texture_mr] {
+                    if let Some(t) = slot {
+                        if !out.contains(&t.as_str()) {
+                            out.push(t);
+                        }
+                    }
                 }
             }
         }
@@ -682,6 +719,21 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                         } else {
                             Some(world.textures.name_of(mm.texture).to_string())
                         },
+                        texture_normal: if mm.texture_normal == 0 {
+                            None
+                        } else {
+                            Some(world.textures_data.name_of(mm.texture_normal).to_string())
+                        },
+                        texture_mr: if mm.texture_mr == 0 {
+                            None
+                        } else {
+                            Some(world.textures_data.name_of(mm.texture_mr).to_string())
+                        },
+                        texture_emissive: if mm.texture_emissive == 0 {
+                            None
+                        } else {
+                            Some(world.textures.name_of(mm.texture_emissive).to_string())
+                        },
                         shader: if mm.shader == 0 {
                             None
                         } else {
@@ -730,6 +782,21 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                     None
                 } else {
                     Some(world.textures.name_of(m.texture).to_string())
+                },
+                texture_normal: if m.texture_normal == 0 {
+                    None
+                } else {
+                    Some(world.textures_data.name_of(m.texture_normal).to_string())
+                },
+                texture_mr: if m.texture_mr == 0 {
+                    None
+                } else {
+                    Some(world.textures_data.name_of(m.texture_mr).to_string())
+                },
+                texture_emissive: if m.texture_emissive == 0 {
+                    None
+                } else {
+                    Some(world.textures.name_of(m.texture_emissive).to_string())
                 },
                 shader: if m.shader == 0 {
                     None
@@ -923,8 +990,13 @@ pub(crate) fn author_camera_with_world(world: &World, idx: usize) -> Option<Scen
 
 
 impl SceneMaterial {
-    /// Материал рендера из авторской записи.
-    pub(crate) fn to_material(&self, textures: &TextureLibrary) -> MaterialSnapshot {
+    /// Материал рендера из авторской записи. normal/MR резолвятся в
+    /// data-библиотеке (44b), альбедо/emissive — в цветной.
+    pub(crate) fn to_material(
+        &self,
+        textures: &TextureLibrary,
+        textures_data: &TextureLibrary,
+    ) -> MaterialSnapshot {
         MaterialSnapshot {
             albedo: vec3(self.albedo[0], self.albedo[1], self.albedo[2]),
             roughness: self.roughness,
@@ -935,6 +1007,21 @@ impl SceneMaterial {
             ior: self.ior,
             texture: self
                 .texture
+                .as_deref()
+                .and_then(|name| textures.id_of(name))
+                .unwrap_or(0),
+            texture_normal: self
+                .texture_normal
+                .as_deref()
+                .and_then(|name| textures_data.id_of(name))
+                .unwrap_or(0),
+            texture_mr: self
+                .texture_mr
+                .as_deref()
+                .and_then(|name| textures_data.id_of(name))
+                .unwrap_or(0),
+            texture_emissive: self
+                .texture_emissive
                 .as_deref()
                 .and_then(|name| textures.id_of(name))
                 .unwrap_or(0),

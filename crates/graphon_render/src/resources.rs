@@ -64,9 +64,10 @@ pub const PARTICLE_INITIAL_CAPACITY: u64 = 4096;
 pub const fn particle_buffer_size(records: u64) -> u64 {
     records * (crate::snapshot::PARTICLE_RECORD_FLOATS as u64) * 4
 }
-/// Запись инстанса в storage-буфере: 3 mat4 + 5 vec4 (params2 = webray-
-/// материалы: transmission, ior). 68 f32 = 272 байта.
-pub const INSTANCE_RECORD_SIZE: u64 = 272;
+/// Запись инстанса в storage-буфере: 3 mat4 + 6 vec4 (params2 = webray-
+/// материалы: transmission, ior; params3 = слои карт normal/MR/emissive,
+/// 44b). 72 f32 = 288 байт.
+pub const INSTANCE_RECORD_SIZE: u64 = 288;
 /// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl) —
 /// ДИНАМИЧЕСКАЯ, от фактического числа мешей библиотеки (кап снят): слово 0
 /// — заголовок с mesh_count, дальше indirect-аргументы (по 8 слов на меш,
@@ -1320,6 +1321,13 @@ pub struct FrameResources {
     /// Поколения слоёв, залитые в массив (этап 15c): несовпадение с
     /// библиотекой — слой перезаливается (реимпорт текстуры на месте).
     texture_gens: Vec<u64>,
+    /// Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
+    /// (rgba8unorm, без sRGB-декода); сэмплер общий с material_tex.
+    material_data_tex: Texture,
+    material_data_tex_view: TextureView,
+    material_data_tex_layers: u32,
+    data_textures_uploaded: usize,
+    data_texture_gens: Vec<u64>,
     frame_group_compute: BindGroup,
     /// Геометрия кадра: storage-инстансы + регион списка видимых (динамиче-
     /// ский offset выбирает меш — группы всех мешей идентичны, поэтому
@@ -1539,6 +1547,9 @@ struct FrameBuffers {
     material_tex: Texture,
     material_tex_view: TextureView,
     material_sampler: Sampler,
+    /// Карты данных (44b): normal/MR — линейный массив, слой 0 белый.
+    material_data_tex: Texture,
+    material_data_tex_view: TextureView,
     frame_group: BindGroup,
     frame_group_compute: BindGroup,
     geometry_group: BindGroup,
@@ -1742,6 +1753,8 @@ impl FrameResources {
             material_tex,
             material_tex_view,
             material_sampler,
+            material_data_tex,
+            material_data_tex_view,
             frame_group,
             frame_group_compute,
             geometry_group,
@@ -1914,6 +1927,11 @@ impl FrameResources {
             material_tex_layers: INITIAL_TEXTURE_LAYERS,
             textures_uploaded: 0,
             texture_gens: Vec::new(),
+            material_data_tex,
+            material_data_tex_view,
+            material_data_tex_layers: INITIAL_TEXTURE_LAYERS,
+            data_textures_uploaded: 0,
+            data_texture_gens: Vec::new(),
             frame_group_compute,
             geometry_group,
             geometry_sg_group,
@@ -4212,6 +4230,28 @@ impl FrameResources {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
+        // Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
+        // (rgba8unorm — БЕЗ sRGB-декода: данные, не цвет). Слой 0 — белый;
+        // использование слоя 0 шейдер гасит селектом.
+        let material_data_tex = device.create_texture(&TextureDescriptor {
+            label: Some("material data textures"),
+            size: Extent3d {
+                width: crate::textures::TEXTURE_SIZE,
+                height: crate::textures::TEXTURE_SIZE,
+                depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let material_data_tex_view = material_data_tex.create_view(&TextureViewDescriptor {
+            label: Some("material data textures view"),
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         let frame_group = Self::build_frame_group(
             device,
             &bgl_frame,
@@ -4221,6 +4261,7 @@ impl FrameResources {
             &material_tex_view,
             &material_sampler,
             &post_params_buffer,
+            &material_data_tex_view,
         );
         let frame_group_compute = device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group compute"),
@@ -4375,16 +4416,18 @@ impl FrameResources {
             material_tex,
             material_tex_view,
             material_sampler,
+            material_data_tex,
+            material_data_tex_view,
             frame_group,
             frame_group_compute,
             geometry_group,
             cull_group,
-            shadow_cull_group,
             shadow_vp_buffers,
             shadow_mesh_ids,
             shadow_vp_groups,
             shadow_cull_buffer,
             shadow_volume_vps,
+            shadow_cull_group,
             point_face_vp_buffers,
             point_face_ids,
             point_face_vp_groups,
@@ -6188,6 +6231,7 @@ impl FrameResources {
         material_tex_view: &TextureView,
         material_sampler: &Sampler,
         post_params: &Buffer,
+        material_data_tex_view: &TextureView,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group"),
@@ -6216,6 +6260,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 5,
                     resource: post_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(material_data_tex_view),
                 },
             ],
         })
@@ -7781,19 +7829,22 @@ impl FrameResources {
         &self.meshes[&id]
     }
 
-    /// Ленивая заливка слоёв текстурного массива из библиотеки снапшота
-    /// (этап 7b): слой = индекс записи (0 — белый, заливается как прочие).
-    /// Рост библиотеки сверх ёмкости пересоздаёт массив (кап снят, верх —
-    /// лимит устройства на texture array). Реимпорт (этап 15c):
-    /// выросло поколение слоя — слой перезаливается.
+    /// Ленивая заливка слоёв текстурных массивов из библиотек снапшота
+    /// (этап 7b; data-библиотека — 44b): слой = индекс записи (0 — белый,
+    /// заливается как прочие). Рост библиотеки сверх ёмкости пересоздаёт
+    /// массив (кап снят, верх — лимит устройства на texture array).
+    /// Реимпорт (этап 15c): выросло поколение слоя — слой перезаливается.
     pub fn ensure_textures(
         &mut self,
         device: &Device,
         queue: &Queue,
         library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
     ) {
+        let max_layers = device.limits().max_texture_array_layers;
+        // Цветной массив (sRGB): альбедо/emissive — декод на сэмпле.
+        let mut grown_color = false;
         if library.len() as u32 > self.material_tex_layers {
-            let max_layers = device.limits().max_texture_array_layers;
             // Округление до 8 слоёв — пересоздание не на каждую текстуру.
             let capacity = ((library.len() as u32 + 7) & !7).min(max_layers);
             if library.len() as u32 > max_layers {
@@ -7821,44 +7872,115 @@ impl FrameResources {
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
             });
-            let view = self.material_tex.create_view(&TextureViewDescriptor {
+            self.material_tex_view = self.material_tex.create_view(&TextureViewDescriptor {
                 label: Some("material textures view"),
                 dimension: Some(TextureViewDimension::D2Array),
                 ..Default::default()
             });
-            self.material_tex_view = view.clone();
             // Массив новый — заливать все слои заново.
             self.textures_uploaded = 0;
             self.texture_gens.clear();
             self.material_tex_layers = capacity;
+            grown_color = true;
+        }
+        // Data-массив (44b): normal/MR — ЛИНЕЙНЫЙ (rgba8unorm, без декода).
+        if data_library.len() as u32 > self.material_data_tex_layers {
+            let capacity = ((data_library.len() as u32 + 7) & !7).min(max_layers);
+            if data_library.len() as u32 > max_layers {
+                log::warn!(
+                    "карт {} — лимит устройства {max_layers}, лишние не попадут в рендер",
+                    data_library.len()
+                );
+            }
+            log::info!(
+                "data-массив карт: {} → {} слоёв (рост библиотеки)",
+                self.material_data_tex_layers,
+                capacity
+            );
+            self.material_data_tex = device.create_texture(&TextureDescriptor {
+                label: Some("material data textures"),
+                size: Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: capacity,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            self.material_data_tex_view =
+                self.material_data_tex.create_view(&TextureViewDescriptor {
+                    label: Some("material data textures view"),
+                    dimension: Some(TextureViewDimension::D2Array),
+                    ..Default::default()
+                });
+            self.data_textures_uploaded = 0;
+            self.data_texture_gens.clear();
+            self.material_data_tex_layers = capacity;
+        }
+        if grown_color {
+            // Клоны view'ов — нельзя заём &self при пересборке группы.
+            let color_view = self.material_tex_view.clone();
+            let data_view = self.material_data_tex_view.clone();
             self.frame_group = Self::build_frame_group(
                 device,
                 &self.bgl_frame,
                 &self.frame_buffer,
                 &self.lights_buffer,
                 &self.cluster_buffer,
-                &view,
+                &color_view,
                 &self.material_sampler,
                 &self.post_params_buffer,
+                &data_view,
             );
-            // Пост-графы биндят тот же массив (SG4) — группы пересобираются.
+            // Пост-графы биндят цветной массив (SG4) — группы пересобираются.
             self.rebuild_post_groups(device);
         }
-        let capacity = self.material_tex_layers as usize;
+        Self::upload_layers(
+            queue,
+            library,
+            &self.material_tex,
+            self.material_tex_layers as usize,
+            &mut self.textures_uploaded,
+            &mut self.texture_gens,
+        );
+        Self::upload_layers(
+            queue,
+            data_library,
+            &self.material_data_tex,
+            self.material_data_tex_layers as usize,
+            &mut self.data_textures_uploaded,
+            &mut self.data_texture_gens,
+        );
+    }
+
+    /// Заливка новых/переимпортированных слоёв одного массива (общий
+    /// хелпер цветной и data-библиотек, 44b).
+    fn upload_layers(
+        queue: &Queue,
+        library: &crate::textures::TextureLibrary,
+        texture: &Texture,
+        capacity: usize,
+        uploaded: &mut usize,
+        gens: &mut Vec<u64>,
+    ) {
         let count = library.len().min(capacity);
         for i in 0..count {
             let gen = library.generation(i);
-            let uploaded = self.texture_gens.get(i).copied();
-            // Новый слой (выше textures_uploaded) или реимпортированный
-            // (поколение выросло) — заливаем.
-            let is_new = i >= self.textures_uploaded;
-            if !is_new && uploaded == Some(gen) {
+            let uploaded_gen = gens.get(i).copied();
+            // Новый слой (выше uploaded) или реимпортированный (поколение
+            // выросло) — заливаем.
+            let is_new = i >= *uploaded;
+            if !is_new && uploaded_gen == Some(gen) {
                 continue;
             }
             let rgba = &library.asset(i).rgba;
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.material_tex,
+                    texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d {
                         x: 0,
@@ -7879,13 +8001,13 @@ impl FrameResources {
                     depth_or_array_layers: 1,
                 },
             );
-            match self.texture_gens.get_mut(i) {
+            match gens.get_mut(i) {
                 Some(slot) => *slot = gen,
-                None => self.texture_gens.insert(i, gen),
+                None => gens.insert(i, gen),
             }
         }
-        self.textures_uploaded = self.textures_uploaded.max(count);
-        }
+        *uploaded = (*uploaded).max(count);
+    }
 
     /// Группа compute-куллинга (чтение инстансов, запись cull-буфера).
     pub fn cull_group(&self) -> &BindGroup {

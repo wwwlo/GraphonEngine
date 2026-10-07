@@ -1411,7 +1411,7 @@ pub(crate) fn inspect_object(
     // с параметрами (контекстная секция, как вкладки Unigine по выбору).
     if !object_graph_params(world, active_shader).is_empty() && edits.surface.is_none() {
         section_ui(ui, "obj_sg_params", "Параметры графа", |ui| {
-            sg_params_section(ui, world, &mut edits);
+            sg_params_section(ui, world, &mut edits, active_shader);
         });
     }
     // Параметры инстанса (SG17c): назначен .gsm — правки пишутся в ассет.
@@ -1601,6 +1601,71 @@ fn gmat_rows_ui(ui: &mut egui::Ui, m: &mut crate::graphon_material::GraphonMater
     dirty
 }
 
+/// Строки слотов текстур материала-ассета (44d): правка пишет .gmat (тот
+/// же цикл, что у PBR-строк — путь в ассете; слой доливается при
+/// сохранении в load_material_asset). true — что-то изменено.
+fn gmat_texture_rows_ui(
+    ui: &mut egui::Ui,
+    world: &World,
+    m: &mut crate::graphon_material::GraphonMaterial,
+) -> bool {
+    let mut dirty = false;
+    let slots: [(&str, usize); 4] = [
+        ("Альбедо:", 0),
+        ("Нормали:", 1),
+        ("Металл-шерох.:", 2),
+        ("Emissive:", 3),
+    ];
+    for (label, slot) in slots {
+        let current = match slot {
+            0 => m.texture.as_ref(),
+            1 => m.texture_normal.as_ref(),
+            2 => m.texture_mr.as_ref(),
+            _ => m.texture_emissive.as_ref(),
+        };
+        let mut pick: Option<Option<String>> = None;
+        ui.horizontal(|ui| {
+            ui.label(label);
+            let names = texture_slot_items(world);
+            let selected = current
+                .map(|t| t.path.clone())
+                .unwrap_or_else(|| "нет".to_string());
+            egui::ComboBox::from_id_salt(egui::Id::new(("gmat_tex_slot", slot)))
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(current.is_none(), "(нет)").clicked() {
+                        pick = Some(None);
+                    }
+                    for name in &names {
+                        // В ассете путь хранится относительно корня ассетов.
+                        let rel = name
+                            .strip_prefix("assets/")
+                            .map(str::to_string)
+                            .unwrap_or_else(|| name.clone());
+                        let is_current = current.is_some_and(|t| t.path == rel);
+                        if ui.selectable_label(is_current, name).clicked() {
+                            pick = Some(Some(rel));
+                        }
+                    }
+                });
+        });
+        if let Some(change) = pick {
+            let gesref = change.map(|rel| crate::scene::GesRef {
+                uid: world.assets.uid_of(&rel).unwrap_or(0),
+                path: rel,
+            });
+            match slot {
+                0 => m.texture = gesref,
+                1 => m.texture_normal = gesref,
+                2 => m.texture_mr = gesref,
+                _ => m.texture_emissive = gesref,
+            }
+            dirty = true;
+        }
+    }
+    dirty
+}
+
 /// Цикл правки материала-ассета (43): снапшот с диска → сериализация →
 /// запись → перезагрузка в мир → undo (сливается, как у .gsm).
 fn save_material_asset(
@@ -1759,9 +1824,173 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
     });
 }
 
+/// Результат пикера ассета: ничего / снять / выбран файл (rel от корня).
+enum PickChange {
+    None,
+    Clear,
+    Assign(String),
+}
+
+/// Файлы проекта заданных типов (rel от корня, по алфавиту) — перечень
+/// для пикеров инспектора. Обход дерева выполняется, только пока список
+/// открыт (закрытый ComboBox не сканирует диск).
+fn project_asset_rels(kinds: &[crate::content_browser::AssetKind]) -> Vec<String> {
+    use crate::content_browser::walk_files;
+    let mut out = Vec::new();
+    walk_files(std::path::Path::new(crate::content_browser::ROOT), "", &mut out);
+    let mut rels: Vec<String> = out
+        .into_iter()
+        .filter(|e| kinds.contains(&e.kind))
+        .map(|e| e.rel)
+        .collect();
+    rels.sort();
+    rels
+}
+
+/// Пикер ассета (44a): ComboBox «(нет)» + файлы проекта заданных типов.
+/// Раньше назначение материала/графа было возможно только DnD на вьюпорт.
+fn asset_pick_ui(
+    ui: &mut egui::Ui,
+    id_salt: egui::Id,
+    kinds: &[crate::content_browser::AssetKind],
+    current: Option<&str>,
+) -> PickChange {
+    let mut change = PickChange::None;
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(current.unwrap_or("(нет)"))
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_none(), "(нет)").clicked() {
+                change = PickChange::Clear;
+            }
+            for rel in project_asset_rels(kinds) {
+                if ui
+                    .selectable_label(current == Some(rel.as_str()), &rel)
+                    .clicked()
+                {
+                    change = PickChange::Assign(rel);
+                }
+            }
+        });
+    change
+}
+
 /// PBR-строки материала (общие для секции «Материал» и мультиселекта
 /// PM5): albedo-пикер, шероховатость, металличность, emissive,
 /// пропускание, IOR, шахматка. true — что-то изменено.
+/// Ключ библиотеки по rel от корня ассетов («textures/x.png» →
+/// «assets/textures/x.png»).
+fn texture_key_of(rel: &str) -> String {
+    format!("{}/{}", crate::content_browser::ROOT, rel)
+}
+
+/// Слой текстуры по ключу: уже загружена — индекс, иначе PNG читается и
+/// доливается в свою библиотеку (data — линейная, 44b). 0 — не получилось.
+fn ensure_texture_layer(world: &mut World, key: &str, data: bool) -> u32 {
+    let loaded = if data {
+        world.textures_data.id_of(key)
+    } else {
+        world.textures.id_of(key)
+    };
+    if let Some(layer) = loaded {
+        return layer;
+    }
+    let rel = key
+        .strip_prefix(crate::content_browser::ROOT)
+        .and_then(|r| r.strip_prefix('/'))
+        .unwrap_or(key);
+    let path = std::path::Path::new(crate::content_browser::ROOT).join(rel);
+    let Ok((rgba, w, h)) = crate::gltf::load_png_rgba(path.to_str().unwrap_or_default()) else {
+        log::warn!("текстура {key}: файл не читается — слой не назначен");
+        return 0;
+    };
+    let len = if data {
+        std::sync::Arc::make_mut(&mut world.textures_data).push(key.to_string(), &rgba, w, h)
+    } else {
+        std::sync::Arc::make_mut(&mut world.textures).push(key.to_string(), &rgba, w, h)
+    };
+    log::info!("текстура {key} добавлена в библиотеку (инспектор)");
+    len
+}
+
+/// Список имён для слотового пикера: файлы PNG проекта + уже загруженные
+/// слои, которых в проекте нет (процедурные).
+fn texture_slot_items(world: &World) -> Vec<String> {
+    let mut items = project_asset_rels(&[crate::content_browser::AssetKind::Texture]);
+    let keys: Vec<String> = items.iter().map(|r| texture_key_of(r)).collect();
+    for l in 1..world.textures.len() as u32 {
+        let name = world.textures.name_of(l).to_string();
+        if !keys.contains(&name) && !items.contains(&name) {
+            items.push(name);
+        }
+    }
+    for l in 1..world.textures_data.len() as u32 {
+        let name = world.textures_data.name_of(l).to_string();
+        if !keys.contains(&name) && !items.contains(&name) {
+            items.push(name);
+        }
+    }
+    items.sort();
+    items
+}
+
+/// Слотовый пикер inline-материала (44d): ComboBox «(нет)» + текстуры
+/// проекта; выбор лениво грузит слой. true — слой изменён.
+fn inline_texture_slot_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    id_salt: egui::Id,
+    label: &str,
+    layer: &mut u32,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let names = texture_slot_items(world);
+        let selected = if *layer == 0 {
+            "нет".to_string()
+        } else if (*layer as usize) < world.textures.len() {
+            world.textures.name_of(*layer).to_string()
+        } else {
+            world
+                .textures_data
+                .name_of(*layer - world.textures.len() as u32)
+                .to_string()
+        };
+        egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(*layer == 0, "(нет)").clicked() {
+                    *layer = 0;
+                    changed = true;
+                }
+                for name in &names {
+                    // Выбранным помечается файловый ключ или слой с тем же именем.
+                    let is_current = *layer != 0
+                        && (world.textures.id_of(name) == Some(*layer)
+                            || world.textures_data.id_of(name) == Some(*layer));
+                    if ui.selectable_label(is_current, name).clicked() {
+                        // data-библиотека — если имя известно только там.
+                        let is_data = world.textures.id_of(name).is_none()
+                            && world.textures_data.id_of(name).is_some();
+                        let key = if name.starts_with("assets/")
+                            || name.starts_with("procedural:")
+                        {
+                            name.clone()
+                        } else {
+                            texture_key_of(name)
+                        };
+                        let new_layer = ensure_texture_layer(world, &key, is_data);
+                        if new_layer != 0 {
+                            *layer = new_layer;
+                            changed = true;
+                        }
+                    }
+                }
+            });
+    });
+    changed
+}
+
 fn material_pbr_rows_ui(
     ui: &mut egui::Ui,
     mat: &mut graphon_render::snapshot::MaterialSnapshot,
@@ -1808,7 +2037,21 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             if let Some(rel) = world.material_paths.get(&sm.material_asset).cloned() {
                 ui.horizontal(|ui| {
                     ui.label("Материал:");
-                    ui.label(&rel);
+                    let materials = [crate::content_browser::AssetKind::Material];
+                    match asset_pick_ui(ui, egui::Id::new(("surf_mat_pick", si)), &materials, Some(&rel)) {
+                        PickChange::Assign(p) => match world.load_material_asset(&p) {
+                            Ok(uid) => {
+                                session.assign_surface_material(world, idx, si, uid);
+                                removed = true;
+                            }
+                            Err(e) => log::warn!("материал «{p}»: {e}"),
+                        },
+                        PickChange::Clear => {
+                            session.assign_surface_material(world, idx, si, 0);
+                            removed = true;
+                        }
+                        PickChange::None => {}
+                    }
                     if ui
                         .small_button("Снять")
                         .on_hover_text("Вернуть материал объекта")
@@ -1819,12 +2062,45 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                     }
                 });
                 if let Some(mut working) = world.materials.get(&sm.material_asset).cloned() {
-                    if gmat_rows_ui(ui, &mut working) {
+                    let mut dirty = gmat_texture_rows_ui(ui, world, &mut working);
+                    dirty |= gmat_rows_ui(ui, &mut working);
+                    if dirty {
                         save_material_asset(world, session, &rel, working);
                     }
                 }
             }
         } else {
+            // Пикер материала (44a): назначить .gmat поверхности прямо из
+            // инспектора; ассетная ветка отрисуется со следующего кадра.
+            let mut assigned = false;
+            ui.horizontal(|ui| {
+                ui.label("Материал:");
+                let materials = [crate::content_browser::AssetKind::Material];
+                if let PickChange::Assign(p) =
+                    asset_pick_ui(ui, egui::Id::new(("surf_mat_pick", si)), &materials, None)
+                {
+                    match world.load_material_asset(&p) {
+                        Ok(uid) => {
+                            session.assign_surface_material(world, idx, si, uid);
+                            assigned = true;
+                        }
+                        Err(e) => log::warn!("материал «{p}»: {e}"),
+                    }
+                }
+            });
+            if assigned {
+                if let Some(slot) = world.instances.get(idx) {
+                    match slot.instance.surface_mats.get(&si) {
+                        Some(updated) => sm = updated.clone(),
+                        None => edits.surface = None,
+                    }
+                }
+                edits.dirty_surface = false;
+                if let Some((_, sm_slot)) = edits.surface.as_mut() {
+                    *sm_slot = sm;
+                }
+                return;
+            }
             let mut transparent = sm.transparent;
             if material_pbr_rows_ui(ui, &mut sm.material, &mut transparent) {
                 sm.transparent = transparent;
@@ -1916,7 +2192,29 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         if let Some(rel) = world.material_paths.get(&asset_uid).cloned() {
             ui.horizontal(|ui| {
                 ui.label("Материал:");
-                ui.label(&rel);
+                let materials = [crate::content_browser::AssetKind::Material];
+                match asset_pick_ui(ui, egui::Id::new("obj_mat_pick"), &materials, Some(&rel)) {
+                    PickChange::Assign(p) => match world.load_material_asset(&p) {
+                        Ok(uid) => {
+                            session.assign_material(world, idx, uid);
+                            // Материал перечитан из мира — обновим копию кадра.
+                            if let Some(slot) = world.instances.get(idx) {
+                                edits.mat = slot.instance.material;
+                            }
+                            edits.dirty_material = false;
+                        }
+                        Err(e) => log::warn!("материал «{p}»: {e}"),
+                    },
+                    PickChange::Clear => {
+                        session.assign_material(world, idx, 0);
+                        // Материал перечитан из мира — обновим копию кадра.
+                        if let Some(slot) = world.instances.get(idx) {
+                            edits.mat = slot.instance.material;
+                        }
+                        edits.dirty_material = false;
+                    }
+                    PickChange::None => {}
+                }
                 if ui
                     .small_button("Снять")
                     .on_hover_text("Вернуть inline-материал объекта")
@@ -1931,15 +2229,11 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 }
             });
             if let Some(mut working) = world.materials.get(&asset_uid).cloned() {
-                ui.label(format!(
-                    "Текстура: {}",
-                    working
-                        .texture
-                        .as_ref()
-                        .map(|t| t.path.as_str())
-                        .unwrap_or("нет")
-                ));
-                if gmat_rows_ui(ui, &mut working) {
+                // Слоты текстур (44d): правка пишет .gmat (все пользователи
+                // материала обновляются через перезагрузку ассета).
+                let mut dirty = gmat_texture_rows_ui(ui, world, &mut working);
+                dirty |= gmat_rows_ui(ui, &mut working);
+                if dirty {
                     save_material_asset(world, session, &rel, working);
                 }
             }
@@ -1962,18 +2256,67 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         }
         return;
     }
+    // Пикер материала (44a): назначить .gmat объекту прямо из инспектора;
+    // ассетная ветка отрисуется со следующего кадра.
+    let mut assigned = false;
+    ui.horizontal(|ui| {
+        ui.label("Материал:");
+        let materials = [crate::content_browser::AssetKind::Material];
+        if let PickChange::Assign(p) = asset_pick_ui(ui, egui::Id::new("obj_mat_pick"), &materials, None) {
+            match world.load_material_asset(&p) {
+                Ok(uid) => {
+                    session.assign_material(world, idx, uid);
+                    assigned = true;
+                }
+                Err(e) => log::warn!("материал «{p}»: {e}"),
+            }
+        }
+    });
+    if assigned {
+        return;
+    }
     if material_pbr_rows_ui(ui, &mut edits.mat, &mut edits.transparent) {
         edits.dirty_material = true;
     }
-    // Текстура пока только для чтения (путь задаётся в файле сцены).
-    ui.label(format!(
-        "Текстура: {}",
-        if edits.mat.texture == 0 {
-            "нет".to_string()
-        } else {
-            world.textures.name_of(edits.mat.texture).to_string()
-        }
-    ));
+    // Слоты текстур (44d): альбедо/emissive — цветная библиотека,
+    // normal/MR — линейная data; слой 0 — «нет». В файл сцены пишутся
+    // имена слоёв (author — name_of из своей библиотеки).
+    if inline_texture_slot_ui(
+        ui,
+        world,
+        egui::Id::new("obj_inline_albedo"),
+        "Текстура:",
+        &mut edits.mat.texture,
+    ) {
+        edits.dirty_material = true;
+    }
+    if inline_texture_slot_ui(
+        ui,
+        world,
+        egui::Id::new("obj_inline_normal"),
+        "Нормали:",
+        &mut edits.mat.texture_normal,
+    ) {
+        edits.dirty_material = true;
+    }
+    if inline_texture_slot_ui(
+        ui,
+        world,
+        egui::Id::new("obj_inline_mr"),
+        "Металл-шерох.:",
+        &mut edits.mat.texture_mr,
+    ) {
+        edits.dirty_material = true;
+    }
+    if inline_texture_slot_ui(
+        ui,
+        world,
+        egui::Id::new("obj_inline_emissive"),
+        "Emissive:",
+        &mut edits.mat.texture_emissive,
+    ) {
+        edits.dirty_material = true;
+    }
     // Значения материального набора (42d): оверрайд объекта поверх цепочки
     // .gsm; без оверрайда — дефолты layout'а «Мир → Кастомные параметры».
     if !world.custom_params.material.is_empty() {
@@ -1989,12 +2332,48 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             edits.dirty_material_params = true;
         }
     }
+    // Пикер графа (44a): выбор шейдера (.gsg/.gsm/.wgsl) из проекта —
+    // раньше только DnD на вьюпорт; статус назначенного — строкой ниже.
+    let mut graph_assigned = false;
+    ui.horizontal(|ui| {
+        ui.label("Граф:");
+        let shaders = [
+            crate::content_browser::AssetKind::ShaderGraph,
+            crate::content_browser::AssetKind::MaterialInstance,
+            crate::content_browser::AssetKind::ShaderCode,
+        ];
+        let current = if edits.mat.shader == 0 {
+            None
+        } else {
+            world.assets.path_of(edits.mat.shader).map(str::to_string)
+        };
+        match asset_pick_ui(ui, egui::Id::new("obj_shader_pick"), &shaders, current.as_deref()) {
+            PickChange::Assign(rel) => match world.load_shader_any(&rel) {
+                Ok(uid) => {
+                    session.assign_shader(world, idx, uid);
+                    graph_assigned = true;
+                }
+                Err(e) => log::warn!("шейдер «{rel}»: {e}"),
+            },
+            PickChange::Clear => {
+                session.assign_shader(world, idx, 0);
+                graph_assigned = true;
+            }
+            PickChange::None => {}
+        }
+    });
+    if graph_assigned {
+        // Материал перечитан из мира — обновим копию кадра.
+        if let Some(slot) = world.instances.get(idx) {
+            edits.mat = slot.instance.material;
+        }
+        edits.dirty_material = false;
+    }
     // Шейдер-граф (SG5): назначение драгом .gsg/.wgsl из браузера на
     // выделенный объект; здесь — статус и снятие. Открытие редактора — SG6.
     ui.horizontal(|ui| {
-        ui.label("Граф:");
         if edits.mat.shader == 0 {
-            ui.label("нет (DnD .gsg/.wgsl из браузера)");
+            ui.label("нет (пикер выше или DnD из браузера)");
         } else {
             let path = world
                 .assets
@@ -2067,15 +2446,23 @@ fn object_graph_params(world: &World, shader: u64) -> Vec<graphon_render::shader
 /// Параметры назначенного графа (SG9): виджеты поверх дефолтов ассета.
 /// Переопределённое помечено «•», кнопка сброса убирает оверрайд.
 /// Заголовок-секция рисует вызывающий (с гейтом по object_graph_params).
-fn sg_params_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits) {
+/// Шейдер передаёт вызывающий — разрешённый из назначенного .gmat или
+/// inline (44a): гейт заголовка и тело должны видеть один и тот же uid,
+/// иначе при .gmat заголовок есть, а строк нет.
+fn sg_params_section(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    edits: &mut ObjectEdits,
+    shader: u64,
+) {
     use graphon_render::shader_graph::SgParamValue;
-    let graph_params = object_graph_params(world, edits.mat.shader);
+    let graph_params = object_graph_params(world, shader);
     if graph_params.is_empty() {
         return;
     }
     // Фолбэк строки: у инстанса — мердж цепочки (SG17b), у обычного графа —
     // дефолты (пустая карта).
-    let fallbacks = world.effective_material(edits.mat.shader, &std::collections::BTreeMap::new()).1;
+    let fallbacks = world.effective_material(shader, &std::collections::BTreeMap::new()).1;
     let tex_names: Vec<String> = (0..world.textures.len() as u32)
         .map(|l| world.textures.name_of(l).to_string())
         .collect();

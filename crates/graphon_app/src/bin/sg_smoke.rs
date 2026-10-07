@@ -368,6 +368,77 @@ fn main() {
         assign(&mut world, "Дальний куб (восток)", &cyan);
         log::info!("материалы-ассеты: .gmat назначены дальним кубам");
     }
+    // Карты материала (44b): GRAPHON_SG_MAT=2 — .gmat с текстурами:
+    // альбедо (маджента/циан), MR, normal и emissive — PNG на лету.
+    // Альбедо/emissive едут цветным sRGB-массивом, MR/normal — линейным
+    // data-массивом (bgl_frame b6); params3 в 288-байтной записи.
+    if std::env::var("GRAPHON_SG_MAT").as_deref() == Ok("2") {
+        // 2×2 PNG сплошного цвета: nearest-ресайз библиотеки заливает слой
+        // целиком — цвет кластера предсказуем.
+        let write_map = |name: &str, rgba: [u8; 4]| -> String {
+            let path = std::env::temp_dir().join(format!("graphon_smoke_{name}.png"));
+            write_png(&path, &rgba.repeat(4), 2, 2, false);
+            path.to_string_lossy().replace('\\', "/")
+        };
+        // Файлы ассетов: load_material_asset грузит по ключу
+        // «assets/textures/…» относительно CWD — копируем в assets проекта.
+        let stage = |src: &str, name: &str| -> String {
+            let dir = std::path::Path::new("assets/textures");
+            std::fs::create_dir_all(dir).unwrap();
+            let dst = dir.join(format!("{name}.png"));
+            std::fs::copy(src, &dst).unwrap();
+            name.to_string()
+        };
+        let clean = |name: &str| {
+            let _ = std::fs::remove_file(format!("assets/textures/{name}.png"));
+            let _ = std::fs::remove_file(format!("assets/textures/{name}.png.meta"));
+        };
+        for n in ["smoke_alb_m", "smoke_alb_c", "smoke_mr", "smoke_nrm", "smoke_emi"] {
+            clean(n);
+        }
+        let alb_m = stage(
+            &write_map("smoke_alb_m", [230, 25, 230, 255]),
+            "smoke_alb_m",
+        );
+        let alb_c = stage(
+            &write_map("smoke_alb_c", [25, 230, 230, 255]),
+            "smoke_alb_c",
+        );
+        let mr = stage(&write_map("smoke_mr", [0, 255, 255, 255]), "smoke_mr");
+        let nrm = stage(&write_map("smoke_nrm", [128, 128, 255, 255]), "smoke_nrm");
+        let emi = stage(&write_map("smoke_emi", [0, 255, 0, 255]), "smoke_emi");
+        let write_gmat = |name: &str, alb: &str| -> String {
+            let mut mat = graphon_app::graphon_material::GraphonMaterial::new(name);
+            // Альбедо скаляра тёмный — свечение emissive-карты доминирует.
+            mat.albedo = [0.08, 0.08, 0.08];
+            mat.emissive = 6.0;
+            let ref_of = |p: String| graphon_app::scene::GesRef { uid: 0, path: p };
+            mat.texture = Some(ref_of(format!("textures/{alb}.png")));
+            mat.texture_normal = Some(ref_of(format!("textures/{nrm}.png")));
+            mat.texture_mr = Some(ref_of(format!("textures/{mr}.png")));
+            mat.texture_emissive = Some(ref_of(format!("textures/{emi}.png")));
+            let path = std::env::temp_dir().join(format!("graphon_smoke_{name}.gmat"));
+            std::fs::write(&path, mat.to_gmat_string().unwrap()).unwrap();
+            path.to_string_lossy().replace('\\', "/")
+        };
+        let magenta = write_gmat("маджента_карты", &alb_m);
+        let cyan = write_gmat("циан_карты", &alb_c);
+        let assign = |world: &mut World, cube: &str, rel: &str| {
+            let uid = world
+                .load_material_asset(rel)
+                .unwrap_or_else(|e| panic!("материал {rel}: {e}"));
+            for o in &mut world.instances {
+                if o.name == cube {
+                    o.instance.material_asset = uid;
+                }
+            }
+        };
+        assign(&mut world, "Дальний куб (запад)", &magenta);
+        assign(&mut world, "Дальний куб (восток)", &cyan);
+        log::info!(
+            "материалы-ассеты: .gmat с картами (albedo/MR/emissive/normal) назначены дальним кубам"
+        );
+    }
     if std::env::var("GRAPHON_SHADOWS").as_deref() == Ok("0") {
         world.shadows_enabled = false;
     }
@@ -534,6 +605,28 @@ fn main() {
             magenta > 30 && cyan > 30,
             "кластеров .gmat нет — материал-ассет не доехал до кадра"
         );
+    }
+    // 44b: карты — GRAPHON_SG_MAT=2 (Final): emissive-карта (зелёная) × 6
+    // зажигает дальние кубы — свечение = emissive-слой из material-массива;
+    // MR/normal едут data-массивом (b6) — паника валидации уронила бы кадр.
+    if std::env::var("GRAPHON_SG_MAT").as_deref() == Ok("2") {
+        let mut glow = 0usize;
+        for px in data.chunks_exact(4) {
+            let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+            if g - r.max(b) > 60 && g > 150 {
+                glow += 1;
+            }
+        }
+        log::info!("материал-ассет с картами: зелёного свечения {glow}");
+        assert!(
+            glow > 30,
+            "зеленого свечения нет — emissive-карта не доехала (material массив/params3)"
+        );
+        // Файлы ассетов смока больше не нужны (вместе с .meta от ensure_uid).
+        for n in ["smoke_alb_m", "smoke_alb_c", "smoke_mr", "smoke_nrm", "smoke_emi"] {
+            let _ = std::fs::remove_file(format!("assets/textures/{n}.png"));
+            let _ = std::fs::remove_file(format!("assets/textures/{n}.png.meta"));
+        }
     }
     // Байты базового кадра (встроенный свет) — эталон A/B SG21c.
     let base_frame = data.to_vec();

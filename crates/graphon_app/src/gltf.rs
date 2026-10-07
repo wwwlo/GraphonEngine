@@ -176,6 +176,11 @@ pub struct SurfaceMaterialInfo {
     pub has_material: bool,
     /// Базовая текстура: ключ в библиотеке мира («assets/…») + uid .meta.
     pub texture: Option<(String, u64)>,
+    /// Карты (44b): нормали / металл-шероховатость / emissive — тот же
+    /// формат (ключ + uid); извлекаются в отдельные файлы <base>_normal и пр.
+    pub texture_normal: Option<(String, u64)>,
+    pub texture_mr: Option<(String, u64)>,
+    pub texture_emissive: Option<(String, u64)>,
 }
 
 /// Материал меша из источника: верхнеуровневые поля — первый примитив
@@ -193,8 +198,12 @@ pub struct MeshMaterialInfo {
     /// У меша был материал в документе (без него — дефолт движка, не автора).
     pub has_material: bool,
     /// Базовая текстура: ключ в библиотеке мира («assets/…») + uid .meta.
-    /// У движка одна текстура на материал — normal/roughness-карты не читаются.
+    /// Карты normal/MR/emissive (44b) — в surface-записях.
     pub texture: Option<(String, u64)>,
+    /// Карты первого примитива (44b) — для спавна одномешевого материала.
+    pub texture_normal: Option<(String, u64)>,
+    pub texture_mr: Option<(String, u64)>,
+    pub texture_emissive: Option<(String, u64)>,
     /// Поверхности (41a): материал каждого примитива, в порядке примитивов.
     pub surfaces: Vec<SurfaceMaterialInfo>,
 }
@@ -209,8 +218,8 @@ fn primitive_material(
 ) -> SurfaceMaterialInfo {
     let mat = prim.material();
     let has_material = mat.index().is_some();
-    let (albedo, roughness, metalness, emissive, transparent, texture) = match mat.index() {
-        None => ([1.0, 1.0, 1.0], 1.0, 0.0, 0.0, false, None),
+    let (albedo, roughness, metalness, emissive, transparent, texture, texture_normal, texture_mr, texture_emissive) = match mat.index() {
+        None => ([1.0, 1.0, 1.0], 1.0, 0.0, 0.0, false, None, None, None, None),
         Some(_) => {
             let pbr = mat.pbr_metallic_roughness();
             let base = pbr.base_color_factor();
@@ -219,8 +228,19 @@ fn primitive_material(
                 !matches!(mat.alpha_mode(), gltf::material::AlphaMode::Opaque);
             let texture = pbr
                 .base_color_texture()
-                .and_then(|info| extract_base_color(&info, buffers, gltf_path, source_stem, mat.name()));
-            ([base[0], base[1], base[2]], pbr.roughness_factor(), pbr.metallic_factor(), emissive, transparent, texture)
+                .and_then(|info| extract_image_png(&info.texture().source(), buffers, gltf_path, source_stem, mat.name(), ""));
+            // Карты (44b): normal / metallicRoughness (G=rough, B=metal) /
+            // emissive — извлекаются рядом с альбедо с суффиксом роли.
+            let texture_normal = mat
+                .normal_texture()
+                .and_then(|nt| extract_image_png(&nt.texture().source(), buffers, gltf_path, source_stem, mat.name(), "_normal"));
+            let texture_mr = pbr
+                .metallic_roughness_texture()
+                .and_then(|info| extract_image_png(&info.texture().source(), buffers, gltf_path, source_stem, mat.name(), "_mr"));
+            let texture_emissive = mat
+                .emissive_texture()
+                .and_then(|info| extract_image_png(&info.texture().source(), buffers, gltf_path, source_stem, mat.name(), "_emissive"));
+            ([base[0], base[1], base[2]], pbr.roughness_factor(), pbr.metallic_factor(), emissive, transparent, texture, texture_normal, texture_mr, texture_emissive)
         }
     };
     SurfaceMaterialInfo {
@@ -235,6 +255,9 @@ fn primitive_material(
         transparent,
         has_material,
         texture,
+        texture_normal,
+        texture_mr,
+        texture_emissive,
     }
 }
 
@@ -272,24 +295,28 @@ pub fn mesh_materials(gltf_path: &Path, source_stem: &str) -> Vec<MeshMaterialIn
             transparent: first.transparent,
             has_material: first.has_material,
             texture: first.texture.clone(),
+            texture_normal: first.texture_normal.clone(),
+            texture_mr: first.texture_mr.clone(),
+            texture_emissive: first.texture_emissive.clone(),
             surfaces,
         });
     }
     out
 }
 
-/// Базовая текстура материала → (ключ «assets/…», uid). Встроенный PNG
-/// извлекается в assets/textures/<stem>/<материал>.png, внешний URI —
-/// резолвится рядом с файлом (для runtime-GLB в .runtimes соседей нет —
-/// пропускается).
-fn extract_base_color(
-    info: &gltf::texture::Info,
+/// Текстура материала → (ключ «assets/…», uid). Встроенный PNG извлекается
+/// в assets/textures/<stem>/<материал><суффикс>.png (файл пишется только
+/// если отсутствует — чтобы не будить вотчер; альбедо — без суффикса,
+/// карты 44b — _normal/_mr/_emissive), внешний URI резолвится рядом с
+/// файлом (для runtime-GLB в .runtimes соседей нет — пропускается).
+fn extract_image_png(
+    image: &gltf::image::Image,
     buffers: &[gltf::buffer::Data],
     gltf_path: &Path,
     source_stem: &str,
     material_name: Option<&str>,
+    suffix: &str,
 ) -> Option<(String, u64)> {
-    let image = info.texture().source();
     let png_bytes: Vec<u8> = match image.source() {
         gltf::image::Source::View { view, mime_type, .. } => {
             if !mime_type.contains("png") {
@@ -336,7 +363,7 @@ fn extract_base_color(
         .join("textures")
         .join(crate::gem_convert::sanitize_file_part(source_stem));
     std::fs::create_dir_all(&dir).ok()?;
-    let file = dir.join(format!("{base}.png"));
+    let file = dir.join(format!("{base}{suffix}.png"));
     if !file.is_file() {
         std::fs::write(&file, &png_bytes).ok()?;
     }

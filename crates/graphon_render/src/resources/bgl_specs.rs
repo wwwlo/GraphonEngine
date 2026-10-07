@@ -126,10 +126,23 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
+        // (rgba8unorm, без sRGB-декода); сэмплер общий с b3 (b4).
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
         // NB: теневой атлас (SG12) не здесь — лимит
         // max_sampled_textures_per_shader_stage (16) считается по
         // ЛЕЙАУТУ; +1 к bgl_frame ломает чужие пассы. Атлас живёт в
-        // bgl_geometry_sg (только у SG-вариантов).
+        // bgl_geometry_sg (только у SG-вариантов). b6 (44b) — в бюджете:
+        // 16 − 2 (b3+b6) − 1 (атлас SG-вариантов) = запас есть.
     ]
 }
 /// `bgl frame compute` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1382,7 +1395,7 @@ mod tests {
     /// Снапшот состава: (лейаут, число входов). Любое расхождение —
     /// сознательная правка биндингов, а не случайность.
     const EXPECTED_COUNTS: &[(&str, usize)] = &[
-        ("bgl_frame", 6),
+        ("bgl_frame", 7),
         ("bgl_frame_compute", 3),
         ("bgl_geometry", 3),
         ("bgl_geometry_sg", 8),
@@ -1439,7 +1452,8 @@ mod tests {
 
     /// SG12: лимит max_sampled_textures_per_shader_stage считается по
     /// ЛЕЙАУТУ пайплайна — текстуры фрагментной стадии в bgl_frame
-    /// фиксированы (материальный массив; атлас живёт в bgl_geometry_sg).
+    /// фиксированы (материальный массив + data-массив карт 44b; атлас
+    /// живёт в bgl_geometry_sg).
     #[test]
     fn frame_fragment_textures_pinned() {
         let entries = bgl_frame_entries();
@@ -1450,7 +1464,7 @@ mod tests {
                     && matches!(e.ty, BindingType::Texture { .. })
             })
             .collect();
-        assert_eq!(textures.len(), 1, "bgl_frame: лишняя текстура во фрагменте");
+        assert_eq!(textures.len(), 2, "bgl_frame: material + data (44b)");
         let e = &entries[3];
         assert!(
             matches!(
@@ -1462,6 +1476,18 @@ mod tests {
                 }
             ),
             "bgl_frame@3: материальный массив слоёв изменился"
+        );
+        let d = &entries[6];
+        assert!(
+            matches!(
+                d.ty,
+                BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                }
+            ),
+            "bgl_frame@6: data-массив карт (44b) изменился"
         );
         assert_eq!(
             entries[4].ty,

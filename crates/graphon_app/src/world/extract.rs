@@ -426,6 +426,7 @@ impl World {
             reset_history,
             meshes: self.meshes.clone(),
             textures: self.textures.clone(),
+            textures_data: self.textures_data.clone(),
             camera: CameraSnapshot {
                 position,
                 view,

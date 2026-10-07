@@ -68,6 +68,20 @@ impl World {
             }
         }
         let textures = Arc::new(textures);
+        // Data-библиотека карт (44b): normal/MR загружаются БЕЗ sRGB-декода
+        // (GPU-формат линейный) — сэмплы данных, не цвета. Слой 0 — белый
+        // нейтральный (нормаль +Y → гладкая поверхность без карты).
+        let mut textures_data = TextureLibrary::with_white_layer();
+        for tex_ref in scene.data_texture_refs() {
+            match crate::gltf::load_png_rgba(tex_ref) {
+                Ok((rgba, w, h)) => {
+                    log::info!("карта «{tex_ref}»: {w}×{h} → data-слой {}", textures_data.len());
+                    textures_data.push(tex_ref.to_string(), &rgba, w, h);
+                }
+                Err(e) => log::warn!("{e} — материал останется без карты"),
+            }
+        }
+        let textures_data = Arc::new(textures_data);
         // Библиотека звука (этап 11b): процедурные тоны всегда (демо живёт
         // на свежей выгрузке) + WAV из сцены; неудачный файл — warn.
         let mut audio_buffers = graphon_audio::tone::procedural_library();
@@ -109,7 +123,7 @@ impl World {
         // библиотеке локальная (запекание в вершины убрано из конверсии),
         // авторская расстановка компонуется в трансформ объекта. Префабы
         // не компонуют — у них авторские локали уже в нодах .gesp.
-        let mut instance_tuples = scene.to_instances(&library, &textures);
+        let mut instance_tuples = scene.to_instances(&library, &textures, &textures_data);
         for (entry, o) in instance_tuples.iter_mut().zip(&scene.objects) {
             if !o.mesh.starts_with("file:") {
                 continue;
@@ -158,6 +172,7 @@ impl World {
             asset_db: crate::asset_db::AssetDatabase::default(),
             meshes: Arc::new(library),
             textures,
+            textures_data,
             audio_buffers,
             groups: scene
                 .groups

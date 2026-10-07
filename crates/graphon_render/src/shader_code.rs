@@ -192,6 +192,8 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
                 (0, 3, Slot::Tex2dArray),
                 (0, 4, Slot::Sampler),
                 (0, 5, Slot::Uniform(Some(crate::resources::POST_PARAMS_SIZE))),
+                // Data-массив карт (44b): normal/MR, bgl_frame b6.
+                (0, 6, Slot::Tex2dArray),
             ]
         } else {
             vec![

@@ -93,6 +93,14 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
+            // Карты материала (44b) — тоже ссылки на PNG-ассеты.
+            for slot in [&mat.texture_normal, &mat.texture_mr, &mat.texture_emissive] {
+                if let Some(t) = slot {
+                    if let Some(asset) = asset_rel_from_key(&t.path) {
+                        uses.push(asset);
+                    }
+                }
+            }
             uses.sort();
             uses.dedup();
             uses.retain(|a| a != &rel);

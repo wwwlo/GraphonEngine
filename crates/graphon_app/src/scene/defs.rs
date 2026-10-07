@@ -216,6 +216,11 @@ pub struct SceneMaterial {
     /// Ключ альбедо-текстуры в библиотеке ("assets/textures/x.png");
     /// None — без текстуры.
     pub texture: Option<String>,
+    /// Карты материала (44b): нормали и металл-шероховатость — ключи
+    /// ЛИНЕЙНОЙ data-библиотеки, emissive — цветной; None — карты нет.
+    pub texture_normal: Option<String>,
+    pub texture_mr: Option<String>,
+    pub texture_emissive: Option<String>,
     /// Шейдер-граф (SG5): путь .gsg относительно корня ассетов; None —
     /// дефолтная поверхность.
     pub shader: Option<String>,
@@ -245,6 +250,9 @@ impl Default for SceneMaterial {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
             shader: None,
             material: None,
             sg_params: BTreeMap::new(),
@@ -772,6 +780,14 @@ pub struct GesMaterial {
     pub ior: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<GesRef>,
+    /// Карты материала (44b): нормали / металл-шероховатость (G=rough,
+    /// B=metal) / emissive; отсутствуют — не пишутся.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_normal: Option<GesRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_mr: Option<GesRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_emissive: Option<GesRef>,
     /// Шейдер-граф (SG5): uid-ссылка на .gsg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shader: Option<GesRef>,
@@ -1197,6 +1213,9 @@ impl Default for GesMaterial {
             transmission: 0.0,
             ior: 1.5,
             texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
             shader: None,
             material: None,
             sg_params: BTreeMap::new(),

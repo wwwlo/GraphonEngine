@@ -399,13 +399,18 @@ fn pbr_bucket_key(m: &crate::snapshot::MaterialSnapshot) -> u64 {
     feed(&mut h, m.transmission);
     feed(&mut h, m.ior);
     feed(&mut h, m.texture as f32);
+    // Слоты карт (44b): разные карты — разные дро-бакеты.
+    feed(&mut h, m.texture_normal as f32);
+    feed(&mut h, m.texture_mr as f32);
+    feed(&mut h, m.texture_emissive as f32);
     h
 }
 
-/// Запись инстанса в storage-буфер (256 байт, зеркалит Object в cull/mesh
-/// шейдерах): model, normal_mat, prev_model, albedo, params, bounds, info.
-/// Границы — из библиотеки мешей (этап 7): сфера границ вокруг ЛОКАЛЬНОГО
-/// центра описывающей сферы меша, радиус × максимальный масштаб модели.
+/// Запись инстанса в storage-буфер (288 байт, зеркалит Object в cull/mesh
+/// шейдерах): model, normal_mat, prev_model, albedo, params, params2,
+/// bounds, info, params3. Границы — из библиотеки мешей (этап 7): сфера
+/// границ вокруг ЛОКАЛЬНОГО центра описывающей сферы меша, радиус ×
+/// максимальный масштаб модели.
 fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> Vec<f32> {
     let mut normal = instance.model.inverse().transpose();
     if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
@@ -422,7 +427,7 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
     let center4 = *m * local_center.extend(1.0);
     let center = center4.truncate();
     let radius = asset.bounds_radius * scale * 1.05;
-    let mut u = Vec::with_capacity(64);
+    let mut u = Vec::with_capacity(72);
     u.extend_from_slice(&m.to_cols_array());
     u.extend_from_slice(&normal.to_cols_array());
     u.extend_from_slice(&instance.prev_model.to_cols_array());
@@ -456,6 +461,14 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
         instance.skin_base as f32,
         if instance.transparent { 1.0 } else { 0.0 },
         instance.material.texture as f32,
+    ]);
+    // Слои карт (44b): normal/MR — data-массив (линейный), emissive —
+    // material-массив (sRGB). Ноль = карты нет.
+    u.extend_from_slice(&[
+        instance.material.texture_normal as f32,
+        instance.material.texture_mr as f32,
+        instance.material.texture_emissive as f32,
+        0.0,
     ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
@@ -930,6 +943,9 @@ impl Renderer {
             time_s: 0.0,
             meshes: std::sync::Arc::new(lib),
             textures: textures.clone(),
+            // Превью-шар текстуры не сэмплит (дефолтный белый слой) —
+            // data-библиотека не нужна, пустая белая.
+            textures_data: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             camera: CameraSnapshot {
                 position: eye,
                 view,
@@ -1345,7 +1361,7 @@ impl Renderer {
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
         // Текстурные слои — так же (этап 7b).
         self.resources.ensure_meshes(device, &snapshot.meshes);
-        self.resources.ensure_textures(device, queue, &snapshot.textures);
+        self.resources.ensure_textures(device, queue, &snapshot.textures, &snapshot.textures_data);
 
         // Кластерные битмаски света (фаза 3, приём Bevy).
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
@@ -1995,6 +2011,7 @@ mod pt_scene_tests {
             custom_params: Default::default(),
             meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
             textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
+            textures_data: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             camera: CameraSnapshot {
                 position: Vec3::ZERO,
                 view: Mat4::IDENTITY,
