@@ -1123,6 +1123,19 @@ fn browser_body_ui(
                     }
                 }
             });
+            // Пустое место под тайлами (ПКМ не по ассету/папке) — как у строк
+            // дерева: «Создать папку» в показанной директории. Виртуальные
+            // режимы (поиск, «Встроенные», «Избранное») дисковой папки
+            // не имеют — меню не получают.
+            if !search_active && cwd != BUILTIN_REL && cwd != FAVORITES_REL {
+                let bg = ui.allocate_response(ui.available_size(), Sense::click());
+                bg.context_menu(|ui| {
+                    if ui.button("Создать папку").clicked() {
+                        new_folder(session, &cwd);
+                        ui.close();
+                    }
+                });
+            }
         });
     });
 }
