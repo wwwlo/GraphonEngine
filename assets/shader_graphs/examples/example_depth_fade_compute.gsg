@@ -1,0 +1,338 @@
+version: 2
+kind: free
+name: example_depth_fade_compute
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 40.0
+  kind: swizzle
+  mask: x
+  defaults:
+    v: gid
+- id: 2
+  pos:
+  - 40.0
+  - 160.0
+  kind: free-global
+  path: g_depth
+  ty: texture_depth_2d
+- id: 3
+  pos:
+  - 240.0
+  - 40.0
+  kind: free-call
+  name: textureDimensions
+  args: 1
+- id: 4
+  pos:
+  - 440.0
+  - 40.0
+  kind: swizzle
+  mask: x
+- id: 5
+  pos:
+  - 640.0
+  - 40.0
+  kind: compare
+  op: greater-equal
+- id: 6
+  pos:
+  - 840.0
+  - 40.0
+  kind: not
+- id: 7
+  pos:
+  - 40.0
+  - 280.0
+  kind: swizzle
+  mask: y
+  defaults:
+    v: gid
+- id: 8
+  pos:
+  - 440.0
+  - 160.0
+  kind: swizzle
+  mask: y
+- id: 9
+  pos:
+  - 640.0
+  - 160.0
+  kind: compare
+  op: greater-equal
+- id: 10
+  pos:
+  - 1040.0
+  - 40.0
+  kind: not
+- id: 11
+  pos:
+  - 1040.0
+  - 160.0
+  kind: select
+  defaults:
+    a: 'true'
+- id: 12
+  pos:
+  - 40.0
+  - 400.0
+  kind: free-global
+  path: g_depth
+  ty: texture_depth_2d
+- id: 13
+  pos:
+  - 40.0
+  - 520.0
+  kind: swizzle
+  mask: xy
+  defaults:
+    v: gid
+- id: 14
+  pos:
+  - 240.0
+  - 160.0
+  kind: cast
+  ty: vec2<i32>
+- id: 15
+  pos:
+  - 440.0
+  - 280.0
+  kind: free-call
+  name: textureLoad
+  args: 3
+  defaults:
+    a2: 0i
+- id: 16
+  pos:
+  - 640.0
+  - 280.0
+  kind: free-call
+  name: linear_depth
+  args: 1
+- id: 17
+  pos:
+  - 40.0
+  - 640.0
+  kind: swizzle
+  mask: xy
+  defaults:
+    v: gid
+- id: 18
+  pos:
+  - 240.0
+  - 280.0
+  kind: cast
+  ty: vec2<i32>
+- id: 19
+  pos:
+  - 840.0
+  - 160.0
+  kind: smooth-step
+  defaults:
+    edge0: '6.0'
+    edge1: '40.0'
+- id: 20
+  pos:
+  - 1040.0
+  - 280.0
+  kind: lerp
+  defaults:
+    a: '1.0'
+    b: '0.3'
+- id: 21
+  pos:
+  - 1240.0
+  - 40.0
+  kind: combine-vec3
+- id: 22
+  pos:
+  - 1440.0
+  - 40.0
+  kind: swizzle
+  mask: x
+- id: 23
+  pos:
+  - 1440.0
+  - 160.0
+  kind: swizzle
+  mask: y
+- id: 24
+  pos:
+  - 1440.0
+  - 280.0
+  kind: swizzle
+  mask: z
+- id: 25
+  pos:
+  - 1640.0
+  - 40.0
+  kind: combine-vec4
+  defaults:
+    w: '1.0'
+- id: 26
+  pos:
+  - 1840.0
+  - 40.0
+  kind: free-store
+  path: chain_out
+  texture: true
+edges:
+- from_node: 2
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 4
+  to_port: 0
+- from_node: 1
+  from_port: 0
+  to_node: 5
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 5
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 6
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 8
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 9
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 9
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 11
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 11
+  to_port: 2
+- from_node: 13
+  from_port: 0
+  to_node: 14
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 15
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 15
+  to_port: 1
+- from_node: 15
+  from_port: 0
+  to_node: 16
+  to_port: 0
+- from_node: 17
+  from_port: 0
+  to_node: 18
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 19
+  to_port: 2
+- from_node: 19
+  from_port: 0
+  to_node: 20
+  to_port: 2
+- from_node: 20
+  from_port: 0
+  to_node: 21
+  to_port: 0
+- from_node: 20
+  from_port: 0
+  to_node: 21
+  to_port: 1
+- from_node: 20
+  from_port: 0
+  to_node: 21
+  to_port: 2
+- from_node: 21
+  from_port: 0
+  to_node: 22
+  to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 24
+  to_port: 0
+- from_node: 22
+  from_port: 0
+  to_node: 25
+  to_port: 0
+- from_node: 23
+  from_port: 0
+  to_node: 25
+  to_port: 1
+- from_node: 24
+  from_port: 0
+  to_node: 25
+  to_port: 2
+- from_node: 18
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 25
+  from_port: 0
+  to_node: 26
+  to_port: 1
+resources:
+- name: g_depth
+  class: depth-texture
+  ty: texture_depth_2d
+  group: 1
+  binding: 0
+  min_size: 0
+- name: g_normal_rough
+  class: sampled-texture
+  ty: texture_2d<f32>
+  group: 1
+  binding: 1
+  min_size: 0
+- name: g_depth_pyramid
+  class: sampled-texture
+  ty: texture_2d<f32>
+  group: 1
+  binding: 2
+  min_size: 0
+- name: chain_in
+  class: sampled-texture
+  ty: texture_2d<f32>
+  group: 1
+  binding: 3
+  min_size: 0
+- name: chain_out
+  class: storage-texture
+  ty: texture_storage_2d<rgba8unorm, write>
+  group: 1
+  binding: 4
+  min_size: 0
+entry: cs_main
+imports:
+- common.wgsl
+entry_workgroup:
+- 8
+- 8
+- 1
+entry_args:
+- attr: '@builtin(global_invocation_id)'
+  name: gid
+  ty: vec3u

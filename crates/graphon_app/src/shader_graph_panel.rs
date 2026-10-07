@@ -1707,6 +1707,68 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
 mod smoke_layout {
     use super::*;
 
+    /// Страж падения браузера (регресс SG21e): двойной клик по
+    /// examples/example_depth_fade_compute.gsg вешал движок — рендер ноды
+    /// FreeStore звал kind.title() и попадал в unreachable!() статики.
+    /// Открытие примера в теле панели обязано проходить без паники.
+    #[test]
+    fn free_example_opens_in_panel() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/examples/example_depth_fade_compute.gsg"
+        ))
+        .expect("пример из examples на месте");
+        let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("пример читается");
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "examples/example_depth_fade_compute.gsg");
+        session.shader_panel.details_open = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        // Кадр обязан содержать заголовки свободных нод (рендер дошёл до
+        // snarl, а не упал на первой же ноде).
+        let texts: Vec<&str> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Запись chain_out")),
+            "заголовок FreeStore не в кадре: {texts:?}"
+        );
+    }
+
     /// Страж раскладки колонки «Детали» (регресс: ScrollArea внутри
     /// horizontal_top наследует горизонтальную раскладку — весь столбец
     /// ложится в одну строку, поймано смоуком). Позиции текстов кадра.

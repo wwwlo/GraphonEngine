@@ -1131,6 +1131,9 @@ impl SgNodeKind {
         if let SgNodeKind::FreeAccess { path } = self {
             return Cow::Owned(format!("Доступ {path}"));
         }
+        if let SgNodeKind::FreeStore { path, .. } = self {
+            return Cow::Owned(format!("Запись {path}"));
+        }
         Cow::Borrowed(match self {
             SgNodeKind::Uv => "UV",
             SgNodeKind::WorldPos => "Позиция (мир)",
@@ -1262,7 +1265,12 @@ impl SgNodeKind {
             SgNodeKind::ComputeOutput => "Compute (выход)",
             SgNodeKind::VertexOutput => "Вершина (выход)",
             SgNodeKind::FunctionOutput { .. } => "Функция (выход)",
-            _ => unreachable!("title: динамические заголовки Function* обработаны выше"),
+            // Свободные графы (SG20a/SG21d): выход и запись приходят из
+            // импорта .wgsl — заголовок обязателен, падение UI на подписи
+            // недопустимо (незаполненный вид — отладочный Debug).
+            SgNodeKind::FreeOutput { .. } => "Свободный (выход)",
+            // Незаполненный вид ноды — отладочная подпись, не падение UI.
+            other => return Cow::Owned(format!("{other:?}")),
         })
     }
 
@@ -8614,5 +8622,34 @@ mod tests {
         let mut other = g.clone();
         other.nodes[0].kind = SgNodeKind::MaterialParameters { params: Vec::new() };
         assert_ne!(g.structure_key(), other.structure_key());
+    }
+
+    /// Страж падения браузера (регресс SG21e): открытие
+    /// examples/example_depth_fade_compute.gsg вешало движок — заголовок
+    /// ноды FreeStore попадал в `unreachable!()` статики title() (динамические
+    /// ранние возвраты покрывали не все свободные виды). Заголовок, порты и
+    /// выходы обязаны вычисляться для КАЖДОЙ ноды любого ассета examples.
+    #[test]
+    fn titles_and_ports_render_for_examples() {
+        const COMPUTE: &str = include_str!(
+            "../../../assets/shader_graphs/examples/example_depth_fade_compute.gsg"
+        );
+        let g = ShaderGraph::from_gsg_str(COMPUTE).expect("пример читается");
+        assert!(g
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::FreeStore { .. })));
+        for n in &g.nodes {
+            let t = n.kind.title();
+            assert!(!t.is_empty(), "пустой заголовок: {:?}", n.kind);
+            assert!(
+                !t.starts_with("Free"),
+                "отладочный заголовок вместо человеческого: {t}"
+            );
+            let _ = n.kind.inputs().len();
+            for p in 0..n.kind.outputs().len() as u32 {
+                let _ = n.kind.outputs()[p as usize];
+            }
+        }
     }
 }
