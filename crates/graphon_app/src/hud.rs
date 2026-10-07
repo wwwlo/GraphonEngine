@@ -66,6 +66,27 @@ pub fn draw(ctx: &Context, world: &World) {
                     TEXT,
                 );
             }
+
+            // Патроны (этап 46): внизу справа — «магазин / запас». Пишет
+            // нода Weapon сущности с тегом «player»; без оружия — пусто.
+            if let Some((mag, reserve)) = world.play_ammo_display {
+                p.text(
+                    pos2(screen.right() - 16.0, screen.bottom() - 40.0),
+                    egui::Align2::RIGHT_BOTTOM,
+                    format!("{} / {}", mag, reserve),
+                    egui::FontId::proportional(22.0),
+                    if mag <= 0.0 { HP_LOW } else { TEXT },
+                );
+                if mag <= 0.0 {
+                    p.text(
+                        pos2(screen.right() - 16.0, screen.bottom() - 64.0),
+                        egui::Align2::RIGHT_BOTTOM,
+                        "R — перезарядить",
+                        egui::FontId::proportional(13.0),
+                        TEXT,
+                    );
+                }
+            }
         });
 }
 

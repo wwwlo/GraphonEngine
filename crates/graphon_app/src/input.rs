@@ -18,15 +18,18 @@ pub enum GameAction {
     Crouch,
     Interact,
     Fire,
+    /// Перезарядить оружие (этап 46): нода «Перезарядить» скриптов.
+    Reload,
 }
 
 /// Все действия одним массивом (обход EnumSet-зависимостей).
-pub const ALL_ACTIONS: [GameAction; 5] = [
+pub const ALL_ACTIONS: [GameAction; 6] = [
     GameAction::Jump,
     GameAction::Sprint,
     GameAction::Crouch,
     GameAction::Interact,
     GameAction::Fire,
+    GameAction::Reload,
 ];
 
 /// Снимок ввода за кадр. Оси нормированы в −1..1 (ходьба — W/S и A/D),
@@ -74,6 +77,7 @@ impl InputState {
             KeyCode::ShiftLeft | KeyCode::ShiftRight => Some(GameAction::Sprint),
             KeyCode::ControlLeft | KeyCode::ControlRight => Some(GameAction::Crouch),
             KeyCode::KeyE => Some(GameAction::Interact),
+            KeyCode::KeyR => Some(GameAction::Reload),
             _ => None,
         }
     }

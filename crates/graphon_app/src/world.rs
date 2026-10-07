@@ -778,6 +778,16 @@ pub struct World {
     /// Очередь деспавна (этап 45): умершие сущности удаляются В КОНЦЕ тика
     /// скриптов — их собственный OnDeath и хвосты веток доживают кадр.
     pub(crate) play_dead: Vec<u64>,
+    /// FX-объекты (этап 46): трейсеры/вспышки — id → игровое время смерти.
+    /// Тикаются в update, в снимок Play не входят (спавн вне undo).
+    pub(crate) play_fx: Vec<(u64, f32)>,
+    /// Патроны для HUD (этап 46): (в магазине, запас) — пишет нода Weapon
+    /// последнего выстрела/перезарядки тегированного «player». None —
+    /// оружия в кадре не было.
+    pub play_ammo_display: Option<(f32, f32)>,
+    /// Запечённые оффсеты viewmodel (этап 46): id → локальный трансформ,
+    /// снятый в start_play. Каждый кадр Play: мир = базис камеры × оффсет.
+    pub(crate) viewmodel_offset: std::collections::HashMap<u64, Mat4>,
     /// Состояние игровой камеры (валидно при `playing`).
     pub play_cam: PlayCamera,
     /// Ручной взгляд в Play: после первой дельты мыши скриптовые камеры
@@ -984,6 +994,47 @@ pub(crate) fn stain(
 ) -> DecalSnapshot {
     let model = Mat4::from_translation(center) * Mat4::from_scale(vec3(diameter, 0.08, diameter));
     DecalSnapshot { model, inv_model: model.inverse(), color, alpha, roughness }
+}
+
+/// Направление с конусным разбросом (этап 46): отклонение от `dir` на угол
+/// до `spread_deg` в псевдослучайной (детерминированной по времени) стороне.
+pub(crate) fn spread_dir(dir: Vec3, spread_deg: f32, time: f32) -> Vec3 {
+    let spread = spread_deg.to_radians();
+    if spread <= 0.0 {
+        return dir;
+    }
+    // Детерминированный джиттер из времени (как Rng::unit — без состояния).
+    let a = frac((time * 7919.0).sin() * 43758.5453) * std::f32::consts::TAU;
+    let r = frac((time * 104729.0).sin() * 24634.1234);
+    let off = r * spread;
+    let right = Vec3::Y.cross(dir).normalize_or_zero();
+    let up = dir.cross(right);
+    dir + (right * a.cos() + up * a.sin()) * off.tan()
+}
+
+fn frac(x: f32) -> f32 {
+    x - x.floor()
+}
+
+/// TRS отрезка (этап 46): тонкий бокс от `from` до `to` (фронт −Z —
+/// конвенция look_at), толщина — поперечный масштаб. Трейсеры выстрелов.
+pub(crate) fn segment_trs(from: Vec3, to: Vec3, thickness: f32) -> Mat4 {
+    let d = to - from;
+    let len = d.length();
+    if len < 1e-4 {
+        return Mat4::from_translation(from);
+    }
+    let dir = d / len;
+    let z = -dir;
+    let hint = if z.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
+    let x = hint.cross(z).normalize_or_zero();
+    let y = z.cross(x);
+    Mat4::from_cols(
+        (x * thickness).extend(0.0),
+        (y * thickness).extend(0.0),
+        (z * len).extend(0.0),
+        from.extend(1.0),
+    )
 }
 
 /// Детерминированный LCG — зависимости не нужны.

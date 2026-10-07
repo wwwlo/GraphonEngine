@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(player.tags, vec!["player".to_string()]);
         assert_eq!(player.health, Some(100.0));
         let barrel = scene.objects.iter().find(|o| o.name == "Ствол").unwrap();
-        assert_eq!(barrel.tags, vec!["player".to_string()]);
+        assert_eq!(barrel.tags, vec!["player".to_string(), "viewmodel".to_string()], "ствол — оружие в руках");
         assert_eq!(
             barrel.behavior_graph.as_deref(),
             Some("assets/behaviors/shoot.geb"),

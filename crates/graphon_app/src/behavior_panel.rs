@@ -540,6 +540,7 @@ fn action_label(a: GameAction) -> &'static str {
         GameAction::Crouch => "присед",
         GameAction::Interact => "E",
         GameAction::Fire => "огонь",
+        GameAction::Reload => "перезарядка",
     }
 }
 

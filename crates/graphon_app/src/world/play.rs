@@ -179,6 +179,32 @@ impl World {
         // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
         // каждый кадр (prev детей честно считается от prev родителя).
         self.recompute_hierarchy();
+
+        // Viewmodel (этап 46): мир = базис игровой камеры × запечённый
+        // оффсет — оружие «в руках» следует за взглядом каждый кадр,
+        // поверх иерархии (клиппинг в стены — осознанный компромисс).
+        if self.playing && !self.viewmodel_offset.is_empty() {
+            let basis = camera_basis(self.play_cam.pos, self.play_cam.yaw, self.play_cam.pitch);
+            for (id, offset) in &self.viewmodel_offset {
+                let Some(o) = self.instances.iter_mut().find(|o| o.id == *id) else { continue };
+                let m = basis * *offset;
+                o.instance.prev_transform = o.instance.transform;
+                o.local = m;
+                o.instance.transform = m;
+            }
+        }
+
+        // FX (этап 46): истёкшие трейсеры/вспышки — вон (после тика
+        // скриптов: нода Weapon спавнит трейсер своим временем).
+        if self.playing && !self.play_fx.is_empty() {
+            let t = self.play_time_s;
+            let expired: Vec<u64> =
+                self.play_fx.iter().filter(|(_, dead)| *dead <= t).map(|(id, _)| *id).collect();
+            self.play_fx.retain(|(_, dead)| *dead > t);
+            for id in expired {
+                self.remove_gameplay_object(id);
+            }
+        }
         // Write-through позы Play в активную камеру-сущность (35b, как в
         // Unity/Unigine: поведение двигает ноду камеры — она видна в
         // аутлайнере/иконках во время Play). Stop откатит снимком: cameras
@@ -268,6 +294,21 @@ impl World {
         self.recompute_hierarchy();
         self.touch();
         id
+    }
+
+    /// Спавн FX-объекта (этап 46): трейсер/вспышка — светящийся меш,
+    /// деспавнится сам по истечении lifetime (сек игрового времени).
+    /// Вне Play — no-op (FX живут только в игре). Возвращает id или None.
+    pub fn spawn_fx_object(&mut self, name: &str, mesh: &str, transform: Mat4, lifetime: f32) -> Option<u64> {
+        if !self.playing {
+            return None;
+        }
+        let id = self.spawn_gameplay_object(name, mesh, transform, None);
+        let obj = self.instances.iter_mut().find(|o| o.id == id)?;
+        obj.instance.material.emissive_intensity = 3.0;
+        obj.instance.cast_shadows = false;
+        self.play_fx.push((id, self.play_time_s + lifetime.max(0.0)));
+        Some(id)
     }
 
     /// Позиция тела физики Play (панель/тесты). None — вне Play / нет тела.
@@ -376,6 +417,16 @@ impl World {
             .filter_map(|o| o.health.map(|hp| (o.id, (hp.max(0.0), hp.max(0.0)))))
             .collect();
         self.play_kills = 0;
+        self.play_fx.clear();
+        self.play_ammo_display = None;
+        // Viewmodel (этап 46): оффсеты снимаются ДО старта — авторский local
+        // будет перезаписан базисом камеры каждый кадр Play.
+        self.viewmodel_offset = self
+            .instances
+            .iter()
+            .filter(|o| o.tags.iter().any(|t| t == "viewmodel"))
+            .map(|o| (o.id, o.local))
+            .collect();
         // Физический мир (этап 22): тела только у корневых объектов —
         // физика дочерних (иерархия) не поддержана, warn.
         let mut phys = graphon_physics::PhysicsWorld::new(self.physics_gravity);
@@ -499,6 +550,9 @@ impl World {
         // Боевой слой (этап 45): HP-пул и счётчик — рантайм Play.
         self.play_hp.clear();
         self.play_dead.clear();
+        self.play_fx.clear();
+        self.play_ammo_display = None;
+        self.viewmodel_offset.clear();
         self.play_kills = 0;
         // Звук поведений (37b): лупы гасятся исчезновением из кадра,
         // несыгранные one-shot более не актуальны.

@@ -102,15 +102,31 @@ pub struct BgPort {
     pub default: Option<BgValue>,
 }
 
-const EXEC_IN: BgPort = BgPort { name: "пуск", ty: BgType::Exec, default: None };
-const EXEC_NEXT: BgPort = BgPort { name: "далее", ty: BgType::Exec, default: None };
+const EXEC_IN: BgPort = BgPort {
+    name: "пуск",
+    ty: BgType::Exec,
+    default: None,
+};
+const EXEC_NEXT: BgPort = BgPort {
+    name: "далее",
+    ty: BgType::Exec,
+    default: None,
+};
 
 const fn data_in(name: &'static str, default: BgValue) -> BgPort {
-    BgPort { name, ty: default.ty(), default: Some(default) }
+    BgPort {
+        name,
+        ty: default.ty(),
+        default: Some(default),
+    }
 }
 
 const fn data_out(name: &'static str, ty: BgType) -> BgPort {
-    BgPort { name, ty, default: None }
+    BgPort {
+        name,
+        ty,
+        default: None,
+    }
 }
 
 /// Операция сравнения ([`BgNodeKind::Compare`]).
@@ -145,7 +161,9 @@ pub enum BgNodeKind {
     OnDeath,
     /// Сработало анимационное событие шины (этап 31c). Параметр — индекс
     /// клипа (u32::MAX — любой); фильтр по слою — Branch на выходах позже.
-    OnAnimEvent { clip: u32 },
+    OnAnimEvent {
+        clip: u32,
+    },
 
     // ── Поток ──
     /// Развилка: cond → выход «да»/«нет».
@@ -153,7 +171,9 @@ pub enum BgNodeKind {
     /// Последовательность: оба выхода по очереди.
     Sequence,
     /// Задержка (latent): продолжение через `seconds` игрового времени.
-    Delay { seconds: f32 },
+    Delay {
+        seconds: f32,
+    },
 
     // ── Действия (exec-вход «пуск», exec-выход «далее») ──
     /// Сдвиг сущности в мире (дельта к текущей позиции).
@@ -170,21 +190,32 @@ pub enum BgNodeKind {
     /// Сдвиг персонажа физикой (34c): капсула (radius, half-height —
     /// параметры ноды) скользит по геометрии; grounded читает IsGrounded.
     /// Сдвиг применяется только своей сущности.
-    MoveCharacter { radius: f32, half_height: f32 },
+    MoveCharacter {
+        radius: f32,
+        half_height: f32,
+    },
     /// Стоит ли персонаж на земле (результат последнего MoveCharacter;
     /// вне него — ложь).
     IsGrounded,
     /// Заспавнить простой объект (процедурный меш; позиция без входа —
     /// позиция сущности).
-    SpawnObject { mesh: String },
+    SpawnObject {
+        mesh: String,
+    },
     /// Удалить сущность (цель без входа — своя).
     Destroy,
     /// Переменную графа ← значение.
-    SetVar { var: String },
+    SetVar {
+        var: String,
+    },
     /// Vec3-переменную графа ← значение (тип переменной — Vec3, 34a).
-    SetVarVec3 { var: String },
+    SetVarVec3 {
+        var: String,
+    },
     /// Сообщение в лог (раз в кадр на ноду — дебаг-вывод).
-    Log { text: String },
+    Log {
+        text: String,
+    },
     /// Играть клип на слое аниматора цели (этап 31c; клип — индекс в
     /// списке окна «Анимация», слой 0 — база).
     PlayAnim,
@@ -211,7 +242,9 @@ pub enum BgNodeKind {
     SetIkTarget,
     /// Одноразовый звук в точке сущности (37b): буфер — параметр ноды
     /// (ключ библиотеки), громкость/питч — пины.
-    PlaySound { buffer: String },
+    PlaySound {
+        buffer: String,
+    },
     /// Нанести урон цели (этап 45): [`World::apply_damage`] — HP из
     /// рантайм-пула; смерть цели даёт событие OnDeath и деспавн.
     Damage,
@@ -219,26 +252,56 @@ pub enum BgNodeKind {
     /// результат последнего пуска читают data-выходы: цель/дистанция/
     /// точка/нормаль; мимо — цель 0, дистанция 0).
     Raycast,
+    /// Оружие (этап 46): выстрел хитсканом с боеприпасом, кулдауном по
+    /// rpm, разбросом и опциональным трейсером. Состояние (магазин,
+    /// запас, кулдаун, перезарядка) — в [`BgRuntime`] на ноду. Одно
+    /// оружие на сущность; патроны HUD — у тега «player».
+    Weapon {
+        damage: f32,
+        rpm: f32,
+        magazine: f32,
+        reserve: f32,
+        reload_time: f32,
+        spread_deg: f32,
+        tracer: bool,
+    },
+    /// Перезарядить (этап 46): старт перезарядки первой ноды Weapon
+    /// графа (завершается лениво — следующим exec оружия).
+    Reload,
     /// Луп-звук сущности (37b): источник «bg:<сущность>:<нода>» звучит,
     /// пока нода не погашена StopSound/выходом из Play; позиция следует
     /// за сущностью.
-    PlaySoundLoop { buffer: String },
+    PlaySoundLoop {
+        buffer: String,
+    },
     /// Погасить все луп-звуки своей сущности (37b).
     StopSound,
     /// Громкость всех луп-звуков своей сущности (37b).
     SetVolume,
 
     // ── Данные ──
-    ConstantScalar { value: f32 },
-    ConstantBool { value: bool },
-    ConstantVec3 { value: [f32; 3] },
+    ConstantScalar {
+        value: f32,
+    },
+    ConstantBool {
+        value: bool,
+    },
+    ConstantVec3 {
+        value: [f32; 3],
+    },
     /// Константа-сущность: id вшит в ноду (34e — цели follow-камер).
     /// Параметр ноды, а не BgValue: число в файле читалось бы как f32.
-    ConstantEntity { value: u64 },
+    ConstantEntity {
+        value: u64,
+    },
     /// Чтение переменной графа (необъявленная — ошибка компиляции).
-    GetVar { var: String },
+    GetVar {
+        var: String,
+    },
     /// Чтение Vec3-переменной графа (тип переменной — Vec3, 34a).
-    GetVarVec3 { var: String },
+    GetVarVec3 {
+        var: String,
+    },
     /// Позиция сущности в мире (вход 0 — своя; read-нода, 34a).
     GetPosition,
     /// Yaw игровой камеры Play, радианы (read-нода, 34a).
@@ -261,9 +324,13 @@ pub enum BgNodeKind {
     GetHealth,
     /// Несёт ли сущность тег (этап 45). Тег — параметр ноды (строки в
     /// портах не возят).
-    HasTag { tag: String },
+    HasTag {
+        tag: String,
+    },
     /// Первая сущность с тегом (этап 45); 0 — таких нет.
-    FindByTag { tag: String },
+    FindByTag {
+        tag: String,
+    },
     /// Луч из игровой камеры Play (этап 45): откуда + взгляд — пара для
     /// ноды Raycast («стрелять от глаза»).
     CameraRay,
@@ -274,7 +341,9 @@ pub enum BgNodeKind {
     Multiply,
     Divide,
     Lerp,
-    Compare { op: CompareOp },
+    Compare {
+        op: CompareOp,
+    },
     Not,
     And,
 
@@ -337,6 +406,8 @@ impl BgNodeKind {
             BgNodeKind::PlaySound { .. } => "Звук: один раз",
             BgNodeKind::Damage => "Урон",
             BgNodeKind::Raycast => "Пустить луч",
+            BgNodeKind::Weapon { .. } => "Оружие",
+            BgNodeKind::Reload => "Перезарядить",
             BgNodeKind::PlaySoundLoop { .. } => "Звук: луп",
             BgNodeKind::StopSound => "Звук: стоп",
             BgNodeKind::SetVolume => "Звук: громкость",
@@ -429,11 +500,15 @@ impl BgNodeKind {
             data_in("взгляд", BgValue::Vec3([0.0, 0.0, -1.0])),
             data_in("даль", BgValue::F32(100.0)),
         ];
-        const STOP_SOUND: &[BgPort] = &[EXEC_IN];
-        const SET_VOLUME: &[BgPort] = &[
+        const WEAPON: &[BgPort] = &[
             EXEC_IN,
-            data_in("громкость", BgValue::F32(1.0)),
+            data_in("откуда", BgValue::Vec3([0.0; 3])),
+            data_in("взгляд", BgValue::Vec3([0.0, 0.0, -1.0])),
+            data_in("даль", BgValue::F32(100.0)),
         ];
+        const RELOAD: &[BgPort] = &[EXEC_IN];
+        const STOP_SOUND: &[BgPort] = &[EXEC_IN];
+        const SET_VOLUME: &[BgPort] = &[EXEC_IN, data_in("громкость", BgValue::F32(1.0))];
         const STOP_ANIM: &[BgPort] = &[
             EXEC_IN,
             data_in("клип", BgValue::F32(0.0)),
@@ -487,8 +562,7 @@ impl BgNodeKind {
             data_in("b", BgValue::Bool(false)),
         ];
         const WHO: &[BgPort] = &[data_in("у кого", BgValue::Entity(0))];
-        const SET_VEC3_VAR: &[BgPort] =
-            &[EXEC_IN, data_in("значение", BgValue::Vec3([0.0; 3]))];
+        const SET_VEC3_VAR: &[BgPort] = &[EXEC_IN, data_in("значение", BgValue::Vec3([0.0; 3]))];
         const XYZ: &[BgPort] = &[
             ZERO,
             data_in("y", BgValue::F32(0.0)),
@@ -510,8 +584,12 @@ impl BgNodeKind {
             data_in("макс", BgValue::F32(1.0)),
         ];
         match self {
-            BgNodeKind::OnStart | BgNodeKind::OnUpdate | BgNodeKind::OnKey { .. }
-            | BgNodeKind::OnCollision | BgNodeKind::OnDeath | BgNodeKind::OnAnimEvent { .. } => NONE,
+            BgNodeKind::OnStart
+            | BgNodeKind::OnUpdate
+            | BgNodeKind::OnKey { .. }
+            | BgNodeKind::OnCollision
+            | BgNodeKind::OnDeath
+            | BgNodeKind::OnAnimEvent { .. } => NONE,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence | BgNodeKind::Delay { .. } | BgNodeKind::Log { .. } => SEQ_DELAY,
             BgNodeKind::Translate => TRANSLATE,
@@ -531,24 +609,39 @@ impl BgNodeKind {
             BgNodeKind::SetAnimParam => SET_PARAM,
             BgNodeKind::SetLayerWeight => LAYER_WEIGHT,
             BgNodeKind::SetRootMotion => ROOT_MOTION,
-            BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
-            | BgNodeKind::SetIkTarget => TARGET_PORTS,
+            BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget | BgNodeKind::SetIkTarget => {
+                TARGET_PORTS
+            }
             BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. } => PLAY_SOUND,
             BgNodeKind::Damage => DAMAGE,
             BgNodeKind::Raycast => RAYCAST,
+            BgNodeKind::Weapon { .. } => WEAPON,
+            BgNodeKind::Reload => RELOAD,
             BgNodeKind::StopSound => STOP_SOUND,
             BgNodeKind::SetVolume => SET_VOLUME,
-            BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
-            | BgNodeKind::ConstantVec3 { .. } | BgNodeKind::ConstantEntity { .. }
-            | BgNodeKind::GetVar { .. } | BgNodeKind::GetVarVec3 { .. }
-            | BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY
-            | BgNodeKind::LookInput | BgNodeKind::IsGrounded => NONE,
+            BgNodeKind::ConstantScalar { .. }
+            | BgNodeKind::ConstantBool { .. }
+            | BgNodeKind::ConstantVec3 { .. }
+            | BgNodeKind::ConstantEntity { .. }
+            | BgNodeKind::GetVar { .. }
+            | BgNodeKind::GetVarVec3 { .. }
+            | BgNodeKind::GetCameraYaw
+            | BgNodeKind::GetGravityY
+            | BgNodeKind::LookInput
+            | BgNodeKind::IsGrounded => NONE,
             BgNodeKind::GetPosition | BgNodeKind::GetHealth | BgNodeKind::HasTag { .. } => WHO,
-            BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
-            | BgNodeKind::DeltaTime | BgNodeKind::Time | BgNodeKind::MoveInput
-            | BgNodeKind::FindByTag { .. } | BgNodeKind::CameraRay => NONE,
-            BgNodeKind::Add | BgNodeKind::Subtract | BgNodeKind::Multiply
-            | BgNodeKind::Divide | BgNodeKind::Compare { .. } => AB_F32,
+            BgNodeKind::SelfEntity
+            | BgNodeKind::OtherEntity
+            | BgNodeKind::DeltaTime
+            | BgNodeKind::Time
+            | BgNodeKind::MoveInput
+            | BgNodeKind::FindByTag { .. }
+            | BgNodeKind::CameraRay => NONE,
+            BgNodeKind::Add
+            | BgNodeKind::Subtract
+            | BgNodeKind::Multiply
+            | BgNodeKind::Divide
+            | BgNodeKind::Compare { .. } => AB_F32,
             BgNodeKind::Lerp => LERP,
             BgNodeKind::Not => NOT,
             BgNodeKind::And => AND,
@@ -565,15 +658,34 @@ impl BgNodeKind {
     pub fn outputs(&self) -> &'static [BgPort] {
         const NEXT: &[BgPort] = &[EXEC_NEXT];
         const BRANCH: &[BgPort] = &[
-            BgPort { name: "да", ty: BgType::Exec, default: None },
-            BgPort { name: "нет", ty: BgType::Exec, default: None },
+            BgPort {
+                name: "да",
+                ty: BgType::Exec,
+                default: None,
+            },
+            BgPort {
+                name: "нет",
+                ty: BgType::Exec,
+                default: None,
+            },
         ];
         const SEQ: &[BgPort] = &[
-            BgPort { name: "1", ty: BgType::Exec, default: None },
-            BgPort { name: "2", ty: BgType::Exec, default: None },
+            BgPort {
+                name: "1",
+                ty: BgType::Exec,
+                default: None,
+            },
+            BgPort {
+                name: "2",
+                ty: BgType::Exec,
+                default: None,
+            },
         ];
-        const DELAY: &[BgPort] =
-            &[BgPort { name: "после", ty: BgType::Exec, default: None }];
+        const DELAY: &[BgPort] = &[BgPort {
+            name: "после",
+            ty: BgType::Exec,
+            default: None,
+        }];
         const F32_VAL: &[BgPort] = &[data_out("значение", BgType::F32)];
         const BOOL_VAL: &[BgPort] = &[data_out("значение", BgType::Bool)];
         const VEC3_VAL: &[BgPort] = &[data_out("значение", BgType::Vec3)];
@@ -581,8 +693,11 @@ impl BgNodeKind {
         const F32_RES: &[BgPort] = &[data_out("результат", BgType::F32)];
         const BOOL_RES: &[BgPort] = &[data_out("результат", BgType::Bool)];
         const LOOK: &[BgPort] = &[data_out("dx", BgType::F32), data_out("dy", BgType::F32)];
-        const XYZ_OUT: &[BgPort] =
-            &[data_out("x", BgType::F32), data_out("y", BgType::F32), data_out("z", BgType::F32)];
+        const XYZ_OUT: &[BgPort] = &[
+            data_out("x", BgType::F32),
+            data_out("y", BgType::F32),
+            data_out("z", BgType::F32),
+        ];
         // Луч: exec-продолжение + результат пуска (порт 1..4 — см. BgRuntime
         // last_ray; мимо — цель 0, дистанция 0, точка/нормаль нулевые).
         const RAY_OUT: &[BgPort] = &[
@@ -596,30 +711,60 @@ impl BgNodeKind {
             data_out("откуда", BgType::Vec3),
             data_out("взгляд", BgType::Vec3),
         ];
+        // Оружие: exec + выстрел/цель/дистанция/точка/нормаль/магазин/запас.
+        const WEAPON_OUT: &[BgPort] = &[
+            EXEC_NEXT,
+            data_out("выстрел", BgType::Bool),
+            data_out("цель", BgType::Entity),
+            data_out("дистанция", BgType::F32),
+            data_out("точка", BgType::Vec3),
+            data_out("нормаль", BgType::Vec3),
+            data_out("магазин", BgType::F32),
+            data_out("запас", BgType::F32),
+        ];
         match self {
-            BgNodeKind::OnStart | BgNodeKind::OnUpdate | BgNodeKind::OnKey { .. }
-            | BgNodeKind::OnCollision | BgNodeKind::OnDeath | BgNodeKind::OnAnimEvent { .. } => NEXT,
+            BgNodeKind::OnStart
+            | BgNodeKind::OnUpdate
+            | BgNodeKind::OnKey { .. }
+            | BgNodeKind::OnCollision
+            | BgNodeKind::OnDeath
+            | BgNodeKind::OnAnimEvent { .. } => NEXT,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence => SEQ,
             BgNodeKind::Delay { .. } => DELAY,
-            BgNodeKind::Translate | BgNodeKind::Rotate | BgNodeKind::SetEnabled
-            | BgNodeKind::SetPosition | BgNodeKind::CameraLookAt
+            BgNodeKind::Translate
+            | BgNodeKind::Rotate
+            | BgNodeKind::SetEnabled
+            | BgNodeKind::SetPosition
+            | BgNodeKind::CameraLookAt
             | BgNodeKind::MoveCharacter { .. }
-            | BgNodeKind::SpawnObject { .. } | BgNodeKind::Destroy
-            | BgNodeKind::SetVar { .. } | BgNodeKind::SetVarVec3 { .. } | BgNodeKind::Log { .. }
-            | BgNodeKind::PlayAnim | BgNodeKind::StopAnim
-            | BgNodeKind::PlayBlendSpace | BgNodeKind::StopBlendSpace
+            | BgNodeKind::SpawnObject { .. }
+            | BgNodeKind::Destroy
+            | BgNodeKind::SetVar { .. }
+            | BgNodeKind::SetVarVec3 { .. }
+            | BgNodeKind::Log { .. }
+            | BgNodeKind::PlayAnim
+            | BgNodeKind::StopAnim
+            | BgNodeKind::PlayBlendSpace
+            | BgNodeKind::StopBlendSpace
             | BgNodeKind::SetAnimParam
             | BgNodeKind::SetLayerWeight
             | BgNodeKind::SetRootMotion
-            | BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
+            | BgNodeKind::SetAimTarget
+            | BgNodeKind::SetLookTarget
             | BgNodeKind::SetIkTarget
-            | BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. }
+            | BgNodeKind::PlaySound { .. }
+            | BgNodeKind::PlaySoundLoop { .. }
             | BgNodeKind::Damage
-            | BgNodeKind::StopSound | BgNodeKind::SetVolume => NEXT,
+            | BgNodeKind::StopSound
+            | BgNodeKind::SetVolume => NEXT,
             BgNodeKind::Raycast => RAY_OUT,
-            BgNodeKind::ConstantScalar { .. } | BgNodeKind::GetVar { .. }
-            | BgNodeKind::DeltaTime | BgNodeKind::Time => F32_VAL,
+            BgNodeKind::Weapon { .. } => WEAPON_OUT,
+            BgNodeKind::Reload => NEXT,
+            BgNodeKind::ConstantScalar { .. }
+            | BgNodeKind::GetVar { .. }
+            | BgNodeKind::DeltaTime
+            | BgNodeKind::Time => F32_VAL,
             BgNodeKind::ConstantBool { .. } => BOOL_VAL,
             BgNodeKind::ConstantVec3 { .. } | BgNodeKind::MoveInput => VEC3_VAL,
             BgNodeKind::GetVarVec3 { .. } => VEC3_VAL,
@@ -627,15 +772,23 @@ impl BgNodeKind {
             BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY => F32_VAL,
             BgNodeKind::IsGrounded | BgNodeKind::HasTag { .. } => BOOL_VAL,
             BgNodeKind::LookInput => LOOK,
-            BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
-            | BgNodeKind::ConstantEntity { .. } | BgNodeKind::FindByTag { .. } => ENTITY_VAL,
+            BgNodeKind::SelfEntity
+            | BgNodeKind::OtherEntity
+            | BgNodeKind::ConstantEntity { .. }
+            | BgNodeKind::FindByTag { .. } => ENTITY_VAL,
             BgNodeKind::CameraRay => CAM_RAY,
             BgNodeKind::GetHealth => F32_VAL,
-            BgNodeKind::Add | BgNodeKind::Subtract | BgNodeKind::Multiply
-            | BgNodeKind::Divide | BgNodeKind::Lerp => F32_RES,
+            BgNodeKind::Add
+            | BgNodeKind::Subtract
+            | BgNodeKind::Multiply
+            | BgNodeKind::Divide
+            | BgNodeKind::Lerp => F32_RES,
             BgNodeKind::Compare { .. } | BgNodeKind::Not | BgNodeKind::And => BOOL_RES,
-            BgNodeKind::MakeVec3 | BgNodeKind::Vec3Add | BgNodeKind::Vec3Sub
-            | BgNodeKind::Vec3Scale | BgNodeKind::NormalizeVec3 => VEC3_VAL,
+            BgNodeKind::MakeVec3
+            | BgNodeKind::Vec3Add
+            | BgNodeKind::Vec3Sub
+            | BgNodeKind::Vec3Scale
+            | BgNodeKind::NormalizeVec3 => VEC3_VAL,
             BgNodeKind::BreakVec3 => XYZ_OUT,
             BgNodeKind::Sin | BgNodeKind::Cos | BgNodeKind::Clamp => F32_RES,
         }
@@ -770,9 +923,15 @@ impl BehaviorGraph {
                 });
             }
             if out.ty == BgType::Exec {
-                exec_outs.entry((e.from_node, e.from_port)).or_default().push(*e);
+                exec_outs
+                    .entry((e.from_node, e.from_port))
+                    .or_default()
+                    .push(*e);
             } else if incoming_data.contains_key(&(e.to_node, e.to_port)) {
-                return Err(BgError::FanIn { node: e.to_node, port: inp.name });
+                return Err(BgError::FanIn {
+                    node: e.to_node,
+                    port: inp.name,
+                });
             } else {
                 incoming_data.insert((e.to_node, e.to_port), *e);
             }
@@ -781,7 +940,9 @@ impl BehaviorGraph {
         let mut vars: HashMap<&str, BgType> = HashMap::new();
         for v in &self.vars {
             if vars.insert(v.name.as_str(), v.value.ty()).is_some() {
-                return Err(BgError::DuplicateVar { var: v.name.clone() });
+                return Err(BgError::DuplicateVar {
+                    var: v.name.clone(),
+                });
             }
         }
         for n in &self.nodes {
@@ -793,7 +954,12 @@ impl BehaviorGraph {
                 _ => continue,
             };
             match vars.get(var.as_str()) {
-                None => return Err(BgError::UnknownVar { node: n.id, var: var.clone() }),
+                None => {
+                    return Err(BgError::UnknownVar {
+                        node: n.id,
+                        var: var.clone(),
+                    })
+                }
                 Some(&got) if got != want => {
                     return Err(BgError::VarTypeMismatch {
                         node: n.id,
@@ -868,7 +1034,12 @@ pub enum BgError {
     /// Ребро ссылается на несуществующий узел или порт.
     BadEdge { edge: BgEdge },
     /// Тип источника не совпадает с типом входа.
-    TypeMismatch { node: u64, port: &'static str, want: BgType, got: BgType },
+    TypeMismatch {
+        node: u64,
+        port: &'static str,
+        want: BgType,
+        got: BgType,
+    },
     /// Несколько data-рёбер в один вход (значение неоднозначно).
     FanIn { node: u64, port: &'static str },
     /// Цикл в data-подграфе — вычисление не сходится.
@@ -878,7 +1049,12 @@ pub enum BgError {
     /// Переменная объявлена дважды.
     DuplicateVar { var: String },
     /// Доступ к переменной не того типа (f32-нода к vec3-переменной).
-    VarTypeMismatch { node: u64, var: String, want: BgType, got: BgType },
+    VarTypeMismatch {
+        node: u64,
+        var: String,
+        want: BgType,
+        got: BgType,
+    },
 }
 
 impl fmt::Display for BgError {
@@ -889,18 +1065,34 @@ impl fmt::Display for BgError {
                 "ребро {:#x}.{} → {:#x}.{} ведёт в никуда",
                 edge.from_node, edge.from_port, edge.to_node, edge.to_port
             ),
-            BgError::TypeMismatch { node, port, want, got } => {
-                write!(f, "узел {node}, вход «{port}»: ожидается {want}, приходит {got}")
+            BgError::TypeMismatch {
+                node,
+                port,
+                want,
+                got,
+            } => {
+                write!(
+                    f,
+                    "узел {node}, вход «{port}»: ожидается {want}, приходит {got}"
+                )
             }
             BgError::FanIn { node, port } => {
-                write!(f, "узел {node}: во вход «{port}» ведут несколько data-рёбер")
+                write!(
+                    f,
+                    "узел {node}: во вход «{port}» ведут несколько data-рёбер"
+                )
             }
             BgError::Cycle { node } => write!(f, "цикл в data-подграфе через узел {node}"),
             BgError::UnknownVar { node, var } => {
                 write!(f, "узел {node}: переменная «{var}» не объявлена в графе")
             }
             BgError::DuplicateVar { var } => write!(f, "переменная «{var}» объявлена дважды"),
-            BgError::VarTypeMismatch { node, var, want, got } => write!(
+            BgError::VarTypeMismatch {
+                node,
+                var,
+                want,
+                got,
+            } => write!(
                 f,
                 "узел {node}: переменная «{var}» хранит {got}, а нода работает с {want}"
             ),
@@ -945,6 +1137,18 @@ pub struct BgCtx<'a> {
     pub events: &'a [crate::world::GameEvent],
 }
 
+/// Состояние ноды Weapon (этап 46): боезапас и таймеры. Заводится лениво
+/// от параметров ноды — граф может менять резерв только через перезарядку.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WeaponState {
+    pub(crate) in_mag: f32,
+    pub(crate) reserve: f32,
+    /// Игровое время последнего выстрела.
+    pub(crate) last_shot: f32,
+    /// Оружие перезаряжается до этого времени (включительно — ещё занято).
+    pub(crate) reload_until: f32,
+}
+
 /// Состояние исполнения графа на сущности: переменные, отложенные Delay,
 /// флаг «OnStart уже активирован». Заводится в start_play, не сериализуется.
 #[derive(Clone, Debug, Default)]
@@ -963,6 +1167,12 @@ pub struct BgRuntime {
     /// точка, нормаль); None — ещё не пускали/мимо в этом тике читается
     /// как нули (цель 0).
     pub(crate) last_ray: Option<(u64, f32, glam::Vec3, glam::Vec3)>,
+    /// Состояние нод Weapon (этап 46): id ноды → боезапас/кулдаун/
+    /// перезарядка. Заводится лениво от параметров ноды при первом exec.
+    pub(crate) weapons: HashMap<u64, WeaponState>,
+    /// Произошёл ли выстрел последнего exec ноды Weapon (data-выход
+    /// «выстрел» читает).
+    pub(crate) weapon_fired: bool,
     /// Шаги текущего тика (лимит [`BG_STEP_LIMIT`]).
     pub(crate) steps: u32,
     /// Раз предупреждённые сообщения (лимит шагов, нет переменной).
@@ -1091,7 +1301,9 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
     let mut other = 0u64;
     for ev in ctx.events {
         // Анимационные события (31c) — не про OnCollision, пропускаются.
-        let crate::world::GameEvent::CollisionStart { a, b } = *ev else { continue };
+        let crate::world::GameEvent::CollisionStart { a, b } = *ev else {
+            continue;
+        };
         let o = if a == self_id {
             b
         } else if b == self_id {
@@ -1173,7 +1385,9 @@ fn walk(
     from_node: u64,
     from_port: u32,
 ) {
-    let Some(edges) = plan.exec_outs.get(&(from_node, from_port)) else { return };
+    let Some(edges) = plan.exec_outs.get(&(from_node, from_port)) else {
+        return;
+    };
     for edge in edges {
         exec_node(world, self_id, plan, rt, ctx, other, edge.to_node);
     }
@@ -1191,10 +1405,15 @@ fn exec_node(
 ) {
     rt.steps += 1;
     if rt.steps > BG_STEP_LIMIT {
-        rt.warn_once("steps", "лимит шагов скрипта — ветка оборвана (цикл без Delay?)");
+        rt.warn_once(
+            "steps",
+            "лимит шагов скрипта — ветка оборвана (цикл без Delay?)",
+        );
         return;
     }
-    let Some(node) = plan.graph.nodes.iter().find(|n| n.id == node_id) else { return };
+    let Some(node) = plan.graph.nodes.iter().find(|n| n.id == node_id) else {
+        return;
+    };
     // Продолжение действия (exec-выход «далее», порт 0). Макрос, не замыкание:
     // замыкание мутабельно захватывает rt на всё время match.
     macro_rules! next {
@@ -1249,7 +1468,16 @@ fn exec_node(
         | BgNodeKind::Clamp => {}
         BgNodeKind::Branch => {
             let cond = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
-            walk(world, self_id, plan, rt, ctx, other, node_id, if cond { 0 } else { 1 });
+            walk(
+                world,
+                self_id,
+                plan,
+                rt,
+                ctx,
+                other,
+                node_id,
+                if cond { 0 } else { 1 },
+            );
         }
         BgNodeKind::Sequence => {
             walk(world, self_id, plan, rt, ctx, other, node_id, 0);
@@ -1293,7 +1521,10 @@ fn exec_node(
             );
             next!();
         }
-        BgNodeKind::MoveCharacter { radius, half_height } => {
+        BgNodeKind::MoveCharacter {
+            radius,
+            half_height,
+        } => {
             let desired = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
             let grounded = world.bg_move_character(
                 self_id,
@@ -1342,44 +1573,62 @@ fn exec_node(
             next!();
         }
         BgNodeKind::PlayAnim => {
-            let clip = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
-            let layer = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0) as usize;
+            let clip =
+                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let layer =
+                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0) as usize;
             let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
             let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 4);
-            world.bg_play_anim(if target == 0 { self_id } else { target }, clip, layer, fade);
+            world.bg_play_anim(
+                if target == 0 { self_id } else { target },
+                clip,
+                layer,
+                fade,
+            );
             next!();
         }
         BgNodeKind::StopAnim => {
-            let clip = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let clip =
+                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
             let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
             let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
             world.bg_stop_anim(if target == 0 { self_id } else { target }, clip, fade);
             next!();
         }
         BgNodeKind::PlayBlendSpace => {
-            let space = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
-            let layer = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0) as usize;
+            let space =
+                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let layer =
+                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0) as usize;
             let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
             let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 4);
-            world.bg_play_blend_space(if target == 0 { self_id } else { target }, space, layer, fade);
+            world.bg_play_blend_space(
+                if target == 0 { self_id } else { target },
+                space,
+                layer,
+                fade,
+            );
             next!();
         }
         BgNodeKind::StopBlendSpace => {
-            let space = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let space =
+                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
             let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
             let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
             world.bg_stop_blend_space(if target == 0 { self_id } else { target }, space, fade);
             next!();
         }
         BgNodeKind::SetAnimParam => {
-            let axis = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let axis =
+                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
             let value = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
             let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
             world.bg_set_anim_param(if target == 0 { self_id } else { target }, axis, value);
             next!();
         }
         BgNodeKind::SetLayerWeight => {
-            let layer = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
+            let layer =
+                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
             let weight = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
             let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
             world.bg_set_anim_layer_weight(
@@ -1399,22 +1648,19 @@ fn exec_node(
         BgNodeKind::SetAimTarget => {
             let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
             let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world
-                .bg_set_aim_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
+            world.bg_set_aim_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
             next!();
         }
         BgNodeKind::SetLookTarget => {
             let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
             let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world
-                .bg_set_look_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
+            world.bg_set_look_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
             next!();
         }
         BgNodeKind::SetIkTarget => {
             let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
             let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world
-                .bg_set_ik_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
+            world.bg_set_ik_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
             next!();
         }
         BgNodeKind::PlaySound { buffer } => {
@@ -1441,9 +1687,136 @@ fn exec_node(
             let dir = glam::Vec3::from_array(d).normalize_or_zero();
             rt.last_ray = world
                 .cast_ray(origin, dir, max.max(0.0))
-                .map(|(id, t, n)| {
-                    (id, t, origin + dir * t, n)
+                .map(|(id, t, n)| (id, t, origin + dir * t, n));
+            next!();
+        }
+        // Оружие (46): кулдаун → перезарядка (сам стартует на пустом
+        // магазине; завершение ленивое — следующим exec) → выстрел с
+        // разбросом. Без выстрела «выстрел»=false, цель 0; магазин/запас
+        // честные всегда; у тега «player» они уходят в HUD.
+        BgNodeKind::Weapon {
+            damage,
+            rpm,
+            magazine,
+            reserve,
+            reload_time,
+            spread_deg,
+            tracer,
+        } => {
+            let mut fired = false;
+            let mut hit = None;
+            let is_player = world.has_tag(self_id, "player");
+            // Правки st — в узком скоупе: eval'ы выстрела требуют &mut rt
+            // целиком (заём st.weapons конфликтует).
+            {
+                let st = rt.weapons.entry(node_id).or_insert(WeaponState {
+                    in_mag: (*magazine).max(0.0),
+                    reserve: (*reserve).max(0.0),
+                    last_shot: f32::NEG_INFINITY,
+                    reload_until: f32::NEG_INFINITY,
                 });
+                let busy = ctx.play_time < st.reload_until;
+                let cooldown = 60.0 / (*rpm).max(1e-3);
+                if !busy && ctx.play_time - st.last_shot >= cooldown {
+                    // Ленивое завершение перезарядки: докидываем магазин из запаса.
+                    if st.reload_until > f32::NEG_INFINITY
+                        && ctx.play_time >= st.reload_until
+                        && st.in_mag < *magazine
+                        && st.reserve > 0.0
+                    {
+                        let need = (*magazine - st.in_mag).min(st.reserve);
+                        st.in_mag += need;
+                        st.reserve -= need;
+                        st.reload_until = f32::NEG_INFINITY;
+                    }
+                    if st.in_mag <= 0.0 {
+                        if st.reserve > 0.0 {
+                            // Пустой магазин и есть чем — перезарядка сама.
+                            st.reload_until = ctx.play_time + (*reload_time).max(0.0);
+                        }
+                    } else {
+                        st.in_mag -= 1.0;
+                        st.last_shot = ctx.play_time;
+                        fired = true;
+                    }
+                }
+                if fired {
+                    let o = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
+                    let d = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 2);
+                    let max = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
+                    let origin = glam::vec3(o[0], o[1], o[2]);
+                    let mut dir = glam::Vec3::from_array(d);
+                    if dir.length_squared() < 1e-8 {
+                        dir = glam::Vec3::NEG_Z;
+                    }
+                    let dir = crate::world::spread_dir(
+                        dir.normalize_or_zero(),
+                        *spread_deg,
+                        ctx.play_time,
+                    );
+                    hit = world
+                        .cast_ray(origin, dir, max.max(0.0))
+                        .map(|(id, t, n)| (id, t, origin + dir * t, n));
+                    if *tracer {
+                        // Трейсер от «дула» (чуть правее-ниже глаза) к точке
+                        // попадания; мимо — на максимальную дистанцию.
+                        let right = glam::Vec3::Y.cross(dir).normalize_or_zero() * 0.12;
+                        let muzzle = origin + right - glam::Vec3::Y * 0.08;
+                        let end = hit
+                            .as_ref()
+                            .map_or(origin + dir * max.max(0.0), |(_, _, p, _)| *p);
+                        let m = crate::world::segment_trs(muzzle, end, 0.012);
+                        world.spawn_fx_object("Трейсер", "procedural:cube", m, 0.05);
+                        let flash = glam::Mat4::from_scale_rotation_translation(
+                            glam::Vec3::splat(0.06),
+                            glam::Quat::IDENTITY,
+                            muzzle,
+                        );
+                        world.spawn_fx_object("Вспышка", "procedural:cube", flash, 0.03);
+                    }
+                    if let Some((target, _, _, _)) = hit {
+                        world.apply_damage(target, *damage, self_id);
+                    }
+                }
+            }
+            if is_player {
+                if let Some(st) = rt.weapons.get(&node_id) {
+                    world.play_ammo_display = Some((st.in_mag, st.reserve));
+                }
+            }
+            // Результат выстрела — в слот луча: data-выходы цели/точки
+            // читают его; «выстрел» — собственный порт.
+            rt.last_ray = hit;
+            rt.weapon_fired = fired;
+            next!();
+        }
+        // Перезарядить (46): старт перезарядки первой ноды Weapon графа.
+        BgNodeKind::Reload => {
+            let weapon = plan
+                .graph
+                .nodes
+                .iter()
+                .find(|n| matches!(n.kind, BgNodeKind::Weapon { .. }));
+            if let Some(w) = weapon {
+                let (magazine, reload_time) = match &w.kind {
+                    BgNodeKind::Weapon {
+                        magazine,
+                        reload_time,
+                        ..
+                    } => (*magazine, *reload_time),
+                    _ => unreachable!("фильтр выше"),
+                };
+                let st = rt.weapons.entry(w.id).or_insert(WeaponState {
+                    in_mag: magazine.max(0.0),
+                    reserve: 0.0,
+                    last_shot: f32::NEG_INFINITY,
+                    reload_until: f32::NEG_INFINITY,
+                });
+                // Повторный exec во время перезарядки её не продлевает.
+                if ctx.play_time >= st.reload_until && st.in_mag < magazine && st.reserve > 0.0 {
+                    st.reload_until = ctx.play_time + reload_time.max(0.0);
+                }
+            }
             next!();
         }
         BgNodeKind::PlaySoundLoop { buffer } => {
@@ -1481,12 +1854,10 @@ fn eval_out(
     port: u32,
 ) -> Option<BgValue> {
     let n = plan.graph.nodes.iter().find(|n| n.id == node)?;
-    let f32_in = |p: u32, rt: &mut BgRuntime| {
-        eval_in_f32(plan, rt, ctx, world, self_id, other, node, p)
-    };
-    let vec3_in = |p: u32, rt: &mut BgRuntime| {
-        eval_in_vec3(plan, rt, ctx, world, self_id, other, node, p)
-    };
+    let f32_in =
+        |p: u32, rt: &mut BgRuntime| eval_in_f32(plan, rt, ctx, world, self_id, other, node, p);
+    let vec3_in =
+        |p: u32, rt: &mut BgRuntime| eval_in_vec3(plan, rt, ctx, world, self_id, other, node, p);
     let value = match &n.kind {
         BgNodeKind::ConstantScalar { value } => BgValue::F32(*value),
         BgNodeKind::ConstantBool { value } => BgValue::Bool(*value),
@@ -1529,9 +1900,28 @@ fn eval_out(
                 _ => BgValue::F32(0.0),
             },
         },
+        // Оружие (46): порт 1 «выстрел», 2..5 — результат луча выстрела
+        // (last_ray), 6/7 — боезапас ноды.
+        BgNodeKind::Weapon {
+            magazine, reserve, ..
+        } => match port {
+            1 => BgValue::Bool(rt.weapon_fired),
+            2 => BgValue::Entity(rt.last_ray.map_or(0, |(id, _, _, _)| id)),
+            3 => BgValue::F32(rt.last_ray.map_or(0.0, |(_, t, _, _)| t)),
+            4 => BgValue::Vec3(rt.last_ray.map_or([0.0; 3], |(_, _, p, _)| p.to_array())),
+            5 => BgValue::Vec3(rt.last_ray.map_or([0.0; 3], |(_, _, _, n)| n.to_array())),
+            _ => BgValue::F32(rt.weapons.get(&node).map_or(
+                if port == 6 { *magazine } else { *reserve },
+                |st| if port == 6 { st.in_mag } else { st.reserve },
+            )),
+        },
         BgNodeKind::GetHealth => {
             let who = eval_in_entity(plan, rt, ctx, world, self_id, other, node, 0);
-            BgValue::F32(world.entity_health(if who == 0 { self_id } else { who }).map_or(0.0, |(cur, _)| cur))
+            BgValue::F32(
+                world
+                    .entity_health(if who == 0 { self_id } else { who })
+                    .map_or(0.0, |(cur, _)| cur),
+            )
         }
         BgNodeKind::HasTag { tag } => {
             let who = eval_in_entity(plan, rt, ctx, world, self_id, other, node, 0);
@@ -1581,14 +1971,14 @@ fn eval_out(
                 CompareOp::Equal => a == b,
             })
         }
-        BgNodeKind::Not => BgValue::Bool(!eval_in_bool(plan, rt, ctx, world, self_id, other, node, 0)),
+        BgNodeKind::Not => {
+            BgValue::Bool(!eval_in_bool(plan, rt, ctx, world, self_id, other, node, 0))
+        }
         BgNodeKind::And => BgValue::Bool(
             eval_in_bool(plan, rt, ctx, world, self_id, other, node, 0)
                 && eval_in_bool(plan, rt, ctx, world, self_id, other, node, 1),
         ),
-        BgNodeKind::MakeVec3 => {
-            BgValue::Vec3([f32_in(0, rt), f32_in(1, rt), f32_in(2, rt)])
-        }
+        BgNodeKind::MakeVec3 => BgValue::Vec3([f32_in(0, rt), f32_in(1, rt), f32_in(2, rt)]),
         BgNodeKind::BreakVec3 => {
             let [x, y, z] = vec3_in(0, rt);
             BgValue::F32(match port {
@@ -1638,7 +2028,16 @@ fn eval_in(
     port: u32,
 ) -> BgValue {
     if let Some(e) = plan.incoming_data.get(&(node, port)) {
-            if let Some(v) = eval_out(plan, rt, ctx, world, self_id, other, e.from_node, e.from_port) {
+        if let Some(v) = eval_out(
+            plan,
+            rt,
+            ctx,
+            world,
+            self_id,
+            other,
+            e.from_node,
+            e.from_port,
+        ) {
             return v;
         }
     }
@@ -1721,8 +2120,7 @@ pub fn load_asset(path: &str) -> Result<(u64, BehaviorGraph), String> {
     let resolved = crate::gltf::resolve_asset_path(path);
     let uid = crate::asset_ids::ensure_uid(&resolved, crate::asset_ids::MetaKind::BehaviorGraph)
         .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-    let text =
-        std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+    let text = std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
     let graph = BehaviorGraph::from_geb_str(&text).map_err(|e| format!("{path}: {e}"))?;
     Ok((uid, graph))
 }
@@ -1735,26 +2133,52 @@ mod tests {
     use crate::input::GameAction;
 
     fn n(id: u64, x: f32, y: f32, kind: BgNodeKind) -> BgNode {
-        BgNode { id, pos: [x, y], kind }
+        BgNode {
+            id,
+            pos: [x, y],
+            kind,
+        }
     }
 
     fn e(from: u64, fp: u32, to: u64, tp: u32) -> BgEdge {
-        BgEdge { from_node: from, from_port: fp, to_node: to, to_port: tp }
+        BgEdge {
+            from_node: from,
+            from_port: fp,
+            to_node: to,
+            to_port: tp,
+        }
     }
 
     /// Демо-граф: OnUpdate → Branch(sin-подобное условие) → да: Rotate;
     /// плюс переменная-счётчик через SetVar/Add/GetVar.
     fn demo_graph() -> BehaviorGraph {
         let mut g = BehaviorGraph::new("вертушка");
-        g.vars = vec![BgVar { name: "счётчик".into(), value: BgValue::F32(0.0) }];
+        g.vars = vec![BgVar {
+            name: "счётчик".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
             n(2, 160.0, 40.0, BgNodeKind::Branch),
-            n(3, 340.0, 0.0, BgNodeKind::Compare { op: CompareOp::Less }),
+            n(
+                3,
+                340.0,
+                0.0,
+                BgNodeKind::Compare {
+                    op: CompareOp::Less,
+                },
+            ),
             n(4, 340.0, 160.0, BgNodeKind::ConstantScalar { value: 3.0 }),
             n(5, 340.0, 260.0, BgNodeKind::Time),
             n(6, 520.0, 20.0, BgNodeKind::Rotate),
-            n(7, 520.0, 200.0, BgNodeKind::ConstantVec3 { value: [0.0, 67.5, 0.0] }),
+            n(
+                7,
+                520.0,
+                200.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 67.5, 0.0],
+                },
+            ),
         ];
         g.edges = vec![
             e(1, 0, 2, 0), // OnUpdate → пуск Branch
@@ -1784,7 +2208,10 @@ mod tests {
         let mut g = demo_graph();
         g.nodes.reverse();
         g.edges.reverse();
-        assert_eq!(g.to_geb_string().unwrap(), demo_graph().to_geb_string().unwrap());
+        assert_eq!(
+            g.to_geb_string().unwrap(),
+            demo_graph().to_geb_string().unwrap()
+        );
     }
 
     /// Trap-строки YAML («on», «1.10») в именах переменных не ломают тип.
@@ -1792,8 +2219,14 @@ mod tests {
     fn trap_strings_survive() {
         let mut g = BehaviorGraph::new("1.10");
         g.vars = vec![
-            BgVar { name: "on".into(), value: BgValue::F32(1.0) },
-            BgVar { name: "да".into(), value: BgValue::F32(-0.0) },
+            BgVar {
+                name: "on".into(),
+                value: BgValue::F32(1.0),
+            },
+            BgVar {
+                name: "да".into(),
+                value: BgValue::F32(-0.0),
+            },
         ];
         let s = g.to_geb_string().unwrap();
         let g2 = BehaviorGraph::from_geb_str(&s).unwrap();
@@ -1845,7 +2278,11 @@ mod tests {
         g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)]; // f32 → vec3
         assert!(matches!(
             g.compile(),
-            Err(BgError::TypeMismatch { want: BgType::Vec3, got: BgType::F32, .. })
+            Err(BgError::TypeMismatch {
+                want: BgType::Vec3,
+                got: BgType::F32,
+                ..
+            })
         ));
     }
 
@@ -1880,7 +2317,10 @@ mod tests {
     #[test]
     fn data_cycle_is_rejected_but_exec_cycle_is_fine() {
         let mut g = BehaviorGraph::new("цикл");
-        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
+        g.vars = vec![BgVar {
+            name: "x".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
             n(2, 160.0, 0.0, BgNodeKind::Delay { seconds: 1.0 }),
@@ -1906,13 +2346,23 @@ mod tests {
     #[test]
     fn unknown_var_is_rejected() {
         let mut g = BehaviorGraph::new("мимо");
-        g.nodes = vec![n(1, 0.0, 0.0, BgNodeKind::GetVar { var: "нет".into() })];
+        g.nodes = vec![n(
+            1,
+            0.0,
+            0.0,
+            BgNodeKind::GetVar {
+                var: "нет".into()
+            },
+        )];
         assert!(matches!(
             g.compile(),
             Err(BgError::UnknownVar { var, .. }) if var == "нет"
         ));
         let mut g = BehaviorGraph::new("на месте");
-        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
+        g.vars = vec![BgVar {
+            name: "x".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::SetVar { var: "x".into() }),
             n(2, 160.0, 0.0, BgNodeKind::GetVar { var: "x".into() }),
@@ -1925,13 +2375,26 @@ mod tests {
     fn duplicate_var_and_key_node() {
         let mut g = BehaviorGraph::new("дубль");
         g.vars = vec![
-            BgVar { name: "x".into(), value: BgValue::F32(0.0) },
-            BgVar { name: "x".into(), value: BgValue::F32(1.0) },
+            BgVar {
+                name: "x".into(),
+                value: BgValue::F32(0.0),
+            },
+            BgVar {
+                name: "x".into(),
+                value: BgValue::F32(1.0),
+            },
         ];
         assert!(matches!(g.compile(), Err(BgError::DuplicateVar { var }) if var == "x"));
         // OnKey round-trip: action = "jump".
         let mut g = BehaviorGraph::new("прыжок");
-        g.nodes = vec![n(1, 0.0, 0.0, BgNodeKind::OnKey { action: GameAction::Jump })];
+        g.nodes = vec![n(
+            1,
+            0.0,
+            0.0,
+            BgNodeKind::OnKey {
+                action: GameAction::Jump,
+            },
+        )];
         let s = g.to_geb_string().unwrap();
         assert!(s.contains("action: jump"), "OnKey в файле: {s}");
         assert_eq!(BehaviorGraph::from_geb_str(&s).unwrap(), g);
@@ -1940,10 +2403,17 @@ mod tests {
     /// Демо-ассет в репо каноничен и компилируется (Delay-петля: 90°/0.5с).
     #[test]
     fn repo_demo_geb_is_canonical_and_compiles() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors/demo.geb");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/behaviors/demo.geb"
+        );
         let text = std::fs::read_to_string(path).expect("демо .geb в репо");
         let g = BehaviorGraph::from_geb_str(&text).expect("разбор");
-        assert_eq!(g.to_geb_string().unwrap(), text, "каноническая форма байт-в-байт");
+        assert_eq!(
+            g.to_geb_string().unwrap(),
+            text,
+            "каноническая форма байт-в-байт"
+        );
         g.compile().expect("компиляция");
     }
 
@@ -1953,9 +2423,15 @@ mod tests {
     /// follow_player — камера за игроком test_play (id 40 вшит нодой).
     #[test]
     fn repo_template_gebs_are_canonical_and_compile() {
-        for name in ["rotate", "pingpong", "fps_controller", "follow_player", "shoot", "first_person"] {
-            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors/")
-                .to_string()
+        for name in [
+            "rotate",
+            "pingpong",
+            "fps_controller",
+            "follow_player",
+            "shoot",
+            "first_person",
+        ] {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors/").to_string()
                 + name
                 + ".geb";
             let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1983,7 +2459,14 @@ mod tests {
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
             n(2, 220.0, 0.0, BgNodeKind::Rotate),
             n(3, 220.0, 160.0, BgNodeKind::Vec3Scale),
-            n(4, 440.0, 160.0, BgNodeKind::GetVarVec3 { var: "speed".into() }),
+            n(
+                4,
+                440.0,
+                160.0,
+                BgNodeKind::GetVarVec3 {
+                    var: "speed".into(),
+                },
+            ),
             n(5, 440.0, 320.0, BgNodeKind::DeltaTime),
         ];
         rotate.edges = vec![e(1, 0, 2, 0), e(4, 0, 3, 0), e(5, 0, 3, 1), e(3, 0, 2, 1)];
@@ -1992,18 +2475,40 @@ mod tests {
         // base ловится при старте, phase копится со скоростью speed.
         let mut pingpong = BehaviorGraph::new("pingpong");
         pingpong.vars = vec![
-            BgVar { name: "axis".into(), value: BgValue::Vec3([1.0, 0.0, 0.0]) },
-            BgVar { name: "distance".into(), value: BgValue::F32(1.0) },
-            BgVar { name: "speed".into(), value: BgValue::F32(1.0) },
-            BgVar { name: "phase".into(), value: BgValue::F32(0.0) },
-            BgVar { name: "base".into(), value: BgValue::Vec3([0.0; 3]) },
+            BgVar {
+                name: "axis".into(),
+                value: BgValue::Vec3([1.0, 0.0, 0.0]),
+            },
+            BgVar {
+                name: "distance".into(),
+                value: BgValue::F32(1.0),
+            },
+            BgVar {
+                name: "speed".into(),
+                value: BgValue::F32(1.0),
+            },
+            BgVar {
+                name: "phase".into(),
+                value: BgValue::F32(0.0),
+            },
+            BgVar {
+                name: "base".into(),
+                value: BgValue::Vec3([0.0; 3]),
+            },
         ];
         pingpong.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnStart),
             n(2, 220.0, 0.0, BgNodeKind::SetVarVec3 { var: "base".into() }),
             n(3, 220.0, 160.0, BgNodeKind::GetPosition),
             n(4, 0.0, 340.0, BgNodeKind::OnUpdate),
-            n(5, 220.0, 340.0, BgNodeKind::SetVar { var: "phase".into() }),
+            n(
+                5,
+                220.0,
+                340.0,
+                BgNodeKind::SetVar {
+                    var: "phase".into(),
+                },
+            ),
             n(6, 440.0, 340.0, BgNodeKind::Add),
             n(7, 640.0, 420.0, BgNodeKind::Multiply),
             n(8, 840.0, 480.0, BgNodeKind::DeltaTime),
@@ -2013,11 +2518,42 @@ mod tests {
             n(12, 640.0, 780.0, BgNodeKind::Vec3Scale),
             n(13, 840.0, 840.0, BgNodeKind::NormalizeVec3),
             n(14, 840.0, 700.0, BgNodeKind::Sin),
-            n(15, 440.0, 260.0, BgNodeKind::GetVar { var: "phase".into() }),
-            n(16, 1040.0, 440.0, BgNodeKind::GetVar { var: "speed".into() }),
-            n(17, 440.0, 480.0, BgNodeKind::GetVarVec3 { var: "base".into() }),
-            n(18, 1040.0, 860.0, BgNodeKind::GetVarVec3 { var: "axis".into() }),
-            n(19, 840.0, 560.0, BgNodeKind::GetVar { var: "distance".into() }),
+            n(
+                15,
+                440.0,
+                260.0,
+                BgNodeKind::GetVar {
+                    var: "phase".into(),
+                },
+            ),
+            n(
+                16,
+                1040.0,
+                440.0,
+                BgNodeKind::GetVar {
+                    var: "speed".into(),
+                },
+            ),
+            n(
+                17,
+                440.0,
+                480.0,
+                BgNodeKind::GetVarVec3 { var: "base".into() },
+            ),
+            n(
+                18,
+                1040.0,
+                860.0,
+                BgNodeKind::GetVarVec3 { var: "axis".into() },
+            ),
+            n(
+                19,
+                840.0,
+                560.0,
+                BgNodeKind::GetVar {
+                    var: "distance".into(),
+                },
+            ),
         ];
         pingpong.edges = vec![
             e(1, 0, 2, 0),
@@ -2044,19 +2580,50 @@ mod tests {
         // прыжок по грани клавиши; посадка сбрасывает vel_y.
         let mut fps = BehaviorGraph::new("fps_controller");
         fps.vars = vec![
-            BgVar { name: "speed".into(), value: BgValue::F32(4.0) },
-            BgVar { name: "jump_speed".into(), value: BgValue::F32(6.0) },
-            BgVar { name: "vel_y".into(), value: BgValue::F32(0.0) },
+            BgVar {
+                name: "speed".into(),
+                value: BgValue::F32(4.0),
+            },
+            BgVar {
+                name: "jump_speed".into(),
+                value: BgValue::F32(6.0),
+            },
+            BgVar {
+                name: "vel_y".into(),
+                value: BgValue::F32(0.0),
+            },
         ];
         fps.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
-            n(2, 220.0, 0.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(
+                2,
+                220.0,
+                0.0,
+                BgNodeKind::SetVar {
+                    var: "vel_y".into(),
+                },
+            ),
             n(3, 440.0, 0.0, BgNodeKind::Add),
-            n(4, 440.0, 160.0, BgNodeKind::GetVar { var: "vel_y".into() }),
+            n(
+                4,
+                440.0,
+                160.0,
+                BgNodeKind::GetVar {
+                    var: "vel_y".into(),
+                },
+            ),
             n(5, 640.0, 160.0, BgNodeKind::Multiply),
             n(6, 840.0, 120.0, BgNodeKind::GetGravityY),
             n(7, 840.0, 260.0, BgNodeKind::DeltaTime),
-            n(8, 220.0, 260.0, BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 }),
+            n(
+                8,
+                220.0,
+                260.0,
+                BgNodeKind::MoveCharacter {
+                    radius: 0.4,
+                    half_height: 0.5,
+                },
+            ),
             n(9, 440.0, 340.0, BgNodeKind::MakeVec3),
             n(10, 640.0, 400.0, BgNodeKind::Multiply),
             n(11, 1620.0, 240.0, BgNodeKind::GetCameraYaw),
@@ -2069,7 +2636,14 @@ mod tests {
             n(18, 1420.0, 420.0, BgNodeKind::Subtract),
             n(19, 640.0, 300.0, BgNodeKind::Multiply),
             n(20, 1620.0, 120.0, BgNodeKind::Multiply),
-            n(21, 1820.0, 120.0, BgNodeKind::GetVar { var: "speed".into() }),
+            n(
+                21,
+                1820.0,
+                120.0,
+                BgNodeKind::GetVar {
+                    var: "speed".into(),
+                },
+            ),
             n(22, 640.0, 540.0, BgNodeKind::Multiply),
             n(23, 1420.0, 560.0, BgNodeKind::Add),
             n(24, 1220.0, 200.0, BgNodeKind::Multiply),
@@ -2077,12 +2651,40 @@ mod tests {
             n(27, 440.0, 500.0, BgNodeKind::Multiply),
             n(29, 440.0, 660.0, BgNodeKind::IsGrounded),
             n(30, 220.0, 500.0, BgNodeKind::Branch),
-            n(31, 440.0, 760.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(
+                31,
+                440.0,
+                760.0,
+                BgNodeKind::SetVar {
+                    var: "vel_y".into(),
+                },
+            ),
             n(32, 640.0, 760.0, BgNodeKind::ConstantScalar { value: 0.0 }),
-            n(33, 0.0, 900.0, BgNodeKind::OnKey { action: GameAction::Jump }),
+            n(
+                33,
+                0.0,
+                900.0,
+                BgNodeKind::OnKey {
+                    action: GameAction::Jump,
+                },
+            ),
             n(34, 220.0, 900.0, BgNodeKind::Branch),
-            n(35, 440.0, 900.0, BgNodeKind::SetVar { var: "vel_y".into() }),
-            n(36, 640.0, 900.0, BgNodeKind::GetVar { var: "jump_speed".into() }),
+            n(
+                35,
+                440.0,
+                900.0,
+                BgNodeKind::SetVar {
+                    var: "vel_y".into(),
+                },
+            ),
+            n(
+                36,
+                640.0,
+                900.0,
+                BgNodeKind::GetVar {
+                    var: "jump_speed".into(),
+                },
+            ),
         ];
         fps.edges = vec![
             e(1, 0, 2, 0),
@@ -2142,7 +2744,14 @@ mod tests {
             n(3, 440.0, 0.0, BgNodeKind::Vec3Add),
             n(4, 640.0, 0.0, BgNodeKind::GetPosition),
             n(5, 640.0, 160.0, BgNodeKind::ConstantEntity { value: 40 }),
-            n(6, 440.0, 160.0, BgNodeKind::GetVarVec3 { var: "offset".into() }),
+            n(
+                6,
+                440.0,
+                160.0,
+                BgNodeKind::GetVarVec3 {
+                    var: "offset".into(),
+                },
+            ),
         ];
         follow.edges = vec![
             e(1, 0, 2, 0),
@@ -2173,30 +2782,36 @@ mod tests {
     #[ignore]
     fn generate_shoot_geb() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
+        // shoot.geb (46): OnKey Fire → Weapon (хитскан с разбросом, магазин
+        // 12+48, трейсер) ; OnKey Reload → Reload. Откуда/взгляд — CameraRay.
         let mut g = BehaviorGraph::new("shoot");
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnKey { action: GameAction::Fire }),
-            n(2, 220.0, 0.0, BgNodeKind::Raycast),
-            n(3, 440.0, 0.0, BgNodeKind::Branch),
-            n(4, 660.0, 0.0, BgNodeKind::Damage),
-            n(5, 660.0, 200.0, BgNodeKind::ConstantScalar { value: 34.0 }),
-            n(6, 220.0, 260.0, BgNodeKind::Compare { op: CompareOp::Greater }),
-            n(7, 0.0, 320.0, BgNodeKind::ConstantScalar { value: 0.0 }),
-            n(8, 440.0, 380.0, BgNodeKind::CameraRay),
-            n(9, 440.0, 540.0, BgNodeKind::ConstantScalar { value: 100.0 }),
+            n(
+                2,
+                220.0,
+                0.0,
+                BgNodeKind::Weapon {
+                    damage: 34.0,
+                    rpm: 400.0,
+                    magazine: 12.0,
+                    reserve: 48.0,
+                    reload_time: 1.2,
+                    spread_deg: 0.8,
+                    tracer: true,
+                },
+            ),
+            n(3, 0.0, 220.0, BgNodeKind::CameraRay),
+            n(4, 220.0, 380.0, BgNodeKind::ConstantScalar { value: 100.0 }),
+            n(5, 440.0, 0.0, BgNodeKind::OnKey { action: GameAction::Reload }),
+            n(6, 620.0, 0.0, BgNodeKind::Reload),
         ];
         g.edges = vec![
-            e(1, 0, 2, 0), // Fire → пуск луча
-            e(2, 0, 3, 0), // луч → развилка
-            e(3, 0, 4, 0), // «да» → урон
-            e(8, 0, 2, 1), // откуда ← CameraRay
-            e(8, 1, 2, 2), // взгляд ← CameraRay
-            e(9, 0, 2, 3), // даль 100
-            e(2, 2, 6, 0), // дистанция → a
-            e(7, 0, 6, 1), // 0 → b
-            e(6, 0, 3, 1), // сравнение → условие
-            e(5, 0, 4, 1), // сила 34
-            e(2, 1, 4, 2), // цель луча → цель урона
+            e(1, 0, 2, 0), // Fire → пуск оружия
+            e(3, 0, 2, 1), // откуда ← CameraRay
+            e(3, 1, 2, 2), // взгляд ← CameraRay
+            e(4, 0, 2, 3), // даль 100
+            e(5, 0, 6, 0), // Reload-клавиша → перезарядить
         ];
         let text = g.to_geb_string().expect("shoot.geb");
         std::fs::write(format!("{dir}/shoot.geb"), &text).expect("запись");
@@ -2223,7 +2838,14 @@ mod tests {
             n(2, 220.0, 0.0, BgNodeKind::SetPosition),
             n(3, 220.0, 180.0, BgNodeKind::GetPosition),
             n(4, 440.0, 180.0, BgNodeKind::Vec3Add),
-            n(5, 640.0, 260.0, BgNodeKind::GetVarVec3 { var: "offset".into() }),
+            n(
+                5,
+                640.0,
+                260.0,
+                BgNodeKind::GetVarVec3 {
+                    var: "offset".into(),
+                },
+            ),
             n(6, 640.0, 80.0, BgNodeKind::ConstantEntity { value: 2 }),
         ];
         g.edges = vec![
@@ -2245,14 +2867,20 @@ mod tests {
         let all: Vec<BgNodeKind> = vec![
             BgNodeKind::OnStart,
             BgNodeKind::OnUpdate,
-            BgNodeKind::OnKey { action: GameAction::Fire },
+            BgNodeKind::OnKey {
+                action: GameAction::Fire,
+            },
             BgNodeKind::OnCollision,
             BgNodeKind::OnDeath,
             BgNodeKind::Damage,
             BgNodeKind::Raycast,
             BgNodeKind::GetHealth,
-            BgNodeKind::HasTag { tag: "target".into() },
-            BgNodeKind::FindByTag { tag: "player".into() },
+            BgNodeKind::HasTag {
+                tag: "target".into(),
+            },
+            BgNodeKind::FindByTag {
+                tag: "player".into(),
+            },
             BgNodeKind::CameraRay,
             BgNodeKind::Branch,
             BgNodeKind::Sequence,
@@ -2262,9 +2890,14 @@ mod tests {
             BgNodeKind::SetEnabled,
             BgNodeKind::SetPosition,
             BgNodeKind::CameraLookAt,
-            BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 },
+            BgNodeKind::MoveCharacter {
+                radius: 0.4,
+                half_height: 0.5,
+            },
             BgNodeKind::IsGrounded,
-            BgNodeKind::SpawnObject { mesh: "cube:1".into() },
+            BgNodeKind::SpawnObject {
+                mesh: "cube:1".into(),
+            },
             BgNodeKind::Destroy,
             BgNodeKind::SetVar { var: "x".into() },
             BgNodeKind::SetVarVec3 { var: "x".into() },
@@ -2289,7 +2922,9 @@ mod tests {
             BgNodeKind::Multiply,
             BgNodeKind::Divide,
             BgNodeKind::Lerp,
-            BgNodeKind::Compare { op: CompareOp::Less },
+            BgNodeKind::Compare {
+                op: CompareOp::Less,
+            },
             BgNodeKind::Not,
             BgNodeKind::And,
             BgNodeKind::MakeVec3,
@@ -2363,7 +2998,12 @@ mod tests {
         dt: f32,
         t: f32,
     ) {
-        let ctx = BgCtx { dt, play_time: t, input, events };
+        let ctx = BgCtx {
+            dt,
+            play_time: t,
+            input,
+            events,
+        };
         tick(world, id, plan, rt, &ctx);
     }
 
@@ -2373,29 +3013,68 @@ mod tests {
     fn sound_nodes_round_trip_and_compile() {
         let mut g = BehaviorGraph::new("озвучка");
         g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnStart },
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnStart,
+            },
             BgNode {
                 id: 2,
                 pos: [160.0, 0.0],
-                kind: BgNodeKind::PlaySound { buffer: "assets/sounds/step.wav".into() },
+                kind: BgNodeKind::PlaySound {
+                    buffer: "assets/sounds/step.wav".into(),
+                },
             },
             BgNode {
                 id: 3,
                 pos: [160.0, 160.0],
-                kind: BgNodeKind::PlaySoundLoop { buffer: "procedural:hum".into() },
+                kind: BgNodeKind::PlaySoundLoop {
+                    buffer: "procedural:hum".into(),
+                },
             },
-            BgNode { id: 4, pos: [320.0, 160.0], kind: BgNodeKind::SetVolume },
-            BgNode { id: 5, pos: [480.0, 160.0], kind: BgNodeKind::StopSound },
+            BgNode {
+                id: 4,
+                pos: [320.0, 160.0],
+                kind: BgNodeKind::SetVolume,
+            },
+            BgNode {
+                id: 5,
+                pos: [480.0, 160.0],
+                kind: BgNodeKind::StopSound,
+            },
         ];
         g.edges = vec![
-            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
-            BgEdge { from_node: 1, from_port: 0, to_node: 3, to_port: 0 },
-            BgEdge { from_node: 3, from_port: 0, to_node: 4, to_port: 0 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 5, to_port: 0 },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 4,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 5,
+                to_port: 0,
+            },
         ];
         assert!(g.compile().is_ok(), "граф звука компилируется");
         let text = g.to_geb_string().unwrap();
-        assert!(text.contains("kind: play-sound"), "кебаб-имя one-shot: {text}");
+        assert!(
+            text.contains("kind: play-sound"),
+            "кебаб-имя one-shot: {text}"
+        );
         assert!(text.contains("kind: play-sound-loop"), "кебаб-имя лупа");
         let back = BehaviorGraph::from_geb_str(&text).unwrap();
         assert_eq!(back, g, "ноды звука бит-в-бит");
@@ -2409,14 +3088,30 @@ mod tests {
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
             n(2, 160.0, 0.0, BgNodeKind::Translate),
-            n(3, 320.0, 0.0, BgNodeKind::ConstantVec3 { value: [1.0, 0.0, 0.0] }),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
         ];
         g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
         for i in 1..=3 {
-            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+            run(
+                &mut world,
+                id,
+                &plan,
+                &mut rt,
+                &input,
+                &[],
+                1.0 / 60.0,
+                i as f32 / 60.0,
+            );
         }
         let pos = world.bg_self_pos(id).unwrap();
         assert!((pos.x - 3.0).abs() < 1e-4, "сдвиг за 3 кадра, было {pos:?}");
@@ -2432,17 +3127,42 @@ mod tests {
             n(2, 160.0, 40.0, BgNodeKind::Branch),
             n(3, 160.0, 200.0, BgNodeKind::ConstantBool { value: true }),
             n(4, 360.0, 0.0, BgNodeKind::Translate),
-            n(6, 360.0, 200.0, BgNodeKind::ConstantVec3 { value: [1.0, 0.0, 0.0] }),
+            n(
+                6,
+                360.0,
+                200.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
         ];
         g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 4, 0), e(6, 0, 4, 1)];
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         let pos = world.bg_self_pos(id).unwrap();
         assert!((pos.x - 1.0).abs() < 1e-4);
         // Одноразовость OnStart: второй тик ничего не меняет.
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
         assert!((world.bg_self_pos(id).unwrap().x - 1.0).abs() < 1e-4);
     }
 
@@ -2452,11 +3172,21 @@ mod tests {
     fn anim_event_activates_and_playanim_noop() {
         let (mut world, id) = world_with_object();
         let mut g = BehaviorGraph::new("анимация");
-        g.vars = vec![BgVar { name: "флаг".into(), value: BgValue::F32(0.0) }];
+        g.vars = vec![BgVar {
+            name: "флаг".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnAnimEvent { clip: u32::MAX }),
             n(2, 160.0, 0.0, BgNodeKind::PlayAnim),
-            n(3, 320.0, 0.0, BgNodeKind::SetVar { var: "флаг".into() }),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::SetVar {
+                    var: "флаг".into()
+                },
+            ),
             n(4, 320.0, 120.0, BgNodeKind::ConstantScalar { value: 1.0 }),
         ];
         g.edges = vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(4, 0, 3, 1)];
@@ -2465,14 +3195,44 @@ mod tests {
         let input = InputState::default();
 
         // Чужая сущность в событии — активации нет.
-        let events = [GameEvent::Anim { entity: 999, layer: 0, clip: 0 }];
-        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
+        let events = [GameEvent::Anim {
+            entity: 999,
+            layer: 0,
+            clip: 0,
+        }];
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         assert_eq!(rt.vars[0], BgValue::F32(0.0), "чужое событие не активирует");
 
         // Своё событие: PlayAnim без аниматора — no-op, но exec дошёл.
-        let events = [GameEvent::Anim { entity: id, layer: 1, clip: 2 }];
-        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 2.0 / 60.0);
-        assert_eq!(rt.vars[0], BgValue::F32(1.0), "своё событие активирует, SetVar сработал");
+        let events = [GameEvent::Anim {
+            entity: id,
+            layer: 1,
+            clip: 2,
+        }];
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
+        assert_eq!(
+            rt.vars[0],
+            BgValue::F32(1.0),
+            "своё событие активирует, SetVar сработал"
+        );
     }
 
     /// Фильтр клипа: событие чужого клипа не активирует узкую ноду.
@@ -2480,7 +3240,10 @@ mod tests {
     fn anim_event_clip_filter() {
         let (mut world, id) = world_with_object();
         let mut g = BehaviorGraph::new("фильтр");
-        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
+        g.vars = vec![BgVar {
+            name: "x".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnAnimEvent { clip: 3 }),
             n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "x".into() }),
@@ -2490,17 +3253,49 @@ mod tests {
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
-        let events = [GameEvent::Anim { entity: id, layer: 0, clip: 4 }];
-        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
+        let events = [GameEvent::Anim {
+            entity: id,
+            layer: 0,
+            clip: 4,
+        }];
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         assert_eq!(rt.vars[0], BgValue::F32(0.0), "клип 4 ≠ 3 — нет активации");
-        let events = [GameEvent::Anim { entity: id, layer: 0, clip: 3 }];
-        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 2.0 / 60.0);
+        let events = [GameEvent::Anim {
+            entity: id,
+            layer: 0,
+            clip: 3,
+        }];
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
         assert_eq!(rt.vars[0], BgValue::F32(1.0), "фильтр пропустил свой клип");
     }
 
     /// Трансформ подопытного (он в хвосте instances — демо-сцена впереди).
     fn obj_transform(world: &World, id: u64) -> glam::Mat4 {
-        world.instances.iter().find(|o| o.id == id).unwrap().instance.transform
+        world
+            .instances
+            .iter()
+            .find(|o| o.id == id)
+            .unwrap()
+            .instance
+            .transform
     }
 
     /// SetPosition телепортирует сущность; CameraLookAt ставит позу
@@ -2512,10 +3307,31 @@ mod tests {
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnStart),
             n(2, 160.0, 0.0, BgNodeKind::SetPosition),
-            n(3, 160.0, 160.0, BgNodeKind::ConstantVec3 { value: [1.0, 2.0, 3.0] }),
+            n(
+                3,
+                160.0,
+                160.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [1.0, 2.0, 3.0],
+                },
+            ),
             n(4, 360.0, 0.0, BgNodeKind::CameraLookAt),
-            n(5, 360.0, 160.0, BgNodeKind::ConstantVec3 { value: [0.0, 3.0, -5.0] }),
-            n(6, 360.0, 300.0, BgNodeKind::ConstantVec3 { value: [0.0, 0.0, 0.0] }),
+            n(
+                5,
+                360.0,
+                160.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 3.0, -5.0],
+                },
+            ),
+            n(
+                6,
+                360.0,
+                300.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 0.0, 0.0],
+                },
+            ),
         ];
         g.edges = vec![
             e(1, 0, 2, 0),
@@ -2527,18 +3343,39 @@ mod tests {
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         assert_eq!(world.bg_self_pos(id).unwrap(), glam::vec3(1.0, 2.0, 3.0));
         // Камера из (0,3,-5) смотрит в начало координат.
         assert_eq!(world.play_cam.pos, glam::vec3(0.0, 3.0, -5.0));
         let dir = (glam::Vec3::ZERO - glam::vec3(0.0, 3.0, -5.0)).normalize_or_zero();
-        assert!((world.play_cam.yaw - dir.z.atan2(dir.x)).abs() < 1e-5, "yaw");
+        assert!(
+            (world.play_cam.yaw - dir.z.atan2(dir.x)).abs() < 1e-5,
+            "yaw"
+        );
         assert!(
             (world.play_cam.pitch - dir.y.clamp(-1.0, 1.0).asin()).abs() < 1e-5,
             "pitch"
         );
         // Одноразовость OnStart: второй тик ничего не меняет.
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
         assert_eq!(world.bg_self_pos(id).unwrap(), glam::vec3(1.0, 2.0, 3.0));
     }
 
@@ -2546,8 +3383,11 @@ mod tests {
     /// play запущен (физика заведена полом).
     fn world_with_floor_and_character() -> (World, u64) {
         let mut world = World::new();
-        let floor_m =
-            crate::world::trs(glam::vec3(0.0, -0.5, 0.0), glam::Vec3::ZERO, glam::vec3(40.0, 1.0, 40.0));
+        let floor_m = crate::world::trs(
+            glam::vec3(0.0, -0.5, 0.0),
+            glam::Vec3::ZERO,
+            glam::vec3(40.0, 1.0, 40.0),
+        );
         world.instances.push(crate::world::WorldObject {
             id: 100,
             name: "Пол".into(),
@@ -2573,7 +3413,8 @@ mod tests {
                 surface_params: std::collections::BTreeMap::new(),
             },
         });
-        let char_m = crate::world::trs(glam::vec3(0.0, 3.0, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
+        let char_m =
+            crate::world::trs(glam::vec3(0.0, 3.0, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
         world.instances.push(crate::world::WorldObject {
             id: 4242,
             name: "персонаж".into(),
@@ -2609,16 +3450,41 @@ mod tests {
     fn move_character_walks_and_jumps() {
         let (mut world, id) = world_with_floor_and_character();
         let mut g = BehaviorGraph::new("контроллер");
-        g.vars = vec![BgVar { name: "vel_y".into(), value: BgValue::F32(0.0) }];
+        g.vars = vec![BgVar {
+            name: "vel_y".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
-            n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::SetVar {
+                    var: "vel_y".into(),
+                },
+            ),
             n(3, 360.0, 0.0, BgNodeKind::Add),
-            n(4, 360.0, 160.0, BgNodeKind::GetVar { var: "vel_y".into() }),
+            n(
+                4,
+                360.0,
+                160.0,
+                BgNodeKind::GetVar {
+                    var: "vel_y".into(),
+                },
+            ),
             n(5, 560.0, 160.0, BgNodeKind::Multiply),
             n(6, 560.0, 300.0, BgNodeKind::GetGravityY),
             n(7, 560.0, 420.0, BgNodeKind::DeltaTime),
-            n(8, 160.0, 200.0, BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 }),
+            n(
+                8,
+                160.0,
+                200.0,
+                BgNodeKind::MoveCharacter {
+                    radius: 0.4,
+                    half_height: 0.5,
+                },
+            ),
             n(9, 400.0, 220.0, BgNodeKind::MakeVec3),
             n(10, 620.0, 220.0, BgNodeKind::Multiply),
             n(11, 620.0, 340.0, BgNodeKind::ConstantScalar { value: 2.0 }),
@@ -2626,11 +3492,32 @@ mod tests {
             n(13, 620.0, -40.0, BgNodeKind::ConstantScalar { value: 0.0 }),
             n(15, 400.0, 400.0, BgNodeKind::IsGrounded),
             n(16, 160.0, 540.0, BgNodeKind::Branch),
-            n(17, 400.0, 540.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(
+                17,
+                400.0,
+                540.0,
+                BgNodeKind::SetVar {
+                    var: "vel_y".into(),
+                },
+            ),
             n(18, 620.0, 540.0, BgNodeKind::ConstantScalar { value: 0.0 }),
-            n(19, 0.0, 700.0, BgNodeKind::OnKey { action: GameAction::Jump }),
+            n(
+                19,
+                0.0,
+                700.0,
+                BgNodeKind::OnKey {
+                    action: GameAction::Jump,
+                },
+            ),
             n(20, 400.0, 700.0, BgNodeKind::Branch),
-            n(21, 620.0, 700.0, BgNodeKind::SetVar { var: "vel_y".into() }),
+            n(
+                21,
+                620.0,
+                700.0,
+                BgNodeKind::SetVar {
+                    var: "vel_y".into(),
+                },
+            ),
             n(22, 820.0, 700.0, BgNodeKind::ConstantScalar { value: 4.5 }),
         ];
         g.edges = vec![
@@ -2669,7 +3556,16 @@ mod tests {
         let input = InputState::default();
         // 2 с: падение с высоты 3 и посадка на пол (верх y=0, капсула 0.9).
         for i in 1..=120 {
-            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+            run(
+                &mut world,
+                id,
+                &plan,
+                &mut rt,
+                &input,
+                &[],
+                1.0 / 60.0,
+                i as f32 / 60.0,
+            );
         }
         let y0 = world.bg_self_pos(id).unwrap().y;
         assert!(y0 < 1.5 && y0 > 0.7, "стоит на полу: {y0}");
@@ -2677,7 +3573,16 @@ mod tests {
         // Ходьба 0.5 с вдоль X (2 юнита/с в графе).
         let x0 = world.bg_self_pos(id).unwrap().x;
         for i in 121..=150 {
-            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+            run(
+                &mut world,
+                id,
+                &plan,
+                &mut rt,
+                &input,
+                &[],
+                1.0 / 60.0,
+                i as f32 / 60.0,
+            );
         }
         let x1 = world.bg_self_pos(id).unwrap().x;
         assert!((x1 - x0 - 1.0).abs() < 0.3, "ходьба 2 юн/с: dx={}", x1 - x0);
@@ -2687,7 +3592,16 @@ mod tests {
         run(&mut world, id, &plan, &mut rt, &jump, &[], 1.0 / 60.0, 2.55);
         let mut y_peak = world.bg_self_pos(id).unwrap().y;
         for i in 154..=210 {
-            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+            run(
+                &mut world,
+                id,
+                &plan,
+                &mut rt,
+                &input,
+                &[],
+                1.0 / 60.0,
+                i as f32 / 60.0,
+            );
             y_peak = y_peak.max(world.bg_self_pos(id).unwrap().y);
         }
         assert!(y_peak > y0 + 0.4, "прыжок поднял: пик {y_peak} против {y0}");
@@ -2702,7 +3616,14 @@ mod tests {
             n(1, 0.0, 0.0, BgNodeKind::OnStart),
             n(2, 160.0, 0.0, BgNodeKind::Delay { seconds: 0.5 }),
             n(3, 340.0, 0.0, BgNodeKind::Rotate),
-            n(4, 340.0, 160.0, BgNodeKind::ConstantVec3 { value: [0.0, 90.0, 0.0] }),
+            n(
+                4,
+                340.0,
+                160.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 90.0, 0.0],
+                },
+            ),
         ];
         g.edges = vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(4, 0, 3, 1)];
         let plan = g.compile().unwrap();
@@ -2712,7 +3633,11 @@ mod tests {
         run(&mut world, id, &plan, &mut rt, &input, &[], 0.25, 0.25);
         assert_eq!(obj_transform(&world, id), before, "до срока — не двигается");
         run(&mut world, id, &plan, &mut rt, &input, &[], 0.35, 0.6);
-        assert_eq!(obj_transform(&world, id), before, "0.6 < 0.25+0.5 — ещё нет");
+        assert_eq!(
+            obj_transform(&world, id),
+            before,
+            "0.6 < 0.25+0.5 — ещё нет"
+        );
         run(&mut world, id, &plan, &mut rt, &input, &[], 0.2, 0.8);
         let after = obj_transform(&world, id);
         assert_ne!(after, before, "после срока — повернулся");
@@ -2725,7 +3650,10 @@ mod tests {
     fn variables_accumulate() {
         let (mut world, id) = world_with_object();
         let mut g = BehaviorGraph::new("счётчик");
-        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
+        g.vars = vec![BgVar {
+            name: "x".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
             n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "x".into() }),
@@ -2738,7 +3666,16 @@ mod tests {
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
         for i in 1..=3 {
-            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+            run(
+                &mut world,
+                id,
+                &plan,
+                &mut rt,
+                &input,
+                &[],
+                1.0 / 60.0,
+                i as f32 / 60.0,
+            );
         }
         assert_eq!(rt.vars[0], BgValue::F32(3.0));
     }
@@ -2747,13 +3684,37 @@ mod tests {
     #[test]
     fn vec3_var_round_trip_and_accumulate() {
         let mut g = BehaviorGraph::new("маятник");
-        g.vars = vec![BgVar { name: "поз".into(), value: BgValue::Vec3([0.0; 3]) }];
+        g.vars = vec![BgVar {
+            name: "поз".into(),
+            value: BgValue::Vec3([0.0; 3]),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
-            n(2, 160.0, 0.0, BgNodeKind::SetVarVec3 { var: "поз".into() }),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::SetVarVec3 {
+                    var: "поз".into()
+                },
+            ),
             n(3, 340.0, 0.0, BgNodeKind::Vec3Add),
-            n(4, 340.0, 160.0, BgNodeKind::GetVarVec3 { var: "поз".into() }),
-            n(5, 340.0, 300.0, BgNodeKind::ConstantVec3 { value: [1.0, 0.0, 0.0] }),
+            n(
+                4,
+                340.0,
+                160.0,
+                BgNodeKind::GetVarVec3 {
+                    var: "поз".into()
+                },
+            ),
+            n(
+                5,
+                340.0,
+                300.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
         ];
         g.edges = vec![
             e(1, 0, 2, 0), // пуск
@@ -2768,7 +3729,8 @@ mod tests {
         assert!(s.contains("- 0.0"), "vec3 value в файле списком: {s}");
         assert_eq!(BehaviorGraph::from_geb_str(&s).unwrap(), g);
         // Старый формат (голое число) читается как f32-переменная.
-        let legacy = "version: 1\nname: старый\nvars:\n- name: x\n  value: 2.5\nnodes: []\nedges: []\n";
+        let legacy =
+            "version: 1\nname: старый\nvars:\n- name: x\n  value: 2.5\nnodes: []\nedges: []\n";
         let g2 = BehaviorGraph::from_geb_str(legacy).unwrap();
         assert_eq!(g2.vars[0].value, BgValue::F32(2.5));
 
@@ -2777,7 +3739,16 @@ mod tests {
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
         for i in 1..=3 {
-            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+            run(
+                &mut world,
+                id,
+                &plan,
+                &mut rt,
+                &input,
+                &[],
+                1.0 / 60.0,
+                i as f32 / 60.0,
+            );
         }
         assert_eq!(rt.vars[0], BgValue::Vec3([3.0, 0.0, 0.0]));
     }
@@ -2786,11 +3757,18 @@ mod tests {
     #[test]
     fn var_type_mismatch_is_rejected() {
         let mut g = BehaviorGraph::new("не тот тип");
-        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
+        g.vars = vec![BgVar {
+            name: "x".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![n(1, 0.0, 0.0, BgNodeKind::GetVarVec3 { var: "x".into() })];
         assert!(matches!(
             g.compile(),
-            Err(BgError::VarTypeMismatch { want: BgType::Vec3, got: BgType::F32, .. })
+            Err(BgError::VarTypeMismatch {
+                want: BgType::Vec3,
+                got: BgType::F32,
+                ..
+            })
         ));
     }
 
@@ -2803,13 +3781,29 @@ mod tests {
         world.bg_translate(id, glam::vec3(1.0, 2.0, 3.0));
         let mut g = BehaviorGraph::new("щупальца");
         g.vars = vec![
-            BgVar { name: "поз".into(), value: BgValue::Vec3([0.0; 3]) },
-            BgVar { name: "yaw".into(), value: BgValue::F32(0.0) },
-            BgVar { name: "grav".into(), value: BgValue::F32(0.0) },
+            BgVar {
+                name: "поз".into(),
+                value: BgValue::Vec3([0.0; 3]),
+            },
+            BgVar {
+                name: "yaw".into(),
+                value: BgValue::F32(0.0),
+            },
+            BgVar {
+                name: "grav".into(),
+                value: BgValue::F32(0.0),
+            },
         ];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnStart),
-            n(2, 160.0, 0.0, BgNodeKind::SetVarVec3 { var: "поз".into() }),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::SetVarVec3 {
+                    var: "поз".into()
+                },
+            ),
             n(3, 160.0, 160.0, BgNodeKind::GetPosition),
             n(4, 360.0, 0.0, BgNodeKind::SetVar { var: "yaw".into() }),
             n(5, 360.0, 160.0, BgNodeKind::GetCameraYaw),
@@ -2827,8 +3821,21 @@ mod tests {
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
-        assert_eq!(rt.vars[0], BgValue::Vec3([1.0, 2.0, 3.0]), "позиция из мира");
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
+        assert_eq!(
+            rt.vars[0],
+            BgValue::Vec3([1.0, 2.0, 3.0]),
+            "позиция из мира"
+        );
         assert_eq!(rt.vars[1], BgValue::F32(1.25), "yaw камеры");
         assert_eq!(rt.vars[2], BgValue::F32(-9.81), "гравитация Y");
     }
@@ -2839,12 +3846,30 @@ mod tests {
         let (mut world, id) = world_with_object();
         let mut g = BehaviorGraph::new("математика");
         g.vars = vec![
-            BgVar { name: "mx".into(), value: BgValue::F32(0.0) },
-            BgVar { name: "my".into(), value: BgValue::F32(0.0) },
-            BgVar { name: "sin".into(), value: BgValue::F32(0.0) },
-            BgVar { name: "clamp".into(), value: BgValue::F32(0.0) },
-            BgVar { name: "масштаб".into(), value: BgValue::Vec3([0.0; 3]) },
-            BgVar { name: "bx".into(), value: BgValue::F32(0.0) },
+            BgVar {
+                name: "mx".into(),
+                value: BgValue::F32(0.0),
+            },
+            BgVar {
+                name: "my".into(),
+                value: BgValue::F32(0.0),
+            },
+            BgVar {
+                name: "sin".into(),
+                value: BgValue::F32(0.0),
+            },
+            BgVar {
+                name: "clamp".into(),
+                value: BgValue::F32(0.0),
+            },
+            BgVar {
+                name: "масштаб".into(),
+                value: BgValue::Vec3([0.0; 3]),
+            },
+            BgVar {
+                name: "bx".into(),
+                value: BgValue::F32(0.0),
+            },
         ];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
@@ -2853,13 +3878,34 @@ mod tests {
             n(4, 360.0, 0.0, BgNodeKind::SetVar { var: "my".into() }),
             n(5, 560.0, 0.0, BgNodeKind::SetVar { var: "sin".into() }),
             n(6, 560.0, 160.0, BgNodeKind::Sin),
-            n(7, 560.0, 300.0, BgNodeKind::ConstantScalar { value: std::f32::consts::FRAC_PI_2 }),
-            n(8, 760.0, 0.0, BgNodeKind::SetVar { var: "clamp".into() }),
+            n(
+                7,
+                560.0,
+                300.0,
+                BgNodeKind::ConstantScalar {
+                    value: std::f32::consts::FRAC_PI_2,
+                },
+            ),
+            n(
+                8,
+                760.0,
+                0.0,
+                BgNodeKind::SetVar {
+                    var: "clamp".into(),
+                },
+            ),
             n(9, 760.0, 160.0, BgNodeKind::Clamp),
             n(10, 760.0, 300.0, BgNodeKind::ConstantScalar { value: 5.0 }),
             n(11, 760.0, 400.0, BgNodeKind::ConstantScalar { value: 0.0 }),
             n(12, 760.0, 500.0, BgNodeKind::ConstantScalar { value: 3.0 }),
-            n(13, 980.0, 0.0, BgNodeKind::SetVarVec3 { var: "масштаб".into() }),
+            n(
+                13,
+                980.0,
+                0.0,
+                BgNodeKind::SetVarVec3 {
+                    var: "масштаб".into(),
+                },
+            ),
             n(14, 980.0, 160.0, BgNodeKind::MakeVec3),
             n(15, 980.0, 340.0, BgNodeKind::Vec3Scale),
             n(16, 980.0, 480.0, BgNodeKind::ConstantScalar { value: 2.0 }),
@@ -2897,7 +3943,16 @@ mod tests {
         let mut rt = BgRuntime::from_graph(&g);
         let mut input = InputState::default();
         input.look = (4.0, -2.0);
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         assert_eq!(rt.vars[0], BgValue::F32(4.0), "LookInput.dx");
         assert_eq!(rt.vars[1], BgValue::F32(-2.0), "LookInput.dy");
         assert!((1.0 - f32_of(rt.vars[2])).abs() < 1e-5, "Sin(π/2)");
@@ -2920,8 +3975,14 @@ mod tests {
     fn from_graph_with_overrides_vars() {
         let mut g = BehaviorGraph::new("маятник");
         g.vars = vec![
-            BgVar { name: "distance".into(), value: BgValue::F32(1.0) },
-            BgVar { name: "axis".into(), value: BgValue::Vec3([0.0, 1.0, 0.0]) },
+            BgVar {
+                name: "distance".into(),
+                value: BgValue::F32(1.0),
+            },
+            BgVar {
+                name: "axis".into(),
+                value: BgValue::Vec3([0.0, 1.0, 0.0]),
+            },
         ];
         let mut params = BTreeMap::new();
         params.insert("distance".to_string(), BgValue::F32(3.5));
@@ -2934,7 +3995,11 @@ mod tests {
         let mut wrong = BTreeMap::new();
         wrong.insert("axis".to_string(), BgValue::F32(1.0));
         let rt = BgRuntime::from_graph_with(&g, &wrong);
-        assert_eq!(rt.vars[1], BgValue::Vec3([0.0, 1.0, 0.0]), "чужой тип отклонён");
+        assert_eq!(
+            rt.vars[1],
+            BgValue::Vec3([0.0, 1.0, 0.0]),
+            "чужой тип отклонён"
+        );
     }
 
     /// OnCollision: активация по событию шины, OtherEntity — второй участник.
@@ -2977,12 +4042,33 @@ mod tests {
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
         let events = [GameEvent::CollisionStart { a: id, b: 777 }];
-        run(&mut world, id, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         assert!(world.instances.iter().any(|o| o.id == id), "своё живо");
-        assert!(!world.instances.iter().any(|o| o.id == 777), "другое удалено");
+        assert!(
+            !world.instances.iter().any(|o| o.id == 777),
+            "другое удалено"
+        );
         // Кадр без событий: OnCollision молчит (тут уже нечего удалять,
         // проверяем отсутствие паники на пустой активации).
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
     }
 
     /// OnKey: грань нажатия — одно исполнение на нажатие, удержание молчит.
@@ -2991,25 +4077,66 @@ mod tests {
         let (mut world, id) = world_with_object();
         let mut g = BehaviorGraph::new("прыжок");
         g.nodes = vec![
-            n(1, 0.0, 0.0, BgNodeKind::OnKey { action: GameAction::Jump }),
+            n(
+                1,
+                0.0,
+                0.0,
+                BgNodeKind::OnKey {
+                    action: GameAction::Jump,
+                },
+            ),
             n(2, 160.0, 0.0, BgNodeKind::Translate),
-            n(3, 340.0, 0.0, BgNodeKind::ConstantVec3 { value: [0.0, 1.0, 0.0] }),
+            n(
+                3,
+                340.0,
+                0.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 1.0, 0.0],
+                },
+            ),
         ];
         g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let mut input = InputState::default();
         input.set_action(GameAction::Jump, true);
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         assert!((world.bg_self_pos(id).unwrap().y - 1.0).abs() < 1e-4);
         // Удержание: грань погашена end_frame'ом, второй кадр не двигает.
         input.end_frame();
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
         assert!((world.bg_self_pos(id).unwrap().y - 1.0).abs() < 1e-4);
         // Отпустили и нажали снова — новая грань.
         input.set_action(GameAction::Jump, false);
         input.set_action(GameAction::Jump, true);
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 3.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            3.0 / 60.0,
+        );
         assert!((world.bg_self_pos(id).unwrap().y - 2.0).abs() < 1e-4);
     }
 
@@ -3021,16 +4148,31 @@ mod tests {
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnStart),
             n(2, 160.0, 0.0, BgNodeKind::Rotate),
-            n(3, 340.0, 0.0, BgNodeKind::ConstantVec3 { value: [360.0, 0.0, 0.0] }),
+            n(
+                3,
+                340.0,
+                0.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [360.0, 0.0, 0.0],
+                },
+            ),
         ];
         g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 2, 0)];
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         assert_eq!(rt.steps, BG_STEP_LIMIT + 1, "обрыв на лимите");
     }
-
 
     // ── Боевой слой (этап 45): урон, теги, хитскан ──
 
@@ -3043,8 +4185,22 @@ mod tests {
             n(2, 160.0, 0.0, BgNodeKind::Damage),
             n(3, 160.0, 160.0, BgNodeKind::Raycast),
             n(4, 320.0, 0.0, BgNodeKind::GetHealth),
-            n(5, 320.0, 160.0, BgNodeKind::HasTag { tag: "target".into() }),
-            n(6, 480.0, 160.0, BgNodeKind::FindByTag { tag: "player".into() }),
+            n(
+                5,
+                320.0,
+                160.0,
+                BgNodeKind::HasTag {
+                    tag: "target".into(),
+                },
+            ),
+            n(
+                6,
+                480.0,
+                160.0,
+                BgNodeKind::FindByTag {
+                    tag: "player".into(),
+                },
+            ),
             n(7, 640.0, 160.0, BgNodeKind::CameraRay),
         ];
         assert!(g.compile().is_ok());
@@ -3077,18 +4233,30 @@ mod tests {
         assert!(!world.apply_damage(1001, 40.0, 0), "ранение не убивает");
         assert_eq!(world.entity_health(1001), Some((60.0, 100.0)));
         assert!(world.instances.iter().any(|o| o.id == 1001), "жив");
-        assert!(world.drain_game_events().is_empty(), "событие только на смерть");
+        assert!(
+            world.drain_game_events().is_empty(),
+            "событие только на смерть"
+        );
 
         assert!(world.apply_damage(1001, 60.0, 0), "добивание — истина");
         assert_eq!(world.entity_health(1001), Some((0.0, 100.0)));
         // Деспавн отложен до конца тика скриптов — сущность ещё в мире.
         assert!(world.instances.iter().any(|o| o.id == 1001));
         let events = world.drain_game_events();
-        assert_eq!(events, vec![GameEvent::Death { entity: 1001, killer: 0 }]);
+        assert_eq!(
+            events,
+            vec![GameEvent::Death {
+                entity: 1001,
+                killer: 0
+            }]
+        );
         // Хвост тика чистит очередь деспавна.
         world.play_bg_tick(1.0 / 60.0);
         assert!(!world.instances.iter().any(|o| o.id == 1001), "деспавнут");
-        assert!(!world.apply_damage(1001, 1.0, 0), "мёртвая не умирает снова");
+        assert!(
+            !world.apply_damage(1001, 1.0, 0),
+            "мёртвая не умирает снова"
+        );
     }
 
     /// Смерть игрока (тег «player»): сущность остаётся с нулём HP, счётчик
@@ -3105,7 +4273,10 @@ mod tests {
         world.instances.push(victim(2002, vec!["enemy".into()]));
 
         assert!(world.apply_damage(id, 50.0, 0), "игрок умер");
-        assert!(world.instances.iter().any(|o| o.id == id), "игрок НЕ деспавнится");
+        assert!(
+            world.instances.iter().any(|o| o.id == id),
+            "игрок НЕ деспавнится"
+        );
         assert_eq!(world.entity_health(id), Some((0.0, 50.0)));
         assert_eq!(world.player_health(), Some((0.0, 50.0)));
         assert_eq!(world.play_kills, 0, "свои смерти — не убийства");
@@ -3130,7 +4301,16 @@ mod tests {
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         assert_eq!(world.entity_health(id), Some((55.0, 80.0)));
     }
 
@@ -3180,8 +4360,22 @@ mod tests {
             n(2, 160.0, 0.0, BgNodeKind::Raycast),
             n(3, 160.0, 200.0, BgNodeKind::Damage),
             n(4, 0.0, 200.0, BgNodeKind::ConstantScalar { value: 20.0 }),
-            n(5, 0.0, 340.0, BgNodeKind::ConstantVec3 { value: [0.0, 5.0, 0.0] }),
-            n(6, 160.0, 340.0, BgNodeKind::ConstantVec3 { value: [0.0, -1.0, 0.0] }),
+            n(
+                5,
+                0.0,
+                340.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 5.0, 0.0],
+                },
+            ),
+            n(
+                6,
+                160.0,
+                340.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, -1.0, 0.0],
+                },
+            ),
         ];
         g.edges = vec![
             e(1, 0, 2, 0), // пуск луча
@@ -3194,11 +4388,23 @@ mod tests {
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         // Пол: верх y=0.5, луч из y=5 → дистанция 4.5.
         let (_, dist, point, normal) = rt.last_ray.expect("луч попал в пол");
         assert!((dist - 4.5).abs() < 1e-3, "дистанция {dist}");
-        assert!((point.y - 0.5).abs() < 1e-3, "точка на поверхности {point:?}");
+        assert!(
+            (point.y - 0.5).abs() < 1e-3,
+            "точка на поверхности {point:?}"
+        );
         assert!(normal.y > 0.99, "нормаль вверх {normal:?}");
         // Урон 20 по полу (hp 50): пол ранен, не убит.
         assert_eq!(world.entity_health(500), Some((30.0, 50.0)));
@@ -3217,29 +4423,59 @@ mod tests {
         };
         // SetVarVec3 читает порт 0 CameraRay («откуда»).
         let mut g = BehaviorGraph::new("глаз");
-        g.vars = vec![BgVar { name: "куда".into(), value: BgValue::Vec3([0.0; 3]) }];
+        g.vars = vec![BgVar {
+            name: "куда".into(),
+            value: BgValue::Vec3([0.0; 3]),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnStart),
             n(2, 160.0, 0.0, BgNodeKind::CameraRay),
-            n(3, 340.0, 0.0, BgNodeKind::SetVarVec3 { var: "куда".into() }),
+            n(
+                3,
+                340.0,
+                0.0,
+                BgNodeKind::SetVarVec3 {
+                    var: "куда".into()
+                },
+            ),
         ];
         g.edges = vec![e(1, 0, 3, 0), e(2, 0, 3, 1)];
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
-        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         let from = match rt.vars[0] {
             BgValue::Vec3(v) => v,
             other => panic!("переменная не vec3: {other:?}"),
         };
-        assert!((from[0] - 1.0).abs() < 1e-5 && (from[1] - 2.0).abs() < 1e-5, "откуда {from:?}");
+        assert!(
+            (from[0] - 1.0).abs() < 1e-5 && (from[1] - 2.0).abs() < 1e-5,
+            "откуда {from:?}"
+        );
         // Взгляд (порт 1): сравнение с camera_dir той же позы.
         let expect = crate::world::camera_dir(0.7, -0.2).to_array();
-        let ctx = BgCtx { dt: 1.0 / 60.0, play_time: 0.0, input: &input, events: &[] };
+        let ctx = BgCtx {
+            dt: 1.0 / 60.0,
+            play_time: 0.0,
+            input: &input,
+            events: &[],
+        };
         match eval_out(&plan, &mut rt, &ctx, &world, id, 0, 2, 1) {
             Some(BgValue::Vec3(d)) => {
                 for i in 0..3 {
-                    assert!((d[i] - expect[i]).abs() < 1e-4, "взгляд {d:?} vs {expect:?}");
+                    assert!(
+                        (d[i] - expect[i]).abs() < 1e-4,
+                        "взгляд {d:?} vs {expect:?}"
+                    );
                 }
             }
             other => panic!("взгляд камеры не вычислен: {other:?}"),
@@ -3257,21 +4493,49 @@ mod tests {
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnDeath),
             n(2, 160.0, 0.0, BgNodeKind::Translate),
-            n(3, 320.0, 0.0, BgNodeKind::ConstantVec3 { value: [0.0, 1.0, 0.0] }),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 1.0, 0.0],
+                },
+            ),
         ];
         g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
         // Смерть от рук 4242: событие видно тику жертвы.
-        let events = [GameEvent::Death { entity: 3003, killer: 4242 }];
-        run(&mut world, 3003, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
+        let events = [GameEvent::Death {
+            entity: 3003,
+            killer: 4242,
+        }];
+        run(
+            &mut world,
+            3003,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
         assert!(
             (world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4,
             "OnDeath сработал до деспавна"
         );
         // Чужая смерть не активирует.
-        run(&mut world, 3003, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        run(
+            &mut world,
+            3003,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
         assert!((world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4);
     }
 
@@ -3302,5 +4566,304 @@ mod tests {
                 surface_params: BTreeMap::new(),
             },
         }
+    }
+
+
+    // ── Оружие (этап 46): боезапас, кулдаун, перезарядка, FX ──
+
+    /// Round-trip нод оружия: параметры сериализуются, кебаб-имена.
+    #[test]
+    fn weapon_nodes_round_trip_and_compile() {
+        let mut g = BehaviorGraph::new("винтовка");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnKey { action: GameAction::Fire }),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::Weapon {
+                    damage: 34.0,
+                    rpm: 400.0,
+                    magazine: 12.0,
+                    reserve: 48.0,
+                    reload_time: 1.2,
+                    spread_deg: 1.0,
+                    tracer: true,
+                },
+            ),
+            n(3, 400.0, 0.0, BgNodeKind::OnKey { action: GameAction::Reload }),
+            n(4, 560.0, 0.0, BgNodeKind::Reload),
+        ];
+        assert!(g.compile().is_ok());
+        let text = g.to_geb_string().unwrap();
+        for (kind, param) in [
+            ("kind: weapon", "magazine: 12.0"),
+            ("kind: reload", "tracer: true"),
+        ] {
+            assert!(text.contains(kind), "{kind}: {text}");
+            assert!(text.contains(param), "{param}: {text}");
+        }
+        assert_eq!(BehaviorGraph::from_geb_str(&text).unwrap(), g);
+    }
+
+    /// Выстрел по полу: урон наносится, магазин пустеет, HUD-дисплей
+    /// обновляется у тега «player»; кулдаун rpm глушит второй выстрел
+    /// в том же кадре времени.
+    #[test]
+    fn weapon_shoots_consumes_ammo_and_respects_rpm() {
+        use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+        let floor_trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
+        let (mut world, id) = world_with_object();
+        if let Some(o) = world.instances.iter_mut().find(|o| o.id == id) {
+            o.tags = vec!["player".into()];
+        }
+        world.instances.push(crate::world::WorldObject {
+            id: 500,
+            name: "пол".into(),
+            parent: None,
+            tags: Vec::new(),
+            health: Some(100.0),
+            local: floor_trs,
+            physics: Some(BodyParams {
+                kind: BodyKind::Static,
+                collider: ColliderKind::Box,
+                mass: 1.0,
+            }),
+            behavior_graph: None,
+            script_params: BTreeMap::new(),
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
+                material_asset: 0,
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: floor_trs,
+                prev_transform: floor_trs,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+                cast_shadows: true,
+                surface_mats: BTreeMap::new(),
+                surface_params: BTreeMap::new(),
+            },
+        });
+        world.start_play();
+
+        let mut g = BehaviorGraph::new("пистолет");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnKey { action: GameAction::Fire }),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::Weapon {
+                    damage: 30.0,
+                    rpm: 60.0, // 1 выстрел/сек — кулдаун больше тестовой паузы
+                    magazine: 3.0,
+                    reserve: 9.0,
+                    reload_time: 1.0,
+                    spread_deg: 0.0,
+                    tracer: true,
+                },
+            ),
+            n(3, 0.0, 200.0, BgNodeKind::ConstantVec3 { value: [0.0, 5.0, 0.0] }),
+            n(4, 160.0, 200.0, BgNodeKind::ConstantVec3 { value: [0.0, -1.0, 0.0] }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0),
+            e(3, 0, 2, 1), // откуда
+            e(4, 0, 2, 2), // взгляд вниз
+        ];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+
+        // Выстрел 1 (t=0): попадание в пол, магазин 3→2, урон 30.
+        let mut input = InputState::default();
+        input.set_action(GameAction::Fire, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
+        assert!(rt.weapon_fired, "первый выстрел прошёл");
+        assert_eq!(world.entity_health(500), Some((70.0, 100.0)));
+        assert_eq!(world.play_ammo_display, Some((2.0, 9.0)), "HUD: магазин/запас");
+        assert!(!world.play_fx.is_empty(), "трейсер и вспышка заспавнены");
+
+        // Выстрел 2 сразу (t+1/60): кулдаун rpm=60 (1 c) не вышел — мимо.
+        input.set_action(GameAction::Fire, false);
+        input.end_frame();
+        input.set_action(GameAction::Fire, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        assert!(!rt.weapon_fired, "кулдаун держит");
+        assert_eq!(world.entity_health(500), Some((70.0, 100.0)));
+
+        // Через секунду — выстрел проходит (t=1.1).
+        input.set_action(GameAction::Fire, false);
+        input.end_frame();
+        input.set_action(GameAction::Fire, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.1);
+        assert!(rt.weapon_fired, "после кулдауна стреляет");
+        assert_eq!(world.entity_health(500), Some((40.0, 100.0)));
+        assert_eq!(world.play_ammo_display, Some((1.0, 9.0)));
+    }
+
+    /// Пустой магазин: выстрел не проходит, перезарядка стартует сама
+    /// (или по R), лениво завершается следующим exec — боезапас перекидывается.
+    #[test]
+    fn weapon_reloads_from_reserve() {
+        let (mut world, id) = world_with_object();
+        if let Some(o) = world.instances.iter_mut().find(|o| o.id == id) {
+            o.tags = vec!["player".into()];
+        }
+        world.start_play();
+        let mut g = BehaviorGraph::new("магазин");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnKey { action: GameAction::Fire }),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::Weapon {
+                    damage: 1.0,
+                    rpm: 6000.0,
+                    magazine: 1.0,
+                    reserve: 5.0,
+                    reload_time: 0.5,
+                    spread_deg: 0.0,
+                    tracer: false,
+                },
+            ),
+        ];
+        g.edges = vec![e(1, 0, 2, 0)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let mut input = InputState::default();
+
+        // Выстрел 1: единственный патрон уходит.
+        input.set_action(GameAction::Fire, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
+        assert!(rt.weapon_fired);
+        assert_eq!(world.play_ammo_display, Some((0.0, 5.0)));
+
+        // Выстрел 2: магазин пуст — сама перезарядка (0.5 c), выстрела нет.
+        input.set_action(GameAction::Fire, false);
+        input.end_frame();
+        input.set_action(GameAction::Fire, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        assert!(!rt.weapon_fired, "перезарядка идёт — не стреляет");
+        let reloading = rt.weapons[&2].reload_until;
+        assert!(reloading > 1.0 / 60.0, "таймер перезарядки заведён");
+
+        // Выстрел 3 ПОСЛЕ перезарядки: ленивое завершение докинуло патрон
+        // из запаса (5→4), выстрел проходит.
+        input.set_action(GameAction::Fire, false);
+        input.end_frame();
+        input.set_action(GameAction::Fire, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0);
+        assert!(rt.weapon_fired, "после перезарядки стреляет");
+        assert_eq!(world.play_ammo_display, Some((0.0, 4.0)), "5-1 выстрел-1 в стволе");
+    }
+
+    /// Нода Reload (R): начинается перезарядка неполного магазина; полный
+    /// или без запаса — нет.
+    #[test]
+    fn reload_node_starts_manual_reload() {
+        let (mut world, id) = world_with_object();
+        world.start_play();
+        let mut g = BehaviorGraph::new("перезарядка");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnKey { action: GameAction::Reload }),
+            n(2, 160.0, 0.0, BgNodeKind::Reload),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::Weapon {
+                    damage: 1.0,
+                    rpm: 6000.0,
+                    magazine: 10.0,
+                    reserve: 4.0,
+                    reload_time: 1.0,
+                    spread_deg: 0.0,
+                    tracer: false,
+                },
+            ),
+            n(4, 0.0, 200.0, BgNodeKind::OnKey { action: GameAction::Fire }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(4, 0, 3, 0)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let mut input = InputState::default();
+
+        // Один выстрел: магазин 9/10 — неполный.
+        input.set_action(GameAction::Fire, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
+        assert_eq!(rt.weapons[&3].in_mag, 9.0);
+
+        // R: перезарядка стартует (неполный магазин + есть запас).
+        input.end_frame();
+        input.set_action(GameAction::Reload, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        assert!(rt.weapons[&3].reload_until > 1.0 / 60.0, "R начал перезарядку");
+        // Докидывается минимум из (пустое место, запас): 1 патрон, 4→3.
+        rt.weapons.get_mut(&3).unwrap().reload_until = 0.0; // время вышло
+        input.set_action(GameAction::Fire, false);
+        input.end_frame();
+        input.set_action(GameAction::Fire, true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        let st = rt.weapons[&3];
+        // Ленивое завершение докинуло 1 (9→10) и exec тут же выстрелил
+        // (10→9): наблюдаемое — запас 4→3.
+        assert_eq!(st.in_mag, 9.0, "докинуто и тут же выстрелено");
+        assert_eq!(st.reserve, 3.0, "из запаса взят 1");
+    }
+
+    /// FX (46): spawn_fx_object вне Play — no-op; в Play — деспавн по
+    /// истечении lifetime.
+    #[test]
+    fn fx_objects_expire_by_lifetime() {
+        let (mut world, _) = world_with_object();
+        let trs = glam::Mat4::IDENTITY;
+        assert!(world.spawn_fx_object("мимо", "procedural:cube", trs, 0.1).is_none(), "вне Play");
+        world.start_play();
+        let id = world.spawn_fx_object("вспышка", "procedural:cube", trs, 0.1).unwrap();
+        assert!(world.instances.iter().any(|o| o.id == id));
+        let fx = world.instances.iter().find(|o| o.id == id).unwrap();
+        assert!(fx.instance.material.emissive_intensity > 0.0, "FX светится");
+        assert!(!fx.instance.cast_shadows, "FX без теней");
+        // Тики за горизонт lifetime (0.1 c) — объект исчез.
+        for _ in 0..20 {
+            world.update(1.0 / 60.0);
+        }
+        assert!(!world.instances.iter().any(|o| o.id == id), "FX истёк");
+    }
+
+    /// Viewmodel (46): объект с тегом «viewmodel» в Play каждый кадр
+    /// прижат к камере (базис × оффсет), вне Play — тронут не был.
+    #[test]
+    fn viewmodel_follows_play_camera() {
+        let (mut world, _) = world_with_object();
+        let vid = 4243u64;
+        world.instances.push(victim(vid, vec!["viewmodel".into()]));
+        let offset = glam::Mat4::from_translation(glam::vec3(0.25, -0.2, -0.5));
+        if let Some(o) = world.instances.iter_mut().find(|o| o.id == vid) {
+            o.local = offset;
+        }
+        world.start_play();
+        world.play_cam.pos = glam::vec3(10.0, 2.0, -3.0);
+        world.play_cam.yaw = 1.0;
+        world.play_cam.pitch = -0.15;
+        world.update(1.0 / 60.0);
+        let expected = crate::world::camera_basis(world.play_cam.pos, world.play_cam.yaw, world.play_cam.pitch) * offset;
+        let m = world.instances.iter().find(|o| o.id == vid).unwrap().instance.transform;
+        for c in 0..4 {
+            for r in 0..4 {
+                assert!(
+                    (m.col(c)[r] - expected.col(c)[r]).abs() < 1e-4,
+                    "viewmatrix [{c}][{r}]: {} vs {}",
+                    m.col(c)[r],
+                    expected.col(c)[r]
+                );
+            }
+        }
+        // Обычный объект не двигался.
+        let plain = world.instances.iter().find(|o| o.id == 4242).unwrap().instance.transform;
+        assert_eq!(plain, glam::Mat4::IDENTITY, "без тега — без принуждения");
     }
 }
