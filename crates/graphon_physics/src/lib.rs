@@ -25,10 +25,14 @@ use rapier3d::pipeline::{
     ChannelEventCollector, PhysicsPipeline, QueryFilter, QueryPipeline,
 };
 
+/// Трение всех коллайдеров (единое): 0.2 даёт скольжение по пандусу 17°
+/// (tan ≈ 0.31) и вдоль стен при толкании; дефолт rapier 0.5 заставлял
+/// объекты липнуть к наклонным поверхностям.
+pub const FRICTION: f32 = 0.2;
+
 /// Вид тела (авторский параметр ноды .ges `physics.body`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum BodyKind {
-    /// Не двигается, коллизии держит (пол, стены).
+pub enum BodyKind {    /// Не двигается, коллизии держит (пол, стены).
     #[default]
     Static,
     /// Движется под силами (гравитация, импульсы).
@@ -66,10 +70,23 @@ impl Default for BodyParams {
 }
 
 /// Тело мира: пара хендлов rapier (авторские параметры — у ноды сцены).
+/// scale — масштаб ноды на момент add_body: rapier позу без масштаба
+/// держит (он запечён в размер коллайдера), а визуальный трансформ
+/// тела ([`PhysicsWorld::body_transform`]) должен его возвращать.
+/// kind — для синка позы: rapier двигает только Dynamic; позы Static
+/// неизменны, Kinematic — собственность скриптов (move_character —
+/// запросный контроллер, rapier-тело не шагает).
 #[derive(Clone, Copy, Debug)]
 struct BodyEntry {
     rigid: RigidBodyHandle,
     collider: ColliderHandle,
+    scale: Vec3,
+    kind: BodyKind,
+    /// Поза на предыдущем шаге и прирост последнего шага (перенос персонажа
+    /// движущейся платформой: скриптовые kinematic-тела обновляются в
+    /// step через set_next_kinematic).
+    last_pos: Vec3,
+    frame_delta: Vec3,
 }
 
 /// Физический мир: тела по стабильным id сущностей, гравитация, шаг.
@@ -161,6 +178,8 @@ impl PhysicsWorld {
         let rigid = self.bodies.insert(builder.build());
 
         let half = |v: f32| v.max(1e-3);
+        // Трение 0.2 — скольжение: ящики съезжают с пандуса (17°, дефолт
+        // rapier 0.5 их липит) и скользят по стенам при толкании.
         // События столкновений — только у коллайдеров с флагом ActiveEvents.
         let shape = match params.collider {
             ColliderKind::Box => ColliderBuilder::cuboid(
@@ -168,22 +187,27 @@ impl PhysicsWorld {
                 half(scale.y * 0.5),
                 half(scale.z * 0.5),
             )
+            .friction(FRICTION)
             .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
             .build(),
-            ColliderKind::Sphere => {
-                ColliderBuilder::ball(half(scale.x.max(scale.y).max(scale.z) * 0.5))
-                    .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
-                    .build()
-            }
+            ColliderKind::Sphere => ColliderBuilder::ball(half(scale.x.max(scale.y).max(scale.z) * 0.5))
+                .friction(FRICTION)
+                .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
+                .build(),
             ColliderKind::Capsule => ColliderBuilder::capsule_y(
                 half(scale.y * 0.5),
                 half(scale.x * 0.4),
             )
+            .friction(FRICTION)
             .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
             .build(),
         };
         let collider = self.colliders.insert_with_parent(shape, rigid, &mut self.bodies);
-        self.entries.insert(id, BodyEntry { rigid, collider });
+        let pos = pos_of(&self.bodies, rigid);
+        self.entries.insert(
+            id,
+            BodyEntry { rigid, collider, scale, kind: params.kind, last_pos: pos, frame_delta: Vec3::ZERO },
+        );
         self.order.push(id);
         self.query.update(&self.colliders);
     }
@@ -233,6 +257,44 @@ impl PhysicsWorld {
                 }
             }
         }
+        // Прирост позы тел за шаг (перенос персонажа платформой): скрипт
+        // задал kinematic-позу через set_next_kinematic — она применилась
+        // здесь; Dynamic считаются по симуляции.
+        let ids: Vec<u64> = self.order.clone();
+        for id in ids {
+            let Some(entry) = self.entries.get_mut(&id) else { continue };
+            let cur = pos_of(&self.bodies, entry.rigid);
+            entry.frame_delta = cur - entry.last_pos;
+            entry.last_pos = cur;
+        }
+    }
+
+    /// Прирост позы кинематического тела за последний шаг — перенос стоящей
+    /// на нём сущности (платформы-маятники, лифты). `id` — сущность
+    /// персонажа (её собственное тело исключено: иначе луч из ног бьёт в
+    /// свою капсулу, перенос добавляет её же дельту — движение растёт
+    /// экспоненциально и персонаж пробивает стены). `pos` — точка У НОГ
+    /// (луч вниз до 0.35 м). None — под точкой нет чужого kinematic-тела.
+    pub fn ground_delta(&mut self, id: u64, pos: Vec3) -> Option<Vec3> {
+        let down = Ray::new(to_na_point(pos), to_na_vec(Vec3::NEG_Y));
+        let filter = match self.entries.get(&id) {
+            Some(entry) => QueryFilter::default().exclude_rigid_body(entry.rigid),
+            None => QueryFilter::default(),
+        };
+        let hit = self.query.cast_ray(
+            &self.bodies,
+            &self.colliders,
+            &down,
+            0.35,
+            true,
+            filter,
+        )?;
+        let hit_id = self
+            .entries
+            .iter()
+            .find(|(_, e)| e.collider == hit.0)
+            .map(|(id, _)| *id)?;
+        self.entries.get(&hit_id).filter(|e| e.kind == BodyKind::Kinematic).map(|e| e.frame_delta)
     }
 
     fn collider_id(&self, handle: rapier3d::geometry::ColliderHandle) -> Option<u64> {
@@ -249,10 +311,14 @@ impl PhysicsWorld {
 
     /// Движение «персонажа» с коллизиями (этап 23): виртуальная капсула
     /// в позе `pos`, желаемый сдвиг за кадр → фактический (со скольжением
-    /// по стенам и стопом в пол) + флаг «стоит на земле».
-    /// Тело в PhysicsWorld не заводится — позицию интегрирует зовущий.
+    /// по стенам и стопом в пол) + флаг «стоит на земле». id — сущность
+    /// персонажа: её собственное тело исключается из запроса (коллайдер
+    /// персонажа стоит в мире, без исключения первый же шаг блокируется
+    /// самим собой). Тело в PhysicsWorld не заводится — позицию
+    /// интегрирует зовущий.
     pub fn move_character(
         &mut self,
+        id: u64,
         pos: Vec3,
         desired: Vec3,
         radius: f32,
@@ -266,6 +332,10 @@ impl PhysicsWorld {
             radius.max(1e-3),
         );
         let iso = nalgebra::Isometry3::translation(pos.x, pos.y, pos.z);
+        let filter = match self.entries.get(&id) {
+            Some(entry) => QueryFilter::default().exclude_rigid_body(entry.rigid),
+            None => QueryFilter::default(),
+        };
         let result = controller.move_shape(
             dt,
             &self.bodies,
@@ -274,19 +344,37 @@ impl PhysicsWorld {
             &*shape.0,
             &iso,
             to_na_vec(desired),
-            QueryFilter::default(),
+            filter,
             |_| {},
         );
         (from_na_vec(&result.translation), result.grounded)
     }
 
-    /// Мировая матрица тела (None — id неизвестен).
+    /// Поза kinematic-тела из скрипта (set_next_kinematic — применит
+    /// следующий step): коллайдер персонажа следует за сущностью, иначе
+    /// запросы и рейкасты видят его на стартовой позиции. false — id не
+    /// kinematic-тело.
+    pub fn set_kinematic_pose(&mut self, id: u64, transform: Mat4) -> bool {
+        let Some(entry) = self.entries.get(&id) else { return false };
+        if entry.kind != BodyKind::Kinematic {
+            return false;
+        }
+        let Some(body) = self.bodies.get_mut(entry.rigid) else { return false };
+        let (pos, rot, _) = decompose(transform);
+        body.set_next_kinematic_translation(to_na_vec(pos));
+        body.set_next_kinematic_rotation(to_na_quat(rot));
+        true
+    }
+
+    /// Мировая матрица тела (None — id неизвестен). Масштаб — тот, с
+    /// которым тело заводилось (rapier его не хранит): без него синк позы
+    /// в объект схлопывал бы масштаб ноды на первом же кадре Play.
     pub fn body_transform(&self, id: u64) -> Option<Mat4> {
         let entry = self.entries.get(&id)?;
         let body = self.bodies.get(entry.rigid)?;
         let pos = from_na_vec(body.translation());
         let rot = from_na_quat(body.rotation());
-        Some(Mat4::from_rotation_translation(rot, pos))
+        Some(Mat4::from_rotation_translation(rot, pos) * Mat4::from_scale(entry.scale))
     }
 
     /// Позиция тела (панель/дебаг).
@@ -322,6 +410,22 @@ impl PhysicsWorld {
     pub fn body_ids(&self) -> &[u64] {
         &self.order
     }
+
+    /// Вид тела по id сущности (None — тела нет).
+    pub fn body_kind(&self, id: u64) -> Option<BodyKind> {
+        self.entries.get(&id).map(|e| e.kind)
+    }
+
+    /// id тел, чью позу rapier реально симулирует (Dynamic): Static
+    /// неизменны, Kinematic двигает зовущий (скрипты/контроллер) — синк
+    /// позы из rapier откатывал бы их на стартовую (игрок замирал).
+    pub fn simulated_body_ids(&self) -> Vec<u64> {
+        self.order
+            .iter()
+            .copied()
+            .filter(|&id| self.body_kind(id) == Some(BodyKind::Dynamic))
+            .collect()
+    }
 }
 
 // ─── Конверсия glam ↔ nalgebra (rapier::na — та же версия, что у рапира) ──
@@ -345,6 +449,14 @@ fn to_na_quat(q: Quat) -> UnitQuaternion<f32> {
 fn from_na_quat(q: &UnitQuaternion<f32>) -> Quat {
     let q = q.as_ref();
     Quat::from_xyzw(q.i, q.j, q.k, q.w)
+}
+
+/// Позиция тела по хендлу (ноль, если тело исчезло — гонки с remove_body).
+fn pos_of(bodies: &RigidBodySet, handle: RigidBodyHandle) -> Vec3 {
+    bodies
+        .get(handle)
+        .map(|b| from_na_vec(b.translation()))
+        .unwrap_or(Vec3::ZERO)
 }
 
 /// TRS-декомпозиция на границе (объекты собраны trs() — разбор точен).
@@ -430,6 +542,111 @@ mod tests {
         assert!((p2.y - 0.5).abs() < 0.6, "нижний куб у пола: {p2}");
     }
 
+    /// Масштаб ноды переживает симуляцию: body_transform возвращает позу
+    /// С масштабом, с которым тело заводилось (иначе синк позы в объект
+    /// схлопывал визуальный масштаб на первом кадре Play).
+    #[test]
+    fn body_transform_keeps_scale() {
+        let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        // Статичный «пол арены» 20×1×20 — как в test_play.ges.
+        let floor = Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0))
+            * Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0));
+        world.add_body(1, &BodyParams::default(), floor);
+        // Динамический ящик с неравномерным масштабом.
+        let box_m = Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0))
+            * Mat4::from_scale(Vec3::new(3.0, 2.0, 0.5));
+        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
+        world.add_body(2, &dyn_params, box_m);
+
+        // Масштаб виден сразу и не теряется после шагов симуляции.
+        for (id, want) in [(1, Vec3::new(20.0, 1.0, 20.0)), (2, Vec3::new(3.0, 2.0, 0.5))] {
+            let m = world.body_transform(id).expect("тело есть");
+            let (_, _, s) = decompose(m);
+            assert_eq!(s, want, "масштаб тела {id} до шагов");
+        }
+        for _ in 0..60 {
+            world.step(1.0 / 60.0);
+        }
+        let m = world.body_transform(2).expect("ящик жив");
+        let (_, _, s) = decompose(m);
+        let pos = world.body_position(2).expect("позиция есть");
+        // Поза после шагов идёт через quat→mat — допуск f32 (не бит-в-бит).
+        assert!(
+            (s - Vec3::new(3.0, 2.0, 0.5)).abs().max_element() < 1e-4,
+            "масштаб ящика после падения: {s}"
+        );
+        assert!(pos.y > 1.0, "ящик лёг на пол 20×1 (верх y=0, полвысоты 1): {pos}");
+    }
+
+    /// Перенос носителем: kinematic-платформа, сдвинутая set_kinematic_pose,
+    /// рапортует прирост позы за шаг; ground_delta бьёт лучом в ноги и
+    /// возвращает дельту платформы под точкой. Собственное тело персонажа
+    /// исключено: раньше луч бил в свою капсулу, перенос удваивал движение
+    /// каждый кадр (разгон и провал сквозь пол).
+    #[test]
+    fn kinematic_delta_and_ground_carry() {
+        let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let platform = Mat4::from_translation(Vec3::new(0.0, 0.75, 0.0))
+            * Mat4::from_scale(Vec3::new(3.0, 0.5, 2.0));
+        let kin = BodyParams { kind: BodyKind::Kinematic, collider: ColliderKind::Box, mass: 1.0 };
+        world.add_body(1, &kin, platform);
+        // Персонаж: kinematic-капсула у ног на платформе (по конвенции
+        // движка она следует за сущностью).
+        let capsule = BodyParams {
+            kind: BodyKind::Kinematic,
+            collider: ColliderKind::Capsule,
+            mass: 1.0,
+        };
+        world.add_body(2, &capsule, Mat4::from_translation(Vec3::new(0.0, 1.95, 0.0)));
+
+        // Шаг без движения — дельта платформы ноль, а не дельта капсулы.
+        world.step(1.0 / 60.0);
+        assert_eq!(
+            world.ground_delta(2, Vec3::new(0.0, 1.15, 0.0)),
+            Some(Vec3::ZERO),
+            "стоит — дельта ноль"
+        );
+
+        // Скрипт сдвинул платформу на +0.05: дельта шага видна под точкой,
+        // собственная капсула персонажа луч не перехватывает.
+        world.set_kinematic_pose(
+            1,
+            Mat4::from_translation(Vec3::new(0.05, 0.75, 0.0))
+                * Mat4::from_scale(Vec3::new(3.0, 0.5, 2.0)),
+        );
+        world.step(1.0 / 60.0);
+        let d = world
+            .ground_delta(2, Vec3::new(0.05, 1.15, 0.0))
+            .expect("платформа под точкой");
+        assert!((d.x - 0.05).abs() < 1e-4, "дельта носителя: {d:?}");
+        // Мимо платформы — None.
+        assert_eq!(world.ground_delta(2, Vec3::new(50.0, 1.1, 0.0)), None, "мимо носителя");
+    }
+
+    /// Трение 0.2: ящик на пандусе 17° (rot_z −0.3, как в test_play)
+    /// съезжает — дефолт rapier 0.5 заставлял его липнуть. rot_z −0.3
+    /// наклоняет ось X: высокий конец — −X, скат — к +X.
+    #[test]
+    fn box_slides_down_ramp() {
+        let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let ramp = Mat4::from_rotation_translation(
+            Quat::from_rotation_z(-0.3),
+            Vec3::new(0.0, 0.75, 0.0),
+        ) * Mat4::from_scale(Vec3::new(5.0, 0.4, 2.5));
+        world.add_body(1, &BodyParams::default(), ramp);
+        // Ящик у высокого конца (−X), над поверхностью склона.
+        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
+        world.add_body(2, &dyn_params, Mat4::from_translation(Vec3::new(-1.5, 1.6, 0.0)));
+        for _ in 0..120 {
+            world.step(1.0 / 60.0);
+        }
+        let p = world.body_position(2).expect("ящик жив");
+        // 2 с скольжения ≈ 1.4 м от старта −1.5 → x заметно правее, ещё на
+        // пандусе (низкий конец x ≈ +2.4).
+        assert!(p.x > 0.2, "ящик съезжает к +X: {p:?}");
+        assert!(p.y > 0.5, "ещё на пандусе, не сорвался: y = {p:?}");
+    }
+
     /// remove_body убирает тело: рейкаст сквозь него проходит.
     #[test]
     fn remove_body_clears_collision() {
@@ -481,6 +698,7 @@ mod tests {
         let mut grounded = false;
         for _ in 0..120 {
             let (d, g) = world.move_character(
+                99,
                 pos,
                 Vec3::new(0.0, -9.81 * (1.0 / 60.0), 0.0),
                 0.4,
@@ -496,6 +714,7 @@ mod tests {
         // Шаг вперёд: перемещение по X при коллизиях не блокировано.
         let before = pos;
         let (d, _) = world.move_character(
+            99,
             pos,
             Vec3::new(2.0 * (1.0 / 60.0), 0.0, 0.0),
             0.4,

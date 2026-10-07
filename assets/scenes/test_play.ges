@@ -129,11 +129,14 @@ nodes:
       material: { albedo: [0.75, 0.65, 0.2], roughness: 0.6 }
     behavior_graph: { path: "behaviors/pingpong.geb" }
     script_params: { distance: 3.5 }
-  # Вертушка — только поведение, без физики.
+  # Вертушка — кинематический коллайдер: вращающийся куб блокирует игрока
+  # и толкает динамические тела (коллайдер следует за rotate через
+  # set_next_kinematic).
   - id: 31
     name: "Вертушка"
     kind: mesh
     transform: { pos: [0.0, 2.2, 5.5], scale: [1.6, 1.6, 1.6] }
+    physics: { body: kinematic, collider: box }
     mesh:
       source: { path: "procedural:cube" }
       material: { albedo: [0.78, 0.36, 0.2], roughness: 0.5 }

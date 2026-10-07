@@ -764,6 +764,11 @@ pub struct World {
     play_events: Vec<GameEvent>,
     /// Состояние игровой камеры (валидно при `playing`).
     pub play_cam: PlayCamera,
+    /// Ручной взгляд в Play: после первой дельты мыши скриптовые камеры
+    /// (CameraLookAt) отдают только ПОЗИЦИЮ (следование за целью) —
+    /// направление остаётся за мышью до выхода из Play, иначе follow-
+    /// скрипт затирал ручной взгляд тем же кадром.
+    pub play_cam_manual: bool,
     /// Симулятор частиц (этап 17): runtime-состояние, не сериализуется.
     pub particle_sim: crate::particles::ParticleSimulator,
     /// Шейдер-графы (SG2): загруженные .gsg по uid (загрузчик сцены/редактор;
@@ -1310,6 +1315,347 @@ mod tests {
         let _ = (cube_before, floor_before);
     }
 
+    /// Регрессия «масштаб в Play»: синк физической позы в объект возвращал
+    /// матрицу БЕЗ масштаба (rapier его не хранит) — масштабированные
+    /// объекты схлопывались на первом кадре Play. body_transform теперь
+    /// возвращает масштаб, запечённый в add_body.
+    #[test]
+    fn play_keeps_node_scale_in_physics_sync() {
+        let mut s = scene_with_physics();
+        let cube = s.objects.last_mut().expect("куб в сцене");
+        cube.pos = [0.0, 4.0, 0.0];
+        cube.scale = [3.0, 2.0, 0.5];
+        let mut world = World::from_scene(&s);
+        world.start_play();
+        for _ in 0..120 {
+            world.update(1.0 / 60.0);
+        }
+        let cube_t = world.instances[world.instances.len() - 1].instance.transform;
+        let (_, _, scale) = decompose_trs(cube_t);
+        assert!(
+            scale.abs_diff_eq(vec3(3.0, 2.0, 0.5), 1e-3),
+            "масштаб куба в Play: {scale}"
+        );
+        // Лёг на пол с учётом масштаба: верх пола +0.5, полувысота 1.0.
+        let y = cube_t.w_axis.y;
+        assert!((y - 1.5).abs() < 0.15, "куб на полу: y = {y} (ожидалось ≈ 1.5)");
+    }
+
+    /// Регрессия «игрок не двигается в Play» (test_play): синк физики
+    /// откатывал kinematic-тело на стартовую позу (его позой владеют
+    /// скрипты, rapier его не шагает), а MoveCharacter блокировался
+    /// собственным коллайдером, оставшимся на спавне. Теперь: синкаются
+    /// только Dynamic, свой коллайдер исключён из запроса, коллайдер
+    /// следует за сущностью (set_next_kinematic).
+    #[test]
+    fn play_kinematic_walks_and_is_not_clobbered() {
+        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BehaviorGraph};
+        use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
+        let mut s = scene_with_physics();
+        // Арена-пол как в test_play (20×1×20) — ходоку есть где идти.
+        s.objects[0].scale = [20.0, 1.0, 20.0];
+        // «Ходок» — kinematic-капсула, как игрок fps_controller.
+        s.objects.push(crate::scene::SceneObject {
+            id: 300,
+            name: "Ходок".into(),
+            mesh: "cube".into(),
+            pos: [0.0, 1.4, 0.0],
+            script_params: std::collections::BTreeMap::new(),
+            behavior_graph: None,
+            enabled: true,
+            animation: None,
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [0.8, 1.6, 0.8],
+            material: crate::scene::SceneMaterial {
+                sg_params: std::collections::BTreeMap::new(),
+                params: std::collections::BTreeMap::new(),
+                material: None,
+                albedo: [0.95, 0.85, 0.3],
+                roughness: 0.5,
+                metalness: 0.0,
+                emissive: 0.0,
+                checker: false,
+                transmission: 0.0,
+                ior: 1.5,
+                texture: None,
+                texture_normal: None,
+                texture_mr: None,
+                texture_emissive: None,
+                shader: None,
+            },
+            transparent: false,
+            cast_shadows: true,
+            physics: Some(GesPhysics {
+                body: GesBodyKind::Kinematic,
+                collider: GesColliderKind::Capsule,
+                mass: 1.0,
+            }),
+            parent: None,
+            surfaces: Vec::new(),
+        });
+        let mut world = World::from_scene(&s);
+        // Скрипт ходьбы: OnUpdate → MoveCharacter(make-vec3(0.05, 0, 0)) —
+        // 0.05 за вызов (шаблонный fps_controller умножает скорость на dt).
+        let mut g = BehaviorGraph::new("ходьба");
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
+            BgNode {
+                id: 2,
+                pos: [220.0, 0.0],
+                kind: BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 },
+            },
+            BgNode { id: 3, pos: [0.0, 220.0], kind: BgNodeKind::MakeVec3 },
+            BgNode { id: 4, pos: [-220.0, 120.0], kind: BgNodeKind::ConstantScalar { value: 0.05 } },
+            BgNode { id: 5, pos: [-220.0, 260.0], kind: BgNodeKind::ConstantScalar { value: 0.0 } },
+            BgNode { id: 6, pos: [-220.0, 400.0], kind: BgNodeKind::ConstantScalar { value: 0.0 } },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
+            BgEdge { from_node: 5, from_port: 0, to_node: 3, to_port: 1 },
+            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 2 },
+        ];
+        world.behavior_graphs.insert(9, g);
+        let idx = world.instances.iter().position(|o| o.id == 300).expect("ходок");
+        world.instances[idx].behavior_graph = Some(9);
+
+        world.start_play();
+        for _ in 0..60 {
+            world.update(1.0 / 60.0);
+        }
+        let x1 = world.instances[idx].instance.transform.w_axis.x;
+        assert!(x1 > 1.0, "ходок идёт: x = {x1} (ожидалось ≈ 3)");
+        // Ключ регрессии: не замирает после первых шагов (свой коллайдер
+        // не блокирует, синк не откатывает).
+        for _ in 0..60 {
+            world.update(1.0 / 60.0);
+        }
+        let x2 = world.instances[idx].instance.transform.w_axis.x;
+        assert!(x2 > x1 + 1.0, "ходок продолжает идти: {x1} → {x2}");
+    }
+
+    /// MoveCharacter разворачивает сущность лицом к движению. Фронт меша —
+    /// локальная −Z (конвенция look_at, как у камер): движение по +X →
+    /// yaw −π/2, движение по −Z → yaw 0 (target yaw = atan2(−dx, −dz),
+    /// короткая дуга, плавный доворот). Стоящий персонаж (desired ≈ 0)
+    /// не вращается вовсе.
+    #[test]
+    fn play_move_character_faces_movement() {
+        use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
+        let mut s = scene_with_floor();
+        s.objects.push(crate::scene::SceneObject {
+            id: 300,
+            name: "Ходок".into(),
+            mesh: "cube".into(),
+            pos: [0.0, 1.4, 0.0],
+            script_params: std::collections::BTreeMap::new(),
+            behavior_graph: None,
+            enabled: true,
+            animation: None,
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [0.8, 1.6, 0.8],
+            material: crate::scene::SceneMaterial {
+                sg_params: std::collections::BTreeMap::new(),
+                params: std::collections::BTreeMap::new(),
+                material: None,
+                albedo: [0.95, 0.85, 0.3],
+                roughness: 0.5,
+                metalness: 0.0,
+                emissive: 0.0,
+                checker: false,
+                transmission: 0.0,
+                ior: 1.5,
+                texture: None,
+                texture_normal: None,
+                texture_mr: None,
+                texture_emissive: None,
+                shader: None,
+            },
+            transparent: false,
+            cast_shadows: true,
+            physics: Some(GesPhysics {
+                body: GesBodyKind::Kinematic,
+                collider: GesColliderKind::Capsule,
+                mass: 1.0,
+            }),
+            parent: None,
+            surfaces: Vec::new(),
+        });
+        let mut world = World::from_scene(&s);
+        let idx = world.instances.iter().position(|o| o.id == 300).expect("ходок");
+        world.start_play();
+
+        // Секунда движения по +X: фронт (−Z) смотрит по +X → yaw = −π/2.
+        for _ in 0..60 {
+            world.bg_move_character(300, vec3(0.05, 0.0, 0.0), 0.4, 0.5, 1.0 / 60.0);
+        }
+        let (_, rot, _) = decompose_trs(world.instances[idx].instance.transform);
+        assert!(
+            (rot.y - (-std::f32::consts::FRAC_PI_2)).abs() < 0.05,
+            "лицом по +X: yaw = {}",
+            rot.y
+        );
+
+        // Поворот на −Z: yaw → 0 короткой дугой (от −π/2 вверх).
+        for _ in 0..60 {
+            world.bg_move_character(300, vec3(0.0, 0.0, -0.05), 0.4, 0.5, 1.0 / 60.0);
+        }
+        let (_, rot, _) = decompose_trs(world.instances[idx].instance.transform);
+        assert!(rot.y.abs() < 0.05, "лицом по −Z: yaw = {}", rot.y);
+
+        // Стоит (desired = 0) — не вращается: остался на последнем yaw.
+        let yaw_before = world.instances[idx].instance.transform;
+        for _ in 0..10 {
+            world.bg_move_character(300, Vec3::ZERO, 0.4, 0.5, 1.0 / 60.0);
+        }
+        assert_eq!(
+            decompose_trs(world.instances[idx].instance.transform).1,
+            decompose_trs(yaw_before).1,
+            "стоящий не вращается"
+        );
+    }
+
+    fn walker_object(id: u64, pos: [f32; 3]) -> crate::scene::SceneObject {
+        use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
+        crate::scene::SceneObject {
+            id,
+            name: "Ходок".into(),
+            mesh: "cube".into(),
+            pos,
+            script_params: std::collections::BTreeMap::new(),
+            behavior_graph: None,
+            enabled: true,
+            animation: None,
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [0.8, 1.6, 0.8],
+            material: crate::scene::SceneMaterial {
+                sg_params: std::collections::BTreeMap::new(),
+                params: std::collections::BTreeMap::new(),
+                material: None,
+                albedo: [0.95, 0.85, 0.3],
+                roughness: 0.5,
+                metalness: 0.0,
+                emissive: 0.0,
+                checker: false,
+                transmission: 0.0,
+                ior: 1.5,
+                texture: None,
+                texture_normal: None,
+                texture_mr: None,
+                texture_emissive: None,
+                shader: None,
+            },
+            transparent: false,
+            cast_shadows: true,
+            physics: Some(GesPhysics {
+                body: GesBodyKind::Kinematic,
+                collider: GesColliderKind::Capsule,
+                mass: 1.0,
+            }),
+            parent: None,
+            surfaces: Vec::new(),
+        }
+    }
+
+    /// Коллайдер kinematic-тела следует за скриптовой позой: bg_set_position
+    /// уводит платформу — тело rapier (после шага) в новой точке, а не на
+    /// спавне (раньше визуальная нода уезжала, невидимый коллайдер
+    /// оставался: ящики проваливались, игрок не мог встать).
+    #[test]
+    fn play_kinematic_collider_follows_scripts() {
+        use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
+        let mut s = scene_with_floor();
+        s.objects.push(walker_object(300, [0.0, 0.75, 0.0]));
+        // Платформа вместо капсулы: box-коллайдер.
+        if let Some(p) = s.objects.last_mut() {
+            p.name = "Платформа".into();
+            p.physics = Some(GesPhysics {
+                body: GesBodyKind::Kinematic,
+                collider: GesColliderKind::Box,
+                mass: 1.0,
+            });
+        }
+        let mut world = World::from_scene(&s);
+        world.start_play();
+        world.update(1.0 / 60.0);
+        world.bg_set_position(300, vec3(2.0, 0.75, 0.0));
+        world.update(1.0 / 60.0);
+        let p = world.physics_body_position(300).expect("тело платформы");
+        assert!(
+            (p.x - 2.0).abs() < 1e-3 && (p.y - 0.75).abs() < 1e-3,
+            "коллайдер платформы следует за скриптом: {p:?}"
+        );
+    }
+
+    /// Перенос носителем: персонаж, стоящий на kinematic-платформе (луч в
+    /// ноги даёт её прирост), едет вместе с ней — платформа больше не
+    /// выскальзывает из-под ног.
+    #[test]
+    fn play_platform_carries_character() {
+        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BehaviorGraph};
+        use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
+        let mut s = scene_with_floor();
+        // Платформа: kinematic box 3×0.5×2 на (0, 0.75, 0), верх y = 1.0.
+        s.objects.push(walker_object(300, [0.0, 0.75, 0.0]));
+        if let Some(p) = s.objects.last_mut() {
+            p.name = "Платформа".into();
+            p.scale = [3.0, 0.5, 2.0];
+            p.physics = Some(GesPhysics {
+                body: GesBodyKind::Kinematic,
+                collider: GesColliderKind::Box,
+                mass: 1.0,
+            });
+        }
+        // Персонаж на платформе (низ капсулы 1.05, опустится до 1.0).
+        s.objects.push(walker_object(301, [0.0, 1.95, 0.0]));
+        let mut world = World::from_scene(&s);
+        // Скрипт «прилипнуть»: desired (0, −0.01, 0) прижимает к платформе.
+        let mut g = BehaviorGraph::new("прилипнуть");
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
+            BgNode {
+                id: 2,
+                pos: [220.0, 0.0],
+                kind: BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 },
+            },
+            BgNode { id: 3, pos: [0.0, 220.0], kind: BgNodeKind::MakeVec3 },
+            BgNode { id: 4, pos: [-220.0, 120.0], kind: BgNodeKind::ConstantScalar { value: 0.0 } },
+            BgNode { id: 5, pos: [-220.0, 260.0], kind: BgNodeKind::ConstantScalar { value: -0.01 } },
+            BgNode { id: 6, pos: [-220.0, 400.0], kind: BgNodeKind::ConstantScalar { value: 0.0 } },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
+            BgEdge { from_node: 5, from_port: 0, to_node: 3, to_port: 1 },
+            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 2 },
+        ];
+        world.behavior_graphs.insert(9, g);
+        let char_idx = world.instances.iter().position(|o| o.id == 301).expect("персонаж");
+        world.instances[char_idx].behavior_graph = Some(9);
+        world.start_play();
+
+        // Платформа едет по +X по 0.05 за кадр (как pingpong-скрипт).
+        let mut x = 0.0f32;
+        for _ in 0..60 {
+            x += 0.05;
+            world.bg_set_position(300, vec3(x, 0.75, 0.0));
+            world.update(1.0 / 60.0);
+        }
+        let char_x = world.instances[char_idx].instance.transform.w_axis.x;
+        assert!(
+            char_x > 2.2,
+            "платформа везёт персонажа: платформа x = {x}, персонаж x = {char_x}"
+        );
+    }
+
     /// Сцена с полом-физикой; скрипты-поведения тест вешает сам (34e).
     fn scene_with_floor() -> SceneData {
         let mut s = SceneData::demo();
@@ -1487,6 +1833,97 @@ mod tests {
         assert!((eye.x - target.x).abs() < 1e-3, "eye.x = target.x");
         assert!((eye.y - (target.y + 2.0)).abs() < 1e-3, "eye.y = target.y+2");
         assert!((eye.z - (target.z + 4.0)).abs() < 1e-3, "eye.z = target.z+4");
+    }
+
+    /// Ручной взгляд в Play: первая дельта мыши лачит play_cam_manual —
+    /// follow-скрипт (CameraLookAt) с этого кадра даёт только ТОЧКУ
+    /// ВРАЩЕНИЯ (цель) и радиус: камера встаёт на орбиту вокруг игрока по
+    /// пользовательским yaw/pitch и смотрит на цель. Раньше follow
+    /// перезаписывал play_cam целиком тем же кадром — мышь «не вращала
+    /// камеру», а затем вращение шло на месте, не вокруг игрока.
+    #[test]
+    fn play_manual_look_survives_camera_scripts() {
+        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BgValue, BehaviorGraph, BgVar};
+        let mut s = scene_with_floor();
+        s.cameras.push(crate::scene::SceneCameraNode {
+            id: 300,
+            name: "Слежение".into(),
+            parent: None,
+            pos: [0.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            fov: 60.0,
+            near: 0.1,
+            far: 100.0,
+            fly: true,
+            speed: 6.0,
+            sensitivity: 2.2,
+            active: false,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
+        });
+        let mut world = World::from_scene(&s);
+        // follow-граф за глиняным кубом (id 2) — как в test_play.
+        let mut g = BehaviorGraph::new("follow");
+        g.vars = vec![BgVar { name: "offset".into(), value: BgValue::Vec3([0.0, 3.0, 6.0]) }];
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
+            BgNode { id: 2, pos: [220.0, 0.0], kind: BgNodeKind::CameraLookAt },
+            BgNode { id: 3, pos: [440.0, 0.0], kind: BgNodeKind::Vec3Add },
+            BgNode { id: 4, pos: [640.0, 0.0], kind: BgNodeKind::GetPosition },
+            BgNode { id: 5, pos: [640.0, 160.0], kind: BgNodeKind::ConstantEntity { value: 2 } },
+            BgNode {
+                id: 6,
+                pos: [440.0, 160.0],
+                kind: BgNodeKind::GetVarVec3 { var: "offset".into() },
+            },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 5, from_port: 0, to_node: 4, to_port: 0 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
+            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 1 },
+            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+            BgEdge { from_node: 4, from_port: 0, to_node: 2, to_port: 2 },
+        ];
+        let cube_idx = world.index_of_name("Глиняный куб").unwrap();
+        assign_script(&mut world, cube_idx, g);
+        world.instances[cube_idx]
+            .script_params
+            .insert("offset".into(), BgValue::Vec3([0.0, 2.0, 4.0]));
+        world.start_play();
+
+        // Дельта мыши за кадр → ручной взгляд: yaw/pitch уводятся от
+        // скриптового направления.
+        let mut input = crate::input::InputState::default();
+        input.look = (40.0, -20.0);
+        world.play_update(&input, 1.0 / 60.0);
+        assert!(world.play_cam_manual, "дельта мыши включает ручной режим");
+        let (yaw_manual, pitch_manual) = (world.play_cam.yaw, world.play_cam.pitch);
+
+        // Тик follow-скрипта: камера на орбите вокруг цели.
+        world.update(1.0 / 60.0);
+        assert_eq!(
+            (world.play_cam.yaw, world.play_cam.pitch),
+            (yaw_manual, pitch_manual),
+            "направление — за мышью"
+        );
+        let target = world.instances[cube_idx].instance.transform.w_axis.truncate();
+        let eye = world.play_cam.pos;
+        // Радиус орбиты = |offset скрипта| = |(0, 2, 4)|.
+        let dist = (target - eye).length();
+        assert!(
+            (dist - 20.0f32.sqrt()).abs() < 1e-2,
+            "камера на сфере орбиты: dist = {dist}"
+        );
+        // Взгляд направлен точно на цель (точку вращения).
+        let dir_view = camera_dir(world.play_cam.yaw, world.play_cam.pitch);
+        let dir_to_target = (target - eye).normalize_or_zero();
+        assert!(
+            dir_view.angle_between(dir_to_target) < 1e-2,
+            "взгляд на цель: view {dir_view:?} → {dir_to_target:?}"
+        );
     }
 
     // ─── 35a: камеры в иерархии ──────────────────────────────────────────
@@ -2856,7 +3293,7 @@ edges:
             );
         }
         let _ = SgNodeKind::SurfaceOutput;
-        let _ = SgParam { name: String::new(), default: SgParamValue::Scalar(0.0) , is_static: false };
+        let _ = SgParam { name: String::new(), default: SgParamValue::Scalar(0.0) , is_static: false, range: None };
         let _ = std::fs::remove_dir_all(&dir);
     }
 /// Поверхности (41d) end-to-end: оверрайд поверхности через

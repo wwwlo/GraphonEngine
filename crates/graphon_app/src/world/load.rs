@@ -251,6 +251,7 @@ impl World {
             play_input_state: crate::input::InputState::default(),
             play_events: Vec::new(),
             play_cam: PlayCamera { pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
+            play_cam_manual: false,
             emitters: scene.to_audio_emitters(),
             bg_sounds: Vec::new(),
             play_sound_requests: Vec::new(),

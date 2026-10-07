@@ -199,7 +199,11 @@ impl World {
             phys.step(FIXED);
             self.physics_accum -= FIXED;
         }
-        let ids: Vec<u64> = phys.body_ids().to_vec();
+        // Синхронизируем только Dynamic: поза Static в rapier неизменна,
+        // Kinematic — собственность скриптов (move_character — запросный
+        // контроллер), синк возвращал бы их на стартовую позу (игрок
+        // замирал на спавне).
+        let ids = phys.simulated_body_ids();
         for id in ids {
             let Some(m) = phys.body_transform(id) else { continue };
             // Только корневые (start_play заводит тела лишь у них).
@@ -285,6 +289,8 @@ impl World {
             return;
         }
         self.playing = true;
+        // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
+        self.play_cam_manual = false;
         // Физический мир (этап 22): тела только у корневых объектов —
         // физика дочерних (иерархия) не поддержана, warn.
         let mut phys = graphon_physics::PhysicsWorld::new(self.physics_gravity);
@@ -487,8 +493,8 @@ impl World {
             .map(|c| c.transform.w_axis.truncate())
     }
 
-    /// Сдвиг сущности в мире (delta к позиции; масштаб, как у авторских
-    /// поведений, — 1: trs-пересборка от decompose). Камеры (35b): активная
+    /// Сдвиг сущности в мире (delta к позиции; поворот и масштаб ноды
+    /// сохраняются). Камеры (35b): активная
     /// — в play_cam, прочие — мировая поза ноды (local через инверс
     /// родителя; recompute_hierarchy в конце кадра докомпонирует).
     pub(crate) fn bg_translate(&mut self, id: u64, delta: Vec3) {
@@ -514,12 +520,28 @@ impl World {
             None => {}
         }
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
-        let pos = o.instance.transform.w_axis.truncate();
-        let rot = decompose_trs_of(&o.instance.transform);
-        let m = trs(pos + delta, rot, Vec3::ONE);
+        // Масштаб ноды сохраняется: скриптовый сдвиг не должен схлопывать
+        // визуальный размер (trs-пересборка от полного decompose).
+        let (pos, rot, scale) = crate::scene::decompose_trs(o.instance.transform);
+        let m = trs(pos + delta, rot, scale);
         o.instance.prev_transform = o.instance.transform;
         o.local = m;
         o.instance.transform = m;
+        drop(o);
+        self.sync_kinematic_collider(id);
+    }
+
+    /// Коллайдер kinematic-тела следует за скриптовой позой: rapier-тело
+    /// двигается через set_next_kinematic на следующем step. Без синка
+    /// визуальная нода уезжает, а невидимый коллайдер остаётся на спавне
+    /// (платформа-маятник, вертушка).
+    pub(crate) fn sync_kinematic_collider(&mut self, id: u64) {
+        if let Some(o) = self.instances.iter().find(|o| o.id == id) {
+            let m = o.instance.transform;
+            if let Some(phys) = self.play_physics.as_mut() {
+                phys.set_kinematic_pose(id, m);
+            }
+        }
     }
 
     /// Поворот сущности (дельта Эйлера YXZ, ГРАДУСЫ/с × dt — единицы
@@ -551,17 +573,18 @@ impl World {
             None => {}
         }
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
-        let pos = o.instance.transform.w_axis.truncate();
-        let mut rot = decompose_trs_of(&o.instance.transform);
+        let (pos, mut rot, scale) = crate::scene::decompose_trs(o.instance.transform);
         rot += vec3(
             degrees.x.to_radians(),
             degrees.y.to_radians(),
             degrees.z.to_radians(),
         );
-        let m = trs(pos, rot, Vec3::ONE);
+        let m = trs(pos, rot, scale);
         o.instance.prev_transform = o.instance.transform;
         o.local = m;
         o.instance.transform = m;
+        drop(o);
+        self.sync_kinematic_collider(id);
     }
 
     /// Включить/выключить сущность (глаз «Иерархии»).
@@ -571,7 +594,8 @@ impl World {
         }
     }
 
-    /// Телепорт сущности в точку (SetPosition; масштаб — 1: trs-пересборка).
+    /// Телепорт сущности в точку (SetPosition; поворот и масштаб ноды
+    /// сохраняются).
     /// Камеры (35b): активная — в play_cam, прочие — мировая поза ноды.
     pub(crate) fn bg_set_position(&mut self, id: u64, pos: Vec3) {
         match self.bg_camera_pose(id) {
@@ -594,17 +618,30 @@ impl World {
             None => {}
         }
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
-        let rot = decompose_trs_of(&o.instance.transform);
-        let m = trs(pos, rot, Vec3::ONE);
+        // Телепорт меняет только позицию; масштаб ноды сохраняется.
+        let (_, rot, scale) = crate::scene::decompose_trs(o.instance.transform);
+        let m = trs(pos, rot, scale);
         o.instance.prev_transform = o.instance.transform;
         o.local = m;
         o.instance.transform = m;
+        drop(o);
+        self.sync_kinematic_collider(id);
     }
 
     /// Поза игровой камеры «смотреть из точки на цель» (CameraLookAt; та же
     /// математика, что у FollowCamera). Пишет play_cam немедленно — тик
     /// скриптов идёт после fly-обновления камеры и до extract.
+    /// В ручном взгляде (play_cam_manual) скрипт даёт ТОЧКУ ВРАЩЕНИЯ
+    /// (target — игрок) и радиус (|eye − target|): камера встаёт на сферу
+    /// орбиты по пользовательским yaw/pitch и смотрит на цель — мышь
+    /// вращает её вокруг игрока, а не на месте.
     pub(crate) fn bg_camera_look_at(&mut self, eye: Vec3, target: Vec3) {
+        if self.play_cam_manual {
+            let dist = (eye - target).length();
+            let dir = camera_dir(self.play_cam.yaw, self.play_cam.pitch);
+            self.play_cam.pos = target - dir * dist;
+            return;
+        }
         let dir = (target - eye).normalize_or_zero();
         self.play_cam = PlayCamera {
             pos: eye,
@@ -615,8 +652,12 @@ impl World {
 
     /// Сдвиг «персонажа» физикой (MoveCharacter, 34c): капсула в позе
     /// сущности скользит по геометрии; дельта применяется на месте,
-    /// возвращает grounded (None — нет физики или сущности). Тело сущности
-    /// не требуется (контроллер — кинематический запрос).
+    /// возвращает grounded (None — нет физики или сущности). Собственное
+    /// kinematic-тело сущности исключается из запроса (иначе первый шаг
+    /// блокируется своим коллайдером) и следует за сущностью
+    /// (set_next_kinematic — коллайдер не остаётся на спавне). Сущность
+    /// доворачивается лицом к горизонтальному направлению движения. Стоя на
+    /// kinematic-носителе (платформа), персонаж переносится его приростом.
     pub(crate) fn bg_move_character(
         &mut self,
         id: u64,
@@ -626,9 +667,49 @@ impl World {
         dt: f32,
     ) -> Option<bool> {
         let pos = self.bg_self_pos(id)?;
-        let phys = self.play_physics.as_mut()?;
-        let (d, grounded) = phys.move_character(pos, desired, radius, half_height, dt);
+        let (d, grounded) = {
+            let phys = self.play_physics.as_mut()?;
+            phys.move_character(id, pos, desired, radius, half_height, dt)
+        };
+        // Перенос носителем (платформа-маятник, лифт): персонаж на земле
+        // kinematic-тела получает его прирост позы последнего шага, иначе
+        // платформа выскальзывает из-под ног (контроллер сам не переносит).
+        let d = if grounded {
+            let feet = Vec3::new(pos.x, pos.y - half_height - radius + 0.1, pos.z);
+            match self.play_physics.as_mut().and_then(|p| p.ground_delta(id, feet)) {
+                Some(carry) => d + carry,
+                None => d,
+            }
+        } else {
+            d
+        };
         self.bg_translate(id, d);
+        // Поворот в сторону движения (third-person): ГОРИЗОНТАЛЬНОЕ ЖЕЛАЕМОЕ
+        // направление (desired, до коллизий — слайд о стену и депенетрация
+        // не крутят стоящего персонажа) задаёт целевой yaw. Фронт меша —
+        // локальная −Z (конвенция look_at, как у камер): rot.y =
+        // atan2(−dx, −dz). Доворот плавный по короткой дуге.
+        let flat = Vec3::new(desired.x, 0.0, desired.z);
+        if flat.length() > 1e-4 {
+            let target_yaw = (-flat.x).atan2(-flat.z);
+            if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
+                let (pos, mut rot, scale) = crate::scene::decompose_trs(o.instance.transform);
+                // Короткая дуга: нормализация разницы в −π..π.
+                let mut diff = (target_yaw - rot.y) % std::f32::consts::TAU;
+                if diff > std::f32::consts::PI {
+                    diff -= std::f32::consts::TAU;
+                }
+                if diff < -std::f32::consts::PI {
+                    diff += std::f32::consts::TAU;
+                }
+                rot.y += diff * (1.0 - (-12.0 * dt).exp());
+                let m = trs(pos, rot, scale);
+                o.instance.prev_transform = o.instance.transform;
+                o.local = m;
+                o.instance.transform = m;
+            }
+        }
+        self.sync_kinematic_collider(id);
         Some(grounded)
     }
 
@@ -850,6 +931,11 @@ impl World {
             speed_base
         };
         let (dx, dy) = input.look;
+        // Первая дельта мыши — ручной взгляд: скриптовые CameraLookAt с
+        // этого кадра ведут только позицию (см. play_cam_manual).
+        if dx != 0.0 || dy != 0.0 {
+            self.play_cam_manual = true;
+        }
         self.play_cam.yaw += (dx as f32) * sens;
         // Экранный Y растёт вниз — тангаж вверх от тяги мыши вниз.
         self.play_cam.pitch = (self.play_cam.pitch - (dy as f32) * sens)

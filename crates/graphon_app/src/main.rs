@@ -108,6 +108,9 @@ struct App {
     game_input: graphon_app::input::InputState,
     /// Текущий режим захвата курсора (свободная камера активна при != None).
     grab: Grab,
+    /// Мир был в Play в прошлом кадре: детектор выхода — вернуть курсор,
+    /// взятый автозахватом при входе (Esc/F5/Стоп — любой путь).
+    was_playing: bool,
     /// Накопленная дельта мыши с прошлого кадра.
     mouse_delta: (f64, f64),
     cursor_last: Option<(f64, f64)>,
@@ -202,6 +205,7 @@ impl App {
             keys: [false; 4],
             game_input: graphon_app::input::InputState::default(),
             grab: Grab::None,
+            was_playing: false,
             mouse_delta: (0.0, 0.0),
             cursor_last: None,
             cursor_pos: None,
@@ -338,6 +342,11 @@ impl App {
         // Play: ввод подаётся ДО update — поведения (FPS-контроллер) и
         // физика тикают этим же кадром.
         if self.world.playing {
+            // Автозахват курсора на входе в Play (как в играх): держится
+            // до выхода из режима, возврат — release ниже и в Esc.
+            if self.grab == Grab::None {
+                Self::capture_cursor(&window, self);
+            }
             if self.grab != Grab::None {
                 let (dx, dy) = self.mouse_delta;
                 self.mouse_delta = (0.0, 0.0);
@@ -353,6 +362,12 @@ impl App {
             self.world.play_update(&self.game_input, dt);
             self.game_input.end_frame();
         }
+        // Выход из Play возвращает курсор при любом пути (Esc уже делает
+        // это сам; F5/кнопка Стоп — здесь): захват брался ради Play.
+        if self.was_playing && !self.world.playing && self.grab != Grab::None {
+            Self::release_cursor(&window, self);
+        }
+        self.was_playing = self.world.playing;
         self.world.update(dt);
 
         // Заголовок (сцена · тип сборки) переставляется сам при смене
@@ -665,6 +680,24 @@ impl App {
         window.set_cursor_visible(true);
     }
 
+    /// Захват курсора (Locked, фолбэк Confined): как по ПКМ, так и
+    /// автоматически при входе в Play. При неудаче — warn и Grab::None.
+    fn capture_cursor(window: &Window, app: &mut Self) {
+        app.grab = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+            Grab::Locked
+        } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
+            Grab::Confined
+        } else {
+            log::warn!("не удалось захватить курсор — свободная камера выключена");
+            Grab::None
+        };
+        if app.grab != Grab::None {
+            window.set_cursor_visible(false);
+            app.cursor_last = None;
+            app.cursor_pos = None;
+        }
+    }
+
     /// Завершение жеста ЛКМ: короткий без дельты — клик по вьюпорту →
     /// выбор объекта под точкой начала жеста (или снятие выделения, если
     /// мимо геометрии). Длинный жест был вращением камеры — не трогаем.
@@ -933,24 +966,11 @@ impl ApplicationHandler for App {
                         self.rmb_dragged = 0.0;
                         if self.grab == Grab::None {
                             if let Some(window) = self.window.clone() {
-                                // Locked — основной путь (Windows); Confined — фолбэк.
-                                self.grab = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
-                                    Grab::Locked
-                                } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
-                                    Grab::Confined
-                                } else {
-                                    log::warn!("не удалось захватить курсор — свободная камера выключена");
-                                    Grab::None
-                                };
-                                if self.grab != Grab::None {
-                                    window.set_cursor_visible(false);
-                                    self.cursor_last = None;
-                                    self.cursor_pos = None;
-                                    // В Play редакторская камера спит — захват
-                                    // только отдаёт дельты мыши игровой.
-                                    if !self.world.playing {
-                                        self.world.enable_free_camera();
-                                    }
+                                Self::capture_cursor(&window, self);
+                                // В Play редакторская камера спит — захват
+                                // только отдаёт дельты мыши игровой.
+                                if self.grab != Grab::None && !self.world.playing {
+                                    self.world.enable_free_camera();
                                 }
                             }
                         }
@@ -975,8 +995,13 @@ impl ApplicationHandler for App {
                                     );
                                 }
                             }
-                            if let Some(window) = self.window.clone() {
-                                Self::release_cursor(&window, self);
+                            // В Play захват держится до выхода из режима
+                            // (Esc/F5/Стоп вернут курсор) — ПКМ здесь взгляд,
+                            // hold-жест редактора к нему не относится.
+                            if !self.world.playing {
+                                if let Some(window) = self.window.clone() {
+                                    Self::release_cursor(&window, self);
+                                }
                             }
                         }
                         self.rmb_press = None;
