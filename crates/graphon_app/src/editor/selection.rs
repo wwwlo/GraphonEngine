@@ -317,6 +317,8 @@ impl EditorSession {
                         id: obj.id,
                         name: obj.name.clone(),
                         parent: None,
+                        tags: Vec::new(),
+                        health: None,
                         local: transform,
                         physics: obj.physics.map(crate::scene::physics_to_body),
                         behavior_graph: None,

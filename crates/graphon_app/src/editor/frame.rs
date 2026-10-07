@@ -316,6 +316,10 @@ impl EditorUi {
                 crate::content_browser::os_drop_overlay(ctx, &session.browser);
             }
             if !session.visible {
+                // HUD игры рисуется и при спрятанном редакторе (этап 45).
+                if world.playing {
+                    crate::hud::draw(ctx, world);
+                }
                 return;
             }
             // Верхний тулбар (этап 28): кнопка Играть/Стоп по центру. Первым
@@ -455,6 +459,10 @@ impl EditorUi {
             context_menu_ui(ctx, world, session);
             // (Плавающий инспектор (этап 3) заменён док-панелью
             // «Параметры» слева — см. details.rs.)
+            // HUD игры (этап 45): прицел/HP/счётчик — поверх всего.
+            if world.playing {
+                crate::hud::draw(ctx, world);
+            }
         });
 
         // Трасса ввода (этап 30): список видимых Area прошлого кадра —

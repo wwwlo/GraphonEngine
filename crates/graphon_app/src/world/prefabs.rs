@@ -205,6 +205,8 @@ impl World {
                 behavior_graph,
                 script_params: o.script_params.clone(),
                 enabled: o.enabled,
+                tags: o.tags.clone(),
+                health: o.health,
             });
         }
         // Пустышки шаблона (этап 20): безродительские получают instance_trs
@@ -735,6 +737,8 @@ impl World {
                 id: sid,
                 name: t.name.clone(),
                 parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                tags: Vec::new(),
+                health: None,
                 local: world_local,
                 instance: MeshInstance {
                     sg_params: t.material.sg_params.clone(),

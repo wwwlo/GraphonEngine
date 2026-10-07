@@ -1942,6 +1942,8 @@ mod sg16_tests {
             id,
             name: "объект".into(),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: glam::Mat4::IDENTITY,
             instance: crate::world::MeshInstance {
                 mesh: MeshId::CUBE,
@@ -2027,6 +2029,8 @@ mod sg16_tests {
                 id,
                 name: "объект".into(),
                 parent: None,
+                tags: Vec::new(),
+                health: None,
                 local: glam::Mat4::IDENTITY,
                 instance: crate::world::MeshInstance {
                     mesh,
@@ -2182,6 +2186,8 @@ mod sg16_tests {
                 id,
                 name: "объект".into(),
                 parent: None,
+                tags: Vec::new(),
+                health: None,
                 local: glam::Mat4::IDENTITY,
                 instance: crate::world::MeshInstance {
                     mesh: MeshId::CUBE,

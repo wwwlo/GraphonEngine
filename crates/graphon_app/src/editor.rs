@@ -22,7 +22,7 @@ use glam::{Mat4, Vec3, vec3};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-use graphon_render::snapshot::{DirectionalSnapshot, MaterialSnapshot, MAX_POINT_LIGHTS};
+use graphon_render::snapshot::{DirectionalSnapshot, MaterialSnapshot};
 
 use graphon_audio::{AudioSettings, ReverbPreset};
 
@@ -38,7 +38,7 @@ use crate::world::{
 
 mod frame;
 mod gizmo;
-mod inspector;
+pub(crate) mod inspector;
 mod menus;
 mod scene_io;
 mod selection;
@@ -1633,6 +1633,8 @@ mod tests {
             transparent: false,
             cast_shadows: true,
             parent: None,
+            tags: Vec::new(),
+            health: None,
             surfaces: Vec::new(),
         };
         let child = SceneObject {
@@ -1653,6 +1655,8 @@ mod tests {
             transparent: false,
             cast_shadows: true,
             parent: Some(101),
+            tags: Vec::new(),
+            health: None,
             surfaces: Vec::new(),
         };
         let lamp = crate::scene::SceneLight {
@@ -1764,6 +1768,8 @@ mod tests {
                 script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
+            tags: Vec::new(),
+            health: None,
             animation: None,
             mesh: Some(crate::scene::GesMesh {
                 source: GesRef { uid: 0, path: "procedural:cube".into() },

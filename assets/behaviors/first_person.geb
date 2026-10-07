@@ -1,0 +1,62 @@
+version: 1
+name: first_person
+vars:
+- name: offset
+  value:
+  - 0.0
+  - 0.85
+  - 0.0
+nodes:
+- id: 1
+  pos:
+  - 0.0
+  - 0.0
+  kind: on-update
+- id: 2
+  pos:
+  - 220.0
+  - 0.0
+  kind: set-position
+- id: 3
+  pos:
+  - 220.0
+  - 180.0
+  kind: get-position
+- id: 4
+  pos:
+  - 440.0
+  - 180.0
+  kind: vec3-add
+- id: 5
+  pos:
+  - 640.0
+  - 260.0
+  kind: get-var-vec3
+  var: offset
+- id: 6
+  pos:
+  - 640.0
+  - 80.0
+  kind: constant-entity
+  value: 2
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 2
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 4
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 4
+  to_port: 1

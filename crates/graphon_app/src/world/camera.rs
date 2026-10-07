@@ -151,6 +151,8 @@ impl World {
                 id: crate::scene::new_scene_id(),
                 name: format!("Камень {}", base + placed),
                 parent: None,
+                tags: Vec::new(),
+                health: None,
                 local: transform,
                 physics: None,
                 script_params: std::collections::BTreeMap::new(),

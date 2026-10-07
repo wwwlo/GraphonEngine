@@ -223,6 +223,8 @@ fn main() {
             id: graphon_app::scene::new_scene_id(),
             name: "Секционный смок".into(),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: glam::Mat4::IDENTITY,
             instance: graphon_app::world::MeshInstance {
                 mesh: mesh_id,

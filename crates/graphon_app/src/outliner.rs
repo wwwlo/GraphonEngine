@@ -1074,6 +1074,8 @@ mod tests {
             id,
             name: name.to_string(),
             parent,
+            tags: Vec::new(),
+            health: None,
             local: t,
             physics: None,
                 script_params: std::collections::BTreeMap::new(),

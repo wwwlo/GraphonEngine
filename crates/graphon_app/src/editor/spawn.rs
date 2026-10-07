@@ -301,6 +301,8 @@ impl EditorSession {
             name,
             // Спавн всегда в корень иерархии (прикрепление — в аутлайнере).
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: transform,
             instance: MeshInstance {
                 sg_params: BTreeMap::new(),

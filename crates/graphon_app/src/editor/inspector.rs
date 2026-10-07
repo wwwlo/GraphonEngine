@@ -1198,6 +1198,11 @@ struct ObjectEdits {
     /// Рабочая копия оверрайда переменных скрипта (34d).
     script_params: BTreeMap<String, crate::behavior_graph::BgValue>,
     dirty_script_params: bool,
+    /// Теги и стартовое здоровье (этап 45).
+    tags: Vec<String>,
+    dirty_tags: bool,
+    health: Option<f32>,
+    dirty_health: bool,
 }
 
 impl ObjectEdits {
@@ -1229,6 +1234,10 @@ impl ObjectEdits {
             dirty_physics: false,
             script_params: obj.script_params.clone(),
             dirty_script_params: false,
+            tags: obj.tags.clone(),
+            dirty_tags: false,
+            health: obj.health,
+            dirty_health: false,
         }
     }
 
@@ -1241,6 +1250,8 @@ impl ObjectEdits {
             || self.dirty_sg_params
             || self.dirty_physics
             || self.dirty_script_params
+            || self.dirty_tags
+            || self.dirty_health
             || self.dirty_surface
             || self.dirty_surface_params
             || self.dirty_material_params)
@@ -1257,6 +1268,12 @@ impl ObjectEdits {
         }
         if self.dirty_script_params && world.instances[idx].script_params != self.script_params {
             world.instances[idx].script_params = self.script_params.clone();
+        }
+        if self.dirty_tags && world.instances[idx].tags != self.tags {
+            world.instances[idx].tags = self.tags.clone();
+        }
+        if self.dirty_health && world.instances[idx].health != self.health {
+            world.instances[idx].health = self.health;
         }
         {
             let obj = &mut world.instances[idx];
@@ -1385,14 +1402,16 @@ pub(crate) fn inspect_object(
         });
     // Параметры графа: заголовок показываем только при назначенном графе
     // с параметрами (контекстная секция, как вкладки Unigine по выбору).
-    if !object_graph_params(world, active_shader).is_empty() && edits.surface.is_none() {
+    if !object_graph_params_live(world, session, active_shader).is_empty()
+        && edits.surface.is_none()
+    {
         section_ui(ui, "obj_sg_params", "Параметры графа", |ui| {
-            sg_params_section(ui, world, &mut edits, active_shader);
+            sg_params_section(ui, world, session, &mut edits, active_shader);
         });
     }
     // Параметры инстанса (SG17c): назначен .gsm — правки пишутся в ассет.
     if world.material_instances.contains_key(&active_shader)
-        && !object_graph_params(world, active_shader).is_empty()
+        && !object_graph_params_live(world, session, active_shader).is_empty()
     {
         section_ui(ui, "obj_gsm_params", "Параметры инстанса", |ui| {
             instance_params_section(ui, world, session, active_shader);
@@ -1400,6 +1419,47 @@ pub(crate) fn inspect_object(
     }
     section_ui(ui, "obj_script", "Скрипт и поведения", |ui| {
         script_behaviors_section(ui, world, session, idx, &mut edits);
+    });
+    // Боевой слой (этап 45): теги скриптов/AI и стартовое здоровье.
+    section_ui(ui, "obj_tags", "Теги и здоровье", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("теги");
+            let mut joined = edits.tags.join(", ");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut joined)
+                    .hint_text("player, enemy…")
+                    .desired_width(140.0),
+            );
+            if r.changed() {
+                edits.tags = joined
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(String::from)
+                    .collect();
+                edits.dirty_tags = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("HP");
+            let mut on = edits.health.is_some();
+            let mut hp = edits.health.unwrap_or(100.0);
+            if ui
+                .add(egui::DragValue::new(&mut hp).range(1.0..=1.0e6).speed(1.0))
+                .changed()
+                && edits.health.is_some()
+            {
+                edits.health = Some(hp);
+                edits.dirty_health = true;
+            }
+            if ui.checkbox(&mut on, "").changed() {
+                edits.health = if on { Some(hp.max(1.0)) } else { None };
+                edits.dirty_health = true;
+            }
+            if on {
+                ui.small("стартовое, урон — нодой «Урон»");
+            }
+        });
     });
     // Физика с PM3 живёт на отдельной вкладке «Физика»
     // (inspect_object_physics) — как вкладка Physics у Unigine.
@@ -1556,7 +1616,7 @@ fn custom_value_rows_ui(
 
 /// PBR-строки материала-ассета .gmat (43): те же поля, что у inline-
 /// материала; правки едет в ассет (все пользователи обновляются).
-fn gmat_rows_ui(ui: &mut egui::Ui, m: &mut crate::graphon_material::GraphonMaterial) -> bool {
+pub(crate) fn gmat_rows_ui(ui: &mut egui::Ui, m: &mut crate::graphon_material::GraphonMaterial) -> bool {
     let mut dirty = false;
     let mut albedo_srgb = srgb_of(glam::Vec3::new(m.albedo[0], m.albedo[1], m.albedo[2]));
     ui.horizontal(|ui| {
@@ -1580,7 +1640,7 @@ fn gmat_rows_ui(ui: &mut egui::Ui, m: &mut crate::graphon_material::GraphonMater
 /// Строки слотов текстур материала-ассета (44d): правка пишет .gmat (тот
 /// же цикл, что у PBR-строк — путь в ассете; слой доливается при
 /// сохранении в load_material_asset). true — что-то изменено.
-fn gmat_texture_rows_ui(
+pub(crate) fn gmat_texture_rows_ui(
     ui: &mut egui::Ui,
     world: &World,
     m: &mut crate::graphon_material::GraphonMaterial,
@@ -1644,7 +1704,7 @@ fn gmat_texture_rows_ui(
 
 /// Цикл правки материала-ассета (43): снапшот с диска → сериализация →
 /// запись → перезагрузка в мир → undo (сливается, как у .gsm).
-fn save_material_asset(
+pub(crate) fn save_material_asset(
     world: &mut World,
     session: &mut EditorSession,
     rel: &str,
@@ -2401,6 +2461,38 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
 /// Список параметров назначенного шейдера (нет шейдера или uid вне
 /// реестра — пусто). Материал-инстанс (SG17b) — параметры его корневого
 /// графа. Общий для гейта заголовка и самих секций.
+/// Параметры графа объекта с живой правкой (SG22h): если в панели
+/// шейдер-графа открыт ТОТ ЖЕ ассет — список берётся из рабочей копии
+/// (Blackboard), а не из сохранённого реестра мира — новые параметры
+/// видны в свойствах объекта до Ctrl+S (как свойства материала в Unity
+/// после правки графа). Инстанс-режим панели (.gsm) не считается: снarl
+/// там держит родительский граф, таблицу оверрайдов правит сам .gsm.
+fn object_graph_params_live(
+    world: &World,
+    session: &EditorSession,
+    shader: u64,
+) -> Vec<graphon_render::shader_graph::SgParam> {
+    let panel = &session.shader_panel;
+    if panel.instance_loaded.is_none() {
+        if let Some(rel) = panel.loaded.as_deref() {
+            if !rel.is_empty() && world.shader_uid_of(rel) == Some(shader) {
+                // Рабочая копия панели поверх реестра (SG22h): правки
+                // существующих параметров видны до Ctrl+S, новые —
+                // дописываются в конец списка реестра.
+                let mut merged = object_graph_params(world, shader);
+                for p in &panel.params {
+                    match merged.iter_mut().find(|m| m.name == p.name) {
+                        Some(m) => *m = p.clone(),
+                        None => merged.push(p.clone()),
+                    }
+                }
+                return merged;
+            }
+        }
+    }
+    object_graph_params(world, shader)
+}
+
 fn object_graph_params(world: &World, shader: u64) -> Vec<graphon_render::shader_graph::SgParam> {
     if shader == 0 {
         return Vec::new();
@@ -2428,11 +2520,12 @@ fn object_graph_params(world: &World, shader: u64) -> Vec<graphon_render::shader
 fn sg_params_section(
     ui: &mut egui::Ui,
     world: &mut World,
+    session: &EditorSession,
     edits: &mut ObjectEdits,
     shader: u64,
 ) {
     use graphon_render::shader_graph::SgParamValue;
-    let graph_params = object_graph_params(world, shader);
+    let graph_params = object_graph_params_live(world, session, shader);
     if graph_params.is_empty() {
         return;
     }
@@ -2493,10 +2586,12 @@ fn instance_params_section(
     let Some(mut inst) = world.material_instances.get(&shader).cloned() else { return };
     let Some(rel) = world.material_instance_paths.get(&shader).cloned() else { return };
     let resolved = world.resolve_material(shader);
+    // Живая правка родительского графа (SG22h): открыт в панели — новые
+    // параметры видны в таблице инстанса до сохранения.
     let graph_params = resolved
         .as_ref()
-        .and_then(|r| world.shader_graphs.get(&r.root_uid))
-        .map(|g| g.params.clone())
+        .map(|r| r.root_uid)
+        .map(|root| object_graph_params_live(world, session, root))
         .unwrap_or_default();
     let chain = resolved.map(|r| r.merged).unwrap_or_default();
     let tex_names: Vec<String> = (0..world.textures.len() as u32)
@@ -2823,3 +2918,52 @@ pub(crate) fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f32) 
 
 // ─── Иконки плавающих окон (этап 12) ────────────────────────────────────────
 
+#[cfg(test)]
+mod sg22h_live_params {
+    use super::*;
+
+    /// SG22h: панель с открытым графом объекта — параметры берутся из
+    /// рабочей копии (новый параметр виден до Ctrl+S); чужой граф/инстанс-
+    /// режим — из реестра мира.
+    #[test]
+    fn live_params_prefer_open_panel_copy() {
+        let rel = "shader_graphs/live_t.gsg";
+        let mut world = crate::world::World::new();
+        let mut g = graphon_render::ShaderGraph::new_surface("живой");
+        g.params.push(graphon_render::shader_graph::SgParam {
+            name: "сохранённый".into(),
+            default: graphon_render::shader_graph::SgParamValue::Scalar(1.0),
+            is_static: false,
+            range: None,
+        });
+        let uid: u64 = 0xF22_0000_0000_0001;
+        world.shader_graphs.insert(uid, g);
+        world.shader_graph_paths.insert(uid, rel.to_string());
+
+        let mut session = crate::editor::test_session();
+        session.shader_panel.loaded = Some(rel.to_string());
+        // Рабочая копия: +1 параметр, ещё не сохранён.
+        session.shader_panel.params.push(graphon_render::shader_graph::SgParam {
+            name: "живой".into(),
+            default: graphon_render::shader_graph::SgParamValue::Scalar(0.5),
+            is_static: false,
+            range: None,
+        });
+
+        // Тот же граф: живой список (2 параметра).
+        let live = object_graph_params_live(&world, &session, uid);
+        assert_eq!(live.len(), 2, "{live:?}");
+        assert_eq!(live[1].name, "живой");
+        // Реестр без панели — 1 параметр (регресс старого пути).
+        let mut other = crate::editor::test_session();
+        other.shader_panel.loaded = None;
+        assert_eq!(object_graph_params_live(&world, &other, uid).len(), 1);
+        // Инстанс-режим панели не подменяет список.
+        let mut inst = crate::editor::test_session();
+        inst.shader_panel.loaded = Some(rel.to_string());
+        inst.shader_panel.instance_loaded = Some("shader_graphs/x.gsm".into());
+        assert_eq!(object_graph_params_live(&world, &inst, uid).len(), 1);
+        // Чужой uid — из реестра.
+        assert_eq!(object_graph_params_live(&world, &session, 12345).len(), 0);
+    }
+}

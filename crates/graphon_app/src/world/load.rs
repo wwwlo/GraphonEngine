@@ -138,7 +138,7 @@ impl World {
         let instances: Vec<WorldObject> = instance_tuples
             .into_iter()
             .map(
-                |(id, name, parent, instance, physics, enabled)| WorldObject {
+                |(id, name, parent, instance, physics, enabled, tags, health)| WorldObject {
                     id,
                     name,
                     parent,
@@ -159,6 +159,8 @@ impl World {
                         .map(|o| o.script_params.clone())
                         .unwrap_or_default(),
                     enabled,
+                    tags,
+                    health,
                 },
             )
             .collect();
@@ -250,6 +252,9 @@ impl World {
             physics_accum: 0.0,
             play_input_state: crate::input::InputState::default(),
             play_events: Vec::new(),
+            play_hp: std::collections::BTreeMap::new(),
+            play_kills: 0,
+            play_dead: Vec::new(),
             play_cam: PlayCamera { pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
             play_cam_manual: false,
             emitters: scene.to_audio_emitters(),

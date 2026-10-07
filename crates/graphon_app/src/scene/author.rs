@@ -25,6 +25,8 @@ impl SceneData {
         MeshInstance,
         Option<graphon_physics::BodyParams>,
         bool,
+        Vec<String>,
+        Option<f32>,
     )> {
         self.objects
             .iter()
@@ -79,6 +81,8 @@ impl SceneData {
                     },
                     o.physics.map(physics_to_body),
                     o.enabled,
+                    o.tags.clone(),
+                    o.health,
                 )
             })
             .collect()
@@ -816,6 +820,8 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         // behavior_graph терялся при Ctrl+S (писался None).
         behavior_graph: behavior_key_of(world, o.behavior_graph),
         enabled: o.enabled,
+        tags: o.tags.clone(),
+        health: o.health,
         // Стартовые слои = текущий плейбек (этап 31c): Ctrl+S сохраняет то,
         // что играет; без аниматора — None (при загрузке автоплей клипа 0).
         animation: world.animation_snapshot(idx),

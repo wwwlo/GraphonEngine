@@ -220,6 +220,8 @@ impl SceneData {
                 enabled: true,
                 animation: None,
                 parent: None,
+                tags: Vec::new(),
+                health: None,
             surfaces: Vec::new(),
             }
         };
@@ -742,6 +744,82 @@ mod tests {
         assert!(scene.lights[0].spot.is_none(), "null снимает прожектор");
     }
 
+    /// Демо-сцена этапа 45 (target_smoke): читается без предупреждений,
+    /// теги/HP доходят до сущностей, назначенные скрипты резолвятся.
+    #[test]
+    fn target_smoke_scene_loads_with_tags() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/scenes/target_smoke.ges");
+        let text = std::fs::read_to_string(path).expect("демо-сцена в репо");
+        let scene = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+        let player = scene.objects.iter().find(|o| o.name == "Игрок").unwrap();
+        assert_eq!(player.tags, vec!["player".to_string()]);
+        assert_eq!(player.health, Some(100.0));
+        let barrel = scene.objects.iter().find(|o| o.name == "Ствол").unwrap();
+        assert_eq!(barrel.tags, vec!["player".to_string()]);
+        assert_eq!(
+            barrel.behavior_graph.as_deref(),
+            Some("assets/behaviors/shoot.geb"),
+            "ствол стреляет (у игрока — только ходьба)"
+        );
+        let target = scene.objects.iter().find(|o| o.name == "Мишень").unwrap();
+        assert_eq!(target.tags, vec!["target".to_string()]);
+        assert_eq!(target.health, Some(100.0));
+        assert!(target.physics.is_some(), "мишень — тело: хитскан в неё попадает");
+        let cam = scene.cameras.iter().find(|c| c.name == "Глаза").unwrap();
+        assert!(cam.fly && cam.active, "глаза — активная камера Play");
+        assert_eq!(
+            cam.behavior_graph.as_deref(),
+            Some("assets/behaviors/first_person.geb"),
+            "камера привязана к голове"
+        );
+        // Камера-ребёнок игрока: parent = id «Игрока».
+        assert_eq!(cam.parent, Some(player.id));
+    }
+
+    /// Теги и стартовое здоровье (этап 45): пишутся только непустые/заданные,
+    /// round-trip бит-в-бит; старые сцены без ключей читаются пустыми.
+    #[test]
+    fn tags_and_health_round_trip() {
+        let mut scene = scene_with_camera();
+        scene.objects.push(SceneObject {
+            id: 77,
+            name: "Мишень".into(),
+            mesh: "cube".into(),
+            pos: [0.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            material: SceneMaterial::default(),
+            transparent: false,
+            cast_shadows: true,
+            physics: None,
+            script_params: std::collections::BTreeMap::new(),
+            behavior_graph: None,
+            enabled: true,
+            animation: None,
+            parent: None,
+            tags: vec!["target".into(), "enemy".into()],
+            health: Some(100.0),
+            surfaces: Vec::new(),
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("tags:"), "теги пишутся: {text}");
+        assert!(text.contains("health: 100.0"), "HP пишется");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects.last().unwrap().tags, vec!["target".to_string(), "enemy".to_string()]);
+        assert_eq!(back.objects.last().unwrap().health, Some(100.0));
+        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+
+        // Сцены без тегов/HP: ключей нет, читается пусто.
+        let plain = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!plain.contains("tags:"), "пустые теги не пишутся");
+        assert!(!plain.contains("health:"), "заданный HP не пишется");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(plain_back.objects.iter().all(|o| o.tags.is_empty() && o.health.is_none()));
+    }
+
     /// cast_shadows (38a): false пишется в файл, true (дефолт) — нет; старые
     /// сцены без ключа читаются с включёнными тенями; патчи light.cast_shadows
     /// и cast_shadows объекта.
@@ -767,6 +845,8 @@ mod tests {
             enabled: true,
             animation: None,
             parent: None,
+            tags: Vec::new(),
+            health: None,
             surfaces: Vec::new(),
         });
         let text = scene.to_ges_string(None).unwrap();
@@ -1473,6 +1553,8 @@ nodes:
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
+                tags: Vec::new(),
+                health: None,
                 animation: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,
@@ -1892,6 +1974,8 @@ nodes:
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
+                tags: Vec::new(),
+                health: None,
                 animation: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,

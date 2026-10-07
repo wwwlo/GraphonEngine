@@ -113,6 +113,8 @@ fn main() {
                     id: graphon_app::scene::new_scene_id(),
                     name: format!("Плашка {d}"),
                     parent: None,
+                    tags: Vec::new(),
+                    health: None,
                     local: m,
                     physics: None,
                 script_params: std::collections::BTreeMap::new(),

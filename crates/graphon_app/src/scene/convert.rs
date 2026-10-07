@@ -400,6 +400,8 @@ impl SceneData {
                 script_params: c.script_params.clone(),
                 behavior_graph: c.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: true,
+                tags: Vec::new(),
+                health: None,
                 animation: None,
                 mesh: None,
                 light: None,
@@ -559,6 +561,8 @@ impl SceneData {
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
+                tags: Vec::new(),
+                health: None,
                 animation: None,
                 children: Vec::new(),
             };
@@ -796,6 +800,8 @@ pub(crate) fn tree_node(
                 audio: None,
                 particles: None,
                 camera: None,
+                tags: o.tags.clone(),
+                health: o.health,
                 children,
             }
         }
@@ -851,6 +857,8 @@ pub(crate) fn tree_node(
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
+                tags: Vec::new(),
+                health: None,
                 animation: None,
                 children,
             }
@@ -1008,6 +1016,8 @@ pub(crate) fn walk_nodes(
                     enabled: n.enabled,
                     animation: n.animation.clone(),
                     parent: parent_obj.filter(|p| *p != id),
+                    tags: n.tags.clone(),
+                    health: n.health,
                 });
                 walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
             }

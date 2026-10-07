@@ -308,6 +308,13 @@ pub struct WorldObject {
     /// Видимость (этап 24c): false — не рендерится (extract фильтрует),
     /// без физики в Play и без тика поведений. Глаз в «Иерархии».
     pub enabled: bool,
+    /// Теги геймплея (этап 45): «player»/«enemy»/«target» — выбор целей
+    /// скриптами (HasTag/FindByTag) и AI. Авторские данные: едут в снимки
+    /// undo и в .ges.
+    pub tags: Vec<String>,
+    /// Стартовое здоровье (этап 45): None — вне боевой системы. Текущий HP
+    /// Play живёт в `World::play_hp` (рантайм), это — авторский максимум.
+    pub health: Option<f32>,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей
@@ -762,6 +769,15 @@ pub struct World {
     play_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.
     play_events: Vec<GameEvent>,
+    /// Текущее здоровье в Play (этап 45): id → (осталось, максимум).
+    /// Заводится в start_play из авторских `health`, сносится stop_play.
+    pub(crate) play_hp: std::collections::BTreeMap<u64, (f32, f32)>,
+    /// Счётчик убийств игрока (этап 45): смерти сущностей, нанесённые
+    /// сущностью с тегом «player». Читает HUD, сбрасывается start_play.
+    pub play_kills: u32,
+    /// Очередь деспавна (этап 45): умершие сущности удаляются В КОНЦЕ тика
+    /// скриптов — их собственный OnDeath и хвосты веток доживают кадр.
+    pub(crate) play_dead: Vec<u64>,
     /// Состояние игровой камеры (валидно при `playing`).
     pub play_cam: PlayCamera,
     /// Ручной взгляд в Play: после первой дельты мыши скриптовые камеры
@@ -923,6 +939,10 @@ pub enum GameEvent {
     /// Сработало анимационное событие (этап 31c): сущность, слой и клип —
     /// индексы (фильтр ноды OnAnimEvent: u32::MAX — любой клип).
     Anim { entity: u64, layer: u32, clip: u32 },
+    /// Сущность умерла (этап 45): HP дошёл до нуля в [`World::apply_damage`]
+    /// (кроме тега «player» — та живёт с нулём до отдельной обработки).
+    /// killer — нанёсший последний урон (0 — среда).
+    Death { entity: u64, killer: u64 },
 }
 
 /// Визуальный скрипт на сущности (этап 23b): скомпилированный план + его
@@ -1266,6 +1286,8 @@ mod tests {
                 mass: 1.0,
             }),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             surfaces: Vec::new(),
         });
         s
@@ -1393,6 +1415,8 @@ mod tests {
                 mass: 1.0,
             }),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             surfaces: Vec::new(),
         });
         let mut world = World::from_scene(&s);
@@ -1484,6 +1508,8 @@ mod tests {
                 mass: 1.0,
             }),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             surfaces: Vec::new(),
         });
         let mut world = World::from_scene(&s);
@@ -1560,6 +1586,8 @@ mod tests {
                 mass: 1.0,
             }),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             surfaces: Vec::new(),
         }
     }
@@ -3113,6 +3141,8 @@ mod tests {
                 transparent: false,
                 cast_shadows: true,
                 parent: Some(1),
+                tags: Vec::new(),
+                health: None,
             surfaces: Vec::new(),
             }],
             Vec::new(),
@@ -3334,6 +3364,8 @@ edges:
             id: crate::scene::new_scene_id(),
             name: "Секции".into(),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: Mat4::IDENTITY,
             instance: MeshInstance {
                 mesh: mesh_id,
@@ -3428,6 +3460,8 @@ edges:
             id: crate::scene::new_scene_id(),
             name: "Секции".into(),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: Mat4::IDENTITY,
             instance: MeshInstance {
                 mesh: mesh_id,

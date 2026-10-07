@@ -240,6 +240,8 @@ impl World {
             id,
             name: name.to_string(),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: transform,
             physics,
                 script_params: std::collections::BTreeMap::new(),
@@ -278,6 +280,82 @@ impl World {
         self.play_physics.as_ref().map_or(0, |p| p.len())
     }
 
+    // ─── Боевой слой (этап 45): урон, теги, хитскан ────────────────────────
+
+    /// Нанести урон сущности (этап 45): HP вычитается из рантайм-пула
+    /// (start_play завёл его из авторских `health`); при нуле сущность
+    /// умирает — деспавн (кроме тега «player») и `GameEvent::Death` в шину.
+    /// Возвращает true, если цель умерла. У авторских сущностей сценические
+    /// данные не мутируются — Stop откатит снимком.
+    pub fn apply_damage(&mut self, target: u64, amount: f32, killer: u64) -> bool {
+        if !self.playing || amount <= 0.0 || target == 0 {
+            return false;
+        }
+        let Some(&(cur, max)) = self.play_hp.get(&target) else { return false };
+        if cur <= 0.0 {
+            return false;
+        }
+        let left = (cur - amount).max(0.0);
+        self.play_hp.insert(target, (left, max));
+        if left > 0.0 {
+            return false;
+        }
+        // Игрок умирает «на месте» (экран смерти — этап 46): сущность жива,
+        // скрипты тикаются; всё остальное деспавнится как враг/мишень.
+        if self.has_tag(target, "player") {
+            self.play_events.push(GameEvent::Death { entity: target, killer });
+            return true;
+        }
+        if killer != 0 && self.has_tag(killer, "player") {
+            self.play_kills += 1;
+        }
+        // Деспавн отложен до конца тика скриптов (play_bg_tick): OnDeath
+        // самой цели и хвосты её веток доживают кадр.
+        self.play_dead.push(target);
+        self.play_events.push(GameEvent::Death { entity: target, killer });
+        true
+    }
+
+    /// Текущее здоровье сущности (осталось, максимум). None — вне боевой
+    /// системы (авторский `health` не задан) или вне Play.
+    pub fn entity_health(&self, id: u64) -> Option<(f32, f32)> {
+        if !self.playing {
+            return None;
+        }
+        self.play_hp.get(&id).copied()
+    }
+
+    /// Здоровье сущности с тегом «player» (HUD). None — игрока в сцене нет.
+    pub fn player_health(&self) -> Option<(f32, f32)> {
+        let id = self.find_by_tag("player").into_iter().next()?;
+        self.entity_health(id)
+    }
+
+    /// Есть ли тег у сущности (объект или камера).
+    pub fn has_tag(&self, id: u64, tag: &str) -> bool {
+        self.instances
+            .iter()
+            .find(|o| o.id == id)
+            .map_or(false, |o| o.tags.iter().any(|t| t == tag))
+    }
+
+    /// Все сущности с тегом (в порядке сцены). Камеры тегов не несут.
+    pub fn find_by_tag(&self, tag: &str) -> Vec<u64> {
+        self.instances
+            .iter()
+            .filter(|o| o.tags.iter().any(|t| t == tag))
+            .map(|o| o.id)
+            .collect()
+    }
+
+    /// Хитскан (этап 45): луч по телам физического мира Play — стены,
+    /// мишени, враги. Возвращает (сущность, дистанция, нормаль). Из
+    /// скриптов зовётся нодой `Raycast`; игрок-капсула телом не является —
+    /// в него рейкаст не попадает (враги бьют по дистанции).
+    pub fn cast_ray(&mut self, origin: Vec3, dir: Vec3, max_toi: f32) -> Option<(u64, f32, Vec3)> {
+        self.play_physics.as_mut()?.cast_ray(origin, dir, max_toi)
+    }
+
     // ─── Play mode (этап 21c/d): камера-сущность, ввод, снимок мира ──────
 
     /// Вход в Play: сцена тикает как игра, рендер — из активной камеры.
@@ -291,6 +369,13 @@ impl World {
         self.playing = true;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
         self.play_cam_manual = false;
+        // Боевой слой (этап 45): пул HP из авторских `health`, счётчик с нуля.
+        self.play_hp = self
+            .instances
+            .iter()
+            .filter_map(|o| o.health.map(|hp| (o.id, (hp.max(0.0), hp.max(0.0)))))
+            .collect();
+        self.play_kills = 0;
         // Физический мир (этап 22): тела только у корневых объектов —
         // физика дочерних (иерархия) не поддержана, warn.
         let mut phys = graphon_physics::PhysicsWorld::new(self.physics_gravity);
@@ -411,6 +496,10 @@ impl World {
         self.physics_accum = 0.0;
         self.play_bg.clear();
         self.play_events.clear();
+        // Боевой слой (этап 45): HP-пул и счётчик — рантайм Play.
+        self.play_hp.clear();
+        self.play_dead.clear();
+        self.play_kills = 0;
         // Звук поведений (37b): лупы гасятся исчезновением из кадра,
         // несыгранные one-shot более не актуальны.
         self.bg_sounds.clear();
@@ -461,6 +550,11 @@ impl World {
             if alive {
                 self.play_bg.push(entry);
             }
+        }
+        // Деспавн умерших (этап 45) ПОСЛЕ тиков: OnDeath и хвосты веток
+        // целей уже отработали; жив ли сам тикавший — проверка выше.
+        for id in std::mem::take(&mut self.play_dead) {
+            self.remove_gameplay_object(id);
         }
         self.play_events.clear();
     }
@@ -873,6 +967,8 @@ impl World {
         if let Some(phys) = self.play_physics.as_mut() {
             phys.remove_body(id);
         }
+        // Боевой слой (этап 45): умершая сущность из HP-пула.
+        self.play_hp.remove(&id);
         self.recompute_hierarchy();
         self.touch();
         true

@@ -139,6 +139,10 @@ pub enum BgNodeKind {
     /// Начало столкновения физики с участием сущности (EventBus, этап 23);
     /// второй участник — [`BgNodeKind::OtherEntity`].
     OnCollision,
+    /// Сущность умерла (этап 45): HP дошёл до нуля в [`World::apply_damage`]
+    /// — урон нодой [`BgNodeKind::Damage`]. Событие видно в кадр смерти
+    /// (прочие цели уже деспавнутся, у «player» HP просто ноль).
+    OnDeath,
     /// Сработало анимационное событие шины (этап 31c). Параметр — индекс
     /// клипа (u32::MAX — любой); фильтр по слою — Branch на выходах позже.
     OnAnimEvent { clip: u32 },
@@ -208,6 +212,13 @@ pub enum BgNodeKind {
     /// Одноразовый звук в точке сущности (37b): буфер — параметр ноды
     /// (ключ библиотеки), громкость/питч — пины.
     PlaySound { buffer: String },
+    /// Нанести урон цели (этап 45): [`World::apply_damage`] — HP из
+    /// рантайм-пула; смерть цели даёт событие OnDeath и деспавн.
+    Damage,
+    /// Пустить луч по физическому миру Play (этап 45, как IsGrounded —
+    /// результат последнего пуска читают data-выходы: цель/дистанция/
+    /// точка/нормаль; мимо — цель 0, дистанция 0).
+    Raycast,
     /// Луп-звук сущности (37b): источник «bg:<сущность>:<нода>» звучит,
     /// пока нода не погашена StopSound/выходом из Play; позиция следует
     /// за сущностью.
@@ -246,6 +257,16 @@ pub enum BgNodeKind {
     Time,
     /// Оси WASD (forward, strafe, up — по −1..1).
     MoveInput,
+    /// Текущее здоровье сущности (этап 45; без боевой системы — 0).
+    GetHealth,
+    /// Несёт ли сущность тег (этап 45). Тег — параметр ноды (строки в
+    /// портах не возят).
+    HasTag { tag: String },
+    /// Первая сущность с тегом (этап 45); 0 — таких нет.
+    FindByTag { tag: String },
+    /// Луч из игровой камеры Play (этап 45): откуда + взгляд — пара для
+    /// ноды Raycast («стрелять от глаза»).
+    CameraRay,
 
     // ── Математика f32 ──
     Add,
@@ -286,6 +307,7 @@ impl BgNodeKind {
             BgNodeKind::OnUpdate => "Каждый кадр",
             BgNodeKind::OnKey { .. } => "По клавише",
             BgNodeKind::OnCollision => "При столкновении",
+            BgNodeKind::OnDeath => "При смерти",
             BgNodeKind::OnAnimEvent { .. } => "Событие анимации",
             BgNodeKind::Branch => "Развилка",
             BgNodeKind::Sequence => "Последовательность",
@@ -313,6 +335,8 @@ impl BgNodeKind {
             BgNodeKind::SetLookTarget => "Цель взгляда",
             BgNodeKind::SetIkTarget => "Цель IK",
             BgNodeKind::PlaySound { .. } => "Звук: один раз",
+            BgNodeKind::Damage => "Урон",
+            BgNodeKind::Raycast => "Пустить луч",
             BgNodeKind::PlaySoundLoop { .. } => "Звук: луп",
             BgNodeKind::StopSound => "Звук: стоп",
             BgNodeKind::SetVolume => "Звук: громкость",
@@ -331,6 +355,10 @@ impl BgNodeKind {
             BgNodeKind::DeltaTime => "Дельта кадра",
             BgNodeKind::Time => "Время игры",
             BgNodeKind::MoveInput => "Оси WASD",
+            BgNodeKind::GetHealth => "Здоровье",
+            BgNodeKind::HasTag { .. } => "Есть тег",
+            BgNodeKind::FindByTag { .. } => "Найти по тегу",
+            BgNodeKind::CameraRay => "Луч камеры",
             BgNodeKind::Add => "Сложение",
             BgNodeKind::Subtract => "Вычитание",
             BgNodeKind::Multiply => "Умножение",
@@ -389,6 +417,17 @@ impl BgNodeKind {
             EXEC_IN,
             data_in("громкость", BgValue::F32(1.0)),
             data_in("питч", BgValue::F32(1.0)),
+        ];
+        const DAMAGE: &[BgPort] = &[
+            EXEC_IN,
+            data_in("сила", BgValue::F32(1.0)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
+        const RAYCAST: &[BgPort] = &[
+            EXEC_IN,
+            data_in("откуда", BgValue::Vec3([0.0; 3])),
+            data_in("взгляд", BgValue::Vec3([0.0, 0.0, -1.0])),
+            data_in("даль", BgValue::F32(100.0)),
         ];
         const STOP_SOUND: &[BgPort] = &[EXEC_IN];
         const SET_VOLUME: &[BgPort] = &[
@@ -472,7 +511,7 @@ impl BgNodeKind {
         ];
         match self {
             BgNodeKind::OnStart | BgNodeKind::OnUpdate | BgNodeKind::OnKey { .. }
-            | BgNodeKind::OnCollision | BgNodeKind::OnAnimEvent { .. } => NONE,
+            | BgNodeKind::OnCollision | BgNodeKind::OnDeath | BgNodeKind::OnAnimEvent { .. } => NONE,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence | BgNodeKind::Delay { .. } | BgNodeKind::Log { .. } => SEQ_DELAY,
             BgNodeKind::Translate => TRANSLATE,
@@ -495,6 +534,8 @@ impl BgNodeKind {
             BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
             | BgNodeKind::SetIkTarget => TARGET_PORTS,
             BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. } => PLAY_SOUND,
+            BgNodeKind::Damage => DAMAGE,
+            BgNodeKind::Raycast => RAYCAST,
             BgNodeKind::StopSound => STOP_SOUND,
             BgNodeKind::SetVolume => SET_VOLUME,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::ConstantBool { .. }
@@ -502,9 +543,10 @@ impl BgNodeKind {
             | BgNodeKind::GetVar { .. } | BgNodeKind::GetVarVec3 { .. }
             | BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY
             | BgNodeKind::LookInput | BgNodeKind::IsGrounded => NONE,
-            BgNodeKind::GetPosition => WHO,
+            BgNodeKind::GetPosition | BgNodeKind::GetHealth | BgNodeKind::HasTag { .. } => WHO,
             BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
-            | BgNodeKind::DeltaTime | BgNodeKind::Time | BgNodeKind::MoveInput => NONE,
+            | BgNodeKind::DeltaTime | BgNodeKind::Time | BgNodeKind::MoveInput
+            | BgNodeKind::FindByTag { .. } | BgNodeKind::CameraRay => NONE,
             BgNodeKind::Add | BgNodeKind::Subtract | BgNodeKind::Multiply
             | BgNodeKind::Divide | BgNodeKind::Compare { .. } => AB_F32,
             BgNodeKind::Lerp => LERP,
@@ -541,9 +583,22 @@ impl BgNodeKind {
         const LOOK: &[BgPort] = &[data_out("dx", BgType::F32), data_out("dy", BgType::F32)];
         const XYZ_OUT: &[BgPort] =
             &[data_out("x", BgType::F32), data_out("y", BgType::F32), data_out("z", BgType::F32)];
+        // Луч: exec-продолжение + результат пуска (порт 1..4 — см. BgRuntime
+        // last_ray; мимо — цель 0, дистанция 0, точка/нормаль нулевые).
+        const RAY_OUT: &[BgPort] = &[
+            EXEC_NEXT,
+            data_out("цель", BgType::Entity),
+            data_out("дистанция", BgType::F32),
+            data_out("точка", BgType::Vec3),
+            data_out("нормаль", BgType::Vec3),
+        ];
+        const CAM_RAY: &[BgPort] = &[
+            data_out("откуда", BgType::Vec3),
+            data_out("взгляд", BgType::Vec3),
+        ];
         match self {
             BgNodeKind::OnStart | BgNodeKind::OnUpdate | BgNodeKind::OnKey { .. }
-            | BgNodeKind::OnCollision | BgNodeKind::OnAnimEvent { .. } => NEXT,
+            | BgNodeKind::OnCollision | BgNodeKind::OnDeath | BgNodeKind::OnAnimEvent { .. } => NEXT,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence => SEQ,
             BgNodeKind::Delay { .. } => DELAY,
@@ -560,7 +615,9 @@ impl BgNodeKind {
             | BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget
             | BgNodeKind::SetIkTarget
             | BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. }
+            | BgNodeKind::Damage
             | BgNodeKind::StopSound | BgNodeKind::SetVolume => NEXT,
+            BgNodeKind::Raycast => RAY_OUT,
             BgNodeKind::ConstantScalar { .. } | BgNodeKind::GetVar { .. }
             | BgNodeKind::DeltaTime | BgNodeKind::Time => F32_VAL,
             BgNodeKind::ConstantBool { .. } => BOOL_VAL,
@@ -568,10 +625,12 @@ impl BgNodeKind {
             BgNodeKind::GetVarVec3 { .. } => VEC3_VAL,
             BgNodeKind::GetPosition => VEC3_VAL,
             BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY => F32_VAL,
-            BgNodeKind::IsGrounded => BOOL_VAL,
+            BgNodeKind::IsGrounded | BgNodeKind::HasTag { .. } => BOOL_VAL,
             BgNodeKind::LookInput => LOOK,
             BgNodeKind::SelfEntity | BgNodeKind::OtherEntity
-            | BgNodeKind::ConstantEntity { .. } => ENTITY_VAL,
+            | BgNodeKind::ConstantEntity { .. } | BgNodeKind::FindByTag { .. } => ENTITY_VAL,
+            BgNodeKind::CameraRay => CAM_RAY,
+            BgNodeKind::GetHealth => F32_VAL,
             BgNodeKind::Add | BgNodeKind::Subtract | BgNodeKind::Multiply
             | BgNodeKind::Divide | BgNodeKind::Lerp => F32_RES,
             BgNodeKind::Compare { .. } | BgNodeKind::Not | BgNodeKind::And => BOOL_RES,
@@ -590,6 +649,7 @@ impl BgNodeKind {
                 | BgNodeKind::OnUpdate
                 | BgNodeKind::OnKey { .. }
                 | BgNodeKind::OnCollision
+                | BgNodeKind::OnDeath
                 | BgNodeKind::OnAnimEvent { .. }
         )
     }
@@ -899,6 +959,10 @@ pub struct BgRuntime {
     /// grounded последнего MoveCharacter сущности (IsGrounded читает;
     /// один контроллер на сущность — паритет, 34c).
     pub(crate) last_grounded: bool,
+    /// Результат последнего Raycast сущности (этап 45): (цель, дистанция,
+    /// точка, нормаль); None — ещё не пускали/мимо в этом тике читается
+    /// как нули (цель 0).
+    pub(crate) last_ray: Option<(u64, f32, glam::Vec3, glam::Vec3)>,
     /// Шаги текущего тика (лимит [`BG_STEP_LIMIT`]).
     pub(crate) steps: u32,
     /// Раз предупреждённые сообщения (лимит шагов, нет переменной).
@@ -1057,6 +1121,16 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
                 activations.push((n.id, 0))
             }
             BgNodeKind::OnCollision if other != 0 => activations.push((n.id, 0)),
+            BgNodeKind::OnDeath
+                if ctx.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        crate::world::GameEvent::Death { entity, .. } if *entity == self_id
+                    )
+                }) =>
+            {
+                activations.push((n.id, 0))
+            }
             BgNodeKind::OnAnimEvent { clip }
                 if ctx.events.iter().any(|ev| {
                     matches!(
@@ -1134,6 +1208,7 @@ fn exec_node(
         | BgNodeKind::OnUpdate
         | BgNodeKind::OnKey { .. }
         | BgNodeKind::OnCollision
+        | BgNodeKind::OnDeath
         | BgNodeKind::OnAnimEvent { .. }
         | BgNodeKind::ConstantScalar { .. }
         | BgNodeKind::ConstantBool { .. }
@@ -1151,6 +1226,10 @@ fn exec_node(
         | BgNodeKind::DeltaTime
         | BgNodeKind::Time
         | BgNodeKind::MoveInput
+        | BgNodeKind::GetHealth
+        | BgNodeKind::HasTag { .. }
+        | BgNodeKind::FindByTag { .. }
+        | BgNodeKind::CameraRay
         | BgNodeKind::Add
         | BgNodeKind::Subtract
         | BgNodeKind::Multiply
@@ -1344,6 +1423,29 @@ fn exec_node(
             world.bg_play_sound(self_id, buffer, gain, pitch);
             next!();
         }
+        // Урон (45): цель без входа — своя сущность; смерть цели в этом же
+        // тике даёт событие Death шины (OnDeath других сущностей — их тик).
+        BgNodeKind::Damage => {
+            let amount = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
+            world.apply_damage(if target == 0 { self_id } else { target }, amount, self_id);
+            next!();
+        }
+        // Пустить луч (45): результат пишется в last_ray — data-выходы
+        // (цель/дистанция/точка/нормаль) читают его до следующего пуска.
+        BgNodeKind::Raycast => {
+            let o = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let d = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 2);
+            let max = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
+            let origin = glam::vec3(o[0], o[1], o[2]);
+            let dir = glam::Vec3::from_array(d).normalize_or_zero();
+            rt.last_ray = world
+                .cast_ray(origin, dir, max.max(0.0))
+                .map(|(id, t, n)| {
+                    (id, t, origin + dir * t, n)
+                });
+            next!();
+        }
         BgNodeKind::PlaySoundLoop { buffer } => {
             let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
             let pitch = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
@@ -1414,6 +1516,37 @@ fn eval_out(
             }
         }
         BgNodeKind::IsGrounded => BgValue::Bool(rt.last_grounded),
+        // Боевой слой (45): результат последнего Raycast — порт 1 цель,
+        // 2 дистанция, 3 точка, 4 нормаль; мимо — нули.
+        BgNodeKind::Raycast => match (rt.last_ray, port) {
+            (Some((id, ..)), 1) => BgValue::Entity(id),
+            (Some((_, t, _, _)), 2) => BgValue::F32(t),
+            (Some((_, _, p, _)), 3) => BgValue::Vec3(p.to_array()),
+            (Some((_, _, _, n)), 4) => BgValue::Vec3(n.to_array()),
+            _ => match port {
+                1 => BgValue::Entity(0),
+                3 | 4 => BgValue::Vec3([0.0; 3]),
+                _ => BgValue::F32(0.0),
+            },
+        },
+        BgNodeKind::GetHealth => {
+            let who = eval_in_entity(plan, rt, ctx, world, self_id, other, node, 0);
+            BgValue::F32(world.entity_health(if who == 0 { self_id } else { who }).map_or(0.0, |(cur, _)| cur))
+        }
+        BgNodeKind::HasTag { tag } => {
+            let who = eval_in_entity(plan, rt, ctx, world, self_id, other, node, 0);
+            BgValue::Bool(world.has_tag(if who == 0 { self_id } else { who }, tag))
+        }
+        BgNodeKind::FindByTag { tag } => {
+            BgValue::Entity(world.find_by_tag(tag).first().copied().unwrap_or(0))
+        }
+        BgNodeKind::CameraRay => {
+            let dir = crate::world::camera_dir(world.play_cam.yaw, world.play_cam.pitch);
+            BgValue::Vec3(match port {
+                0 => world.play_cam.pos.to_array(),
+                _ => dir.to_array(),
+            })
+        }
         BgNodeKind::GetCameraYaw => BgValue::F32(world.play_cam.yaw),
         BgNodeKind::GetGravityY => BgValue::F32(world.physics_gravity.y),
         BgNodeKind::LookInput => {
@@ -1820,7 +1953,7 @@ mod tests {
     /// follow_player — камера за игроком test_play (id 40 вшит нодой).
     #[test]
     fn repo_template_gebs_are_canonical_and_compile() {
-        for name in ["rotate", "pingpong", "fps_controller", "follow_player"] {
+        for name in ["rotate", "pingpong", "fps_controller", "follow_player", "shoot", "first_person"] {
             let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors/")
                 .to_string()
                 + name
@@ -2032,6 +2165,79 @@ mod tests {
         }
     }
 
+    /// Генератор демо-стрельбы (запуск вручную: `cargo test -p graphon_app
+    /// generate_shoot_geb -- --ignored --nocapture`): пишет канонический
+    /// assets/behaviors/shoot.geb — «стрелять от глаза»: OnKey Fire →
+    /// Raycast из CameraRay → попадание → Урон 34. Эталоны этапа 45.
+    #[test]
+    #[ignore]
+    fn generate_shoot_geb() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
+        let mut g = BehaviorGraph::new("shoot");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnKey { action: GameAction::Fire }),
+            n(2, 220.0, 0.0, BgNodeKind::Raycast),
+            n(3, 440.0, 0.0, BgNodeKind::Branch),
+            n(4, 660.0, 0.0, BgNodeKind::Damage),
+            n(5, 660.0, 200.0, BgNodeKind::ConstantScalar { value: 34.0 }),
+            n(6, 220.0, 260.0, BgNodeKind::Compare { op: CompareOp::Greater }),
+            n(7, 0.0, 320.0, BgNodeKind::ConstantScalar { value: 0.0 }),
+            n(8, 440.0, 380.0, BgNodeKind::CameraRay),
+            n(9, 440.0, 540.0, BgNodeKind::ConstantScalar { value: 100.0 }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0), // Fire → пуск луча
+            e(2, 0, 3, 0), // луч → развилка
+            e(3, 0, 4, 0), // «да» → урон
+            e(8, 0, 2, 1), // откуда ← CameraRay
+            e(8, 1, 2, 2), // взгляд ← CameraRay
+            e(9, 0, 2, 3), // даль 100
+            e(2, 2, 6, 0), // дистанция → a
+            e(7, 0, 6, 1), // 0 → b
+            e(6, 0, 3, 1), // сравнение → условие
+            e(5, 0, 4, 1), // сила 34
+            e(2, 1, 4, 2), // цель луча → цель урона
+        ];
+        let text = g.to_geb_string().expect("shoot.geb");
+        std::fs::write(format!("{dir}/shoot.geb"), &text).expect("запись");
+        println!("записан shoot.geb ({} байт)", text.len());
+    }
+
+    /// Генератор камеры от первого лица (запуск вручную: `cargo test -p
+    /// graphon_app generate_first_person_geb -- --ignored --nocapture`):
+    /// канонический assets/behaviors/first_person.geb — вешается на
+    /// камеру-РЕБЁНКА игрока: каждый кадр камера (активная в Play) ставится
+    /// в точку «головы» хозяина (позиция вшитой сущности + offset). Мышь
+    /// ведёт только взгляд (yaw/pitch), позицию даёт ходьба игрока.
+    #[test]
+    #[ignore]
+    fn generate_first_person_geb() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
+        let mut g = BehaviorGraph::new("first_person");
+        g.vars = vec![BgVar {
+            name: "offset".into(),
+            value: BgValue::Vec3([0.0, 0.85, 0.0]),
+        }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 220.0, 0.0, BgNodeKind::SetPosition),
+            n(3, 220.0, 180.0, BgNodeKind::GetPosition),
+            n(4, 440.0, 180.0, BgNodeKind::Vec3Add),
+            n(5, 640.0, 260.0, BgNodeKind::GetVarVec3 { var: "offset".into() }),
+            n(6, 640.0, 80.0, BgNodeKind::ConstantEntity { value: 2 }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0), // каждый кадр
+            e(4, 0, 2, 1), // куда = позиция игрока + offset (цель 0 = сама камера)
+            e(6, 0, 3, 0), // у кого = вшитая сущность-игрок
+            e(3, 0, 4, 0),
+            e(5, 0, 4, 1),
+        ];
+        let text = g.to_geb_string().expect("first_person.geb");
+        std::fs::write(format!("{dir}/first_person.geb"), &text).expect("запись");
+        println!("записан first_person.geb ({} байт)", text.len());
+    }
+
     /// Портовые таблицы согласованы: exec-вход первый у не-событий,
     /// дефолты совпадают по типу с портом.
     #[test]
@@ -2041,6 +2247,13 @@ mod tests {
             BgNodeKind::OnUpdate,
             BgNodeKind::OnKey { action: GameAction::Fire },
             BgNodeKind::OnCollision,
+            BgNodeKind::OnDeath,
+            BgNodeKind::Damage,
+            BgNodeKind::Raycast,
+            BgNodeKind::GetHealth,
+            BgNodeKind::HasTag { tag: "target".into() },
+            BgNodeKind::FindByTag { tag: "player".into() },
+            BgNodeKind::CameraRay,
             BgNodeKind::Branch,
             BgNodeKind::Sequence,
             BgNodeKind::Delay { seconds: 1.0 },
@@ -2115,6 +2328,8 @@ mod tests {
             id,
             name: "подопытный".into(),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: glam::Mat4::IDENTITY,
             physics: None,
             behavior_graph: None,
@@ -2337,6 +2552,8 @@ mod tests {
             id: 100,
             name: "Пол".into(),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: floor_m,
             physics: Some(graphon_physics::BodyParams::default()),
             behavior_graph: None,
@@ -2361,6 +2578,8 @@ mod tests {
             id: 4242,
             name: "персонаж".into(),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: char_m,
             physics: None,
             behavior_graph: None,
@@ -2726,6 +2945,8 @@ mod tests {
             id: 777,
             name: "жертва".into(),
             parent: None,
+            tags: Vec::new(),
+            health: None,
             local: glam::Mat4::IDENTITY,
             physics: None,
             behavior_graph: None,
@@ -2808,5 +3029,278 @@ mod tests {
         let input = InputState::default();
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
         assert_eq!(rt.steps, BG_STEP_LIMIT + 1, "обрыв на лимите");
+    }
+
+
+    // ── Боевой слой (этап 45): урон, теги, хитскан ──
+
+    /// Round-trip боевых нод через .geb: кебаб-имена и типы портов.
+    #[test]
+    fn combat_nodes_round_trip_and_compile() {
+        let mut g = BehaviorGraph::new("стрельба");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnDeath),
+            n(2, 160.0, 0.0, BgNodeKind::Damage),
+            n(3, 160.0, 160.0, BgNodeKind::Raycast),
+            n(4, 320.0, 0.0, BgNodeKind::GetHealth),
+            n(5, 320.0, 160.0, BgNodeKind::HasTag { tag: "target".into() }),
+            n(6, 480.0, 160.0, BgNodeKind::FindByTag { tag: "player".into() }),
+            n(7, 640.0, 160.0, BgNodeKind::CameraRay),
+        ];
+        assert!(g.compile().is_ok());
+        let text = g.to_geb_string().unwrap();
+        for kind in [
+            "kind: on-death",
+            "kind: raycast",
+            "kind: get-health",
+            "kind: has-tag",
+            "kind: find-by-tag",
+            "kind: camera-ray",
+        ] {
+            assert!(text.contains(kind), "{kind} в файле: {text}");
+        }
+        assert_eq!(BehaviorGraph::from_geb_str(&text).unwrap(), g);
+    }
+
+    /// Урон: ранение копит HP, добивание ставит в очередь деспавна и пишет
+    /// Death в шину; повторный урон мёртвой — ложь; теги ищутся.
+    #[test]
+    fn apply_damage_wounds_kills_and_counts() {
+        let (mut world, _) = world_with_object();
+        world.playing = true;
+        world.play_hp.insert(1001, (100.0, 100.0));
+        world.instances.push(victim(1001, vec!["target".into()]));
+        assert_eq!(world.find_by_tag("target"), vec![1001]);
+        assert!(world.has_tag(1001, "target"));
+        assert!(!world.has_tag(1001, "player"));
+
+        assert!(!world.apply_damage(1001, 40.0, 0), "ранение не убивает");
+        assert_eq!(world.entity_health(1001), Some((60.0, 100.0)));
+        assert!(world.instances.iter().any(|o| o.id == 1001), "жив");
+        assert!(world.drain_game_events().is_empty(), "событие только на смерть");
+
+        assert!(world.apply_damage(1001, 60.0, 0), "добивание — истина");
+        assert_eq!(world.entity_health(1001), Some((0.0, 100.0)));
+        // Деспавн отложен до конца тика скриптов — сущность ещё в мире.
+        assert!(world.instances.iter().any(|o| o.id == 1001));
+        let events = world.drain_game_events();
+        assert_eq!(events, vec![GameEvent::Death { entity: 1001, killer: 0 }]);
+        // Хвост тика чистит очередь деспавна.
+        world.play_bg_tick(1.0 / 60.0);
+        assert!(!world.instances.iter().any(|o| o.id == 1001), "деспавнут");
+        assert!(!world.apply_damage(1001, 1.0, 0), "мёртвая не умирает снова");
+    }
+
+    /// Смерть игрока (тег «player»): сущность остаётся с нулём HP, счётчик
+    /// убийств растёт только от рук тегированного игрока.
+    #[test]
+    fn player_death_stays_and_kills_counted() {
+        let (mut world, id) = world_with_object();
+        world.playing = true;
+        if let Some(o) = world.instances.iter_mut().find(|o| o.id == id) {
+            o.tags = vec!["player".into()];
+        }
+        world.play_hp.insert(id, (50.0, 50.0));
+        world.play_hp.insert(2002, (10.0, 10.0));
+        world.instances.push(victim(2002, vec!["enemy".into()]));
+
+        assert!(world.apply_damage(id, 50.0, 0), "игрок умер");
+        assert!(world.instances.iter().any(|o| o.id == id), "игрок НЕ деспавнится");
+        assert_eq!(world.entity_health(id), Some((0.0, 50.0)));
+        assert_eq!(world.player_health(), Some((0.0, 50.0)));
+        assert_eq!(world.play_kills, 0, "свои смерти — не убийства");
+
+        assert!(world.apply_damage(2002, 10.0, id), "враг убит игроком");
+        assert_eq!(world.play_kills, 1, "киллер с тегом «player»");
+    }
+
+    /// Нода Damage: урон по цели из data-входа; GetHealth читает пул.
+    #[test]
+    fn damage_node_hurts_target() {
+        let (mut world, id) = world_with_object();
+        world.playing = true;
+        world.play_hp.insert(id, (80.0, 80.0));
+        let mut g = BehaviorGraph::new("выстрел");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::Damage),
+            n(3, 320.0, 0.0, BgNodeKind::ConstantScalar { value: 25.0 }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        assert_eq!(world.entity_health(id), Some((55.0, 80.0)));
+    }
+
+    /// Хитскан (45): Raycast по статическому полу находит тело, Damage по
+    /// его цели наносит урон, нормаль/точка сходятся с геометрией.
+    #[test]
+    fn raycast_node_hits_physics_floor() {
+        use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+        let floor_trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
+        let (mut world, id) = world_with_object();
+        world.instances.push(crate::world::WorldObject {
+            id: 500,
+            name: "пол".into(),
+            parent: None,
+            tags: vec!["ground".into()],
+            health: Some(50.0),
+            local: floor_trs,
+            physics: Some(BodyParams {
+                kind: BodyKind::Static,
+                collider: ColliderKind::Box,
+                mass: 1.0,
+            }),
+            behavior_graph: None,
+            script_params: BTreeMap::new(),
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
+                material_asset: 0,
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: floor_trs,
+                prev_transform: floor_trs,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+                cast_shadows: true,
+                surface_mats: BTreeMap::new(),
+                surface_params: BTreeMap::new(),
+            },
+        });
+        world.start_play();
+        assert_eq!(world.find_by_tag("ground"), vec![500]);
+
+        // Граф: OnStart → Raycast(вниз из (0,5,0)) → Damage по цели луча.
+        let mut g = BehaviorGraph::new("хитскан");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::Raycast),
+            n(3, 160.0, 200.0, BgNodeKind::Damage),
+            n(4, 0.0, 200.0, BgNodeKind::ConstantScalar { value: 20.0 }),
+            n(5, 0.0, 340.0, BgNodeKind::ConstantVec3 { value: [0.0, 5.0, 0.0] }),
+            n(6, 160.0, 340.0, BgNodeKind::ConstantVec3 { value: [0.0, -1.0, 0.0] }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0), // пуск луча
+            e(2, 0, 3, 0), // далее → Damage
+            e(4, 0, 3, 1), // сила 20
+            e(2, 1, 3, 2), // цель луча → цель урона
+            e(5, 0, 2, 1), // откуда
+            e(6, 0, 2, 2), // взгляд
+        ];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        // Пол: верх y=0.5, луч из y=5 → дистанция 4.5.
+        let (_, dist, point, normal) = rt.last_ray.expect("луч попал в пол");
+        assert!((dist - 4.5).abs() < 1e-3, "дистанция {dist}");
+        assert!((point.y - 0.5).abs() < 1e-3, "точка на поверхности {point:?}");
+        assert!(normal.y > 0.99, "нормаль вверх {normal:?}");
+        // Урон 20 по полу (hp 50): пол ранен, не убит.
+        assert_eq!(world.entity_health(500), Some((30.0, 50.0)));
+        assert!(world.instances.iter().any(|o| o.id == 500), "пол жив");
+    }
+
+    /// CameraRay: «откуда» — поза play_cam, «взгляд» — её же направление.
+    #[test]
+    fn camera_ray_follows_play_cam() {
+        let (mut world, id) = world_with_object();
+        world.playing = true;
+        world.play_cam = crate::world::PlayCamera {
+            pos: glam::vec3(1.0, 2.0, 3.0),
+            yaw: 0.7,
+            pitch: -0.2,
+        };
+        // SetVarVec3 читает порт 0 CameraRay («откуда»).
+        let mut g = BehaviorGraph::new("глаз");
+        g.vars = vec![BgVar { name: "куда".into(), value: BgValue::Vec3([0.0; 3]) }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::CameraRay),
+            n(3, 340.0, 0.0, BgNodeKind::SetVarVec3 { var: "куда".into() }),
+        ];
+        g.edges = vec![e(1, 0, 3, 0), e(2, 0, 3, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        let from = match rt.vars[0] {
+            BgValue::Vec3(v) => v,
+            other => panic!("переменная не vec3: {other:?}"),
+        };
+        assert!((from[0] - 1.0).abs() < 1e-5 && (from[1] - 2.0).abs() < 1e-5, "откуда {from:?}");
+        // Взгляд (порт 1): сравнение с camera_dir той же позы.
+        let expect = crate::world::camera_dir(0.7, -0.2).to_array();
+        let ctx = BgCtx { dt: 1.0 / 60.0, play_time: 0.0, input: &input, events: &[] };
+        match eval_out(&plan, &mut rt, &ctx, &world, id, 0, 2, 1) {
+            Some(BgValue::Vec3(d)) => {
+                for i in 0..3 {
+                    assert!((d[i] - expect[i]).abs() < 1e-4, "взгляд {d:?} vs {expect:?}");
+                }
+            }
+            other => panic!("взгляд камеры не вычислен: {other:?}"),
+        }
+    }
+
+    /// OnDeath: активируется событием смерти своей сущности — цель успевает
+    /// отработать ветку до деспавна (хвост тика).
+    #[test]
+    fn on_death_fires_for_dying_entity() {
+        let (mut world, _) = world_with_object();
+        world.instances.push(victim(3003, vec!["enemy".into()]));
+        world.playing = true;
+        let mut g = BehaviorGraph::new("предсмерть");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnDeath),
+            n(2, 160.0, 0.0, BgNodeKind::Translate),
+            n(3, 320.0, 0.0, BgNodeKind::ConstantVec3 { value: [0.0, 1.0, 0.0] }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        // Смерть от рук 4242: событие видно тику жертвы.
+        let events = [GameEvent::Death { entity: 3003, killer: 4242 }];
+        run(&mut world, 3003, &plan, &mut rt, &input, &events, 1.0 / 60.0, 1.0 / 60.0);
+        assert!(
+            (world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4,
+            "OnDeath сработал до деспавна"
+        );
+        // Чужая смерть не активирует.
+        run(&mut world, 3003, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        assert!((world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4);
+    }
+
+    /// Жертва с тегами (хелпер боевых тестов).
+    fn victim(id: u64, tags: Vec<String>) -> crate::world::WorldObject {
+        crate::world::WorldObject {
+            id,
+            name: "жертва".into(),
+            parent: None,
+            tags,
+            health: None,
+            local: glam::Mat4::IDENTITY,
+            physics: None,
+            behavior_graph: None,
+            script_params: BTreeMap::new(),
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
+                material_asset: 0,
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: glam::Mat4::IDENTITY,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+                cast_shadows: true,
+                surface_mats: BTreeMap::new(),
+                surface_params: BTreeMap::new(),
+            },
+        }
     }
 }

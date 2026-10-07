@@ -130,6 +130,11 @@ pub struct SceneObject {
     /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
     /// имя/индекс: переименования и перестановки его не ломают.
     pub parent: Option<u64>,
+    /// Теги геймплея (этап 45): маркеры «player»/«enemy»/«target» —
+    /// HasTag/FindByTag скриптов и цели AI. В файле пишется только непустой.
+    pub tags: Vec<String>,
+    /// Стартовое здоровье (этап 45); None — вне боевой системы.
+    pub health: Option<f32>,
 }
 
 /// Оверрайд материала одной поверхности (41b): индекс в списке поверхностей
@@ -561,6 +566,15 @@ pub struct GesNode {
     /// сцены без скрытых нод остаются без нового ключа.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Теги геймплея (этап 45): маркеры «player»/«enemy»/«target» для
+    /// скриптов (HasTag/FindByTag) и AI. Пустой список не пишется — сцены
+    /// без тегов остаются без нового ключа.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Стартовое здоровье (этап 45): None — сущность вне боевой системы
+    /// (урон мимо). Пишется только при задании.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<f32>,
     /// Стартовые слои анимации (этап 31c, меш-ноды); None — не пишется.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<GesAnim>,
@@ -590,6 +604,8 @@ impl GesNode {
                 script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
+            tags: Vec::new(),
+            health: None,
             animation: None,
             instance: None,
             children: Vec::new(),
