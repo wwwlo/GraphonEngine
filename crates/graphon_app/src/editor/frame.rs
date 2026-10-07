@@ -23,7 +23,6 @@ impl UiFrame {
     }
 }
 
-
 /// Панель редактора: egui-контекст + мост ввода winit.
 pub struct EditorUi {
     /// egui-контекст (трасса ввода читает его гейты на событии).
@@ -42,7 +41,6 @@ pub struct EditorUi {
     /// Стор миниатюр ресурсов (RG-d): общий с рендер-потоком.
     rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
 }
-
 
 impl EditorUi {
     pub fn new(
@@ -208,7 +206,10 @@ impl EditorUi {
                     true
                 } else if matches!(
                     event,
-                    WindowEvent::MouseInput { button: winit::event::MouseButton::Right, .. }
+                    WindowEvent::MouseInput {
+                        button: winit::event::MouseButton::Right,
+                        ..
+                    }
                 ) || matches!(event, WindowEvent::MouseWheel { .. })
                 {
                     false
@@ -281,11 +282,17 @@ impl EditorUi {
             Some(GizmoNode::Group(i))
         } else if let Some(i) = session.selected_light.filter(|i| *i < world.lights.len()) {
             Some(GizmoNode::Light(i))
-        } else if let Some(i) = session.selected_emitter.filter(|i| *i < world.emitters.len()) {
+        } else if let Some(i) = session
+            .selected_emitter
+            .filter(|i| *i < world.emitters.len())
+        {
             // 39: полный родитель — гизмо у эмиттера всегда (правится
             // локальная поза, set_world_transform_batch переводит в local).
             Some(GizmoNode::Emitter(i))
-        } else if let Some(i) = session.selected_particles.filter(|i| *i < world.particles.len()) {
+        } else if let Some(i) = session
+            .selected_particles
+            .filter(|i| *i < world.particles.len())
+        {
             Some(GizmoNode::Particles(i))
         } else if let Some(i) = session.selected_decal.filter(|i| *i < world.decals.len()) {
             Some(GizmoNode::Decal(i))
@@ -341,8 +348,7 @@ impl EditorUi {
             let history_rect = history_docked_ui(ctx, world, session);
             let anim_rect = anim_docked_ui(ctx, world, session);
             let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
-            let shader_rect =
-                crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
+            let shader_rect = crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
             let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
             // Все док-площади — в гейт мыши (30b): клики по ним не должны
             // доставаться камере.
@@ -368,14 +374,70 @@ impl EditorUi {
             crate::details::toggle_ui(ctx, session);
             // Пины открепления поверх углов прикреплённых панелей (этап 29).
             // Браузер без углового пина — его пин встроен в строку тулбара.
-            undock_pin_ui(ctx, "pin_details", details_rect, 28.0, WIN_DETAILS, &mut session.details.docked);
-            undock_pin_ui(ctx, "pin_outliner", outliner_rect, 40.0, WIN_OUTLINER, &mut session.outliner.docked);
-            undock_pin_ui(ctx, "pin_main_dock", main_rect, 24.0, WIN_MAIN, &mut session.main_docked);
-            undock_pin_ui(ctx, "pin_history_dock", history_rect, 24.0, WIN_HISTORY, &mut session.history_docked);
-            undock_pin_ui(ctx, "pin_anim_dock", anim_rect, 24.0, WIN_ANIM, &mut session.anim_docked);
-            undock_pin_ui(ctx, "pin_particles_dock", particles_rect, 24.0, WIN_PARTICLES, &mut session.particles_docked);
-            undock_pin_ui(ctx, "pin_shader_dock", shader_rect, 24.0, WIN_SHADER_GRAPH, &mut session.shader_editor_docked);
-            undock_pin_ui(ctx, "pin_behavior_dock", behavior_rect, 24.0, WIN_BEHAVIOR, &mut session.behavior_editor_docked);
+            undock_pin_ui(
+                ctx,
+                "pin_details",
+                details_rect,
+                28.0,
+                WIN_DETAILS,
+                &mut session.details.docked,
+            );
+            undock_pin_ui(
+                ctx,
+                "pin_outliner",
+                outliner_rect,
+                40.0,
+                WIN_OUTLINER,
+                &mut session.outliner.docked,
+            );
+            undock_pin_ui(
+                ctx,
+                "pin_main_dock",
+                main_rect,
+                24.0,
+                WIN_MAIN,
+                &mut session.main_docked,
+            );
+            undock_pin_ui(
+                ctx,
+                "pin_history_dock",
+                history_rect,
+                24.0,
+                WIN_HISTORY,
+                &mut session.history_docked,
+            );
+            undock_pin_ui(
+                ctx,
+                "pin_anim_dock",
+                anim_rect,
+                24.0,
+                WIN_ANIM,
+                &mut session.anim_docked,
+            );
+            undock_pin_ui(
+                ctx,
+                "pin_particles_dock",
+                particles_rect,
+                24.0,
+                WIN_PARTICLES,
+                &mut session.particles_docked,
+            );
+            undock_pin_ui(
+                ctx,
+                "pin_shader_dock",
+                shader_rect,
+                24.0,
+                WIN_SHADER_GRAPH,
+                &mut session.shader_editor_docked,
+            );
+            undock_pin_ui(
+                ctx,
+                "pin_behavior_dock",
+                behavior_rect,
+                24.0,
+                WIN_BEHAVIOR,
+                &mut session.behavior_editor_docked,
+            );
             // Иконки плавающих окон и панелей (правый край, под «Иерархией»).
             window_toggles_ui(ctx, session);
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
@@ -422,11 +484,7 @@ impl EditorUi {
                                 egui::pos2(x0.min(x1) / ppp, y0.min(y1) / ppp),
                                 egui::pos2(x1.max(x0) / ppp, y1.max(y0) / ppp),
                             );
-                            p.rect_filled(
-                                rect,
-                                0.0,
-                                crate::theme::ACCENT_FILL,
-                            );
+                            p.rect_filled(rect, 0.0, crate::theme::ACCENT_FILL);
                             p.rect_stroke(
                                 rect,
                                 0.0,
@@ -468,7 +526,8 @@ impl EditorUi {
         // Трасса ввода (этап 30): список видимых Area прошлого кадра —
         // видно перехватчиков, которых нет на картинке.
         crate::input_trace::dump_areas(&self.ctx);
-        self.state.handle_platform_output(window, full.platform_output);
+        self.state
+            .handle_platform_output(window, full.platform_output);
         self.wants_keyboard_prev = self.ctx.egui_wants_keyboard_input();
         let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
         UiFrame {
@@ -485,4 +544,3 @@ impl EditorUi {
 // из док-блока build() (строго до любых Areas), `*_float_ui` — из плавающей
 // секции (окно egui — Area). Пин в заголовке плавающего окна прикрепляет
 // его к стороне экрана, пин в углу прикреплённой панели возвращает плавание.
-

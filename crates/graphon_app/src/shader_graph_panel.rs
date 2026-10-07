@@ -1097,6 +1097,11 @@ fn show_core(
     if rel.ends_with(".gsm") {
         return show_instance_core(ui, world, session, previews, docked, &rel);
     }
+    // Материал-ассет (.gmat, SG22i): отдельное ядро — редактор материала
+    // (параметры/текстуры/PBR), как Material Editor в UE по двойному клику.
+    if rel.ends_with(".gmat") {
+        return show_material_core(ui, world, session, docked, &rel);
+    }
     if rel.is_empty() {
         session.shader_panel.ensure_blank();
     } else {
@@ -1269,6 +1274,162 @@ fn show_instance_core(
         save_instance(world, session, previews, rel);
     }
     dock_rect
+}
+
+/// Режим материала (.gmat, SG22i): рабочая копия берётся из мира каждый
+/// кадр, правки пишутся в ассет сразу (файл + мир + undo — цикл
+/// `save_material_asset` инспектора, 43). Двойной клик в браузере.
+fn show_material_core(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    docked: bool,
+    rel: &str,
+) -> Option<egui::Rect> {
+    let uid = match world.material_asset_uid_of(rel) {
+        Some(u) => Some(u),
+        None => world.load_material_asset(rel).ok(),
+    };
+    let Some(uid) = uid.filter(|u| world.materials.contains_key(u)) else {
+        log::warn!("материал «{rel}»: не читается");
+        session.shader_editing = None;
+        return None;
+    };
+    let mut mat = world.materials[&uid].clone();
+    let name = mat.name.clone();
+    let parent_rel = mat
+        .shader
+        .as_ref()
+        .map(|g| g.path.clone())
+        .unwrap_or_default();
+
+    let mut open = session.shader_editor_open;
+    let mut open_parent = false;
+    let title = format!("{} — {} (материал)", crate::editor::WIN_SHADER_GRAPH, name);
+    let dock_rect = if docked {
+        crate::editor::docked_window_ui(&SHADER_SPEC, ui, true, true, |ui| {
+            material_body_ui(ui, world, session, rel, &mut mat, &mut open_parent)
+        })
+    } else {
+        let saved = session.float_rects.get(&title).copied();
+        let out = crate::editor::floating_window_ui(
+            &SHADER_SPEC,
+            ui,
+            open,
+            false,
+            title.clone(),
+            saved,
+            |ui| material_body_ui(ui, world, session, rel, &mut mat, &mut open_parent),
+        );
+        open = out.open;
+        if out.pin_dock_clicked {
+            session.shader_editor_docked = true;
+        }
+        out.shown
+    };
+    session.shader_editor_open = open;
+    if open_parent && !parent_rel.is_empty() {
+        // Граф материала — в редакторе графа (SG22h: живой список
+        // параметров в этом окне материала).
+        session.shader_editing = Some(parent_rel);
+    }
+    dock_rect
+}
+
+/// Тело режима материала: шапка (шейдер + «Открыть граф»), параметры
+/// графа (оверрайды материала «•»/сброс), слоты текстур, PBR-строки.
+fn material_body_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    rel: &str,
+    mat: &mut crate::graphon_material::GraphonMaterial,
+    open_parent: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        let shader_path = mat
+            .shader
+            .as_ref()
+            .map(|g| g.path.clone())
+            .unwrap_or_else(|| "(дефолтная PBR)".into());
+        ui.label(format!("Шейдер: {shader_path}"));
+        if !shader_path.is_empty() && ui.button("Открыть граф →").clicked() {
+            *open_parent = true;
+        }
+    });
+    ui.separator();
+
+    // Параметры графа: корень цепочки шейдера (как в инстанс-таблице).
+    let shader_uid = mat.shader.as_ref().and_then(|g| {
+        if g.uid != 0 && world.shader_graphs.contains_key(&g.uid) {
+            Some(g.uid)
+        } else {
+            world
+                .shader_uid_of(&g.path)
+                .or_else(|| world.material_instance_uid_of(&g.path))
+        }
+    });
+    let root_uid = match shader_uid {
+        // Обычный граф resolve_material не резолвит (это не цепочка .gsm) —
+        // фолбэк на сам uid.
+        Some(u) => {
+            Some(
+                world
+                    .resolve_material(u)
+                    .map_or(u, |r| if r.root_uid != 0 { r.root_uid } else { u }),
+            )
+        }
+        None => None,
+    };
+    let graph_params = root_uid
+        .and_then(|r| world.shader_graphs.get(&r))
+        .map(|g| g.params.clone())
+        .unwrap_or_default();
+    if !graph_params.is_empty() {
+        ui.strong("Параметры графа");
+        let tex_names: Vec<String> = (0..world.textures.len() as u32)
+            .map(|l| world.textures.name_of(l).to_string())
+            .collect();
+        let mut dirty_params = false;
+        for p in &graph_params {
+            let overridden = mat.sg_params.contains_key(&p.name);
+            let mut value = mat
+                .sg_params
+                .get(&p.name)
+                .cloned()
+                .unwrap_or_else(|| p.default.clone());
+            ui.horizontal(|ui| {
+                ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
+                ui.label(&p.name);
+                // SG22b: общий редактор значений (все типы + слайдер).
+                if crate::sg_blackboard::param_value_ui(
+                    ui,
+                    egui::Id::new("gmat_param").with(&p.name),
+                    &mut value,
+                    &tex_names,
+                    p.range,
+                ) {
+                    mat.sg_params.insert(p.name.clone(), value);
+                    dirty_params = true;
+                }
+                if overridden && ui.small_button("сброс").clicked() {
+                    mat.sg_params.remove(&p.name);
+                    dirty_params = true;
+                }
+            });
+        }
+        if dirty_params {
+            crate::editor::inspector::save_material_asset(world, session, rel, mat.clone());
+        }
+        ui.separator();
+    }
+
+    // Текстуры и PBR — те же строки, что в инспекторе (43/44d).
+    let mut dirty = crate::editor::inspector::gmat_texture_rows_ui(ui, world, mat);
+    dirty |= crate::editor::inspector::gmat_rows_ui(ui, mat);
+    if dirty {
+        crate::editor::inspector::save_material_asset(world, session, rel, mat.clone());
+    }
 }
 
 /// Тело режима инстанса: шапка (родитель, открыть граф, сохранить, WGSL) +
@@ -1628,6 +1789,36 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             egui::DragAndDrop::payload::<crate::sg_blackboard::DragConst>(ui.ctx()).as_deref()
         {
             drag = Some((true, p.name.clone(), p.ty));
+        }
+    }
+    // SG22g: вход стадии — спавн ноды соответствующего вида (kind уже
+    // легален классу: строки секции отфильтрованы).
+    let mut drag_stage: Option<SgNodeKind> = None;
+    if drag.is_none()
+        && egui::DragAndDrop::has_payload_of_type::<crate::sg_blackboard::DragStageNode>(ui.ctx())
+    {
+        if let Some(p) =
+            egui::DragAndDrop::payload::<crate::sg_blackboard::DragStageNode>(ui.ctx()).as_deref()
+        {
+            drag_stage = Some(p.kind.clone());
+        }
+    }
+    if let Some(stage_kind) = drag_stage {
+        let released = ui.input(|i| i.pointer.any_released());
+        let pos = ui.input(|i| i.pointer.latest_pos());
+        if released {
+            let over = pos.is_some_and(|p| snarl_rect.contains(p));
+            if over {
+                let p = pos.unwrap();
+                let snarl_pos = viewer.transform.inverse() * p;
+                let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+                panel.snarl.insert_node(
+                    snarl_pos,
+                    SgNode::new(next_id, [snarl_pos.x, snarl_pos.y], stage_kind),
+                );
+                *changed = true;
+            }
+            egui::DragAndDrop::clear_payload(ui.ctx());
         }
     }
     if let Some((is_const, name, ty)) = drag {
@@ -2098,6 +2289,214 @@ mod smoke_layout {
         assert_eq!(back.consts.len(), 1);
     }
 
+    /// SG22g: секции стадий в Blackboard — фрагментные входы (drag),
+    /// выходы с состоянием подключения (✓/—), вершинные выходы.
+    /// blackboard_ui зовётся напрямую (без плавающего окна): его колонка
+    /// живёт внутри ScrollArea окна фиксированного размера — длинный
+    /// контент клипается, а секции обязаны рендериться целиком.
+    #[test]
+    fn sg22g_blackboard_stage_sections() {
+        let mut g = ShaderGraph::new_surface("стадии");
+        g.nodes.push(SgNode::new(2, [40.0, 40.0], SgNodeKind::Time));
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0, // base_color
+        });
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "");
+        session.shader_panel.blackboard_open = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 2200.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::sg_blackboard::blackboard_ui(
+                    ui,
+                    &mut world,
+                    &mut session.shader_panel,
+                    &mut changed,
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in [
+            "Фрагментные входы",
+            "UV",
+            "in.uv",
+            "Время",
+            "Фрагментные выходы",
+            "base_color",
+            "sg_albedo",
+            "✓",
+            "—",
+            "Вершинные выходы",
+            "vertex-стадия не активна",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}» в кадре: {texts:?}"
+            );
+        }
+        // VertexOutput отсутствует → пинов нет; спавним (как клик по кнопке)
+        // — пины смещений появляются с состоянием.
+        session.shader_panel.snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(3, [0.0, 0.0], SgNodeKind::VertexOutput),
+        );
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 2200.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::sg_blackboard::blackboard_ui(
+                    ui,
+                    &mut world,
+                    &mut session.shader_panel,
+                    &mut changed,
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["position", "normal", "tangent", "vs_pos/vs_nrm/vs_tan"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}» после спавна VertexOutput: {texts:?}"
+            );
+        }
+    }
+
+    /// SG22g: свободный граф — предупреждение о непокрытом контракте
+    /// surface и кнопка спавна FreeOutput при его отсутствии.
+    #[test]
+    fn sg22g_free_output_contract_warning_and_spawn() {
+        let g = ShaderGraph::code_shell(SgKind::Free);
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "");
+        session.shader_panel.blackboard_open = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        // Кадр 1: FreeOutput нет — кнопка «＋ Выход».
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("＋ Выход")),
+            "нет кнопки спавна FreeOutput: {texts:?}"
+        );
+        // Спавн вручную (как клик) — предупреждение о контракте.
+        session.shader_panel.snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::FreeOutput {
+                    outputs: Vec::new(),
+                },
+            ),
+        );
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("контракту не хватает") && t.contains("sg_albedo")),
+            "нет предупреждения контракта: {texts:?}"
+        );
+    }
+
     /// Регресс SG22e: .gsf грузится в панель — kind Function, ноды на
     /// месте (формат не сломан полями consts/base).
     #[test]
@@ -2123,5 +2522,103 @@ mod smoke_layout {
         let text2 = m.to_gsg_string().unwrap();
         let back = ShaderGraph::from_gsg_str(&text2).unwrap();
         assert_eq!(back.nodes.len(), m.nodes.len());
+    }
+
+    /// SG22i: material-core (.gmat) — шапка с шейдером, «Открыть граф»,
+    /// параметры графа, PBR-строки. Материал регистрируется в мире
+    /// напрямую (ядро читает мир по rel).
+    #[test]
+    fn sg22i_material_core_renders() {
+        // Замок соседнего модуля приватен — свой статический (та же роль:
+        // World::new внутри читает assets от cwd процесса).
+        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = CWD_LOCK.lock().unwrap();
+        let gsg_rel = "shader_graphs/matcore.gsg";
+        let mut g = ShaderGraph::new_surface("matcore");
+        g.params.push(shader_graph::SgParam {
+            name: "тинт".into(),
+            default: shader_graph::SgParamValue::Scalar(0.5),
+            is_static: false,
+            range: None,
+        });
+        let mut session = crate::editor::test_session();
+        session.shader_editing = Some("shader_graphs/matcore.gmat".into());
+        session.shader_editor_open = true;
+        let mut world = crate::world::World::new();
+        // Граф в мире напрямую (без диска: загрузчик пишет .meta в assets
+        // относительно cwd — тестовый cwd не корень репозитория).
+        let gsg_uid: u64 = 0xF3A8_0000_0000_0001;
+        world.shader_graphs.insert(gsg_uid, g);
+        world
+            .shader_graph_paths
+            .insert(gsg_uid, gsg_rel.to_string());
+        // Материал в мире напрямую (без диска): ядро читает по rel из
+        // material_paths.
+        world
+            .material_paths
+            .insert(0xF3A7_0000_0000_0001, "shader_graphs/matcore.gmat".into());
+        let mut mat = crate::graphon_material::GraphonMaterial::new("Ржавый");
+        mat.shader = Some(crate::scene::GesRef {
+            uid: gsg_uid,
+            path: gsg_rel.into(),
+        });
+        world.materials.insert(0xF3A7_0000_0000_0001, mat);
+
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 1200.0),
+        ));
+        let previews = crate::content_browser::PreviewStore::default();
+        // show() сам строит плавающее окно (show_core) — не заворачивать
+        // в ещё одну floating_window_ui: окно в окне egui не красит тело.
+        // ДВА кадра: контент egui-окна красится со второго (устаканивание).
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 1200.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+        // Тексты могут лежать во вложенных Shape::Vec — обход рекурсией.
+        fn collect_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v.iter() {
+                        collect_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts: Vec<String> = Vec::new();
+        for c in &full.shapes {
+            collect_texts(&c.shape, &mut texts);
+        }
+        for needle in [
+            "Шейдер: shader_graphs/matcore.gsg",
+            "Открыть граф",
+            "Параметры графа",
+            "тинт",
+            "Albedo",
+            "Шероховатость",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}»: {texts:?}"
+            );
+        }
     }
 }

@@ -33,7 +33,9 @@ impl EditorSession {
         // Попавшие: id + дистанция центра до центра рамки (для якоря).
         let mut hits: Vec<(u64, f32)> = Vec::new();
         let test = |pos: Vec3, radius: f32, id: u64, hits: &mut Vec<(u64, f32)>| {
-            let Some(s) = to_screen(vp, w, h, pos) else { return };
+            let Some(s) = to_screen(vp, w, h, pos) else {
+                return;
+            };
             let r_px = if radius > 0.0 {
                 to_screen(vp, w, h, pos + right * radius).map_or(0.0, |e| e.distance(s))
             } else {
@@ -146,7 +148,10 @@ impl EditorSession {
             world.lights.push(node.clone());
             world.recompute_hierarchy();
             world.touch();
-            self.push(Command::LightAdd { idx: new_idx, light: node });
+            self.push(Command::LightAdd {
+                idx: new_idx,
+                light: node,
+            });
             self.select_entity_slot(EntitySlot::Light(new_idx));
             return;
         }
@@ -165,12 +170,18 @@ impl EditorSession {
             world.emitters.push(node.clone());
             world.recompute_hierarchy();
             world.touch();
-            self.push(Command::EmitterAdd { idx: new_idx, emitter: node });
+            self.push(Command::EmitterAdd {
+                idx: new_idx,
+                emitter: node,
+            });
             self.select_entity_slot(EntitySlot::Emitter(new_idx));
             return;
         }
         // Партикл-система (39).
-        if let Some(pi) = self.selected_particles.filter(|i| *i < world.particles.len()) {
+        if let Some(pi) = self
+            .selected_particles
+            .filter(|i| *i < world.particles.len())
+        {
             let p = &world.particles[pi];
             let (pos, rot, _) = decompose_trs(p.transform);
             let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, Vec3::ONE);
@@ -184,7 +195,10 @@ impl EditorSession {
             world.particles.push(node.clone());
             world.recompute_hierarchy();
             world.touch();
-            self.push(Command::ParticlesAdd { idx: new_idx, node: node.clone() });
+            self.push(Command::ParticlesAdd {
+                idx: new_idx,
+                node: node.clone(),
+            });
             self.select_entity_slot(EntitySlot::Particles(new_idx));
             return;
         }
@@ -229,7 +243,9 @@ impl EditorSession {
         // Сущность префаб-инстанса не дублируется — копия инстанса это
         // спавн того же префаба (Content Browser).
         if world.link_of(world.instances[idx].id).is_some() {
-            log::info!("сущность префаб-инстанса не дублируется — спавньте префаб из Content Browser");
+            log::info!(
+                "сущность префаб-инстанса не дублируется — спавньте префаб из Content Browser"
+            );
             return;
         }
         let mut obj = world.instances[idx].clone();
@@ -250,7 +266,12 @@ impl EditorSession {
         self.push(Command::Add { idx: new_idx, obj });
         self.select_entity_slot(EntitySlot::Object(new_idx));
         world.touch();
-        log::info!("дублирован [{}] → [{}] «{}»", idx, new_idx, world.instances[new_idx].name);
+        log::info!(
+            "дублирован [{}] → [{}] «{}»",
+            idx,
+            new_idx,
+            world.instances[new_idx].name
+        );
     }
 
     /// Копировать выделенные сущности (этап 24e, Ctrl+C; 25a — любые
@@ -331,14 +352,19 @@ impl EditorSession {
                             mesh: crate::scene::resolve_mesh(&world.meshes, &obj.mesh),
                             transform,
                             prev_transform: transform,
-                            material: obj.material.to_material(&world.textures, &world.textures_data),
+                            material: obj
+                                .material
+                                .to_material(&world.textures, &world.textures_data),
                             transparent: obj.transparent,
                             cast_shadows: obj.cast_shadows,
-                surface_mats: std::collections::BTreeMap::new(),
-                surface_params: std::collections::BTreeMap::new(),
+                            surface_mats: std::collections::BTreeMap::new(),
+                            surface_params: std::collections::BTreeMap::new(),
                         },
                     });
-                    cmds.push(Command::Add { idx, obj: world.instances[idx].clone() });
+                    cmds.push(Command::Add {
+                        idx,
+                        obj: world.instances[idx].clone(),
+                    });
                     last_slot = Some(EntitySlot::Object(idx));
                 }
                 CopiedEntity::Group(g) => {
@@ -416,11 +442,12 @@ impl EditorSession {
             self.gizmo_drag = None;
             let slots = self.selected_entity_slots(world);
             let mut cmds = Vec::new();
-            let pool = |slots: &[EntitySlot], kind: fn(&EntitySlot) -> Option<usize>| -> Vec<usize> {
-                let mut v: Vec<usize> = slots.iter().filter_map(kind).collect();
-                v.sort_unstable();
-                v
-            };
+            let pool =
+                |slots: &[EntitySlot], kind: fn(&EntitySlot) -> Option<usize>| -> Vec<usize> {
+                    let mut v: Vec<usize> = slots.iter().filter_map(kind).collect();
+                    v.sort_unstable();
+                    v
+                };
             fn obj_of(s: &EntitySlot) -> Option<usize> {
                 match *s {
                     EntitySlot::Object(i) => Some(i),
@@ -517,11 +544,17 @@ impl EditorSession {
             }
             for li in pool(&slots, light_of).into_iter().rev() {
                 let node = world.lights.remove(li);
-                cmds.push(Command::LightDelete { idx: li, light: node });
+                cmds.push(Command::LightDelete {
+                    idx: li,
+                    light: node,
+                });
             }
             for ei in pool(&slots, emitter_of).into_iter().rev() {
                 let node = world.emitters.remove(ei);
-                cmds.push(Command::EmitterDelete { idx: ei, emitter: node });
+                cmds.push(Command::EmitterDelete {
+                    idx: ei,
+                    emitter: node,
+                });
             }
             for pi in pool(&slots, particles_of).into_iter().rev() {
                 let node = world.particles.remove(pi);
@@ -553,7 +586,9 @@ impl EditorSession {
 
         // Камера (этап 21): детей не имеет — удаляется как есть.
         if let Some(ci) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
-            let Some(node) = world.cameras.get(ci).cloned() else { return };
+            let Some(node) = world.cameras.get(ci).cloned() else {
+                return;
+            };
             let name = node.name.clone();
             world.cameras.remove(ci);
             world.touch();
@@ -565,29 +600,44 @@ impl EditorSession {
         }
         // Листья (39): детей не имеют — удаляются как есть.
         if let Some(li) = self.selected_light.filter(|i| *i < world.lights.len()) {
-            let Some(node) = world.lights.get(li).cloned() else { return };
+            let Some(node) = world.lights.get(li).cloned() else {
+                return;
+            };
             let name = node.name.clone();
             world.lights.remove(li);
             world.touch();
-            self.push(Command::LightDelete { idx: li, light: node });
+            self.push(Command::LightDelete {
+                idx: li,
+                light: node,
+            });
             self.selected_light = None;
             self.gizmo_drag = None;
             log::info!("огонь «{name}» удалён");
             return;
         }
         if let Some(ei) = self.selected_emitter.filter(|i| *i < world.emitters.len()) {
-            let Some(node) = world.emitters.get(ei).cloned() else { return };
+            let Some(node) = world.emitters.get(ei).cloned() else {
+                return;
+            };
             let name = node.name.clone();
             world.emitters.remove(ei);
             world.touch();
-            self.push(Command::EmitterDelete { idx: ei, emitter: node });
+            self.push(Command::EmitterDelete {
+                idx: ei,
+                emitter: node,
+            });
             self.selected_emitter = None;
             self.gizmo_drag = None;
             log::info!("эмиттер «{name}» удалён");
             return;
         }
-        if let Some(pi) = self.selected_particles.filter(|i| *i < world.particles.len()) {
-            let Some(node) = world.particles.get(pi).cloned() else { return };
+        if let Some(pi) = self
+            .selected_particles
+            .filter(|i| *i < world.particles.len())
+        {
+            let Some(node) = world.particles.get(pi).cloned() else {
+                return;
+            };
             let name = node.name.clone();
             world.particles.remove(pi);
             world.touch();
@@ -598,7 +648,9 @@ impl EditorSession {
             return;
         }
         if let Some(di) = self.selected_decal.filter(|i| *i < world.decals.len()) {
-            let Some(node) = world.decals.get(di).cloned() else { return };
+            let Some(node) = world.decals.get(di).cloned() else {
+                return;
+            };
             world.decals.remove(di);
             world.touch();
             self.push(Command::DecalDelete { idx: di, node });
@@ -634,7 +686,9 @@ impl EditorSession {
                 let _ = world.set_parent_group(i, None);
             }
             world.detach_leaf_children(gid);
-            let Some(node) = world.groups.get(gi).cloned() else { return };
+            let Some(node) = world.groups.get(gi).cloned() else {
+                return;
+            };
             world.groups.remove(gi);
             world.recompute_hierarchy();
             world.touch();

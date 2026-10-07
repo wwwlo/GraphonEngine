@@ -10,7 +10,8 @@ use crate::shader_graph_panel::PanelState;
 use crate::world::World;
 use egui_snarl::Snarl;
 use graphon_render::shader_graph::{
-    self, SgConst, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue, MAX_SG_PARAMS,
+    self, sg_type_of_wgsl_public, SgConst, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue,
+    SgType, MAX_SG_PARAMS,
 };
 
 /// Ширина колонки (как «Детали»).
@@ -588,6 +589,374 @@ fn vertex_input_ui(ui: &mut egui::Ui, panel: &PanelState) {
     }
 }
 
+// ─── Стадии: входы/выходы в Blackboard (SG22g) ───────────────────────────
+
+/// Payload перетаскивания входа стадии (SG22g): дроп над снarlом спавнит
+/// ноду соответствующего вида в точке отпускания.
+#[derive(Clone)]
+pub struct DragStageNode {
+    pub kind: SgNodeKind,
+}
+
+/// Цвет бейджа по WGSL-типу пина (палитра — как у параметров).
+fn pin_color(ty: SgType) -> (char, (u8, u8, u8)) {
+    match ty {
+        SgType::Scalar => ('#', (0xd0, 0xc0, 0x60)),
+        SgType::Vec2 => ('2', (0x60, 0xc0, 0xc0)),
+        SgType::Vec3 => ('3', (0xa0, 0x80, 0xe0)),
+        SgType::Vec4 => ('4', (0x80, 0xb0, 0xe0)),
+        SgType::Bool => ('?', (0xe0, 0x80, 0x80)),
+        _ => ('b', (0x90, 0x90, 0x90)),
+    }
+}
+
+/// (индекс NodeId, узел) первой ноды с подходящим видом.
+fn find_node_idx<'a>(
+    snarl: &'a Snarl<SgNode>,
+    pred: impl Fn(&SgNodeKind) -> bool,
+) -> Option<(usize, &'a SgNode)> {
+    snarl
+        .nodes_pos()
+        .enumerate()
+        .find_map(|(i, (_, n))| pred(&n.kind).then_some((i, n)))
+}
+
+/// Подключён ли входной порт ноды (индекс NodeId, номер порта) — по wires.
+fn in_connected(snarl: &Snarl<SgNode>, node_idx: usize, port: usize) -> bool {
+    snarl
+        .wires()
+        .any(|(_, i)| i.node.0 == node_idx && i.input == port)
+}
+
+/// Спавн ноды заданного вида (кнопки секций SG22g) — позиция каскадом.
+fn spawn_node(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool) {
+    let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+    let pos = [
+        40.0 + (next_id % 8) as f32 * 24.0,
+        40.0 + (next_id % 6) as f32 * 24.0,
+    ];
+    panel.snarl.insert_node(
+        egui::Pos2::new(pos[0], pos[1]),
+        SgNode::new(next_id, pos, kind),
+    );
+    *changed = true;
+}
+
+/// Фрагментные входы по классу графа (SG22g): категория «Входы» палитры
+/// (минус vertex-входы — они не фрагментные) + экранные чтения поста и
+/// compute-загрузки. Free/Function собирают строки с холста.
+fn fragment_input_rows(kind: SgKind) -> Vec<SgNodeKind> {
+    match kind {
+        SgKind::Surface => vec![
+            SgNodeKind::Uv,
+            SgNodeKind::WorldPos,
+            SgNodeKind::Normal,
+            // Тангент (мир) легален только surface-графам (кодоген).
+            SgNodeKind::TangentWorld,
+            SgNodeKind::Time,
+            SgNodeKind::ObjectAlbedo,
+            SgNodeKind::ObjectRoughness,
+            SgNodeKind::ObjectMetalness,
+            SgNodeKind::ObjectEmissive,
+        ],
+        SgKind::Glass => vec![
+            SgNodeKind::Uv,
+            SgNodeKind::WorldPos,
+            SgNodeKind::Normal,
+            SgNodeKind::Time,
+            SgNodeKind::ObjectAlbedo,
+            SgNodeKind::ObjectRoughness,
+            SgNodeKind::ObjectMetalness,
+            SgNodeKind::ObjectEmissive,
+        ],
+        SgKind::Post => vec![
+            SgNodeKind::Uv,
+            SgNodeKind::Time,
+            SgNodeKind::SceneColor,
+            SgNodeKind::SceneDepth,
+            SgNodeKind::TextureLoad,
+            SgNodeKind::TextureDimensions,
+        ],
+        SgKind::Compute => vec![
+            SgNodeKind::PixelCoord,
+            SgNodeKind::DepthLoad,
+            SgNodeKind::Gbuffer1Load,
+            SgNodeKind::PyramidLoad,
+            SgNodeKind::TextureLevels,
+            SgNodeKind::ChainLoad,
+        ],
+        SgKind::Free | SgKind::Function => Vec::new(), // строки с холста
+    }
+}
+
+/// WGSL-подсказка фрагментного входа (что читает нода).
+fn fragment_input_hint(k: &SgNodeKind) -> &'static str {
+    match k {
+        SgNodeKind::Uv => "in.uv",
+        SgNodeKind::WorldPos => "in.world",
+        SgNodeKind::Normal => "in.normal",
+        SgNodeKind::TangentWorld => "in.tangent",
+        SgNodeKind::Time => "frame.params.x",
+        SgNodeKind::ObjectAlbedo => "object.albedo.rgb",
+        SgNodeKind::ObjectRoughness => "object.params.x",
+        SgNodeKind::ObjectMetalness => "object.params.y",
+        SgNodeKind::ObjectEmissive => "object.params.z",
+        SgNodeKind::SceneColor => "textureSampleLevel(scene_color, …)",
+        SgNodeKind::SceneDepth => "linear_depth(textureLoad(g_depth, …))",
+        SgNodeKind::TextureLoad => "textureLoad(g_depth, …)",
+        SgNodeKind::TextureDimensions => "textureDimensions(scene_color)",
+        SgNodeKind::PixelCoord => "vec2f(gid.xy)",
+        SgNodeKind::DepthLoad => "textureLoad(g_depth, px, 0)",
+        SgNodeKind::Gbuffer1Load => "textureLoad(g_normal_rough, px, 0)",
+        SgNodeKind::PyramidLoad => "textureLoad(g_depth_pyramid, …)",
+        SgNodeKind::TextureLevels => "textureNumLevels(g_depth_pyramid)",
+        SgNodeKind::ChainLoad => "textureLoad(chain_in, px, 0)",
+        _ => "",
+    }
+}
+
+/// Ряд входа стадии: бейдж (drag → нода), название, WGSL-подсказка.
+fn stage_input_row(ui: &mut egui::Ui, kind: &SgNodeKind, hint: &str) {
+    let ty = kind.outputs().first().copied().unwrap_or(SgType::Scalar);
+    let (mark, rgb) = pin_color(ty);
+    let resp = ui.add_sized(
+        [16.0, 18.0],
+        egui::Label::new(
+            egui::RichText::new(mark)
+                .monospace()
+                .color(egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2)),
+        )
+        .sense(egui::Sense::drag()),
+    );
+    if resp.drag_started() {
+        egui::DragAndDrop::set_payload(ui.ctx(), DragStageNode { kind: kind.clone() });
+    }
+    resp.on_hover_text("перетащи на холст: нода в точке дропа");
+    ui.label(kind.title());
+    if !hint.is_empty() {
+        ui.weak(egui::RichText::new(hint).monospace().small());
+    }
+}
+
+/// WGSL-имена финалов surface-выхода (пин → переменная кодогена).
+const SURFACE_OUT_WGSL: [(&str, &str); 6] = [
+    ("base_color", "sg_albedo"),
+    ("roughness", "sg_rough"),
+    ("metallic", "sg_metal"),
+    ("emissive", "sg_emissive"),
+    ("normal", "sg_normal"),
+    ("custom_lighting", "sg_shading_model"),
+];
+
+/// Контракт свободного surface-графа (SG21e) — держать в синхроне с
+/// SURFACE_CONTRACT в shader_graph_universal.rs (там приватен).
+const FREE_SURFACE_CONTRACT: [&str; 5] = [
+    "sg_albedo",
+    "sg_rough",
+    "sg_metal",
+    "sg_emissive",
+    "sg_normal",
+];
+
+/// Ряд выходного пина: бейдж типа, имя, WGSL-имя/тип, ✓/— подключения.
+fn pin_row(ui: &mut egui::Ui, name: &str, ty_str: &str, ty: SgType, wgsl: &str, connected: bool) {
+    let (mark, rgb) = pin_color(ty);
+    ui.add_sized(
+        [16.0, 18.0],
+        egui::Label::new(
+            egui::RichText::new(mark)
+                .monospace()
+                .color(egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2)),
+        ),
+    )
+    .on_hover_text(ty_str);
+    ui.label(name);
+    if !wgsl.is_empty() {
+        ui.weak(egui::RichText::new(wgsl).monospace().small());
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.colored_label(
+            if connected {
+                egui::Color32::from_rgb(0x80, 0xd0, 0x80)
+            } else {
+                egui::Color32::from_rgb(0x80, 0x80, 0x80)
+            },
+            if connected { "✓" } else { "—" },
+        )
+        .on_hover_text(if connected {
+            "пин подключён"
+        } else {
+            "не подключён — действует дефолт"
+        });
+    });
+}
+
+/// Секции стадий (SG22g): фрагментные входы (drag → нода), фрагментные
+/// выходы (пины + состояние подключения), вершинные выходы (смещения).
+/// Производные представления — стейта в .gsg не добавляют.
+fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
+    // ── Фрагментные входы ──
+    ui.separator();
+    ui.strong("Фрагментные входы");
+    let mut rows: Vec<SgNodeKind> = fragment_input_rows(panel.kind);
+    if rows.is_empty() {
+        // Free/Function: чтения с холста (уникальные поля/аргументы).
+        for (_, n) in panel.snarl.nodes_pos() {
+            let row = match &n.kind {
+                SgNodeKind::FreeIn { name, ty } => (!rows
+                    .iter()
+                    .any(|k| matches!(k, SgNodeKind::FreeIn { name: n2, .. } if n2 == name)))
+                .then(|| SgNodeKind::FreeIn {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                }),
+                SgNodeKind::FunctionInput { name, ty, .. } => (!rows.iter().any(
+                    |k| matches!(k, SgNodeKind::FunctionInput { name: n2, .. } if n2 == name),
+                ))
+                .then(|| SgNodeKind::FunctionInput {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    default: String::new(),
+                }),
+                _ => None,
+            };
+            if let Some(row) = row {
+                rows.push(row);
+            }
+        }
+        if rows.is_empty() {
+            ui.weak(match panel.kind {
+                SgKind::Free => "поля входа приходят из импорта .wgsl",
+                SgKind::Function => "аргументы добавляются нодой «Вход функции»",
+                _ => "",
+            });
+        }
+    }
+    for k in &rows {
+        let hint = match k {
+            SgNodeKind::FreeIn { name, .. } => format!("in.{name}"),
+            SgNodeKind::FunctionInput { name, .. } => name.clone(),
+            k => fragment_input_hint(k).to_string(),
+        };
+        ui.horizontal(|ui| stage_input_row(ui, k, &hint));
+    }
+
+    // ── Фрагментные выходы ──
+    ui.separator();
+    ui.strong("Фрагментные выходы");
+    let found = find_node_idx(&panel.snarl, |k| {
+        matches!(
+            k,
+            SgNodeKind::SurfaceOutput
+                | SgNodeKind::GlassOutput
+                | SgNodeKind::PostOutput
+                | SgNodeKind::ComputeOutput
+                | SgNodeKind::FunctionOutput { .. }
+                | SgNodeKind::FreeOutput { .. }
+        )
+    });
+    let Some((idx, node)) = found else {
+        if panel.kind == SgKind::Free {
+            if ui
+                .small_button("＋ Выход")
+                .on_hover_text("создать ноду FreeOutput")
+                .clicked()
+            {
+                spawn_node(
+                    panel,
+                    SgNodeKind::FreeOutput {
+                        outputs: Vec::new(),
+                    },
+                    changed,
+                );
+            }
+        } else {
+            ui.weak("выходной ноды нет");
+        }
+        return;
+    };
+    // Пины: у Function/Free — собственные, у остальных — статическая
+    // таблица вида ноды.
+    let pins: Vec<(String, String, SgType)> = match &node.kind {
+        SgNodeKind::FunctionOutput { outputs } | SgNodeKind::FreeOutput { outputs } => outputs
+            .iter()
+            .map(|p| (p.name.clone(), p.ty.clone(), sg_type_of_wgsl_public(&p.ty)))
+            .collect(),
+        _ => node
+            .kind
+            .inputs()
+            .iter()
+            .map(|p| (p.name.clone(), p.ty.wgsl_name().to_string(), p.ty))
+            .collect(),
+    };
+    for (i, (name, ty_str, ty)) in pins.iter().enumerate() {
+        let wgsl = match panel.kind {
+            SgKind::Surface => SURFACE_OUT_WGSL
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, w)| *w)
+                .unwrap_or(""),
+            SgKind::Glass => "sg_glass_color",
+            SgKind::Post | SgKind::Compute => "sg_color",
+            _ => "",
+        };
+        let connected = in_connected(&panel.snarl, idx, i);
+        ui.horizontal(|ui| pin_row(ui, name, ty_str, *ty, wgsl, connected));
+    }
+    // Контракт свободного surface-графа: недостающие пины — предупреждение
+    // (сейчас оно всплывает только текстом ошибки кодогена).
+    if panel.kind == SgKind::Free {
+        if let SgNodeKind::FreeOutput { outputs } = &node.kind {
+            let missing: Vec<&str> = FREE_SURFACE_CONTRACT
+                .iter()
+                .copied()
+                .filter(|need| !outputs.iter().any(|p| &p.name == need))
+                .collect();
+            if !missing.is_empty() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(0xe0, 0xa0, 0x40),
+                    format!("контракту не хватает: {}", missing.join(", ")),
+                )
+                .on_hover_text(
+                    "free-материал поверхности обязан покрыть пины sg_* — \
+                     иначе кодоген отвергнет граф",
+                );
+            } else {
+                ui.weak("контракт surface покрыт ✓");
+            }
+        }
+    }
+    ui.weak("правка дефолтов пина — в «Детали»");
+
+    // ── Вершинные выходы ──
+    ui.separator();
+    ui.strong("Вершинные выходы");
+    if panel.kind != SgKind::Surface {
+        ui.weak("нет — vertex-стадия только в surface-графах");
+        return;
+    }
+    match find_node_idx(&panel.snarl, |k| matches!(k, SgNodeKind::VertexOutput)) {
+        Some((idx, node)) => {
+            for (i, p) in node.kind.inputs().iter().enumerate() {
+                let connected = in_connected(&panel.snarl, idx, i);
+                let ty_str = p.ty.wgsl_name();
+                ui.horizontal(|ui| pin_row(ui, &p.name, ty_str, p.ty, "", connected));
+            }
+            ui.weak("смещения прибавляются к vs_pos/vs_nrm/vs_tan (SG18)");
+        }
+        None => {
+            ui.weak("vertex-стадия не активна");
+            if ui
+                .small_button("＋ VertexOutput")
+                .on_hover_text("добавить vertex-стадию (master stack)")
+                .clicked()
+            {
+                spawn_node(panel, SgNodeKind::VertexOutput, changed);
+            }
+        }
+    }
+}
+
 /// Колонка «Blackboard»: список параметров графа с добавлением/поиском/
 /// конвертацией/удалением и перетаскиванием на холст. Содержимое кладётся
 /// в ScrollArea колонки (см. body_ui панели).
@@ -869,9 +1238,11 @@ pub fn blackboard_ui(
         *changed = true;
     }
 
-    // Константы (SG22e) и вершинный вход (SG22f) — секции под параметрами.
+    // Константы (SG22e), вершинный вход (SG22f) и стадии (SG22g) —
+    // секции под параметрами.
     consts_ui(ui, panel, changed);
     vertex_input_ui(ui, panel);
+    stage_io_ui(ui, panel, changed);
 }
 
 #[cfg(test)]
@@ -945,6 +1316,41 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// SG22g: in_connected находит ребро по (индекс NodeId, порт).
+    #[test]
+    fn sg22g_in_connected_by_wires() {
+        let mut snarl = Snarl::new();
+        // NodeId(0) = выход (id 1), NodeId(1) = Time (id 2).
+        snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::SurfaceOutput),
+        );
+        snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(2, [0.0, 0.0], SgNodeKind::Time),
+        );
+        let (oi, ti) = (
+            find_node_idx(&snarl, |k| matches!(k, SgNodeKind::SurfaceOutput))
+                .unwrap()
+                .0,
+            find_node_idx(&snarl, |k| matches!(k, SgNodeKind::Time))
+                .unwrap()
+                .0,
+        );
+        snarl.connect(
+            egui_snarl::OutPinId {
+                node: egui_snarl::NodeId(ti),
+                output: 0,
+            },
+            egui_snarl::InPinId {
+                node: egui_snarl::NodeId(oi),
+                input: 0,
+            },
+        );
+        assert!(in_connected(&snarl, oi, 0), "base_color подключён");
+        assert!(!in_connected(&snarl, oi, 1), "roughness свободен");
     }
 
     /// SG22e: модель значения константы — тегированный Int (ловушка SG22a:

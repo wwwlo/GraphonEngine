@@ -96,7 +96,10 @@ pub(crate) fn entity_menu(
     if let Some((id, parent)) = node {
         let anchor = session.anchor_id(world).filter(|a| *a != id);
         if ui
-            .add_enabled(anchor.is_some(), egui::Button::new("Прикрепить к выделенному"))
+            .add_enabled(
+                anchor.is_some(),
+                egui::Button::new("Прикрепить к выделенному"),
+            )
             .clicked()
         {
             let res = match slot {
@@ -212,7 +215,6 @@ pub(crate) fn empty_menu(
     }
 }
 
-
 /// Мир родителя пустышки (объект или пустышка) для локализации правки.
 pub(crate) fn world_transform_of_parent(world: &World, parent: Option<u64>) -> Option<glam::Mat4> {
     world.world_transform_of(parent?)
@@ -227,7 +229,9 @@ pub(crate) fn prefab_badge_ui(
     id: u64,
     slot: EntitySlot,
 ) -> bool {
-    let Some(link) = world.link_of(id) else { return false };
+    let Some(link) = world.link_of(id) else {
+        return false;
+    };
     let source = world
         .prefab_instances
         .iter()
@@ -266,7 +270,11 @@ pub(crate) fn attach_host_name(world: &World, attach: Option<u64>) -> Option<Str
         .iter()
         .find(|o| o.id == id)
         .map(|o| o.name.clone())
-        .or_else(|| world.groups.iter().find(|g| g.id == id).map(|g| g.name.clone()))
+        .or_else(|| {
+            world
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| g.name.clone())
+        })
 }
-
-

@@ -178,7 +178,6 @@ pub struct EditorSession {
     pub refs_dirty: bool,
 }
 
-
 /// Запись буфера копипаста (этап 25a): выделение бывает смешанным —
 /// буфер хранит авторские формы всех пулов. id при вставке новые,
 /// parent — в корень.
@@ -187,7 +186,6 @@ pub(crate) enum CopiedEntity {
     Group(crate::scene::SceneGroup),
     Camera(crate::scene::SceneCameraNode),
 }
-
 
 impl EditorSession {
     /// Выделение могло указывать за пределы после структурных команд.
@@ -209,16 +207,25 @@ impl EditorSession {
         if self.selected_group.is_some_and(|i| i >= world.groups.len()) {
             self.selected_group = None;
         }
-        if self.selected_camera.is_some_and(|i| i >= world.cameras.len()) {
+        if self
+            .selected_camera
+            .is_some_and(|i| i >= world.cameras.len())
+        {
             self.selected_camera = None;
         }
         if self.selected_light.is_some_and(|i| i >= world.lights.len()) {
             self.selected_light = None;
         }
-        if self.selected_emitter.is_some_and(|i| i >= world.emitters.len()) {
+        if self
+            .selected_emitter
+            .is_some_and(|i| i >= world.emitters.len())
+        {
             self.selected_emitter = None;
         }
-        if self.selected_particles.is_some_and(|i| i >= world.particles.len()) {
+        if self
+            .selected_particles
+            .is_some_and(|i| i >= world.particles.len())
+        {
             self.selected_particles = None;
         }
         if self.selected_decal.is_some_and(|i| i >= world.decals.len()) {
@@ -361,12 +368,7 @@ impl EditorSession {
     /// Открыть контекст-меню вьюпорта (этап 30c): точка клика в физ. px,
     /// цель — значок под курсором, иначе меш (CPU-проба), иначе None
     /// (пустота — меню создания).
-    pub fn open_context_menu(
-        &mut self,
-        world: &World,
-        pos: (f32, f32),
-        win_px: (u32, u32),
-    ) {
+    pub fn open_context_menu(&mut self, world: &World, pos: (f32, f32), win_px: (u32, u32)) {
         let target = self.icon_hit_at(pos).or_else(|| {
             let probe = world.probe(pos, win_px, FOV_DEG, NEAR, FAR);
             probe.hit.then_some(EntitySlot::Object(probe.object_index))
@@ -397,7 +399,11 @@ impl EditorSession {
         if let Some(i) = world.particles.iter().position(|p| p.id == id) {
             return Some(EntitySlot::Particles(i));
         }
-        world.decals.iter().position(|d| d.id == id).map(EntitySlot::Decal)
+        world
+            .decals
+            .iter()
+            .position(|d| d.id == id)
+            .map(EntitySlot::Decal)
     }
 
     /// id якоря любого из семи типов — для toggle и box-select.
@@ -444,7 +450,10 @@ impl EditorSession {
             let id = world.emitters[i].id;
             add(&mut out, &mut seen, EntitySlot::Emitter(i), id);
         }
-        if let Some(i) = self.selected_particles.filter(|i| *i < world.particles.len()) {
+        if let Some(i) = self
+            .selected_particles
+            .filter(|i| *i < world.particles.len())
+        {
             let id = world.particles[i].id;
             add(&mut out, &mut seen, EntitySlot::Particles(i), id);
         }
@@ -467,7 +476,9 @@ impl EditorSession {
     /// (гизмо, «Параметры») не трогается; мультиселект собирается вокруг
     /// якоря любого типа (этап 25a).
     pub fn toggle_extra(&mut self, world: &World, idx: usize) {
-        let Some(id) = world.instances.get(idx).map(|o| o.id) else { return };
+        let Some(id) = world.instances.get(idx).map(|o| o.id) else {
+            return;
+        };
         self.toggle_extra_id(world, id);
     }
 

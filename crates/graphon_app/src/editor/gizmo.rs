@@ -56,7 +56,10 @@ impl GizmoHandle {
     }
 
     pub(crate) fn is_rot(self) -> bool {
-        matches!(self, GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ)
+        matches!(
+            self,
+            GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ
+        )
     }
 
     pub(crate) fn stroke(self, hovered: bool) -> egui::Stroke {
@@ -208,7 +211,13 @@ pub(crate) fn ancestor_ids(world: &World, id: u64) -> Vec<u64> {
         .iter()
         .find(|o| o.id == id)
         .and_then(|o| o.parent)
-        .or_else(|| world.groups.iter().find(|g| g.id == id).and_then(|g| g.parent));
+        .or_else(|| {
+            world
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .and_then(|g| g.parent)
+        });
     while let Some(pid) = cur {
         if out.contains(&pid) || out.len() > 64 {
             break;
@@ -219,7 +228,13 @@ pub(crate) fn ancestor_ids(world: &World, id: u64) -> Vec<u64> {
             .iter()
             .find(|o| o.id == pid)
             .and_then(|o| o.parent)
-            .or_else(|| world.groups.iter().find(|g| g.id == pid).and_then(|g| g.parent));
+            .or_else(|| {
+                world
+                    .groups
+                    .iter()
+                    .find(|g| g.id == pid)
+                    .and_then(|g| g.parent)
+            });
     }
     out
 }
@@ -255,7 +270,9 @@ pub(crate) fn multi_drag_peers(world: &World, anchor_id: u64, extra: &[u64]) -> 
         };
         let Some(world0) = transform else { continue };
         let (origin0, euler, scale) = decompose_trs(world0);
-        let Some(before) = world.get_entity(slot) else { continue };
+        let Some(before) = world.get_entity(slot) else {
+            continue;
+        };
         peers.push(GizmoDragPeer {
             slot,
             before,
@@ -277,7 +294,9 @@ pub(crate) fn push_drag_edit(
     slot: EntitySlot,
     before: EntityValue,
 ) {
-    let Some(after) = world.get_entity(slot) else { return };
+    let Some(after) = world.get_entity(slot) else {
+        return;
+    };
     let changed = before.id() != after.id()
         || match (&before, &after) {
             (EntityValue::Object(a), EntityValue::Object(b)) => {
@@ -328,7 +347,13 @@ pub(crate) fn axis_delta(ro: Vec3, rd: Vec3, origin0: Vec3, axis: Vec3) -> Optio
 /// Дельта (du, dv) для квада в базисе (u, v) — 40b: пересечение луча с
 /// плоскостью через origin0, натянутой на u и v (нормаль u×v). При
 /// (u, v) = (X, Z) совпадает с [`plane_xz_delta`].
-pub(crate) fn plane_delta(ro: Vec3, rd: Vec3, origin0: Vec3, u: Vec3, v: Vec3) -> Option<(f32, f32)> {
+pub(crate) fn plane_delta(
+    ro: Vec3,
+    rd: Vec3,
+    origin0: Vec3,
+    u: Vec3,
+    v: Vec3,
+) -> Option<(f32, f32)> {
     let n = u.cross(v);
     let denom = rd.dot(n);
     if denom.abs() < 1e-5 {
@@ -391,7 +416,12 @@ pub(crate) fn plane_basis(axis: Vec3) -> (Vec3, Vec3) {
 
 /// Угол луча на плоскости кольца (нормаль axis через origin) в базисе
 /// (u, v). None — луч параллелен плоскости или та за камерой.
-pub(crate) fn plane_angle(ro: Vec3, rd: Vec3, origin: Vec3, axis: Vec3) -> Option<(Vec3, Vec3, f32)> {
+pub(crate) fn plane_angle(
+    ro: Vec3,
+    rd: Vec3,
+    origin: Vec3,
+    axis: Vec3,
+) -> Option<(Vec3, Vec3, f32)> {
     let denom = rd.dot(axis);
     if denom.abs() < 1e-5 {
         return None;
@@ -447,7 +477,11 @@ pub(crate) fn to_screen(vp: glam::Mat4, w: f32, h: f32, p: Vec3) -> Option<egui:
 pub(crate) fn dist_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = b - a;
     let len2 = ab.length_sq();
-    let t = if len2 < 1e-6 { 0.0 } else { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) };
+    let t = if len2 < 1e-6 {
+        0.0
+    } else {
+        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+    };
     (p - (a + ab * t)).length()
 }
 
@@ -524,7 +558,10 @@ impl GizmoNode {
     /// Лучи масштаба (24b): только у структурных сущностей — у листьев
     /// масштаба нет.
     pub(crate) fn scale_allowed(&self) -> bool {
-        matches!(*self, GizmoNode::Object(_) | GizmoNode::Group(_) | GizmoNode::Camera(_))
+        matches!(
+            *self,
+            GizmoNode::Object(_) | GizmoNode::Group(_) | GizmoNode::Camera(_)
+        )
     }
 
     /// Кольца поворота (40d): у объектов/пустышек/камер — всегда; у декали
@@ -561,7 +598,10 @@ pub(crate) struct GizmoScreen {
 impl GizmoScreen {
     /// Альфа ручки (нет записи — ручка без затухания, 1.0).
     pub(crate) fn fade(&self, h: GizmoHandle) -> f32 {
-        self.fades.iter().find(|(k, _)| *k == h).map_or(1.0, |(_, f)| *f)
+        self.fades
+            .iter()
+            .find(|(k, _)| *k == h)
+            .map_or(1.0, |(_, f)| *f)
     }
 
     /// Вернуть видимость всем ручкам оси `h` (40a: начатый драг не рвём —
@@ -592,17 +632,35 @@ pub(crate) fn gizmo_screen_geometry(
 ) -> GizmoScreen {
     let origin_px = to_screen(vp, w, h, origin);
     let ends = [
-        (GizmoHandle::AxisX, to_screen(vp, w, h, origin + basis[0] * (GIZMO_AXIS_LEN * s))),
-        (GizmoHandle::AxisY, to_screen(vp, w, h, origin + basis[1] * (GIZMO_AXIS_LEN * s))),
-        (GizmoHandle::AxisZ, to_screen(vp, w, h, origin + basis[2] * (GIZMO_AXIS_LEN * s))),
+        (
+            GizmoHandle::AxisX,
+            to_screen(vp, w, h, origin + basis[0] * (GIZMO_AXIS_LEN * s)),
+        ),
+        (
+            GizmoHandle::AxisY,
+            to_screen(vp, w, h, origin + basis[1] * (GIZMO_AXIS_LEN * s)),
+        ),
+        (
+            GizmoHandle::AxisZ,
+            to_screen(vp, w, h, origin + basis[2] * (GIZMO_AXIS_LEN * s)),
+        ),
     ];
     let scale_ends: Vec<(GizmoHandle, Option<egui::Pos2>)> = if !scale_on {
         Vec::new()
     } else {
         vec![
-            (GizmoHandle::ScaleX, to_screen(vp, w, h, origin + basis[0] * (GIZMO_SCALE_LEN * s))),
-            (GizmoHandle::ScaleY, to_screen(vp, w, h, origin + basis[1] * (GIZMO_SCALE_LEN * s))),
-            (GizmoHandle::ScaleZ, to_screen(vp, w, h, origin + basis[2] * (GIZMO_SCALE_LEN * s))),
+            (
+                GizmoHandle::ScaleX,
+                to_screen(vp, w, h, origin + basis[0] * (GIZMO_SCALE_LEN * s)),
+            ),
+            (
+                GizmoHandle::ScaleY,
+                to_screen(vp, w, h, origin + basis[1] * (GIZMO_SCALE_LEN * s)),
+            ),
+            (
+                GizmoHandle::ScaleZ,
+                to_screen(vp, w, h, origin + basis[2] * (GIZMO_SCALE_LEN * s)),
+            ),
         ]
     };
     // Квад XZ — в базисе гизмо (40b): углы из локальных X и Z.
@@ -674,8 +732,11 @@ pub(crate) fn gizmo_screen_geometry(
         .into_iter()
         .map(|h| (h, axis_fade_of(view_dir, basis[h.axis_index()])))
         .collect();
-    let plane_fade =
-        if view_dir.dot(basis[1]).abs() < PLANE_HIDE_DOT { 0.0 } else { 1.0 };
+    let plane_fade = if view_dir.dot(basis[1]).abs() < PLANE_HIDE_DOT {
+        0.0
+    } else {
+        1.0
+    };
     fades.push((GizmoHandle::PlaneXz, plane_fade));
     GizmoScreen {
         origin_px: origin_px.unwrap_or(egui::Pos2::ZERO),
@@ -771,12 +832,7 @@ fn gizmo_paint(
         let c = stroke.color;
         egui::Stroke::new(
             stroke.width,
-            egui::Color32::from_rgba_unmultiplied(
-                c.r(),
-                c.g(),
-                c.b(),
-                (c.a() as f32 * f) as u8,
-            ),
+            egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * f) as u8),
         )
     }
     // Квад XZ — полупрозрачный, при ховере ярче.
@@ -897,7 +953,9 @@ fn gizmo_start_drag(
         return;
     }
     let slot = node.slot();
-    let Some(before) = world.get_entity(slot) else { return };
+    let Some(before) = world.get_entity(slot) else {
+        return;
+    };
     // Соседи мульти-драга (25c): остальные выделенные со снимками на старте.
     let others = multi_drag_peers(world, before.id(), &session.extra_selected);
     // Пивот (40c): среднее позиций пачки — вокруг него крутят и масштаб.
@@ -955,10 +1013,8 @@ fn gizmo_start_drag(
             _ => None,
         },
         last_rot: None,
-        plane_u: start
-            .map_or_else(|| plane_basis(basis[handle.axis_index()]).0, |(u, _, _)| u),
-        plane_v: start
-            .map_or_else(|| plane_basis(basis[handle.axis_index()]).1, |(_, v, _)| v),
+        plane_u: start.map_or_else(|| plane_basis(basis[handle.axis_index()]).0, |(u, _, _)| u),
+        plane_v: start.map_or_else(|| plane_basis(basis[handle.axis_index()]).1, |(_, v, _)| v),
         angle_last: start.map_or(0.0, |(_, _, a)| a),
         angle_total: 0.0,
         dist0: pointer.map_or(1.0, |p| p.distance(origin_px).max(4.0)),
@@ -1013,11 +1069,7 @@ pub(crate) fn gizmo_drag_transforms(
                 .map(|delta| {
                     let delta = snap(delta, frame.ctrl, frame.grid_step);
                     for peer in &d.others {
-                        peers.push(trs(
-                            peer.origin0 + axis * delta,
-                            peer.euler,
-                            peer.scale,
-                        ));
+                        peers.push(trs(peer.origin0 + axis * delta, peer.euler, peer.scale));
                     }
                     trs(d.origin0 + axis * delta, d.euler, d.scale)
                 })
@@ -1038,7 +1090,11 @@ pub(crate) fn gizmo_drag_transforms(
                             scale_axis(peer.scale, h.scale_index(), delta),
                         ));
                     }
-                    trs(d.origin0, d.euler, scale_axis(d.scale, h.scale_index(), delta))
+                    trs(
+                        d.origin0,
+                        d.euler,
+                        scale_axis(d.scale, h.scale_index(), delta),
+                    )
                 })
         }
         GizmoHandle::ScaleCenter => {
@@ -1047,7 +1103,11 @@ pub(crate) fn gizmo_drag_transforms(
             // позиции разъезжаются пропорционально, масштаб у каждого свой.
             let dist = frame.pointer_dist;
             if d.others.is_empty() {
-                Some(trs(d.origin0, d.euler, scale_uniform(d.scale, d.dist0, dist)))
+                Some(trs(
+                    d.origin0,
+                    d.euler,
+                    scale_uniform(d.scale, d.dist0, dist),
+                ))
             } else {
                 let f = dist / d.dist0.max(4.0);
                 for peer in &d.others {
@@ -1093,8 +1153,8 @@ pub(crate) fn gizmo_drag_transforms(
             } else {
                 // Пачка (40c): все вокруг ОБЩЕГО пивота — позиции едут по
                 // дуге (w' = pivot + R·(w0 − pivot)), линейная = R·L.
-                let orbit = Mat4::from_translation(d.pivot) * rot
-                    * Mat4::from_translation(-d.pivot);
+                let orbit =
+                    Mat4::from_translation(d.pivot) * rot * Mat4::from_translation(-d.pivot);
                 for peer in &d.others {
                     peers.push(orbit * peer.world0);
                 }
@@ -1109,7 +1169,9 @@ pub(crate) fn gizmo_drag_transforms(
 /// переводится в локаль обратным поворотом transform.
 pub(crate) fn patch_spot_axis(world: &mut World, slot: EntitySlot, w_new: Vec3) {
     let EntitySlot::Light(i) = slot else { return };
-    let Some(l) = world.lights.get_mut(i) else { return };
+    let Some(l) = world.lights.get_mut(i) else {
+        return;
+    };
     let Some(s) = l.spot.as_mut() else { return };
     let lin = glam::Mat3::from_mat4(l.transform);
     let local_dir = lin.transpose() * w_new;
@@ -1144,11 +1206,15 @@ pub(crate) fn gizmo_ui(
 ) {
     let ppp = ctx.pixels_per_point();
     // egui 0.36: экранная область — Option в raw input (вьюпорт-модель).
-    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return; };
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
     let w = screen.width() * ppp;
     let h = screen.height() * ppp;
 
-    let Some(transform) = node.world_transform(world) else { return };
+    let Some(transform) = node.world_transform(world) else {
+        return;
+    };
     let (origin, euler, scale) = decompose_trs(transform);
     // 40d: лучи масштаба и кольца разрешаются раздельно — у декали есть
     // поворот, у прожектора кольцо крутит ось конуса, точечный свет/
@@ -1192,14 +1258,25 @@ pub(crate) fn gizmo_ui(
         None => gizmo_basis(session.gizmo_local, euler),
     };
     let dragging = session.gizmo_drag.as_ref().map(|d| d.handle);
-    let mut geometry =
-        gizmo_screen_geometry(vp, w, h, gizmo_origin, scale_on, rings_on, s, view_dir, basis);
+    let mut geometry = gizmo_screen_geometry(
+        vp,
+        w,
+        h,
+        gizmo_origin,
+        scale_on,
+        rings_on,
+        s,
+        view_dir,
+        basis,
+    );
     if let Some(dh) = dragging {
         // Начатый драг не рвём: ось жеста видна, даже если камера смотрит
         // вдоль неё (кольцо вырождено, но состояние драга живо).
         geometry.set_axis_fade(dh, 1.0);
     }
-    let Some(origin_px) = to_screen(vp, w, h, gizmo_origin) else { return };
+    let Some(origin_px) = to_screen(vp, w, h, gizmo_origin) else {
+        return;
+    };
 
     let pointer = ctx.input(|i| i.pointer.hover_pos().map(|p| p * ppp));
     let ctrl = ctx.input(|i| i.modifiers.ctrl);
@@ -1215,7 +1292,13 @@ pub(crate) fn gizmo_ui(
         .fixed_pos(screen.min)
         .interactable(false)
         .show(ctx, |ui| {
-            gizmo_paint(&ui.painter_at(screen), &geometry, ppp, hovered, session.gizmo_local);
+            gizmo_paint(
+                &ui.painter_at(screen),
+                &geometry,
+                ppp,
+                hovered,
+                session.gizmo_local,
+            );
         });
 
     // Ловушка драга: отдельная interactable-Area 32×32 у курсора — egui
@@ -1229,8 +1312,7 @@ pub(crate) fn gizmo_ui(
             .order(egui::Order::Middle)
             .fixed_pos(trap.min)
             .show(ctx, |ui| {
-                let (_, resp) =
-                    ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::drag());
+                let (_, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::drag());
                 if resp.drag_started() {
                     if let Some(handle) = hovered {
                         gizmo_start_drag(
@@ -1293,8 +1375,7 @@ pub(crate) fn gizmo_ui(
                             }
                             world.touch();
                             if spot_rot {
-                                let (raxis, total) =
-                                    d.last_rot.expect("кольцо писало поворот");
+                                let (raxis, total) = d.last_rot.expect("кольцо писало поворот");
                                 let w = glam::Quat::from_axis_angle(raxis, total)
                                     * d.axis0.expect("ось спота на старте");
                                 patch_spot_axis(world, node.slot(), w);

@@ -13,7 +13,9 @@ pub(crate) fn inspect_group(
     gi: usize,
     session: &mut EditorSession,
 ) {
-    let Some(g) = world.groups.get(gi) else { return };
+    let Some(g) = world.groups.get(gi) else {
+        return;
+    };
     let before = g.clone();
     let name = before.name.clone();
     let (mut pos, rot, mut scale) = decompose_trs(before.transform);
@@ -83,13 +85,14 @@ pub(crate) fn inspect_group(
         };
     }
     let slot = EntitySlot::Group(gi);
-    let Some(before_v) = world.get_entity(slot) else { return };
+    let Some(before_v) = world.get_entity(slot) else {
+        return;
+    };
     world.set_entity(slot, EntityValue::Group(after.clone()));
     world.recompute_hierarchy();
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Group(after));
 }
-
 
 /// Инспектор точечного света (этап 26): имя/позиция/цвет/интенсивность/
 /// радиус через слот; полный список правок — панель «Освещение».
@@ -99,7 +102,9 @@ pub(crate) fn inspect_light(
     li: usize,
     session: &mut EditorSession,
 ) {
-    let Some(light) = world.lights.get(li) else { return };
+    let Some(light) = world.lights.get(li) else {
+        return;
+    };
     if prefab_badge_ui(ui, world, session, light.id, EntitySlot::Light(li)) {
         return;
     }
@@ -123,7 +128,9 @@ pub(crate) fn inspect_light(
     let mut after = work;
     after.name = name_edit;
     let slot = EntitySlot::Light(li);
-    let Some(before_v) = world.get_entity(slot) else { return };
+    let Some(before_v) = world.get_entity(slot) else {
+        return;
+    };
     world.set_entity(slot, EntityValue::Light(after.clone()));
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Light(after));
@@ -139,7 +146,9 @@ pub(crate) fn inspect_emitter(
     ei: usize,
     session: &mut EditorSession,
 ) {
-    let Some(em) = world.emitters.get(ei) else { return };
+    let Some(em) = world.emitters.get(ei) else {
+        return;
+    };
     if prefab_badge_ui(ui, world, session, em.id, EntitySlot::Emitter(ei)) {
         return;
     }
@@ -186,8 +195,17 @@ pub(crate) fn inspect_emitter(
         });
         if let Some(idx) = world.audio_buffers.id_of(&buffer) {
             let a = world.audio_buffers.asset(idx);
-            let kind = if a.channels >= 2 { "стерео — без 3D-панорамы" } else { "моно" };
-            ui.small(format!("{:.2} с · {} Гц · {}", a.duration_secs(), a.freq, kind));
+            let kind = if a.channels >= 2 {
+                "стерео — без 3D-панорамы"
+            } else {
+                "моно"
+            };
+            ui.small(format!(
+                "{:.2} с · {} Гц · {}",
+                a.duration_secs(),
+                a.freq,
+                kind
+            ));
         }
         if let Some(host) = attach_host_name(world, before.parent) {
             ui.small(format!("привязан к «{host}» — позиция локальная"));
@@ -229,7 +247,9 @@ pub(crate) fn inspect_emitter(
     after.send_echo = echo;
     after.occlusion = occlusion;
     let slot = EntitySlot::Emitter(ei);
-    let Some(before_v) = world.get_entity(slot) else { return };
+    let Some(before_v) = world.get_entity(slot) else {
+        return;
+    };
     world.set_entity(slot, EntityValue::Emitter(after.clone()));
     world.recompute_hierarchy();
     world.touch();
@@ -250,7 +270,9 @@ pub(crate) fn inspect_particles(
     pi: usize,
     session: &mut EditorSession,
 ) {
-    let Some(node) = world.particles.get(pi) else { return };
+    let Some(node) = world.particles.get(pi) else {
+        return;
+    };
     if prefab_badge_ui(ui, world, session, node.id, EntitySlot::Particles(pi)) {
         return;
     }
@@ -277,7 +299,9 @@ pub(crate) fn inspect_particles(
     after.name = name_edit;
     after.local = Mat4::from_translation(pos);
     let slot = EntitySlot::Particles(pi);
-    let Some(before_v) = world.get_entity(slot) else { return };
+    let Some(before_v) = world.get_entity(slot) else {
+        return;
+    };
     world.set_entity(slot, EntityValue::Particles(after.clone()));
     world.recompute_hierarchy();
     world.touch();
@@ -292,8 +316,16 @@ pub(crate) fn inspect_decal(
     di: usize,
     session: &mut EditorSession,
 ) {
-    let Some(_) = world.decals.get(di) else { return };
-    if prefab_badge_ui(ui, world, session, world.decals[di].id, EntitySlot::Decal(di)) {
+    let Some(_) = world.decals.get(di) else {
+        return;
+    };
+    if prefab_badge_ui(
+        ui,
+        world,
+        session,
+        world.decals[di].id,
+        EntitySlot::Decal(di),
+    ) {
         return;
     }
     let before = world.decals[di].clone();
@@ -305,11 +337,7 @@ pub(crate) fn inspect_decal(
     let mut roughness = before.snapshot.roughness;
 
     // Общая секция: у декали нет имени — только тип и id.
-    type_id_rows_ui(
-        ui,
-        type_label_of(EntitySlot::Decal(di)),
-        before.id,
-    );
+    type_id_rows_ui(ui, type_label_of(EntitySlot::Decal(di)), before.id);
     ui.add_space(4.0);
 
     let mut dirty = false;
@@ -339,23 +367,20 @@ pub(crate) fn inspect_decal(
     after.snapshot.alpha = alpha;
     after.snapshot.roughness = roughness;
     let slot = EntitySlot::Decal(di);
-    let Some(before_v) = world.get_entity(slot) else { return };
+    let Some(before_v) = world.get_entity(slot) else {
+        return;
+    };
     world.set_entity(slot, EntityValue::Decal(after.clone()));
     world.recompute_hierarchy();
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Decal(after));
 }
 
-
 /// Инспектор узла «Мир» (этап 39): глобальные настройки сцены — солнце,
 /// заполняющий свет, звук (мастер/доплер/реверб/эхо). Код переехал из
 /// удалённых окон «Освещение»/«Звук» (World Settings как в UE / нода
 /// World в Unigine): один якорь «Мир» в «Иерархии» вместо двух окон.
-pub(crate) fn inspect_world(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-) {
+pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     type_id_rows_ui(ui, "Мир", 0);
     ui.add_space(4.0);
     // Солнце: undo со слиянием цепочки ползунков (этап 8).
@@ -380,39 +405,49 @@ pub(crate) fn inspect_world(
         }
     });
     // Кастомные параметры (42a): layout проекта — таблицы surface/material.
-    section_ui(ui, "world_custom_params", "Кастомные параметры", |ui| {
-        custom_params_section(ui, world, session);
-    });
+    section_ui(
+        ui,
+        "world_custom_params",
+        "Кастомные параметры",
+        |ui| {
+            custom_params_section(ui, world, session);
+        },
+    );
     // Заполняющий свет неба/земли.
-    section_ui(ui, "world_ambient", "Заполняющий свет", |ui| {
-        let (sky_before, ground_before) = (world.ambient_sky, world.ambient_ground);
-        let mut sky = srgb_of(world.ambient_sky);
-        let mut ground = srgb_of(world.ambient_ground);
-        let mut amb_dirty = false;
-        ui.horizontal(|ui| {
-            ui.label("Небо");
-            if ui.color_edit_button_srgb(&mut sky).changed() {
-                amb_dirty = true;
+    section_ui(
+        ui,
+        "world_ambient",
+        "Заполняющий свет",
+        |ui| {
+            let (sky_before, ground_before) = (world.ambient_sky, world.ambient_ground);
+            let mut sky = srgb_of(world.ambient_sky);
+            let mut ground = srgb_of(world.ambient_ground);
+            let mut amb_dirty = false;
+            ui.horizontal(|ui| {
+                ui.label("Небо");
+                if ui.color_edit_button_srgb(&mut sky).changed() {
+                    amb_dirty = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Земля");
+                if ui.color_edit_button_srgb(&mut ground).changed() {
+                    amb_dirty = true;
+                }
+            });
+            if amb_dirty {
+                world.ambient_sky = lin_of(sky);
+                world.ambient_ground = lin_of(ground);
+                world.touch();
+                session.push_ambient(
+                    sky_before,
+                    world.ambient_sky,
+                    ground_before,
+                    world.ambient_ground,
+                );
             }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Земля");
-            if ui.color_edit_button_srgb(&mut ground).changed() {
-                amb_dirty = true;
-            }
-        });
-        if amb_dirty {
-            world.ambient_sky = lin_of(sky);
-            world.ambient_ground = lin_of(ground);
-            world.touch();
-            session.push_ambient(
-                sky_before,
-                world.ambient_sky,
-                ground_before,
-                world.ambient_ground,
-            );
-        }
-    });
+        },
+    );
     ui.add_space(4.0);
     // Звук сцены (этап 11c): мастер, доплер, реверб, эхо — undo одной
     // командой на кадр правки.
@@ -428,11 +463,7 @@ pub(crate) fn inspect_world(
             .selected_text(world.audio.reverb_preset.name_ru())
             .show_ui(ui, |ui| {
                 for preset in ReverbPreset::ALL {
-                    ui.selectable_value(
-                        &mut world.audio.reverb_preset,
-                        preset,
-                        preset.name_ru(),
-                    );
+                    ui.selectable_value(&mut world.audio.reverb_preset, preset, preset.name_ru());
                 }
             });
         if world.audio.reverb_preset != preset_before {
@@ -471,7 +502,6 @@ pub(crate) fn inspect_world(
     ui.small("свет/эмиттеры в «Иерархии».");
 }
 
-
 /// Правка гравитации Play (этап 22): главный тулбар, без undo (как огни).
 pub(crate) fn dirty_gravity_ui(ui: &mut egui::Ui, world: &mut World) {
     let mut g = world.physics_gravity;
@@ -488,7 +518,9 @@ pub(crate) fn inspect_camera(
     ci: usize,
     session: &mut EditorSession,
 ) {
-    let Some(c) = world.cameras.get(ci) else { return };
+    let Some(c) = world.cameras.get(ci) else {
+        return;
+    };
     let before = c.clone();
     let name = before.name.clone();
     // Поза в инспекторе — ЛОКАЛЬНАЯ (35c: камера — лист иерархии, правится
@@ -519,7 +551,14 @@ pub(crate) fn inspect_camera(
     ui.horizontal(|ui| {
         let viewed = world.view_camera == Some(before.id);
         if ui
-            .selectable_label(viewed, if viewed { "◉ Смотрю через камеру" } else { "👁 Смотреть через камеру" })
+            .selectable_label(
+                viewed,
+                if viewed {
+                    "◉ Смотрю через камеру"
+                } else {
+                    "👁 Смотреть через камеру"
+                },
+            )
             .on_hover_text("Вьюпорт рендерит из этой камеры (Edit-режим)")
             .clicked()
         {
@@ -537,24 +576,39 @@ pub(crate) fn inspect_camera(
                 .iter()
                 .find(|o| o.id == p)
                 .map(|o| o.name.clone())
-                .or_else(|| world.groups.iter().find(|g| g.id == p).map(|g| g.name.clone()))
+                .or_else(|| {
+                    world
+                        .groups
+                        .iter()
+                        .find(|g| g.id == p)
+                        .map(|g| g.name.clone())
+                })
                 .unwrap_or_else(|| format!("id {p}")),
         });
     let mut new_parent = before.parent;
     parent_combo.show_ui(ui, |ui| {
-        if ui.selectable_label(before.parent.is_none(), "Без родителя").clicked() {
+        if ui
+            .selectable_label(before.parent.is_none(), "Без родителя")
+            .clicked()
+        {
             new_parent = None;
         }
         for o in world.instances.iter() {
             if o.id == before.id {
                 continue;
             }
-            if ui.selectable_label(before.parent == Some(o.id), &o.name).clicked() {
+            if ui
+                .selectable_label(before.parent == Some(o.id), &o.name)
+                .clicked()
+            {
                 new_parent = Some(o.id);
             }
         }
         for g in world.groups.iter() {
-            if ui.selectable_label(before.parent == Some(g.id), &g.name).clicked() {
+            if ui
+                .selectable_label(before.parent == Some(g.id), &g.name)
+                .clicked()
+            {
                 new_parent = Some(g.id);
             }
         }
@@ -564,7 +618,10 @@ pub(crate) fn inspect_camera(
         return; // кадр с новой структурой — следующая перерисует поля
     }
     // Активная камера Play (35b) — эксклюзивно, немедленно.
-    if ui.checkbox(&mut active, "Активная в Play (Main Camera)").changed() {
+    if ui
+        .checkbox(&mut active, "Активная в Play (Main Camera)")
+        .changed()
+    {
         world.set_active_camera(if active { Some(ci) } else { None });
         return;
     }
@@ -649,7 +706,10 @@ pub(crate) fn inspect_camera(
                                 }
                                 crate::behavior_graph::BgValue::Vec3(arr) => {
                                     for c in arr {
-                                        ui.add_sized([64.0, 18.0], egui::DragValue::new(c).speed(0.05));
+                                        ui.add_sized(
+                                            [64.0, 18.0],
+                                            egui::DragValue::new(c).speed(0.05),
+                                        );
                                     }
                                 }
                                 crate::behavior_graph::BgValue::Bool(b) => {
@@ -711,7 +771,9 @@ pub(crate) fn inspect_camera(
         after.script_params = params;
     }
     let slot = EntitySlot::Camera(ci);
-    let Some(before_v) = world.get_entity(slot) else { return };
+    let Some(before_v) = world.get_entity(slot) else {
+        return;
+    };
     world.set_entity(slot, EntityValue::Camera(after.clone()));
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Camera(after));
@@ -768,7 +830,11 @@ pub(crate) fn multi_edit_of(
             t.rot_deg.z.to_radians(),
         );
         trs(
-            if t.move_pos { world_pos + t.delta } else { world_pos },
+            if t.move_pos {
+                world_pos + t.delta
+            } else {
+                world_pos
+            },
             if t.rot { rot_rad } else { rot },
             if t.rescale { t.scale } else { scale },
         )
@@ -806,7 +872,15 @@ pub(crate) fn multi_edit_of(
             let (p, r, _) = decompose_trs(c.transform);
             // У камеры нет масштаба.
             let mut after = c.clone();
-            after.transform = matrix(p, r, Vec3::ONE, &MultiTransform { rescale: false, ..*t });
+            after.transform = matrix(
+                p,
+                r,
+                Vec3::ONE,
+                &MultiTransform {
+                    rescale: false,
+                    ..*t
+                },
+            );
             Some((EntityValue::Camera(c.clone()), EntityValue::Camera(after)))
         }
         EntitySlot::Decal(i) => {
@@ -844,7 +918,10 @@ pub(crate) fn multi_edit_of(
             }
             let mut after = n.clone();
             after.local = Mat4::from_translation(n.local.w_axis.truncate() + t.delta);
-            Some((EntityValue::Particles(n.clone()), EntityValue::Particles(after)))
+            Some((
+                EntityValue::Particles(n.clone()),
+                EntityValue::Particles(after),
+            ))
         }
     }
 }
@@ -875,15 +952,19 @@ pub(crate) fn multi_edits_of(
         let Some((before, mut after)) = multi_edit_of(world, *slot, t) else {
             // Трансформ-правки нет (векторная сущность без переноса) —
             // но общие поля типа могут быть: свет без переноса.
-            if let (EntitySlot::Light(i), Some((color, intensity, radius))) =
-                (slot, common.light)
-            {
-                let Some(l) = world.lights.get(*i) else { continue };
+            if let (EntitySlot::Light(i), Some((color, intensity, radius))) = (slot, common.light) {
+                let Some(l) = world.lights.get(*i) else {
+                    continue;
+                };
                 let mut after = l.clone();
                 after.color = color;
                 after.intensity = intensity;
                 after.radius = radius;
-                edits.push((*slot, EntityValue::Light(l.clone()), EntityValue::Light(after)));
+                edits.push((
+                    *slot,
+                    EntityValue::Light(l.clone()),
+                    EntityValue::Light(after),
+                ));
             }
             continue;
         };
@@ -939,9 +1020,10 @@ pub(crate) fn inspect_multi(ui: &mut egui::Ui, world: &mut World, session: &mut 
     let all_lights = slots.iter().all(|s| matches!(s, EntitySlot::Light(_)));
     let mut common = MultiCommon::default();
     if all_objects {
-        let anchor = world
-            .instances
-            .get(match slots[0] { EntitySlot::Object(i) => i, _ => 0 });
+        let anchor = world.instances.get(match slots[0] {
+            EntitySlot::Object(i) => i,
+            _ => 0,
+        });
         if let Some(obj) = anchor {
             let mut mat = obj.instance.material;
             let mut transparent = obj.instance.transparent;
@@ -961,9 +1043,10 @@ pub(crate) fn inspect_multi(ui: &mut egui::Ui, world: &mut World, session: &mut 
             });
         }
     } else if all_lights {
-        let anchor = world
-            .lights
-            .get(match slots[0] { EntitySlot::Light(i) => i, _ => 0 });
+        let anchor = world.lights.get(match slots[0] {
+            EntitySlot::Light(i) => i,
+            _ => 0,
+        });
         if let Some(l) = anchor {
             let mut color = srgb_of(l.color);
             let mut intensity = l.intensity;
@@ -997,8 +1080,6 @@ pub(crate) fn inspect_multi(ui: &mut egui::Ui, world: &mut World, session: &mut 
 }
 
 // ─── Общая секция ноды и секции-панели (PM1, образец — Unigine Parameters) ──
-
-
 
 /// Название типа сущности по слоту — для общей секции «Параметров».
 pub(crate) fn type_label_of(slot: EntitySlot) -> &'static str {
@@ -1051,9 +1132,15 @@ pub(crate) fn drag_vec3_reset(
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
-        changed |= ui.add(egui::DragValue::new(&mut v.x).speed(speed)).changed();
-        changed |= ui.add(egui::DragValue::new(&mut v.y).speed(speed)).changed();
-        changed |= ui.add(egui::DragValue::new(&mut v.z).speed(speed)).changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut v.x).speed(speed))
+            .changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut v.y).speed(speed))
+            .changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut v.z).speed(speed))
+            .changed();
         if ui.small_button("⟳").on_hover_text("Сбросить").clicked() {
             *v = default;
             changed = true;
@@ -1086,8 +1173,11 @@ fn transform_clip_menu_ui(
         }
         ui.menu_button("Копировать ⋯", |ui| {
             if ui.button("Всё").clicked() {
-                session.transform_clipboard =
-                    Some(TransformClipboard { pos, rot_deg, scale });
+                session.transform_clipboard = Some(TransformClipboard {
+                    pos,
+                    rot_deg,
+                    scale,
+                });
                 ui.close();
             }
             if ui.button("Позицию").clicked() {
@@ -1115,9 +1205,15 @@ pub(crate) fn drag_vec3(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
-        changed |= ui.add(egui::DragValue::new(&mut v.x).speed(speed)).changed();
-        changed |= ui.add(egui::DragValue::new(&mut v.y).speed(speed)).changed();
-        changed |= ui.add(egui::DragValue::new(&mut v.z).speed(speed)).changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut v.x).speed(speed))
+            .changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut v.y).speed(speed))
+            .changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut v.z).speed(speed))
+            .changed();
     });
     changed
 }
@@ -1148,7 +1244,11 @@ pub(crate) fn light_rows(ui: &mut egui::Ui, light: &mut PointLight) -> bool {
     // в конвенции солнца (как панель «Освещение»).
     let mut spot_on = light.spot.is_some();
     if ui.checkbox(&mut spot_on, "Прожектор").changed() {
-        light.spot = if spot_on { Some(SpotParams::default()) } else { None };
+        light.spot = if spot_on {
+            Some(SpotParams::default())
+        } else {
+            None
+        };
         dirty = true;
     }
     if let Some(spot) = light.spot.as_mut() {
@@ -1333,7 +1433,9 @@ pub(crate) fn inspect_object(
     idx: usize,
     session: &mut EditorSession,
 ) {
-    let Some(obj) = world.instances.get(idx) else { return };
+    let Some(obj) = world.instances.get(idx) else {
+        return;
+    };
     // Выделенная поверхность (41d): вне диапазона меша — сброс на объект.
     let surface_count = world.meshes.asset(obj.instance.mesh).surface_count();
     if session
@@ -1413,13 +1515,23 @@ pub(crate) fn inspect_object(
     if world.material_instances.contains_key(&active_shader)
         && !object_graph_params_live(world, session, active_shader).is_empty()
     {
-        section_ui(ui, "obj_gsm_params", "Параметры инстанса", |ui| {
-            instance_params_section(ui, world, session, active_shader);
-        });
+        section_ui(
+            ui,
+            "obj_gsm_params",
+            "Параметры инстанса",
+            |ui| {
+                instance_params_section(ui, world, session, active_shader);
+            },
+        );
     }
-    section_ui(ui, "obj_script", "Скрипт и поведения", |ui| {
-        script_behaviors_section(ui, world, session, idx, &mut edits);
-    });
+    section_ui(
+        ui,
+        "obj_script",
+        "Скрипт и поведения",
+        |ui| {
+            script_behaviors_section(ui, world, session, idx, &mut edits);
+        },
+    );
     // Боевой слой (этап 45): теги скриптов/AI и стартовое здоровье.
     section_ui(ui, "obj_tags", "Теги и здоровье", |ui| {
         ui.horizontal(|ui| {
@@ -1479,7 +1591,9 @@ pub(crate) fn inspect_object_physics(
     idx: usize,
     session: &mut EditorSession,
 ) {
-    let Some(obj) = world.instances.get(idx) else { return };
+    let Some(obj) = world.instances.get(idx) else {
+        return;
+    };
     let mut edits = ObjectEdits::snapshot(obj, None);
     if !prefab_section(ui, world, session, idx) {
         return;
@@ -1492,7 +1606,12 @@ pub(crate) fn inspect_object_physics(
 
 /// Бейдж префаб-инстанса (14b) с кнопкой возврата ноды. false — нода
 /// возвращена, кадр инспектора завершён.
-fn prefab_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize) -> bool {
+fn prefab_section(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    idx: usize,
+) -> bool {
     let Some(link) = world.link_of(world.instances[idx].id) else {
         return true;
     };
@@ -1519,7 +1638,13 @@ fn prefab_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
 /// Общая секция ноды у объекта: имя (переименование прыгуна не страшно:
 /// анимация живёт по индексу), видимость (этап 24c: дубль глаза из
 /// «Иерархии», та же undo), тип и id.
-fn common_object_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
+fn common_object_section(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    idx: usize,
+    edits: &mut ObjectEdits,
+) {
     ui.horizontal(|ui| {
         ui.label("Имя");
         edits.dirty_name |= ui
@@ -1547,7 +1672,11 @@ fn common_object_section(ui: &mut egui::Ui, world: &mut World, session: &mut Edi
             session.push_entity_edit(world, slot, b, a);
         }
     }
-    type_id_rows_ui(ui, type_label_of(EntitySlot::Object(idx)), world.instances[idx].id);
+    type_id_rows_ui(
+        ui,
+        type_label_of(EntitySlot::Object(idx)),
+        world.instances[idx].id,
+    );
     ui.add_space(4.0);
 }
 
@@ -1570,13 +1699,17 @@ fn custom_value_widget_ui(
         crate::world::ParamKind::F32 => ui.add(egui::DragValue::new(value).speed(0.01)).changed(),
         crate::world::ParamKind::I32 => {
             let mut as_i32 = *value as i32;
-            let hit = ui.add(egui::DragValue::new(&mut as_i32).speed(0.2)).changed();
+            let hit = ui
+                .add(egui::DragValue::new(&mut as_i32).speed(0.2))
+                .changed();
             *value = as_i32 as f32;
             hit
         }
         crate::world::ParamKind::U32 => {
             let mut as_u32 = *value as u32;
-            let hit = ui.add(egui::DragValue::new(&mut as_u32).speed(0.2)).changed();
+            let hit = ui
+                .add(egui::DragValue::new(&mut as_u32).speed(0.2))
+                .changed();
             *value = as_u32 as f32;
             hit
         }
@@ -1616,7 +1749,10 @@ fn custom_value_rows_ui(
 
 /// PBR-строки материала-ассета .gmat (43): те же поля, что у inline-
 /// материала; правки едет в ассет (все пользователи обновляются).
-pub(crate) fn gmat_rows_ui(ui: &mut egui::Ui, m: &mut crate::graphon_material::GraphonMaterial) -> bool {
+pub(crate) fn gmat_rows_ui(
+    ui: &mut egui::Ui,
+    m: &mut crate::graphon_material::GraphonMaterial,
+) -> bool {
     let mut dirty = false;
     let mut albedo_srgb = srgb_of(glam::Vec3::new(m.albedo[0], m.albedo[1], m.albedo[2]));
     ui.horizontal(|ui| {
@@ -1633,7 +1769,9 @@ pub(crate) fn gmat_rows_ui(ui: &mut egui::Ui, m: &mut crate::graphon_material::G
     dirty |= drag_f32(ui, "Пропускание", &mut m.transmission, 0.01);
     dirty |= drag_f32(ui, "IOR", &mut m.ior, 0.01);
     dirty |= ui.checkbox(&mut m.checker, "Шахматка").changed();
-    dirty |= ui.checkbox(&mut m.transparent, "Прозрачный (стекло)").changed();
+    dirty |= ui
+        .checkbox(&mut m.transparent, "Прозрачный (стекло)")
+        .changed();
     dirty
 }
 
@@ -1741,7 +1879,11 @@ fn custom_params_section(ui: &mut egui::Ui, world: &mut World, session: &mut Edi
     let mut add_to: Option<bool> = None; // Some(true)=surface, Some(false)=material
     let mut remove: Option<(bool, usize)> = None;
     for (surface, list) in [(true, &mut working.surface), (false, &mut working.material)] {
-        let title = if surface { "Поверхности (Surface ID)" } else { "Материалы (Material ID)" };
+        let title = if surface {
+            "Поверхности (Surface ID)"
+        } else {
+            "Материалы (Material ID)"
+        };
         ui.small(title);
         let mut remove_local: Option<usize> = None;
         for (i, p) in list.iter_mut().enumerate() {
@@ -1755,12 +1897,20 @@ fn custom_params_section(ui: &mut egui::Ui, world: &mut World, session: &mut Edi
                     .selected_text(p.kind.as_str())
                     .width(52.0)
                     .show_ui(ui, |ui| {
-                        for k in [crate::world::ParamKind::F32, crate::world::ParamKind::I32, crate::world::ParamKind::U32] {
+                        for k in [
+                            crate::world::ParamKind::F32,
+                            crate::world::ParamKind::I32,
+                            crate::world::ParamKind::U32,
+                        ] {
                             ui.selectable_value(&mut p.kind, k, k.as_str());
                         }
                     });
                 ui.add(egui::DragValue::new(&mut p.default).speed(0.1));
-                if ui.small_button("✕").on_hover_text("Удалить параметр").clicked() {
+                if ui
+                    .small_button("✕")
+                    .on_hover_text("Удалить параметр")
+                    .clicked()
+                {
                     remove_local = Some(i);
                 }
             });
@@ -1774,7 +1924,11 @@ fn custom_params_section(ui: &mut egui::Ui, world: &mut World, session: &mut Edi
         ui.add_space(2.0);
     }
     if let Some(surface) = add_to {
-        let list = if surface { &mut working.surface } else { &mut working.material };
+        let list = if surface {
+            &mut working.surface
+        } else {
+            &mut working.material
+        };
         let n = list.len();
         list.push(crate::world::CustomParam {
             name: format!("param_{}", n + 1),
@@ -1783,7 +1937,11 @@ fn custom_params_section(ui: &mut egui::Ui, world: &mut World, session: &mut Edi
         });
     }
     if let Some((surface, i)) = remove {
-        let list = if surface { &mut working.surface } else { &mut working.material };
+        let list = if surface {
+            &mut working.surface
+        } else {
+            &mut working.material
+        };
         list.remove(i);
     }
     // Применение: отличие от мира — undo (ползунки/добавления сливаются).
@@ -1850,7 +2008,10 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 }
                 ui.small(override_desc);
                 if *overridden
-                    && ui.small_button("Снять").on_hover_text("Вернуть материал объекта").clicked()
+                    && ui
+                        .small_button("Снять")
+                        .on_hover_text("Вернуть материал объекта")
+                        .clicked()
                 {
                     session.assign_surface_shader(world, idx, si as u32, 0);
                 }
@@ -1873,7 +2034,11 @@ enum PickChange {
 fn project_asset_rels(kinds: &[crate::content_browser::AssetKind]) -> Vec<String> {
     use crate::content_browser::walk_files;
     let mut out = Vec::new();
-    walk_files(std::path::Path::new(crate::content_browser::ROOT), "", &mut out);
+    walk_files(
+        std::path::Path::new(crate::content_browser::ROOT),
+        "",
+        &mut out,
+    );
     let mut rels: Vec<String> = out
         .into_iter()
         .filter(|e| kinds.contains(&e.kind))
@@ -2008,8 +2173,7 @@ fn inline_texture_slot_ui(
                         // data-библиотека — если имя известно только там.
                         let is_data = world.textures.id_of(name).is_none()
                             && world.textures_data.id_of(name).is_some();
-                        let key = if name.starts_with("assets/")
-                            || name.starts_with("procedural:")
+                        let key = if name.starts_with("assets/") || name.starts_with("procedural:")
                         {
                             name.clone()
                         } else {
@@ -2054,7 +2218,13 @@ fn material_pbr_rows_ui(
 /// Материал: albedo через sRGB-пикер (в мире — линейный), остальное —
 /// числовые поля; статус назначенного шейдер-графа (SG5). Заголовок-секция
 /// рисует вызывающий.
-fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
+fn material_section(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    idx: usize,
+    edits: &mut ObjectEdits,
+) {
     // Поверхность выбрана (41d): PBR-строки и статус графа правят её
     // оверрайд; текстура поверхности пока наследуется от объекта.
     if let Some((si, mut sm)) = edits.surface.clone() {
@@ -2074,7 +2244,12 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 ui.horizontal(|ui| {
                     ui.label("Материал:");
                     let materials = [crate::content_browser::AssetKind::Material];
-                    match asset_pick_ui(ui, egui::Id::new(("surf_mat_pick", si)), &materials, Some(&rel)) {
+                    match asset_pick_ui(
+                        ui,
+                        egui::Id::new(("surf_mat_pick", si)),
+                        &materials,
+                        Some(&rel),
+                    ) {
                         PickChange::Assign(p) => match world.load_material_asset(&p) {
                             Ok(uid) => {
                                 session.assign_surface_material(world, idx, si, uid);
@@ -2153,7 +2328,11 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                         .unwrap_or("<не в реестре>")
                         .to_string();
                     ui.label(path);
-                    if ui.small_button("Снять").on_hover_text("Вернуть материал объекта").clicked() {
+                    if ui
+                        .small_button("Снять")
+                        .on_hover_text("Вернуть материал объекта")
+                        .clicked()
+                    {
                         session.assign_surface_shader(world, idx, si, 0);
                         removed = true;
                     }
@@ -2170,8 +2349,12 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 .clone()
                 .map(|(_, m)| m)
                 .unwrap_or_default();
-            let dirty =
-                custom_value_rows_ui(ui, &world.custom_params.surface, &mut values, &BTreeMap::new());
+            let dirty = custom_value_rows_ui(
+                ui,
+                &world.custom_params.surface,
+                &mut values,
+                &BTreeMap::new(),
+            );
             if dirty || ui.small_button("Сбросить параметры").clicked() {
                 edits.surface_params = Some((si, values));
                 edits.dirty_surface_params = true;
@@ -2280,8 +2463,12 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.add_space(4.0);
             ui.label(egui::RichText::new("Параметры материала").weak());
             let mut values = edits.material_params.clone();
-            if custom_value_rows_ui(ui, &world.custom_params.material, &mut values, &asset_fallback)
-            {
+            if custom_value_rows_ui(
+                ui,
+                &world.custom_params.material,
+                &mut values,
+                &asset_fallback,
+            ) {
                 edits.material_params = values;
                 edits.dirty_material_params = true;
             }
@@ -2298,7 +2485,9 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
     ui.horizontal(|ui| {
         ui.label("Материал:");
         let materials = [crate::content_browser::AssetKind::Material];
-        if let PickChange::Assign(p) = asset_pick_ui(ui, egui::Id::new("obj_mat_pick"), &materials, None) {
+        if let PickChange::Assign(p) =
+            asset_pick_ui(ui, egui::Id::new("obj_mat_pick"), &materials, None)
+        {
             match world.load_material_asset(&p) {
                 Ok(uid) => {
                     session.assign_material(world, idx, uid);
@@ -2359,7 +2548,12 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         ui.add_space(4.0);
         ui.label(egui::RichText::new("Параметры материала").weak());
         let mut values = edits.material_params.clone();
-        if custom_value_rows_ui(ui, &world.custom_params.material, &mut values, &BTreeMap::new()) {
+        if custom_value_rows_ui(
+            ui,
+            &world.custom_params.material,
+            &mut values,
+            &BTreeMap::new(),
+        ) {
             edits.material_params = values;
             edits.dirty_material_params = true;
         }
@@ -2383,7 +2577,12 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         } else {
             world.assets.path_of(edits.mat.shader).map(str::to_string)
         };
-        match asset_pick_ui(ui, egui::Id::new("obj_shader_pick"), &shaders, current.as_deref()) {
+        match asset_pick_ui(
+            ui,
+            egui::Id::new("obj_shader_pick"),
+            &shaders,
+            current.as_deref(),
+        ) {
             PickChange::Assign(rel) => match world.load_shader_any(&rel) {
                 Ok(uid) => {
                     session.assign_shader(world, idx, uid);
@@ -2435,13 +2634,21 @@ fn material_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                     .unwrap_or("<битая цепочка>");
                 ui.label(format!("[инстанс → {root}]"))
                     .on_hover_text("Материал-инстанс: оверрайды поверх цепочки .gsm");
-                if ui.small_button("Инстанс").on_hover_text("Открыть в панели графа (таблица оверрайдов)").clicked() {
+                if ui
+                    .small_button("Инстанс")
+                    .on_hover_text("Открыть в панели графа (таблица оверрайдов)")
+                    .clicked()
+                {
                     if let Some(rel) = world.material_instance_paths.get(&edits.mat.shader) {
                         session.shader_editing = Some(rel.clone());
                         session.shader_editor_open = true;
                     }
                 }
-                if ui.small_button("Граф").on_hover_text("Открыть родительский .gsg").clicked() {
+                if ui
+                    .small_button("Граф")
+                    .on_hover_text("Открыть родительский .gsg")
+                    .clicked()
+                {
                     session.shader_editing = Some(inst.parent.path.clone());
                     session.shader_editor_open = true;
                 }
@@ -2531,7 +2738,9 @@ fn sg_params_section(
     }
     // Фолбэк строки: у инстанса — мердж цепочки (SG17b), у обычного графа —
     // дефолты (пустая карта).
-    let fallbacks = world.effective_material(shader, &std::collections::BTreeMap::new()).1;
+    let fallbacks = world
+        .effective_material(shader, &std::collections::BTreeMap::new())
+        .1;
     let tex_names: Vec<String> = (0..world.textures.len() as u32)
         .map(|l| world.textures.name_of(l).to_string())
         .collect();
@@ -2583,8 +2792,12 @@ fn instance_params_section(
     shader: u64,
 ) {
     use graphon_render::shader_graph::SgParamValue;
-    let Some(mut inst) = world.material_instances.get(&shader).cloned() else { return };
-    let Some(rel) = world.material_instance_paths.get(&shader).cloned() else { return };
+    let Some(mut inst) = world.material_instances.get(&shader).cloned() else {
+        return;
+    };
+    let Some(rel) = world.material_instance_paths.get(&shader).cloned() else {
+        return;
+    };
     let resolved = world.resolve_material(shader);
     // Живая правка родительского графа (SG22h): открыт в панели — новые
     // параметры видны в таблице инстанса до сохранения.
@@ -2725,7 +2938,13 @@ fn instance_params_section(
 
 /// Визуальный скрипт (23b) и поведения (этап 23) в одной секции:
 /// статус/снятие/открытие графа + список поведений с добавлением/удалением.
-fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize, edits: &mut ObjectEdits) {
+fn script_behaviors_section(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    idx: usize,
+    edits: &mut ObjectEdits,
+) {
     ui.horizontal(|ui| {
         ui.label("Скрипт:");
         match world.instances.get(idx).and_then(|o| o.behavior_graph) {
@@ -2760,11 +2979,7 @@ fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut 
                 ui.label(egui::RichText::new("Параметры скрипта").weak());
                 let mut dirty = false;
                 for v in &g.vars {
-                    let current = edits
-                        .script_params
-                        .get(&v.name)
-                        .copied()
-                        .unwrap_or(v.value);
+                    let current = edits.script_params.get(&v.name).copied().unwrap_or(v.value);
                     let mut value = current;
                     ui.horizontal(|ui| {
                         ui.label(&v.name);
@@ -2801,7 +3016,6 @@ fn script_behaviors_section(ui: &mut egui::Ui, world: &mut World, session: &mut 
         }
     }
     ui.add_space(4.0);
-
 }
 
 /// Строки физики (общие для вкладки «Физика» и мультиселекта PM5):
@@ -2823,11 +3037,13 @@ fn physics_rows_ui(
                     (BodyKind::Kinematic, "kinematic"),
                 ];
                 let body_combo = egui::ComboBox::from_id_salt("phys_body")
-                    .selected_text(kinds
-                        .iter()
-                        .find(|(k, _)| *k == params.kind)
-                        .map(|(_, t)| *t)
-                        .unwrap_or("?"))
+                    .selected_text(
+                        kinds
+                            .iter()
+                            .find(|(k, _)| *k == params.kind)
+                            .map(|(_, t)| *t)
+                            .unwrap_or("?"),
+                    )
                     .show_ui(ui, |ui| {
                         for (k, t) in kinds {
                             ui.selectable_value(&mut params.kind, k, t);
@@ -2843,11 +3059,13 @@ fn physics_rows_ui(
                     (ColliderKind::Capsule, "capsule"),
                 ];
                 let shape_combo = egui::ComboBox::from_id_salt("phys_collider")
-                    .selected_text(shapes
-                        .iter()
-                        .find(|(k, _)| *k == params.collider)
-                        .map(|(_, t)| *t)
-                        .unwrap_or("?"))
+                    .selected_text(
+                        shapes
+                            .iter()
+                            .find(|(k, _)| *k == params.collider)
+                            .map(|(_, t)| *t)
+                            .unwrap_or("?"),
+                    )
                     .show_ui(ui, |ui| {
                         for (k, t) in shapes {
                             ui.selectable_value(&mut params.collider, k, t);
@@ -2943,12 +3161,15 @@ mod sg22h_live_params {
         let mut session = crate::editor::test_session();
         session.shader_panel.loaded = Some(rel.to_string());
         // Рабочая копия: +1 параметр, ещё не сохранён.
-        session.shader_panel.params.push(graphon_render::shader_graph::SgParam {
-            name: "живой".into(),
-            default: graphon_render::shader_graph::SgParamValue::Scalar(0.5),
-            is_static: false,
-            range: None,
-        });
+        session
+            .shader_panel
+            .params
+            .push(graphon_render::shader_graph::SgParam {
+                name: "живой".into(),
+                default: graphon_render::shader_graph::SgParamValue::Scalar(0.5),
+                is_static: false,
+                range: None,
+            });
 
         // Тот же граф: живой список (2 параметра).
         let live = object_graph_params_live(&world, &session, uid);

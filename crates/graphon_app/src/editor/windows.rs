@@ -16,14 +16,7 @@ pub(crate) fn undock_pin_ui(
     docked: &mut bool,
 ) {
     if let Some(rect) = rect {
-        if pin_overlay_ui(
-            ctx,
-            id,
-            rect,
-            true,
-            &format!("Открепить «{name}»"),
-            off_x,
-        ) {
+        if pin_overlay_ui(ctx, id, rect, true, &format!("Открепить «{name}»"), off_x) {
             *docked = false;
         }
     }
@@ -111,7 +104,11 @@ pub(crate) fn floating_window_ui(
     body: impl FnOnce(&mut egui::Ui),
 ) -> FloatOutcome {
     if !(open && !docked) {
-        return FloatOutcome { shown: None, open, pin_dock_clicked: false };
+        return FloatOutcome {
+            shown: None,
+            open,
+            pin_dock_clicked: false,
+        };
     }
     let (saved_pos, saved_size) = match saved_rect {
         Some([x, y, w, h]) if w > 1.0 && h > 1.0 => (Some([x, y]), Some([w, h])),
@@ -133,12 +130,23 @@ pub(crate) fn floating_window_ui(
     let mut pin_dock_clicked = false;
     if let Some(rect) = shown {
         if let Some((pin_id, pin_tooltip)) = cfg.pin {
-            if pin_overlay_ui(ui, pin_id, rect, false, pin_tooltip, crate::theme::PIN_OVERLAY_OFFSET) {
+            if pin_overlay_ui(
+                ui,
+                pin_id,
+                rect,
+                false,
+                pin_tooltip,
+                crate::theme::PIN_OVERLAY_OFFSET,
+            ) {
                 pin_dock_clicked = true;
             }
         }
     }
-    FloatOutcome { shown, open: shown_open, pin_dock_clicked }
+    FloatOutcome {
+        shown,
+        open: shown_open,
+        pin_dock_clicked,
+    }
 }
 
 const MAIN_SPEC: DockSpec = DockSpec {
@@ -154,17 +162,31 @@ const MAIN_SPEC: DockSpec = DockSpec {
 };
 
 /// «GraphonEngine» (главное окно): левый док или плавающее окно.
-pub(crate) fn main_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    docked_window_ui(&MAIN_SPEC, ui, session.main_open, session.main_docked, |ui| {
-        main_body_ui(ui, world, session)
-    })
+pub(crate) fn main_docked_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) -> Option<egui::Rect> {
+    docked_window_ui(
+        &MAIN_SPEC,
+        ui,
+        session.main_open,
+        session.main_docked,
+        |ui| main_body_ui(ui, world, session),
+    )
 }
 
 pub(crate) fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let saved = session.float_rect_of(WIN_MAIN);
-    let out = floating_window_ui(&MAIN_SPEC, ui, session.main_open, session.main_docked, WIN_MAIN, saved, |ui| {
-        main_body_ui(ui, world, session)
-    });
+    let out = floating_window_ui(
+        &MAIN_SPEC,
+        ui,
+        session.main_open,
+        session.main_docked,
+        WIN_MAIN,
+        saved,
+        |ui| main_body_ui(ui, world, session),
+    );
     if let Some(rect) = out.shown {
         session.capture_float_rect(WIN_MAIN, rect);
     }
@@ -175,7 +197,6 @@ pub(crate) fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut 
 }
 
 // ─── Контекст-меню вьюпорта (этап 30d) ───────────────────────────────────
-
 
 pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     ui.label(format!("Сцена: «{}»", world.scene_name));
@@ -189,10 +210,7 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
     // после M1), сохранение/загрузка теми же кнопками.
     ui.horizontal(|ui| {
         ui.label("Файл");
-        ui.add(
-            egui::TextEdit::singleline(&mut session.scene_path)
-                .desired_width(150.0),
-        );
+        ui.add(egui::TextEdit::singleline(&mut session.scene_path).desired_width(150.0));
     });
     ui.horizontal(|ui| {
         if ui.button("💾 Сохранить (Ctrl+S)").clicked() {
@@ -201,7 +219,11 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         if ui.button("📂 Открыть (Ctrl+O)").clicked() {
             session.load_scene(world);
         }
-        if ui.button("…").on_hover_text("Файловый диалог выбора сцены").clicked() {
+        if ui
+            .button("…")
+            .on_hover_text("Файловый диалог выбора сцены")
+            .clicked()
+        {
             session.browse_and_load_scene(world);
         }
     });
@@ -228,10 +250,7 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         ui.label("Шаг");
         for step in [0.25, 0.5, 1.0, 2.0, 5.0] {
             if ui
-                .selectable_label(
-                    (session.grid_step - step).abs() < 1e-4,
-                    format!("{step}"),
-                )
+                .selectable_label((session.grid_step - step).abs() < 1e-4, format!("{step}"))
                 .clicked()
             {
                 session.grid_step = step;
@@ -240,10 +259,10 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         ui.separator();
         // Значки сущностей (этап 26) и их подписи имён.
         ui.checkbox(&mut session.show_icons, "Значки");
-        ui.add_enabled(session.show_icons, egui::Checkbox::new(
-            &mut session.show_icon_labels,
-            "Имена",
-        ));
+        ui.add_enabled(
+            session.show_icons,
+            egui::Checkbox::new(&mut session.show_icon_labels, "Имена"),
+        );
     });
     ui.separator();
 
@@ -329,10 +348,7 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         ui.horizontal(|ui| {
             let up = ui.add_enabled(i > 0, egui::Button::new("▲")).clicked();
             let down = ui
-                .add_enabled(
-                    i + 1 < world.post_graph_uids.len(),
-                    egui::Button::new("▼"),
-                )
+                .add_enabled(i + 1 < world.post_graph_uids.len(), egui::Button::new("▼"))
                 .clicked();
             if ui.button("✕").clicked() {
                 let mut c = world.post_graph_uids.clone();
@@ -439,14 +455,17 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         p.x,
         p.y,
         p.z,
-        if world.free_cam { " · свободная" } else { " · орбита" }
+        if world.free_cam {
+            " · свободная"
+        } else {
+            " · орбита"
+        }
     ));
 
     ui.separator();
     ui.small("ЛКМ — камера/выбор, WASD — полёт, F1 — панель");
     ui.small("Tab/Shift+Tab — режим, B — группа, H — таблица");
 }
-
 
 /// «История» (undo/redo): левый док или плавающее окно.
 const HISTORY_SPEC: DockSpec = DockSpec {
@@ -461,17 +480,31 @@ const HISTORY_SPEC: DockSpec = DockSpec {
     pin: Some(("pin_history", "Прикрепить «Историю» (левый док)")),
 };
 
-pub(crate) fn history_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    docked_window_ui(&HISTORY_SPEC, ui, session.history_open, session.history_docked, |ui| {
-        history_body_ui(ui, world, session)
-    })
+pub(crate) fn history_docked_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) -> Option<egui::Rect> {
+    docked_window_ui(
+        &HISTORY_SPEC,
+        ui,
+        session.history_open,
+        session.history_docked,
+        |ui| history_body_ui(ui, world, session),
+    )
 }
 
 pub(crate) fn history_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let saved = session.float_rect_of(WIN_HISTORY);
-    let out = floating_window_ui(&HISTORY_SPEC, ui, session.history_open, session.history_docked, WIN_HISTORY, saved, |ui| {
-        history_body_ui(ui, world, session)
-    });
+    let out = floating_window_ui(
+        &HISTORY_SPEC,
+        ui,
+        session.history_open,
+        session.history_docked,
+        WIN_HISTORY,
+        saved,
+        |ui| history_body_ui(ui, world, session),
+    );
     if let Some(rect) = out.shown {
         session.capture_float_rect(WIN_HISTORY, rect);
     }
@@ -524,17 +557,31 @@ const ANIM_SPEC: DockSpec = DockSpec {
     pin: Some(("pin_anim", "Прикрепить «Анимацию» (правый док)")),
 };
 
-pub(crate) fn anim_docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    docked_window_ui(&ANIM_SPEC, ui, session.anim_open, session.anim_docked, |ui| {
-        anim_body_ui(ui, world, session)
-    })
+pub(crate) fn anim_docked_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) -> Option<egui::Rect> {
+    docked_window_ui(
+        &ANIM_SPEC,
+        ui,
+        session.anim_open,
+        session.anim_docked,
+        |ui| anim_body_ui(ui, world, session),
+    )
 }
 
 pub(crate) fn anim_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let saved = session.float_rect_of(WIN_ANIM);
-    let out = floating_window_ui(&ANIM_SPEC, ui, session.anim_open, session.anim_docked, WIN_ANIM, saved, |ui| {
-        anim_body_ui(ui, world, session)
-    });
+    let out = floating_window_ui(
+        &ANIM_SPEC,
+        ui,
+        session.anim_open,
+        session.anim_docked,
+        WIN_ANIM,
+        saved,
+        |ui| anim_body_ui(ui, world, session),
+    );
     if let Some(rect) = out.shown {
         session.capture_float_rect(WIN_ANIM, rect);
     }
@@ -565,11 +612,17 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             session.anim_object = Some(*idx);
         }
     }
-    let Some(obj) = session.anim_object else { return };
-    let Some((_, mesh)) = skinned.iter().find(|(i, _)| *i == obj) else { return };
+    let Some(obj) = session.anim_object else {
+        return;
+    };
+    let Some((_, mesh)) = skinned.iter().find(|(i, _)| *i == obj) else {
+        return;
+    };
     // Копия данных скинового ассета до мутабельных вызовов:
     // skin держит immutable-заём мира, кнопки — mutable.
-    let Some(skin) = world.meshes.skin_of(*mesh) else { return };
+    let Some(skin) = world.meshes.skin_of(*mesh) else {
+        return;
+    };
     let skeleton_info = format!(
         "Скелет «{}»: {} джойнтов",
         skin.skeleton.name,
@@ -592,7 +645,10 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 s.samples
                     .iter()
                     .map(|smp| {
-                        skin.clips.get(smp.clip).map(|c| c.name.clone()).unwrap_or_default()
+                        skin.clips
+                            .get(smp.clip)
+                            .map(|c| c.name.clone())
+                            .unwrap_or_default()
                     })
                     .collect(),
                 s.samples.iter().map(|smp| smp.values).collect(),
@@ -602,9 +658,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         .collect();
     ui.separator();
     ui.label(skeleton_info);
-    ui.add(
-        egui::Slider::new(&mut session.anim_fade, 0.0..=2.0).text("фейд, с"),
-    );
+    ui.add(egui::Slider::new(&mut session.anim_fade, 0.0..=2.0).text("фейд, с"));
     ui.separator();
     ui.label("Клипы");
     for (ci, (name, duration)) in clips_info.iter().enumerate() {
@@ -667,10 +721,24 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                     let painter = ui.painter_at(rect);
                     painter.rect_filled(rect, 3.0, egui::Color32::from_gray(26));
                     let norm = |p: [f32; 2]| -> egui::Pos2 {
-                        let (a0, a1) = (ranges.first().copied().unwrap_or((0.0, 1.0)), ranges.get(1).copied().unwrap_or((0.0, 0.0)));
-                        let nx = if a0.1 > a0.0 { (p[0] - a0.0) / (a0.1 - a0.0) } else { 0.0 };
-                        let ny = if a1.1 > a1.0 { (p[1] - a1.0) / (a1.1 - a1.0) } else { 0.5 };
-                        egui::pos2(rect.left() + 8.0 + nx * (rect.width() - 16.0), rect.bottom() - 8.0 - ny * (rect.height() - 16.0))
+                        let (a0, a1) = (
+                            ranges.first().copied().unwrap_or((0.0, 1.0)),
+                            ranges.get(1).copied().unwrap_or((0.0, 0.0)),
+                        );
+                        let nx = if a0.1 > a0.0 {
+                            (p[0] - a0.0) / (a0.1 - a0.0)
+                        } else {
+                            0.0
+                        };
+                        let ny = if a1.1 > a1.0 {
+                            (p[1] - a1.0) / (a1.1 - a1.0)
+                        } else {
+                            0.5
+                        };
+                        egui::pos2(
+                            rect.left() + 8.0 + nx * (rect.width() - 16.0),
+                            rect.bottom() - 8.0 - ny * (rect.height() - 16.0),
+                        )
                     };
                     let weights = playing
                         .iter()
@@ -678,7 +746,11 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                         .map(|(_, _, w)| w.clone());
                     for (i, p) in values.iter().enumerate() {
                         let at = norm(*p);
-                        let w = weights.as_ref().and_then(|w| w.get(i)).copied().unwrap_or(0.0);
+                        let w = weights
+                            .as_ref()
+                            .and_then(|w| w.get(i))
+                            .copied()
+                            .unwrap_or(0.0);
                         let r = 3.0 + w * 4.0;
                         let color = if w > 1e-3 {
                             egui::Color32::from_rgb(120, 200, 255)
@@ -699,8 +771,14 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                     // Текущая точка параметров.
                     let cur = norm([params[0], if *auto { auto_speed } else { params[1] }]);
                     let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 200, 80));
-                    painter.line_segment([cur - egui::vec2(6.0, 0.0), cur + egui::vec2(6.0, 0.0)], stroke);
-                    painter.line_segment([cur - egui::vec2(0.0, 6.0), cur + egui::vec2(0.0, 6.0)], stroke);
+                    painter.line_segment(
+                        [cur - egui::vec2(6.0, 0.0), cur + egui::vec2(6.0, 0.0)],
+                        stroke,
+                    );
+                    painter.line_segment(
+                        [cur - egui::vec2(0.0, 6.0), cur + egui::vec2(0.0, 6.0)],
+                        stroke,
+                    );
                 },
             );
         }
@@ -733,7 +811,9 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                     .collect::<Vec<_>>(),
             )
         });
-        let Some((weight, mode, active)) = snapshot else { break };
+        let Some((weight, mode, active)) = snapshot else {
+            break;
+        };
         use graphon_render::anim::LayerMode;
         let mode_label = |m: LayerMode| match m {
             LayerMode::Overwrite => "перезапись",
@@ -744,7 +824,10 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             |ui| {
                 ui.horizontal(|ui| {
                     let mut w = weight;
-                    if ui.add(egui::Slider::new(&mut w, 0.0..=1.0).text("вес")).changed() {
+                    if ui
+                        .add(egui::Slider::new(&mut w, 0.0..=1.0).text("вес"))
+                        .changed()
+                    {
                         if let Some(l) = world.anim_layer_mut(obj, li) {
                             l.weight = w;
                         }
@@ -762,7 +845,8 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                             l.mode = m;
                         }
                     }
-                    if li > 0 && ui.button("✕").on_hover_text("Удалить слой").clicked() {
+                    if li > 0 && ui.button("✕").on_hover_text("Удалить слой").clicked()
+                    {
                         world.remove_anim_layer(obj, li);
                     }
                 });
@@ -771,8 +855,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 }
                 for (clip, weight, time, speed) in active {
                     ui.horizontal(|ui| {
-                        let name =
-                            clips_info.get(clip).map(|(n, _)| n.as_str()).unwrap_or("?");
+                        let name = clips_info.get(clip).map(|(n, _)| n.as_str()).unwrap_or("?");
                         ui.monospace(format!("{name}: вес {weight:.2}, t {time:.2} с"));
                         let mut s = speed;
                         if ui
@@ -783,7 +866,11 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                                 l.controller.set_speed(clip, s);
                             }
                         }
-                        if ui.button("■").on_hover_text("Погасить на этом слое").clicked() {
+                        if ui
+                            .button("■")
+                            .on_hover_text("Погасить на этом слое")
+                            .clicked()
+                        {
                             if let Some(l) = world.anim_layer_mut(obj, li) {
                                 l.controller.stop(clip, session.anim_fade);
                             }
@@ -798,7 +885,11 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                             .range(0..=clips_info.len().saturating_sub(1))
                             .prefix("#"),
                     );
-                    if ui.button("▶").on_hover_text("Играть на этом слое").clicked() {
+                    if ui
+                        .button("▶")
+                        .on_hover_text("Играть на этом слое")
+                        .clicked()
+                    {
                         world.play_clip_on(obj, li, pick, session.anim_fade);
                     }
                 });
@@ -807,34 +898,42 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
     }
 
     // ── Таймлайн верхнего клипа базы: playhead + метки событий ──
-    let timeline = world.anim_layers(obj).and_then(|ls| ls.first()).and_then(|l| {
-        let top = l.controller.active_clips().last()?;
-        let skin = world.meshes.skin_of(*mesh)?;
-        let clip = skin.clips.get(top.clip)?;
-        Some((
-            clip.name.clone(),
-            top.time,
-            clip.duration,
-            clip.events.iter().map(|e| e.t).collect::<Vec<_>>(),
-        ))
-    });
+    let timeline = world
+        .anim_layers(obj)
+        .and_then(|ls| ls.first())
+        .and_then(|l| {
+            let top = l.controller.active_clips().last()?;
+            let skin = world.meshes.skin_of(*mesh)?;
+            let clip = skin.clips.get(top.clip)?;
+            Some((
+                clip.name.clone(),
+                top.time,
+                clip.duration,
+                clip.events.iter().map(|e| e.t).collect::<Vec<_>>(),
+            ))
+        });
     if let Some((name, time, duration, events)) = timeline {
         ui.separator();
         ui.label(format!("Таймлайн: {name}"));
-        let (rect, _) = ui
-            .allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 3.0, egui::Color32::from_rgb(24, 32, 44));
-        let at = |t: f32| {
-            rect.left() + rect.width() * (t / duration.max(1e-6)).clamp(0.0, 1.0)
-        };
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 3.0, egui::Color32::from_rgb(24, 32, 44));
+        let at = |t: f32| rect.left() + rect.width() * (t / duration.max(1e-6)).clamp(0.0, 1.0);
         for t in &events {
             ui.painter().line_segment(
-                [egui::pos2(at(*t), rect.top() + 2.0), egui::pos2(at(*t), rect.bottom() - 2.0)],
+                [
+                    egui::pos2(at(*t), rect.top() + 2.0),
+                    egui::pos2(at(*t), rect.bottom() - 2.0),
+                ],
                 egui::Stroke::new(2.0, egui::Color32::from_rgb(240, 200, 80)),
             );
         }
         ui.painter().line_segment(
-            [egui::pos2(at(time), rect.top()), egui::pos2(at(time), rect.bottom())],
+            [
+                egui::pos2(at(time), rect.top()),
+                egui::pos2(at(time), rect.bottom()),
+            ],
             egui::Stroke::new(2.0, egui::Color32::from_rgb(120, 190, 255)),
         );
     }
@@ -855,7 +954,10 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         }
     });
     let clip_names: Vec<String> = clips_info.iter().map(|(n, _)| n.clone()).collect();
-    let mut chosen = session.anim_events_clip.unwrap_or(0).min(clip_names.len().saturating_sub(1));
+    let mut chosen = session
+        .anim_events_clip
+        .unwrap_or(0)
+        .min(clip_names.len().saturating_sub(1));
     egui::ComboBox::from_id_salt("anim_events_clip")
         .selected_text(clip_names.get(chosen).map(String::as_str).unwrap_or("?"))
         .show_ui(ui, |ui| {
@@ -926,9 +1028,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
     }
 }
 
-
 // ─── История правок и структурные действия (этап 5) ─────────────────────
-
 
 /// Столбик иконок справа (под иконкой «Иерархии»): показ/скрытие плавающих
 /// окон и док-панелей. Area — после всех панелей, поверх.
@@ -951,7 +1051,10 @@ pub(crate) fn load_report_ui(ctx: &egui::Context, session: &mut EditorSession) {
             body.push_str(&format!("\n… и ещё {}", session.load_warnings.len() - 8));
         }
         (
-            format!("Сцена загружена с предупреждениями ({})", session.load_warnings.len()),
+            format!(
+                "Сцена загружена с предупреждениями ({})",
+                session.load_warnings.len()
+            ),
             body,
             false,
         )
@@ -972,15 +1075,20 @@ pub(crate) fn load_report_ui(ctx: &egui::Context, session: &mut EditorSession) {
             } else {
                 egui::Color32::from_rgb(0xff, 0xd2, 0x66)
             };
-            ui.colored_label(color, if is_error {
-                "Мир заменён встроенной демо-сценой."
-            } else {
-                "Сцена загружена, часть ссылок/нод деградировала:"
-            });
+            ui.colored_label(
+                color,
+                if is_error {
+                    "Мир заменён встроенной демо-сценой."
+                } else {
+                    "Сцена загружена, часть ссылок/нод деградировала:"
+                },
+            );
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&body).monospace()));
-            });
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&body).monospace()));
+                });
             ui.add_space(8.0);
             ui.vertical_centered_justified(|ui| {
                 if ui.button("ОК").clicked() {
@@ -1011,9 +1119,11 @@ pub(crate) fn shader_report_ui(ctx: &egui::Context, session: &mut EditorSession)
         .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
         .show(ctx, |ui| {
             ui.set_max_width(520.0);
-            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&body).monospace()));
-            });
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&body).monospace()));
+                });
             ui.add_space(8.0);
             ui.vertical_centered_justified(|ui| {
                 if ui.button("ОК").clicked() {
@@ -1026,19 +1136,39 @@ pub(crate) fn shader_report_ui(ctx: &egui::Context, session: &mut EditorSession)
     }
 }
 
-
 /// Пиктограмма «Конвейер»: три ноды-прямоугольника со связями.
 fn paint_render_graph_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     let c = crate::theme::ACCENT;
     let s = rect.size();
-    let a = egui::Rect::from_min_size(rect.min + egui::vec2(s.x * 0.10, s.y * 0.14), egui::vec2(s.x * 0.32, s.y * 0.24));
-    let b = egui::Rect::from_min_size(rect.min + egui::vec2(s.x * 0.10, s.y * 0.60), egui::vec2(s.x * 0.32, s.y * 0.24));
-    let k = egui::Rect::from_min_size(rect.min + egui::vec2(s.x * 0.60, s.y * 0.38), egui::vec2(s.x * 0.30, s.y * 0.24));
+    let a = egui::Rect::from_min_size(
+        rect.min + egui::vec2(s.x * 0.10, s.y * 0.14),
+        egui::vec2(s.x * 0.32, s.y * 0.24),
+    );
+    let b = egui::Rect::from_min_size(
+        rect.min + egui::vec2(s.x * 0.10, s.y * 0.60),
+        egui::vec2(s.x * 0.32, s.y * 0.24),
+    );
+    let k = egui::Rect::from_min_size(
+        rect.min + egui::vec2(s.x * 0.60, s.y * 0.38),
+        egui::vec2(s.x * 0.30, s.y * 0.24),
+    );
     for r in [a, b, k] {
         painter.rect_stroke(r, 2.0, egui::Stroke::new(1.4, c), egui::StrokeKind::Inside);
     }
-    painter.line_segment([a.right_center(), k.left_center() - egui::vec2(0.0, s.y * 0.06)], egui::Stroke::new(1.2, c));
-    painter.line_segment([b.right_center(), k.left_center() + egui::vec2(0.0, s.y * 0.06)], egui::Stroke::new(1.2, c));
+    painter.line_segment(
+        [
+            a.right_center(),
+            k.left_center() - egui::vec2(0.0, s.y * 0.06),
+        ],
+        egui::Stroke::new(1.2, c),
+    );
+    painter.line_segment(
+        [
+            b.right_center(),
+            k.left_center() + egui::vec2(0.0, s.y * 0.06),
+        ],
+        egui::Stroke::new(1.2, c),
+    );
 }
 
 pub(crate) fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
@@ -1046,18 +1176,16 @@ pub(crate) fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession
         .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 36.0))
         .show(ctx, |ui| {
             let toggle = |ui: &mut egui::Ui,
-                              open: bool,
-                              tooltip: &str,
-                              paint: &dyn Fn(&egui::Painter, egui::Rect, bool)|
+                          open: bool,
+                          tooltip: &str,
+                          paint: &dyn Fn(&egui::Painter, egui::Rect, bool)|
              -> bool {
-                let (rect, resp) =
-                    ui.allocate_exact_size(
-                        egui::vec2(crate::theme::ICON_SIZE, crate::theme::ICON_SIZE),
-                        egui::Sense::click(),
-                    );
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(crate::theme::ICON_SIZE, crate::theme::ICON_SIZE),
+                    egui::Sense::click(),
+                );
                 if resp.hovered() {
-                    ui.painter()
-                        .rect_filled(rect, 4.0, WINDOW_TOGGLE_HOVER);
+                    ui.painter().rect_filled(rect, 4.0, WINDOW_TOGGLE_HOVER);
                 }
                 if open {
                     ui.painter().rect_stroke(
@@ -1076,7 +1204,12 @@ pub(crate) fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession
             if toggle(ui, session.history_open, WIN_HISTORY, &paint_history_icon) {
                 session.history_open = !session.history_open;
             }
-            if toggle(ui, session.particles_open, WIN_PARTICLES, &paint_particles_icon) {
+            if toggle(
+                ui,
+                session.particles_open,
+                WIN_PARTICLES,
+                &paint_particles_icon,
+            ) {
                 session.particles_open = !session.particles_open;
             }
             if toggle(
@@ -1124,4 +1257,3 @@ pub(crate) fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession
             }
         });
 }
-

@@ -10,9 +10,17 @@ use crate::world::SurfaceMat;
 #[derive(Clone)]
 pub(crate) enum Command {
     /// Правка объекта: было → стало.
-    Edit { idx: usize, before: WorldObject, after: WorldObject },
+    Edit {
+        idx: usize,
+        before: WorldObject,
+        after: WorldObject,
+    },
     /// Правка точечного огня (этап 8): было → стало.
-    Light { idx: usize, before: PointLight, after: PointLight },
+    Light {
+        idx: usize,
+        before: PointLight,
+        after: PointLight,
+    },
     /// Спавн точечного огня (этап 24c): undo — удалить, redo — вернуть.
     LightAdd { idx: usize, light: PointLight },
     /// Удаление точечного огня (этап 39, дерево «Иерархии»).
@@ -22,16 +30,32 @@ pub(crate) enum Command {
     /// Удаление декали (этап 39, дерево «Иерархии»).
     DecalDelete { idx: usize, node: DecalNode },
     /// Правка декали (этап 26): было → стало (id неизменен).
-    Decal { idx: usize, before: DecalNode, after: DecalNode },
+    Decal {
+        idx: usize,
+        before: DecalNode,
+        after: DecalNode,
+    },
     /// Пачка команд одной операцией (мультиселект-удаление 24e,
     /// вставка копипастом): redo — по порядку, undo — в обратном.
     Batch { cmds: Vec<Command> },
     /// Правка солнца (этап 8): было → стало.
-    Sun { before: DirectionalSnapshot, after: DirectionalSnapshot },
+    Sun {
+        before: DirectionalSnapshot,
+        after: DirectionalSnapshot,
+    },
     /// Правка заполняющего света (этап 8): было → стало.
-    Ambient { sky_before: Vec3, sky_after: Vec3, ground_before: Vec3, ground_after: Vec3 },
+    Ambient {
+        sky_before: Vec3,
+        sky_after: Vec3,
+        ground_before: Vec3,
+        ground_after: Vec3,
+    },
     /// Правка эмиттера звука (этап 11c): было → стало.
-    Emitter { idx: usize, before: AudioEmitter, after: AudioEmitter },
+    Emitter {
+        idx: usize,
+        before: AudioEmitter,
+        after: AudioEmitter,
+    },
     /// Назначение шейдер-графа материалу (SG5): uid 0 = дефолтная поверхность.
     /// `surfaces_before` — оверрайды поверхностей до назначения (41b):
     /// назначение объекту их перекрывает, undo возвращает.
@@ -59,40 +83,75 @@ pub(crate) enum Command {
         surfaces_before: BTreeMap<u32, SurfaceMat>,
     },
     /// Назначение визуального скрипта сущности (23b): None — снят.
-    BehaviorAssign { idx: usize, before: Option<u64>, after: Option<u64> },
+    BehaviorAssign {
+        idx: usize,
+        before: Option<u64>,
+        after: Option<u64>,
+    },
     /// Правка шейдер-графа (SG6): снапшоты YAML-текста .gsg по rel-пути.
-    ShaderGraph { rel: String, before: String, after: String },
+    ShaderGraph {
+        rel: String,
+        before: String,
+        after: String,
+    },
     /// Правка материала-инстанса (SG17c): снапшоты YAML-текста .gsm.
-    MaterialInstance { rel: String, before: String, after: String },
+    MaterialInstance {
+        rel: String,
+        before: String,
+        after: String,
+    },
     /// Правка материала-ассета (43): снапшоты YAML-текста .gmat.
-    MaterialAsset { rel: String, before: String, after: String },
+    MaterialAsset {
+        rel: String,
+        before: String,
+        after: String,
+    },
     /// Правка визуального скрипта (23b): снапшоты YAML-текста .geb.
-    BehaviorGraph { rel: String, before: String, after: String },
+    BehaviorGraph {
+        rel: String,
+        before: String,
+        after: String,
+    },
     /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
     EmitterAdd { idx: usize, emitter: AudioEmitter },
     /// Удаление эмиттера (этап 39, дерево «Иерархии»).
     EmitterDelete { idx: usize, emitter: AudioEmitter },
     /// Правка партикл-системы (этап 17): было → стало.
-    Particles { idx: usize, before: ParticlesNode, after: ParticlesNode },
+    Particles {
+        idx: usize,
+        before: ParticlesNode,
+        after: ParticlesNode,
+    },
     /// Спавн партикл-системы (этап 17).
     ParticlesAdd { idx: usize, node: ParticlesNode },
     /// Удаление партикл-системы (этап 17).
     ParticlesDelete { idx: usize, node: ParticlesNode },
     /// Правка пустышки (этап 20): было → стало.
-    Group { idx: usize, before: GroupNode, after: GroupNode },
+    Group {
+        idx: usize,
+        before: GroupNode,
+        after: GroupNode,
+    },
     /// Спавн пустышки (этап 20).
     GroupAdd { idx: usize, node: GroupNode },
     /// Удаление пустышки (этап 20; дети остаются отвязанными — как у
     /// объектов, отвязка детей в историю не входит).
     GroupDelete { idx: usize, node: GroupNode },
     /// Правка камеры (этап 21): было → стало.
-    Camera { idx: usize, before: CameraNode, after: CameraNode },
+    Camera {
+        idx: usize,
+        before: CameraNode,
+        after: CameraNode,
+    },
     /// Спавн камеры (этап 21).
     CameraAdd { idx: usize, node: CameraNode },
     /// Удаление камеры (этап 21).
     CameraDelete { idx: usize, node: CameraNode },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
-    AudioSettings { before: AudioSettings, after: AudioSettings },
+    AudioSettings {
+        before: AudioSettings,
+        after: AudioSettings,
+    },
     /// Правка layout'а кастомных параметров (42a): было → стало. Смена
     /// layout — пересборка вариантов шейдеров (проектная настройка).
     CustomParams {
@@ -168,7 +227,9 @@ fn replace_at<T: Clone>(
     what: &str,
     undo: bool,
 ) -> Result<(), String> {
-    let slot = list.get_mut(idx).ok_or_else(|| format!("{what} вне сцены"))?;
+    let slot = list
+        .get_mut(idx)
+        .ok_or_else(|| format!("{what} вне сцены"))?;
     *slot = if undo { before.clone() } else { after.clone() };
     Ok(())
 }
@@ -352,16 +413,32 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
     }
     let result = (|| -> Result<(), String> {
         match *cmd {
-            Command::ShaderGraph { ref rel, ref before, ref after } => {
+            Command::ShaderGraph {
+                ref rel,
+                ref before,
+                ref after,
+            } => {
                 world.store_shader_graph(rel, if undo { before } else { after })?;
             }
-            Command::BehaviorGraph { ref rel, ref before, ref after } => {
+            Command::BehaviorGraph {
+                ref rel,
+                ref before,
+                ref after,
+            } => {
                 world.store_behavior_graph(rel, if undo { before } else { after })?;
             }
-            Command::MaterialInstance { ref rel, ref before, ref after } => {
+            Command::MaterialInstance {
+                ref rel,
+                ref before,
+                ref after,
+            } => {
                 world.store_material_instance(rel, if undo { before } else { after })?;
             }
-            Command::MaterialAsset { ref rel, ref before, ref after } => {
+            Command::MaterialAsset {
+                ref rel,
+                ref before,
+                ref after,
+            } => {
                 world.store_material_asset(rel, if undo { before } else { after })?;
             }
             _ => unreachable!("is_graph отсёк чужие варианты"),
@@ -394,7 +471,11 @@ fn apply_prefab(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(
                 let Some(inst) = world.prefab_instances.get_mut(instance) else {
                     return Err("инстанс префаба не найден".into());
                 };
-                inst.patches = if undo { patches_before.clone() } else { patches_after.clone() };
+                inst.patches = if undo {
+                    patches_before.clone()
+                } else {
+                    patches_after.clone()
+                };
             }
             Command::PrefabStructural {
                 ref inserts,
@@ -432,28 +513,45 @@ fn apply_prefab(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(
 /// обработчик: его вариант — любой не попавший в семейства выше.
 fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
     match *cmd {
-        Command::Edit { idx, ref before, ref after } => {
-            replace_at(&mut world.instances, idx, before, after, "индекс", undo)?
-        }
-        Command::Light { idx, ref before, ref after } => {
-            replace_at(&mut world.lights, idx, before, after, "огонь", undo)?
-        }
-        Command::Decal { idx, ref before, ref after } => {
-            replace_at(&mut world.decals, idx, before, after, "декаль", undo)?
-        }
-        Command::Emitter { idx, ref before, ref after } => {
-            replace_at(&mut world.emitters, idx, before, after, "эмиттер", undo)?
-        }
-        Command::Particles { idx, ref before, ref after } => {
-            replace_at(&mut world.particles, idx, before, after, "частицы", undo)?
-        }
-        Command::Group { idx, ref before, ref after } => {
-            replace_at(&mut world.groups, idx, before, after, "пустышка", undo)?
-        }
-        Command::Camera { idx, ref before, ref after } => {
-            replace_at(&mut world.cameras, idx, before, after, "камера", undo)?
-        }
-        Command::Sun { ref before, ref after } => {
+        Command::Edit {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(&mut world.instances, idx, before, after, "индекс", undo)?,
+        Command::Light {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(&mut world.lights, idx, before, after, "огонь", undo)?,
+        Command::Decal {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(&mut world.decals, idx, before, after, "декаль", undo)?,
+        Command::Emitter {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(&mut world.emitters, idx, before, after, "эмиттер", undo)?,
+        Command::Particles {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(&mut world.particles, idx, before, after, "частицы", undo)?,
+        Command::Group {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(&mut world.groups, idx, before, after, "пустышка", undo)?,
+        Command::Camera {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(&mut world.cameras, idx, before, after, "камера", undo)?,
+        Command::Sun {
+            ref before,
+            ref after,
+        } => {
             world.sun = if undo { *before } else { *after };
         }
         Command::Ambient {
@@ -465,27 +563,48 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             world.ambient_sky = if undo { sky_before } else { sky_after };
             world.ambient_ground = if undo { ground_before } else { ground_after };
         }
-        Command::AudioSettings { ref before, ref after } => {
+        Command::AudioSettings {
+            ref before,
+            ref after,
+        } => {
             world.audio = if undo { before.clone() } else { after.clone() };
         }
-        Command::CustomParams { ref before, ref after } => {
+        Command::CustomParams {
+            ref before,
+            ref after,
+        } => {
             world.custom_params = if undo { before.clone() } else { after.clone() };
             world.touch();
         }
-        Command::PostStack { ref before, ref after } => {
+        Command::PostStack {
+            ref before,
+            ref after,
+        } => {
             world.post_graph_uids = if undo { before.clone() } else { after.clone() };
             world.touch();
         }
-        Command::PostParams { uid, ref before, ref after } => {
+        Command::PostParams {
+            uid,
+            ref before,
+            ref after,
+        } => {
             let map = if undo { before.clone() } else { after.clone() };
             world.post_sg_params.insert(uid, map);
             world.touch();
         }
-        Command::ComputeStack { ref before, ref after } => {
+        Command::ComputeStack {
+            ref before,
+            ref after,
+        } => {
             world.compute_graph_uids = if undo { before.clone() } else { after.clone() };
             world.touch();
         }
-        Command::ShaderAssign { idx, before, after, ref surfaces_before } => {
+        Command::ShaderAssign {
+            idx,
+            before,
+            after,
+            ref surfaces_before,
+        } => {
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
             slot.instance.material.shader = if undo { before } else { after };
             // Назначение материалу объекта перекрывает поверхности (41b):
@@ -497,7 +616,12 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             }
             world.touch();
         }
-        Command::SurfaceAssign { idx, surface, ref before, ref after } => {
+        Command::SurfaceAssign {
+            idx,
+            surface,
+            ref before,
+            ref after,
+        } => {
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
             match if undo { before } else { after } {
                 Some(sm) => {
@@ -509,7 +633,12 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             }
             world.touch();
         }
-        Command::MaterialAssign { idx, before, after, ref surfaces_before } => {
+        Command::MaterialAssign {
+            idx,
+            before,
+            after,
+            ref surfaces_before,
+        } => {
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
             slot.instance.material_asset = if undo { before } else { after };
             // Как ShaderAssign: redo чистит оверрайды поверхностей, undo
@@ -576,12 +705,25 @@ impl EditorSession {
     /// по имени и трансформу).
     pub(crate) fn push_edit(&mut self, idx: usize, before: WorldObject, after: WorldObject) {
         self.merge_push(
-            |c| matches!(c, Command::Edit { idx: last_idx, after: last_after, .. }
+            |c| {
+                matches!(c, Command::Edit { idx: last_idx, after: last_after, .. }
                 if *last_idx == idx
                     && last_after.name == before.name
-                    && last_after.instance.transform == before.instance.transform),
-            |c| if let Command::Edit { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::Edit { idx, before: before.clone(), after: after.clone() },
+                    && last_after.instance.transform == before.instance.transform)
+            },
+            |c| {
+                if let Command::Edit {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::Edit {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -590,13 +732,30 @@ impl EditorSession {
     /// само и в историю не попадает.
     pub(crate) fn push_light(&mut self, idx: usize, before: PointLight, after: PointLight) {
         let (before, after) = (
-            PointLight { pulse: 1.0, ..before },
-            PointLight { pulse: 1.0, ..after },
+            PointLight {
+                pulse: 1.0,
+                ..before
+            },
+            PointLight {
+                pulse: 1.0,
+                ..after
+            },
         );
         self.merge_push(
             |c| matches!(c, Command::Light { idx: last_idx, .. } if *last_idx == idx),
-            |c| if let Command::Light { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::Light { idx, before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::Light {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::Light {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -605,8 +764,19 @@ impl EditorSession {
     pub(crate) fn push_decal(&mut self, idx: usize, before: DecalNode, after: DecalNode) {
         self.merge_push(
             |c| matches!(c, Command::Decal { idx: last_idx, .. } if *last_idx == idx),
-            |c| if let Command::Decal { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::Decal { idx, before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::Decal {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::Decal {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -614,8 +784,19 @@ impl EditorSession {
     pub(crate) fn push_camera(&mut self, idx: usize, before: CameraNode, after: CameraNode) {
         self.merge_push(
             |c| matches!(c, Command::Camera { idx: last_idx, .. } if *last_idx == idx),
-            |c| if let Command::Camera { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::Camera { idx, before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::Camera {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::Camera {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -623,18 +804,38 @@ impl EditorSession {
     pub(crate) fn push_sun(&mut self, before: DirectionalSnapshot, after: DirectionalSnapshot) {
         self.merge_push(
             |c| matches!(c, Command::Sun { .. }),
-            |c| if let Command::Sun { after: last_after, .. } = c { *last_after = after; },
+            |c| {
+                if let Command::Sun {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after;
+                }
+            },
             || Command::Sun { before, after },
         );
     }
 
     /// Правка заполняющего света с поглощением непрерывной цепочки.
-    pub(crate) fn push_ambient(&mut self, sky_before: Vec3, sky_after: Vec3, ground_before: Vec3, ground_after: Vec3) {
+    pub(crate) fn push_ambient(
+        &mut self,
+        sky_before: Vec3,
+        sky_after: Vec3,
+        ground_before: Vec3,
+        ground_after: Vec3,
+    ) {
         self.merge_push(
             |c| matches!(c, Command::Ambient { .. }),
-            |c| if let Command::Ambient { sky_after: last_sky, ground_after: last_ground, .. } = c {
-                *last_sky = sky_after;
-                *last_ground = ground_after;
+            |c| {
+                if let Command::Ambient {
+                    sky_after: last_sky,
+                    ground_after: last_ground,
+                    ..
+                } = c
+                {
+                    *last_sky = sky_after;
+                    *last_ground = ground_after;
+                }
             },
             || Command::Ambient {
                 sky_before,
@@ -649,19 +850,46 @@ impl EditorSession {
     pub(crate) fn push_emitter(&mut self, idx: usize, before: AudioEmitter, after: AudioEmitter) {
         self.merge_push(
             |c| matches!(c, Command::Emitter { idx: last_idx, .. } if *last_idx == idx),
-            |c| if let Command::Emitter { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::Emitter { idx, before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::Emitter {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::Emitter {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
     /// Правка партикл-системы с поглощением непрерывной цепочки (этап 17).
     /// Кривые тянут много микроправок — слияние по индексу без сравнения
     /// содержимого (как push_light).
-    pub(crate) fn push_particles(&mut self, idx: usize, before: ParticlesNode, after: ParticlesNode) {
+    pub(crate) fn push_particles(
+        &mut self,
+        idx: usize,
+        before: ParticlesNode,
+        after: ParticlesNode,
+    ) {
         self.merge_push(
             |c| matches!(c, Command::Particles { idx: last_idx, .. } if *last_idx == idx),
-            |c| if let Command::Particles { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::Particles { idx, before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::Particles {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::Particles {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -676,8 +904,20 @@ impl EditorSession {
     ) {
         self.merge_push(
             |c| matches!(c, Command::ShaderAssign { idx: last_idx, .. } if *last_idx == idx),
-            |c| if let Command::ShaderAssign { after: last_after, .. } = c { *last_after = after; },
-            || Command::ShaderAssign { idx, before, after, surfaces_before },
+            |c| {
+                if let Command::ShaderAssign {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after;
+                }
+            },
+            || Command::ShaderAssign {
+                idx,
+                before,
+                after,
+                surfaces_before,
+            },
         );
     }
 
@@ -695,11 +935,19 @@ impl EditorSession {
                     if *last_idx == idx && *last_s == surface)
             },
             |c| {
-                if let Command::SurfaceAssign { after: last_after, .. } = c {
+                if let Command::SurfaceAssign {
+                    after: last_after, ..
+                } = c
+                {
                     *last_after = after.clone();
                 }
             },
-            || Command::SurfaceAssign { idx, surface, before: before.clone(), after: after.clone() },
+            || Command::SurfaceAssign {
+                idx,
+                surface,
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -712,14 +960,23 @@ impl EditorSession {
     ) {
         self.merge_push(
             |c| matches!(c, Command::BehaviorAssign { idx: last_idx, .. } if *last_idx == idx),
-            |c| if let Command::BehaviorAssign { after: last_after, .. } = c { *last_after = after; },
+            |c| {
+                if let Command::BehaviorAssign {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after;
+                }
+            },
             || Command::BehaviorAssign { idx, before, after },
         );
     }
 
     /// Вешает визуальный скрипт на сущность (uid None — снять).
     pub fn assign_behavior(&mut self, world: &mut World, instance: usize, uid: Option<u64>) {
-        let Some(slot) = world.instances.get(instance) else { return };
+        let Some(slot) = world.instances.get(instance) else {
+            return;
+        };
         let before = slot.behavior_graph;
         if before == uid {
             return;
@@ -736,8 +993,19 @@ impl EditorSession {
     pub(crate) fn push_shader_graph(&mut self, rel: String, before: String, after: String) {
         self.merge_push(
             |c| matches!(c, Command::ShaderGraph { rel: last_rel, .. } if *last_rel == rel),
-            |c| if let Command::ShaderGraph { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::ShaderGraph { rel: rel.clone(), before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::ShaderGraph {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::ShaderGraph {
+                rel: rel.clone(),
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -745,8 +1013,19 @@ impl EditorSession {
     pub(crate) fn push_behavior_graph(&mut self, rel: String, before: String, after: String) {
         self.merge_push(
             |c| matches!(c, Command::BehaviorGraph { rel: last_rel, .. } if *last_rel == rel),
-            |c| if let Command::BehaviorGraph { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::BehaviorGraph { rel: rel.clone(), before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::BehaviorGraph {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::BehaviorGraph {
+                rel: rel.clone(),
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -755,8 +1034,19 @@ impl EditorSession {
     pub(crate) fn push_material_instance(&mut self, rel: String, before: String, after: String) {
         self.merge_push(
             |c| matches!(c, Command::MaterialInstance { rel: last_rel, .. } if *last_rel == rel),
-            |c| if let Command::MaterialInstance { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::MaterialInstance { rel: rel.clone(), before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::MaterialInstance {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::MaterialInstance {
+                rel: rel.clone(),
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -765,15 +1055,28 @@ impl EditorSession {
     pub(crate) fn push_material_asset(&mut self, rel: String, before: String, after: String) {
         self.merge_push(
             |c| matches!(c, Command::MaterialAsset { rel: last_rel, .. } if *last_rel == rel),
-            |c| if let Command::MaterialAsset { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::MaterialAsset { rel: rel.clone(), before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::MaterialAsset {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::MaterialAsset {
+                rel: rel.clone(),
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
     /// Назначить шейдер-граф объекту (SG5): cmd + touch. Перекрывает
     /// оверрайды поверхностей (41b) — undo их возвращает.
     pub fn assign_shader(&mut self, world: &mut World, instance: usize, uid: u64) {
-        let Some(slot) = world.instances.get(instance) else { return };
+        let Some(slot) = world.instances.get(instance) else {
+            return;
+        };
         let before = slot.instance.material.shader;
         let surfaces_before = slot.instance.surface_mats.clone();
         if before == uid && surfaces_before.is_empty() {
@@ -797,7 +1100,9 @@ impl EditorSession {
         surface: u32,
         uid: u64,
     ) {
-        let Some(slot) = world.instances.get(instance) else { return };
+        let Some(slot) = world.instances.get(instance) else {
+            return;
+        };
         let before = slot.instance.surface_mats.get(&surface).cloned();
         if uid == 0 {
             if before.is_none() {
@@ -837,7 +1142,9 @@ impl EditorSession {
     /// возвращает inline-материал. Назначение чистит оверрайды поверхностей
     /// (undo возвращает) — семантика assign_shader.
     pub fn assign_material(&mut self, world: &mut World, instance: usize, uid: u64) {
-        let Some(slot) = world.instances.get(instance) else { return };
+        let Some(slot) = world.instances.get(instance) else {
+            return;
+        };
         let before = slot.instance.material_asset;
         if before == uid {
             return;
@@ -865,7 +1172,9 @@ impl EditorSession {
         surface: u32,
         uid: u64,
     ) {
-        let Some(slot) = world.instances.get(instance) else { return };
+        let Some(slot) = world.instances.get(instance) else {
+            return;
+        };
         let before = slot.instance.surface_mats.get(&surface).cloned();
         if uid == 0 {
             // Снять можно только оверрайд с назначенным ассетом; оверрайд
@@ -908,11 +1217,17 @@ impl EditorSession {
         self.merge_push(
             |c| matches!(c, Command::CustomParams { .. }),
             |c| {
-                if let Command::CustomParams { after: last_after, .. } = c {
+                if let Command::CustomParams {
+                    after: last_after, ..
+                } = c
+                {
                     *last_after = after.clone();
                 }
             },
-            || Command::CustomParams { before: before.clone(), after: after.clone() },
+            || Command::CustomParams {
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -922,8 +1237,18 @@ impl EditorSession {
     pub(crate) fn push_audio(&mut self, before: AudioSettings, after: AudioSettings) {
         self.merge_push(
             |c| matches!(c, Command::AudioSettings { .. }),
-            |c| if let Command::AudioSettings { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::AudioSettings { before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::AudioSettings {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::AudioSettings {
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -942,8 +1267,19 @@ impl EditorSession {
         world.set_post_sg_params(uid, after.clone());
         self.merge_push(
             |c| matches!(c, Command::PostParams { .. }),
-            |c| if let Command::PostParams { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::PostParams { uid, before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::PostParams {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::PostParams {
+                uid,
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -960,11 +1296,17 @@ impl EditorSession {
         self.merge_push(
             |c| matches!(c, Command::ComputeStack { .. }),
             |c| {
-                if let Command::ComputeStack { after: last_after, .. } = c {
+                if let Command::ComputeStack {
+                    after: last_after, ..
+                } = c
+                {
                     *last_after = after.clone();
                 }
             },
-            || Command::ComputeStack { before: before.clone(), after: after.clone() },
+            || Command::ComputeStack {
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -977,8 +1319,18 @@ impl EditorSession {
         world.touch();
         self.merge_push(
             |c| matches!(c, Command::PostStack { .. }),
-            |c| if let Command::PostStack { after: last_after, .. } = c { *last_after = after.clone(); },
-            || Command::PostStack { before: before.clone(), after: after.clone() },
+            |c| {
+                if let Command::PostStack {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::PostStack {
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
@@ -1055,14 +1407,22 @@ impl EditorSession {
                 (EntitySlot::Emitter(i), EntityValue::Emitter(b), EntityValue::Emitter(a)) => {
                     self.push_emitter(i, b, a);
                 }
-                (EntitySlot::Particles(i), EntityValue::Particles(b), EntityValue::Particles(a)) => {
+                (
+                    EntitySlot::Particles(i),
+                    EntityValue::Particles(b),
+                    EntityValue::Particles(a),
+                ) => {
                     self.push_particles(i, b, a);
                 }
                 (EntitySlot::Decal(i), EntityValue::Decal(b), EntityValue::Decal(a)) => {
                     self.push_decal(i, b, a);
                 }
                 (EntitySlot::Group(i), EntityValue::Group(b), EntityValue::Group(a)) => {
-                    self.push(Command::Group { idx: i, before: b, after: a });
+                    self.push(Command::Group {
+                        idx: i,
+                        before: b,
+                        after: a,
+                    });
                 }
                 (EntitySlot::Camera(i), EntityValue::Camera(b), EntityValue::Camera(a)) => {
                     self.push_camera(i, b, a);
@@ -1155,7 +1515,11 @@ impl EditorSession {
             Ok(()) => {
                 self.redo.push(cmd);
                 self.sync_selection(world);
-                log::info!("undo ({} назад, {} вперёд)", self.undo.len(), self.redo.len());
+                log::info!(
+                    "undo ({} назад, {} вперёд)",
+                    self.undo.len(),
+                    self.redo.len()
+                );
             }
             Err(e) => log::warn!("undo: {e}"),
         }
@@ -1171,7 +1535,11 @@ impl EditorSession {
             Ok(()) => {
                 self.undo.push(cmd);
                 self.sync_selection(world);
-                log::info!("redo ({} назад, {} вперёд)", self.undo.len(), self.redo.len());
+                log::info!(
+                    "redo ({} назад, {} вперёд)",
+                    self.undo.len(),
+                    self.redo.len()
+                );
             }
             Err(e) => log::warn!("redo: {e}"),
         }

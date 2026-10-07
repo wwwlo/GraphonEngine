@@ -1134,6 +1134,17 @@ fn browser_body_ui(
                         new_folder(session, &cwd);
                         ui.close();
                     }
+                    // Создать материал «с нуля» (SG22i): дефолтный .gsg
+                    // (новая поверхность) + .gmat над ним — как новый
+                    // Material в UE, сразу со своим графом.
+                    if ui
+                        .button("Создать материал")
+                        .on_hover_text("Новая поверхность .gsg + материал .gmat над ней")
+                        .clicked()
+                    {
+                        new_material_pair(world, session, &cwd);
+                        ui.close();
+                    }
                 });
             }
         });
@@ -1854,6 +1865,12 @@ fn entry_tiles(
                         None => paint_graph_big(p, r),
                     },
                 );
+            // Двойной клик — редактор материала (SG22i): параметры/
+            // текстуры/PBR ассета + «Открыть граф».
+            if resp.double_clicked() {
+                session.shader_editing = Some(rel.clone());
+                session.shader_editor_open = true;
+            }
             // Драг — груз: дроп на выделенный объект назначает материал.
             if resp.drag_started() {
                 egui::DragAndDrop::set_payload(
@@ -3255,6 +3272,163 @@ fn new_material_asset(world: &mut World, session: &mut EditorSession, shader_rel
     rel
 }
 
+/// Дублировать материал (SG22i) с СОБСТВЕННОЙ копией графа: .gsg
+/// копируется рядом под новым именем и грузится в мир (новый uid — путь
+/// другой), .gmat ретаргнет на копию. Шейдер не .gsg (.gsm/.wgsl/нет) —
+/// копируется только материал (ссылка сохраняется).
+fn duplicate_material(world: &mut World, session: &mut EditorSession, rel: &str) -> String {
+    let root = PathBuf::from(ROOT);
+    let text = match std::fs::read_to_string(root.join(rel)) {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("дублирование {rel}: {e}");
+            return String::new();
+        }
+    };
+    let mut mat = match crate::graphon_material::GraphonMaterial::from_gmat_str(&text) {
+        Ok(m) => m,
+        Err(e) => {
+            log::warn!("дублирование {rel}: .gmat не парсится: {e}");
+            return String::new();
+        }
+    };
+    let dir = match rel.rfind('/') {
+        Some(i) => &rel[..i],
+        None => "",
+    };
+    let stem = last_seg(rel)
+        .strip_suffix(".gmat")
+        .unwrap_or_else(|| last_seg(rel));
+
+    // 1) Копия .gsg (если шейдер — граф): <gsg_stem>_copy*.gsg.
+    let shader_rel = mat
+        .shader
+        .as_ref()
+        .map(|g| g.path.clone())
+        .unwrap_or_default();
+    let mut new_shader_rel = String::new();
+    if shader_rel.ends_with(".gsg") {
+        let gsg_text = std::fs::read_to_string(root.join(&shader_rel)).unwrap_or_default();
+        let gsg_stem = last_seg(&shader_rel)
+            .strip_suffix(".gsg")
+            .unwrap_or_else(|| last_seg(&shader_rel))
+            .to_string();
+        for i in 0..1000 {
+            let name = if i == 0 {
+                format!("{gsg_stem}_copy.gsg")
+            } else {
+                format!("{gsg_stem}_copy_{i}.gsg")
+            };
+            let candidate = if dir.is_empty() {
+                name
+            } else {
+                format!("{dir}/{name}")
+            };
+            if !root.join(&candidate).exists() {
+                new_shader_rel = candidate;
+                break;
+            }
+        }
+        if new_shader_rel.is_empty() {
+            log::warn!("дублирование {rel}: нет свободного имени для копии .gsg");
+            return String::new();
+        }
+        if let Err(e) = std::fs::write(root.join(&new_shader_rel), gsg_text) {
+            log::warn!("копия графа {new_shader_rel}: {e}");
+            return String::new();
+        }
+        match world.load_shader_graph(&new_shader_rel) {
+            Ok(_) => log::info!("копия графа {new_shader_rel} загружена"),
+            Err(e) => log::warn!("копия графа {new_shader_rel}: загрузка: {e}"),
+        }
+    }
+
+    // 2) Новый .gmat: <stem>_copy*.gmat, имя «X копия», шейдер → копия.
+    let mut new_rel = String::new();
+    for i in 0..1000 {
+        let name = if i == 0 {
+            format!("{stem}_copy.gmat")
+        } else {
+            format!("{stem}_copy_{i}.gmat")
+        };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
+        if !root.join(&candidate).exists() {
+            new_rel = candidate;
+            break;
+        }
+    }
+    if new_rel.is_empty() {
+        log::warn!("дублирование {rel}: нет свободного имени для .gmat");
+        return String::new();
+    }
+    mat.name = format!("{} копия", mat.name);
+    if !new_shader_rel.is_empty() {
+        if let Some(g) = &mut mat.shader {
+            g.path = new_shader_rel;
+            g.uid = 0; // резолвится загрузчиком по пути
+        }
+    }
+    if let Err(e) = std::fs::write(
+        root.join(&new_rel),
+        mat.to_gmat_string().unwrap_or_default(),
+    ) {
+        log::warn!("копия материала {new_rel}: {e}");
+        return new_rel;
+    }
+    match world.load_material_asset(&new_rel) {
+        Ok(_) => log::info!("дублирован материал {rel} → {new_rel}"),
+        Err(e) => log::warn!("{new_rel} записан, но загрузка не прошла: {e}"),
+    }
+    session.browser.listing = None;
+    session.browser.selected = Some(new_rel.clone());
+    session.refs_dirty = true;
+    new_rel
+}
+
+/// Создать материал «с нуля» (SG22i) в папке: дефолтный .gsg (новая
+/// поверхность) + .gmat над ним — пара файлов, как новый Material в UE.
+fn new_material_pair(world: &mut World, session: &mut EditorSession, dir: &str) {
+    let root = PathBuf::from(ROOT);
+    let mut gsg_rel = String::new();
+    for i in 0..1000 {
+        let name = if i == 0 {
+            "Новый материал.gsg".to_string()
+        } else {
+            format!("Новый материал ({}).gsg", i + 1)
+        };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
+        if !root.join(&candidate).exists() {
+            gsg_rel = candidate;
+            break;
+        }
+    }
+    if gsg_rel.is_empty() {
+        return;
+    }
+    let stem = last_seg(&gsg_rel)
+        .strip_suffix(".gsg")
+        .unwrap_or("Новый материал")
+        .to_string();
+    let g = graphon_render::ShaderGraph::new_surface(&stem);
+    if let Err(e) = std::fs::write(root.join(&gsg_rel), g.to_gsg_string().unwrap_or_default()) {
+        log::warn!("создание {gsg_rel}: {e}");
+        return;
+    }
+    match world.load_shader_graph(&gsg_rel) {
+        Ok(_) => {}
+        Err(e) => log::warn!("{gsg_rel}: загрузка: {e}"),
+    }
+    new_material_asset(world, session, &gsg_rel);
+}
+
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
 fn asset_context_menu(
     resp: &egui::Response,
@@ -3322,6 +3496,20 @@ fn asset_context_menu(
                 .clicked()
         {
             new_material_asset(world, session, rel);
+            ui.close();
+        }
+        // Дублировать материал (SG22i) с СОБСТВЕННОЙ копией графа — как в
+        // UE: копия материала независима, правки её графа не трогают
+        // оригинал (два .gmat над одним .gsg делили бы граф).
+        if kind == AssetKind::Material
+            && ui
+                .button("Дублировать (с копией графа)")
+                .on_hover_text(
+                    "Копия .gmat + копия .gsg рядом; шейдер копии ретаргнет на новый граф",
+                )
+                .clicked()
+        {
+            duplicate_material(world, session, rel);
             ui.close();
         }
         // Импорт как сцену (этапы 18b/18c): иерархия glTF → префаб .gesp
@@ -4200,5 +4388,133 @@ mod tests {
             import_copy(&root, &txt, Some("custom")).is_none(),
             "тип не распознан"
         );
+    }
+}
+
+#[cfg(test)]
+mod sg22i_material_files {
+    use super::*;
+
+    /// Сериализация cwd-тестов: with_cwd меняет каталог ПРОЦЕССА — без
+    /// замка параллельные тесты (в т.ч. GUI с World::new) ловят чужой cwd.
+    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct Cwd(PathBuf);
+    impl Drop for Cwd {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    fn with_cwd<T>(root: &Path, f: impl FnOnce() -> T) -> T {
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(root).unwrap();
+        let _guard = Cwd(prev);
+        f()
+    }
+
+    /// SG22i: дублирование материала копирует .gsg и ретаргнет шейдер
+    /// копии на новый граф (как в UE копия материала независима).
+    #[test]
+    fn sg22i_duplicate_material_copies_graph() {
+        let _serial = CWD_LOCK.lock().unwrap();
+        let root = std::env::temp_dir().join(format!("ge_sg22i_dup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // ROOT браузера — «assets» от cwd: макет <temp>/assets/…
+        std::fs::create_dir_all(root.join("assets/shader_graphs")).unwrap();
+        let gsg_rel = "shader_graphs/rust.gsg";
+        let gmat_rel = "shader_graphs/rust.gmat";
+        let g = graphon_render::ShaderGraph::new_surface("rust");
+        std::fs::write(
+            root.join("assets").join(gsg_rel),
+            g.to_gsg_string().unwrap(),
+        )
+        .unwrap();
+        let mut mat = crate::graphon_material::GraphonMaterial::new("rust");
+        mat.shader = Some(crate::scene::GesRef {
+            uid: 0,
+            path: gsg_rel.into(),
+        });
+        mat.roughness = 0.4;
+        std::fs::write(
+            root.join("assets").join(gmat_rel),
+            mat.to_gmat_string().unwrap(),
+        )
+        .unwrap();
+
+        with_cwd(&root, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            world.load_shader_graph(gsg_rel).unwrap();
+            world.load_material_asset(gmat_rel).unwrap();
+
+            let new_rel = duplicate_material(&mut world, &mut session, gmat_rel);
+            assert_eq!(new_rel, "shader_graphs/rust_copy.gmat");
+            // Копия графа на диске и в мире (новый uid).
+            assert!(PathBuf::from(ROOT)
+                .join("shader_graphs/rust_copy.gsg")
+                .exists());
+            let new_gsg_uid = world.shader_uid_of("shader_graphs/rust_copy.gsg");
+            assert!(new_gsg_uid.is_some(), "копия .gsg не в мире");
+            assert_ne!(
+                new_gsg_uid,
+                world.shader_uid_of(gsg_rel),
+                "uid должен отличаться"
+            );
+            // Копия .gmat: шейдер → новый граф, имя «… копия», PBR перенесён.
+            let text = std::fs::read_to_string(PathBuf::from(ROOT).join(&new_rel)).unwrap();
+            let copy = crate::graphon_material::GraphonMaterial::from_gmat_str(&text).unwrap();
+            assert_eq!(
+                copy.shader.as_ref().unwrap().path,
+                "shader_graphs/rust_copy.gsg"
+            );
+            assert!(copy.name.contains("копия"));
+            assert!((copy.roughness - 0.4).abs() < 1e-5);
+            // И в мире.
+            let new_uid = world
+                .material_asset_uid_of(&new_rel)
+                .expect("копия .gmat в мире");
+            assert!(world.materials.contains_key(&new_uid));
+            // Оригинал не тронут: шейдер по-прежнему rust.gsg.
+            let orig_text = std::fs::read_to_string(PathBuf::from(ROOT).join(gmat_rel)).unwrap();
+            let orig = crate::graphon_material::GraphonMaterial::from_gmat_str(&orig_text).unwrap();
+            assert_eq!(orig.shader.as_ref().unwrap().path, gsg_rel);
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// SG22i: «Создать материал» в папке — пара .gsg+.gmat, загруженная
+    /// в мир; повторный вызов не конфликтует по имени.
+    #[test]
+    fn sg22i_create_material_pair_in_folder() {
+        let _serial = CWD_LOCK.lock().unwrap();
+        let root = std::env::temp_dir().join(format!("ge_sg22i_new_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/materials")).unwrap();
+
+        with_cwd(&root, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            new_material_pair(&mut world, &mut session, "materials");
+            let gsg = PathBuf::from(ROOT).join("materials/Новый материал.gsg");
+            let gmat = PathBuf::from(ROOT).join("materials/Новый материал.gmat");
+            assert!(gsg.exists(), "нет .gsg пары");
+            assert!(gmat.exists(), "нет .gmat пары");
+            let text = std::fs::read_to_string(&gmat).unwrap();
+            let mat = crate::graphon_material::GraphonMaterial::from_gmat_str(&text).unwrap();
+            assert_eq!(
+                mat.shader.as_ref().unwrap().path,
+                "materials/Новый материал.gsg"
+            );
+            assert!(world
+                .material_asset_uid_of("materials/Новый материал.gmat")
+                .is_some());
+            // Второй вызов — имя (2), без перезаписи.
+            new_material_pair(&mut world, &mut session, "materials");
+            assert!(PathBuf::from(ROOT)
+                .join("materials/Новый материал (2).gsg")
+                .exists());
+        });
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

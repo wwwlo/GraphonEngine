@@ -120,12 +120,7 @@ impl EditorSession {
         self.add_light_kind(world, at_px, Some(SpotParams::default()));
     }
 
-    fn add_light_kind(
-        &mut self,
-        world: &mut World,
-        at_px: (f32, f32),
-        spot: Option<SpotParams>,
-    ) {
+    fn add_light_kind(&mut self, world: &mut World, at_px: (f32, f32), spot: Option<SpotParams>) {
         let pos = Self::ground_target(world, at_px, self.browser.win_px) + Vec3::Y * 1.8;
         self.spawned += 1;
         let name = if spot.is_some() {
@@ -151,9 +146,11 @@ impl EditorSession {
         world.lights.push(light.clone());
         world.touch();
         self.push(Command::LightAdd { idx, light });
-        log::info!("огонь «{}» создан в {:?}", world.lights[idx].name, [
-            pos.x, pos.y, pos.z
-        ]);
+        log::info!(
+            "огонь «{}» создан в {:?}",
+            world.lights[idx].name,
+            [pos.x, pos.y, pos.z]
+        );
     }
 
     /// Создать декаль (этап 24c) в точке прицела (пятно 2 м).
@@ -319,7 +316,7 @@ impl EditorSession {
             },
             // Спавн без физики: включается в «Параметрах».
             physics: None,
-                script_params: std::collections::BTreeMap::new(),
+            script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
         };
@@ -328,7 +325,12 @@ impl EditorSession {
         self.push(Command::Add { idx, obj });
         self.select_entity_slot(EntitySlot::Object(idx));
         world.touch();
-        log::info!("добавлен [{}] {} в {:?}", idx, world.instances[idx].name, pos);
+        log::info!(
+            "добавлен [{}] {} в {:?}",
+            idx,
+            world.instances[idx].name,
+            pos
+        );
     }
 
     /// Назначение слоя текстуры материалу выделенного объекта (этап 9:
@@ -390,9 +392,16 @@ impl EditorSession {
         };
         let idx = world.emitters.len();
         world.emitters.push(emitter.clone());
-        self.push(Command::EmitterAdd { idx, emitter: emitter.clone() });
+        self.push(Command::EmitterAdd {
+            idx,
+            emitter: emitter.clone(),
+        });
         world.touch();
-        log::info!("эмиттер «{label}» → [{idx}] {} в {:?}", emitter.name, on_ground);
+        log::info!(
+            "эмиттер «{label}» → [{idx}] {} в {:?}",
+            emitter.name,
+            on_ground
+        );
     }
 
     /// Спавн партикл-системы в точку дропа (этап 17): луч в землю, дефолт —
@@ -464,7 +473,10 @@ impl EditorSession {
             .unwrap_or("инстанс")
             .to_string();
         let uid = world.assets.uid_of(rel).unwrap_or(0);
-        let source = GesRef { uid, path: rel.to_string() };
+        let source = GesRef {
+            uid,
+            path: rel.to_string(),
+        };
         let instances_before = world.prefab_instances.clone();
         let instance_id =
             match world.spawn_prefab_ref(0, &source, &name, trs(pos, Vec3::ZERO, Vec3::ONE), &[]) {
@@ -474,7 +486,9 @@ impl EditorSession {
                     return;
                 }
             };
-        let Some(instance) = world.instance_index(instance_id) else { return };
+        let Some(instance) = world.instance_index(instance_id) else {
+            return;
+        };
         let ids = world.prefab_instances[instance].entity_ids.clone();
         let inserts = world.entity_slots_of(&ids);
         let instances_after = world.prefab_instances.clone();
@@ -505,7 +519,9 @@ impl EditorSession {
     /// Удалить инстанс целиком: сущности снимаются со слотов (undo вернёт),
     /// запись инстанса и связи убираются.
     pub fn delete_instance(&mut self, world: &mut World, instance: usize) {
-        let Some(inst) = world.prefab_instances.get(instance) else { return };
+        let Some(inst) = world.prefab_instances.get(instance) else {
+            return;
+        };
         let instance_id = inst.instance_id;
         let name = inst.name.clone();
         let instances_before = world.prefab_instances.clone();
@@ -543,12 +559,16 @@ impl EditorSession {
     /// Вернуть сущность к шаблону (revert): значение из чистого шаблона +
     /// снятые патчи — одна undo-команда PatchEdit.
     pub fn revert_entity(&mut self, world: &mut World, slot: EntitySlot) {
-        let Some(before) = world.get_entity(slot) else { return };
+        let Some(before) = world.get_entity(slot) else {
+            return;
+        };
         let Some(link) = world.link_of(before.id()) else {
             log::info!("revert: сущность не связана с префабом");
             return;
         };
-        let Some(instance) = world.instance_index(link.instance_id) else { return };
+        let Some(instance) = world.instance_index(link.instance_id) else {
+            return;
+        };
         let Some(after) = world.template_entity_value(link) else {
             log::warn!("revert: нода {} не найдена в шаблоне", link.template_id);
             return;

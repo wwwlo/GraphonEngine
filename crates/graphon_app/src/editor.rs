@@ -14,11 +14,11 @@
 //! пропускаются вовсе (`raw.events.retain`): иначе Tab двигал бы фокус по
 //! кнопкам панели, а Space/Enter нажимали бы сфокусированную кнопку.
 
-use std::collections::BTreeMap;
-use graphon_render::shader_graph::SgParamValue;
 use egui::{Context, ViewportId};
 use egui_winit::State;
-use glam::{Mat4, Vec3, vec3};
+use glam::{vec3, Mat4, Vec3};
+use graphon_render::shader_graph::SgParamValue;
+use std::collections::BTreeMap;
 use winit::event::WindowEvent;
 use winit::window::Window;
 
@@ -28,13 +28,12 @@ use graphon_audio::{AudioSettings, ReverbPreset};
 
 use crate::content_browser::Browser;
 use crate::outliner::Outliner;
-use crate::scene::{GesPatch, GesRef, SceneData, decompose_trs};
+use crate::scene::{decompose_trs, GesPatch, GesRef, SceneData};
 use crate::world::{
-    FAR, FOV_DEG, NEAR, AudioEmitter, CameraNode, DecalNode, EntitySlot, EntityValue, GroupNode,
-    MeshInstance, ParticlesNode, PointLight, PrefabInstance, SpotParams, World, WorldObject,
-    camera_basis, sun_angles, sun_dir_from_angles, trs,
+    camera_basis, sun_angles, sun_dir_from_angles, trs, AudioEmitter, CameraNode, DecalNode,
+    EntitySlot, EntityValue, GroupNode, MeshInstance, ParticlesNode, PointLight, PrefabInstance,
+    SpotParams, World, WorldObject, FAR, FOV_DEG, NEAR,
 };
-
 
 mod frame;
 mod gizmo;
@@ -49,10 +48,10 @@ mod widgets;
 pub(crate) mod windows;
 
 pub use frame::{EditorUi, UiFrame};
-pub use session::EditorSession;
 pub(crate) use gizmo::*;
 pub(crate) use inspector::*;
 pub(crate) use menus::*;
+pub use session::EditorSession;
 pub(crate) use session::*;
 pub(crate) use undo::*;
 pub(crate) use widgets::*;
@@ -173,7 +172,10 @@ mod tests {
         let a_u = p_u.dot(v).atan2(p_u.dot(u));
         let a_v = p_v.dot(v).atan2(p_v.dot(u));
         assert!((wrap_pi(a_u) - 0.0).abs() < 1e-5, "{a_u}");
-        assert!((wrap_pi(a_v) - std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{a_v}");
+        assert!(
+            (wrap_pi(a_v) - std::f32::consts::FRAC_PI_2).abs() < 1e-5,
+            "{a_v}"
+        );
         // plane_angle с тем же лучом: пересечение в центре → угол 0.
         let (_, _, a) = plane_angle(ro, rd, Vec3::ZERO, axis).expect("пересечение");
         assert!(a.abs() < 1e-5, "{a}");
@@ -187,18 +189,17 @@ mod tests {
     }
 
     use super::{
-        Command, DragFrame, EditorSession, GizmoDrag, GizmoDragPeer, GizmoHandle, GizmoNode,
-        GizmoScreen, MultiCommon, MultiTransform, UiFrame, axis_delta, clamp_audio_distances,
-        decompose_trs, gizmo_drag_transforms, gizmo_hit_test, patch_spot_axis,
-        gizmo_screen_geometry, gizmo_world_scale, lin2srgb, multi_drag_peers, multi_edits_of,
-        multi_edit_of, gizmo_basis, plane_angle, plane_basis, plane_delta, plane_xz_delta,
-        scale_axis, scale_uniform, snap,
-        snap_angle, srgb2lin, test_session, to_screen, trs, type_label_of, wrap_pi,
-        GIZMO_ROT_SNAP_DEG, TransformClipboard,
+        axis_delta, clamp_audio_distances, decompose_trs, gizmo_basis, gizmo_drag_transforms,
+        gizmo_hit_test, gizmo_screen_geometry, gizmo_world_scale, lin2srgb, multi_drag_peers,
+        multi_edit_of, multi_edits_of, patch_spot_axis, plane_angle, plane_basis, plane_delta,
+        plane_xz_delta, scale_axis, scale_uniform, snap, snap_angle, srgb2lin, test_session,
+        to_screen, trs, type_label_of, wrap_pi, Command, DragFrame, EditorSession, GizmoDrag,
+        GizmoDragPeer, GizmoHandle, GizmoNode, GizmoScreen, MultiCommon, MultiTransform,
+        TransformClipboard, UiFrame, GIZMO_ROT_SNAP_DEG,
     };
     use crate::scene::SceneData;
-    use crate::world::{EntitySlot, FAR, FOV_DEG, NEAR, World};
-    use glam::{Mat4, Vec3, vec3};
+    use crate::world::{EntitySlot, World, FAR, FOV_DEG, NEAR};
+    use glam::{vec3, Mat4, Vec3};
 
     /// UiFrame пересекает границу потоков в Job::Frame — контракт Send
     /// фиксирую тестом: любой не-Send тип внутри egui-данных должен упасть
@@ -227,11 +228,23 @@ mod tests {
     fn trs_round_trip() {
         use crate::world::trs;
         let cases = [
-            (Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.3, 0.6, -0.2), Vec3::new(1.6, 1.6, 1.6)),
-            (Vec3::new(-2.4, 1.0, 0.9), Vec3::new(-0.8, -0.4, 1.1), Vec3::new(2.5, 2.5, 2.5)),
+            (
+                Vec3::new(1.0, 2.0, 3.0),
+                Vec3::new(0.3, 0.6, -0.2),
+                Vec3::new(1.6, 1.6, 1.6),
+            ),
+            (
+                Vec3::new(-2.4, 1.0, 0.9),
+                Vec3::new(-0.8, -0.4, 1.1),
+                Vec3::new(2.5, 2.5, 2.5),
+            ),
             (Vec3::ZERO, Vec3::ZERO, Vec3::ONE),
             // Чистый yaw: бит-в-бит прежняя модель (обратная совместимость).
-            (Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.0, 0.7, 0.0), Vec3::ONE),
+            (
+                Vec3::new(0.0, 0.5, 0.0),
+                Vec3::new(0.0, 0.7, 0.0),
+                Vec3::ONE,
+            ),
         ];
         for (pos, rot, scale) in cases {
             let m = trs(pos, rot, scale);
@@ -364,7 +377,10 @@ mod tests {
         // Экранный радиус кольца RotY: максимум дистанции точек от origin.
         let radius = |g: &GizmoScreen, h: GizmoHandle| -> f32 {
             let (_, runs) = g.rings.iter().find(|(k, _)| *k == h).expect("кольцо есть");
-            runs.iter().flatten().map(|p| p.distance(g.origin_px)).fold(0.0f32, f32::max)
+            runs.iter()
+                .flatten()
+                .map(|p| p.distance(g.origin_px))
+                .fold(0.0f32, f32::max)
         };
         let r10 = radius(&g10, GizmoHandle::RotY);
         let r20 = radius(&g20, GizmoHandle::RotY);
@@ -384,8 +400,7 @@ mod tests {
     #[test]
     fn view_aligned_axis_hidden_until_dragged() {
         // Камера на +X: ось X смотрит точно в камеру, квад XZ — с ребра.
-        let view =
-            glam::camera::rh::view::look_at_mat4(vec3(10.0, 0.0, 0.0), Vec3::ZERO, Vec3::Y);
+        let view = glam::camera::rh::view::look_at_mat4(vec3(10.0, 0.0, 0.0), Vec3::ZERO, Vec3::Y);
         let proj = glam::camera::rh::proj::directx::perspective(
             60f32.to_radians(),
             16.0 / 9.0,
@@ -432,15 +447,28 @@ mod tests {
             .find(|(k, _)| *k == GizmoHandle::AxisX)
             .and_then(|(_, e)| *e)
             .expect("конец оси X");
-        let mid = egui::pos2((g.origin_px.x + end_x.x) * 0.5, (g.origin_px.y + end_x.y) * 0.5);
-        assert_eq!(gizmo_hit_test(&g, mid, false, false), Some(GizmoHandle::AxisX));
+        let mid = egui::pos2(
+            (g.origin_px.x + end_x.x) * 0.5,
+            (g.origin_px.y + end_x.y) * 0.5,
+        );
+        assert_eq!(
+            gizmo_hit_test(&g, mid, false, false),
+            Some(GizmoHandle::AxisX)
+        );
         g.set_axis_fade(GizmoHandle::AxisX, 0.0);
-        assert_eq!(gizmo_hit_test(&g, mid, false, false), None, "скрытая ось не хит-тестится");
+        assert_eq!(
+            gizmo_hit_test(&g, mid, false, false),
+            None,
+            "скрытая ось не хит-тестится"
+        );
         // Начатый драг: set_axis_fade(AxisX) возвращает видимость всей оси.
         g.set_axis_fade(GizmoHandle::AxisX, 1.0);
         assert_eq!(g.fade(GizmoHandle::AxisX), 1.0);
         assert_eq!(g.fade(GizmoHandle::RotX), 1.0);
-        assert_eq!(gizmo_hit_test(&g, mid, false, false), Some(GizmoHandle::AxisX));
+        assert_eq!(
+            gizmo_hit_test(&g, mid, false, false),
+            Some(GizmoHandle::AxisX)
+        );
     }
 
     /// 40b: базис осей — мировые (единичный) и локальные из ЭЙЛЕРА
@@ -448,7 +476,10 @@ mod tests {
     #[test]
     fn gizmo_basis_world_and_local() {
         // Мировой режим — единичный базис при любом эйлере.
-        assert_eq!(gizmo_basis(false, vec3(0.3, 1.0, -0.7)), [Vec3::X, Vec3::Y, Vec3::Z]);
+        assert_eq!(
+            gizmo_basis(false, vec3(0.3, 1.0, -0.7)),
+            [Vec3::X, Vec3::Y, Vec3::Z]
+        );
         // Локальный: чистый yaw 90° — локальный X смотрит в −Z, Z в +X,
         // Y на месте; базис ортонормален.
         let b = gizmo_basis(true, vec3(0.0, std::f32::consts::FRAC_PI_2, 0.0));
@@ -516,13 +547,29 @@ mod tests {
             others: Vec::new(),
         };
         // Тот же луч — нулевая дельта, объект на месте (раньше уехал бы на 2).
-        let frame = DragFrame { ro, rd, ctrl: false, grid_step: 1.0, pointer_dist: 0.0 };
+        let frame = DragFrame {
+            ro,
+            rd,
+            ctrl: false,
+            grid_step: 1.0,
+            pointer_dist: 0.0,
+        };
         let mut peer_ms = Vec::new();
         let m = gizmo_drag_transforms(&mut d, &frame, &mut peer_ms).expect("дельта");
-        assert!(m.w_axis.truncate().abs_diff_eq(Vec3::ZERO, 1e-4), "{:?}", m.w_axis);
+        assert!(
+            m.w_axis.truncate().abs_diff_eq(Vec3::ZERO, 1e-4),
+            "{:?}",
+            m.w_axis
+        );
         // Курсор сместился к (4,0,0) → объект сдвинулся ровно на +2 по X.
         let rd2 = Vec3::new(4.0, -1.0, -5.0).normalize();
-        let frame = DragFrame { ro, rd: rd2, ctrl: false, grid_step: 1.0, pointer_dist: 0.0 };
+        let frame = DragFrame {
+            ro,
+            rd: rd2,
+            ctrl: false,
+            grid_step: 1.0,
+            pointer_dist: 0.0,
+        };
         let m = gizmo_drag_transforms(&mut d, &frame, &mut peer_ms).expect("дельта 2");
         assert!(
             m.w_axis.truncate().abs_diff_eq(vec3(2.0, 0.0, 0.0), 1e-3),
@@ -579,7 +626,11 @@ mod tests {
         let mut peer_ms = Vec::new();
         let m = gizmo_drag_transforms(&mut d, &frame, &mut peer_ms).expect("кадр 1");
         assert_eq!(peer_ms.len(), 1);
-        assert!(m.w_axis.truncate().abs_diff_eq(Vec3::ZERO, 1e-4), "{:?}", m.w_axis);
+        assert!(
+            m.w_axis.truncate().abs_diff_eq(Vec3::ZERO, 1e-4),
+            "{:?}",
+            m.w_axis
+        );
         // Кадр 2: указатель в направлении v (pivot + Z) → +90°.
         let frame = DragFrame {
             ro: vec3(1.0, 5.0, 1.0),
@@ -599,7 +650,10 @@ mod tests {
             m.w_axis
         );
         assert!(
-            peer_ms[0].w_axis.truncate().abs_diff_eq(vec3(1.0, 0.0, -1.0), 1e-4),
+            peer_ms[0]
+                .w_axis
+                .truncate()
+                .abs_diff_eq(vec3(1.0, 0.0, -1.0), 1e-4),
             "сосед {:?}",
             peer_ms[0].w_axis
         );
@@ -658,7 +712,10 @@ mod tests {
         assert!((m.x_axis.length() - 2.0).abs() < 1e-4, "масштаб ×2");
         // Сосед: pivot + (2,0,0)−pivot)·2 = (1,0,0) + (2,0,0) = (3,0,0).
         assert!(
-            peer_ms[0].w_axis.truncate().abs_diff_eq(vec3(3.0, 0.0, 0.0), 1e-4),
+            peer_ms[0]
+                .w_axis
+                .truncate()
+                .abs_diff_eq(vec3(3.0, 0.0, 0.0), 1e-4),
             "{:?}",
             peer_ms[0].w_axis
         );
@@ -667,7 +724,9 @@ mod tests {
     /// Снимок сущности для тестов драга: любой слот демо-сцены (поле
     /// `before` в gizmo_drag_transforms не читается).
     fn test_drag_value(world: &World) -> crate::world::EntityValue {
-        world.get_entity(EntitySlot::Object(0)).expect("объект демо-сцены")
+        world
+            .get_entity(EntitySlot::Object(0))
+            .expect("объект демо-сцены")
     }
 
     /// 40d: кольцо у прожектора крутит ОСЬ КОНУСА — patch_spot_axis
@@ -678,14 +737,16 @@ mod tests {
         use crate::world::SpotParams;
         let mut world = World::from_scene(&SceneData::demo());
         world.lights[0].spot = Some(SpotParams::default()); // ось −Y (вниз)
-        let axis_before = world
-            .lights[0]
+        let axis_before = world.lights[0]
             .transform
             .transform_vector3(world.lights[0].spot.unwrap().dir());
-        assert!(axis_before.abs_diff_eq(Vec3::NEG_Y, 1e-4), "{:?}", axis_before);
+        assert!(
+            axis_before.abs_diff_eq(Vec3::NEG_Y, 1e-4),
+            "{:?}",
+            axis_before
+        );
         // Кольцо RotX на +90°: −Y → −Z (конус смотрит по горизонту, −Z).
-        let w_new = glam::Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2)
-            * axis_before;
+        let w_new = glam::Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2) * axis_before;
         patch_spot_axis(&mut world, EntitySlot::Light(0), w_new);
         let spot = world.lights[0].spot.expect("спот на месте");
         let axis_after = world.lights[0].transform.transform_vector3(spot.dir());
@@ -698,7 +759,10 @@ mod tests {
         let (yaw, pitch) = crate::world::sun_angles(Vec3::NEG_Z);
         assert!((spot.yaw - yaw).abs() < 1e-3 && (spot.pitch - pitch).abs() < 1e-3);
         // Композит света не тронут (матрицу кольцо не пишет).
-        assert_eq!(world.lights[0].local, Mat4::from_translation(world.lights[0].position()));
+        assert_eq!(
+            world.lights[0].local,
+            Mat4::from_translation(world.lights[0].position())
+        );
         // Угол раствора/мягкость не сбросились (from_dir не используется).
         assert!((spot.angle_deg - 30.0).abs() < 1e-5 && (spot.softness - 0.5).abs() < 1e-5);
     }
@@ -750,7 +814,10 @@ mod tests {
 
         // Undo: сначала правка, затем спавн.
         session.undo(&mut world);
-        assert!((world.particles[idx].params.spawn_rate - 40.0).abs() < 1e-6, "правка откатилась");
+        assert!(
+            (world.particles[idx].params.spawn_rate - 40.0).abs() < 1e-6,
+            "правка откатилась"
+        );
         session.undo(&mut world);
         assert_eq!(world.particles.len(), base - 1, "спавн откатился");
 
@@ -758,7 +825,10 @@ mod tests {
         session.redo(&mut world);
         assert_eq!(world.particles.len(), base, "спавн вернулся");
         session.redo(&mut world);
-        assert!((world.particles[idx].params.spawn_rate - 7.5).abs() < 1e-6, "правка вернулась");
+        assert!(
+            (world.particles[idx].params.spawn_rate - 7.5).abs() < 1e-6,
+            "правка вернулась"
+        );
 
         // Удаление и его undo.
         session.delete_particles(&mut world, idx);
@@ -779,7 +849,8 @@ mod tests {
         s.browser.open = true;
         s.browser.navigate("meshes");
         s.browser.set_search_str("крич".into());
-        s.browser.set_expanded_vec(vec!["meshes".into(), "scenes".into()]);
+        s.browser
+            .set_expanded_vec(vec!["meshes".into(), "scenes".into()]);
         s.browser.filters.texture = false;
         s.outliner.set_search_str("куб".into());
         s.outliner.set_expanded_vec(vec!["Комната".into()]);
@@ -798,7 +869,11 @@ mod tests {
         s.show_icon_labels = true;
         let (ui, vp) = (s.ui_snapshot(), s.viewport_snapshot());
         assert_eq!(ui.outliner_expanded, ["Комната"]);
-        assert_eq!(ui.browser_expanded, ["meshes", "scenes"], "сортировка стабильна");
+        assert_eq!(
+            ui.browser_expanded,
+            ["meshes", "scenes"],
+            "сортировка стабильна"
+        );
         assert_eq!(ui.browser_cwd, "meshes");
 
         let mut b = test_session();
@@ -816,7 +891,10 @@ mod tests {
         // Этап 29: прикрепление применяется и под env-гейтом, кроме
         // панельно-гейченных флагов (браузер/частицы/графы).
         assert!(!c.details.docked && c.main_docked && c.anim_docked);
-        assert!(!c.particles_docked && !c.behavior_editor_docked, "панельные dock-флаги под гейтом");
+        assert!(
+            !c.particles_docked && !c.behavior_editor_docked,
+            "панельные dock-флаги под гейтом"
+        );
         assert!(c.show_icons, "GRAPHON_ICONS сильнее настроек");
         assert!(c.show_icon_labels, "подписи от env не зависят");
         assert_eq!(c.grid_step, 2.0, "сетка применяется");
@@ -960,7 +1038,11 @@ mod tests {
         assert_eq!(world.groups.len(), groups0 + 2, "копия пустышки вставлена");
         assert!(world.groups.last().unwrap().name.ends_with("(копия)"));
         assert_ne!(world.groups.last().unwrap().id, gid, "у копии новый id");
-        assert_eq!(session.selected_group, Some(world.groups.len() - 1), "якорь на последней");
+        assert_eq!(
+            session.selected_group,
+            Some(world.groups.len() - 1),
+            "якорь на последней"
+        );
         session.undo(&mut world);
         assert_eq!(world.groups.len(), groups0 + 1);
         assert_eq!(world.instances.len(), total);
@@ -1038,11 +1120,7 @@ mod tests {
             return;
         };
         session.finish_box_select(&mut world, w, h, (s.x, s.y), (s.x, s.y), false);
-        assert_eq!(
-            session.selected_light,
-            Some(0),
-            "свет в рамке — якорь"
-        );
+        assert_eq!(session.selected_light, Some(0), "свет в рамке — якорь");
         assert!(session.selected.is_none(), "объекты вне рамки не выбраны");
     }
 
@@ -1061,7 +1139,10 @@ mod tests {
         // Рамка 12×12 вокруг центра (точная точка не годится — дрейф f32
         // в проекции длинного луча даёт субпиксельное расхождение).
         session.finish_box_select(&mut world, w, h, (634.0, 354.0), (646.0, 366.0), false);
-        assert!(session.selected_group.is_some(), "группа в центре рамки — якорь");
+        assert!(
+            session.selected_group.is_some(),
+            "группа в центре рамки — якорь"
+        );
         // Рамка вне досягаемости проекций демо-сцены (объекты у начала
         // координат, экранное эхо — единицы тысяч px) — снять всё.
         session.finish_box_select(&mut world, w, h, (5000.0, 5000.0), (5100.0, 5100.0), false);
@@ -1088,7 +1169,9 @@ mod tests {
         let hop_idx = world.hopper_index.expect("в демо есть прыгун");
         let hopper = world.instances[hop_idx].id;
         let parent_idx = (0..world.instances.len()).find(|i| *i != hop_idx).unwrap();
-        let child_idx = (0..world.instances.len()).find(|i| *i != hop_idx && *i != parent_idx).unwrap();
+        let child_idx = (0..world.instances.len())
+            .find(|i| *i != hop_idx && *i != parent_idx)
+            .unwrap();
         let parent_id = world.instances[parent_idx].id;
         let child_id = world.instances[child_idx].id;
         world.instances[child_idx].parent = Some(parent_id);
@@ -1163,7 +1246,10 @@ mod tests {
         session.undo(&mut world);
         session.sync_selection(&world);
         assert!(
-            session.extra_selected.iter().all(|id| world.instances.iter().any(|o| &o.id == id)),
+            session
+                .extra_selected
+                .iter()
+                .all(|id| world.instances.iter().any(|o| &o.id == id)),
             "мёртвых id в выделении нет"
         );
     }
@@ -1181,15 +1267,25 @@ mod tests {
         let id = world.instances[idx].id;
         // Скрипт-вращение на объект (34e): проверяет skip тика.
         {
-            use crate::behavior_graph::{BgNode, BgNodeKind, BehaviorGraph};
+            use crate::behavior_graph::{BehaviorGraph, BgNode, BgNodeKind};
             let mut g = BehaviorGraph::new("spin");
             g.nodes = vec![
-                BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
-                BgNode { id: 2, pos: [200.0, 0.0], kind: BgNodeKind::Rotate },
+                BgNode {
+                    id: 1,
+                    pos: [0.0, 0.0],
+                    kind: BgNodeKind::OnUpdate,
+                },
+                BgNode {
+                    id: 2,
+                    pos: [200.0, 0.0],
+                    kind: BgNodeKind::Rotate,
+                },
                 BgNode {
                     id: 3,
                     pos: [400.0, 0.0],
-                    kind: BgNodeKind::ConstantVec3 { value: [0.0, 360.0, 0.0] },
+                    kind: BgNodeKind::ConstantVec3 {
+                        value: [0.0, 360.0, 0.0],
+                    },
                 },
             ];
             g.edges = vec![crate::behavior_graph::BgEdge {
@@ -1239,7 +1335,11 @@ mod tests {
             "undo вернул исходное «нет скрипта»"
         );
         session.redo(&mut world);
-        assert_eq!(world.instances[0].behavior_graph, Some(9), "redo вернул скрипт");
+        assert_eq!(
+            world.instances[0].behavior_graph,
+            Some(9),
+            "redo вернул скрипт"
+        );
     }
 
     /// Поверхности (41b): назначение материала поверхности с merge цепочки;
@@ -1257,30 +1357,51 @@ mod tests {
         session.assign_surface_shader(&mut world, idx, 0, 77);
         session.assign_surface_shader(&mut world, idx, 0, 78);
         assert_eq!(session.undo.len(), 1, "правки одной поверхности слились");
-        assert_eq!(world.instances[idx].instance.surface_mats[&0].material.shader, 78);
+        assert_eq!(
+            world.instances[idx].instance.surface_mats[&0]
+                .material
+                .shader,
+            78
+        );
         // Повторное назначение того же uid — no-op (история не растёт).
         session.assign_surface_shader(&mut world, idx, 0, 78);
         assert_eq!(session.undo.len(), 1);
 
         // Назначение шейдера объекту: поверхности перекрыты.
         session.assign_shader(&mut world, idx, 5);
-        assert!(world.instances[idx].instance.surface_mats.is_empty(), "оверрайды сняты");
+        assert!(
+            world.instances[idx].instance.surface_mats.is_empty(),
+            "оверрайды сняты"
+        );
         assert_eq!(world.instances[idx].instance.material.shader, 5);
 
         // Один undo возвращает и шейдер объекта, и оверрайды поверхностей.
         session.undo(&mut world);
-        assert_eq!(world.instances[idx].instance.material.shader, object_shader_before);
-        assert_eq!(world.instances[idx].instance.surface_mats[&0].material.shader, 78);
+        assert_eq!(
+            world.instances[idx].instance.material.shader,
+            object_shader_before
+        );
+        assert_eq!(
+            world.instances[idx].instance.surface_mats[&0]
+                .material
+                .shader,
+            78
+        );
 
         // Второй undo снимает оверрайд (до назначения его не было); redo
         // возвращает.
         session.undo(&mut world);
         assert!(world.instances[idx].instance.surface_mats.is_empty());
         session.redo(&mut world);
-        assert_eq!(world.instances[idx].instance.surface_mats[&0].material.shader, 78);
+        assert_eq!(
+            world.instances[idx].instance.surface_mats[&0]
+                .material
+                .shader,
+            78
+        );
     }
 
-/// Кастомные параметры (42a): валидация имён layout'а, undo правок окна
+    /// Кастомные параметры (42a): валидация имён layout'а, undo правок окна
     /// «Мир», стат-ключ вариантов реагирует на смену layout.
     #[test]
     fn custom_params_validate_undo_and_variant_key() {
@@ -1288,12 +1409,28 @@ mod tests {
         // Валидация: кириллица/цифра в начале/дубликат — ошибки.
         let mut layout = CustomParamsLayout::default();
         layout.surface = vec![
-            CustomParam { name: "класс".into(), kind: ParamKind::U32, default: 0.0 },
-            CustomParam { name: "1bad".into(), kind: ParamKind::F32, default: 0.0 },
-            CustomParam { name: "класс".into(), kind: ParamKind::F32, default: 1.0 },
+            CustomParam {
+                name: "класс".into(),
+                kind: ParamKind::U32,
+                default: 0.0,
+            },
+            CustomParam {
+                name: "1bad".into(),
+                kind: ParamKind::F32,
+                default: 0.0,
+            },
+            CustomParam {
+                name: "класс".into(),
+                kind: ParamKind::F32,
+                default: 1.0,
+            },
         ];
         let errs = layout.validate();
-        assert_eq!(errs.len(), 4, "дубль даёт и ошибку имени, и дубликат: {errs:?}");
+        assert_eq!(
+            errs.len(),
+            4,
+            "дубль даёт и ошибку имени, и дубликат: {errs:?}"
+        );
 
         // Undo: правка layout мира откатывается и повторяется.
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
@@ -1325,7 +1462,11 @@ mod tests {
             kind: ParamKind::F32,
             default: 20.0,
         });
-        assert_ne!(world.custom_params_hash(true), k0, "ключ варианта изменился");
+        assert_ne!(
+            world.custom_params_hash(true),
+            k0,
+            "ключ варианта изменился"
+        );
     }
 
     /// Поверхности (41b) + резолв шейдеров из .ges (SG5): загрузка сцены
@@ -1362,7 +1503,10 @@ mod tests {
             .get(&0)
             .expect("поверхность загружена")
             .clone();
-        assert_eq!(sm.material.shader, object_uid, "поверхность получила тот же uid");
+        assert_eq!(
+            sm.material.shader, object_uid,
+            "поверхность получила тот же uid"
+        );
     }
 
     /// Undo/redo (этап 5): Add → Edit → Delete полностью разворачиваются
@@ -1371,8 +1515,7 @@ mod tests {
     fn commands_undo_redo_round_trip() {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let original_len = world.instances.len();
-        let original_names: Vec<String> =
-            world.instances.iter().map(|o| o.name.clone()).collect();
+        let original_names: Vec<String> = world.instances.iter().map(|o| o.name.clone()).collect();
         let mut session = test_session();
 
         // Add → Edit → Delete.
@@ -1422,12 +1565,20 @@ mod tests {
         let idx = 1;
 
         let before1 = world.instances[idx].clone();
-        world.instances[idx].instance.transform = trs(Vec3::new(1.0, 0.8, 0.0), Vec3::new(0.0, 0.6, 0.0), Vec3::ONE);
+        world.instances[idx].instance.transform = trs(
+            Vec3::new(1.0, 0.8, 0.0),
+            Vec3::new(0.0, 0.6, 0.0),
+            Vec3::ONE,
+        );
         let after1 = world.instances[idx].clone();
         session.push_edit(idx, before1, after1);
 
         let before2 = world.instances[idx].clone();
-        world.instances[idx].instance.transform = trs(Vec3::new(2.0, 0.8, 0.0), Vec3::new(0.0, 0.6, 0.0), Vec3::ONE);
+        world.instances[idx].instance.transform = trs(
+            Vec3::new(2.0, 0.8, 0.0),
+            Vec3::new(0.0, 0.6, 0.0),
+            Vec3::ONE,
+        );
         let after2 = world.instances[idx].clone();
         session.push_edit(idx, before2, after2);
 
@@ -1436,7 +1587,11 @@ mod tests {
         // Один undo возвращает объект в исходное положение.
         session.undo(&mut world);
         let (pos, _, _) = decompose_trs(world.instances[idx].instance.transform);
-        assert_eq!(pos, Vec3::new(0.0, 0.8, 0.0), "один undo — исходная позиция");
+        assert_eq!(
+            pos,
+            Vec3::new(0.0, 0.8, 0.0),
+            "один undo — исходная позиция"
+        );
     }
 
     /// Undo света (этап 8): серия правок огня сливается в одну команду,
@@ -1481,7 +1636,10 @@ mod tests {
         assert_eq!(session.undo.len(), 1, "цепочка слита в одну команду");
 
         session.undo(&mut world);
-        assert_eq!(world.emitters[idx], original, "undo вернул исходный эмиттер");
+        assert_eq!(
+            world.emitters[idx], original,
+            "undo вернул исходный эмиттер"
+        );
 
         session.redo(&mut world);
         assert_eq!(world.emitters[idx].gain, 0.9, "redo вернул правку");
@@ -1537,7 +1695,11 @@ mod tests {
 
         session.redo(&mut world);
         assert_eq!(world.emitters.len(), before_count + 1);
-        assert_eq!(world.emitters.last().unwrap().name, spawned.name, "redo вернул эмиттер");
+        assert_eq!(
+            world.emitters.last().unwrap().name,
+            spawned.name,
+            "redo вернул эмиттер"
+        );
     }
 
     /// Undo солнца и заполняющего света (этап 8).
@@ -1551,13 +1713,21 @@ mod tests {
         world.sun.intensity = 12.0;
         session.push_sun(sun_before, world.sun);
         world.ambient_sky = Vec3::new(0.9, 0.9, 0.9);
-        session.push_ambient(sky_before, world.ambient_sky, ground_before, world.ambient_ground);
+        session.push_ambient(
+            sky_before,
+            world.ambient_sky,
+            ground_before,
+            world.ambient_ground,
+        );
 
         session.undo(&mut world);
         assert_eq!(world.ambient_sky, sky_before, "undo вернул ambient");
         assert_eq!(world.sun.intensity, 12.0, "правка солнца ещё жива (LIFO)");
         session.undo(&mut world);
-        assert_eq!(world.sun.intensity, sun_before.intensity, "undo вернул солнце");
+        assert_eq!(
+            world.sun.intensity, sun_before.intensity,
+            "undo вернул солнце"
+        );
     }
 
     /// Load сцены сбрасывает историю и выделение (индексы прежнего мира
@@ -1572,7 +1742,11 @@ mod tests {
 
         session.scene_path = "nonexistent-scene.ges".into();
         session.load_scene(&mut world); // файла нет — мир не заменяется
-        assert_eq!(session.undo.len(), 1, "неудачная загрузка историю не трогает");
+        assert_eq!(
+            session.undo.len(),
+            1,
+            "неудачная загрузка историю не трогает"
+        );
         assert!(
             session.load_error.is_some(),
             "ошибка загрузки видна в редакторе, а не только в логе"
@@ -1605,7 +1779,7 @@ mod tests {
             mesh: "cube".into(),
             pos: [0.0, 0.5, 0.0],
             physics: None,
-                script_params: std::collections::BTreeMap::new(),
+            script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             animation: None,
@@ -1628,7 +1802,7 @@ mod tests {
                 texture_normal: None,
                 texture_mr: None,
                 texture_emissive: None,
-            shader: None,
+                shader: None,
             },
             transparent: false,
             cast_shadows: true,
@@ -1642,7 +1816,7 @@ mod tests {
             name: "Голова".into(),
             mesh: "sphere".into(),
             physics: None,
-                script_params: std::collections::BTreeMap::new(),
+            script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             animation: None,
@@ -1726,7 +1900,10 @@ mod tests {
             .find(|o| o.id == root_sid)
             .expect("корень заспавнен");
         let (rp, _, _) = decompose_trs(root.instance.transform);
-        assert!((rp.x - 3.0).abs() < 1e-4 && (rp.y - 0.5).abs() < 1e-4 && (rp.z + 2.0).abs() < 1e-4, "корень: {rp:?}");
+        assert!(
+            (rp.x - 3.0).abs() < 1e-4 && (rp.y - 0.5).abs() < 1e-4 && (rp.z + 2.0).abs() < 1e-4,
+            "корень: {rp:?}"
+        );
 
         // Свет шаблона скомпозирован с инстансом.
         let lamp = world
@@ -1744,7 +1921,10 @@ mod tests {
             .find(|o| o.id == crate::scene::derived_id(777, 102))
             .expect("ребёнок инстанса");
         let (p, _, _) = decompose_trs(child.instance.transform);
-        assert!((p.x - 3.0).abs() < 1e-4 && (p.y - 1.8).abs() < 1e-4 && (p.z + 2.0).abs() < 1e-4, "ребёнок: {p:?}");
+        assert!(
+            (p.x - 3.0).abs() < 1e-4 && (p.y - 1.8).abs() < 1e-4 && (p.z + 2.0).abs() < 1e-4,
+            "ребёнок: {p:?}"
+        );
 
         // Партиция from_world: сущности инстанса не дублируются в nodes.
         let scene = crate::scene::SceneData::from_world(&world);
@@ -1765,14 +1945,17 @@ mod tests {
             transform: Default::default(),
             camera: None,
             physics: None,
-                script_params: std::collections::BTreeMap::new(),
+            script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             tags: Vec::new(),
             health: None,
             animation: None,
             mesh: Some(crate::scene::GesMesh {
-                source: GesRef { uid: 0, path: "procedural:cube".into() },
+                source: GesRef {
+                    uid: 0,
+                    path: "procedural:cube".into(),
+                },
                 transparent: false,
                 cast_shadows: true,
                 material: crate::scene::GesMaterial {
@@ -1798,7 +1981,10 @@ mod tests {
                     serde_yaml_ng::Value::Number(0.0.into()),
                 ]),
             },
-            GesPatch::Add { node: 101, child: add_child },
+            GesPatch::Add {
+                node: 101,
+                child: add_child,
+            },
         ];
         let root_sid = spawn_test_prefab(&mut world, &patches);
 
@@ -1843,10 +2029,13 @@ mod tests {
             "правка связанной сущности — PatchEdit"
         );
         let inst = world.instance_index(777).unwrap();
-        assert!(world.prefab_instances[inst].patches.iter().any(|p| matches!(
-            p,
-            GesPatch::Set { node: 101, prop, .. } if prop == "material.albedo"
-        )));
+        assert!(world.prefab_instances[inst]
+            .patches
+            .iter()
+            .any(|p| matches!(
+                p,
+                GesPatch::Set { node: 101, prop, .. } if prop == "material.albedo"
+            )));
 
         // Ctrl+S: инстанс сворачивается в ноду kind: instance с патчем
         // правки (полный round-trip со спавном проверяет смоук — спавн
@@ -1854,11 +2043,9 @@ mod tests {
         let scene = crate::scene::SceneData::from_world(&world);
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("kind: instance"), "инстанс в файле");
-        let back = crate::scene::SceneData::from_ges_str(
-            &text,
-            &crate::asset_ids::AssetRegistry::empty(),
-        )
-        .unwrap();
+        let back =
+            crate::scene::SceneData::from_ges_str(&text, &crate::asset_ids::AssetRegistry::empty())
+                .unwrap();
         assert_eq!(back.instances.len(), 1);
         assert!(
             back.instances[0].patches.iter().any(|p| matches!(
@@ -1871,7 +2058,10 @@ mod tests {
         // Undo: и значение, и патчи назад.
         session.undo(&mut world);
         assert!(world.prefab_instances[inst].patches.is_empty());
-        assert_eq!(world.instances[root_idx].instance.material.albedo, Vec3::new(0.8, 0.8, 0.8));
+        assert_eq!(
+            world.instances[root_idx].instance.material.albedo,
+            Vec3::new(0.8, 0.8, 0.8)
+        );
     }
 
     /// Revert ноды: значение из чистого шаблона, патчи сняты; undo вернул
@@ -1890,7 +2080,10 @@ mod tests {
         // Правка + revert.
         world.instances[root_idx].instance.material.albedo = Vec3::new(0.1, 0.2, 0.3);
         session.revert_entity(&mut world, EntitySlot::Object(root_idx));
-        assert!(world.prefab_instances[0].patches.is_empty(), "revert снял патчи");
+        assert!(
+            world.prefab_instances[0].patches.is_empty(),
+            "revert снял патчи"
+        );
         assert_eq!(
             world.instances[root_idx].instance.material.albedo,
             Vec3::new(0.8, 0.8, 0.8),
@@ -1955,7 +2148,10 @@ mod tests {
             instances_before: before_list,
             instances_after: after_list,
         });
-        assert!(world.prefab_instances[inst_idx].patches.is_empty(), "apply снял патчи");
+        assert!(
+            world.prefab_instances[inst_idx].patches.is_empty(),
+            "apply снял патчи"
+        );
         let root_t = world.prefab_instances[inst_idx]
             .template
             .objects
@@ -1989,8 +2185,6 @@ mod tests {
         assert_ne!(a, crate::scene::derived_id(1, 3));
         assert_ne!(a, 0);
     }
-
-
 
     /// Пустышка (этап 20): спавн → выделение → удаление → undo возвращает
     /// узел; delete отвязывает детей (объект выживает в корне).
@@ -2139,7 +2333,8 @@ mod tests {
     #[test]
     fn icon_hit_at_prefers_topmost() {
         let mut session = test_session();
-        let r = |cx: f32| egui::Rect::from_center_size(egui::pos2(cx, 100.0), egui::vec2(20.0, 20.0));
+        let r =
+            |cx: f32| egui::Rect::from_center_size(egui::pos2(cx, 100.0), egui::vec2(20.0, 20.0));
         session.icon_hits.push((r(200.0), EntitySlot::Light(0)));
         session.icon_hits.push((r(205.0), EntitySlot::Emitter(1)));
         assert_eq!(
@@ -2197,13 +2392,19 @@ mod tests {
 
         let target = vec3(before_pos.x + 3.0, 2.5, before_pos.z - 1.0);
         world.set_world_transform_batch(&[(slot, Mat4::from_translation(target))]);
-        assert!(world.lights[0].position().abs_diff_eq(target, 1e-5), "позиция перенесена");
+        assert!(
+            world.lights[0].position().abs_diff_eq(target, 1e-5),
+            "позиция перенесена"
+        );
 
         let after = world.get_entity(slot).unwrap();
         let mut session = test_session();
         session.push_entity_edit(&mut world, slot, before, after);
         session.undo(&mut world);
-        assert!(world.lights[0].position().abs_diff_eq(before_pos, 1e-5), "undo вернул огонь");
+        assert!(
+            world.lights[0].position().abs_diff_eq(before_pos, 1e-5),
+            "undo вернул огонь"
+        );
     }
 
     /// Правка декали через слот: гизмо-путь (batch) двигает центр,
@@ -2221,7 +2422,12 @@ mod tests {
         let target = before_center + vec3(1.0, 0.0, 0.0);
         world.set_world_transform_batch(&[(slot, Mat4::from_translation(target))]);
         assert!(
-            world.decals[0].snapshot.model.w_axis.truncate().abs_diff_eq(target, 1e-5),
+            world.decals[0]
+                .snapshot
+                .model
+                .w_axis
+                .truncate()
+                .abs_diff_eq(target, 1e-5),
             "центр декали перенесён"
         );
         // inv_model согласован с model.
@@ -2233,7 +2439,12 @@ mod tests {
         session.push_entity_edit(&mut world, slot, before, after);
         session.undo(&mut world);
         assert!(
-            world.decals[0].snapshot.model.w_axis.truncate().abs_diff_eq(before_center, 1e-5),
+            world.decals[0]
+                .snapshot
+                .model
+                .w_axis
+                .truncate()
+                .abs_diff_eq(before_center, 1e-5),
             "undo вернул декаль"
         );
     }
@@ -2248,7 +2459,10 @@ mod tests {
         let obj_id = world.instances[0].id;
         session.set_anchor_by_id(&world, obj_id);
         assert_eq!(session.selected, Some(0));
-        assert!(session.selected_light.is_none(), "свет снят при переякорении");
+        assert!(
+            session.selected_light.is_none(),
+            "свет снят при переякорении"
+        );
         // Слот-машина: спавн-хелперы якорят через select_entity_slot.
         session.select_entity_slot(EntitySlot::Light(0));
         session.add_camera(&mut world, (640.0, 360.0));
@@ -2284,7 +2498,11 @@ mod tests {
         assert_eq!(session.selected_entity_slots(&world).len(), 2);
 
         let before_obj = decompose_trs(world.instances[0].instance.transform);
-        let t = MultiTransform { rot_deg: vec3(0.0, 90.0, 0.0), rot: true, ..Default::default() };
+        let t = MultiTransform {
+            rot_deg: vec3(0.0, 90.0, 0.0),
+            rot: true,
+            ..Default::default()
+        };
         let slots = session.selected_entity_slots(&world);
         let edits: Vec<_> = slots
             .iter()
@@ -2301,13 +2519,31 @@ mod tests {
         // Шаг истории — пачка из двух правок (сверху; под ней — команда
         // спавна камеры); оба повёрнуты на 90°.
         assert!(matches!(session.undo.last(), Some(Command::Batch { cmds }) if cmds.len() == 2));
-        assert!((decompose_trs(world.instances[0].instance.transform).1.y.to_degrees() - 90.0).abs() < 1e-3);
+        assert!(
+            (decompose_trs(world.instances[0].instance.transform)
+                .1
+                .y
+                .to_degrees()
+                - 90.0)
+                .abs()
+                < 1e-3
+        );
 
         // Undo возвращает исходные трансформы обоих, redo — поворот.
         session.undo(&mut world);
-        assert!(decompose_trs(world.instances[0].instance.transform).1.abs_diff_eq(before_obj.1, 1e-4));
+        assert!(decompose_trs(world.instances[0].instance.transform)
+            .1
+            .abs_diff_eq(before_obj.1, 1e-4));
         session.redo(&mut world);
-        assert!((decompose_trs(world.instances[0].instance.transform).1.y.to_degrees() - 90.0).abs() < 1e-3);
+        assert!(
+            (decompose_trs(world.instances[0].instance.transform)
+                .1
+                .y
+                .to_degrees()
+                - 90.0)
+                .abs()
+                < 1e-3
+        );
     }
 
     /// Непрерывный драг общего поля (PM5): второй кадр правит «стало»
@@ -2367,7 +2603,11 @@ mod tests {
         for (_, _, after) in &edits {
             if let EntityValue::Object(a) = after {
                 assert!(a.instance.transparent, "прозрачность записана");
-                assert!(a.instance.material.albedo.abs_diff_eq(vec3(0.123, 0.456, 0.789), 1e-6));
+                assert!(a
+                    .instance
+                    .material
+                    .albedo
+                    .abs_diff_eq(vec3(0.123, 0.456, 0.789), 1e-6));
             } else {
                 panic!("слот объекта дал не объект");
             }
@@ -2407,7 +2647,11 @@ mod tests {
         let (b, a) = multi_edit_of(
             &world,
             EntitySlot::Light(0),
-            &MultiTransform { delta: vec3(1.0, 0.0, 0.0), move_pos: true, ..Default::default() },
+            &MultiTransform {
+                delta: vec3(1.0, 0.0, 0.0),
+                move_pos: true,
+                ..Default::default()
+            },
         )
         .expect("перенос света участвует");
         match (b, a) {
@@ -2425,7 +2669,11 @@ mod tests {
     #[test]
     fn audio_distances_clamped() {
         assert_eq!(clamp_audio_distances(1.0, 10.0), 10.0);
-        assert_eq!(clamp_audio_distances(5.0, 3.0), 5.0, "максимум поднят до начала");
+        assert_eq!(
+            clamp_audio_distances(5.0, 3.0),
+            5.0,
+            "максимум поднят до начала"
+        );
         assert_eq!(clamp_audio_distances(0.0, 0.0), 0.0);
     }
 
@@ -2477,7 +2725,10 @@ mod tests {
         let mut world = World::from_scene(&SceneData::demo());
         let node = GizmoNode::Light(0);
         assert!(!node.scale_allowed());
-        assert!(!node.rot_allowed(&world), "точечный свет без спота — перенос");
+        assert!(
+            !node.rot_allowed(&world),
+            "точечный свет без спота — перенос"
+        );
         let t = node.world_transform(&world).expect("свет в демо");
         let (p, r, s) = decompose_trs(t);
         assert!(p.abs_diff_eq(world.lights[0].position(), 1e-5));
@@ -2522,10 +2773,17 @@ mod tests {
             occlusion: 0.0,
         });
         world.recompute_hierarchy();
-        let attached = GizmoNode::Emitter(0).world_transform(&world).expect("гизмо есть (39)");
+        let attached = GizmoNode::Emitter(0)
+            .world_transform(&world)
+            .expect("гизмо есть (39)");
         let expected = world.instances[0].instance.transform * local_a;
         assert!(attached.abs_diff_eq(expected, 1e-4), "композит с хозяином");
-        let free = GizmoNode::Emitter(1).world_transform(&world).expect("свободный");
-        assert!(free.w_axis.truncate().abs_diff_eq(vec3(5.0, 6.0, 7.0), 1e-5));
+        let free = GizmoNode::Emitter(1)
+            .world_transform(&world)
+            .expect("свободный");
+        assert!(free
+            .w_axis
+            .truncate()
+            .abs_diff_eq(vec3(5.0, 6.0, 7.0), 1e-5));
     }
 }
