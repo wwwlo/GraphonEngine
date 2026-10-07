@@ -50,6 +50,16 @@ impl App {
                                 editor.session.toggle_play(&mut self.world);
                             }
                         }
+                        // Рестарт после смерти (этап 47): Enter — откат
+                        // снимком и новый заход в Play.
+                        PhysicalKey::Code(KeyCode::Enter) => {
+                            if self.world.player_dead() {
+                                if let Some(editor) = &mut self.editor {
+                                    editor.session.exit_play(&mut self.world);
+                                    editor.session.toggle_play(&mut self.world);
+                                }
+                            }
+                        }
                         PhysicalKey::Code(KeyCode::F1) => {
                             if let Some(editor) = &mut self.editor {
                                 editor.session.visible = !editor.session.visible;

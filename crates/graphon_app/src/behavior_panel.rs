@@ -268,7 +268,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         }
                     });
                 }
-                BgNodeKind::SpawnObject { mesh } => {
+                BgNodeKind::SpawnObject { mesh, .. } => {
                     ui.add_sized(
                         [140.0, 18.0],
                         egui::TextEdit::singleline(mesh).hint_text("procedural:cube"),
@@ -420,7 +420,12 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetPosition,
                 BgNodeKind::CameraLookAt,
                 BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 },
-                BgNodeKind::SpawnObject { mesh: "procedural:cube".to_string() },
+                BgNodeKind::SpawnObject {
+                    mesh: "procedural:cube".to_string(),
+                    script: None,
+                    health: None,
+                    collider: false,
+                },
                 BgNodeKind::Destroy,
                 BgNodeKind::PlayAnim,
                 BgNodeKind::StopAnim,

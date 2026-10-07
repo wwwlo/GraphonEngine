@@ -67,6 +67,30 @@ pub fn draw(ctx: &Context, world: &World) {
                 );
             }
 
+            // Смерть игрока (этап 47): затемнение + подсказка рестарта
+            // поверх остальных элементов (HP-полоса и так на нуле).
+            if world.player_dead() {
+                p.rect_filled(
+                    screen,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(60, 8, 8, 150),
+                );
+                p.text(
+                    pos2(c.x, c.y - 24.0),
+                    egui::Align2::CENTER_CENTER,
+                    "ВЫ ПОГИБЛИ",
+                    egui::FontId::proportional(42.0),
+                    HP_LOW,
+                );
+                p.text(
+                    pos2(c.x, c.y + 24.0),
+                    egui::Align2::CENTER_CENTER,
+                    "Enter — заново",
+                    egui::FontId::proportional(16.0),
+                    TEXT,
+                );
+            }
+
             // Патроны (этап 46): внизу справа — «магазин / запас». Пишет
             // нода Weapon сущности с тегом «player»; без оружия — пусто.
             if let Some((mag, reserve)) = world.play_ammo_display {

@@ -1,0 +1,26 @@
+version: 1
+name: chase
+vars: []
+nodes:
+- id: 1
+  pos:
+  - 0.0
+  - 0.0
+  kind: on-update
+- id: 2
+  pos:
+  - 220.0
+  - 0.0
+  kind: chase
+  target_tag: player
+  speed: 2.2
+  attack_range: 1.7
+  attack_damage: 10.0
+  attack_rate: 1.0
+  radius: 0.4
+  half_height: 0.5
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0

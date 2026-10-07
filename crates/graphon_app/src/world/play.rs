@@ -389,6 +389,59 @@ impl World {
             .collect()
     }
 
+    /// Здоровье и скрипт заспавненному актёру (этап 47, нода SpawnObject):
+    /// авторское поле + боевой пул сразу — apply_damage убивает.
+    pub fn set_actor_health(&mut self, id: u64, hp: f32) {
+        let hp = hp.max(1.0);
+        if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
+            o.health = Some(hp);
+        }
+        self.play_hp.insert(id, (hp, hp));
+    }
+
+    /// Назначить .geb заспавненной сущности (этап 47): загрузка + компиляция
+    /// + запись в play_bg немедленно — актёр тикается со следующего кадра.
+    pub fn attach_behavior(&mut self, id: u64, path: &str) -> Result<(), String> {
+        let uid = self.load_behavior_graph(path)?;
+        let Some(g) = self.behavior_graphs.get(&uid) else {
+            return Err(format!("{path}: граф не загрузился"));
+        };
+        let plan = g.compile().map_err(|e| e.to_string())?;
+        let name = g.name.clone();
+        let rt = crate::behavior_graph::BgRuntime::from_graph_with(
+            &self.behavior_graphs[&uid],
+            &std::collections::BTreeMap::new(),
+        );
+        self.play_bg.push(PlayBg { entity: id, rt, plan });
+        if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
+            o.behavior_graph = Some(uid);
+        }
+        log::info!("play: «{name}» назначен сущности {id}");
+        Ok(())
+    }
+
+    /// Есть ли назначенный и скомпилированный скрипт у сущности (тесты).
+    pub fn has_behavior(&self, id: u64) -> bool {
+        self.play_bg.iter().any(|p| p.entity == id)
+    }
+
+    /// Тип физического тела сущности (тесты/диагностика). None — тела нет.
+    pub fn body_kind(&self, id: u64) -> Option<graphon_physics::BodyKind> {
+        self.play_physics.as_ref()?.body_kind_of(id)
+    }
+
+    /// Капсула ли коллайдер сущности (тесты). false — тела нет.
+    pub fn collider_is_capsule(&self, id: u64) -> bool {
+        self.play_physics
+            .as_ref()
+            .map_or(false, |p| p.collider_is_capsule(id))
+    }
+
+    /// Игрок мёртв (этап 47): HP сущности с тегом «player» дошёл до нуля.
+    pub fn player_dead(&self) -> bool {
+        self.player_health().map_or(false, |(hp, _)| hp <= 0.0)
+    }
+
     /// Хитскан (этап 45): луч по телам физического мира Play — стены,
     /// мишени, враги. Возвращает (сущность, дистанция, нормаль). Из
     /// скриптов зовётся нодой `Raycast`; игрок-капсула телом не является —

@@ -419,6 +419,21 @@ impl PhysicsWorld {
     /// id тел, чью позу rapier реально симулирует (Dynamic): Static
     /// неизменны, Kinematic двигает зовущий (скрипты/контроллер) — синк
     /// позы из rapier откатывал бы их на стартовую (игрок замирал).
+    /// Тип тела (тесты/панель). None — тела с таким id нет.
+    pub fn body_kind_of(&self, id: u64) -> Option<BodyKind> {
+        self.entries.get(&id).map(|e| e.kind)
+    }
+
+    /// Капсула ли коллайдер тела (тесты): форма опрашивается у rapier.
+    pub fn collider_is_capsule(&self, id: u64) -> bool {
+        use rapier3d::prelude::TypedShape;
+        self.entries
+            .get(&id)
+            .and_then(|e| self.colliders.get(e.collider))
+            .map(|c| matches!(c.shape().as_typed_shape(), TypedShape::Capsule(_)))
+            .unwrap_or(false)
+    }
+
     pub fn simulated_body_ids(&self) -> Vec<u64> {
         self.order
             .iter()

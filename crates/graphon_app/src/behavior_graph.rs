@@ -197,10 +197,18 @@ pub enum BgNodeKind {
     /// Стоит ли персонаж на земле (результат последнего MoveCharacter;
     /// вне него — ложь).
     IsGrounded,
-    /// Заспавнить простой объект (процедурный меш; позиция без входа —
-    /// позиция сущности).
+    /// Заспавнить объект (процедурный меш; позиция без входа — позиция
+    /// сущности). Расширение 47: можно сразу дать здоровье (боевой пул),
+    /// назначить .geb-скрипт (компилируется в Play немедленно) и
+    /// кинематическую капсулу-коллайдер (пули хитскана по ней попадают).
     SpawnObject {
         mesh: String,
+        #[serde(default)]
+        script: Option<String>,
+        #[serde(default)]
+        health: Option<f32>,
+        #[serde(default)]
+        collider: bool,
     },
     /// Удалить сущность (цель без входа — своя).
     Destroy,
@@ -268,6 +276,18 @@ pub enum BgNodeKind {
     /// Перезарядить (этап 46): старт перезарядки первой ноды Weapon
     /// графа (завершается лениво — следующим exec оружия).
     Reload,
+    /// Преследовать и атаковать (этап 47): движение к ближайшей сущности
+    /// с тегом (капсулой, как MoveCharacter), в радиусе — урон с кулдауном.
+    /// Лицом к движению разворачивает сам bg_move_character.
+    Chase {
+        target_tag: String,
+        speed: f32,
+        attack_range: f32,
+        attack_damage: f32,
+        attack_rate: f32,
+        radius: f32,
+        half_height: f32,
+    },
     /// Луп-звук сущности (37b): источник «bg:<сущность>:<нода>» звучит,
     /// пока нода не погашена StopSound/выходом из Play; позиция следует
     /// за сущностью.
@@ -408,6 +428,7 @@ impl BgNodeKind {
             BgNodeKind::Raycast => "Пустить луч",
             BgNodeKind::Weapon { .. } => "Оружие",
             BgNodeKind::Reload => "Перезарядить",
+            BgNodeKind::Chase { .. } => "Преследовать и атаковать",
             BgNodeKind::PlaySoundLoop { .. } => "Звук: луп",
             BgNodeKind::StopSound => "Звук: стоп",
             BgNodeKind::SetVolume => "Звук: громкость",
@@ -507,6 +528,7 @@ impl BgNodeKind {
             data_in("даль", BgValue::F32(100.0)),
         ];
         const RELOAD: &[BgPort] = &[EXEC_IN];
+        const CHASE: &[BgPort] = &[EXEC_IN];
         const STOP_SOUND: &[BgPort] = &[EXEC_IN];
         const SET_VOLUME: &[BgPort] = &[EXEC_IN, data_in("громкость", BgValue::F32(1.0))];
         const STOP_ANIM: &[BgPort] = &[
@@ -617,6 +639,7 @@ impl BgNodeKind {
             BgNodeKind::Raycast => RAYCAST,
             BgNodeKind::Weapon { .. } => WEAPON,
             BgNodeKind::Reload => RELOAD,
+            BgNodeKind::Chase { .. } => CHASE,
             BgNodeKind::StopSound => STOP_SOUND,
             BgNodeKind::SetVolume => SET_VOLUME,
             BgNodeKind::ConstantScalar { .. }
@@ -756,6 +779,7 @@ impl BgNodeKind {
             | BgNodeKind::PlaySound { .. }
             | BgNodeKind::PlaySoundLoop { .. }
             | BgNodeKind::Damage
+            | BgNodeKind::Chase { .. }
             | BgNodeKind::StopSound
             | BgNodeKind::SetVolume => NEXT,
             BgNodeKind::Raycast => RAY_OUT,
@@ -1173,6 +1197,9 @@ pub struct BgRuntime {
     /// Произошёл ли выстрел последнего exec ноды Weapon (data-выход
     /// «выстрел» читает).
     pub(crate) weapon_fired: bool,
+    /// Кулдауны атаки нод Chase (47): id ноды → время, до которого атака
+    /// занята (attack_rate от последнего удара).
+    pub(crate) chase_cooldowns: HashMap<u64, f32>,
     /// Шаги текущего тика (лимит [`BG_STEP_LIMIT`]).
     pub(crate) steps: u32,
     /// Раз предупреждённые сообщения (лимит шагов, нет переменной).
@@ -1536,7 +1563,12 @@ fn exec_node(
             rt.last_grounded = grounded.unwrap_or(false);
             next!();
         }
-        BgNodeKind::SpawnObject { mesh } => {
+        BgNodeKind::SpawnObject {
+            mesh,
+            script,
+            health,
+            collider,
+        } => {
             // Позиция без входа — позиция сущности.
             let pos = if plan.incoming_data.contains_key(&(node_id, 1)) {
                 let p = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
@@ -1544,12 +1576,81 @@ fn exec_node(
             } else {
                 world.bg_self_pos(self_id).unwrap_or(glam::Vec3::ZERO)
             };
-            world.spawn_gameplay_object(
+            // Коллайдер (47): кинематическая капсула по масштабу ноды —
+            // хитскан пуль в спавненного попадает, chase двигает её синком.
+            let physics = if *collider {
+                Some(graphon_physics::BodyParams {
+                    kind: graphon_physics::BodyKind::Kinematic,
+                    collider: graphon_physics::ColliderKind::Capsule,
+                    mass: 1.0,
+                })
+            } else {
+                None
+            };
+            let spawned = world.spawn_gameplay_object(
                 &format!("Скрипт: {mesh}"),
                 mesh,
                 crate::world::trs(pos, glam::Vec3::ZERO, glam::Vec3::ONE),
-                None,
+                physics,
             );
+            if spawned != 0 {
+                if let Some(hp) = health {
+                    world.set_actor_health(spawned, *hp);
+                }
+                if let Some(path) = script {
+                    if let Err(e) = world.attach_behavior(spawned, path) {
+                        rt.warn_once("spawn-script", format!("спавн скрипта: {e}"));
+                    }
+                }
+            }
+            next!();
+        }
+        // Преследование (47): ближайший с тегом; дальше радиуса — идём
+        // (капсула, фейсинг в bg_move_character), в радиусе — удар с
+        // кулдауном attack_rate.
+        BgNodeKind::Chase {
+            target_tag,
+            speed,
+            attack_range,
+            attack_damage,
+            attack_rate,
+            radius,
+            half_height,
+        } => {
+            // Снимок ближайшей цели ДО &mut-действий (borrow).
+            let target = world.bg_self_pos(self_id).and_then(|from| {
+                let mut best: Option<(u64, f32)> = None;
+                for id in world.find_by_tag(target_tag) {
+                    if let Some(p) = world.bg_self_pos(id) {
+                        let d = (p - from).length();
+                        if best.map_or(true, |(_, bd)| d < bd) {
+                            best = Some((id, d));
+                        }
+                    }
+                }
+                best
+            });
+            if let (Some(from), Some((target_id, dist))) = (world.bg_self_pos(self_id), target) {
+                if dist > *attack_range {
+                    let to = world
+                        .bg_self_pos(target_id)
+                        .map_or(glam::Vec3::ZERO, |p| p - from)
+                        .normalize_or_zero()
+                        * (*speed * ctx.dt);
+                    world.bg_move_character(self_id, to, *radius, *half_height, ctx.dt);
+                } else {
+                    let cd = rt
+                        .chase_cooldowns
+                        .get(&node_id)
+                        .copied()
+                        .unwrap_or(f32::NEG_INFINITY);
+                    if ctx.play_time >= cd {
+                        world.apply_damage(target_id, *attack_damage, self_id);
+                        rt.chase_cooldowns
+                            .insert(node_id, ctx.play_time + (*attack_rate).max(0.01));
+                    }
+                }
+            }
             next!();
         }
         BgNodeKind::Destroy => {
@@ -2430,6 +2531,8 @@ mod tests {
             "follow_player",
             "shoot",
             "first_person",
+            "chase",
+            "spawn_wave",
         ] {
             let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors/").to_string()
                 + name
@@ -2860,6 +2963,70 @@ mod tests {
         println!("записан first_person.geb ({} байт)", text.len());
     }
 
+    /// Генератор врага (запуск вручную: `cargo test -p graphon_app
+    /// generate_chase_geb -- --ignored --nocapture`): канонический
+    /// assets/behaviors/chase.geb — OnUpdate → Chase: идёт к ближайшему
+    /// с тегом «player», в радиусе бьёт 10 HP раз в секунду.
+    #[test]
+    #[ignore]
+    fn generate_chase_geb() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
+        let mut g = BehaviorGraph::new("chase");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(
+                2,
+                220.0,
+                0.0,
+                BgNodeKind::Chase {
+                    target_tag: "player".into(),
+                    speed: 2.2,
+                    attack_range: 1.7,
+                    attack_damage: 10.0,
+                    attack_rate: 1.0,
+                    radius: 0.4,
+                    half_height: 0.5,
+                },
+            ),
+        ];
+        g.edges = vec![e(1, 0, 2, 0)];
+        let text = g.to_geb_string().expect("chase.geb");
+        std::fs::write(format!("{dir}/chase.geb"), &text).expect("запись");
+        println!("записан chase.geb ({} байт)", text.len());
+    }
+
+    /// Генератор спавнера волн (запуск вручную: `cargo test -p graphon_app
+    /// generate_spawn_wave_geb -- --ignored --nocapture`): канонический
+    /// assets/behaviors/spawn_wave.geb — петля Delay 3 c → SpawnObject:
+    /// враг-куб с chase-скриптом, 30 HP и капсулой-коллайдером.
+    #[test]
+    #[ignore]
+    fn generate_spawn_wave_geb() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
+        let mut g = BehaviorGraph::new("spawn_wave");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 220.0, 0.0, BgNodeKind::Delay { seconds: 3.0 }),
+            n(
+                3,
+                440.0,
+                0.0,
+                BgNodeKind::SpawnObject {
+                    mesh: "procedural:cube".into(),
+                    script: Some("behaviors/chase.geb".into()),
+                    health: Some(30.0),
+                    collider: true,
+                },
+            ),
+            n(4, 440.0, 200.0, BgNodeKind::ConstantVec3 { value: [0.0, 0.6, -8.0] }),
+        ];
+        // Петля: спавн → снова Delay (латентная — легальна).
+        g.edges = vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(3, 0, 2, 0), e(4, 0, 3, 1)];
+        let text = g.to_geb_string().expect("spawn_wave.geb");
+        std::fs::write(format!("{dir}/spawn_wave.geb"), &text).expect("запись");
+        println!("записан spawn_wave.geb ({} байт)", text.len());
+    }
+
     /// Портовые таблицы согласованы: exec-вход первый у не-событий,
     /// дефолты совпадают по типу с портом.
     #[test]
@@ -2897,6 +3064,18 @@ mod tests {
             BgNodeKind::IsGrounded,
             BgNodeKind::SpawnObject {
                 mesh: "cube:1".into(),
+                script: None,
+                health: Some(30.0),
+                collider: true,
+            },
+            BgNodeKind::Chase {
+                target_tag: "player".into(),
+                speed: 2.0,
+                attack_range: 1.6,
+                attack_damage: 10.0,
+                attack_rate: 1.0,
+                radius: 0.4,
+                half_height: 0.5,
             },
             BgNodeKind::Destroy,
             BgNodeKind::SetVar { var: "x".into() },
@@ -4539,6 +4718,41 @@ mod tests {
         assert!((world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4);
     }
 
+    /// Пол с телом (хелпер): start_play заводит физический мир только при
+    /// непустом наборе тел — без пола спавн/chase остаются без симуляции.
+    fn physics_floor(id: u64) -> crate::world::WorldObject {
+        let trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
+        crate::world::WorldObject {
+            id,
+            name: "пол".into(),
+            parent: None,
+            tags: Vec::new(),
+            health: None,
+            local: trs,
+            physics: Some(graphon_physics::BodyParams {
+                kind: graphon_physics::BodyKind::Static,
+                collider: graphon_physics::ColliderKind::Box,
+                mass: 1.0,
+            }),
+            behavior_graph: None,
+            script_params: BTreeMap::new(),
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
+                material_asset: 0,
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: trs,
+                prev_transform: trs,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+                cast_shadows: true,
+                surface_mats: BTreeMap::new(),
+                surface_params: BTreeMap::new(),
+            },
+        }
+    }
+
     /// Жертва с тегами (хелпер боевых тестов).
     fn victim(id: u64, tags: Vec<String>) -> crate::world::WorldObject {
         crate::world::WorldObject {
@@ -4865,5 +5079,198 @@ mod tests {
         // Обычный объект не двигался.
         let plain = world.instances.iter().find(|o| o.id == 4242).unwrap().instance.transform;
         assert_eq!(plain, glam::Mat4::IDENTITY, "без тега — без принуждения");
+    }
+
+
+    // ── Враги и AI (этап 47): Chase, спавн актёров, смерть игрока ──
+
+    /// Round-trip Chase и расширенного SpawnObject; старый файл SpawnObject
+    /// без новых полей читается дефолтами.
+    #[test]
+    fn chase_and_spawn_round_trip() {
+        let mut g = BehaviorGraph::new("волна");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::Chase {
+                    target_tag: "player".into(),
+                    speed: 2.2,
+                    attack_range: 1.7,
+                    attack_damage: 10.0,
+                    attack_rate: 1.0,
+                    radius: 0.4,
+                    half_height: 0.5,
+                },
+            ),
+            n(
+                3,
+                160.0,
+                220.0,
+                BgNodeKind::SpawnObject {
+                    mesh: "procedural:cube".into(),
+                    script: Some("behaviors/chase.geb".into()),
+                    health: Some(30.0),
+                    collider: true,
+                },
+            ),
+        ];
+        assert!(g.compile().is_ok());
+        let text = g.to_geb_string().unwrap();
+        assert!(text.contains("kind: chase"), "кебаб chase: {text}");
+        assert!(text.contains("target_tag: player"), "тег-параметр (поле snake_case)");
+        assert_eq!(BehaviorGraph::from_geb_str(&text).unwrap(), g);
+        // Старый файл (этап 23b) без script/health/collider — дефолты.
+        let legacy = "version: 1\nname: старый\nnodes:\n- id: 1\n  pos: [0.0, 0.0]\n  kind: spawn-object\n  mesh: procedural:cube\n";
+        let back = BehaviorGraph::from_geb_str(legacy).expect("старый читается");
+        match &back.nodes[0].kind {
+            BgNodeKind::SpawnObject {
+                mesh,
+                script,
+                health,
+                collider,
+            } => {
+                assert_eq!(mesh, "procedural:cube");
+                assert!(script.is_none() && health.is_none() && !collider);
+            }
+            other => panic!("не SpawnObject: {other:?}"),
+        }
+    }
+
+    /// Chase: враг идёт к ближайшему «player» и бьёт в радиусе с кулдауном.
+    #[test]
+    fn chase_moves_then_attacks_with_cooldown() {
+        let (mut world, _) = world_with_object();
+        // Физика обязательна: chase идёт через bg_move_character.
+        world.instances.push(physics_floor(600));
+        world.start_play();
+        // Игрок на (0,1.2,3), HP 100.
+        world.instances.push(victim(700, vec!["player".into()]));
+        if let Some(o) = world.instances.iter_mut().find(|o| o.id == 700) {
+            o.instance.transform = glam::Mat4::from_translation(glam::vec3(0.0, 1.2, 3.0));
+            o.local = o.instance.transform;
+        }
+        world.play_hp.insert(700, (100.0, 100.0));
+        // Враг в 2 м по X.
+        let enemy = 701u64;
+        world.instances.push(victim(enemy, vec!["enemy".into()]));
+        if let Some(o) = world.instances.iter_mut().find(|o| o.id == enemy) {
+            o.instance.transform = glam::Mat4::from_translation(glam::vec3(2.0, 1.2, 3.0));
+            o.local = o.instance.transform;
+        }
+        world.play_hp.insert(enemy, (30.0, 30.0));
+
+        let mut g = BehaviorGraph::new("зомби");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::Chase {
+                    target_tag: "player".into(),
+                    speed: 2.0,
+                    attack_range: 1.7,
+                    attack_damage: 10.0,
+                    attack_rate: 1.0,
+                    radius: 0.4,
+                    half_height: 0.5,
+                },
+            ),
+        ];
+        g.edges = vec![e(1, 0, 2, 0)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+
+        // Кадр 1: дистанция 2.0 > 1.7 — шаг к игроку (2.0*dt = 0.033).
+        run(&mut world, enemy, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+        let pos = world.bg_self_pos(enemy).unwrap();
+        assert!(pos.x < 1.99, "враг сблизился: {pos:?}");
+        assert_eq!(world.entity_health(700), Some((100.0, 100.0)), "дальше радиуса — без удара");
+
+        // Телепорт вплотную: удар 10 HP, повторный в тот же миг — кулдаун.
+        world.bg_set_position(enemy, glam::vec3(0.5, 1.2, 3.0));
+        run(&mut world, enemy, &plan, &mut rt, &input, &[], 1.0 / 60.0, 2.0 / 60.0);
+        assert_eq!(world.entity_health(700), Some((90.0, 100.0)), "первый удар");
+        run(&mut world, enemy, &plan, &mut rt, &input, &[], 1.0 / 60.0, 3.0 / 60.0);
+        assert_eq!(world.entity_health(700), Some((90.0, 100.0)), "кулдаун держит");
+        // Секунда спустя — снова бьёт.
+        run(&mut world, enemy, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.2);
+        assert_eq!(world.entity_health(700), Some((80.0, 100.0)), "кулдаун вышел");
+    }
+
+    /// Спавн актёра: скрипт компилируется немедленно (тикается), HP в
+    /// боевом пуле, капсула-коллайдер ловит хитскан.
+    #[test]
+    fn spawn_object_attaches_script_health_collider() {
+        use graphon_physics::BodyKind;
+        let (mut world, id) = world_with_object();
+        world.instances.push(physics_floor(600));
+        world.start_play();
+        let mut g = BehaviorGraph::new("вызов");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::SpawnObject {
+                    mesh: "procedural:cube".into(),
+                    // Тесты запускаются из каталога крейта — путь до корня
+                    // ассетов репозитория относительный.
+                    script: Some("../../assets/behaviors/chase.geb".into()),
+                    health: Some(25.0),
+                    collider: true,
+                },
+            ),
+            // Спавн над полом: капсула актёра не пересекается с его телом.
+            n(3, 0.0, 200.0, BgNodeKind::ConstantVec3 { value: [0.0, 1.5, 0.0] }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0 / 60.0);
+
+        let spawned = world
+            .instances
+            .iter()
+            .find(|o| o.name == "Скрипт: procedural:cube")
+            .map(|o| o.id)
+            .expect("актёр заспавнен");
+        assert_eq!(world.entity_health(spawned), Some((25.0, 25.0)), "HP в боевом пуле");
+        assert!(world.has_behavior(spawned), "chase-скрипт скомпилирован и тикается");
+        // Коллайдер: луч в капсулу попадает, тело кинематическое, форма капсула.
+        let pos = world.bg_self_pos(spawned).unwrap();
+        assert!((pos.y - 1.5).abs() < 1e-4, "спавн по пину позиции: {pos:?}");
+        let hit = world.cast_ray(pos + glam::vec3(3.0, 0.0, 0.0), glam::Vec3::NEG_X, 10.0);
+        let (hit_id, _, _) = hit.expect("капсула ловит луч");
+        assert_eq!(hit_id, spawned);
+        assert_eq!(
+            world.body_kind(hit_id),
+            Some(BodyKind::Kinematic),
+            "тело актёра кинематическое"
+        );
+        assert!(world.collider_is_capsule(hit_id), "коллайдер — капсула");
+    }
+
+    /// Смерть игрока: player_dead, HUD-флаги; урон игроку от врага через
+    /// apply_damage не деспавнит сущность.
+    #[test]
+    fn player_death_flag() {
+        let (mut world, id) = world_with_object();
+        if let Some(o) = world.instances.iter_mut().find(|o| o.id == id) {
+            o.tags = vec!["player".into()];
+        }
+        world.playing = true;
+        world.play_hp.insert(id, (5.0, 100.0));
+        assert!(!world.player_dead());
+        assert!(world.apply_damage(id, 5.0, 0), "игрок умер");
+        assert!(world.player_dead());
+        assert!(world.instances.iter().any(|o| o.id == id), "сущность жива (экран смерти)");
+        assert_eq!(world.player_health(), Some((0.0, 100.0)));
     }
 }
