@@ -88,7 +88,8 @@ mod tests {
     #[test]
     fn gsm_round_trip_is_canonical() {
         let mut inst = MaterialInstance::new("ящик", 0, "shader_graphs/crate.gsg");
-        inst.params.insert("roughness".into(), SgParamValue::Scalar(0.7));
+        inst.params
+            .insert("roughness".into(), SgParamValue::Scalar(0.7));
         inst.params
             .insert("tint".into(), SgParamValue::Color([0.8, 0.3, 0.1, 1.0]));
         let text = inst.to_gsm_string().unwrap();
@@ -122,5 +123,43 @@ mod tests {
         assert!(!t2.contains("material_params:"), "пустая карта не пишется");
         let plain_back = MaterialInstance::from_gsm_str(&t2).unwrap();
         assert!(plain_back.material_params.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod sg22j_validation {
+    use super::*;
+
+    /// SG22j: чужие параметры инстанса — оверрайды вне корневого графа.
+    #[test]
+    fn unknown_instance_params_lists_stale_overrides() {
+        use crate::scene::GesRef;
+        use graphon_render::shader_graph::{SgParam, SgParamValue};
+        let mut world = crate::world::World::new();
+        let rel = "shader_graphs/val_t.gsg";
+        let mut g = graphon_render::ShaderGraph::new_surface("val_t");
+        g.params.push(SgParam {
+            name: "a".into(),
+            default: SgParamValue::Scalar(1.0),
+            is_static: false,
+            range: None,
+        });
+        let uid: u64 = 0xF3A9_0000_0000_0001;
+        world.shader_graphs.insert(uid, g);
+        world.shader_graph_paths.insert(uid, rel.to_string());
+
+        let mut inst = MaterialInstance::new("инстанс", uid, rel);
+        inst.params.insert("a".into(), SgParamValue::Scalar(2.0));
+        inst.params
+            .insert("чужой".into(), SgParamValue::Scalar(3.0));
+        let unknown = world.unknown_instance_params(&inst);
+        assert_eq!(unknown, vec!["чужой".to_string()], "{unknown:?}");
+        // Чистка — валидно.
+        inst.params.remove("чужой");
+        assert!(world.unknown_instance_params(&inst).is_empty());
+        // Корень не загружен — проверять нечем, пусто (не ложная тревога).
+        let mut orphan = MaterialInstance::new("сирота", 0, "shader_graphs/none.gsg");
+        orphan.params.insert("x".into(), SgParamValue::Scalar(1.0));
+        assert!(world.unknown_instance_params(&orphan).is_empty());
     }
 }

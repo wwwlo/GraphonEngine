@@ -29,7 +29,7 @@ use std::time::Instant;
 use glam::vec3;
 
 use graphon_app::render_thread::{Job, RenderThread};
-use graphon_app::world::{FAR, FOV_DEG, NEAR, World};
+use graphon_app::world::World;
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent},

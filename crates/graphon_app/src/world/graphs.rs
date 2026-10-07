@@ -373,6 +373,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let text = std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: {e}"))?;
         let inst = crate::material_instance::MaterialInstance::from_gsm_str(&text)
             .map_err(|e| format!("{path}: {e}"))?;
+        let unknown = self.unknown_instance_params(&inst);
+        if !unknown.is_empty() {
+            log::warn!(
+                "материал-инстанс «{path}»: чужие параметры (не существуют у корневого графа, рантайм не читает): {}",
+                unknown.join(", ")
+            );
+        }
         self.material_instances.insert(uid, inst);
         self.material_instance_paths
             .insert(uid, graph_rel_key(path));
@@ -856,6 +863,31 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     /// uid загруженного .gsm по rel-пути (вотчер/браузер, SG17b).
+    /// Чужие параметры инстанса (SG22j): оверрайды, которых нет у
+    /// корневого графа цепочки — рантайм их не читает (layout uniform-
+    /// страницы строится по параметрам корня). Пусто — валидно или корень
+    /// не загружен (сравнивать нечем).
+    pub fn unknown_instance_params(
+        &self,
+        inst: &crate::material_instance::MaterialInstance,
+    ) -> Vec<String> {
+        let Some(pu) = self.shader_uid_of(&inst.parent.path) else {
+            return Vec::new();
+        };
+        let root = self
+            .resolve_material(pu)
+            .map(|r| if r.root_uid != 0 { r.root_uid } else { pu })
+            .unwrap_or(pu);
+        let Some(g) = self.shader_graphs.get(&root) else {
+            return Vec::new();
+        };
+        inst.params
+            .keys()
+            .filter(|k| !g.params.iter().any(|p| &p.name == *k))
+            .cloned()
+            .collect()
+    }
+
     pub fn material_instance_uid_of(&self, rel: &str) -> Option<u64> {
         let key = graph_rel_key(rel);
         self.material_instance_paths

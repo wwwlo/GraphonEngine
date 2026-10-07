@@ -192,68 +192,6 @@ pub(crate) fn paint_behavior_icon(p: &egui::Painter, rect: egui::Rect, active: b
     p.circle_filled(egui::pos2(c.x + 6.5, c.y), 2.0, color);
 }
 
-/// «Освещение»: солнце — диск и восемь лучей.
-pub(crate) fn paint_lights_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
-    let color = if active {
-        WINDOW_TOGGLE_ACCENT
-    } else {
-        WINDOW_TOGGLE_GHOST
-    };
-    let c = rect.center();
-    p.circle_filled(c, 3.5, color);
-    for i in 0..8 {
-        let (s, co) = (i as f32 * std::f32::consts::TAU / 8.0).sin_cos();
-        p.add(egui::Shape::line_segment(
-            [
-                c + egui::vec2(co * 5.5, s * 5.5),
-                c + egui::vec2(co * 8.0, s * 8.0),
-            ],
-            egui::Stroke::new(1.5, color),
-        ));
-    }
-}
-
-/// «Звук»: динамик — корпус, рупор и две волны (уголки).
-pub(crate) fn paint_sound_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
-    let color = if active {
-        WINDOW_TOGGLE_ACCENT
-    } else {
-        WINDOW_TOGGLE_GHOST
-    };
-    let c = rect.center();
-    // Корпус и рупор двумя выпуклыми фигурами: общий контур вогнут.
-    p.rect_filled(
-        egui::Rect::from_min_max(
-            egui::pos2(c.x - 7.0, c.y - 3.0),
-            egui::pos2(c.x - 3.0, c.y + 3.0),
-        ),
-        1.0,
-        color,
-    );
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(c.x - 3.0, c.y - 3.0),
-            egui::pos2(c.x + 1.0, c.y - 7.0),
-            egui::pos2(c.x + 1.0, c.y + 7.0),
-            egui::pos2(c.x - 3.0, c.y + 3.0),
-        ],
-        color,
-        egui::Stroke::NONE,
-    ));
-    let wave = |p: &egui::Painter, dx: f32, dy: f32| {
-        p.add(egui::Shape::line(
-            vec![
-                egui::pos2(c.x + dx, c.y - dy),
-                egui::pos2(c.x + dx + 2.0, c.y),
-                egui::pos2(c.x + dx, c.y + dy),
-            ],
-            egui::Stroke::new(1.5, color),
-        ));
-    };
-    wave(p, 3.0, 2.5);
-    wave(p, 6.0, 4.5);
-}
-
 /// «Анимация»: кадр плёнки с треугольником плейбека.
 pub(crate) fn paint_anim_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
     let color = if active {

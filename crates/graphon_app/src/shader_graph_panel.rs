@@ -1234,6 +1234,8 @@ fn show_instance_core(
             instance_body_ui(
                 ui,
                 world,
+                &mut session.browser,
+                previews,
                 panel,
                 &inst,
                 &mut save_requested,
@@ -1253,6 +1255,8 @@ fn show_instance_core(
                 instance_body_ui(
                     ui,
                     world,
+                    &mut session.browser,
+                    previews,
                     panel,
                     &inst,
                     &mut save_requested,
@@ -1437,6 +1441,8 @@ fn material_body_ui(
 fn instance_body_ui(
     ui: &mut egui::Ui,
     world: &mut World,
+    browser: &mut crate::content_browser::Browser,
+    previews: &crate::content_browser::PreviewStore,
     panel: &mut PanelState,
     inst: &crate::material_instance::MaterialInstance,
     save_requested: &mut bool,
@@ -1502,7 +1508,48 @@ fn instance_body_ui(
         .map(|l| world.textures.name_of(l).to_string())
         .collect();
 
+    // Превью-шар (SG22j): корень цепочки + мерж (родитель ← сам инстанс),
+    // ключ sgpreview:{root}:{хэш} — как тайл браузера; запрос идёт в
+    // рендер-поток один раз, кадр приходит в previews.
+    {
+        let mut ov = resolved
+            .as_ref()
+            .map(|r| r.merged.clone())
+            .unwrap_or_default();
+        for (k, v) in &inst.params {
+            ov.insert(k.clone(), v.clone());
+        }
+        let request = root_uid.and_then(|r| {
+            world.shader_graphs.get(&r).cloned().map(|g| {
+                let oh = crate::world::sg_overrides_hash(&ov);
+                crate::content_browser::SgPreviewRequest {
+                    uid: r,
+                    key: format!("sgpreview:{r}:{oh}"),
+                    graph: g,
+                    overrides: ov.clone(),
+                }
+            })
+        });
+        if let Some((id, w, h)) =
+            crate::content_browser::preview_tile_id(ui, world, browser, previews, request)
+        {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 96.0), egui::Sense::hover());
+            crate::content_browser::paint_image(ui.painter(), rect, id, w, h);
+        }
+    }
+
+    let unknown = world.unknown_instance_params(inst);
     if graph_params.is_empty() {
+        if !unknown.is_empty() {
+            ui.colored_label(
+                egui::Color32::from_rgb(0xe0, 0xa0, 0x40),
+                format!(
+                    "Чужие параметры ({}): {} — у корневого графа параметров нет, рантайм не читает",
+                    unknown.len(),
+                    unknown.join(", ")
+                ),
+            );
+        }
         ui.colored_label(
             egui::Color32::from_rgb(0xd0, 0xb0, 0x60),
             "У родительского графа нет параметров (или он не загружен)",
@@ -1565,6 +1612,35 @@ fn instance_body_ui(
             "• — оверрайд инстанса; без маркера — значение родителя (правка создаёт оверрайд).",
         )
         .on_hover_text("Слои: дефолты корневого .gsg < цепочка .gsm < оверрайды сущности");
+        // Чужие параметры (SG22j): оверрайды, которых нет у корневого
+        // графа — рантайм их не читает; чистка прямо в таблице.
+        if !unknown.is_empty() {
+            ui.separator();
+            ui.colored_label(
+                egui::Color32::from_rgb(0xe0, 0xa0, 0x40),
+                format!(
+                    "Чужие параметры ({}) — нет у корневого графа:",
+                    unknown.len()
+                ),
+            );
+            for name in &unknown {
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    if ui
+                        .small_button("✕")
+                        .on_hover_text("Убрать из .gsm (рантайм не читает)")
+                        .clicked()
+                    {
+                        inst.params.remove(name);
+                    }
+                });
+            }
+            if ui.small_button("Убрать все").clicked() {
+                for name in &unknown {
+                    inst.params.remove(name);
+                }
+            }
+        }
         if let Some((src, err)) = &wgsl {
             ui.separator();
             egui::ScrollArea::vertical()
@@ -2620,5 +2696,104 @@ mod smoke_layout {
                 "нет «{needle}»: {texts:?}"
             );
         }
+    }
+
+    /// SG22j: окно инстанса — превью-шар (запрос в рендер-поток) и секция
+    /// чужих параметров. Мир/панель — прямая регистрация, без диска.
+    #[test]
+    fn sg22j_instance_window_validation_and_preview() {
+        let _serial = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap();
+        let parent_rel = "shader_graphs/sg22j.gsg";
+        let rel = "shader_graphs/sg22j_inst.gsm";
+        let mut g = ShaderGraph::new_surface("sg22j");
+        g.params.push(shader_graph::SgParam {
+            name: "a".into(),
+            default: shader_graph::SgParamValue::Scalar(1.0),
+            is_static: false,
+            range: None,
+        });
+        let gsg_uid: u64 = 0xF3AA_0000_0000_0001;
+        let inst_parent_params = g.params.clone();
+        let mut inst =
+            crate::material_instance::MaterialInstance::new("инстанс", gsg_uid, parent_rel);
+        inst.params
+            .insert("a".into(), shader_graph::SgParamValue::Scalar(2.0));
+        inst.params
+            .insert("чужой".into(), shader_graph::SgParamValue::Scalar(3.0));
+
+        let mut world = crate::world::World::new();
+        world.shader_graphs.insert(gsg_uid, g);
+        world
+            .shader_graph_paths
+            .insert(gsg_uid, parent_rel.to_string());
+        let inst_uid: u64 = 0xF3AA_0000_0000_0002;
+        world.material_instances.insert(inst_uid, inst.clone());
+        world
+            .material_instance_paths
+            .insert(inst_uid, rel.to_string());
+
+        let mut session = crate::editor::test_session();
+        session.shader_editing = Some(rel.to_string());
+        session.shader_editor_open = true;
+        // Панель уже «держит» родителя и инстанс — загрузчики с диска не
+        // зовутся (show_instance_core сравнивает эти поля).
+        session.shader_panel.loaded = Some(parent_rel.to_string());
+        session.shader_panel.params = inst_parent_params.clone();
+        session.shader_panel.instance = Some(inst);
+        session.shader_panel.instance_loaded = Some(rel.to_string());
+
+        let world_cell = std::cell::RefCell::new(world);
+        let session_cell = std::cell::RefCell::new(session);
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        let mut last_texts: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1200.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (mut world, mut session) =
+                        (world_cell.borrow_mut(), session_cell.borrow_mut());
+                    show(ui, &mut world, &mut session, &previews);
+                });
+            });
+            full.textures_delta.clear();
+            last_texts = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        let (world, session) = (world_cell.into_inner(), session_cell.into_inner());
+        let texts = last_texts;
+        for needle in [
+            format!("Родитель: {parent_rel}"),
+            "Чужие параметры (1)".to_string(),
+            "чужой".to_string(),
+            "Убрать все".to_string(),
+        ] {
+            let n = &needle;
+            assert!(texts.iter().any(|t| t.contains(n)), "нет «{n}»: {texts:?}");
+        }
+        // Превью: ровно один запрос в рендер-поток (2-й кадр не дублирует).
+        assert_eq!(
+            session.browser.sg_preview_requests.len(),
+            1,
+            "{:?}",
+            session
+                .browser
+                .sg_preview_requests
+                .iter()
+                .map(|r| r.key.clone())
+                .collect::<Vec<_>>()
+        );
     }
 }

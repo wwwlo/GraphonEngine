@@ -106,7 +106,8 @@ pub(crate) enum OutNode {
 
 impl OutNode {
     /// Лист иерархии: не может быть целью дропа (родителем — только
-    /// объект/пустышка, репарент-валидация мира).
+    /// объект/пустышка, репарент-валидация мира). Живёт только в тестах.
+    #[cfg(test)]
     fn is_leaf(self) -> bool {
         matches!(self, OutNode::Camera(_) | OutNode::Light(_) | OutNode::Emitter(_)
             | OutNode::Particles(_) | OutNode::Decal(_))

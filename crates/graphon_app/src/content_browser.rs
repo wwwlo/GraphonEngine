@@ -694,7 +694,7 @@ pub struct Browser {
     /// Очередь запросов превью материал-шара (SG7d): uid + ключ хранилища +
     /// запечённый клон графа (текстуры запекаются на главном потоке, где
     /// живёт библиотека).
-    sg_preview_requests: Vec<SgPreviewRequest>,
+    pub(crate) sg_preview_requests: Vec<SgPreviewRequest>,
     /// Ключи, уже отправленные на рендер превью (без повторных запросов).
     /// Паблик для инвалидации превью графов из панели (SG7d).
     pub pending_previews: HashSet<String>,
@@ -1387,16 +1387,16 @@ fn tree_dir_rows(
 /// Превью-шар (SG7d): дескриптор из кэша, готовый кадр из стора или
 /// запрос рендера (≤2/кадр на render-thread). None — превью не будет
 /// (нет графа/ключа) или кадр ещё печётся.
-fn preview_tile_id(
+pub(crate) fn preview_tile_id(
     ui: &mut egui::Ui,
     world: &World,
-    session: &mut EditorSession,
+    browser: &mut Browser,
     previews: &PreviewStore,
     request: Option<SgPreviewRequest>,
 ) -> Option<(egui::TextureId, f32, f32)> {
     let req = request?;
     let key = req.key.clone();
-    if let Some(handle) = session.browser.thumbs.get(&key) {
+    if let Some(handle) = browser.thumbs.get(&key) {
         return Some((
             handle.id(),
             handle.size()[0] as f32,
@@ -1413,17 +1413,16 @@ fn preview_tile_id(
                 egui::TextureOptions::LINEAR,
             );
             let id = (handle.id(), w, h);
-            session.browser.thumbs.insert(key, handle);
+            browser.thumbs.insert(key, handle);
             Some(id)
         }
         None => {
-            if session.browser.pending_previews.insert(key.clone()) {
+            if browser.pending_previews.insert(key.clone()) {
                 let mut g = req.graph;
                 graphon_render::shader_graph::bake_textures(&mut g, &mut |p| {
                     world.textures.id_of(p)
                 });
-                session
-                    .browser
+                browser
                     .sg_preview_requests
                     .push(SgPreviewRequest { graph: g, ..req });
             }
@@ -1763,7 +1762,7 @@ fn entry_tiles(
                     .map(|r| r.merged.clone())
                     .unwrap_or_default(),
             });
-            let preview_id = preview_tile_id(ui, world, session, previews, request);
+            let preview_id = preview_tile_id(ui, world, &mut session.browser, previews, request);
             let resp =
                 tile_frame(
                     ui,
@@ -1852,7 +1851,7 @@ fn entry_tiles(
                     graph: g,
                     overrides,
                 });
-            let preview_id = preview_tile_id(ui, world, session, previews, request);
+            let preview_id = preview_tile_id(ui, world, &mut session.browser, previews, request);
             let resp =
                 tile_frame(
                     ui,
@@ -2800,7 +2799,7 @@ fn paint_sound_big(p: &egui::Painter, rect: Rect) {
 }
 
 /// Миниатюра по центру тайла с сохранением пропорций.
-fn paint_image(p: &egui::Painter, rect: Rect, texture: egui::TextureId, w: f32, h: f32) {
+pub(crate) fn paint_image(p: &egui::Painter, rect: Rect, texture: egui::TextureId, w: f32, h: f32) {
     let area = rect.shrink(10.0);
     let scale = (area.width() / w.max(1.0)).min(area.height() / h.max(1.0));
     let (dw, dh) = (w * scale, h * scale);
@@ -4392,12 +4391,12 @@ mod tests {
 }
 
 #[cfg(test)]
-mod sg22i_material_files {
+pub(crate) mod sg22i_material_files {
     use super::*;
 
     /// Сериализация cwd-тестов: with_cwd меняет каталог ПРОЦЕССА — без
     /// замка параллельные тесты (в т.ч. GUI с World::new) ловят чужой cwd.
-    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct Cwd(PathBuf);
     impl Drop for Cwd {

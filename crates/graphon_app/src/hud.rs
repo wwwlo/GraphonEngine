@@ -8,7 +8,6 @@ const TEXT: Color32 = Color32::from_rgb(235, 235, 235);
 /// Красный при пустом здоровье (порог — на полосе).
 const HP_LOW: Color32 = Color32::from_rgb(200, 60, 50);
 const HP_OK: Color32 = Color32::from_rgb(120, 200, 90);
-const ACCENT: Color32 = Color32::from_rgb(255, 255, 255);
 
 /// Нарисовать HUD Play (вызывается из кадра редактора, когда мир в Play).
 pub fn draw(ctx: &Context, world: &World) {

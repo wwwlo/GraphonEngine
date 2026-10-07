@@ -781,7 +781,6 @@ impl World {
         o.instance.prev_transform = o.instance.transform;
         o.local = m;
         o.instance.transform = m;
-        drop(o);
         self.sync_kinematic_collider(id);
     }
 
@@ -837,7 +836,6 @@ impl World {
         o.instance.prev_transform = o.instance.transform;
         o.local = m;
         o.instance.transform = m;
-        drop(o);
         self.sync_kinematic_collider(id);
     }
 
@@ -878,7 +876,6 @@ impl World {
         o.instance.prev_transform = o.instance.transform;
         o.local = m;
         o.instance.transform = m;
-        drop(o);
         self.sync_kinematic_collider(id);
     }
 

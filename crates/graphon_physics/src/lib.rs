@@ -254,7 +254,7 @@ impl PhysicsWorld {
             .collect();
         // Пустая/невалидная сетка — болванка без коллизий, не паника.
         let shape = match ColliderBuilder::trimesh(scaled, indices.to_vec()) {
-            b if indices.is_empty() || vertices.is_empty() => {
+            _ if indices.is_empty() || vertices.is_empty() => {
                 ColliderBuilder::trimesh(Vec::new(), Vec::new())
                     .unwrap_or_else(|_| ColliderBuilder::ball(1e-3))
                     .friction(FRICTION)

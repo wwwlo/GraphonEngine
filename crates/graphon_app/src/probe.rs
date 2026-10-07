@@ -113,7 +113,7 @@ impl World {
         let tan_half = (fov_deg * 0.5).to_radians().tan();
         let px_to_world = |d: f32| 36.0 * d.max(0.1) * tan_half / screen_h.max(1.0);
         let mut best: Option<(f32, EntitySlot)> = None;
-        let mut test = |center: Vec3, slot: EntitySlot, best: &mut Option<(f32, EntitySlot)>| {
+        let test = |center: Vec3, slot: EntitySlot, best: &mut Option<(f32, EntitySlot)>| {
             let oc = center - origin;
             let proj = oc.dot(dir);
             if proj <= 0.0 {

@@ -136,12 +136,6 @@ pub fn compute_layout(topo: &Topology, show_internal: bool) -> Layout {
         if topo.resources[ri].internal && !show_internal {
             continue;
         }
-        let writers: Vec<usize> = topo
-            .writes
-            .iter()
-            .filter(|(_, r)| *r == ri)
-            .map(|(p, _)| *p)
-            .collect();
         let links: Vec<usize> = topo
             .writes
             .iter()
@@ -888,7 +882,7 @@ fn pass_details(
 /// Тогглы пассов на уже существующих флагах `World` (без новых настроек
 /// и без undo — тот же код, что чекбоксы главного окна).
 fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
-    let mut flag = |ui: &mut egui::Ui, value: &mut bool, label: &str| {
+    let flag = |ui: &mut egui::Ui, value: &mut bool, label: &str| {
         ui.checkbox(value, label);
     };
     match name {
@@ -968,7 +962,7 @@ fn res_details(
             let rebuild = panel
                 .preview_tex
                 .as_ref()
-                .map(|t| panel.preview_key != key)
+                .map(|_| panel.preview_key != key)
                 .unwrap_or(true);
             if rebuild {
                 let handle = ctx.load_texture(

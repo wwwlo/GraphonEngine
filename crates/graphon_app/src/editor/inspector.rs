@@ -2381,9 +2381,8 @@ fn material_section(
         // Снимок кадра обновляется из мира: «Снять» мог убрать оверрайд.
         if removed {
             if let Some(slot) = world.instances.get(idx) {
-                match slot.instance.surface_mats.get(&si) {
-                    Some(updated) => sm = updated.clone(),
-                    None => edits.surface = None,
+                if slot.instance.surface_mats.get(&si).is_none() {
+                    edits.surface = None;
                 }
             }
             edits.dirty_surface = false;
@@ -2876,6 +2875,38 @@ fn instance_params_section(
                     log::warn!("{e}");
                 }
                 session.push_material_instance(rel.clone(), before, after);
+            }
+        }
+    }
+    // Чужие параметры (SG22j): оверрайды вне корневого графа — рантайм
+    // их не читает; предупреждение + чистка одной кнопкой.
+    let unknown = world.unknown_instance_params(&inst);
+    if !unknown.is_empty() {
+        ui.colored_label(
+            egui::Color32::from_rgb(0xe0, 0xa0, 0x40),
+            format!(
+                "Чужие параметры ({}): {} — рантайм не читает",
+                unknown.len(),
+                unknown.join(", ")
+            ),
+        );
+        if ui
+            .small_button("Убрать чужие")
+            .on_hover_text("Удалить из .gsm и сохранить")
+            .clicked()
+        {
+            for n in &unknown {
+                inst.params.remove(n);
+            }
+            let path = crate::gltf::resolve_asset_path(&rel);
+            let before = std::fs::read_to_string(&path).unwrap_or_default();
+            if let Ok(after) = inst.to_gsm_string() {
+                if after != before && std::fs::write(&path, &after).is_ok() {
+                    if let Err(e) = world.load_material_instance(&rel) {
+                        log::warn!("{e}");
+                    }
+                    session.push_material_instance(rel.clone(), before, after);
+                }
             }
         }
     }
