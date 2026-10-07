@@ -437,6 +437,32 @@ impl World {
             .map_or(false, |p| p.collider_is_capsule(id))
     }
 
+    /// Декаль попадания (этап 48): тёмный кружок в точке хита, ось Y
+    /// базиса — по нормали. Оживают только последние 64 — декали не
+    /// должны копиться бесконечно (снимок Play откатит и их).
+    pub fn spawn_hit_decal(&mut self, point: Vec3, normal: Vec3) {
+        const MAX_DECALS: usize = 64;
+        let n = normal.normalize_or_zero();
+        let hint = if n.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
+        let x = hint.cross(n).normalize_or_zero();
+        let z = n.cross(x);
+        let basis = Mat4::from_cols(x.extend(0.0), n.extend(0.0), z.extend(0.0), point.extend(1.0));
+        let model = basis * Mat4::from_scale(Vec3::splat(0.12));
+        let snapshot = crate::world::DecalSnapshot {
+            model,
+            inv_model: model.inverse(),
+            color: Vec3::splat(0.05),
+            alpha: 0.85,
+            roughness: 0.9,
+        };
+        let id = crate::scene::new_scene_id();
+        self.decals.push(DecalNode { id, parent: None, local: model, snapshot });
+        while self.decals.len() > MAX_DECALS {
+            self.decals.remove(0);
+        }
+        self.touch();
+    }
+
     /// Игрок мёртв (этап 47): HP сущности с тегом «player» дошёл до нуля.
     pub fn player_dead(&self) -> bool {
         self.player_health().map_or(false, |(hp, _)| hp <= 0.0)
@@ -497,7 +523,34 @@ impl World {
                 );
                 continue;
             }
-            phys.add_body(o.id, &params, o.instance.transform);
+            if params.collider == graphon_physics::ColliderKind::Mesh {
+                // Сетка (48): CPU-геометрия нативного меша, масштаб запекает
+                // add_body_mesh; только static — движущаяся сетка не
+                // поддержана (дешёвого обновления BVH нет).
+                let asset = self.meshes.asset(o.instance.mesh);
+                let verts: Vec<[f32; 3]> =
+                    asset.cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
+                let indices: Vec<[u32; 3]> = asset
+                    .cpu
+                    .indices
+                    .chunks_exact(3)
+                    .map(|c| [c[0], c[1], c[2]])
+                    .collect();
+                if verts.is_empty() || indices.is_empty() {
+                    log::warn!("физика: «{}» — меш без геометрии, пропущен", o.name);
+                    continue;
+                }
+                phys.add_body_mesh(
+                    o.id,
+                    graphon_physics::BodyKind::Static,
+                    params.mass,
+                    o.instance.transform,
+                    &verts,
+                    &indices,
+                );
+            } else {
+                phys.add_body(o.id, &params, o.instance.transform);
+            }
             bodies += 1;
         }
         if bodies > 0 {

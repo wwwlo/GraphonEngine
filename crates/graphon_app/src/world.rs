@@ -1479,7 +1479,7 @@ mod tests {
             BgNode {
                 id: 2,
                 pos: [220.0, 0.0],
-                kind: BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 },
+                kind: BgNodeKind::MoveCharacter,
             },
             BgNode { id: 3, pos: [0.0, 220.0], kind: BgNodeKind::MakeVec3 },
             BgNode { id: 4, pos: [-220.0, 120.0], kind: BgNodeKind::ConstantScalar { value: 0.05 } },
@@ -1702,7 +1702,7 @@ mod tests {
             BgNode {
                 id: 2,
                 pos: [220.0, 0.0],
-                kind: BgNodeKind::MoveCharacter { radius: 0.4, half_height: 0.5 },
+                kind: BgNodeKind::MoveCharacter,
             },
             BgNode { id: 3, pos: [0.0, 220.0], kind: BgNodeKind::MakeVec3 },
             BgNode { id: 4, pos: [-220.0, 120.0], kind: BgNodeKind::ConstantScalar { value: 0.0 } },

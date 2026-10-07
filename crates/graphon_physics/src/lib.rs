@@ -52,6 +52,11 @@ pub enum ColliderKind {
     Sphere,
     /// Капсула: радиус 0.4 × масштаб X, полувысота 0.5 × масштаб Y.
     Capsule,
+    /// Треугольная сетка (этап 48): точная геометрия уровней. Только
+    /// static — вершины передаются отдельным вызовом [`PhysicsWorld::
+    /// add_body_mesh`]; `add_body` для Mesh строит пустую сетку-болванку
+    /// (чтобы вызов без данных не паниковал).
+    Mesh,
 }
 
 /// Параметры физики ноды (зеркало payload `physics:` в .ges).
@@ -201,12 +206,70 @@ impl PhysicsWorld {
             .friction(FRICTION)
             .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
             .build(),
+            // Без данных сетки не построить: пустой TriMesh честно ни с чем
+            // не сталкивается (реальные данные — только через add_body_mesh).
+            ColliderKind::Mesh => match ColliderBuilder::trimesh(Vec::new(), Vec::new()) {
+                Ok(b) => b.friction(FRICTION).build(),
+                Err(_) => ColliderBuilder::ball(1e-3).build(),
+            },
         };
         let collider = self.colliders.insert_with_parent(shape, rigid, &mut self.bodies);
         let pos = pos_of(&self.bodies, rigid);
         self.entries.insert(
             id,
             BodyEntry { rigid, collider, scale, kind: params.kind, last_pos: pos, frame_delta: Vec3::ZERO },
+        );
+        self.order.push(id);
+        self.query.update(&self.colliders);
+    }
+
+    /// Тело с коллайдером-сеткой (этап 48): точная триангулированная
+    /// геометрия (уровни). Вершины — в ЛОКАЛЕ меша, масштаб ноды
+    /// запекается здесь же; лучше static (движение сетки не синхронизирует
+    /// BVH дешёво, но легально).
+    pub fn add_body_mesh(
+        &mut self,
+        id: u64,
+        kind: BodyKind,
+        mass: f32,
+        transform: Mat4,
+        vertices: &[[f32; 3]],
+        indices: &[[u32; 3]],
+    ) {
+        self.remove_body(id);
+        let (pos, rot, scale) = decompose(transform);
+        let mut builder = match kind {
+            BodyKind::Static => RigidBodyBuilder::fixed(),
+            BodyKind::Dynamic => RigidBodyBuilder::dynamic().additional_mass(mass.max(1e-3)),
+            BodyKind::Kinematic => RigidBodyBuilder::kinematic_position_based(),
+        };
+        builder = builder
+            .translation(to_na_vec(pos))
+            .rotation(to_na_quat(rot).scaled_axis());
+        let rigid = self.bodies.insert(builder.build());
+        use rapier3d::prelude::Point;
+        let scaled: Vec<Point<f32>> = vertices
+            .iter()
+            .map(|v| Point::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z))
+            .collect();
+        // Пустая/невалидная сетка — болванка без коллизий, не паника.
+        let shape = match ColliderBuilder::trimesh(scaled, indices.to_vec()) {
+            b if indices.is_empty() || vertices.is_empty() => {
+                ColliderBuilder::trimesh(Vec::new(), Vec::new())
+                    .unwrap_or_else(|_| ColliderBuilder::ball(1e-3))
+                    .friction(FRICTION)
+                    .build()
+            }
+            b => b
+                .expect("сетка валидна")
+                .friction(FRICTION)
+                .build(),
+        };
+        let collider = self.colliders.insert_with_parent(shape, rigid, &mut self.bodies);
+        let pos = pos_of(&self.bodies, rigid);
+        self.entries.insert(
+            id,
+            BodyEntry { rigid, collider, scale, kind, last_pos: pos, frame_delta: Vec3::ZERO },
         );
         self.order.push(id);
         self.query.update(&self.colliders);

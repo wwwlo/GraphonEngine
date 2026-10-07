@@ -187,13 +187,11 @@ pub enum BgNodeKind {
     /// Поставить игровую камеру «смотреть из точки на цель» (34b; та же
     /// математика, что у FollowCamera).
     CameraLookAt,
-    /// Сдвиг персонажа физикой (34c): капсула (radius, half-height —
-    /// параметры ноды) скользит по геометрии; grounded читает IsGrounded.
-    /// Сдвиг применяется только своей сущности.
-    MoveCharacter {
-        radius: f32,
-        half_height: f32,
-    },
+    /// Сдвиг персонажа физикой (34c; 48 — радиус/полувысота стали пинами
+    /// с дефолтами 0.4/0.5: присед графа меняет капсулу на лету).
+    /// Скользит по геометрии; grounded читает IsGrounded. Сдвиг
+    /// применяется только своей сущности.
+    MoveCharacter,
     /// Стоит ли персонаж на земле (результат последнего MoveCharacter;
     /// вне него — ложь).
     IsGrounded,
@@ -340,6 +338,10 @@ pub enum BgNodeKind {
     Time,
     /// Оси WASD (forward, strafe, up — по −1..1).
     MoveInput,
+    /// Действие зажато (этап 48): Bool для Branch — спринт/присед.
+    IsAction {
+        action: crate::input::GameAction,
+    },
     /// Текущее здоровье сущности (этап 45; без боевой системы — 0).
     GetHealth,
     /// Несёт ли сущность тег (этап 45). Тег — параметр ноды (строки в
@@ -406,7 +408,8 @@ impl BgNodeKind {
             BgNodeKind::SetEnabled => "Включить/выключить",
             BgNodeKind::SetPosition => "Позиция ←",
             BgNodeKind::CameraLookAt => "Камера: смотреть на",
-            BgNodeKind::MoveCharacter { .. } => "Сдвиг персонажа",
+            BgNodeKind::MoveCharacter => "Сдвиг персонажа",
+            BgNodeKind::IsAction { .. } => "Клавиша зажата",
             BgNodeKind::IsGrounded => "На земле",
             BgNodeKind::SpawnObject { .. } => "Заспавнить объект",
             BgNodeKind::Destroy => "Удалить",
@@ -494,7 +497,12 @@ impl BgNodeKind {
             data_in("откуда", BgValue::Vec3([0.0; 3])),
             data_in("на что", BgValue::Vec3([0.0; 3])),
         ];
-        const MOVE_CHAR: &[BgPort] = &[EXEC_IN, data_in("сдвиг", BgValue::Vec3([0.0; 3]))];
+        const MOVE_CHAR: &[BgPort] = &[
+            EXEC_IN,
+            data_in("сдвиг", BgValue::Vec3([0.0; 3])),
+            data_in("радиус", BgValue::F32(0.4)),
+            data_in("полувысота", BgValue::F32(0.5)),
+        ];
         const SPAWN: &[BgPort] = &[EXEC_IN, data_in("позиция", BgValue::Vec3([0.0; 3]))];
         const DESTROY: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
         const SET_VAR: &[BgPort] = &[EXEC_IN, data_in("значение", BgValue::F32(0.0))];
@@ -619,7 +627,7 @@ impl BgNodeKind {
             BgNodeKind::SetEnabled => SET_ENABLED,
             BgNodeKind::SetPosition => SET_POS,
             BgNodeKind::CameraLookAt => LOOK_AT,
-            BgNodeKind::MoveCharacter { .. } => MOVE_CHAR,
+            BgNodeKind::MoveCharacter => MOVE_CHAR,
             BgNodeKind::SpawnObject { .. } => SPAWN,
             BgNodeKind::Destroy => DESTROY,
             BgNodeKind::SetVar { .. } => SET_VAR,
@@ -651,7 +659,8 @@ impl BgNodeKind {
             | BgNodeKind::GetCameraYaw
             | BgNodeKind::GetGravityY
             | BgNodeKind::LookInput
-            | BgNodeKind::IsGrounded => NONE,
+            | BgNodeKind::IsGrounded
+            | BgNodeKind::IsAction { .. } => NONE,
             BgNodeKind::GetPosition | BgNodeKind::GetHealth | BgNodeKind::HasTag { .. } => WHO,
             BgNodeKind::SelfEntity
             | BgNodeKind::OtherEntity
@@ -760,7 +769,7 @@ impl BgNodeKind {
             | BgNodeKind::SetEnabled
             | BgNodeKind::SetPosition
             | BgNodeKind::CameraLookAt
-            | BgNodeKind::MoveCharacter { .. }
+            | BgNodeKind::MoveCharacter
             | BgNodeKind::SpawnObject { .. }
             | BgNodeKind::Destroy
             | BgNodeKind::SetVar { .. }
@@ -794,7 +803,8 @@ impl BgNodeKind {
             BgNodeKind::GetVarVec3 { .. } => VEC3_VAL,
             BgNodeKind::GetPosition => VEC3_VAL,
             BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY => F32_VAL,
-            BgNodeKind::IsGrounded | BgNodeKind::HasTag { .. } => BOOL_VAL,
+            BgNodeKind::IsGrounded | BgNodeKind::HasTag { .. }
+            | BgNodeKind::IsAction { .. } => BOOL_VAL,
             BgNodeKind::LookInput => LOOK,
             BgNodeKind::SelfEntity
             | BgNodeKind::OtherEntity
@@ -1467,6 +1477,7 @@ fn exec_node(
         | BgNodeKind::GetGravityY
         | BgNodeKind::LookInput
         | BgNodeKind::IsGrounded
+        | BgNodeKind::IsAction { .. }
         | BgNodeKind::SelfEntity
         | BgNodeKind::OtherEntity
         | BgNodeKind::DeltaTime
@@ -1548,16 +1559,15 @@ fn exec_node(
             );
             next!();
         }
-        BgNodeKind::MoveCharacter {
-            radius,
-            half_height,
-        } => {
+        BgNodeKind::MoveCharacter => {
             let desired = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let radius = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
+            let half_height = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
             let grounded = world.bg_move_character(
                 self_id,
                 glam::vec3(desired[0], desired[1], desired[2]),
-                *radius,
-                *half_height,
+                radius.max(1e-3),
+                half_height.max(1e-3),
                 ctx.dt,
             );
             rt.last_grounded = grounded.unwrap_or(false);
@@ -1875,7 +1885,8 @@ fn exec_node(
                         );
                         world.spawn_fx_object("Вспышка", "procedural:cube", flash, 0.03);
                     }
-                    if let Some((target, _, _, _)) = hit {
+                    if let Some((target, _, point, normal)) = hit {
+                        world.spawn_hit_decal(point, normal);
                         world.apply_damage(target, *damage, self_id);
                     }
                 }
@@ -1988,6 +1999,7 @@ fn eval_out(
             }
         }
         BgNodeKind::IsGrounded => BgValue::Bool(rt.last_grounded),
+        BgNodeKind::IsAction { action } => BgValue::Bool(ctx.input.action(*action)),
         // Боевой слой (45): результат последнего Raycast — порт 1 цель,
         // 2 дистанция, 3 точка, 4 нормаль; мимо — нули.
         BgNodeKind::Raycast => match (rt.last_ray, port) {
@@ -2695,6 +2707,15 @@ mod tests {
                 name: "vel_y".into(),
                 value: BgValue::F32(0.0),
             },
+            // Стойка (48): множитель скорости и полувысота капсулы.
+            BgVar {
+                name: "множитель".into(),
+                value: BgValue::F32(1.0),
+            },
+            BgVar {
+                name: "полувысота".into(),
+                value: BgValue::F32(0.5),
+            },
         ];
         fps.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
@@ -2722,10 +2743,7 @@ mod tests {
                 8,
                 220.0,
                 260.0,
-                BgNodeKind::MoveCharacter {
-                    radius: 0.4,
-                    half_height: 0.5,
-                },
+                BgNodeKind::MoveCharacter,
             ),
             n(9, 440.0, 340.0, BgNodeKind::MakeVec3),
             n(10, 640.0, 400.0, BgNodeKind::Multiply),
@@ -2753,6 +2771,46 @@ mod tests {
             n(25, 1220.0, 700.0, BgNodeKind::Multiply),
             n(27, 440.0, 500.0, BgNodeKind::Multiply),
             n(29, 440.0, 660.0, BgNodeKind::IsGrounded),
+            // Стойка (48): присед ×0.5/0.25, спринт ×1.8, иначе 1.0/0.5.
+            n(100, 0.0, 180.0, BgNodeKind::Branch),
+            n(101, 0.0, 340.0, BgNodeKind::IsAction {
+                action: GameAction::Crouch,
+            }),
+            n(102, 220.0, 180.0, BgNodeKind::Branch),
+            n(103, 220.0, 340.0, BgNodeKind::IsAction {
+                action: GameAction::Sprint,
+            }),
+            n(104, 440.0, 40.0, BgNodeKind::SetVar {
+                var: "множитель".into(),
+            }),
+            n(105, 440.0, 340.0, BgNodeKind::ConstantScalar { value: 0.5 }),
+            n(106, 620.0, 40.0, BgNodeKind::SetVar {
+                var: "полувысота".into(),
+            }),
+            n(107, 620.0, 340.0, BgNodeKind::ConstantScalar { value: 0.25 }),
+            n(108, 440.0, 180.0, BgNodeKind::SetVar {
+                var: "множитель".into(),
+            }),
+            n(109, 440.0, 480.0, BgNodeKind::ConstantScalar { value: 1.8 }),
+            n(110, 620.0, 180.0, BgNodeKind::SetVar {
+                var: "полувысота".into(),
+            }),
+            n(111, 620.0, 480.0, BgNodeKind::ConstantScalar { value: 0.5 }),
+            n(112, 440.0, 520.0, BgNodeKind::SetVar {
+                var: "множитель".into(),
+            }),
+            n(113, 440.0, 620.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+            n(114, 620.0, 520.0, BgNodeKind::SetVar {
+                var: "полувысота".into(),
+            }),
+            n(115, 840.0, 300.0, BgNodeKind::Multiply),
+            n(116, 840.0, 480.0, BgNodeKind::GetVar {
+                var: "множитель".into(),
+            }),
+            n(117, 40.0, 420.0, BgNodeKind::ConstantScalar { value: 0.4 }),
+            n(118, 440.0, 660.0, BgNodeKind::GetVar {
+                var: "полувысота".into(),
+            }),
             n(30, 220.0, 500.0, BgNodeKind::Branch),
             n(
                 31,
@@ -2790,7 +2848,27 @@ mod tests {
             ),
         ];
         fps.edges = vec![
-            e(1, 0, 2, 0),
+            e(1, 0, 100, 0), // OnUpdate → ступень стойки
+            e(101, 0, 100, 1), // присед? — условие
+            e(100, 0, 104, 0), // да: множитель 0.5
+            e(105, 0, 104, 1),
+            e(104, 0, 106, 0), // → полувысота 0.25
+            e(107, 0, 106, 1),
+            e(106, 0, 2, 0), // → ходовой блок
+            e(100, 1, 102, 0), // нет: спринт?
+            e(103, 0, 102, 1),
+            e(102, 0, 108, 0), // да: множитель 1.8
+            e(109, 0, 108, 1),
+            e(108, 0, 110, 0), // → полувысота 0.5
+            e(111, 0, 110, 1),
+            e(110, 0, 2, 0),
+            e(102, 1, 112, 0), // нет: множитель 1.0
+            e(113, 0, 112, 1),
+            e(112, 0, 114, 0),
+            e(111, 0, 114, 1),
+            e(114, 0, 2, 0),
+            e(117, 0, 8, 2), // радиус капсулы — константа 0.4
+            e(118, 0, 8, 3), // полувысота — из переменной
             e(2, 0, 8, 0),
             e(8, 0, 30, 0),
             e(30, 0, 31, 0),
@@ -2824,7 +2902,9 @@ mod tests {
             e(20, 0, 22, 1),
             e(4, 0, 27, 0),
             e(7, 0, 27, 1),
-            e(19, 0, 9, 0),
+            e(19, 0, 115, 0), // направление × множитель стойки
+            e(116, 0, 115, 1),
+            e(115, 0, 9, 0),
             e(27, 0, 9, 1),
             e(22, 0, 9, 2),
             e(9, 0, 8, 1),
@@ -3057,10 +3137,7 @@ mod tests {
             BgNodeKind::SetEnabled,
             BgNodeKind::SetPosition,
             BgNodeKind::CameraLookAt,
-            BgNodeKind::MoveCharacter {
-                radius: 0.4,
-                half_height: 0.5,
-            },
+            BgNodeKind::MoveCharacter,
             BgNodeKind::IsGrounded,
             BgNodeKind::SpawnObject {
                 mesh: "cube:1".into(),
@@ -3096,6 +3173,7 @@ mod tests {
             BgNodeKind::DeltaTime,
             BgNodeKind::Time,
             BgNodeKind::MoveInput,
+            BgNodeKind::IsAction { action: GameAction::Sprint },
             BgNodeKind::Add,
             BgNodeKind::Subtract,
             BgNodeKind::Multiply,
@@ -3659,10 +3737,7 @@ mod tests {
                 8,
                 160.0,
                 200.0,
-                BgNodeKind::MoveCharacter {
-                    radius: 0.4,
-                    half_height: 0.5,
-                },
+                BgNodeKind::MoveCharacter,
             ),
             n(9, 400.0, 220.0, BgNodeKind::MakeVec3),
             n(10, 620.0, 220.0, BgNodeKind::Multiply),
@@ -5272,5 +5347,180 @@ mod tests {
         assert!(world.player_dead());
         assert!(world.instances.iter().any(|o| o.id == id), "сущность жива (экран смерти)");
         assert_eq!(world.player_health(), Some((0.0, 100.0)));
+    }
+
+
+    // ── Полиш (этап 48): mesh-коллайдер, стойка, декали попаданий ──
+
+    /// Mesh-коллайдер (48): start_play строит TriMesh из CPU-меша ноды —
+    /// луч в наклонную грань попадает точно, add_body для Mesh без данных
+    /// не паникует.
+    #[test]
+    fn mesh_collider_hits_exact_geometry() {
+        use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+        let (mut world, _) = world_with_object();
+        let id = 800u64;
+        world.instances.push(crate::world::WorldObject {
+            id,
+            name: "меш-уровень".into(),
+            parent: None,
+            tags: Vec::new(),
+            health: None,
+            local: glam::Mat4::from_scale(glam::vec3(2.0, 2.0, 2.0)),
+            physics: Some(BodyParams {
+                kind: BodyKind::Static,
+                collider: ColliderKind::Mesh,
+                mass: 1.0,
+            }),
+            behavior_graph: None,
+            script_params: BTreeMap::new(),
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
+                material_asset: 0,
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: glam::Mat4::from_scale(glam::vec3(2.0, 2.0, 2.0)),
+                prev_transform: glam::Mat4::from_scale(glam::vec3(2.0, 2.0, 2.0)),
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+                cast_shadows: true,
+                surface_mats: BTreeMap::new(),
+                surface_params: BTreeMap::new(),
+            },
+        });
+        world.start_play();
+        // Куб scale 2: грань на x=1. Луч параллельно земле (y=0 — внутри
+        // куба по Y, грани X ловят).
+        let hit = world.cast_ray(glam::vec3(5.0, 0.0, 0.0), glam::Vec3::NEG_X, 20.0);
+        let (hit_id, t, normal) = hit.expect("меш ловит луч");
+        assert_eq!(hit_id, id);
+        assert!((t - 4.0).abs() < 1e-3, "грань x=1 с масштабом 2: t={t}");
+        assert!(normal.x > 0.99, "нормаль наружу +X: {normal:?}");
+        // Мимо меша — промах (тело одно).
+        assert!(
+            world
+                .cast_ray(glam::vec3(5.0, 5.0, 0.0), glam::Vec3::NEG_X, 20.0)
+                .is_none(),
+            "выше куба — промах"
+        );
+    }
+
+    /// Стойка (48): пины радиуса/полувысоты MoveCharacter доходят до
+    /// контроллера (присед меняет капсулу на лету).
+    #[test]
+    fn move_character_pins_change_capsule() {
+        use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+        let (mut world, id) = world_with_object();
+        // Узкий лаз: пол-блок сверху с зазором 0.9 — стоящая капсула
+        // (полувысота 0.5) не пролезает, присевшая (0.25) — да.
+        let ceil_trs = glam::Mat4::from_translation(glam::vec3(0.0, 1.4, 0.0))
+            * glam::Mat4::from_scale(glam::vec3(4.0, 1.0, 4.0));
+        world.instances.push(crate::world::WorldObject {
+            id: 900,
+            name: "потолок".into(),
+            parent: None,
+            tags: Vec::new(),
+            health: None,
+            local: ceil_trs,
+            physics: Some(BodyParams {
+                kind: BodyKind::Static,
+                collider: ColliderKind::Box,
+                mass: 1.0,
+            }),
+            behavior_graph: None,
+            script_params: BTreeMap::new(),
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
+                material_asset: 0,
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: ceil_trs,
+                prev_transform: ceil_trs,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+                cast_shadows: true,
+                surface_mats: BTreeMap::new(),
+                surface_params: BTreeMap::new(),
+            },
+        });
+        world.start_play();
+        let mut g = BehaviorGraph::new("присед");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 160.0, 0.0, BgNodeKind::MoveCharacter),
+            n(3, 0.0, 160.0, BgNodeKind::ConstantVec3 { value: [0.03, 0.0, 0.0] }),
+            n(4, 160.0, 160.0, BgNodeKind::ConstantScalar { value: 0.2 }),
+            n(5, 320.0, 160.0, BgNodeKind::ConstantScalar { value: 0.15 }),
+        ];
+        // Сдвиг по X под потолок с зазором: полувысота 0.15 → капсула
+        // проходит; дефолт 0.5 — остановился бы потолком.
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(4, 0, 2, 2), e(5, 0, 2, 3)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        for i in 1..=30 {
+            run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, i as f32 / 60.0);
+        }
+        let pos = world.bg_self_pos(id).unwrap();
+        assert!(
+            pos.x > 0.5,
+            "присевшая капсула (0.2/0.15) прошла под потолком: x={pos:?}"
+        );
+    }
+
+    /// Декали попаданий (48): выстрел по полу оставляет декаль в точке
+    /// хита, ось Y — по нормали; лимит 64 не даёт копиться бесконечно.
+    #[test]
+    fn weapon_leaves_hit_decal() {
+        use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+        let floor_trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
+        let (mut world, id) = world_with_object();
+        world.instances.push(physics_floor(600));
+        world.instances.push(crate::world::WorldObject {
+            id: 601,
+            name: "стена".into(),
+            parent: None,
+            tags: Vec::new(),
+            health: None,
+            local: floor_trs,
+            physics: Some(BodyParams {
+                kind: BodyKind::Static,
+                collider: ColliderKind::Box,
+                mass: 1.0,
+            }),
+            behavior_graph: None,
+            script_params: BTreeMap::new(),
+            enabled: true,
+            instance: MeshInstance {
+                sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
+                material_asset: 0,
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: floor_trs,
+                prev_transform: floor_trs,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+                cast_shadows: true,
+                surface_mats: BTreeMap::new(),
+                surface_params: BTreeMap::new(),
+            },
+        });
+        world.start_play();
+        let before = world.decals.len();
+        // Прямой вызов API (нода Weapon зовёт его на каждом хите).
+        world.spawn_hit_decal(glam::vec3(1.0, 0.5, 0.0), glam::Vec3::Y);
+        assert_eq!(world.decals.len(), before + 1);
+        let d = world.decals.last().unwrap();
+        // Ось Y базиса декали — нормаль попадания (столбец 1; масштаб
+        // 0.12 сидит в длине — сравниваем направление).
+        let axis = d.snapshot.model.y_axis.truncate().normalize_or_zero();
+        assert!(axis.y > 0.99, "декаль смотрит по нормали: {axis:?}");
+        // Лимит: расстрелять 100 раз — не больше 64.
+        for i in 0..100 {
+            world.spawn_hit_decal(glam::vec3(i as f32 * 0.1, 0.5, 0.0), glam::Vec3::Y);
+        }
+        assert_eq!(world.decals.len(), 64, "старые декали вытесняются");
     }
 }

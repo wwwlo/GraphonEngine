@@ -7,6 +7,10 @@ vars:
   value: 6.0
 - name: vel_y
   value: 0.0
+- name: множитель
+  value: 1.0
+- name: полувысота
+  value: 0.5
 nodes:
 - id: 1
   pos:
@@ -50,8 +54,6 @@ nodes:
   - 220.0
   - 260.0
   kind: move-character
-  radius: 0.4
-  half_height: 0.5
 - id: 9
   pos:
   - 440.0
@@ -188,8 +190,127 @@ nodes:
   - 900.0
   kind: get-var
   var: jump_speed
+- id: 100
+  pos:
+  - 0.0
+  - 180.0
+  kind: branch
+- id: 101
+  pos:
+  - 0.0
+  - 340.0
+  kind: is-action
+  action: crouch
+- id: 102
+  pos:
+  - 220.0
+  - 180.0
+  kind: branch
+- id: 103
+  pos:
+  - 220.0
+  - 340.0
+  kind: is-action
+  action: sprint
+- id: 104
+  pos:
+  - 440.0
+  - 40.0
+  kind: set-var
+  var: множитель
+- id: 105
+  pos:
+  - 440.0
+  - 340.0
+  kind: constant-scalar
+  value: 0.5
+- id: 106
+  pos:
+  - 620.0
+  - 40.0
+  kind: set-var
+  var: полувысота
+- id: 107
+  pos:
+  - 620.0
+  - 340.0
+  kind: constant-scalar
+  value: 0.25
+- id: 108
+  pos:
+  - 440.0
+  - 180.0
+  kind: set-var
+  var: множитель
+- id: 109
+  pos:
+  - 440.0
+  - 480.0
+  kind: constant-scalar
+  value: 1.8
+- id: 110
+  pos:
+  - 620.0
+  - 180.0
+  kind: set-var
+  var: полувысота
+- id: 111
+  pos:
+  - 620.0
+  - 480.0
+  kind: constant-scalar
+  value: 0.5
+- id: 112
+  pos:
+  - 440.0
+  - 520.0
+  kind: set-var
+  var: множитель
+- id: 113
+  pos:
+  - 440.0
+  - 620.0
+  kind: constant-scalar
+  value: 1.0
+- id: 114
+  pos:
+  - 620.0
+  - 520.0
+  kind: set-var
+  var: полувысота
+- id: 115
+  pos:
+  - 840.0
+  - 300.0
+  kind: multiply
+- id: 116
+  pos:
+  - 840.0
+  - 480.0
+  kind: get-var
+  var: множитель
+- id: 117
+  pos:
+  - 40.0
+  - 420.0
+  kind: constant-scalar
+  value: 0.4
+- id: 118
+  pos:
+  - 440.0
+  - 660.0
+  kind: get-var
+  var: полувысота
 edges:
-- from_node: 1
+- from_node: 106
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 110
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 114
   from_port: 0
   to_node: 2
   to_port: 0
@@ -221,7 +342,15 @@ edges:
   from_port: 0
   to_node: 8
   to_port: 1
-- from_node: 19
+- from_node: 117
+  from_port: 0
+  to_node: 8
+  to_port: 2
+- from_node: 118
+  from_port: 0
+  to_node: 8
+  to_port: 3
+- from_node: 115
   from_port: 0
   to_node: 9
   to_port: 0
@@ -356,4 +485,76 @@ edges:
 - from_node: 36
   from_port: 0
   to_node: 35
+  to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 100
+  to_port: 0
+- from_node: 101
+  from_port: 0
+  to_node: 100
+  to_port: 1
+- from_node: 100
+  from_port: 1
+  to_node: 102
+  to_port: 0
+- from_node: 103
+  from_port: 0
+  to_node: 102
+  to_port: 1
+- from_node: 100
+  from_port: 0
+  to_node: 104
+  to_port: 0
+- from_node: 105
+  from_port: 0
+  to_node: 104
+  to_port: 1
+- from_node: 104
+  from_port: 0
+  to_node: 106
+  to_port: 0
+- from_node: 107
+  from_port: 0
+  to_node: 106
+  to_port: 1
+- from_node: 102
+  from_port: 0
+  to_node: 108
+  to_port: 0
+- from_node: 109
+  from_port: 0
+  to_node: 108
+  to_port: 1
+- from_node: 108
+  from_port: 0
+  to_node: 110
+  to_port: 0
+- from_node: 111
+  from_port: 0
+  to_node: 110
+  to_port: 1
+- from_node: 102
+  from_port: 1
+  to_node: 112
+  to_port: 0
+- from_node: 113
+  from_port: 0
+  to_node: 112
+  to_port: 1
+- from_node: 112
+  from_port: 0
+  to_node: 114
+  to_port: 0
+- from_node: 111
+  from_port: 0
+  to_node: 114
+  to_port: 1
+- from_node: 19
+  from_port: 0
+  to_node: 115
+  to_port: 0
+- from_node: 116
+  from_port: 0
+  to_node: 115
   to_port: 1

@@ -3057,6 +3057,7 @@ fn physics_rows_ui(
                     (ColliderKind::Box, "box"),
                     (ColliderKind::Sphere, "sphere"),
                     (ColliderKind::Capsule, "capsule"),
+                    (ColliderKind::Mesh, "mesh"),
                 ];
                 let shape_combo = egui::ComboBox::from_id_salt("phys_collider")
                     .selected_text(
