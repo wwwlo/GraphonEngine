@@ -10,7 +10,7 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use graphon_render::shader_graph::{
-    self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgPortVal, SgType, ShaderGraph,
+    self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgParamType, SgPortVal, SgType, ShaderGraph,
 };
 
 use crate::editor::windows::{DockSide, DockSpec};
@@ -42,10 +42,28 @@ pub struct PanelState {
     /// Параметры графа (SG8): таблица редактируется тулбаром панели,
     /// значения дефолтов — прямо в строках.
     pub params: Vec<shader_graph::SgParam>,
+    /// Константы графа (SG22e): секция «Константы» Blackboard, запекаются
+    /// в шапку WGSL; читаются нодами NamedConst.
+    pub consts: Vec<shader_graph::SgConst>,
+    /// Загруженный ассет целиком (SG22e): источник free-полей
+    /// (resources/entry/structs/…), которые панель не редактирует, —
+    /// [`PanelState::model`] возвращает их из base, иначе сохранение
+    /// стирало бы их (панель правит только ноды/params/consts).
+    pub base: Option<ShaderGraph>,
+    /// Имя константы с неподтверждённым удалением (SG22e).
+    pub const_confirm_remove: Option<String>,
     /// Показать сгенерированный WGSL.
     pub wgsl_open: bool,
     /// Показать колонку «Детали» (аналог Details в UE Material Editor).
     pub details_open: bool,
+    /// Показать колонку «Blackboard» (SG22b — параметры графа как в Unity
+    /// Shader Graph; заменила блок «Параметры» над холстом).
+    pub blackboard_open: bool,
+    /// Поиск по параметрам Blackboard (SG22b).
+    pub param_search: String,
+    /// Имя параметра с неподтверждённым удалением (SG22b): при живых
+    /// нодах-чтениях первый клик по ✕ запрашивает подтверждение.
+    pub param_confirm_remove: Option<String>,
     /// Выделение snarl прошлого кадра (индексы NodeId; пишет [`snarl_ui`],
     /// читает [`details_ui`] — отставание на кадр незаметно).
     pub selected: Vec<usize>,
@@ -69,8 +87,14 @@ impl Default for PanelState {
             name: String::new(),
             kind: SgKind::Surface,
             params: Vec::new(),
+            consts: Vec::new(),
+            base: None,
+            const_confirm_remove: None,
             wgsl_open: false,
             details_open: true,
+            blackboard_open: true,
+            param_search: String::new(),
+            param_confirm_remove: None,
             selected: Vec::new(),
             defaults_edit: None,
             instance_loaded: None,
@@ -132,6 +156,8 @@ impl PanelState {
         self.name = g.name.clone();
         self.kind = g.kind;
         self.params = g.params.clone();
+        self.consts = g.consts.clone();
+        self.base = Some(g);
         self.loaded = Some(rel.to_string());
         // Граф вытесняет режим инстанса (SG17c).
         self.instance_loaded = None;
@@ -160,24 +186,39 @@ impl PanelState {
             });
         }
         edges.sort_by_key(|e| (e.to_node, e.to_port, e.from_node, e.from_port));
-        ShaderGraph {
+        let mut g = ShaderGraph {
             version: shader_graph::SG_VERSION,
             kind: self.kind,
             name: self.name.clone(),
             params: self.params.clone(),
+            consts: self.consts.clone(),
             nodes,
             edges,
-            // Ресурсы/entry свободного графа (SG20a) панель пока не правит —
-            // модель из открытого ассета сохраняется целиком (SG20f).
             resources: Vec::new(),
             entry: String::new(),
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
             imports: Vec::new(),
-        entry_workgroup: [0; 3],
-        entry_args: Vec::new(),
-        structs: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+        };
+        // Ресурсы/entry/структуры свободного графа (SG20a) панель не правит —
+        // модель сохраняется ЦЕЛИКОМ из загруженного ассета (SG20f; иначе
+        // сохранение стирало бы ресурсы — фикс SG22e).
+        if let Some(base) = &self.base {
+            if base.kind == self.kind {
+                g.resources = base.resources.clone();
+                g.entry = base.entry.clone();
+                g.entry_param_ty = base.entry_param_ty.clone();
+                g.entry_result_ty = base.entry_result_ty.clone();
+                g.imports = base.imports.clone();
+                g.entry_workgroup = base.entry_workgroup;
+                g.entry_args = base.entry_args.clone();
+                g.structs = base.structs.clone();
+            }
         }
+        g
     }
 
     /// Сгенерированный WGSL + ошибка (кодоген/naga).
@@ -393,19 +434,36 @@ struct GraphViewer<'a> {
     custom: Vec<shader_graph::SgFnPin>,
     /// Материальный набор (42b) — для «Параметров материала».
     custom_material: Vec<shader_graph::SgFnPin>,
+    /// Текущая трансформация холста (SG22c): снarl сообщает её вьюеру
+    /// после pan/zoom — переводит точку дропа из экрана в координаты графа.
+    transform: egui::emath::TSTransform,
 }
 
 impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     fn title(&mut self, node: &SgNode) -> String {
-        // Параметры (SG8) — с именем: узлов-параметров может быть много.
+        // Параметры (SG8/SG22a) — с именем: узлов-параметров может быть много.
         match &node.kind {
-            SgNodeKind::ParamScalar { name } => return format!("№ {name}"),
-            SgNodeKind::ParamColor { name } => return format!("№ {name}"),
-            SgNodeKind::ParamTexture { name } => return format!("№ {name}"),
+            SgNodeKind::ParamScalar { name }
+            | SgNodeKind::ParamInt { name }
+            | SgNodeKind::ParamBool { name }
+            | SgNodeKind::ParamVec2 { name }
+            | SgNodeKind::ParamVec3 { name }
+            | SgNodeKind::ParamColor { name }
+            | SgNodeKind::ParamTexture { name } => return format!("№ {name}"),
             SgNodeKind::StaticSwitch { name } => return format!("? {name}"),
             _ => {}
         }
         node.kind.title().to_string()
+    }
+
+    // SG22c: снarl сообщает актуальную трансформацию (после pan/zoom) —
+    // она переводит точку дропа из Blackboard в координаты холста.
+    fn current_transform(
+        &mut self,
+        to_global: &mut egui::emath::TSTransform,
+        _snarl: &mut Snarl<SgNode>,
+    ) {
+        self.transform = *to_global;
     }
 
     fn inputs(&mut self, node: &SgNode) -> usize {
@@ -934,20 +992,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         }
         ui.menu_button("Параметры", |ui| {
             if self.params.is_empty() {
-                ui.label(egui::RichText::new("объяви в тулбаре «Параметры»").weak());
+                ui.label(egui::RichText::new("объяви в колонке «Параметры» (Blackboard)").weak());
             }
             for p in self.params {
-                let k = match p.default {
-                    shader_graph::SgParamValue::Scalar(_) => SgNodeKind::ParamScalar {
-                        name: p.name.clone(),
-                    },
-                    shader_graph::SgParamValue::Color(_) => SgNodeKind::ParamColor {
-                        name: p.name.clone(),
-                    },
-                    shader_graph::SgParamValue::Texture(_) => SgNodeKind::ParamTexture {
-                        name: p.name.clone(),
-                    },
-                };
+                let k = crate::sg_blackboard::param_node_kind(&p.name, &p.default);
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
                 }
@@ -1055,9 +1103,16 @@ fn show_core(
         session.shader_panel.ensure_loaded(&rel);
     }
     // Заголовок/прямоугольник окна (39e) — ДО заёма panel.
-    let float_title =
-        (!docked).then(|| format!("{} — {}", crate::editor::WIN_SHADER_GRAPH, session.shader_panel.name));
-    let saved = float_title.as_deref().and_then(|t| session.float_rects.get(t).copied());
+    let float_title = (!docked).then(|| {
+        format!(
+            "{} — {}",
+            crate::editor::WIN_SHADER_GRAPH,
+            session.shader_panel.name
+        )
+    });
+    let saved = float_title
+        .as_deref()
+        .and_then(|t| session.float_rects.get(t).copied());
     let panel = &mut session.shader_panel;
 
     let mut open = session.shader_editor_open;
@@ -1182,16 +1237,24 @@ fn show_instance_core(
         })
     } else {
         let saved = session.float_rects.get(&title).copied();
-        let out = crate::editor::floating_window_ui(&SHADER_SPEC, ui, open, false, title.clone(), saved, |ui| {
-            instance_body_ui(
-                ui,
-                world,
-                panel,
-                &inst,
-                &mut save_requested,
-                &mut open_parent,
-            )
-        });
+        let out = crate::editor::floating_window_ui(
+            &SHADER_SPEC,
+            ui,
+            open,
+            false,
+            title.clone(),
+            saved,
+            |ui| {
+                instance_body_ui(
+                    ui,
+                    world,
+                    panel,
+                    &inst,
+                    &mut save_requested,
+                    &mut open_parent,
+                )
+            },
+        );
         open = out.open;
         if out.pin_dock_clicked {
             session.shader_editor_docked = true;
@@ -1308,66 +1371,21 @@ fn instance_body_ui(
                     } else {
                         p.name.clone()
                     });
-                    let current = inst
+                    let mut current = inst
                         .params
                         .get(&p.name)
                         .cloned()
                         .or_else(|| inherited.get(&p.name).cloned())
                         .unwrap_or_else(|| p.default.clone());
-                    match current {
-                        shader_graph::SgParamValue::Scalar(mut v) => {
-                            if ui.add(egui::DragValue::new(&mut v).speed(0.05)).changed() {
-                                inst.params
-                                    .insert(p.name.clone(), shader_graph::SgParamValue::Scalar(v));
-                            }
-                        }
-                        shader_graph::SgParamValue::Color(c) => {
-                            let mut col = egui::Color32::from_rgba_unmultiplied(
-                                (c[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                (c[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                (c[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                (c[3].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                            );
-                            if ui.color_edit_button_srgba(&mut col).changed() {
-                                let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
-                                inst.params.insert(
-                                    p.name.clone(),
-                                    shader_graph::SgParamValue::Color([
-                                        lin(col.r()),
-                                        lin(col.g()),
-                                        lin(col.b()),
-                                        lin(col.a()),
-                                    ]),
-                                );
-                            }
-                        }
-                        shader_graph::SgParamValue::Texture(current_path) => {
-                            egui::ComboBox::new(format!("gsm_tex_{}", p.name), "")
-                                .selected_text(if current_path.is_empty() {
-                                    "нет"
-                                } else {
-                                    &current_path
-                                })
-                                .show_ui(ui, |ui| {
-                                    if ui
-                                        .selectable_label(current_path.is_empty(), "нет")
-                                        .clicked()
-                                    {
-                                        inst.params.insert(
-                                            p.name.clone(),
-                                            shader_graph::SgParamValue::Texture(String::new()),
-                                        );
-                                    }
-                                    for t in &tex_names {
-                                        if ui.selectable_label(*t == current_path, t).clicked() {
-                                            inst.params.insert(
-                                                p.name.clone(),
-                                                shader_graph::SgParamValue::Texture(t.clone()),
-                                            );
-                                        }
-                                    }
-                                });
-                        }
+                    // SG22b: общий редактор значений (все типы + слайдер).
+                    if crate::sg_blackboard::param_value_ui(
+                        ui,
+                        egui::Id::new("gsm_param").with(&p.name),
+                        &mut current,
+                        &tex_names,
+                        p.range,
+                    ) {
+                        inst.params.insert(p.name.clone(), current);
                     }
                     if overridden
                         && ui
@@ -1453,144 +1471,10 @@ fn save_instance(
     log::info!("материал-инстанс сохранён: {rel}");
 }
 
-/// Секция «Параметры» (SG8): таблица имён+дефолтов; узлы Param* читают
-/// значения из uniform-страницы кадра — смена дефолта не перекомпилирует
-/// вариант. Правки идут через общий undo-снимок YAML (show_core).
-fn params_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, changed: &mut bool) {
-    let header = format!("Параметры ({})", panel.params.len());
-    egui::CollapsingHeader::new(header)
-        .default_open(!panel.params.is_empty())
-        .show(ui, |ui| {
-            let tex_names: Vec<String> = (0..world.textures.len() as u32)
-                .map(|l| world.textures.name_of(l).to_string())
-                .collect();
-            let mut renames: Vec<(String, String)> = Vec::new();
-            let mut remove: Option<usize> = None;
-            for (i, p) in panel.params.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    let before_name = p.name.clone();
-                    ui.add_sized(
-                        [110.0, 18.0],
-                        egui::TextEdit::singleline(&mut p.name).hint_text("имя"),
-                    );
-                    if p.name != before_name {
-                        renames.push((before_name, p.name.clone()));
-                    }
-                    // Стат (SG11b): значение — часть структуры варианта.
-                    if ui
-                        .checkbox(&mut p.is_static, "стат")
-                        .on_hover_text("статический: смена значения перекомпилирует вариант")
-                        .changed()
-                    {
-                        *changed = true;
-                    }
-                    match &mut p.default {
-                        shader_graph::SgParamValue::Scalar(v) => {
-                            ui.add(egui::DragValue::new(v).speed(0.05));
-                        }
-                        shader_graph::SgParamValue::Color(c) => {
-                            // egui-пикер в u8 (sRGB + альфа); храним линейный f32.
-                            let mut col = egui::Color32::from_rgba_unmultiplied(
-                                (c[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                (c[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                (c[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                                (c[3].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-                            );
-                            if ui.color_edit_button_srgba(&mut col).changed() {
-                                let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
-                                *c = [lin(col.r()), lin(col.g()), lin(col.b()), lin(col.a())];
-                            }
-                        }
-                        shader_graph::SgParamValue::Texture(path) => {
-                            ui.add_sized(
-                                [220.0, 18.0],
-                                egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
-                            );
-                            let key = path.trim();
-                            if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
-                                    "нет в библиотеке — белый слой",
-                                );
-                            }
-                        }
-                    }
-                    if ui.button("✕").on_hover_text("Удалить параметр").clicked() {
-                        remove = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                panel.params.remove(i);
-                *changed = true;
-            }
-            // Переименование протаскивается в узлы-параметры (иначе они
-            // отвалятся с «не объявлен» — предупреждение в окне WGSL).
-            for (old, new) in renames {
-                if old.is_empty() || new.is_empty() || old == new {
-                    continue;
-                }
-                let ids: Vec<egui_snarl::NodeId> = panel
-                    .snarl
-                    .nodes_pos()
-                    .enumerate()
-                    .map(|(i, _)| egui_snarl::NodeId(i))
-                    .collect();
-                for id in ids {
-                    if let Some(node) = panel.snarl.get_node_mut(id) {
-                        match &mut node.kind {
-                            SgNodeKind::ParamScalar { name } if *name == old => *name = new.clone(),
-                            SgNodeKind::ParamColor { name } if *name == old => *name = new.clone(),
-                            SgNodeKind::ParamTexture { name } if *name == old => {
-                                *name = new.clone()
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                *changed = true;
-            }
-            ui.horizontal(|ui| {
-                // Свободное имя paramN (замыкание до мутаций — borrow).
-                fn next(params: &[shader_graph::SgParam], prefix: &str) -> String {
-                    let mut n = 1;
-                    while params.iter().any(|p| p.name == format!("{prefix}{n}")) {
-                        n += 1;
-                    }
-                    format!("{prefix}{n}")
-                }
-                if ui.button("+ число").clicked() {
-                    panel.params.push(shader_graph::SgParam {
-                        name: next(&panel.params, "param"),
-                        default: shader_graph::SgParamValue::Scalar(0.5),
-                        is_static: false,
-                    });
-                    *changed = true;
-                }
-                if ui.button("+ цвет").clicked() {
-                    panel.params.push(shader_graph::SgParam {
-                        name: next(&panel.params, "param"),
-                        default: shader_graph::SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
-                        is_static: false,
-                    });
-                    *changed = true;
-                }
-                if ui.button("+ текстура").clicked() {
-                    panel.params.push(shader_graph::SgParam {
-                        name: next(&panel.params, "param"),
-                        default: shader_graph::SgParamValue::Texture(String::new()),
-                        is_static: false,
-                    });
-                    *changed = true;
-                }
-                ui.weak("лимит 16");
-            });
-        });
-}
-
 /// Тело редактора — общее для дока и плавающего окна (этап 29).
-/// Раскладка как в UE Material Editor: колонка «Детали» слева, холст —
-/// справа (тоггл в тулбаре).
+/// Раскладка как в UE Material Editor + Unity Shader Graph: колонка
+/// «Детали» слева (тоггл), холст по центру, «Blackboard» справа (SG22b,
+/// тоггл) — вместо блока «Параметры» над холстом.
 fn body_ui(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1609,6 +1493,8 @@ fn body_ui(
         }
         ui.toggle_value(&mut panel.details_open, "Детали")
             .on_hover_text("Панель свойств выделенной ноды (как Details в Unreal)");
+        ui.toggle_value(&mut panel.blackboard_open, "Параметры")
+            .on_hover_text("Blackboard — параметры графа, как в Unity Shader Graph (SG22)");
         ui.toggle_value(&mut panel.wgsl_open, "WGSL");
         if ui
             .button("Экспорт в .wgsl")
@@ -1633,19 +1519,18 @@ fn body_ui(
         }
         ui.separator();
     }
-    if panel.details_open {
-        let width = crate::sg_details::DETAILS_WIDTH;
-        ui.horizontal_top(|ui| {
+    ui.horizontal_top(|ui| {
+        // ScrollArea-колонки обязаны быть vertical с явными ширинами и
+        // внутренним ui.vertical — иначе содержимое ложится в одну строку
+        // (поймано смоуком и пробом раскладки; max_width обязателен: длинные
+        // подписи иначе растянут колонку и сдавят холст).
+        if panel.details_open {
+            let width = crate::sg_details::DETAILS_WIDTH;
             egui::ScrollArea::vertical()
                 .id_salt("sg_details")
                 .min_scrolled_width(width)
                 .max_width(width)
                 .show(ui, |ui| {
-                    // max_width обязателен: длинные подписи иначе растянут
-                    // колонку и сдавят холст (поймано смоуком).
-                    // vertical обязателен: содержимое ScrollArea наследует
-                    // раскладку внешнего horizontal_top и ложится в одну
-                    // строку (поймано смоуком и пробом раскладки).
                     ui.set_min_width(width - 8.0);
                     ui.set_max_width(width - 8.0);
                     ui.vertical(|ui| {
@@ -1653,15 +1538,41 @@ fn body_ui(
                     });
                 });
             ui.separator();
-            ui.vertical(|ui| {
-                params_ui(ui, world, panel, changed);
-                snarl_ui(ui, world, panel, changed);
-            });
+        }
+        // Холст не должен съедать всю строку: когда Blackboard открыт,
+        // оставляем ему место справа. Резерв — не только ширина колонки:
+        // сепаратор + межвиджетные отступы egui добавляют ~12–16 px, и если
+        // их не учесть, контент каждый кадр на пару пикселей шире окна —
+        // окно дорастает, снarl снова заполняет «доступное» — петля
+        // бесконечного растягивания вправо (поймано пробой 8 кадров,
+        // +6 px/кадр). Щедрый запас возвращает устойчивую точку покоя.
+        let bb_w = if panel.blackboard_open {
+            crate::sg_blackboard::BLACKBOARD_WIDTH
+        } else {
+            0.0
+        };
+        ui.vertical(|ui| {
+            if bb_w > 0.0 {
+                ui.set_max_width((ui.available_width() - bb_w - 24.0).max(220.0));
+            }
+            snarl_ui(ui, world, panel, changed);
         });
-    } else {
-        params_ui(ui, world, panel, changed);
-        snarl_ui(ui, world, panel, changed);
-    }
+        if panel.blackboard_open {
+            ui.separator();
+            let width = crate::sg_blackboard::BLACKBOARD_WIDTH;
+            egui::ScrollArea::vertical()
+                .id_salt("sg_blackboard")
+                .min_scrolled_width(width)
+                .max_width(width)
+                .show(ui, |ui| {
+                    ui.set_min_width(width - 8.0);
+                    ui.set_max_width(width - 8.0);
+                    ui.vertical(|ui| {
+                        crate::sg_blackboard::blackboard_ui(ui, world, panel, changed);
+                    });
+                });
+        }
+    });
 }
 
 /// Холст snarl (общий для раскладок): рендер + снимок выделения в
@@ -1691,13 +1602,60 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
         params: &panel.params,
         custom: snapshot_pins(&world.custom_params.surface),
         custom_material: snapshot_pins(&world.custom_params.material),
+        transform: egui::emath::TSTransform::IDENTITY,
     };
+    // Snarl::show не отдаёт Response — область холста берём до отрисовки
+    // (снarl заполняет всё доступное место своей ячейки).
+    let snarl_rect = ui.available_rect_before_wrap();
     panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
     panel.selected =
         egui_snarl::ui::get_selected_nodes(ui.make_persistent_id("shader_graph"), ui.ctx())
             .into_iter()
             .map(|n| n.0)
             .collect();
+    // SG22c: дроп параметра из Blackboard — нода-чтение в точке отпускания
+    // (экран → координаты холста через трансформацию снarla).
+    // SG22e: то же для констант — нода NamedConst.
+    let mut drag: Option<(bool, String, SgParamType)> = None; // (константа?, имя, тип)
+    if egui::DragAndDrop::has_payload_of_type::<crate::sg_blackboard::DragParam>(ui.ctx()) {
+        if let Some(p) =
+            egui::DragAndDrop::payload::<crate::sg_blackboard::DragParam>(ui.ctx()).as_deref()
+        {
+            drag = Some((false, p.name.clone(), p.ty));
+        }
+    } else if egui::DragAndDrop::has_payload_of_type::<crate::sg_blackboard::DragConst>(ui.ctx()) {
+        if let Some(p) =
+            egui::DragAndDrop::payload::<crate::sg_blackboard::DragConst>(ui.ctx()).as_deref()
+        {
+            drag = Some((true, p.name.clone(), p.ty));
+        }
+    }
+    if let Some((is_const, name, ty)) = drag {
+        let released = ui.input(|i| i.pointer.any_released());
+        let pos = ui.input(|i| i.pointer.latest_pos());
+        if released {
+            let over = pos.is_some_and(|p| snarl_rect.contains(p));
+            if over {
+                let p = pos.unwrap();
+                let snarl_pos = viewer.transform.inverse() * p;
+                let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+                let kind = if is_const {
+                    SgNodeKind::NamedConst {
+                        name: name.clone(),
+                        ty,
+                    }
+                } else {
+                    crate::sg_blackboard::param_node_kind_of_ty(&name, ty)
+                };
+                panel.snarl.insert_node(
+                    snarl_pos,
+                    SgNode::new(next_id, [snarl_pos.x, snarl_pos.y], kind),
+                );
+                *changed = true;
+            }
+            egui::DragAndDrop::clear_payload(ui.ctx());
+        }
+    }
     if events.changed {
         *changed = true;
     }
@@ -1720,8 +1678,13 @@ mod smoke_layout {
         .expect("пример из examples на месте");
         let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("пример читается");
         let mut session = crate::editor::test_session();
-        session.shader_panel.load_from(g, "examples/example_depth_fade_compute.gsg");
+        session
+            .shader_panel
+            .load_from(g, "examples/example_depth_fade_compute.gsg");
         session.shader_panel.details_open = true;
+        // SG22b: колонки сжимают холст — регресс SG21e про рендер свободных
+        // нод, колонки закрываем (заголовок FreeStore обязан попасть в клип).
+        session.shader_panel.blackboard_open = false;
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
         let mut raw = egui::RawInput::default();
@@ -1852,8 +1815,10 @@ mod smoke_layout {
             }
         }
         let name = name_row.expect("нет метки «Имя»");
-        let hint = at("Таблица параметров — над холстом.");
-        let params = at("Параметры (0)");
+        let hint = at("Параметры графа — колонка «Параметры» (Blackboard) справа.");
+        // SG22b: блок «Параметры (N)» над холстом заменён колонкой
+        // Blackboard — заголовок колонки праве «Деталей».
+        let params = at("Blackboard");
 
         assert!(
             name.y > heading.y + 10.0,
@@ -1867,5 +1832,296 @@ mod smoke_layout {
             params.x > heading.x + 300.0,
             "правая колонка — праве колонки «Детали»: heading={heading:?} params={params:?}"
         );
+    }
+
+    /// Страж колонки «Blackboard» (SG22b): заголовок и строки параметров
+    /// в кадре, колонка справа от «Деталей» (и не сжата в строку).
+    #[test]
+    fn blackboard_column_shows_params_right_of_details() {
+        use graphon_render::shader_graph::{SgParam, SgParamValue};
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        // Параметры всех редакторских веток: скаляр со слайдером, флаг.
+        session.shader_panel.params = vec![
+            SgParam {
+                name: "сила".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+                range: Some([0.0, 1.0]),
+            },
+            SgParam {
+                name: "вкл".into(),
+                default: SgParamValue::Bool(true),
+                is_static: false,
+                range: None,
+            },
+        ];
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<&str> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["Blackboard", "сила", "вкл", "слайдер", "стат"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}» в кадре: {texts:?}"
+            );
+        }
+        // Заголовок колонки — праве «Деталей» (не сжат в строку над холстом).
+        let mut blackboard: Option<egui::Pos2> = None;
+        let mut heading: Option<egui::Pos2> = None;
+        for clipped in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                if t.galley.job.text == "Blackboard" {
+                    blackboard = Some(t.pos);
+                }
+                if t.galley.job.text == "Детали" && heading.is_none_or(|p| t.pos.y > p.y) {
+                    heading = Some(t.pos);
+                }
+            }
+        }
+        let (bb, heading) = (
+            blackboard.expect("нет заголовка Blackboard"),
+            heading.expect("нет заголовка «Детали»"),
+        );
+        assert!(
+            bb.x > heading.x + 300.0,
+            "Blackboard праве «Деталей»: bb={bb:?} heading={heading:?}"
+        );
+    }
+
+    /// Страж растягивания окна вправо (SG22b): раскладка с колонками
+    /// стабильна по кадрам — контент не становится шире окна (иначе окно
+    /// дорастает на пару пикселей каждый кадр: снarl поглощает «доступную
+    /// ширину», она растёт вместе с окном — петля).
+    #[test]
+    fn window_does_not_grow_right_across_frames() {
+        for (det, bb) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut session = crate::editor::test_session();
+            session.shader_panel.ensure_blank();
+            session.shader_panel.details_open = det;
+            session.shader_panel.blackboard_open = bb;
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            let mut widths: Vec<f32> = Vec::new();
+            for _ in 0..8 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut changed = false;
+                let mut save = false;
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let out = crate::editor::floating_window_ui(
+                            &SHADER_SPEC,
+                            ui,
+                            true,
+                            false,
+                            "Шейдер-граф",
+                            None,
+                            |ui| {
+                                body_ui(
+                                    ui,
+                                    &mut world,
+                                    &mut session.shader_panel,
+                                    &mut changed,
+                                    &mut save,
+                                )
+                            },
+                        );
+                        if let Some(rect) = out.shown {
+                            widths.push(rect.width());
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+            }
+            let (first, last) = (widths[0], widths[widths.len() - 1]);
+            assert!(
+                last <= first + 1.0,
+                "det={det} bb={bb}: окно растёт по кадрам {widths:?}"
+            );
+        }
+    }
+
+    /// SG22e/SG22f: секции «Константы» и «Вершинный вход» в колонке
+    /// Blackboard — заголовки, строка константы, канон меша в кадре.
+    #[test]
+    fn sg22e_blackboard_consts_and_vertex_input_sections() {
+        use graphon_render::shader_graph::{SgConst, SgParamValue};
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.blackboard_open = true;
+        session.shader_panel.consts = vec![SgConst {
+            name: "BOOST".into(),
+            value: SgParamValue::Scalar(1.5),
+        }];
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in [
+            "Константы",
+            "BOOST",
+            "1.5",
+            "Вершинный вход",
+            "@location(0) pos: vec3f",
+            "tangent",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}» в кадре: {texts:?}"
+            );
+        }
+        // Модель несёт константу — кодоген панели даст объявление.
+        let g = session.shader_panel.model();
+        assert_eq!(g.consts.len(), 1);
+        let (src, err) = session.shader_panel.generated();
+        assert!(err.is_none(), "{err:?}");
+        assert!(src.contains("const BOOST: f32 = 1.5;"), "{src}");
+    }
+
+    /// Регресс SG22e: сохранение модели free-графа из панели не стирает
+    /// ресурсы/entry/структуры (model мержит их из загруженного ассета),
+    /// и правки констант протаскиваются в модель.
+    #[test]
+    fn sg22e_free_model_keeps_resources_entry_structs() {
+        use graphon_render::shader_graph::{SgConst, SgParamValue};
+        let mut g = ShaderGraph::code_shell(SgKind::Free);
+        g.name = "свободный".into();
+        g.resources.push(shader_graph::SgResource {
+            name: "opts".into(),
+            class: shader_graph::SgResourceClass::Uniform,
+            ty: "Flat".into(),
+            group: 1,
+            binding: 0,
+            min_size: 0,
+            values: vec![0.5],
+        });
+        g.entry = "cs_main".into();
+        g.entry_param_ty = String::new();
+        g.entry_result_ty = String::new();
+        g.imports = vec!["common.wgsl".into()];
+        g.structs = vec!["struct Flat { level: f32 }".into()];
+        g.consts.push(SgConst {
+            name: "LEVEL".into(),
+            value: SgParamValue::Scalar(0.5),
+        });
+        let mut panel = PanelState::default();
+        panel.load_from(g, "shader_graphs/free_test.gsg");
+        // Правка константы в редакторе (как из секции Blackboard).
+        panel.consts[0].value = SgParamValue::Scalar(0.8);
+        let m = panel.model();
+        assert_eq!(m.consts[0].value, SgParamValue::Scalar(0.8), "правка едет");
+        assert_eq!(m.resources.len(), 1, "ресурсы сохранены");
+        assert_eq!(m.entry, "cs_main", "entry сохранён");
+        assert_eq!(m.structs.len(), 1, "структуры сохранены");
+        assert_eq!(m.imports, vec!["common.wgsl".to_string()]);
+        // Канонический .gsg содержит все свободные поля.
+        let text = m.to_gsg_string().unwrap();
+        let back = ShaderGraph::from_gsg_str(&text).unwrap();
+        assert_eq!(back.resources.len(), 1);
+        assert_eq!(back.entry, "cs_main");
+        assert_eq!(back.consts.len(), 1);
+    }
+
+    /// Регресс SG22e: .gsf грузится в панель — kind Function, ноды на
+    /// месте (формат не сломан полями consts/base).
+    #[test]
+    fn sg22e_gsf_function_opens_in_panel() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/shader_graphs/functions/grid_factor.gsf");
+        let text = std::fs::read_to_string(&path).expect("gsf на месте");
+        let g = ShaderGraph::from_gsg_str(&text).expect("gsf читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/functions/grid_factor.gsf");
+        assert_eq!(session.shader_panel.kind, SgKind::Function);
+        assert!(
+            session.shader_panel.snarl.nodes().count() > 5,
+            "ноды загружены"
+        );
+        // Модель туда-обратно — констант нет, ноды целы.
+        let m = session.shader_panel.model();
+        assert_eq!(m.kind, SgKind::Function);
+        assert_eq!(m.consts.len(), 0);
+        assert_eq!(m.nodes.len(), session.shader_panel.snarl.nodes().count());
+        let text2 = m.to_gsg_string().unwrap();
+        let back = ShaderGraph::from_gsg_str(&text2).unwrap();
+        assert_eq!(back.nodes.len(), m.nodes.len());
     }
 }

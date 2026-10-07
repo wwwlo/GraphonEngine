@@ -15,7 +15,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use egui::{Color32, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
+use egui::{
+    vec2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::editor::EditorSession;
@@ -113,9 +115,7 @@ impl KindFilters {
             AssetKind::ShaderGraph
             | AssetKind::ShaderCode
             | AssetKind::MaterialInstance
-            | AssetKind::ShaderFunction => {
-                self.shader
-            }
+            | AssetKind::ShaderFunction => self.shader,
             AssetKind::Material => self.material,
             AssetKind::BehaviorGraph => self.behavior,
         }
@@ -137,12 +137,24 @@ impl KindFilters {
     /// Имена включённых типов (сериализация в сохранённый поиск).
     fn enabled_names(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if self.mesh { out.push("Mesh".into()); }
-        if self.texture { out.push("Texture".into()); }
-        if self.scene { out.push("Scene".into()); }
-        if self.prefab { out.push("Prefab".into()); }
-        if self.sound { out.push("Sound".into()); }
-        if self.skeleton { out.push("Skeleton".into()); }
+        if self.mesh {
+            out.push("Mesh".into());
+        }
+        if self.texture {
+            out.push("Texture".into());
+        }
+        if self.scene {
+            out.push("Scene".into());
+        }
+        if self.prefab {
+            out.push("Prefab".into());
+        }
+        if self.sound {
+            out.push("Sound".into());
+        }
+        if self.skeleton {
+            out.push("Skeleton".into());
+        }
         out
     }
 
@@ -270,14 +282,19 @@ pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
         } else {
             format!("{rel}/{name}")
         };
-        let entry = |kind| AssetEntry { name: name.clone(), rel: child.clone(), kind };
+        let entry = |kind| AssetEntry {
+            name: name.clone(),
+            rel: child.clone(),
+            kind,
+        };
         if ft.is_dir() {
             folders.push(entry(AssetKind::Folder));
         } else if let Some(kind) = classify(&name) {
             files.push(entry(kind));
         }
     }
-    let by_name = |a: &AssetEntry, b: &AssetEntry| a.name.to_lowercase().cmp(&b.name.to_lowercase());
+    let by_name =
+        |a: &AssetEntry, b: &AssetEntry| a.name.to_lowercase().cmp(&b.name.to_lowercase());
     folders.sort_by(by_name);
     files.sort_by(by_name);
     folders.extend(files);
@@ -406,8 +423,11 @@ fn fs_move_rel(root: &Path, old_rel: &str, new_rel: &str) -> Result<(), String> 
     }
     // Runtime-кэш ищется ДО переименования: fresh_runtime_glb сверяет
     // mtime/size source с .meta — после rename источник «устареет».
-    let runtime =
-        if is_blend(&src) { crate::blend::fresh_runtime_glb(&src) } else { None };
+    let runtime = if is_blend(&src) {
+        crate::blend::fresh_runtime_glb(&src)
+    } else {
+        None
+    };
     // fs::rename на Windows требует существующую папку назначения.
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).ok();
@@ -427,7 +447,9 @@ fn fs_move_rel(root: &Path, old_rel: &str, new_rel: &str) -> Result<(), String> 
     }
     // Runtime-GLB переезжает вместе с .blend, иначе конверсия заново.
     if let Some(rt) = runtime {
-        let hex = rt.parent().and_then(|p| p.file_name().map(|h| h.to_os_string()));
+        let hex = rt
+            .parent()
+            .and_then(|p| p.file_name().map(|h| h.to_os_string()));
         let fname = rt.file_name().map(|f| f.to_os_string());
         if let (Some(hex), Some(fname), Some(to_parent)) = (hex, fname, dst.parent()) {
             let to_dir = to_parent.join(crate::asset_ids::RUNTIMES_DIR).join(hex);
@@ -495,13 +517,21 @@ fn fs_rename_dir(root: &Path, old_rel: &str, new_name: &str) -> Result<String, S
     Ok(new_rel)
 }
 
-/// Свободное имя «Новая папка[_N]» в `dir` и создание каталога.
-/// Возвращает rel созданной папки.
+/// Свободное имя «Новая папка», «Новая папка (2)», (3)… в `dir` и создание
+/// каталога. Возвращает rel созданной папки.
 fn new_folder_at(root: &Path, dir: &str) -> String {
     let base = "Новая папка";
     for i in 0..1000 {
-        let name = if i == 0 { base.to_string() } else { format!("{base}_{i}") };
-        let rel = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        let name = if i == 0 {
+            base.to_string()
+        } else {
+            format!("{base} ({})", i + 1)
+        };
+        let rel = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
         if !root.join(&rel).exists() {
             if let Err(e) = std::fs::create_dir_all(root.join(&rel)) {
                 log::warn!("новая папка {rel}: {e}");
@@ -546,7 +576,10 @@ fn move_asset(world: &mut World, session: &mut EditorSession, old_rel: &str, des
     match fs_move(&PathBuf::from(ROOT), old_rel, dest_dir) {
         Ok(new_rel) if new_rel == old_rel => {}
         Ok(new_rel) => {
-            session.browser.settings.replace_asset_rel(old_rel, &new_rel);
+            session
+                .browser
+                .settings
+                .replace_asset_rel(old_rel, &new_rel);
             session.browser.settings.save();
             retarget_open_editors(session, old_rel, &new_rel);
             after_fs_change(world, session, old_rel);
@@ -561,7 +594,10 @@ fn rename_asset(world: &mut World, session: &mut EditorSession, old_rel: &str, n
     match fs_rename(&PathBuf::from(ROOT), old_rel, new_name) {
         Ok(new_rel) if new_rel == old_rel => {}
         Ok(new_rel) => {
-            session.browser.settings.replace_asset_rel(old_rel, &new_rel);
+            session
+                .browser
+                .settings
+                .replace_asset_rel(old_rel, &new_rel);
             session.browser.settings.save();
             retarget_open_editors(session, old_rel, &new_rel);
             after_fs_change(world, session, old_rel);
@@ -576,7 +612,10 @@ fn rename_folder(world: &mut World, session: &mut EditorSession, old_rel: &str, 
     match fs_rename_dir(&PathBuf::from(ROOT), old_rel, new_name) {
         Ok(new_rel) if new_rel == old_rel => {}
         Ok(new_rel) => {
-            session.browser.settings.replace_folder_rel(old_rel, &new_rel);
+            session
+                .browser
+                .settings
+                .replace_folder_rel(old_rel, &new_rel);
             session.browser.settings.save();
             retarget_open_editors(session, old_rel, &new_rel);
             after_fs_change(world, session, old_rel);
@@ -883,9 +922,13 @@ pub fn browser_docked_ui(
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) -> Option<egui::Rect> {
-    let rect = crate::editor::docked_window_ui(&BROWSER_SPEC, ui, session.browser.open, session.browser.docked, |ui| {
-        browser_body_ui(ui, world, session, previews)
-    });
+    let rect = crate::editor::docked_window_ui(
+        &BROWSER_SPEC,
+        ui,
+        session.browser.open,
+        session.browser.docked,
+        |ui| browser_body_ui(ui, world, session, previews),
+    );
     if let Some(rect) = rect {
         session.browser.ensure_listing();
         browser_drop_zone_ui(ui, rect.top(), session);
@@ -907,9 +950,15 @@ pub fn browser_float_ui(
     session.browser.ensure_listing();
     const CB_TITLE: &str = "Ассеты";
     let saved = session.float_rect_of(CB_TITLE);
-    let out = crate::editor::floating_window_ui(&BROWSER_SPEC, ui, session.browser.open, session.browser.docked, CB_TITLE, saved, |ui| {
-        browser_body_ui(ui, world, session, previews)
-    });
+    let out = crate::editor::floating_window_ui(
+        &BROWSER_SPEC,
+        ui,
+        session.browser.open,
+        session.browser.docked,
+        CB_TITLE,
+        saved,
+        |ui| browser_body_ui(ui, world, session, previews),
+    );
     if let Some(rect) = out.shown {
         session.capture_float_rect(CB_TITLE, rect);
     }
@@ -964,18 +1013,19 @@ fn browser_body_ui(
                 .button("Сохранить поиск")
                 .on_hover_text("Сохранить запрос в «Избранное»")
                 .clicked()
-            {
-                let query = session.browser.search.trim().to_string();
-                let kinds = session.browser.filters.enabled_names();
-                session.browser.settings.upsert_search(
-                    crate::editor_settings::SavedSearch {
-                        name: query.clone(),
-                        query,
-                        kinds,
-                    },
-                );
-                session.browser.settings.save();
-            }
+        {
+            let query = session.browser.search.trim().to_string();
+            let kinds = session.browser.filters.enabled_names();
+            session
+                .browser
+                .settings
+                .upsert_search(crate::editor_settings::SavedSearch {
+                    name: query.clone(),
+                    query,
+                    kinds,
+                });
+            session.browser.settings.save();
+        }
         ui.separator();
         // Чипы фильтра по типам (Unigine-стиль, мультивыбор).
         for (label, field) in [
@@ -1051,34 +1101,40 @@ fn browser_body_ui(
         .default_size(190.0)
         .min_size(110.0)
         .show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                tree_ui(ui, world, session);
-            });
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    tree_ui(ui, world, session);
+                });
         });
 
-    egui::CentralPanel::no_frame()
-        .show(ui, |ui| {
-            let entries = session.browser.listing.clone().unwrap_or_default();
-            let search_active = !session.browser.search.trim().is_empty();
-            let cwd = session.browser.cwd.clone();
-            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if !search_active && cwd == BUILTIN_REL {
-                        builtin_tiles(ui, world, session, previews);
-                    } else {
-                        for e in &entries {
-                            entry_tiles(ui, world, session, previews, e);
-                        }
+    egui::CentralPanel::no_frame().show(ui, |ui| {
+        let entries = session.browser.listing.clone().unwrap_or_default();
+        let search_active = !session.browser.search.trim().is_empty();
+        let cwd = session.browser.cwd.clone();
+        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if !search_active && cwd == BUILTIN_REL {
+                    builtin_tiles(ui, world, session, previews);
+                } else {
+                    for e in &entries {
+                        entry_tiles(ui, world, session, previews, e);
                     }
-                });
+                }
             });
         });
+    });
 }
 
 /// Строка дерева как цель переноса (DB1): пока над ней висит груз из
 /// сетки — запомнить папку и подсветить строку.
-fn tree_drop_target(ui: &mut egui::Ui, session: &mut EditorSession, resp: &egui::Response, rel: &str) {
+fn tree_drop_target(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    resp: &egui::Response,
+    rel: &str,
+) {
     if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
         return;
     }
@@ -1086,7 +1142,8 @@ fn tree_drop_target(ui: &mut egui::Ui, session: &mut EditorSession, resp: &egui:
         session.browser.drop_folder = Some(rel.to_string());
     }
     if session.browser.drop_folder.as_deref() == Some(rel) {
-        ui.painter().rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        ui.painter()
+            .rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
     }
 }
 
@@ -1117,7 +1174,10 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     ui.horizontal(|ui| {
         paint_cube_icon(ui);
         ui.add_space(16.0);
-        if ui.selectable_label(cwd == BUILTIN_REL, "Встроенные").clicked() {
+        if ui
+            .selectable_label(cwd == BUILTIN_REL, "Встроенные")
+            .clicked()
+        {
             session.browser.navigate(BUILTIN_REL);
         }
     });
@@ -1127,7 +1187,10 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         let fav_rect = Rect::from_min_size(ui.cursor().min, vec2(14.0, 13.0));
         paint_star(ui.painter(), fav_rect, true);
         ui.add_space(16.0);
-        if ui.selectable_label(cwd == FAVORITES_REL, "Избранное").clicked() {
+        if ui
+            .selectable_label(cwd == FAVORITES_REL, "Избранное")
+            .clicked()
+        {
             session.browser.navigate(FAVORITES_REL);
         }
     });
@@ -1220,8 +1283,12 @@ fn tree_dir_rows(
                     edit.request_focus();
                     session.browser.edit_focus_pending = false;
                 }
-                let (enter, esc) =
-                    ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                let (enter, esc) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Enter),
+                        i.key_pressed(egui::Key::Escape),
+                    )
+                });
                 if esc {
                     session.browser.editing = None;
                 } else if enter || edit.lost_focus() {
@@ -1245,7 +1312,11 @@ fn tree_dir_rows(
                 lbl.context_menu(|ui| {
                     let fav = session.browser.settings.is_folder_favorite(d);
                     if ui
-                        .button(if fav { "Убрать из избранного" } else { "★ Папку в избранное" })
+                        .button(if fav {
+                            "Убрать из избранного"
+                        } else {
+                            "★ Папку в избранное"
+                        })
                         .clicked()
                     {
                         session.browser.settings.toggle_folder(d);
@@ -1302,7 +1373,11 @@ fn preview_tile_id(
     let req = request?;
     let key = req.key.clone();
     if let Some(handle) = session.browser.thumbs.get(&key) {
-        return Some((handle.id(), handle.size()[0] as f32, handle.size()[1] as f32));
+        return Some((
+            handle.id(),
+            handle.size()[0] as f32,
+            handle.size()[1] as f32,
+        ));
     }
     let mut store = previews.lock().unwrap();
     match store.remove(&key) {
@@ -1320,10 +1395,9 @@ fn preview_tile_id(
         None => {
             if session.browser.pending_previews.insert(key.clone()) {
                 let mut g = req.graph;
-                graphon_render::shader_graph::bake_textures(
-                    &mut g,
-                    &mut |p| world.textures.id_of(p),
-                );
+                graphon_render::shader_graph::bake_textures(&mut g, &mut |p| {
+                    world.textures.id_of(p)
+                });
                 session
                     .browser
                     .sg_preview_requests
@@ -1380,7 +1454,9 @@ fn entry_tiles(
             });
             if resp.double_clicked() {
                 session.shader_editing = Some(rel.clone());
-                ui.ctx().request_repaint();
+                // Как у .gsg: окно редактора обязано ОТКРЫТЬСЯ — иначе при
+                // закрытом редакторе двойной клик молча терялся (фикс SG22e).
+                session.shader_editor_open = true;
             }
             if resp.drag_started() {
                 egui::DragAndDrop::set_payload(
@@ -1430,11 +1506,11 @@ fn entry_tiles(
             let aspect = thumb
                 .as_ref()
                 .map(|t| (t.size()[0] as f32, t.size()[1] as f32));
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| {
-                match (tex_id, aspect) {
-                    (Some(id), Some((w, h))) => paint_image(p, r, id, w, h),
-                    _ => paint_tex_placeholder(p, r),
-                }
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| match (
+                tex_id, aspect,
+            ) {
+                (Some(id), Some((w, h))) => paint_image(p, r, id, w, h),
+                _ => paint_tex_placeholder(p, r),
             });
             if resp.double_clicked() {
                 assign_texture_to_selected(world, session, &rel);
@@ -1505,7 +1581,12 @@ fn entry_tiles(
             if resp.drag_started() {
                 egui::DragAndDrop::set_payload(
                     ui.ctx(),
-                    DragAsset { key, label: e.name.clone(), kind: AssetKind::Sound, rel: rel.clone() },
+                    DragAsset {
+                        key,
+                        label: e.name.clone(),
+                        kind: AssetKind::Sound,
+                        rel: rel.clone(),
+                    },
                 );
             }
             if resp.drag_stopped() {
@@ -1535,54 +1616,66 @@ fn entry_tiles(
                 None
             } else {
                 match (uid, key.as_deref()) {
-                (Some(u), Some(k)) => {
-                    if let Some(handle) = session.browser.thumbs.get(k) {
-                        Some((handle.id(), handle.size()[0] as f32, handle.size()[1] as f32))
-                    } else {
-                        let mut store = previews.lock().unwrap();
-                        match store.remove(k) {
-                            Some(image) => {
-                                let (w, h) = (image.width() as f32, image.height() as f32);
-                                let handle = ui.ctx().load_texture(
-                                    format!("preview:{k}"),
-                                    image,
-                                    egui::TextureOptions::LINEAR,
-                                );
-                                let id = (handle.id(), w, h);
-                                session.browser.thumbs.insert(k.to_string(), handle);
-                                Some(id)
-                            }
-                            None => {
-                                if session.browser.pending_previews.insert(k.to_string()) {
-                                    if let Some(g) = world.shader_graphs.get(&u).cloned() {
-                                        let textures = world.textures.clone();
-                                        let mut baked = g;
-                                        graphon_render::shader_graph::bake_textures(
-                                            &mut baked,
-                                            &mut |p| textures.id_of(p),
-                                        );
-                                        session.browser.sg_preview_requests.push(SgPreviewRequest {
-                                            uid: u,
-                                            key: k.to_string(),
-                                            graph: baked,
-                                            overrides: Default::default(),
-                                        });
-                                    }
+                    (Some(u), Some(k)) => {
+                        if let Some(handle) = session.browser.thumbs.get(k) {
+                            Some((
+                                handle.id(),
+                                handle.size()[0] as f32,
+                                handle.size()[1] as f32,
+                            ))
+                        } else {
+                            let mut store = previews.lock().unwrap();
+                            match store.remove(k) {
+                                Some(image) => {
+                                    let (w, h) = (image.width() as f32, image.height() as f32);
+                                    let handle = ui.ctx().load_texture(
+                                        format!("preview:{k}"),
+                                        image,
+                                        egui::TextureOptions::LINEAR,
+                                    );
+                                    let id = (handle.id(), w, h);
+                                    session.browser.thumbs.insert(k.to_string(), handle);
+                                    Some(id)
                                 }
-                                None
+                                None => {
+                                    if session.browser.pending_previews.insert(k.to_string()) {
+                                        if let Some(g) = world.shader_graphs.get(&u).cloned() {
+                                            let textures = world.textures.clone();
+                                            let mut baked = g;
+                                            graphon_render::shader_graph::bake_textures(
+                                                &mut baked,
+                                                &mut |p| textures.id_of(p),
+                                            );
+                                            session.browser.sg_preview_requests.push(
+                                                SgPreviewRequest {
+                                                    uid: u,
+                                                    key: k.to_string(),
+                                                    graph: baked,
+                                                    overrides: Default::default(),
+                                                },
+                                            );
+                                        }
+                                    }
+                                    None
+                                }
                             }
                         }
                     }
-                }
-                _ => None,
+                    _ => None,
                 }
             };
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| {
-                match preview_id {
-                    Some((id, w, h)) => paint_image(p, r, id, w, h),
-                    None => paint_graph_big(p, r),
-                }
-            });
+            let resp =
+                tile_frame(
+                    ui,
+                    session,
+                    &rel,
+                    &e.name,
+                    rel.clone(),
+                    move |p, r| match preview_id {
+                        Some((id, w, h)) => paint_image(p, r, id, w, h),
+                        None => paint_graph_big(p, r),
+                    },
+                );
             // Двойной клик — открыть редактор графа (SG6).
             if resp.double_clicked() {
                 session.shader_editing = Some(rel.clone());
@@ -1627,9 +1720,9 @@ fn entry_tiles(
                     .or_else(|| world.load_shader_graph(&i.parent.path).ok())
                     .and_then(|pu| world.resolve_material(pu))
             });
-            let root_graph = resolved.as_ref().and_then(|r| {
-                world.shader_graphs.get(&r.root_uid).cloned()
-            });
+            let root_graph = resolved
+                .as_ref()
+                .and_then(|r| world.shader_graphs.get(&r.root_uid).cloned());
             let (uid, key) = match (&inst, &resolved) {
                 (Some(_i), Some(r)) => {
                     let oh = crate::world::sg_overrides_hash(&r.merged);
@@ -1637,21 +1730,28 @@ fn entry_tiles(
                 }
                 _ => (0, String::new()),
             };
-            let request = root_graph
-                .clone()
-                .map(|g| SgPreviewRequest {
-                    uid,
-                    key: key.clone(),
-                    graph: g,
-                    overrides: resolved.as_ref().map(|r| r.merged.clone()).unwrap_or_default(),
-                });
-            let preview_id = preview_tile_id(ui, world, session, previews, request);
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| {
-                match preview_id {
-                    Some((id, w, h)) => paint_image(p, r, id, w, h),
-                    None => paint_graph_big(p, r),
-                }
+            let request = root_graph.clone().map(|g| SgPreviewRequest {
+                uid,
+                key: key.clone(),
+                graph: g,
+                overrides: resolved
+                    .as_ref()
+                    .map(|r| r.merged.clone())
+                    .unwrap_or_default(),
             });
+            let preview_id = preview_tile_id(ui, world, session, previews, request);
+            let resp =
+                tile_frame(
+                    ui,
+                    session,
+                    &rel,
+                    &e.name,
+                    rel.clone(),
+                    move |p, r| match preview_id {
+                        Some((id, w, h)) => paint_image(p, r, id, w, h),
+                        None => paint_graph_big(p, r),
+                    },
+                );
             if resp.double_clicked() {
                 session.shader_editing = Some(rel.clone());
                 session.shader_editor_open = true;
@@ -1690,27 +1790,26 @@ fn entry_tiles(
             };
             // Шейдер ассета: явный uid (если прогружен) или путь через
             // реестры графов/инстансов.
-            let shader_uid = mat
-                .as_ref()
-                .and_then(|m| m.shader.as_ref())
-                .and_then(|g| {
-                    if g.uid != 0
-                        && (world.shader_graphs.contains_key(&g.uid)
-                            || world.material_instances.contains_key(&g.uid))
-                    {
-                        Some(g.uid)
-                    } else {
-                        world
-                            .shader_uid_of(&g.path)
-                            .or_else(|| world.material_instance_uid_of(&g.path))
-                    }
-                });
+            let shader_uid = mat.as_ref().and_then(|m| m.shader.as_ref()).and_then(|g| {
+                if g.uid != 0
+                    && (world.shader_graphs.contains_key(&g.uid)
+                        || world.material_instances.contains_key(&g.uid))
+                {
+                    Some(g.uid)
+                } else {
+                    world
+                        .shader_uid_of(&g.path)
+                        .or_else(|| world.material_instance_uid_of(&g.path))
+                }
+            });
             // .gsm — корень цепочки и мерж оверрайдов; .gsg — сам граф.
             let (root_uid, overrides) = match shader_uid.and_then(|u| world.resolve_material(u)) {
                 Some(r) => (r.root_uid, r.merged),
                 None => (
                     shader_uid.unwrap_or(0),
-                    mat.as_ref().map(|m| m.sg_params.clone()).unwrap_or_default(),
+                    mat.as_ref()
+                        .map(|m| m.sg_params.clone())
+                        .unwrap_or_default(),
                 ),
             };
             let oh = crate::world::sg_overrides_hash(&overrides);
@@ -1719,21 +1818,29 @@ fn entry_tiles(
             } else {
                 String::new()
             };
-            let request = world.shader_graphs.get(&root_uid).cloned().map(|g| {
-                SgPreviewRequest {
+            let request = world
+                .shader_graphs
+                .get(&root_uid)
+                .cloned()
+                .map(|g| SgPreviewRequest {
                     uid: root_uid,
                     key: key.clone(),
                     graph: g,
                     overrides,
-                }
-            });
+                });
             let preview_id = preview_tile_id(ui, world, session, previews, request);
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| {
-                match preview_id {
-                    Some((id, w, h)) => paint_image(p, r, id, w, h),
-                    None => paint_graph_big(p, r),
-                }
-            });
+            let resp =
+                tile_frame(
+                    ui,
+                    session,
+                    &rel,
+                    &e.name,
+                    rel.clone(),
+                    move |p, r| match preview_id {
+                        Some((id, w, h)) => paint_image(p, r, id, w, h),
+                        None => paint_graph_big(p, r),
+                    },
+                );
             // Драг — груз: дроп на выделенный объект назначает материал.
             if resp.drag_started() {
                 egui::DragAndDrop::set_payload(
@@ -1813,15 +1920,21 @@ fn mesh_tile(
 ) {
     // Готовое превью → GPU-текстура; нет — разовый запрос рендер-потоку.
     let preview_id = if let Some(handle) = session.browser.thumbs.get(key) {
-        Some((handle.id(), handle.size()[0] as f32, handle.size()[1] as f32))
+        Some((
+            handle.id(),
+            handle.size()[0] as f32,
+            handle.size()[1] as f32,
+        ))
     } else {
         let mut store = previews.lock().unwrap();
         match store.remove(key) {
             Some(image) => {
                 let (w, h) = (image.width() as f32, image.height() as f32);
-                let handle = ui
-                    .ctx()
-                    .load_texture(format!("preview:{key}"), image, egui::TextureOptions::LINEAR);
+                let handle = ui.ctx().load_texture(
+                    format!("preview:{key}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                );
                 let id = (handle.id(), w, h);
                 session.browser.thumbs.insert(key.to_string(), handle);
                 Some(id)
@@ -1829,19 +1942,27 @@ fn mesh_tile(
             None => {
                 if session.browser.pending_previews.insert(key.to_string()) {
                     if let Some(id) = world.meshes.id_of(key) {
-                        session.browser.preview_requests.push((id.0, key.to_string()));
+                        session
+                            .browser
+                            .preview_requests
+                            .push((id.0, key.to_string()));
                     }
                 }
                 None
             }
         }
     };
-    let resp = tile_frame(ui, session, key, label, key.to_string(), move |p, r| {
-        match preview_id {
+    let resp = tile_frame(
+        ui,
+        session,
+        key,
+        label,
+        key.to_string(),
+        move |p, r| match preview_id {
             Some((id, w, h)) => paint_image(p, r, id, w, h),
             None => paint_mesh_placeholder(p, r),
-        }
-    });
+        },
+    );
     mesh_tile_actions(ui, world, session, key, label, asset_rel, resp);
 }
 
@@ -1877,14 +1998,21 @@ fn mesh_tile_actions(
     }
     if resp.double_clicked() {
         let (w, h) = session.browser.win_px;
-        session.spawn_mesh_at(world, (w * 0.5, h * 0.5), (w.max(1.0) as u32, h.max(1.0) as u32), key);
+        session.spawn_mesh_at(
+            world,
+            (w * 0.5, h * 0.5),
+            (w.max(1.0) as u32, h.max(1.0) as u32),
+            key,
+        );
     }
 }
 
 /// Попап переименования файла (контекст-меню тайла): Enter/«ОК» —
 /// переименовать, Esc/«Отмена» — закрыть.
 fn rename_popup(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let Some(rel) = session.browser.rename_file.clone() else { return };
+    let Some(rel) = session.browser.rename_file.clone() else {
+        return;
+    };
     let (mut commit, mut close) = (false, false);
     egui::Window::new("Переименовать")
         .id(Id::new("cb_rename_file"))
@@ -1894,8 +2022,7 @@ fn rename_popup(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         .show(ui.ctx(), |ui| {
             ui.label(format!("{ROOT}/{rel}"));
             let edit = ui.add(
-                egui::TextEdit::singleline(&mut session.browser.rename_buffer)
-                    .desired_width(220.0),
+                egui::TextEdit::singleline(&mut session.browser.rename_buffer).desired_width(220.0),
             );
             if session.browser.edit_focus_pending {
                 edit.request_focus();
@@ -1980,10 +2107,17 @@ pub fn os_drop_overlay(ctx: &egui::Context, browser: &Browser) {
 /// Дроп груза: над вьюпортом — спавн в точке курсора (луч в землю);
 /// над панелью — отмена перетаскивания. Меш спавнит объект, звук —
 /// эмиттер (этап 11d). Дроп на строку дерева — перенос файла (DB1).
-fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, pos: Option<Pos2>) {
+fn drop_payload(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    pos: Option<Pos2>,
+) {
     let drag = egui::DragAndDrop::payload::<DragAsset>(ui.ctx());
     egui::DragAndDrop::clear_payload(ui.ctx());
-    let (Some(drag), Some(pos)) = (drag, pos) else { return };
+    let (Some(drag), Some(pos)) = (drag, pos) else {
+        return;
+    };
     // Дроп на строку дерева — перенос файла (DB1): цель запомнила tree_ui
     // этого же кадра (дерево рисуется раньше сетки).
     if let Some(dest) = session.browser.drop_folder.take() {
@@ -1994,10 +2128,7 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         }
         return;
     }
-    let over_viewport = session
-        .browser
-        .panel_top
-        .is_none_or(|top| pos.y < top);
+    let over_viewport = session.browser.panel_top.is_none_or(|top| pos.y < top);
     if !over_viewport {
         return;
     }
@@ -2006,7 +2137,9 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     let screen = (pos.x * ppp, pos.y * ppp);
     let viewport = (w.max(1.0) as u32, h.max(1.0) as u32);
     match drag.kind {
-        AssetKind::Sound => session.spawn_emitter_at(world, screen, viewport, &drag.key, &drag.label),
+        AssetKind::Sound => {
+            session.spawn_emitter_at(world, screen, viewport, &drag.key, &drag.label)
+        }
         // Префаб: спавн инстанса в точку дропа (этап 14b).
         AssetKind::Prefab => session.spawn_prefab_at(world, screen, viewport, &drag.key),
         // Скелет — данные скиновых мешей, сам по себе не спавнится.
@@ -2022,7 +2155,10 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 match world.load_shader_graph(&drag.key) {
                     Ok(uid) => {
                         session.assign_surface_shader(world, instance, surface, uid);
-                        log::info!("граф «{}» назначен поверхности {surface} инстанса {instance}", drag.label);
+                        log::info!(
+                            "граф «{}» назначен поверхности {surface} инстанса {instance}",
+                            drag.label
+                        );
                     }
                     Err(e) => log::warn!("шейдер-граф «{}»: {e}", drag.label),
                 }
@@ -2047,7 +2183,10 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 match world.load_material_instance(&drag.key) {
                     Ok(uid) => {
                         session.assign_surface_shader(world, instance, surface, uid);
-                        log::info!("материал «{}» назначен поверхности {surface} инстанса {instance}", drag.label);
+                        log::info!(
+                            "материал «{}» назначен поверхности {surface} инстанса {instance}",
+                            drag.label
+                        );
                     }
                     Err(e) => log::warn!("материал-инстанс «{}»: {e}", drag.label),
                 }
@@ -2130,14 +2269,21 @@ fn drop_payload(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         // Функция (SG19): на объект не назначается — она подключается нодой
         // «Вызов функции» в редакторе графа.
         AssetKind::ShaderFunction => {
-            log::info!("функция «{}» подключается нодой «Вызов функции» в редакторе графа", drag.label);
+            log::info!(
+                "функция «{}» подключается нодой «Вызов функции» в редакторе графа",
+                drag.label
+            );
         }
         _ => session.spawn_mesh_at(world, screen, viewport, &drag.key),
     }
 }
 
 /// Миниатюра PNG (ленивый decode + GPU-текстура, оба кэшируются по rel).
-fn texture_thumb(ui: &mut egui::Ui, session: &mut EditorSession, rel: &str) -> Option<egui::TextureHandle> {
+fn texture_thumb(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    rel: &str,
+) -> Option<egui::TextureHandle> {
     if let Some(handle) = session.browser.thumbs.get(rel) {
         return Some(handle.clone());
     }
@@ -2145,18 +2291,27 @@ fn texture_thumb(ui: &mut egui::Ui, session: &mut EditorSession, rel: &str) -> O
         Some(cached) => cached.clone(),
         None => {
             let path = PathBuf::from(ROOT).join(rel);
-            let decoded = load_png_rgba(path.to_str().unwrap_or_default())
-                .ok()
-                .map(|(rgba, w, h)| {
-                    let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 128);
-                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &bytes)
-                });
-            session.browser.thumb_images.insert(rel.to_string(), decoded.clone());
+            let decoded =
+                load_png_rgba(path.to_str().unwrap_or_default())
+                    .ok()
+                    .map(|(rgba, w, h)| {
+                        let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 128);
+                        egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &bytes)
+                    });
+            session
+                .browser
+                .thumb_images
+                .insert(rel.to_string(), decoded.clone());
             decoded
         }
     }?;
-    let handle = ui.ctx().load_texture(format!("thumb:{rel}"), image, egui::TextureOptions::NEAREST);
-    session.browser.thumbs.insert(rel.to_string(), handle.clone());
+    let handle =
+        ui.ctx()
+            .load_texture(format!("thumb:{rel}"), image, egui::TextureOptions::NEAREST);
+    session
+        .browser
+        .thumbs
+        .insert(rel.to_string(), handle.clone());
     Some(handle)
 }
 
@@ -2191,7 +2346,8 @@ fn builtin_tiles(
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) {
-    for (name, label) in [("plane", "Плоскость"), ("cube", "Куб"), ("sphere", "Сфера")] {
+    for (name, label) in [("plane", "Плоскость"), ("cube", "Куб"), ("sphere", "Сфера")]
+    {
         mesh_tile(ui, world, session, previews, name, label, "");
     }
 }
@@ -2203,7 +2359,10 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
         .add_filter(
             "Ассеты (glTF, blend, GEM, PNG, GES, WAV)",
-            &["gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav", "ogg", "mp3", "flac", "gsg", "geb", "wgsl"],
+            &[
+                "gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav", "ogg", "mp3",
+                "flac", "gsg", "geb", "wgsl",
+            ],
         )
         .set_title("Импорт ассетов")
         .pick_files()
@@ -2258,7 +2417,11 @@ fn import_copy(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or(file_name);
-    let rel = if dir_rel.is_empty() { name.clone() } else { format!("{dir_rel}/{name}") };
+    let rel = if dir_rel.is_empty() {
+        name.clone()
+    } else {
+        format!("{dir_rel}/{name}")
+    };
     // Стабильный uid ассета (этап 14a): sidecar .meta рядом с файлом —
     // источник истины для ссылок «uid + путь» в сценах .ges.
     if let Some(meta_kind) = crate::asset_ids::meta_kind_of(&name) {
@@ -2338,17 +2501,15 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         // Скелет + клипы (.gesk, этап 16c): файл на диске и .meta; в
         // библиотеки не грузится — читается вместе со скиновым .gem.
         AssetKind::Skeleton => {}
-        AssetKind::Texture => {
-            match load_png_rgba(dest.to_str().unwrap_or_default()) {
-                Ok((rgba, w, h)) => {
-                    Arc::make_mut(&mut world.textures).push(format!("{ROOT}/{rel}"), &rgba, w, h);
-                }
-                Err(e) => {
-                    log::warn!("импорт {rel}: {e}");
-                    return false;
-                }
+        AssetKind::Texture => match load_png_rgba(dest.to_str().unwrap_or_default()) {
+            Ok((rgba, w, h)) => {
+                Arc::make_mut(&mut world.textures).push(format!("{ROOT}/{rel}"), &rgba, w, h);
             }
-        }
+            Err(e) => {
+                log::warn!("импорт {rel}: {e}");
+                return false;
+            }
+        },
         // Сцена и префаб — только файл на диске (двойной клик грузит сцену;
         // спавн префабов — этап 14b).
         AssetKind::Scene | AssetKind::Prefab => {}
@@ -2394,7 +2555,11 @@ fn tile_frame(
     let resp = ui
         .vertical(|ui| {
             let (rect, resp) = ui.allocate_exact_size(TILE, Sense::click_and_drag());
-            let bg = if resp.hovered() { TILE_BG_HOVER } else { TILE_BG };
+            let bg = if resp.hovered() {
+                TILE_BG_HOVER
+            } else {
+                TILE_BG
+            };
             ui.painter().rect_filled(rect, 4.0, bg);
             paint(ui.painter(), rect);
             if selected {
@@ -2484,7 +2649,12 @@ fn paint_scene_big(p: &egui::Painter, rect: Rect) {
 
 /// Заглушка меша (до появления 3D-превью, этап 9c).
 fn paint_mesh_placeholder(p: &egui::Painter, rect: Rect) {
-    p.rect_stroke(rect.shrink(16.0), 3.0, Stroke::new(1.5, GHOST), StrokeKind::Inside);
+    p.rect_stroke(
+        rect.shrink(16.0),
+        3.0,
+        Stroke::new(1.5, GHOST),
+        StrokeKind::Inside,
+    );
     p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -2496,7 +2666,12 @@ fn paint_mesh_placeholder(p: &egui::Painter, rect: Rect) {
 
 /// Заглушка текстуры (миниатюра не декодировалась).
 fn paint_tex_placeholder(p: &egui::Painter, rect: Rect) {
-    p.rect_stroke(rect.shrink(16.0), 3.0, Stroke::new(1.5, GHOST), StrokeKind::Inside);
+    p.rect_stroke(
+        rect.shrink(16.0),
+        3.0,
+        Stroke::new(1.5, GHOST),
+        StrokeKind::Inside,
+    );
     p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -2511,8 +2686,17 @@ fn paint_tex_placeholder(p: &egui::Painter, rect: Rect) {
 fn paint_graph_big(p: &egui::Painter, rect: Rect) {
     let c = rect.center();
     let node = |pos: Pos2, color: Color32| {
-        p.rect_filled(Rect::from_center_size(pos, vec2(26.0, 16.0)), 3.0, color.gamma_multiply(0.9));
-        p.rect_stroke(Rect::from_center_size(pos, vec2(26.0, 16.0)), 3.0, Stroke::new(1.2, color), StrokeKind::Middle);
+        p.rect_filled(
+            Rect::from_center_size(pos, vec2(26.0, 16.0)),
+            3.0,
+            color.gamma_multiply(0.9),
+        );
+        p.rect_stroke(
+            Rect::from_center_size(pos, vec2(26.0, 16.0)),
+            3.0,
+            Stroke::new(1.2, color),
+            StrokeKind::Middle,
+        );
     };
     let a = c + vec2(-26.0, -18.0);
     let b = c + vec2(-26.0, 20.0);
@@ -2529,8 +2713,17 @@ fn paint_graph_big(p: &egui::Painter, rect: Rect) {
 fn paint_behavior_big(p: &egui::Painter, rect: Rect) {
     let c = rect.center();
     let node = |pos: Pos2, color: Color32| {
-        p.rect_filled(Rect::from_center_size(pos, vec2(26.0, 16.0)), 3.0, color.gamma_multiply(0.9));
-        p.rect_stroke(Rect::from_center_size(pos, vec2(26.0, 16.0)), 3.0, Stroke::new(1.2, color), StrokeKind::Middle);
+        p.rect_filled(
+            Rect::from_center_size(pos, vec2(26.0, 16.0)),
+            3.0,
+            color.gamma_multiply(0.9),
+        );
+        p.rect_stroke(
+            Rect::from_center_size(pos, vec2(26.0, 16.0)),
+            3.0,
+            Stroke::new(1.2, color),
+            StrokeKind::Middle,
+        );
     };
     let ev = c + vec2(-26.0, 0.0);
     let act = c + vec2(28.0, 0.0);
@@ -2559,7 +2752,10 @@ fn paint_sound_big(p: &egui::Painter, rect: Rect) {
     );
     // Флаг штиля.
     p.line_segment(
-        [egui::pos2(c.x - 1.5, c.y - 16.0), egui::pos2(c.x + 10.0, c.y - 8.0)],
+        [
+            egui::pos2(c.x - 1.5, c.y - 16.0),
+            egui::pos2(c.x + 10.0, c.y - 8.0),
+        ],
         Stroke::new(3.0, note),
     );
     // Волна справа — «звучит».
@@ -2579,10 +2775,7 @@ fn paint_image(p: &egui::Painter, rect: Rect, texture: egui::TextureId, w: f32, 
     let scale = (area.width() / w.max(1.0)).min(area.height() / h.max(1.0));
     let (dw, dh) = (w * scale, h * scale);
     let c = rect.center();
-    let dst = Rect::from_min_size(
-        Pos2::new(c.x - dw * 0.5, c.y - dh * 0.5),
-        vec2(dw, dh),
-    );
+    let dst = Rect::from_min_size(Pos2::new(c.x - dw * 0.5, c.y - dh * 0.5), vec2(dw, dh));
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     p.image(texture, dst, uv, Color32::WHITE);
 }
@@ -2600,11 +2793,31 @@ fn paint_cube_icon(ui: &mut egui::Ui) {
     let bl = egui::pos2(l, b);
     let br = egui::pos2(r, b);
     let bot = egui::pos2(mx, b - 2.0);
-    p.add(egui::Shape::convex_polygon(vec![top, rgt, mid], FOLDER_COLOR, Stroke::NONE));
-    p.add(egui::Shape::convex_polygon(vec![top, mid, lft], FOLDER_COLOR.linear_multiply(1.2), Stroke::NONE));
-    p.add(egui::Shape::convex_polygon(vec![lft, mid, bot], FOLDER_COLOR.linear_multiply(0.8), Stroke::NONE));
-    p.add(egui::Shape::convex_polygon(vec![mid, rgt, br], FOLDER_COLOR.linear_multiply(0.9), Stroke::NONE));
-    p.add(egui::Shape::convex_polygon(vec![bl, bot, br], FOLDER_COLOR.linear_multiply(0.7), Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(
+        vec![top, rgt, mid],
+        FOLDER_COLOR,
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        vec![top, mid, lft],
+        FOLDER_COLOR.linear_multiply(1.2),
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        vec![lft, mid, bot],
+        FOLDER_COLOR.linear_multiply(0.8),
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        vec![mid, rgt, br],
+        FOLDER_COLOR.linear_multiply(0.9),
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        vec![bl, bot, br],
+        FOLDER_COLOR.linear_multiply(0.7),
+        Stroke::NONE,
+    ));
 }
 
 // ─── Панель «Параметры» и контекст-меню (этап 15e) ──────────────────────
@@ -2731,12 +2944,23 @@ fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
         }
     };
     // rel экспортированных файлов: папка source + имя файла (сепаратор «/»).
-    let parent = Path::new(rel).parent().and_then(|p| p.to_str()).unwrap_or("");
+    let parent = Path::new(rel)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
     {
         let meshes = Arc::make_mut(&mut world.meshes);
         for it in &items {
-            let file = it.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let rel_gem = if parent.is_empty() { file } else { format!("{parent}/{file}") };
+            let file = it
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let rel_gem = if parent.is_empty() {
+                file
+            } else {
+                format!("{parent}/{file}")
+            };
             let key = format!("file:{rel_gem}");
             meshes.push_full(
                 key,
@@ -2800,7 +3024,12 @@ fn import_wgsl_as_graph(world: &mut World, session: &mut EditorSession, rel: &st
 /// контекст-меню): uid из загрузки, класс обязан совпасть с веткой рендера
 /// (surface — непрозрачный, glass — прозрачный); пост/compute назначаются
 /// в стеках сцены. Ошибка договора — в окно отчёта шейдера.
-fn assign_shader_code_to_selected(world: &mut World, session: &mut EditorSession, rel: &str, label: &str) {
+fn assign_shader_code_to_selected(
+    world: &mut World,
+    session: &mut EditorSession,
+    rel: &str,
+    label: &str,
+) {
     let Some(instance) = session.selected else {
         log::info!("шейдер назначается выделенному объекту — выделения нет");
         return;
@@ -2832,7 +3061,10 @@ fn assign_shader_code_to_selected(world: &mut World, session: &mut EditorSession
 fn check_shader_code(world: &mut World, session: &mut EditorSession, rel: &str) {
     match world.load_shader_code(rel) {
         Ok(uid) => {
-            let kind = world.shader_kind_of(uid).map(|k| format!("{k:?}")).unwrap_or_default();
+            let kind = world
+                .shader_kind_of(uid)
+                .map(|k| format!("{k:?}"))
+                .unwrap_or_default();
             session.shader_report = Some((
                 "Шейдер валиден".into(),
                 format!("{rel}\nкласс: {kind}\nuid: {uid}"),
@@ -2858,7 +3090,12 @@ fn open_in_external_editor(rel: &str) {
 /// Свободное имя «рукописный_<класс>[_N].wgsl» в `dir`, запись стартера
 /// (эталон договора — заодно рабочий материал), прогрузка под uid, обновление
 /// браузера. Возвращает rel созданного файла.
-fn new_shader_code(world: &mut World, session: &mut EditorSession, dir: &str, kind: graphon_render::SgKind) -> String {
+fn new_shader_code(
+    world: &mut World,
+    session: &mut EditorSession,
+    dir: &str,
+    kind: graphon_render::SgKind,
+) -> String {
     use graphon_render::SgKind;
     let class = match kind {
         SgKind::Surface => "surface",
@@ -2877,7 +3114,11 @@ fn new_shader_code(world: &mut World, session: &mut EditorSession, dir: &str, ki
         } else {
             format!("рукописный_{class}_{i}.wgsl")
         };
-        let candidate = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
         if !root.join(&candidate).exists() {
             rel = candidate;
             break;
@@ -2899,7 +3140,11 @@ fn new_shader_code(world: &mut World, session: &mut EditorSession, dir: &str, ki
 
 /// Создать материал-инстанс (SG17c) рядом с .gsg: <stem>_inst.gsm с
 /// parent = uid+путь графа, прогрузка, обновление браузера. Возвращает rel.
-fn new_material_instance(world: &mut World, session: &mut EditorSession, parent_rel: &str) -> String {
+fn new_material_instance(
+    world: &mut World,
+    session: &mut EditorSession,
+    parent_rel: &str,
+) -> String {
     let uid = match world.shader_uid_of(parent_rel) {
         Some(u) => Some(u),
         None => world.load_shader_graph(parent_rel).ok(),
@@ -2923,7 +3168,11 @@ fn new_material_instance(world: &mut World, session: &mut EditorSession, parent_
         } else {
             format!("{stem}_inst_{i}.gsm")
         };
-        let candidate = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
         if !root.join(&candidate).exists() {
             rel = candidate;
             break;
@@ -2964,7 +3213,11 @@ fn new_material_asset(world: &mut World, session: &mut EditorSession, shader_rel
         } else {
             format!("{stem}_{i}.gmat")
         };
-        let candidate = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
         if !root.join(&candidate).exists() {
             rel = candidate;
             break;
@@ -3177,7 +3430,11 @@ fn params_ui(
         ui.strong(last_seg(&rel));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .button(if fav { "Убрать" } else { "★ В избранное" })
+                .button(if fav {
+                    "Убрать"
+                } else {
+                    "★ В избранное"
+                })
                 .clicked()
             {
                 session.browser.settings.toggle_asset(&rel);
@@ -3286,7 +3543,10 @@ fn params_ui(
     }
 
     // Реимпорт (этап 15c) — для типов с загружаемым контентом.
-    if matches!(kind, AssetKind::Mesh | AssetKind::Texture | AssetKind::Sound) {
+    if matches!(
+        kind,
+        AssetKind::Mesh | AssetKind::Texture | AssetKind::Sound
+    ) {
         if ui.button("⟳ Реимпорт с диска").clicked() {
             match world.reimport_asset(&rel) {
                 Ok(()) => session.browser.invalidate_asset(&rel),
@@ -3324,29 +3584,38 @@ fn params_ui(
     if users.is_empty() {
         ui.small("— ни одна сцена/префаб не использует");
     } else {
-        egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
-            for user in users {
-                ui.horizontal(|ui| {
-                    let is_scene = user.ends_with(".ges");
-                    let is_prefab = user.ends_with(".gesp");
-                    if ui.small_button(if is_scene { "Открыть" } else { "Спавн" }).clicked() {
-                        if is_scene {
-                            session.scene_path = format!("{ROOT}/{user}");
-                            session.load_scene(world);
-                        } else if is_prefab {
-                            let (w, h) = session.browser.win_px;
-                            session.spawn_prefab_at(
-                                world,
-                                (w * 0.5, h * 0.5),
-                                (w.max(1.0) as u32, h.max(1.0) as u32),
-                                &user,
-                            );
+        egui::ScrollArea::vertical()
+            .max_height(90.0)
+            .show(ui, |ui| {
+                for user in users {
+                    ui.horizontal(|ui| {
+                        let is_scene = user.ends_with(".ges");
+                        let is_prefab = user.ends_with(".gesp");
+                        if ui
+                            .small_button(if is_scene {
+                                "Открыть"
+                            } else {
+                                "Спавн"
+                            })
+                            .clicked()
+                        {
+                            if is_scene {
+                                session.scene_path = format!("{ROOT}/{user}");
+                                session.load_scene(world);
+                            } else if is_prefab {
+                                let (w, h) = session.browser.win_px;
+                                session.spawn_prefab_at(
+                                    world,
+                                    (w * 0.5, h * 0.5),
+                                    (w.max(1.0) as u32, h.max(1.0) as u32),
+                                    &user,
+                                );
+                            }
                         }
-                    }
-                    ui.label(user);
-                });
-            }
-        });
+                        ui.label(user);
+                    });
+                }
+            });
     }
     let _ = previews; // 3D-превью меша уже видно в тайле сетки
 }
@@ -3369,10 +3638,7 @@ fn texture_params_preview(ui: &mut egui::Ui, session: &mut EditorSession, rel: &
                 .map(|(rgba, w, h)| {
                     let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 256);
                     let masked = apply_channel_mask(&bytes, mask);
-                    egui::ColorImage::from_rgba_unmultiplied(
-                        [tw as usize, th as usize],
-                        &masked,
-                    )
+                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &masked)
                 })
                 .unwrap_or_else(|| egui::ColorImage::new([8, 8], vec![Color32::DARK_GRAY]));
             let (w, h) = (image.width() as f32, image.height() as f32);
@@ -3397,10 +3663,7 @@ fn paint_star(p: &egui::Painter, rect: Rect, filled: bool) {
     for i in 0..10 {
         let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 10.0;
         let r = if i % 2 == 0 { ro } else { ri };
-        pts.push(egui::pos2(
-            c.x + angle.cos() * r,
-            c.y + angle.sin() * r,
-        ));
+        pts.push(egui::pos2(c.x + angle.cos() * r, c.y + angle.sin() * r));
     }
     let color = if filled { FOLDER_COLOR } else { GHOST };
     p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
@@ -3411,7 +3674,10 @@ fn paint_magnifier(p: &egui::Painter, rect: Rect) {
     let c = egui::pos2(rect.left() + 5.0, rect.top() + 5.0);
     p.circle_stroke(c, 4.0, Stroke::new(1.5, GHOST));
     p.line_segment(
-        [egui::pos2(c.x + 3.0, c.y + 3.0), egui::pos2(rect.right(), rect.bottom())],
+        [
+            egui::pos2(c.x + 3.0, c.y + 3.0),
+            egui::pos2(rect.right(), rect.bottom()),
+        ],
         Stroke::new(1.5, GHOST),
     );
 }
@@ -3449,22 +3715,46 @@ mod tests {
     #[test]
     fn classify_by_extension() {
         assert_eq!(classify("crystal.gltf"), Some(AssetKind::Mesh));
-        assert_eq!(classify("w.wav"), Some(AssetKind::Sound), "WAV — звук (11d)");
+        assert_eq!(
+            classify("w.wav"),
+            Some(AssetKind::Sound),
+            "WAV — звук (11d)"
+        );
         // Сжатые форматы (37a) — тоже звук.
         assert_eq!(classify("s.ogg"), Some(AssetKind::Sound));
         assert_eq!(classify("s.mp3"), Some(AssetKind::Sound));
         assert_eq!(classify("s.flac"), Some(AssetKind::Sound));
         assert_eq!(subdir_of(AssetKind::Sound), "sounds");
         assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
-        assert_eq!(classify("scene.blend"), Some(AssetKind::Mesh), ".blend — меш (7c)");
+        assert_eq!(
+            classify("scene.blend"),
+            Some(AssetKind::Mesh),
+            ".blend — меш (7c)"
+        );
         assert_eq!(classify("Scene.BLEND"), Some(AssetKind::Mesh));
         assert_eq!(classify("grid.png"), Some(AssetKind::Texture));
         assert_eq!(classify("demo.ges"), Some(AssetKind::Scene));
-        assert_eq!(classify("box.gesp"), Some(AssetKind::Prefab), "префаб — свой тип (14b спавн)");
-        assert_eq!(classify("fox.gem"), Some(AssetKind::Mesh), "нативный меш — тайл без раскрытия");
+        assert_eq!(
+            classify("box.gesp"),
+            Some(AssetKind::Prefab),
+            "префаб — свой тип (14b спавн)"
+        );
+        assert_eq!(
+            classify("fox.gem"),
+            Some(AssetKind::Mesh),
+            "нативный меш — тайл без раскрытия"
+        );
         assert_eq!(classify("FOX.GEM"), Some(AssetKind::Mesh));
-        assert_eq!(classify("fox.gesk"), Some(AssetKind::Skeleton), "скелет — свой тип (16c)");
-        assert_eq!(subdir_of(AssetKind::Skeleton), "meshes", ".gesk живёт рядом с мешами");
+        assert_eq!(
+            classify("fox.gesk"),
+            Some(AssetKind::Skeleton),
+            "скелет — свой тип (16c)"
+        );
+        assert_eq!(
+            subdir_of(AssetKind::Skeleton),
+            "meshes",
+            ".gesk живёт рядом с мешами"
+        );
         assert_eq!(
             classify("my.wgsl"),
             Some(AssetKind::ShaderCode),
@@ -3576,7 +3866,10 @@ mod tests {
 
         // Портретная ориентация: 256×512 → 64×128.
         let src = vec![7u8; 256 * 512 * 4];
-        assert_eq!(downsample_rgba(&src, 256, 512, 128), (vec![7u8; 64 * 128 * 4], 64, 128));
+        assert_eq!(
+            downsample_rgba(&src, 256, 512, 128),
+            (vec![7u8; 64 * 128 * 4], 64, 128)
+        );
 
         // Значения: 4×4 → 2×2 (scale 0.5) сэмплит пиксели (1|3, 1|3).
         // Красим квадранты 2×2: R, G / B, W — сэмплы попадают в центр.
@@ -3632,7 +3925,10 @@ mod tests {
         assert!(!names.contains(&"Mesh".to_string()));
         let mut restored = KindFilters::default();
         restored.set_from_names(&names);
-        assert_eq!(restored.mesh, f.mesh, "выключенный тип восстановлен выключенным");
+        assert_eq!(
+            restored.mesh, f.mesh,
+            "выключенный тип восстановлен выключенным"
+        );
         assert!(restored.texture && !restored.mesh);
         // Пустой список = все типы.
         let mut all = KindFilters::default();
@@ -3647,11 +3943,20 @@ mod tests {
     fn channel_mask_semantics() {
         let px = [10u8, 200, 30, 128];
         // Только R: серый из R, непрозрачно.
-        assert_eq!(apply_channel_mask(&px, [true, false, false, false]), vec![10, 10, 10, 255]);
+        assert_eq!(
+            apply_channel_mask(&px, [true, false, false, false]),
+            vec![10, 10, 10, 255]
+        );
         // Только A: серый из альфы.
-        assert_eq!(apply_channel_mask(&px, [false, false, false, true]), vec![128, 128, 128, 255]);
+        assert_eq!(
+            apply_channel_mask(&px, [false, false, false, true]),
+            vec![128, 128, 128, 255]
+        );
         // R+B, альфа выключена: каналы G=0, альфа 255.
-        assert_eq!(apply_channel_mask(&px, [true, false, true, false]), vec![10, 0, 30, 255]);
+        assert_eq!(
+            apply_channel_mask(&px, [true, false, true, false]),
+            vec![10, 0, 30, 255]
+        );
         // Всё выключено: заглушка.
         assert_eq!(apply_channel_mask(&px, [false; 4]), vec![40, 40, 40, 255]);
         // Всё включено: без изменений.
@@ -3662,9 +3967,15 @@ mod tests {
     /// и папки — нет.
     #[test]
     fn rel_from_key_rules() {
-        assert_eq!(rel_from_key("file:meshes/x.glb#Body"), Some("meshes/x.glb".into()));
+        assert_eq!(
+            rel_from_key("file:meshes/x.glb#Body"),
+            Some("meshes/x.glb".into())
+        );
         assert_eq!(rel_from_key("meshes/x.glb"), Some("meshes/x.glb".into()));
-        assert_eq!(rel_from_key("textures/grid.png"), Some("textures/grid.png".into()));
+        assert_eq!(
+            rel_from_key("textures/grid.png"),
+            Some("textures/grid.png".into())
+        );
         assert_eq!(rel_from_key("cube"), None, "процедурный меш");
         assert_eq!(rel_from_key("meshes"), None, "папка без расширения");
     }
@@ -3710,9 +4021,14 @@ mod tests {
         assert_eq!(new_rel, "textures/a.glb");
         assert!(root.join("textures/a.glb").is_file());
         assert!(!src.exists(), "старый файл ушёл");
-        assert!(!crate::asset_ids::meta_path_of(&src).exists(), "старый .meta ушёл");
+        assert!(
+            !crate::asset_ids::meta_path_of(&src).exists(),
+            "старый .meta ушёл"
+        );
         assert_eq!(
-            crate::asset_ids::read_meta(&root.join("textures/a.glb")).unwrap().uid,
+            crate::asset_ids::read_meta(&root.join("textures/a.glb"))
+                .unwrap()
+                .uid,
             uid,
             "uid пережил перенос"
         );
@@ -3737,7 +4053,10 @@ mod tests {
         let t = TempDir::new("mv_noop");
         let root = t.0.clone();
         touch(&root.join("meshes/a.glb"));
-        assert_eq!(fs_move(&root, "meshes/a.glb", "meshes").unwrap(), "meshes/a.glb");
+        assert_eq!(
+            fs_move(&root, "meshes/a.glb", "meshes").unwrap(),
+            "meshes/a.glb"
+        );
         assert!(root.join("meshes/a.glb").is_file());
     }
 
@@ -3750,12 +4069,26 @@ mod tests {
         let src = root.join("meshes/a.glb");
         touch(&src);
         let uid = crate::asset_ids::ensure_uid(&src, crate::asset_ids::MetaKind::Mesh).unwrap();
-        assert_eq!(fs_rename(&root, "meshes/a.glb", "b.glb").unwrap(), "meshes/b.glb");
+        assert_eq!(
+            fs_rename(&root, "meshes/a.glb", "b.glb").unwrap(),
+            "meshes/b.glb"
+        );
         assert!(root.join("meshes/b.glb").is_file());
-        assert_eq!(crate::asset_ids::read_meta(&root.join("meshes/b.glb")).unwrap().uid, uid);
+        assert_eq!(
+            crate::asset_ids::read_meta(&root.join("meshes/b.glb"))
+                .unwrap()
+                .uid,
+            uid
+        );
         assert!(!crate::asset_ids::meta_path_of(&src).exists());
-        assert!(fs_rename(&root, "meshes/b.glb", "sub/b.glb").is_err(), "слэш в имени");
-        assert!(fs_rename(&root, "meshes/b.glb", ".meta").is_err(), "скрытое имя");
+        assert!(
+            fs_rename(&root, "meshes/b.glb", "sub/b.glb").is_err(),
+            "слэш в имени"
+        );
+        assert!(
+            fs_rename(&root, "meshes/b.glb", ".meta").is_err(),
+            "скрытое имя"
+        );
         assert!(fs_rename(&root, "meshes/b.glb", "").is_err(), "пустое имя");
     }
 
@@ -3809,7 +4142,8 @@ mod tests {
             "runtime свежий до переноса"
         );
         let new_src = root.join(fs_move(&root, "meshes/x.blend", "packs").unwrap());
-        let new_rt = crate::blend::fresh_runtime_glb(&new_src).expect("runtime свеж и на новом месте");
+        let new_rt =
+            crate::blend::fresh_runtime_glb(&new_src).expect("runtime свеж и на новом месте");
         assert!(new_rt.starts_with(new_src.parent().unwrap().join(".runtimes")));
         assert_eq!(
             new_rt.file_name(),
@@ -3825,8 +4159,11 @@ mod tests {
         let root = t.0.clone();
         assert_eq!(new_folder_at(&root, ""), "Новая папка");
         assert!(root.join("Новая папка").is_dir());
-        assert_eq!(new_folder_at(&root, ""), "Новая папка_1");
-        assert_eq!(new_folder_at(&root, "Новая папка"), "Новая папка/Новая папка");
+        assert_eq!(new_folder_at(&root, ""), "Новая папка (2)");
+        assert_eq!(
+            new_folder_at(&root, "Новая папка"),
+            "Новая папка/Новая папка"
+        );
     }
 
     /// Копия импорта в указанную папку (дроп из проводника): файл + .meta,
@@ -3846,6 +4183,9 @@ mod tests {
         assert_eq!(rel2, "custom/good_1.png", "коллизия — суффикс");
         let txt = t.0.join("note.txt");
         std::fs::write(&txt, b"x").unwrap();
-        assert!(import_copy(&root, &txt, Some("custom")).is_none(), "тип не распознан");
+        assert!(
+            import_copy(&root, &txt, Some("custom")).is_none(),
+            "тип не распознан"
+        );
     }
 }

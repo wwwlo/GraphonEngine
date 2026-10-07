@@ -1696,6 +1696,7 @@ impl BlockParse {
             kind: SgKind::Function,
             name: String::new(),
             params: Vec::new(),
+            consts: Vec::new(),
             resources: Vec::new(),
             entry: String::new(),
             entry_param_ty: String::new(),
@@ -1703,7 +1704,7 @@ impl BlockParse {
             imports: Vec::new(),
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
-        structs: Vec::new(),
+            structs: Vec::new(),
             nodes: nodes
                 .into_iter()
                 .map(|(id, kind, _ports)| crate::shader_graph::SgNode {
@@ -1981,6 +1982,7 @@ impl BlockParse {
                 name: format!("p{i:02}"),
                 default: default.clone(),
                 is_static: false,
+                range: None,
             })
             .collect();
         let mut g = ShaderGraph {
@@ -1988,6 +1990,7 @@ impl BlockParse {
             kind,
             name: String::new(),
             params,
+            consts: Vec::new(),
             resources: Vec::new(),
             entry: String::new(),
             entry_param_ty: String::new(),
@@ -1995,7 +1998,7 @@ impl BlockParse {
             imports: Vec::new(),
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
-        structs: Vec::new(),
+            structs: Vec::new(),
             nodes: nodes
                 .iter()
                 .map(|(id, kind, _)| {
@@ -3842,6 +3845,7 @@ impl BlockParse {
             kind: SgKind::Surface,
             name: String::new(),
             params: Vec::new(),
+            consts: Vec::new(),
             resources: Vec::new(),
             entry: String::new(),
             entry_param_ty: String::new(),
@@ -3849,7 +3853,7 @@ impl BlockParse {
             imports: Vec::new(),
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
-        structs: Vec::new(),
+            structs: Vec::new(),
             nodes: nodes
                 .into_iter()
                 .map(|(id, kind, _ports)| crate::shader_graph::SgNode {
@@ -3902,6 +3906,7 @@ mod tests {
             kind: SgKind::Surface,
             name: "волна".into(),
             params: Vec::new(),
+            consts: Vec::new(),
             nodes: vec![
                 n(1, SgNodeKind::VertexPosition),
                 n(2, SgNodeKind::Time),
@@ -3926,7 +3931,7 @@ mod tests {
             imports: Vec::new(),
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
-        structs: Vec::new(),
+            structs: Vec::new(),
         };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
@@ -4051,7 +4056,9 @@ mod tests {
                 name: "amt".into(),
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
+                range: None,
             }],
+            consts: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::Uv),
                 n(2, 0.0, 0.0, SgNodeKind::SceneColor),
@@ -4084,7 +4091,7 @@ mod tests {
             imports: Vec::new(),
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
-        structs: Vec::new(),
+            structs: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Post);
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4110,6 +4117,7 @@ mod tests {
             kind: SgKind::Compute,
             name: "compute-синтетика".into(),
             params: Vec::new(),
+            consts: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::PixelCoord),
                 n(2, 0.0, 0.0, SgNodeKind::DepthLoad),
@@ -4150,7 +4158,7 @@ mod tests {
             imports: Vec::new(),
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
-        structs: Vec::new(),
+            structs: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Compute);
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4298,6 +4306,7 @@ mod tests {
             kind: SgKind::Function,
             name: "tint".into(),
             params: Vec::new(),
+            consts: Vec::new(),
             nodes: vec![
                 n(
                     1,
@@ -4324,7 +4333,7 @@ mod tests {
             imports: Vec::new(),
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
-        structs: Vec::new(),
+            structs: Vec::new(),
         }
     }
 
@@ -4389,6 +4398,7 @@ mod tests {
             kind: SgKind::Surface,
             name: "потребитель".into(),
             params: Vec::new(),
+            consts: Vec::new(),
             nodes: vec![
                 crate::shader_graph::SgNode::new(10, [0.0, 0.0], SgNodeKind::WorldPos),
                 crate::shader_graph::SgNode::new(
@@ -4433,7 +4443,7 @@ mod tests {
             imports: Vec::new(),
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
-        structs: Vec::new(),
+            structs: Vec::new(),
         };
         let mut map = FnMap(std::collections::HashMap::new());
         map.0.insert(

@@ -157,10 +157,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                         r.values = vec![0.5];
                     }
                 }
-                log::info!(
-                    "свободный compute: +«flat_ao» ({} нод)",
-                    graph.nodes.len()
-                );
+                log::info!("свободный compute: +«flat_ao» ({} нод)", graph.nodes.len());
                 self.free_compute
                     .push(graphon_render::snapshot::FreeGraphSnapshot { graph, fns });
             }
@@ -184,6 +181,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             kind: SgKind::Free,
             name: "red-surface".into(),
             params: Vec::new(),
+            consts: Vec::new(),
             nodes: vec![SgNode::new(
                 1,
                 [0.0, 0.0],
@@ -258,7 +256,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     /// FNV-1a хэш layout'а кастомных параметров (42a): имена/типы/дефолты.
     /// surface=false — материальный набор.
     pub fn custom_params_hash(&self, surface: bool) -> u64 {
-        let list = if surface { &self.custom_params.surface } else { &self.custom_params.material };
+        let list = if surface {
+            &self.custom_params.surface
+        } else {
+            &self.custom_params.material
+        };
         let mut h = 0xcbf29ce484222325u64;
         for p in list {
             for b in p.name.bytes() {
@@ -368,8 +370,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::MaterialInstance)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let text =
-            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: {e}"))?;
+        let text = std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: {e}"))?;
         let inst = crate::material_instance::MaterialInstance::from_gsm_str(&text)
             .map_err(|e| format!("{path}: {e}"))?;
         self.material_instances.insert(uid, inst);
@@ -752,23 +753,35 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let texture_layer = mat
             .texture
             .as_ref()
-            .and_then(|t| self.textures.id_of(&crate::scene::asset_key(&self.assets, t)))
+            .and_then(|t| {
+                self.textures
+                    .id_of(&crate::scene::asset_key(&self.assets, t))
+            })
             .unwrap_or(0);
         // Карты (44b): normal/MR — data-библиотека, emissive — цветная.
         let texture_normal_layer = mat
             .texture_normal
             .as_ref()
-            .and_then(|t| self.textures_data.id_of(&crate::scene::asset_key(&self.assets, t)))
+            .and_then(|t| {
+                self.textures_data
+                    .id_of(&crate::scene::asset_key(&self.assets, t))
+            })
             .unwrap_or(0);
         let texture_mr_layer = mat
             .texture_mr
             .as_ref()
-            .and_then(|t| self.textures_data.id_of(&crate::scene::asset_key(&self.assets, t)))
+            .and_then(|t| {
+                self.textures_data
+                    .id_of(&crate::scene::asset_key(&self.assets, t))
+            })
             .unwrap_or(0);
         let texture_emissive_layer = mat
             .texture_emissive
             .as_ref()
-            .and_then(|t| self.textures.id_of(&crate::scene::asset_key(&self.assets, t)))
+            .and_then(|t| {
+                self.textures
+                    .id_of(&crate::scene::asset_key(&self.assets, t))
+            })
             .unwrap_or(0);
         Some(ResolvedMaterialAsset {
             albedo: glam::Vec3::new(mat.albedo[0], mat.albedo[1], mat.albedo[2]),
@@ -1094,6 +1107,18 @@ pub(crate) fn sg_overrides_hash(m: &BTreeMap<String, SgParamValue>) -> u64 {
         buf.push(0);
         match v {
             SgParamValue::Scalar(x) => buf.extend_from_slice(&x.to_bits().to_le_bytes()),
+            SgParamValue::Int(x) => buf.extend_from_slice(&x.0.to_le_bytes()),
+            SgParamValue::Bool(b) => buf.push(*b as u8),
+            SgParamValue::Vec2(c) => {
+                for f in c {
+                    buf.extend_from_slice(&f.to_bits().to_le_bytes());
+                }
+            }
+            SgParamValue::Vec3(c) => {
+                for f in c {
+                    buf.extend_from_slice(&f.to_bits().to_le_bytes());
+                }
+            }
             SgParamValue::Color(c) => {
                 for f in c {
                     buf.extend_from_slice(&f.to_bits().to_le_bytes());
@@ -1114,6 +1139,249 @@ pub(crate) fn graph_rel_key(path: &str) -> String {
     }
     let p = p.strip_prefix("assets/").unwrap_or(&p);
     p.trim_start_matches("./").to_string()
+}
+
+// ─── SG22d: свип оверрайдов параметров графа (Blackboard) ────────────────
+
+/// Где в загруженном мире живут оверрайды одного параметра графа:
+/// переименование/удаление параметра обязано переехать по всем местам,
+/// иначе ключи молча перестают применяться (страница кадра фильтрует
+/// оверрайды по именам params графа).
+#[derive(Default, Debug)]
+pub struct SgOverrideHits {
+    /// Всего затронутых мест (включая рантайм-копию пост-стека).
+    pub count: usize,
+    /// rel-пути .gsm с ключом (цепочка корнем в этот граф).
+    pub instances: Vec<String>,
+    /// rel-пути .gmat с этим шейдером и ключом.
+    pub materials: Vec<String>,
+    /// Индексы объектов мира с ключом (материал объекта/поверхностей).
+    pub objects: Vec<usize>,
+    /// Рантайм-копия пост-оверрайда (post_sg_params[uid] — её пишет
+    /// сохранение сцены, см. SceneData::from_world).
+    pub post_runtime: bool,
+}
+
+impl World {
+    /// Поиск оверрайдов параметра `name` у графа `uid` в загруженном мире.
+    pub fn sg_param_override_hits(&self, uid: u64, name: &str) -> SgOverrideHits {
+        let mut hits = SgOverrideHits::default();
+        let Some(gkey) = self.shader_graph_paths.get(&uid).map(|r| graph_rel_key(r)) else {
+            return hits;
+        };
+        let gkey = gkey.as_str();
+        // .gsm-цепочки: оверрайды мержатся на корень.
+        for (iuid, inst) in &self.material_instances {
+            if inst.params.contains_key(name)
+                && self
+                    .resolve_material(*iuid)
+                    .is_some_and(|r| r.root_uid == uid)
+            {
+                hits.count += 1;
+                if let Some(rel) = self.material_instance_paths.get(iuid) {
+                    hits.instances.push(rel.clone());
+                }
+            }
+        }
+        // .gmat: ключ в sg_params материала с этим шейдером.
+        for (muid, mat) in &self.materials {
+            if mat
+                .shader
+                .as_ref()
+                .map(|g| graph_rel_key(&g.path))
+                .as_deref()
+                == Some(gkey)
+                && mat.sg_params.contains_key(name)
+            {
+                hits.count += 1;
+                if let Some(rel) = self.material_paths.get(muid) {
+                    hits.materials.push(rel.clone());
+                }
+            }
+        }
+        // Объекты: материал объекта + оверрайды поверхностей (41b) поверх
+        // того же графа. Сырой uid шейдера: .gsm резолвится до корня
+        // цепочки, прямой .gsg — корень сам (семантика effective_material).
+        for (i, wo) in self.instances.iter().enumerate() {
+            let root = match self.resolve_material(wo.instance.material.shader) {
+                Some(r) => r.root_uid,
+                None => wo.instance.material.shader,
+            };
+            if root != uid {
+                continue;
+            }
+            let hit = wo.instance.sg_params.contains_key(name)
+                || wo
+                    .instance
+                    .surface_mats
+                    .values()
+                    .any(|sm| sm.sg_params.contains_key(name));
+            if hit {
+                hits.count += 1;
+                hits.objects.push(i);
+            }
+        }
+        if self
+            .post_sg_params
+            .get(&uid)
+            .is_some_and(|m| m.contains_key(name))
+        {
+            hits.post_runtime = true;
+            hits.count += 1;
+        }
+        hits
+    }
+
+    /// Переименовать ключ оверрайда во всех затронутых местах (SG22d):
+    /// файлы .gsm/.gmat переписываются и перезагружаются, объекты и пост —
+    /// в памяти мира (сцена сохранится обычным Ctrl+S). Возвращает число
+    /// обновлённых мест. Undo правки .gsg свип не откатывает — он логируется.
+    pub fn sg_param_rename_sweep(&mut self, uid: u64, old: &str, new: &str) -> usize {
+        if old.is_empty() || new.is_empty() || old == new {
+            return 0;
+        }
+        let hits = self.sg_param_override_hits(uid, old);
+        if hits.count == 0 {
+            return 0;
+        }
+        // .gsm: чтение → правка ключа → запись → перезагрузка мира.
+        for rel in &hits.instances {
+            let path = crate::gltf::resolve_asset_path(rel);
+            let rewritten = std::fs::read_to_string(&path).ok().and_then(|text| {
+                let mut inst =
+                    crate::material_instance::MaterialInstance::from_gsm_str(&text).ok()?;
+                let v = inst.params.remove(old)?;
+                inst.params.insert(new.to_string(), v);
+                inst.to_gsm_string().ok()
+            });
+            let Some(after) = rewritten else {
+                log::warn!("свип: {rel} не переписан");
+                continue;
+            };
+            if let Err(e) = std::fs::write(&path, &after) {
+                log::warn!("свип: запись {rel}: {e}");
+                continue;
+            }
+            if let Err(e) = self.load_material_instance(rel) {
+                log::warn!("свип: перезагрузка {rel}: {e}");
+            }
+        }
+        // .gmat — тот же цикл.
+        for rel in &hits.materials {
+            let path = crate::gltf::resolve_asset_path(rel);
+            let rewritten = std::fs::read_to_string(&path).ok().and_then(|text| {
+                let mut mat =
+                    crate::graphon_material::GraphonMaterial::from_gmat_str(&text).ok()?;
+                let v = mat.sg_params.remove(old)?;
+                mat.sg_params.insert(new.to_string(), v);
+                mat.to_gmat_string().ok()
+            });
+            let Some(after) = rewritten else {
+                log::warn!("свип: {rel} не переписан");
+                continue;
+            };
+            if let Err(e) = std::fs::write(&path, &after) {
+                log::warn!("свип: запись {rel}: {e}");
+                continue;
+            }
+            if let Err(e) = self.load_material_asset(rel) {
+                log::warn!("свип: перезагрузка {rel}: {e}");
+            }
+        }
+        // Объекты: материал + поверхности.
+        for i in &hits.objects {
+            let Some(wo) = self.instances.get_mut(*i) else {
+                continue;
+            };
+            if let Some(v) = wo.instance.sg_params.remove(old) {
+                wo.instance.sg_params.insert(new.to_string(), v);
+            }
+            for sm in wo.instance.surface_mats.values_mut() {
+                if let Some(v) = sm.sg_params.remove(old) {
+                    sm.sg_params.insert(new.to_string(), v);
+                }
+            }
+        }
+        if hits.post_runtime {
+            if let Some(over) = self.post_sg_params.get_mut(&uid) {
+                if let Some(v) = over.remove(old) {
+                    over.insert(new.to_string(), v);
+                }
+            }
+        }
+        self.touch();
+        log::info!(
+            "переименование «{old}»→«{new}»: оверрайдов обновлено {} (.gsm {}, .gmat {}, объекты {}, пост {})",
+            hits.count,
+            hits.instances.len(),
+            hits.materials.len(),
+            hits.objects.len(),
+            usize::from(hits.post_runtime)
+        );
+        hits.count
+    }
+
+    /// Удалить оверрайды параметра во всех затронутых местах (SG22d,
+    /// удаление параметра в Blackboard). Возвращает число мест.
+    pub fn sg_param_remove_sweep(&mut self, uid: u64, name: &str) -> usize {
+        let hits = self.sg_param_override_hits(uid, name);
+        if hits.count == 0 {
+            return 0;
+        }
+        for rel in &hits.instances {
+            let path = crate::gltf::resolve_asset_path(rel);
+            let rewritten = std::fs::read_to_string(&path).ok().and_then(|text| {
+                let mut inst =
+                    crate::material_instance::MaterialInstance::from_gsm_str(&text).ok()?;
+                inst.params.remove(name)?;
+                inst.to_gsm_string().ok()
+            });
+            if let Some(after) = rewritten {
+                if let Err(e) = std::fs::write(&path, &after) {
+                    log::warn!("свип: запись {rel}: {e}");
+                    continue;
+                }
+                if let Err(e) = self.load_material_instance(rel) {
+                    log::warn!("свип: перезагрузка {rel}: {e}");
+                }
+            }
+        }
+        for rel in &hits.materials {
+            let path = crate::gltf::resolve_asset_path(rel);
+            let rewritten = std::fs::read_to_string(&path).ok().and_then(|text| {
+                let mut mat =
+                    crate::graphon_material::GraphonMaterial::from_gmat_str(&text).ok()?;
+                mat.sg_params.remove(name)?;
+                mat.to_gmat_string().ok()
+            });
+            if let Some(after) = rewritten {
+                if let Err(e) = std::fs::write(&path, &after) {
+                    log::warn!("свип: запись {rel}: {e}");
+                    continue;
+                }
+                if let Err(e) = self.load_material_asset(rel) {
+                    log::warn!("свип: перезагрузка {rel}: {e}");
+                }
+            }
+        }
+        for i in &hits.objects {
+            let Some(wo) = self.instances.get_mut(*i) else {
+                continue;
+            };
+            wo.instance.sg_params.remove(name);
+            for sm in wo.instance.surface_mats.values_mut() {
+                sm.sg_params.remove(name);
+            }
+        }
+        if hits.post_runtime {
+            if let Some(over) = self.post_sg_params.get_mut(&uid) {
+                over.remove(name);
+            }
+        }
+        self.touch();
+        log::info!("удаление «{name}»: оверрайдов снято {}", hits.count);
+        hits.count
+    }
 }
 
 #[cfg(test)]
@@ -1142,6 +1410,7 @@ mod sg16_tests {
                 name: "tint".into(),
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
+                range: None,
             });
             g.nodes.push(graphon_render::SgNode::new(
                 2,
@@ -1408,6 +1677,97 @@ mod sg16_tests {
         assert!(eff.is_empty());
     }
 
+    /// SG22d: свип оверрайдов при переименовании/удалении параметра —
+    /// .gsm/.gmat переписываются на диске и перезагружаются, оверрайд
+    /// объекта и пост-стека переезжают в памяти; несуществующее имя — 0.
+    #[test]
+    fn sg22_param_rename_sweep_moves_overrides() {
+        let t = TempInst::new("sweep"); // .gsg с параметром «tint»
+        let mut world = empty_world();
+        let root = world.load_shader_graph(&t.gsg).expect("корневой .gsg");
+
+        // .gsm с оверрайдом tint.
+        let mut inst = MaterialInstance::new("leaf", 0, &t.gsg);
+        inst.params.insert("tint".into(), SgParamValue::Scalar(0.8));
+        let inst_path = t.write("leaf.gsm", &inst);
+        let inst_uid = world.load_material_instance(&inst_path).unwrap();
+
+        // .gmat с этим шейдером и оверрайдом tint.
+        let mut mat = crate::graphon_material::GraphonMaterial::new("мат");
+        mat.shader = Some(GesRef {
+            uid: root,
+            path: t.gsg.clone(),
+        });
+        mat.sg_params
+            .insert("tint".into(), SgParamValue::Scalar(0.3));
+        let gmat_path = t.root.join("m.gmat").to_string_lossy().replace('\\', "/");
+        std::fs::write(&gmat_path, mat.to_gmat_string().unwrap()).unwrap();
+        let mat_uid = world.load_material_asset(&gmat_path).unwrap();
+
+        // Объект (материал графа + оверрайд) и пост-оверрайд.
+        world.assign_shader_graph(0, root);
+        world.set_instance_sg_params(
+            0,
+            [("tint".to_string(), SgParamValue::Scalar(0.9))]
+                .into_iter()
+                .collect(),
+        );
+        world.post_sg_params.insert(
+            root,
+            [("tint".to_string(), SgParamValue::Scalar(0.1))]
+                .into_iter()
+                .collect(),
+        );
+
+        // Хитсы: .gsm + .gmat + объект + пост.
+        let hits = world.sg_param_override_hits(root, "tint");
+        assert_eq!(hits.count, 4, "{hits:?}");
+        assert_eq!(hits.instances, vec![inst_path.clone()]);
+        assert_eq!(hits.materials, vec![gmat_path.clone()]);
+        assert_eq!(hits.objects, vec![0]);
+        assert!(hits.post_runtime);
+
+        // Несуществующее имя — ноль везде.
+        assert_eq!(world.sg_param_override_hits(root, "нет").count, 0);
+        assert_eq!(world.sg_param_rename_sweep(root, "нет", "x"), 0);
+
+        // Свип переименования: все четыре места переехали.
+        assert_eq!(world.sg_param_rename_sweep(root, "tint", "оттенок"), 4);
+        let r = world.resolve_material(inst_uid).expect("инстанс жив");
+        assert_eq!(r.merged.get("оттенок"), Some(&SgParamValue::Scalar(0.8)));
+        assert!(r.merged.get("tint").is_none(), "старый ключ ушёл из мерджа");
+        let m = world.materials.get(&mat_uid).unwrap();
+        assert!(m.sg_params.contains_key("оттенок"));
+        let on_disk = std::fs::read_to_string(crate::gltf::resolve_asset_path(&gmat_path)).unwrap();
+        assert!(on_disk.contains("оттенок"), ".gmat переписан на диске");
+        assert_eq!(
+            world.instances[0].instance.sg_params.get("оттенок"),
+            Some(&SgParamValue::Scalar(0.9))
+        );
+        assert_eq!(
+            world.post_sg_params[&root].get("оттенок"),
+            Some(&SgParamValue::Scalar(0.1))
+        );
+        assert_eq!(world.sg_param_override_hits(root, "tint").count, 0);
+        assert_eq!(world.sg_param_override_hits(root, "оттенок").count, 4);
+
+        // Свип удаления: оверрайды сняты во всех местах.
+        assert_eq!(world.sg_param_remove_sweep(root, "оттенок"), 4);
+        assert_eq!(world.sg_param_override_hits(root, "оттенок").count, 0);
+        assert!(world
+            .resolve_material(inst_uid)
+            .unwrap()
+            .merged
+            .get("оттенок")
+            .is_none());
+        assert!(world.instances[0]
+            .instance
+            .sg_params
+            .get("оттенок")
+            .is_none());
+        assert!(world.post_sg_params[&root].get("оттенок").is_none());
+    }
+
     /// Цикл цепочки и битый родитель: деградация к дефолтам (root 0),
     /// не паника и не вечный цикл.
     #[test]
@@ -1498,8 +1858,16 @@ mod sg16_tests {
         use graphon_render::shader_graph::SgCustomKind;
         let mut world = World::new();
         world.custom_params.surface = vec![
-            CustomParam { name: "wipe".into(), kind: ParamKind::F32, default: 0.75 },
-            CustomParam { name: "count".into(), kind: ParamKind::I32, default: -3.0 },
+            CustomParam {
+                name: "wipe".into(),
+                kind: ParamKind::F32,
+                default: 0.75,
+            },
+            CustomParam {
+                name: "count".into(),
+                kind: ParamKind::I32,
+                default: -3.0,
+            },
         ];
         world.custom_params.material = vec![CustomParam {
             name: "mat_g".into(),
@@ -1514,10 +1882,23 @@ mod sg16_tests {
         assert_eq!(frame.material_defaults, vec![0.6]);
         // Слова: built-in vec4, wipe — слово 4, count — слово 5; материальный
         // набор нумеруется с того же built-in vec4 своего буфера.
-        assert_eq!(frame.layout.word_of("wipe", true), Some((4, SgCustomKind::F32)));
-        assert_eq!(frame.layout.word_of("count", true), Some((5, SgCustomKind::I32)));
-        assert_eq!(frame.layout.word_of("mat_g", false), Some((4, SgCustomKind::F32)));
-        assert_eq!(frame.layout.word_of("wipe", false), None, "наборы независимы");
+        assert_eq!(
+            frame.layout.word_of("wipe", true),
+            Some((4, SgCustomKind::F32))
+        );
+        assert_eq!(
+            frame.layout.word_of("count", true),
+            Some((5, SgCustomKind::I32))
+        );
+        assert_eq!(
+            frame.layout.word_of("mat_g", false),
+            Some((4, SgCustomKind::F32))
+        );
+        assert_eq!(
+            frame.layout.word_of("wipe", false),
+            None,
+            "наборы независимы"
+        );
         // Блоки: surface 6 слов → 32 Б, material 5 слов → тоже 32 Б (кратность).
         assert_eq!(frame.layout.block_rows_of(true), 2);
         assert_eq!(frame.layout.block_bytes_of(true), 32);
@@ -1527,10 +1908,20 @@ mod sg16_tests {
         let with_mat = world.custom_params_hash(false);
         world.custom_params.surface.remove(0);
         assert_ne!(world.custom_params_hash(true), with_wipe);
-        assert_eq!(world.custom_params_hash(false), with_mat, "наборы независимы");
+        assert_eq!(
+            world.custom_params_hash(false),
+            with_mat,
+            "наборы независимы"
+        );
         let mut empty = World::new();
-        assert_eq!(empty.custom_params_hash(true), empty.custom_params_hash(true));
-        assert_eq!(empty.custom_params_hash(false), empty.custom_params_hash(false));
+        assert_eq!(
+            empty.custom_params_hash(true),
+            empty.custom_params_hash(true)
+        );
+        assert_eq!(
+            empty.custom_params_hash(false),
+            empty.custom_params_hash(false)
+        );
     }
 
     /// 42c: extract мержит дефолты layout'а с оверрайдами surface_params
@@ -1628,35 +2019,36 @@ mod sg16_tests {
         let ip = t.write("inst.gsm", &inst);
         let iu = world.load_material_instance(&ip).unwrap();
 
-        let mk_object = |id: u64,
-                         mesh: MeshId,
-                         shader: u64,
-                         mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
-            id,
-            name: "объект".into(),
-            parent: None,
-            local: glam::Mat4::IDENTITY,
-            instance: crate::world::MeshInstance {
-                mesh,
-                transform: glam::Mat4::IDENTITY,
-                prev_transform: glam::Mat4::IDENTITY,
-                material: graphon_render::snapshot::MaterialSnapshot {
-                    shader,
-                    ..Default::default()
+        let mk_object =
+            |id: u64,
+             mesh: MeshId,
+             shader: u64,
+             mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
+                id,
+                name: "объект".into(),
+                parent: None,
+                local: glam::Mat4::IDENTITY,
+                instance: crate::world::MeshInstance {
+                    mesh,
+                    transform: glam::Mat4::IDENTITY,
+                    prev_transform: glam::Mat4::IDENTITY,
+                    material: graphon_render::snapshot::MaterialSnapshot {
+                        shader,
+                        ..Default::default()
+                    },
+                    transparent: false,
+                    cast_shadows: true,
+                    sg_params: Default::default(),
+                    material_params: mat_params,
+                    material_asset: 0,
+                    surface_mats: Default::default(),
+                    surface_params: Default::default(),
                 },
-                transparent: false,
-                cast_shadows: true,
-                sg_params: Default::default(),
-                material_params: mat_params,
-                material_asset: 0,
-                surface_mats: Default::default(),
-                surface_params: Default::default(),
-            },
-            physics: None,
-            behavior_graph: None,
-            script_params: Default::default(),
-            enabled: true,
-        };
+                physics: None,
+                behavior_graph: None,
+                script_params: Default::default(),
+                enabled: true,
+            };
         // Двухсекционный меш: секция 1 несёт оверрайд SurfaceMat.
         let cpu = graphon_render::mesh::CpuMesh {
             vertices: (0..8)
@@ -1692,12 +2084,18 @@ mod sg16_tests {
         ovr.insert("mat_g".to_string(), 0.9f32);
         let mut sm_params = std::collections::BTreeMap::new();
         sm_params.insert("mat_g".to_string(), 0.2f32);
-        world
-            .instances
-            .push(mk_object(crate::scene::new_scene_id(), MeshId::CUBE, iu, Default::default()));
-        world
-            .instances
-            .push(mk_object(crate::scene::new_scene_id(), MeshId::CUBE, iu, ovr));
+        world.instances.push(mk_object(
+            crate::scene::new_scene_id(),
+            MeshId::CUBE,
+            iu,
+            Default::default(),
+        ));
+        world.instances.push(mk_object(
+            crate::scene::new_scene_id(),
+            MeshId::CUBE,
+            iu,
+            ovr,
+        ));
         let mut third = mk_object(crate::scene::new_scene_id(), two, 0, Default::default());
         third.instance.surface_mats.insert(
             1,
@@ -1758,7 +2156,10 @@ mod sg16_tests {
         let _iu = world.load_material_instance(&ip).unwrap();
         // .gmat: шейдер — .gsm-инстанс, PBR, значения ассета поверх цепочки.
         let mut mat = crate::graphon_material::GraphonMaterial::new("тест");
-        mat.shader = Some(crate::scene::GesRef { uid: 0, path: ip.clone() });
+        mat.shader = Some(crate::scene::GesRef {
+            uid: 0,
+            path: ip.clone(),
+        });
         mat.albedo = [0.2, 0.4, 0.8];
         mat.roughness = 0.25;
         mat.custom_params.insert("mat_g".into(), 0.7);
@@ -1772,36 +2173,37 @@ mod sg16_tests {
             default: 0.6,
         }];
 
-        let mk = |id: u64,
-                  asset: u64,
-                  albedo: glam::Vec3,
-                  sg: std::collections::BTreeMap<String, SgParamValue>,
-                  mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
-            id,
-            name: "объект".into(),
-            parent: None,
-            local: glam::Mat4::IDENTITY,
-            instance: crate::world::MeshInstance {
-                mesh: MeshId::CUBE,
-                transform: glam::Mat4::IDENTITY,
-                prev_transform: glam::Mat4::IDENTITY,
-                material: graphon_render::snapshot::MaterialSnapshot {
-                    albedo,
-                    ..Default::default()
+        let mk =
+            |id: u64,
+             asset: u64,
+             albedo: glam::Vec3,
+             sg: std::collections::BTreeMap<String, SgParamValue>,
+             mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
+                id,
+                name: "объект".into(),
+                parent: None,
+                local: glam::Mat4::IDENTITY,
+                instance: crate::world::MeshInstance {
+                    mesh: MeshId::CUBE,
+                    transform: glam::Mat4::IDENTITY,
+                    prev_transform: glam::Mat4::IDENTITY,
+                    material: graphon_render::snapshot::MaterialSnapshot {
+                        albedo,
+                        ..Default::default()
+                    },
+                    transparent: false,
+                    cast_shadows: true,
+                    sg_params: sg,
+                    material_params: mat_params,
+                    material_asset: asset,
+                    surface_mats: Default::default(),
+                    surface_params: Default::default(),
                 },
-                transparent: false,
-                cast_shadows: true,
-                sg_params: sg,
-                material_params: mat_params,
-                material_asset: asset,
-                surface_mats: Default::default(),
-                surface_params: Default::default(),
-            },
-            physics: None,
-            behavior_graph: None,
-            script_params: Default::default(),
-            enabled: true,
-        };
+                physics: None,
+                behavior_graph: None,
+                script_params: Default::default(),
+                enabled: true,
+            };
         // 1: ассет; 2: ассет + оверрайды объекта; 3: inline без ассета.
         let mut obj_sg = std::collections::BTreeMap::new();
         obj_sg.insert("tint".to_string(), SgParamValue::Scalar(3.0));
@@ -1833,7 +2235,10 @@ mod sg16_tests {
         let m0 = &snap.instances[0].material;
         assert_eq!(m0.shader, root, "цепочка .gsm шейдера ассета резолвится");
         assert_eq!(m0.albedo, glam::Vec3::new(0.2, 0.4, 0.8), "PBR из ассета");
-        assert!((m0.roughness - 0.25).abs() < 1e-6, "шероховатость из ассета");
+        assert!(
+            (m0.roughness - 0.25).abs() < 1e-6,
+            "шероховатость из ассета"
+        );
         // Значения: ассет (0.7) сильнее цепочки .gsm (0.4).
         assert_eq!(snap.custom_params.material_values[0], 0.7f32.to_bits());
         // Объект 2: оверрайды объекта поверх ассета — другая страница.
@@ -1859,14 +2264,30 @@ mod sg16_tests {
         let mut world = empty_world();
         // Ключи как у сцены («assets/…»); слои наливаем руками — роли
         // проверяет резолв, файловая прогрузка — load_material_asset.
-        let albedo = std::sync::Arc::make_mut(&mut world.textures)
-            .push("assets/textures/a.png".into(), &[255, 0, 0, 255], 1, 1);
-        let emissive = std::sync::Arc::make_mut(&mut world.textures)
-            .push("assets/textures/e.png".into(), &[255, 255, 0, 255], 1, 1);
-        let normal = std::sync::Arc::make_mut(&mut world.textures_data)
-            .push("assets/textures/n.png".into(), &[128, 128, 255, 255], 1, 1);
-        let mr = std::sync::Arc::make_mut(&mut world.textures_data)
-            .push("assets/textures/m.png".into(), &[0, 200, 255, 255], 1, 1);
+        let albedo = std::sync::Arc::make_mut(&mut world.textures).push(
+            "assets/textures/a.png".into(),
+            &[255, 0, 0, 255],
+            1,
+            1,
+        );
+        let emissive = std::sync::Arc::make_mut(&mut world.textures).push(
+            "assets/textures/e.png".into(),
+            &[255, 255, 0, 255],
+            1,
+            1,
+        );
+        let normal = std::sync::Arc::make_mut(&mut world.textures_data).push(
+            "assets/textures/n.png".into(),
+            &[128, 128, 255, 255],
+            1,
+            1,
+        );
+        let mr = std::sync::Arc::make_mut(&mut world.textures_data).push(
+            "assets/textures/m.png".into(),
+            &[0, 200, 255, 255],
+            1,
+            1,
+        );
         let mut mat = crate::graphon_material::GraphonMaterial::new("роли");
         let ref_of = |p: &str| crate::scene::GesRef {
             uid: 0,

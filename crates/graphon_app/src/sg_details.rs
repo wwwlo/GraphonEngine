@@ -127,7 +127,7 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
         });
     ui.add_space(6.0);
     ui.weak("Выделите ноду — здесь появятся её свойства.");
-    ui.weak("Таблица параметров — над холстом.");
+    ui.weak("Параметры графа — колонка «Параметры» (Blackboard) справа.");
 }
 
 /// Несколько выделенных: сводка + групповые операции.
@@ -225,11 +225,17 @@ fn details_node_ui(
             .map(|p| p.name.clone())
             .collect()
     };
-    let scalar_params =
-        param_names(&|p| matches!(p.default, shader_graph::SgParamValue::Scalar(_)));
-    let color_params = param_names(&|p| matches!(p.default, shader_graph::SgParamValue::Color(_)));
-    let texture_params =
-        param_names(&|p| matches!(p.default, shader_graph::SgParamValue::Texture(_)));
+    // SG22a: списки по типам — нода-чтение offered только свои.
+    let by_ty = |ty: shader_graph::SgParamType| -> Vec<String> {
+        param_names(&|p| p.default.ty() == ty)
+    };
+    let scalar_params = by_ty(shader_graph::SgParamType::Scalar);
+    let int_params = by_ty(shader_graph::SgParamType::Int);
+    let bool_params = by_ty(shader_graph::SgParamType::Bool);
+    let vec2_params = by_ty(shader_graph::SgParamType::Vec2);
+    let vec3_params = by_ty(shader_graph::SgParamType::Vec3);
+    let color_params = by_ty(shader_graph::SgParamType::Color);
+    let texture_params = by_ty(shader_graph::SgParamType::Texture);
     let static_params = param_names(&|p| p.is_static);
 
     ui.strong(title);
@@ -397,6 +403,26 @@ fn details_node_ui(
                 }
                 SgNodeKind::ParamScalar { name } => {
                     if param_combo(ui, node_id, name, &scalar_params) {
+                        *changed = true;
+                    }
+                }
+                SgNodeKind::ParamInt { name } => {
+                    if param_combo(ui, node_id, name, &int_params) {
+                        *changed = true;
+                    }
+                }
+                SgNodeKind::ParamBool { name } => {
+                    if param_combo(ui, node_id, name, &bool_params) {
+                        *changed = true;
+                    }
+                }
+                SgNodeKind::ParamVec2 { name } => {
+                    if param_combo(ui, node_id, name, &vec2_params) {
+                        *changed = true;
+                    }
+                }
+                SgNodeKind::ParamVec3 { name } => {
+                    if param_combo(ui, node_id, name, &vec3_params) {
                         *changed = true;
                     }
                 }

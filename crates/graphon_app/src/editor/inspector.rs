@@ -736,30 +736,6 @@ pub(crate) fn srgb2lin(c: f32) -> f32 {
     }
 }
 
-/// Линейный канал → байт пикера параметров шейдер-графов: упрощённая
-/// гамма 2.2 (осознанно НЕ каноничная piecewise-кривая `lin2srgb` —
-/// пикер параметров исторически показывает 2.2, менять конверсию нельзя).
-pub(crate) fn gamma22_to_u8(c: f32) -> u8 {
-    (c.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8
-}
-
-/// Редактор цвета параметра шейдер-графа: пикер с конверсией
-/// linear ↔ sRGB(2.2). true — значение изменено.
-pub(crate) fn sg_color_edit_ui(ui: &mut egui::Ui, c: &mut [f32; 4]) -> bool {
-    let mut col = egui::Color32::from_rgba_unmultiplied(
-        gamma22_to_u8(c[0]),
-        gamma22_to_u8(c[1]),
-        gamma22_to_u8(c[2]),
-        gamma22_to_u8(c[3]),
-    );
-    if ui.color_edit_button_srgba(&mut col).changed() {
-        let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
-        *c = [lin(col.r()), lin(col.g()), lin(col.b()), lin(col.a())];
-        return true;
-    }
-    false
-}
-
 // ─── Мультиселект: общие поля (PM5, образец — Unigine Parameters) ───────────
 
 /// Общая правка трансформа выделенных (PM5): позиция — дельтой
@@ -2479,32 +2455,15 @@ fn sg_params_section(
         ui.horizontal(|ui| {
             ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
             ui.label(&p.name);
-            match &mut value {
-                SgParamValue::Scalar(v) => {
-                    if ui.add(egui::DragValue::new(v).speed(0.05)).changed() {
-                        edit = Some(SgParamValue::Scalar(*v));
-                    }
-                }
-                SgParamValue::Color(c) => {
-                    if sg_color_edit_ui(ui, c) {
-                        edit = Some(SgParamValue::Color(*c));
-                    }
-                }
-                SgParamValue::Texture(path) => {
-                    let shown = if path.is_empty() { "(белый)" } else { path.as_str() };
-                    egui::ComboBox::from_id_salt(("sg_param", &p.name))
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(!path.is_empty(), "(белый)").clicked() {
-                                edit = Some(SgParamValue::Texture(String::new()));
-                            }
-                            for t in &tex_names {
-                                if ui.selectable_label(t == path, t).clicked() {
-                                    edit = Some(SgParamValue::Texture(t.clone()));
-                                }
-                            }
-                        });
-                }
+            // SG22b: общий редактор значений (все типы + слайдер).
+            if crate::sg_blackboard::param_value_ui(
+                ui,
+                egui::Id::new("sg_param").with(&p.name),
+                &mut value,
+                &tex_names,
+                p.range,
+            ) {
+                edit = Some(value.clone());
             }
             if overridden && ui.small_button("сброс").clicked() {
                 reset = true;
@@ -2570,32 +2529,15 @@ fn instance_params_section(
         ui.horizontal(|ui| {
             ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
             ui.label(&p.name);
-            match &mut value {
-                SgParamValue::Scalar(v) => {
-                    if ui.add(egui::DragValue::new(v).speed(0.05)).changed() {
-                        edit = Some(SgParamValue::Scalar(*v));
-                    }
-                }
-                SgParamValue::Color(c) => {
-                    if sg_color_edit_ui(ui, c) {
-                        edit = Some(SgParamValue::Color(*c));
-                    }
-                }
-                SgParamValue::Texture(path) => {
-                    let shown = if path.is_empty() { "(белый)" } else { path.as_str() };
-                    egui::ComboBox::from_id_salt(("gsm_param", &p.name))
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(!path.is_empty(), "(белый)").clicked() {
-                                edit = Some(SgParamValue::Texture(String::new()));
-                            }
-                            for t in &tex_names {
-                                if ui.selectable_label(t == path, t).clicked() {
-                                    edit = Some(SgParamValue::Texture(t.clone()));
-                                }
-                            }
-                        });
-                }
+            // SG22b: общий редактор значений (все типы + слайдер).
+            if crate::sg_blackboard::param_value_ui(
+                ui,
+                egui::Id::new("gsm_param_ins").with(&p.name),
+                &mut value,
+                &tex_names,
+                p.range,
+            ) {
+                edit = Some(value.clone());
             }
             if overridden && ui.small_button("сброс").clicked() {
                 reset = true;

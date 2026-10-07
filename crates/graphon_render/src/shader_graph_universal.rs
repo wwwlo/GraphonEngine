@@ -28,8 +28,8 @@ use naga::{
 };
 
 use crate::shader_graph::{
-    fmt_f32_public, SgCmp, SgEdge, SgFnPin, SgKind, SgNode, SgNodeKind, SgResource,
-    SgResourceClass, SgType, ShaderGraph, SG_VERSION,
+    fmt_f32_public, SgCmp, SgConst, SgEdge, SgFnPin, SgInt, SgKind, SgNode, SgNodeKind,
+    SgParamValue, SgResource, SgResourceClass, SgType, ShaderGraph, SG_VERSION,
 };
 use crate::shader_graph_import::shader_graph_layout;
 
@@ -392,9 +392,9 @@ fn collect_resources(
         })?;
         // SG21a: размер биндинга буфера для min_binding_size BGL.
         let min_size = match class {
-            SgResourceClass::Uniform | SgResourceClass::StorageRead | SgResourceClass::StorageRw => {
-                buffer_min_size(module, gv.ty)
-            }
+            SgResourceClass::Uniform
+            | SgResourceClass::StorageRead
+            | SgResourceClass::StorageRw => buffer_min_size(module, gv.ty),
             _ => 0,
         };
         out.push(SgResource {
@@ -564,6 +564,13 @@ struct FreeLower<'a> {
     call_tys: BTreeMap<u64, naga::Handle<naga::Type>>,
     /// Return-структура SgFnOut_* в теле fn (реимпорт экспорта, SG20e).
     sfn_ret: Option<Vec<Val>>,
+    /// Константы исходника (SG22e): использование именованной → узел
+    /// NamedConst. У fn-графов своей таблицы нет — сюда передаётся пустая
+    /// карта (использование фолдится литералом как раньше).
+    consts: &'a BTreeMap<String, SgConst>,
+    /// Узлы NamedConst по хэндлу константы — один узел на константу,
+    /// не на использование.
+    const_nodes: BTreeMap<naga::Handle<naga::Constant>, u64>,
 }
 
 impl<'a> FreeLower<'a> {
@@ -674,12 +681,26 @@ impl<'a> FreeLower<'a> {
         })
     }
 
-    /// Модульная константа: инлайнится литералом (как в кодогене).
+    /// Модульная константа (SG22e): именованная пользовательская → узел
+    /// NamedConst (эмиссия имени, объявление — шапка модуля); остальное —
+    /// инлайн литералом (анонимные и константы #import-модулей).
     fn constant(
-        &self,
+        &mut self,
         c: naga::Handle<naga::Constant>,
         span: naga::Span,
     ) -> Result<Val, Unsupported> {
+        if let Some(&id) = self.const_nodes.get(&c) {
+            return Ok(Val::Node(id, 0));
+        }
+        let named = self.module.constants[c]
+            .name
+            .clone()
+            .and_then(|n| self.consts.get(&n).map(|sc| (n, sc.value.ty())));
+        if let Some((name, ty)) = named {
+            let id = self.push_node(SgNodeKind::NamedConst { name, ty }, &[]);
+            self.const_nodes.insert(c, id);
+            return Ok(Val::Node(id, 0));
+        }
         let konst = &self.module.constants[c];
         match &self.module.global_expressions[konst.init] {
             Expression::Literal(lit) => self.literal(lit, span),
@@ -773,7 +794,10 @@ impl<'a> FreeLower<'a> {
             // Статические пути (frame.params.x) — leaf_path, не здесь.
             Expression::Load { pointer }
                 if self.leaf_path(h).is_none()
-                    && matches!(&self.func.expressions[*pointer], Expression::AccessIndex { .. }) =>
+                    && matches!(
+                        &self.func.expressions[*pointer],
+                        Expression::AccessIndex { .. }
+                    ) =>
             {
                 let Expression::AccessIndex { base, index } = &self.func.expressions[*pointer]
                 else {
@@ -795,9 +819,9 @@ impl<'a> FreeLower<'a> {
                         _ => None,
                     };
                     if let (Some(member), Val::Node(base_id, 0)) = (member, &v) {
-                        let extends_free_access = self.nodes.iter().any(
-                            |n| n.id == *base_id && matches!(n.kind, SgNodeKind::FreeAccess { .. }),
-                        );
+                        let extends_free_access = self.nodes.iter().any(|n| {
+                            n.id == *base_id && matches!(n.kind, SgNodeKind::FreeAccess { .. })
+                        });
                         if extends_free_access {
                             let id = self.extend_free_access(*base_id, &member);
                             return Ok(Val::Node(id, 0));
@@ -818,8 +842,7 @@ impl<'a> FreeLower<'a> {
                     self.func.expressions.get_span(h),
                     format!(
                         "чтение по указателю: base={:?} ptr={:?} base_ty={base_inner:?}",
-                        &self.func.expressions[*base],
-                        &self.func.expressions[*pointer]
+                        &self.func.expressions[*base], &self.func.expressions[*pointer]
                     ),
                 ));
             }
@@ -919,9 +942,7 @@ impl<'a> FreeLower<'a> {
                 // Компонента вектора — свиззл; поле структуры (pl.pos_radius)
                 // — вся цепочка через access_chain (naga проверит типы).
                 let base_inner = match self.ty_of(*base) {
-                    TypeInner::Pointer { base: b, .. } => {
-                        self.module.types[b].inner.clone()
-                    }
+                    TypeInner::Pointer { base: b, .. } => self.module.types[b].inner.clone(),
                     other => other,
                 };
                 if matches!(base_inner, TypeInner::Struct { .. }) {
@@ -1392,9 +1413,7 @@ impl<'a> FreeLower<'a> {
                         match &n.kind {
                             SgNodeKind::FreeCall { .. } => match self.call_tys.get(id) {
                                 Some(t) => self.module.types[*t].inner.clone(),
-                                None => {
-                                    self.texture_call_ty(h).unwrap_or(TypeInner::Scalar(f32s))
-                                }
+                                None => self.texture_call_ty(h).unwrap_or(TypeInner::Scalar(f32s)),
                             },
                             SgNodeKind::FunctionCall { rets, .. } => rets
                                 .first()
@@ -1416,15 +1435,11 @@ impl<'a> FreeLower<'a> {
             // Динамическая индексация: элемент массива/вектора.
             Expression::Access { base, .. } => {
                 let base_inner = match self.ty_of(*base) {
-                    TypeInner::Pointer { base: b, .. } => {
-                        self.module.types[b].inner.clone()
-                    }
+                    TypeInner::Pointer { base: b, .. } => self.module.types[b].inner.clone(),
                     other => other,
                 };
                 match base_inner {
-                    TypeInner::Array { base, .. } => {
-                        self.module.types[base].inner.clone()
-                    }
+                    TypeInner::Array { base, .. } => self.module.types[base].inner.clone(),
                     TypeInner::Vector { scalar, .. } => TypeInner::Scalar(scalar),
                     other => other,
                 }
@@ -1699,7 +1714,12 @@ impl<'a> FreeLower<'a> {
         let mut args: Vec<Val> = Vec::new();
         self.flatten_access(h, &mut segs, &mut args)
             .ok_or_else(|| self.err(span, "цепочка доступов не распознана"))?;
-        let id = self.push_node(SgNodeKind::FreeAccess { path: path_from_segments(&segs) }, &args);
+        let id = self.push_node(
+            SgNodeKind::FreeAccess {
+                path: path_from_segments(&segs),
+            },
+            &args,
+        );
         Ok(Val::Node(id, 0))
     }
 
@@ -1757,9 +1777,7 @@ impl<'a> FreeLower<'a> {
                 // Тип базы: ty_of (Pointer разворачивается) — работает и для
                 // динамического доступа (pl.pos_radius при pl = point_lights[i]).
                 let base_inner = match self.ty_of(*base) {
-                    TypeInner::Pointer { base: b, .. } => {
-                        self.module.types[b].inner.clone()
-                    }
+                    TypeInner::Pointer { base: b, .. } => self.module.types[b].inner.clone(),
                     other => other,
                 };
                 let member = match &base_inner {
@@ -2380,7 +2398,10 @@ impl<'a> FreeLower<'a> {
                     let coord = self.lower(*coordinate)?;
                     let v = self.lower(*value)?;
                     self.push_node(
-                        SgNodeKind::FreeStore { path, texture: true },
+                        SgNodeKind::FreeStore {
+                            path,
+                            texture: true,
+                        },
                         &[coord, v],
                     );
                 }
@@ -2406,7 +2427,10 @@ impl<'a> FreeLower<'a> {
                                 let mut inputs = holes;
                                 inputs.push(v);
                                 self.push_node(
-                                    SgNodeKind::FreeStore { path, texture: false },
+                                    SgNodeKind::FreeStore {
+                                        path,
+                                        texture: false,
+                                    },
                                     &inputs,
                                 );
                                 continue;
@@ -2598,10 +2622,7 @@ impl<'a> FreeLower<'a> {
             // параметра в ретсах — на реимпорте пины = поля SgFnOut).
             for (k, &(lv, _)) in ptr_bind.iter().enumerate() {
                 let (_, pname, _) = ufn.args[ptr_arg_pos[k]].clone();
-                let pin = rets
-                    .iter()
-                    .position(|p| p.name == pname)
-                    .unwrap_or(1 + k) as u32;
+                let pin = rets.iter().position(|p| p.name == pname).unwrap_or(1 + k) as u32;
                 self.state.insert(lv, Val::Node(id, pin));
             }
             return Ok(());
@@ -2669,17 +2690,17 @@ pub fn wgsl_to_free_graph(
     name: &str,
 ) -> Result<(ShaderGraph, Vec<ShaderGraph>), FreeImportError> {
     let (graph, fns) = wgsl_to_free_graph_impl(src, name)?;
-    let regenerated =
-        free_source(&graph, &fns)
-            .map_err(|reason| {
-                eprintln!("SELFCHECK-FAIL:\n{reason}");
-                FreeImportError::Inconsistent { reason }
-            })?;
+    let regenerated = free_source(&graph, &fns).map_err(|reason| {
+        eprintln!("SELFCHECK-FAIL:\n{reason}");
+        FreeImportError::Inconsistent { reason }
+    })?;
     crate::shader_graph::validate_wgsl(&regenerated).map_err(|reason| {
-        eprintln!("VALIDATE-FAIL:
+        eprintln!(
+            "VALIDATE-FAIL:
 {reason}
 ---SOURCE---
-{regenerated}");
+{regenerated}"
+        );
         FreeImportError::Inconsistent { reason }
     })?;
     Ok((graph, fns))
@@ -2879,6 +2900,13 @@ pub fn wgsl_to_free_graph_impl(
 
     // 5-6. Обход тела: var-state + лестницы if/return → цепочки select
     //      (SG20b); вызовы собираются в Emit-prepass (SG20e).
+    // Константы исходника (SG22e) — до лоузера: использования именованных
+    // дают узлы NamedConst.
+    let user_consts = harvest_consts(&lm);
+    let user_consts_map: BTreeMap<String, SgConst> = user_consts
+        .iter()
+        .map(|c| (c.name.clone(), c.clone()))
+        .collect();
     let mut lower = FreeLower {
         module: &module,
         func: &entry.function,
@@ -2894,6 +2922,8 @@ pub fn wgsl_to_free_graph_impl(
         arg_nodes: BTreeMap::new(),
         call_tys: BTreeMap::new(),
         sfn_ret: None,
+        consts: &user_consts_map,
+        const_nodes: BTreeMap::new(),
     };
     // Compute-entry (SG21d): builtin-параметры — готовые WGSL-имена
     // (param в сигнатуре экспорта), лоузер только ссылается.
@@ -2963,10 +2993,7 @@ pub fn wgsl_to_free_graph_impl(
             },
             &[ret_val],
         );
-    } else if pends
-        .iter()
-        .any(|p| p.cond.is_none())
-    {
+    } else if pends.iter().any(|p| p.cond.is_none()) {
         return Err(FreeImportError::UnsupportedConstruct {
             line: 0,
             text: "compute-entry вернул значение".into(),
@@ -3004,6 +3031,7 @@ pub fn wgsl_to_free_graph_impl(
         kind: SgKind::Free,
         name: name.to_string(),
         params: Vec::new(),
+        consts: user_consts,
         nodes: lower.nodes,
         edges: lower.edges,
         resources,
@@ -3040,6 +3068,124 @@ pub fn wgsl_to_free_graph_impl(
     }
 
     Ok((graph, fns))
+}
+
+/// Константы исходника (SG22e): `const ИМЯ = литерал;` из строк
+/// ПОЛЬЗОВАТЕЛЯ (константы #import-модулей в таблицу не попадают — их
+/// лоузер инлайнит литералами как раньше). Нераспознанная форма остаётся
+/// вне таблицы — старое поведение (фолдинг/ошибка лоузера на использовании).
+/// Голый целый литерал (`const N = 4;`) не харвестится: AbstractInt в WGSL
+/// конвертируется к типу операнда — фиксация в i32/f32 может сломать
+/// валидный исходник.
+fn harvest_consts(lm: &LineMap) -> Vec<SgConst> {
+    let mut out = Vec::new();
+    for (i, line) in lm.resolved.lines().enumerate() {
+        if lm.origins.get(i).copied().flatten().is_none() {
+            continue;
+        }
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("const ").and_then(|r| r.strip_suffix(';')) else {
+            continue;
+        };
+        if let Some(sc) = parse_const_decl(rest) {
+            out.push(sc);
+        }
+    }
+    out
+}
+
+/// `ИМЯ = литерал` / `ИМЯ: ty = литерал` → константа (None — не литерал
+/// или тип вне модели значений).
+fn parse_const_decl(rest: &str) -> Option<SgConst> {
+    let (head, rhs) = rest.split_once('=')?;
+    let (name, annot) = match head.split_once(':') {
+        Some((n, ty)) => (n.trim(), Some(ty.trim())),
+        None => (head.trim(), None),
+    };
+    let ident_ok = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ident_ok {
+        return None;
+    }
+    let rhs = rhs.trim();
+    // Векторные конструкторы: только краткие формы vecNf(…); компоненты —
+    // float-литералы (целые строки парсятся как f32,AbstractFloat-семантика
+    // сохраняется типом конструктора).
+    for (prefix, mk) in [("vec2f", 2usize), ("vec3f", 3), ("vec4f", 4)] {
+        let Some(inner) = rhs
+            .strip_prefix(prefix)
+            .and_then(|r| r.strip_prefix('('))
+            .and_then(|r| r.strip_suffix(')'))
+        else {
+            continue;
+        };
+        let mut comps = Vec::with_capacity(mk);
+        for c in inner.split(',') {
+            match c.trim().parse::<f32>() {
+                Ok(v) if v.is_finite() => comps.push(v),
+                _ => return None,
+            }
+        }
+        if comps.len() != mk {
+            return None;
+        }
+        let value = match mk {
+            2 => SgParamValue::Vec2([comps[0], comps[1]]),
+            3 => SgParamValue::Vec3([comps[0], comps[1], comps[2]]),
+            _ => SgParamValue::Color([comps[0], comps[1], comps[2], comps[3]]),
+        };
+        return Some(SgConst {
+            name: name.into(),
+            value,
+        });
+    }
+    if rhs == "true" || rhs == "false" {
+        return Some(SgConst {
+            name: name.into(),
+            value: SgParamValue::Bool(rhs == "true"),
+        });
+    }
+    match annot {
+        Some("f32") => {
+            let v = rhs.parse::<f32>().ok().filter(|v| v.is_finite())?;
+            Some(SgConst {
+                name: name.into(),
+                value: SgParamValue::Scalar(v),
+            })
+        }
+        Some("i32") => {
+            let v = rhs.strip_suffix('i').unwrap_or(rhs).parse::<i32>().ok()?;
+            Some(SgConst {
+                name: name.into(),
+                value: SgParamValue::Int(SgInt(v)),
+            })
+        }
+        // vec-аннотации уже покрыты конструкторным путём выше; прочие типы
+        // (u32/f16/array/…) — вне модели значений.
+        Some(_) => None,
+        // Без аннотации: float-литерал (с точкой/экспонентой) → скаляр;
+        // целый с суффиксом i — целое; голый целый — мимо (см. док
+        // harvest_consts: AbstractInt конвертируется к типу операнда).
+        None => {
+            if let Ok(v) = rhs.parse::<f32>() {
+                if v.is_finite() && rhs.contains(['.', 'e']) {
+                    return Some(SgConst {
+                        name: name.into(),
+                        value: SgParamValue::Scalar(v),
+                    });
+                }
+                return None;
+            }
+            if let Some(v) = rhs.strip_suffix('i') {
+                let v = v.parse::<i32>().ok()?;
+                return Some(SgConst {
+                    name: name.into(),
+                    value: SgParamValue::Int(SgInt(v)),
+                });
+            }
+            None
+        }
+    }
 }
 
 /// Блоки `struct Имя { … };` из строк ИСХОДНИКА (SG21d) — дословно, для
@@ -3160,6 +3306,9 @@ fn lower_user_fn<'a>(
         arg_nodes: BTreeMap::new(),
         call_tys: BTreeMap::new(),
         sfn_ret: None,
+        // У fn-графов таблицы констант нет: использования фолдятся.
+        consts: &BTreeMap::new(),
+        const_nodes: BTreeMap::new(),
     };
     // var-инициализация.
     for (lv, local) in fdef.local_variables.iter() {
@@ -3235,6 +3384,7 @@ fn lower_user_fn<'a>(
         kind: crate::shader_graph::SgKind::Function,
         name: ufn.name.clone(),
         params: Vec::new(),
+        consts: Vec::new(),
         nodes: lower.nodes,
         edges: lower.edges,
         resources: Vec::new(),
@@ -3518,14 +3668,22 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
         "// Шейдер-граф «{}» (свободный{}, SG20a): {} нод, {} ресурсов.\n",
         graph.name,
         if is_compute { " compute, SG21d" } else { "" },
-        graph.nodes.len()
-            - usize::from(!is_compute), // фрагментная несёт выходную ноду
+        graph.nodes.len() - usize::from(!is_compute), // фрагментная несёт выходную ноду
         graph.resources.len()
     ));
     for imp in &graph.imports {
         out.push_str(&format!("#import \"{imp}\"\n"));
     }
     out.push('\n');
+    // Константы (SG22e): раньше ресурсов и структур — в типах тех могут
+    // использоваться размеры array<f32, N> по константе.
+    for c in &graph.consts {
+        out.push_str(&c.wgsl_decl());
+        out.push('\n');
+    }
+    if !graph.consts.is_empty() {
+        out.push('\n');
+    }
     for r in &graph.resources {
         out.push_str(&r.decl());
         out.push('\n');
@@ -3694,6 +3852,22 @@ fn sg_fn_{}({}) -> {} {{
 /// return. Compute (SG21d): return-ов нет — корни достижимости сами
 /// записи и циклы (side effects). Возвращает (тело, id выхода).
 fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u64>), String> {
+    // Константы графа (SG22e): чтения обязаны ссылаться на таблицу —
+    // иначе эмиссия имени даст невалидный WGSL.
+    for n in &graph.nodes {
+        if let SgNodeKind::NamedConst { name, ty } = &n.kind {
+            let ok = graph
+                .consts
+                .iter()
+                .any(|c| &c.name == name && SgConst::allowed(&c.value) && c.value.ty() == *ty);
+            if !ok {
+                return Err(format!(
+                    "free_source: нода {}: константы «{name}» ({ty}) нет в графе",
+                    n.id
+                ));
+            }
+        }
+    }
     let mut out = String::new();
     let output = if compute {
         None
@@ -3721,7 +3895,10 @@ fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u
             .nodes
             .iter()
             .filter(|n| {
-                matches!(n.kind, SgNodeKind::FreeStore { .. } | SgNodeKind::Loop { .. })
+                matches!(
+                    n.kind,
+                    SgNodeKind::FreeStore { .. } | SgNodeKind::Loop { .. }
+                )
             })
             .map(|n| n.id)
             .collect(),
@@ -3835,8 +4012,13 @@ fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u
 
 /// Пины поверхностного контракта (SG21e): тело %SG% mesh-шаблона обязано
 /// определить эти переменные (эпилог собирает из них GBufferOut).
-const SURFACE_CONTRACT: &[&str] =
-    &["sg_albedo", "sg_rough", "sg_metal", "sg_emissive", "sg_normal"];
+const SURFACE_CONTRACT: &[&str] = &[
+    "sg_albedo",
+    "sg_rough",
+    "sg_metal",
+    "sg_emissive",
+    "sg_normal",
+];
 
 /// Недостающие пины поверхностного контракта (пусто — сошёлся); None —
 /// графа вообще не поверхностной формы (нет FreeOutput).
@@ -3893,7 +4075,9 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
     match missing {
         None => return Err("free_source_surface: нет ноды FreeOutput".into()),
         Some(m) if !m.is_empty() => {
-            return Err(format!("free_source_surface: пины контракта не покрыты: {m:?}"))
+            return Err(format!(
+                "free_source_surface: пины контракта не покрыты: {m:?}"
+            ))
         }
         Some(_) => {}
     }
@@ -3914,9 +4098,7 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
     }
     let has = |name: &str| outputs.iter().any(|p| p.name == name);
     if !has("n_view") {
-        block.push_str(
-            "    let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;\n",
-        );
+        block.push_str("    let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;\n");
     }
     if !has("sg_shading_model") {
         block.push_str("    let sg_shading_model = 0.0;\n");
@@ -3925,9 +4107,27 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
     // Инжекция в %SG-блок шаблона. Точное совпадение маркеров: текст
     // шаблона УПОМИНАЕТ маркеры в комментарии над блоком — contains()
     // ловит его и вставляет тело на уровень модуля.
-    let mut out = String::with_capacity(template.len() + block.len());
+    // Константы (SG22e) — на уровень модуля: после ведущей шапки
+    // (комментарии/#import), до первого содержимого.
+    let mut consts_out = String::new();
+    for c in &graph.consts {
+        consts_out.push_str(&c.wgsl_decl());
+        consts_out.push('\n');
+    }
+    if !consts_out.is_empty() {
+        consts_out.push('\n');
+    }
+    let mut out = String::with_capacity(template.len() + block.len() + consts_out.len());
     let mut inside = false;
+    let mut consts_placed = consts_out.is_empty();
     for line in template.lines() {
+        if !consts_placed {
+            let t = line.trim_start();
+            if !(t.is_empty() || t.starts_with("//") || t.starts_with("#import")) {
+                out.push_str(&consts_out);
+                consts_placed = true;
+            }
+        }
         if line.trim_start().starts_with("//%SG_BEGIN%") {
             inside = true;
             out.push_str(line);
@@ -3949,6 +4149,9 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
     if inside {
         return Err("free_source_surface: %SG_END% не найден в шаблоне".into());
     }
+    if !consts_placed {
+        out.push_str(&consts_out);
+    }
     Ok(out)
 }
 
@@ -3957,6 +4160,7 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shader_graph::SgParamType;
 
     const COMPOSITE: &str = include_str!("../../../shaders/composite.wgsl");
 
@@ -4262,11 +4466,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         assert!(g
             .resources
             .iter()
-            .any(|r| r.name == "opts"
-                && r.class == SgResourceClass::Uniform
-                && r.min_size == 4));
-        assert!(g.resources.iter().any(|r| r.name == "chain_out"
-            && r.class == SgResourceClass::StorageTexture));
+            .any(|r| r.name == "opts" && r.class == SgResourceClass::Uniform && r.min_size == 4));
+        assert!(g
+            .resources
+            .iter()
+            .any(|r| r.name == "chain_out" && r.class == SgResourceClass::StorageTexture));
         // Резолв: opts — собственность графа, chain_out — движковый слот.
         let resolved = crate::sg_runtime::resolve_resources(&g.resources)
             .expect("реестр принимает compute-таблицу");
@@ -4307,6 +4511,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             kind: SgKind::Free,
             name: "red".into(),
             params: Vec::new(),
+            consts: Vec::new(),
             nodes: vec![SgNode::new(
                 1,
                 [0.0, 0.0],
@@ -4334,7 +4539,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let (template, _) = crate::shader_graph::template_for(SgKind::Surface);
         let src = free_source_surface(&graph, template).expect("сборка surface-материала");
         // Тело в блоке: дефолты пинов + достроенные n_view/shading_model.
-        assert!(src.contains("let sg_albedo = vec3f(0.75, 0.08, 0.08);"), "{src}");
+        assert!(
+            src.contains("let sg_albedo = vec3f(0.75, 0.08, 0.08);"),
+            "{src}"
+        );
         assert!(
             src.contains("let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;"),
             "{src}"
@@ -4345,7 +4553,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         crate::shader_graph::validate_wgsl(&src).expect("surface-материал валиден naga");
         // Негатив: пин контракта не покрыт.
         let mut broken = graph.clone();
-        if let Some(n) = broken.nodes.iter_mut().find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. })) {
+        if let Some(n) = broken
+            .nodes
+            .iter_mut()
+            .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
+        {
             if let SgNodeKind::FreeOutput { outputs } = &mut n.kind {
                 outputs.remove(0);
             }
@@ -4860,17 +5072,168 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
 }
 "#;
         let (g, fns) = import_ok(src);
-        // TINT инлайнится литералом в дефолт порта (Multiply).
+        // SG22e: TINT — константа графа, чтение — узел NamedConst
+        // (инлайна литералом больше нет).
+        assert_eq!(g.consts.len(), 1);
+        assert_eq!(g.consts[0].name, "TINT");
+        assert_eq!(g.consts[0].value, SgParamValue::Scalar(0.75));
+        let nc = g
+            .nodes
+            .iter()
+            .find(|n| matches!(&n.kind, SgNodeKind::NamedConst { name, .. } if name == "TINT"))
+            .expect("NamedConst TINT");
         let mul = g
             .nodes
             .iter()
             .find(|n| matches!(n.kind, SgNodeKind::Multiply))
             .expect("Multiply");
         assert!(
-            mul.defaults.values().any(|v| v == "0.75"),
-            "{:?}",
-            mul.defaults
+            g.edges
+                .iter()
+                .any(|e| e.from_node == nc.id && e.to_node == mul.id),
+            "чтение константы — ребром: {g:?}"
         );
-        crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
+        let src2 = free_source(&g, &fns).unwrap();
+        assert!(
+            src2.contains("const TINT: f32 = 0.75;"),
+            "объявление в шапке: {src2}"
+        );
+        crate::shader_graph::validate_wgsl(&src2).unwrap();
+    }
+
+    #[test]
+    fn sg22e_consts_table_and_named_const_round_trip() {
+        let src = r#"
+#import "common.wgsl"
+
+const TINT = vec3f(1.0, 0.5, 0.0);
+const GAMMA: f32 = 2.2;
+const STEPS = 4i;
+const DEBUG = true;
+const BARE = 4;
+const WIDTH = 2u;
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let g = TINT * frame.params.x;
+    let h = GAMMA * in.uv.x;
+    let d = select(vec3f(0.0), vec3f(1.0), DEBUG && frame.params.x > 0.5);
+    return vec4f(g + h + d, 1.0);
+}
+"#;
+        let (g, fns) = import_ok(src);
+        // Таблица: vec3-конструктор, f32-аннотация, i-суффикс, bool.
+        // Голый целый (AbstractInt) и u32 — мимо (фиксация типа могла бы
+        // сломать валидный исходник).
+        let get = |n: &str| g.consts.iter().find(|c| c.name == n);
+        assert_eq!(g.consts.len(), 4, "{:?}", g.consts);
+        assert_eq!(
+            get("TINT").unwrap().value,
+            SgParamValue::Vec3([1.0, 0.5, 0.0])
+        );
+        assert_eq!(get("GAMMA").unwrap().value, SgParamValue::Scalar(2.2));
+        assert_eq!(get("STEPS").unwrap().value, SgParamValue::Int(SgInt(4)));
+        assert_eq!(get("DEBUG").unwrap().value, SgParamValue::Bool(true));
+        assert!(get("BARE").is_none() && get("WIDTH").is_none());
+        // Использования одиночными значениями — узлы NamedConst
+        // (const-на-const naga сворачивает ещё на фронте — без узлов).
+        for name in ["TINT", "GAMMA", "DEBUG"] {
+            assert!(
+                g.nodes.iter().any(|n| matches!(
+                    &n.kind,
+                    SgNodeKind::NamedConst { name: n, .. } if n == name
+                )),
+                "нет NamedConst {name}"
+            );
+        }
+        // Экспорт: шапка с типизированными объявлениями, validate, реимпорт.
+        let src2 = free_source(&g, &fns).unwrap();
+        assert!(
+            src2.contains("const TINT: vec3f = vec3f(1.0, 0.5, 0.0);"),
+            "{src2}"
+        );
+        assert!(src2.contains("const GAMMA: f32 = 2.2;"));
+        assert!(src2.contains("const STEPS: i32 = 4;"));
+        assert!(src2.contains("const DEBUG: bool = true;"));
+        assert!(!src2.contains("const BARE") && !src2.contains("const WIDTH"));
+        crate::shader_graph::validate_wgsl(&src2).unwrap();
+        let (g2, _) = wgsl_to_free_graph(&src2, "t").unwrap();
+        assert_eq!(g2.consts, g.consts, "реимпорт сохраняет таблицу");
+    }
+
+    #[test]
+    fn sg22e_unknown_const_is_codegen_error() {
+        let src = r#"
+#import "common.wgsl"
+
+const TINT: f32 = 0.75;
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    return vec4f(vec3f(frame.params.x * TINT), 1.0);
+}
+"#;
+        let (mut g, fns) = import_ok(src);
+        // Таблица потерялась (ассет правлен руками) — free-кодоген честная
+        // ошибка, не паника.
+        g.consts.clear();
+        let err = free_source(&g, &fns).unwrap_err();
+        assert!(err.contains("TINT"), "{err}");
+    }
+
+    #[test]
+    fn sg22e_free_surface_consts_emitted_above_sg_block() {
+        // Surface-ветка (SG21e): константы — уровень модуля шапки, до
+        // %SG-блока (тот живёт внутри fn).
+        let red = crate::shader_graph::ShaderGraph::new_surface("red");
+        let mut g = red;
+        g.kind = SgKind::Free;
+        g.consts.push(SgConst {
+            name: "BOOST".into(),
+            value: SgParamValue::Vec3([0.6, 0.2, 0.2]),
+        });
+        g.nodes.push(SgNode::new(
+            2,
+            [0.0, 0.0],
+            SgNodeKind::NamedConst {
+                name: "BOOST".into(),
+                ty: SgParamType::Vec3,
+            },
+        ));
+        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.into(),
+        };
+        g.nodes.push(SgNode::new(
+            3,
+            [0.0, 0.0],
+            SgNodeKind::FreeOutput {
+                outputs: vec![
+                    pin("sg_albedo", "vec3f", "vec3f(0.5)"),
+                    pin("sg_rough", "f32", "0.5"),
+                    pin("sg_metal", "f32", "0.0"),
+                    pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                    pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                ],
+            },
+        ));
+        g.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 3,
+            to_port: 0,
+        });
+        let template = crate::shader_graph::template_for(SgKind::Surface)
+            .0
+            .to_string();
+        let src = free_source_surface(&g, &template).unwrap();
+        let decl_pos = src
+            .find("const BOOST: vec3f = vec3f(0.6, 0.2, 0.2);")
+            .expect("объявление");
+        let block_pos = src.find("//%SG_BEGIN%").expect("маркер");
+        assert!(decl_pos < block_pos, "константы раньше %SG-блока: {src}");
+        assert!(src.contains("= BOOST;"), "чтение константы в теле: {src}");
+        crate::shader_graph::validate_wgsl(&src).unwrap();
     }
 }

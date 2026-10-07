@@ -380,37 +380,15 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                                 egui::RichText::new(if overridden { "•" } else { " " }).small(),
                             );
                             ui.label(&p.name);
-                            match &mut value {
-                                SgParamValue::Scalar(v) => {
-                                    if ui.add(egui::DragValue::new(v).speed(0.05)).changed() {
-                                        edit = Some(SgParamValue::Scalar(*v));
-                                    }
-                                }
-                                SgParamValue::Color(c) => {
-                                    if sg_color_edit_ui(ui, c) {
-                                        edit = Some(SgParamValue::Color(*c));
-                                    }
-                                }
-                                SgParamValue::Texture(path) => {
-                                    let shown =
-                                        if path.is_empty() { "(белый)" } else { path.as_str() };
-                                    egui::ComboBox::from_id_salt(("post_param", uid, &p.name))
-                                        .selected_text(shown)
-                                        .show_ui(ui, |ui| {
-                                            if ui
-                                                .selectable_label(!path.is_empty(), "(белый)")
-                                                .clicked()
-                                            {
-                                                edit =
-                                                    Some(SgParamValue::Texture(String::new()));
-                                            }
-                                            for t in &tex_names {
-                                                if ui.selectable_label(t == path, t).clicked() {
-                                                    edit = Some(SgParamValue::Texture(t.clone()));
-                                                }
-                                            }
-                                        });
-                                }
+                            // SG22b: общий редактор значений (все типы + слайдер).
+                            if crate::sg_blackboard::param_value_ui(
+                                ui,
+                                egui::Id::new("post_param").with(uid).with(&p.name),
+                                &mut value,
+                                &tex_names,
+                                p.range,
+                            ) {
+                                edit = Some(value.clone());
                             }
                             if overridden && ui.small_button("сброс").clicked() {
                                 reset = true;

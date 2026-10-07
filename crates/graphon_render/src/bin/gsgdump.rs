@@ -12,15 +12,21 @@ fn n(id: u64, x: f32, y: f32, kind: SgNodeKind) -> SgNode {
 }
 
 fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
-    SgEdge { from_node, from_port, to_node, to_port }
+    SgEdge {
+        from_node,
+        from_port,
+        to_node,
+        to_port,
+    }
 }
 
 fn demo() -> ShaderGraph {
     ShaderGraph {
         version: SG_VERSION,
         kind: SgKind::Surface,
-name: "Демо: текстура, полосы roughness, пульс свечения".into(),
+        name: "Демо: текстура, полосы roughness, пульс свечения".into(),
         params: Vec::new(),
+        consts: Vec::new(),
         nodes: vec![
             // Альбедо: цвет материала × альбедо-текстура.
             n(1, 40.0, 40.0, SgNodeKind::ObjectAlbedo),
@@ -71,7 +77,9 @@ name: "Демо: текстура, полосы roughness, пульс свече
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
         structs: Vec::new(),
     }
 }
@@ -82,10 +90,18 @@ fn demo_glass() -> ShaderGraph {
     ShaderGraph {
         version: SG_VERSION,
         kind: SgKind::Glass,
-name: "Демо-стекло: холодный tint".into(),
+        name: "Демо-стекло: холодный tint".into(),
         params: Vec::new(),
+        consts: Vec::new(),
         nodes: vec![
-            n(1, 60.0, 80.0, SgNodeKind::ConstantColor { value: [0.92, 0.97, 1.0] }),
+            n(
+                1,
+                60.0,
+                80.0,
+                SgNodeKind::ConstantColor {
+                    value: [0.92, 0.97, 1.0],
+                },
+            ),
             n(2, 340.0, 80.0, SgNodeKind::GlassOutput),
         ],
         edges: vec![e(1, 0, 2, 0)],
@@ -93,7 +109,9 @@ name: "Демо-стекло: холодный tint".into(),
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
         structs: Vec::new(),
     }
 }
@@ -103,8 +121,9 @@ fn demo_post() -> ShaderGraph {
     ShaderGraph {
         version: SG_VERSION,
         kind: SgKind::Post,
-name: "Демо-пост: пульс яркости".into(),
+        name: "Демо-пост: пульс яркости".into(),
         params: Vec::new(),
+        consts: Vec::new(),
         nodes: vec![
             n(1, 60.0, 60.0, SgNodeKind::SceneColor),
             n(2, 60.0, 200.0, SgNodeKind::Time),
@@ -132,7 +151,9 @@ name: "Демо-пост: пульс яркости".into(),
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
         structs: Vec::new(),
     }
 }
@@ -148,6 +169,7 @@ fn demo_toon() -> ShaderGraph {
         kind: SgKind::Surface,
         name: "Демо-toon: cel-полосы, тень атласа, цикл точечных (SG12)".into(),
         params: Vec::new(),
+        consts: Vec::new(),
         nodes: vec![
             // ── Солнце: band = step(0.15)·0.6 + step(0.55)·0.4 ──
             n(1, 40.0, 40.0, SgNodeKind::Normal),
@@ -170,7 +192,14 @@ fn demo_toon() -> ShaderGraph {
             // ── Точечные: цикл-свёртка (тело — toon-полоса × фаллофф) ──
             n(20, 40.0, 560.0, SgNodeKind::NumPointLights),
             n(21, 1180.0, 300.0, SgNodeKind::Loop { fold: SgFold::Add }),
-            n(22, 940.0, 560.0, SgNodeKind::ConstantColor { value: [0.0, 0.0, 0.0] }),
+            n(
+                22,
+                940.0,
+                560.0,
+                SgNodeKind::ConstantColor {
+                    value: [0.0, 0.0, 0.0],
+                },
+            ),
             n(23, 1180.0, 520.0, SgNodeKind::PointLightByIndex),
             // Тело цикла: дубли нормали/позиции — узлы тела не делятся с
             // внешним графом (валидация LoopBodyLeak).
@@ -182,7 +211,12 @@ fn demo_toon() -> ShaderGraph {
             n(30, 2000.0, 620.0, SgNodeKind::Multiply),
             n(31, 1840.0, 740.0, SgNodeKind::Max),
             n(32, 1680.0, 820.0, SgNodeKind::ConstantScalar { value: 0.0 }),
-            n(33, 1680.0, 500.0, SgNodeKind::ConstantScalar { value: 0.35 }),
+            n(
+                33,
+                1680.0,
+                500.0,
+                SgNodeKind::ConstantScalar { value: 0.35 },
+            ),
             n(34, 1840.0, 460.0, SgNodeKind::Step),
             n(35, 2000.0, 520.0, SgNodeKind::Multiply),
             n(36, 2140.0, 460.0, SgNodeKind::Multiply),
@@ -193,7 +227,12 @@ fn demo_toon() -> ShaderGraph {
             // смоуков SG2: голый радианс выжигает LightBuffer), режим 2.
             n(43, 40.0, 940.0, SgNodeKind::ConstantScalar { value: 2.0 }),
             n(50, 1180.0, 60.0, SgNodeKind::AmbientSky),
-            n(51, 1180.0, 180.0, SgNodeKind::ConstantScalar { value: 0.35 }),
+            n(
+                51,
+                1180.0,
+                180.0,
+                SgNodeKind::ConstantScalar { value: 0.35 },
+            ),
             n(52, 1340.0, 100.0, SgNodeKind::Multiply),
             n(53, 2320.0, 300.0, SgNodeKind::Add),
             n(54, 2460.0, 180.0, SgNodeKind::Add),
@@ -262,7 +301,9 @@ fn demo_toon() -> ShaderGraph {
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
         structs: Vec::new(),
     }
 }
@@ -275,6 +316,7 @@ fn demo_compute() -> ShaderGraph {
         kind: SgKind::Compute,
         name: "Демо-compute: пульс серого".into(),
         params: Vec::new(),
+        consts: Vec::new(),
         nodes: vec![
             n(1, 60.0, 60.0, SgNodeKind::Time),
             n(2, 220.0, 60.0, SgNodeKind::Sin),
@@ -294,7 +336,9 @@ fn demo_compute() -> ShaderGraph {
         entry: String::new(),
         entry_param_ty: String::new(),
         entry_result_ty: String::new(),
-        imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
         structs: Vec::new(),
     }
 }

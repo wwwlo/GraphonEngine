@@ -53,13 +53,21 @@ impl V {
 
 impl Gb {
     fn new() -> Self {
-        Gb { nodes: Vec::new(), edges: Vec::new(), id: 0, consts: HashMap::new() }
+        Gb {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            id: 0,
+            consts: HashMap::new(),
+        }
     }
 
     fn n(&mut self, kind: SgNodeKind) -> u64 {
         self.id += 1;
         let i = self.id as f32;
-        let pos = [40.0 + (i * 13.0 % 55.0) * 150.0, 40.0 + (i * 29.0 % 70.0) * 95.0];
+        let pos = [
+            40.0 + (i * 13.0 % 55.0) * 150.0,
+            40.0 + (i * 29.0 % 70.0) * 95.0,
+        ];
         self.nodes.push(SgNode::new(self.id, pos, kind));
         self.id
     }
@@ -74,7 +82,12 @@ impl Gb {
     }
 
     fn e(&mut self, from_node: u64, from_port: u32, to_node: u64, to_port: u32) {
-        self.edges.push(SgEdge { from_node, from_port, to_node, to_port });
+        self.edges.push(SgEdge {
+            from_node,
+            from_port,
+            to_node,
+            to_port,
+        });
     }
 
     fn op1(&mut self, kind: SgNodeKind, a: impl Into<V>) -> u64 {
@@ -146,14 +159,17 @@ impl Gb {
             kind: SgKind::Compute,
             name: name.into(),
             params,
+            consts: Vec::new(),
             nodes: self.nodes,
             edges: self.edges,
             resources: Vec::new(),
             entry: String::new(),
             entry_param_ty: String::new(),
             entry_result_ty: String::new(),
-            imports: Vec::new(), entry_workgroup: [0; 3], entry_args: Vec::new(),
-        structs: Vec::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
         }
     }
 }
@@ -198,16 +214,24 @@ fn sample(g: &mut Gb, s: &Shared, kf: u64, j: u32, side: f32, direction: u64, lo
     // vec2f(скаляр) — сплат скаляра).
     let zero = g.c(0.0);
     let one = g.c(1.0);
-    let b0 = g.n(SgNodeKind::Compare { op: SgCmp::GreaterEqual });
+    let b0 = g.n(SgNodeKind::Compare {
+        op: SgCmp::GreaterEqual,
+    });
     g.port(su, 0, b0, 0);
     g.port(zero, 0, b0, 1);
-    let b1 = g.n(SgNodeKind::Compare { op: SgCmp::LessEqual });
+    let b1 = g.n(SgNodeKind::Compare {
+        op: SgCmp::LessEqual,
+    });
     g.port(su, 0, b1, 0);
     g.port(one, 0, b1, 1);
-    let b2 = g.n(SgNodeKind::Compare { op: SgCmp::GreaterEqual });
+    let b2 = g.n(SgNodeKind::Compare {
+        op: SgCmp::GreaterEqual,
+    });
     g.port(su, 1, b2, 0);
     g.port(zero, 0, b2, 1);
-    let b3 = g.n(SgNodeKind::Compare { op: SgCmp::LessEqual });
+    let b3 = g.n(SgNodeKind::Compare {
+        op: SgCmp::LessEqual,
+    });
     g.port(su, 1, b3, 0);
     g.port(one, 0, b3, 1);
     let b01 = g.op2(SgNodeKind::And, b0, b1);
@@ -237,7 +261,11 @@ fn sample(g: &mut Gb, s: &Shared, kf: u64, j: u32, side: f32, direction: u64, lo
 fn integral(g: &mut Gb, hcos: u64, hsign: f32, cos_norm: u64, n_ang: u64, sin_n: u64) -> u64 {
     let hc_clamped = g.op3(SgNodeKind::Clamp, hcos, -1.0, 1.0);
     let a = g.op1(SgNodeKind::Acos, hc_clamped);
-    let h = if hsign < 0.0 { g.op2(SgNodeKind::Multiply, a, -1.0) } else { a };
+    let h = if hsign < 0.0 {
+        g.op2(SgNodeKind::Multiply, a, -1.0)
+    } else {
+        a
+    };
     let two_h = g.op2(SgNodeKind::Multiply, 2.0, h);
     let two_h_sin_n = g.op2(SgNodeKind::Multiply, two_h, sin_n);
     let two_h_n = g.op2(SgNodeKind::Subtract, two_h, n_ang);
@@ -351,15 +379,21 @@ fn gtao_graph() -> ShaderGraph {
     let world = g.op2(SgNodeKind::WorldFromDepth, uv, depth);
     let d1 = g.n(SgNodeKind::Dot);
     g.port(world, 0, d1, 0);
-    let basis_a = g.n(SgNodeKind::ConstantColor { value: [0.9873, 0.1618, 0.5492] });
+    let basis_a = g.n(SgNodeKind::ConstantColor {
+        value: [0.9873, 0.1618, 0.5492],
+    });
     g.port(basis_a, 0, d1, 1);
     let d2 = g.n(SgNodeKind::Dot);
     g.port(world, 0, d2, 0);
-    let basis_b = g.n(SgNodeKind::ConstantColor { value: [0.3998, 0.8341, 0.2743] });
+    let basis_b = g.n(SgNodeKind::ConstantColor {
+        value: [0.3998, 0.8341, 0.2743],
+    });
     g.port(basis_b, 0, d2, 1);
     let noise_xy = g.op2(SgNodeKind::CombineVec2, d1, d2);
     let noise = g.op1(SgNodeKind::Hash12, noise_xy);
-    let radius = g.n(SgNodeKind::ParamScalar { name: "radius".into() });
+    let radius = g.n(SgNodeKind::ParamScalar {
+        name: "radius".into(),
+    });
     let effect_radius = g.op2(SgNodeKind::Multiply, radius, 1.457);
     let falloff_range = g.op2(SgNodeKind::Multiply, effect_radius, 0.615);
     let falloff_from = g.op2(SgNodeKind::Subtract, effect_radius, falloff_range);
@@ -370,7 +404,9 @@ fn gtao_graph() -> ShaderGraph {
     let pw_max = g.op2(SgNodeKind::Max, pixel_world, 0.00001);
     let ss_radius = g.op2(SgNodeKind::Divide, effect_radius, pw_max);
     let dims_m1 = g.op2(SgNodeKind::Subtract, dims, 1.0);
-    let strength = g.n(SgNodeKind::ParamScalar { name: "strength".into() });
+    let strength = g.n(SgNodeKind::ParamScalar {
+        name: "strength".into(),
+    });
 
     let s = Shared {
         dims,
@@ -423,11 +459,13 @@ fn gtao_graph() -> ShaderGraph {
                 name: "radius".into(),
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
+                range: None,
             },
             SgParam {
                 name: "strength".into(),
                 default: SgParamValue::Scalar(4.0),
                 is_static: false,
+                range: None,
             },
         ],
     )
@@ -443,7 +481,9 @@ fn gtao_denoise(name: &str, beta_default: f32) -> ShaderGraph {
     let center_v = g.op1(SgNodeKind::ChainLoad, pix);
     let center_r = g.n(SgNodeKind::SplitVec4);
     g.port(center_v, 0, center_r, 0);
-    let beta = g.n(SgNodeKind::ParamScalar { name: "beta".into() });
+    let beta = g.n(SgNodeKind::ParamScalar {
+        name: "beta".into(),
+    });
 
     let offsets: [(f32, f32); 8] = [
         (-1.0, -1.0),
@@ -472,7 +512,11 @@ fn gtao_denoise(name: &str, beta_default: f32) -> ShaderGraph {
         let dz_norm = g.op2(SgNodeKind::Divide, dz_rel, 0.025);
         let edge_raw = g.op2(SgNodeKind::Subtract, 1.25, dz_norm);
         let edge = g.clamp01(edge_raw);
-        let diag = g.c(if dx != 0.0 && dy != 0.0 { 0.5 * 0.85 } else { 1.0 });
+        let diag = g.c(if dx != 0.0 && dy != 0.0 {
+            0.5 * 0.85
+        } else {
+            1.0
+        });
         let w = g.op2(SgNodeKind::Multiply, diag, edge);
         let wao = g.op2(SgNodeKind::Multiply, w, ao_r);
         sum = Some(match sum {
@@ -498,6 +542,7 @@ fn gtao_denoise(name: &str, beta_default: f32) -> ShaderGraph {
             name: "beta".into(),
             default: SgParamValue::Scalar(beta_default),
             is_static: false,
+            range: None,
         }],
     )
 }
@@ -511,7 +556,10 @@ fn main() {
             "gtao_denoise_a.gsg",
             gtao_denoise("GTAO денойз (промежуточный, beta/5)", 1.2 / 5.0),
         ),
-        ("gtao_denoise_b.gsg", gtao_denoise("GTAO денойз (финальный)", 1.2)),
+        (
+            "gtao_denoise_b.gsg",
+            gtao_denoise("GTAO денойз (финальный)", 1.2),
+        ),
     ];
     for (name, graph) in &demos {
         let text = graph.to_gsg_string().expect("сериализация");
