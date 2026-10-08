@@ -4546,7 +4546,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             structs: Vec::new(),
         };
         assert!(is_free_surface(&graph));
-        let (template, _) = crate::shader_graph::template_for(SgKind::Surface);
+        let (template, _) =
+            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
         let src = free_source_surface(&graph, template).expect("сборка surface-материала");
         // Тело в блоке: дефолты пинов + достроенные n_view/shading_model.
         assert!(
@@ -5235,6 +5236,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             to_port: 0,
         });
         let template = crate::shader_graph::template_for(SgKind::Surface)
+            .expect("surface — шаблонный класс")
             .0
             .to_string();
         let src = free_source_surface(&g, &template).unwrap();

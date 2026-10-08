@@ -221,12 +221,19 @@ impl PanelState {
         g
     }
 
-    /// Сгенерированный WGSL + ошибка (кодоген/naga).
+    /// Сгенерированный WGSL + ошибка (кодоген/naga). Без тел функций мира
+    /// (SG24a: free-граф с FunctionCall даст ложную ошибку резолва).
     pub fn generated(&self) -> (String, Option<String>) {
+        self.generated_with(&[])
+    }
+
+    /// То же с телами функций (SG24a): free_source резолвит FunctionCall
+    /// по имени графа — панели нужен список графов .gsf из мира.
+    pub fn generated_with(&self, fns: &[ShaderGraph]) -> (String, Option<String>) {
         let g = self.model();
         // Свободный граф (SG20a): шаблона нет — свой кодоген.
         if g.kind == shader_graph::SgKind::Free {
-            return match graphon_render::shader_graph_universal::free_source(&g, &[]) {
+            return match graphon_render::shader_graph_universal::free_source(&g, fns) {
                 Ok(src) => {
                     let err = shader_graph::validate_wgsl(&src).err();
                     (src, err)
@@ -234,7 +241,21 @@ impl PanelState {
                 Err(reason) => (String::new(), Some(reason)),
             };
         }
-        let (template, _) = shader_graph::template_for(g.kind);
+        // Функция (SG19) сама не рендерится: тело встраивается в вызывающий
+        // граф через FunctionCall (раньше здесь паниковал template_for).
+        if g.kind == shader_graph::SgKind::Function {
+            return (
+                String::new(),
+                Some(
+                    "у функции нет своего WGSL — тело видно в вызывающем графе (узел FunctionCall)"
+                        .into(),
+                ),
+            );
+        }
+        let (template, _) = match shader_graph::template_for(g.kind) {
+            Ok(t) => t,
+            Err(reason) => return (String::new(), Some(reason)),
+        };
         match shader_graph::fragment_source(template, Some(&g)) {
             Ok(src) => {
                 let err = shader_graph::validate_wgsl(&src).err();
@@ -248,8 +269,36 @@ impl PanelState {
     /// инлайнятся литералами — сырой шейдер получает нулевую страницу
     /// sg_params, чтения страницы дали бы нули (и ломают реверс-импорт).
     pub fn export_source(&self) -> (String, Option<String>) {
+        self.export_source_with(&[])
+    }
+
+    /// Экспорт с телами функций (SG24a): свободный граф экспортится своим
+    /// кодогеном `free_source` (константы остаются декларациями —
+    /// реимпорт их подхватывает), у функции своего WGSL нет.
+    pub fn export_source_with(&self, fns: &[ShaderGraph]) -> (String, Option<String>) {
         let g = self.model();
-        let (template, _) = shader_graph::template_for(g.kind);
+        if g.kind == shader_graph::SgKind::Free {
+            return match graphon_render::shader_graph_universal::free_source(&g, fns) {
+                Ok(src) => {
+                    let err = shader_graph::validate_wgsl(&src).err();
+                    (src, err)
+                }
+                Err(reason) => (String::new(), Some(reason)),
+            };
+        }
+        if g.kind == shader_graph::SgKind::Function {
+            return (
+                String::new(),
+                Some(
+                    "функция экспортируется как .gsf (YAML), а не .wgsl — тело встраивается вызовом"
+                        .into(),
+                ),
+            );
+        }
+        let (template, _) = match shader_graph::template_for(g.kind) {
+            Ok(t) => t,
+            Err(reason) => return (String::new(), Some(reason)),
+        };
         match shader_graph::fragment_source_export(template, &g, &shader_graph::NoFnSource) {
             Ok(src) => {
                 let err = shader_graph::validate_wgsl(&src).err();
@@ -262,6 +311,16 @@ impl PanelState {
     /// Записать .gsg на диск (каноническая форма) и обновить мировую копию.
     pub fn save(&self, world: &mut World) -> Result<String, String> {
         let g = self.model();
+        // SG24a: сохраняем только то, что генерируется в валидный WGSL —
+        // битый граф молча записаться не должен (он сломал бы импорт и
+        // рантайм). У функции своего WGSL нет (тело встраивается вызовом).
+        if g.kind != shader_graph::SgKind::Function {
+            let fns = fn_graphs(world);
+            let (_, err) = self.generated_with(&fns);
+            if let Some(e) = err {
+                return Err(format!("сохранение: граф не генерируется — {e}"));
+            }
+        }
         let text = g.to_gsg_string().map_err(|e| e.to_string())?;
         let is_fn = rel_sfx(self.loaded.as_deref()) == "gsf";
         let rel = match self.loaded.as_deref() {
@@ -295,21 +354,57 @@ impl PanelState {
     }
 }
 
+/// Сохранить граф открытой панели (SG24a): диск + мировая копия + сброс
+/// превью материал-шара (SG7d). Общая точка кнопки панели и Ctrl+S —
+/// семантика «Сохранить (Ctrl+S)» в тулбаре панели обязана совпадать с
+/// глобальным хоткеем.
+pub fn save_open_graph(
+    session: &mut EditorSession,
+    previews: &crate::content_browser::PreviewStore,
+    world: &mut World,
+) {
+    match session.shader_panel.save(world) {
+        Ok(saved) => {
+            log::info!("шейдер-граф сохранён: {saved}");
+            session.shader_editing = Some(saved.clone());
+            // Превью материал-шара протухло (SG7d): сняв кэши, тайл
+            // браузера перезапросит кадр со свежим графом.
+            if let Some(uid) = world.shader_uid_of(&saved) {
+                let key = format!("sgpreview:{uid}");
+                session.browser.thumbs.remove(&key);
+                session.browser.pending_previews.remove(&key);
+                previews.lock().unwrap().remove(&key);
+            }
+        }
+        Err(e) => log::warn!("сохранение графа: {e}"),
+    }
+}
+
 /// Расширение rel-пути графа (SG19b): .gsf — функция.
 fn rel_sfx(rel: Option<&str>) -> &str {
     rel.and_then(|r| r.rsplit('.').next()).unwrap_or("")
 }
 
+/// Графы функций мира (SG24a): free_source резолвит FunctionCall по имени
+/// графа — кодогену панели нужны тела всех загруженных .gsf.
+fn fn_graphs(world: &World) -> Vec<ShaderGraph> {
+    world
+        .shader_functions
+        .values()
+        .map(|f| f.graph.clone())
+        .collect()
+}
+
 /// Экспорт сгенерированного WGSL (SG14c): рядом с .gsg появляется
 /// <stem>.wgsl — его можно править текстом и импортировать обратно
 /// («Импорт как граф»). Для несохранённого графа — ошибка.
-fn export_wgsl(panel: &PanelState) -> Result<String, String> {
+fn export_wgsl(panel: &PanelState, fns: &[ShaderGraph]) -> Result<String, String> {
     let rel = panel
         .loaded
         .as_deref()
         .filter(|r| !r.is_empty())
         .ok_or_else(|| "экспорт: сначала сохрани .gsg (Ctrl+S)".to_string())?;
-    let (src, err) = panel.export_source();
+    let (src, err) = panel.export_source_with(fns);
     if let Some(e) = err {
         return Err(format!("экспорт: граф не генерируется — {e}"));
     }
@@ -955,21 +1050,7 @@ fn show_core(
         }
     }
     if save_requested {
-        match session.shader_panel.save(world) {
-            Ok(saved) => {
-                log::info!("шейдер-граф сохранён: {saved}");
-                session.shader_editing = Some(saved.clone());
-                // Превью материал-шара протухло (SG7d): сняв кэши, тайл
-                // браузера перезапросит кадр со свежим графом.
-                if let Some(uid) = world.shader_uid_of(&saved) {
-                    let key = format!("sgpreview:{uid}");
-                    session.browser.thumbs.remove(&key);
-                    session.browser.pending_previews.remove(&key);
-                    previews.lock().unwrap().remove(&key);
-                }
-            }
-            Err(e) => log::warn!("сохранение графа: {e}"),
-        }
+        save_open_graph(session, previews, world);
     }
     if changed && session.shader_editor_open {
         let after = session
@@ -1317,8 +1398,11 @@ fn instance_body_ui(
         return;
     }
     // WGSL родителя — до мутирующего займа instance (замыкание ScrollArea
-    // читает panel иначе).
-    let wgsl = panel.wgsl_open.then(|| panel.generated());
+    // читает panel иначе); fns — резолв FunctionCall свободного графа.
+    let wgsl = panel.wgsl_open.then(|| {
+        let fns = fn_graphs(world);
+        panel.generated_with(&fns)
+    });
     let Some(inst) = panel.instance.as_mut() else {
         return;
     };
@@ -1498,14 +1582,16 @@ fn body_ui(
             .on_hover_text("Сохранить сгенерированный WGSL рядом с .gsg (SG14: цикл граф ↔ код)")
             .clicked()
         {
-            match export_wgsl(panel) {
+            let fns = fn_graphs(world);
+            match export_wgsl(panel, &fns) {
                 Ok(rel) => log::info!("экспорт: {rel}"),
                 Err(e) => log::warn!("{e}"),
             }
         }
     });
     if panel.wgsl_open {
-        let (src, err) = panel.generated();
+        let fns = fn_graphs(world);
+        let (src, err) = panel.generated_with(&fns);
         egui::ScrollArea::vertical()
             .max_height(180.0)
             .show(ui, |ui| {
@@ -2355,6 +2441,65 @@ mod smoke_layout {
         let text2 = m.to_gsg_string().unwrap();
         let back = ShaderGraph::from_gsg_str(&text2).unwrap();
         assert_eq!(back.nodes.len(), m.nodes.len());
+        // SG24a: WGSL-операции над функцией — понятная ошибка, не паника
+        // template_for (своего WGSL у функции нет: тело встраивается
+        // вызывающим графом через FunctionCall).
+        let (fn_src, fn_err) = session.shader_panel.generated();
+        assert!(fn_src.is_empty());
+        assert!(fn_err.is_some(), "ожидалась ошибка «у функции нет WGSL»");
+        let (ex_src, ex_err) = session.shader_panel.export_source();
+        assert!(ex_src.is_empty());
+        assert!(ex_err.is_some(), "экспорт функции в .wgsl — ошибка");
+    }
+
+    /// SG24a: «Экспорт в .wgsl» свободного графа больше не паникует —
+    /// источник собирает free_source, он валиден и реимпортируется
+    /// обратно в free-граф (круг .wgsl ↔ граф замкнут).
+    #[test]
+    fn sg24a_free_export_roundtrip() {
+        let src_in = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let t = in.uv.x * 2.0;
+    return vec4f(t, in.uv.y, 0.0, 1.0);
+}
+"#;
+        let (g, fns) = graphon_render::shader_graph_universal::wgsl_to_free_graph(
+            src_in,
+            "free_exp",
+        )
+        .expect("импорт free");
+        let mut panel = PanelState::default();
+        panel.load_from(g, "shader_graphs/free_exp.gsg");
+        let (src, err) = panel.export_source_with(&fns);
+        assert!(err.is_none(), "{err:?}");
+        assert!(src.contains("@fragment") && src.contains("fn fs_free"), "{src}");
+        graphon_render::shader_graph::validate_wgsl(&src).expect("экспорт валиден");
+        // Реимпорт экспорта — тот же класс, круг замкнут.
+        let (g2, _) = graphon_render::shader_graph_universal::wgsl_to_free_graph(
+            &src,
+            "free_exp",
+        )
+        .expect("реимпорт экспорта");
+        assert_eq!(g2.kind, SgKind::Free);
+    }
+
+    /// SG24a: «Сохранить» не пишет граф, который не генерируется в валидный
+    /// WGSL — до записи возвращается Err с причиной.
+    #[test]
+    fn sg24a_save_refuses_broken_graph() {
+        // Поверхность без выходной ноды — кодоген даст OutputCount.
+        let g = ShaderGraph::code_shell(SgKind::Surface);
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "shader_graphs/sg24a_broken.gsg");
+        let mut world = crate::world::World::new();
+        let res = session.shader_panel.save(&mut world);
+        let err = res.expect_err("битый граф не сохраняется");
+        assert!(err.contains("не генерируется"), "{err}");
     }
 
     /// SG22i: material-core (.gmat) — шапка с шейдером, «Открыть граф»,

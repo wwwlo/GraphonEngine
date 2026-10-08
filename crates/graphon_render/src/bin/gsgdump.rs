@@ -349,7 +349,8 @@ fn main() {
     if let Ok(rel) = std::env::var("GRAPHON_SG_WGSL") {
         let text = std::fs::read_to_string(&rel).expect("чтение .gsg");
         let g = ShaderGraph::from_gsg_str(&text).expect("разбор .gsg");
-        let (template, _) = graphon_render::shader_graph::template_for(g.kind);
+        let (template, _) = graphon_render::shader_graph::template_for(g.kind)
+            .expect("шаблонный класс (Free/Functiondump-веткой не поддерживаются)");
         let src = graphon_render::shader_graph::fragment_source(template, Some(&g))
             .expect("кодогенерация");
         println!("{src}");

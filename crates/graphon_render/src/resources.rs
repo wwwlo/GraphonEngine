@@ -7445,7 +7445,8 @@ impl FrameResources {
                     "свободный граф не поверхностный контракт — пассы света/compute материалами не назначаются".into(),
                 );
             }
-            let (template, _) = template_for(SgKind::Surface);
+            let (template, _) =
+                template_for(SgKind::Surface).expect("surface — шаблонный класс");
             let src =
                 match crate::shader_graph_universal::free_source_surface(graph, template) {
                     Ok(s) => s,
@@ -7472,7 +7473,10 @@ impl FrameResources {
                 None => variant,
             };
         }
-        let (template, _) = template_for(graph.kind);
+        let (template, _) = match template_for(graph.kind) {
+            Ok(t) => t,
+            Err(reason) => return Self::error_variant(uid, static_key, reason),
+        };
         let src =
             match shader_graph::fragment_source_with(template, graph, statics, fns, custom) {
                 Ok(s) => s,

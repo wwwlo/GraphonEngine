@@ -667,7 +667,8 @@ mod tests {
         let g = graphon_render::shader_graph::ShaderGraph::new_surface("тест");
         let (tpl, _) = graphon_render::shader_graph::template_for(
             graphon_render::shader_graph::SgKind::Surface,
-        );
+        )
+        .unwrap();
         let src = graphon_render::shader_graph::fragment_source(tpl, Some(&g)).unwrap();
 
         let root = std::env::temp_dir().join(format!("ge_import_wgsl_{}", std::process::id()));

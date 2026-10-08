@@ -70,9 +70,12 @@ pub const COMPUTE_WGSL: &str = include_str!("../../../../shaders/compute_graph.w
 
 /// Шаблон под класс графа: исходник + имена финальных переменных,
 /// которые блок обязан определить (их читает код после маркеров).
-pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
+/// Err — у класса нет шаблона: Function эмиссится только через вызов
+/// (FunctionCall), Free — через `shader_graph_universal::free_source`
+/// (SG24a: ошибка вместо паники — класс приходит из ассета).
+pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static str]), String> {
     match kind {
-        SgKind::Surface => (
+        SgKind::Surface => Ok((
             MESH_WGSL,
             &[
                 "sg_albedo",
@@ -83,21 +86,15 @@ pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
                 // Кастомное освещение (SG12): 0/1/2 → канал gbuffer2.b (×0.5).
                 "sg_shading_model",
             ],
-        ),
-        SgKind::Glass => (GLASS_WGSL, &["sg_glass_color"]),
-        SgKind::Post => (POST_WGSL, &["sg_color"]),
-        SgKind::Compute => (COMPUTE_WGSL, &["sg_color"]),
-        // Функция (SG19) рендерится только через вызов (FunctionCall);
-        // верхнеуровневого шаблона у неё нет.
-        SgKind::Function => {
-            panic!(
-                "template_for(Function): у функции нет своего шаблона — эмиссия через FunctionCall"
-            )
-        }
-        // Свободный граф (SG20a): источник — собственная кодоген-ветка
-        // shader_graph_universal::free_source, шаблон не нужен.
-        SgKind::Free => {
-            panic!("template_for(Free): у свободного графа нет шаблона — эмиссия через free_source")
-        }
+        )),
+        SgKind::Glass => Ok((GLASS_WGSL, &["sg_glass_color"])),
+        SgKind::Post => Ok((POST_WGSL, &["sg_color"])),
+        SgKind::Compute => Ok((COMPUTE_WGSL, &["sg_color"])),
+        SgKind::Function => Err(format!(
+            "{kind:?}: у функции нет своего шаблона — эмиссия через FunctionCall"
+        )),
+        SgKind::Free => Err(format!(
+            "{kind:?}: у свободного графа нет шаблона — эмиссия через free_source"
+        )),
     }
 }

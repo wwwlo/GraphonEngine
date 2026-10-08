@@ -630,7 +630,12 @@ fn surface_block(
     )?;
     // Финальные переменные (под маркерами их читает выход шаблона).
     let out_id = ctx.output_id;
-    let final_names = template_for(graph.kind).1;
+    let final_names = template_for(graph.kind)
+        .map_err(|reason| SgError::NoTemplate {
+            kind: graph.kind,
+            reason,
+        })?
+        .1;
     for (port, name) in ctx.node(out_id).kind.inputs().iter().zip(final_names) {
         let expr = ctx.input_expr(out_id, port)?;
         lines.push(format!("    let {name} = {expr};"));

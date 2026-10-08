@@ -511,7 +511,8 @@ fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
         SgKind::Post,
         SgKind::Compute,
     ] {
-        let (tpl, _) = shader_graph::template_for(kind);
+        let (tpl, _) =
+            shader_graph::template_for(kind).expect("класс из списка шаблонных");
         let tpl = tpl.replace("\r\n", "\n");
         // Vertex-спан шаблона срезается так же, как у источника (SG18b).
         let tpl = strip_vertex_blocks(&tpl);
@@ -1224,7 +1225,10 @@ impl BlockParse {
             }
             i = 1;
         }
-        let (_, final_names) = shader_graph::template_for(kind);
+        let (_, final_names) =
+            shader_graph::template_for(kind).map_err(|reason| SgImportError::Inconsistent {
+                reason,
+            })?;
         let mut final_idx = 0usize;
         let mut in_finals = false;
         while i < lines.len() {
@@ -3312,7 +3316,9 @@ fn verify(
     src: &str,
     fns: &dyn shader_graph::SgFnSource,
 ) -> Result<(), SgImportError> {
-    let (tpl, _) = shader_graph::template_for(kind);
+    let (tpl, _) = shader_graph::template_for(kind).map_err(|reason| {
+        SgImportError::Inconsistent { reason }
+    })?;
     // Регенерация экспортным путём (SG17a): импорт работает с кодом
     // «Экспорт в .wgsl», где константы-слоты инлайнятся литералами.
     let regenerated = shader_graph::fragment_source_export(tpl, g, fns).map_err(|e| {
@@ -4162,7 +4168,7 @@ mod tests {
         for fg in &fns {
             map.insert((0u64, format!("fn:{}", fg.name)), fg.clone());
         }
-        let (tpl, _) = crate::shader_graph::template_for(g.kind);
+        let (tpl, _) = crate::shader_graph::template_for(g.kind).unwrap();
         let src_out = crate::shader_graph::fragment_source_with(
             tpl,
             &g,
@@ -4320,7 +4326,7 @@ mod tests {
             }) {
                 continue;
             }
-            let (tpl, _) = shader_graph::template_for(g.kind);
+            let (tpl, _) = shader_graph::template_for(g.kind).unwrap();
             let src = fragment_source_export(tpl, &g, &repo_fn_map()).unwrap();
             let imported = match wgsl_to_graph(&src) {
                 Ok(g) => g,
@@ -4393,7 +4399,7 @@ mod tests {
             entry_args: Vec::new(),
             structs: Vec::new(),
         };
-        let (tpl, _) = shader_graph::template_for(SgKind::Post);
+        let (tpl, _) = shader_graph::template_for(SgKind::Post).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         let imported = match wgsl_to_graph(&src) {
             Ok(g) => g,
@@ -4460,7 +4466,7 @@ mod tests {
             entry_args: Vec::new(),
             structs: Vec::new(),
         };
-        let (tpl, _) = shader_graph::template_for(SgKind::Compute);
+        let (tpl, _) = shader_graph::template_for(SgKind::Compute).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         let imported = match wgsl_to_graph(&src) {
             Ok(g) => g,
@@ -4504,7 +4510,7 @@ mod tests {
     /// с номером строки блока.
     #[test]
     fn alien_line_is_unsupported_with_line_number() {
-        let (tpl, _) = shader_graph::template_for(SgKind::Post);
+        let (tpl, _) = shader_graph::template_for(SgKind::Post).unwrap();
         let block = "    // Шейдер-граф «x»: 1 нод, 0 связей (сгенерировано).
     let sg_color = if (x > 0.5) { a } else { b };
 ";
@@ -4550,7 +4556,7 @@ mod tests {
         out.defaults.insert("custom_lighting".into(), "2.0".into());
         g.nodes.push(out);
 
-        let (tpl, _) = crate::shader_graph::template_for(g.kind);
+        let (tpl, _) = crate::shader_graph::template_for(g.kind).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         assert!(src.contains("// graphon-default: 1 roughness = 0.75"));
 

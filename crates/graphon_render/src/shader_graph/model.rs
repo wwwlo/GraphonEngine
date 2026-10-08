@@ -1602,6 +1602,10 @@ pub enum SgError {
     /// Функция некорректна (SG19): нет FunctionOutput, параметры внутри
     /// функции, вызов вне surface-корня и т.п.
     BadFunction { node: u64, reason: String },
+    /// У класса графа нет шаблона (SG24a): Function — эмиссия через
+    /// FunctionCall, Free — через `free_source`. Ошибка вместо паники:
+    /// класс приходит из ассета, а не из кода.
+    NoTemplate { kind: SgKind, reason: String },
 }
 
 impl fmt::Display for SgError {
@@ -1672,6 +1676,7 @@ impl fmt::Display for SgError {
             SgError::BadFunction { node, reason } => {
                 write!(f, "узел {node}: функция: {reason}")
             }
+            SgError::NoTemplate { kind, reason } => write!(f, "класс {kind:?}: {reason}"),
         }
     }
 }

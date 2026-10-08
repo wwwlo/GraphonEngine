@@ -513,7 +513,7 @@ use std::collections::{BTreeMap, HashMap};
     /// биндит scene_color/g_depth — только в нём эти ноды валидны.
     #[test]
     fn sg13d_frame_texture_nodes_codegen_validates() {
-        let post = template_for(SgKind::Post).0;
+        let post = template_for(SgKind::Post).unwrap().0;
         let g = ShaderGraph {
             version: SG_VERSION,
             kind: SgKind::Post,
@@ -614,7 +614,7 @@ use std::collections::{BTreeMap, HashMap};
         assert!(src.contains("let sg5_0 = fresnel_schlick(sg_params.data[16].x, sg3_0);"));
         assert!(src.contains("let sg7_0 = world_pos(in.uv, 0.5);"));
 
-        let post_tpl = template_for(SgKind::Post).0;
+        let post_tpl = template_for(SgKind::Post).unwrap().0;
         let post = ShaderGraph {
             version: SG_VERSION,
             kind: SgKind::Post,
@@ -3007,7 +3007,7 @@ use std::collections::{BTreeMap, HashMap};
                 "{} не каноничен",
                 path.display()
             );
-            let template = template_for(g.kind).0;
+            let template = template_for(g.kind).unwrap().0;
             // 42a: layout — снапшоты самих repo-графов (каноничность не
             // зависит от layout'а «Мира»).
             let src = fragment_source_with(
@@ -3901,5 +3901,21 @@ use std::collections::{BTreeMap, HashMap};
             for p in 0..n.kind.outputs().len() as u32 {
                 let _ = n.kind.outputs()[p as usize];
             }
+        }
+    }
+
+    /// SG24a: template_for для классов без шаблона — ошибка, не паника
+    /// (класс приходит из ассета: Free/Function в .gsg — легальный ввод).
+    #[test]
+    fn sg24a_template_for_free_function_errs() {
+        assert!(template_for(SgKind::Free).is_err());
+        assert!(template_for(SgKind::Function).is_err());
+        for kind in [
+            SgKind::Surface,
+            SgKind::Glass,
+            SgKind::Post,
+            SgKind::Compute,
+        ] {
+            assert!(template_for(kind).is_ok(), "{kind:?} — шаблонный класс");
         }
     }

@@ -78,7 +78,24 @@ impl App {
                 match physical_key {
                     PhysicalKey::Code(KeyCode::KeyS) => {
                         if let Some(editor) = &mut self.editor {
-                            editor.session.save_scene(&mut self.world);
+                            let s = &mut editor.session;
+                            // SG24a: панель шейдер-графа перехватывает Ctrl+S —
+                            // кнопка в ней подписана «Сохранить (Ctrl+S)», а
+                            // сохранение сцены затирало бы .gsg смысл хоткея.
+                            // Режим .gsm и «новый несохранённый» не перехватывают.
+                            if s.shader_editor_open
+                                && s.shader_editing.is_some()
+                                && s.shader_panel.instance_loaded.is_none()
+                                && s.shader_panel.loaded.as_deref().is_some_and(|r| !r.is_empty())
+                            {
+                                graphon_app::shader_graph_panel::save_open_graph(
+                                    s,
+                                    &editor.previews,
+                                    &mut self.world,
+                                );
+                            } else {
+                                s.save_scene(&mut self.world);
+                            }
                         }
                     }
                     PhysicalKey::Code(KeyCode::KeyO) => {
