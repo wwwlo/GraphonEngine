@@ -1583,18 +1583,22 @@ impl Renderer {
             user_graphs.push(&f.graph);
         }
         user_graphs.extend(snapshot.free_compute.iter().map(|f| &f.graph));
-        self.resources.ensure_sg_user_textures(
+        self.resources.ensure_sg_user_textures(&user_graphs);
+        self.resources.ensure_free_light(
             device,
             queue,
-            &user_graphs,
+            snapshot.free_light.as_ref(),
             &snapshot.textures,
             &snapshot.textures_data,
         );
-        self.resources
-            .ensure_free_light(device, queue, snapshot.free_light.as_ref());
         // Свободные compute-графы (SG21d): стек SG15-стиля.
-        self.resources
-            .ensure_free_compute(device, queue, &snapshot.free_compute);
+        self.resources.ensure_free_compute(
+            device,
+            queue,
+            &snapshot.free_compute,
+            &snapshot.textures,
+            &snapshot.textures_data,
+        );
         let variant_of: HashMap<(u64, u64), usize> = self
             .resources
             .surface_variants

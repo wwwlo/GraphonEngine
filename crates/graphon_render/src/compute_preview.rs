@@ -130,9 +130,6 @@ impl ComputePreview {
         if graph.entry_workgroup[0] == 0 {
             return Err("превью: граф не compute (entry_workgroup не задан)".into());
         }
-        // Пользовательские текстуры — та же заливка, что у свободных пассов.
-        frame.ensure_sg_user_textures(device, queue, &[graph], textures, textures_data);
-
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("compute preview"),
             source: ShaderSource::Wgsl(std::borrow::Cow::Owned(src)),
@@ -157,7 +154,8 @@ impl ComputePreview {
         let chain_view = chain.create_view(&TextureViewDescriptor::default());
         let srgb = blit_target(device);
         let srgb_view = srgb.create_view(&TextureViewDescriptor::default());
-        let bind = bind_group1(device, &group1, &resolved, &chain_view, frame, queue);
+        let bind =
+            bind_group1(device, &group1, &resolved, &chain_view, frame, queue, textures, textures_data);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("compute preview"),
@@ -230,6 +228,7 @@ fn resolve_preview_resources(graph: &ShaderGraph) -> Result<Vec<ResolvedResource
             r.source,
             SgResourceSource::UserTexture
                 | SgResourceSource::UserSampler
+                | SgResourceSource::UserComparisonSampler
                 | SgResourceSource::GraphOwned
                 | SgResourceSource::SgChainOut
         );
@@ -270,8 +269,12 @@ fn bind_group1(
     chain_view: &TextureView,
     frame: &mut FrameResources,
     queue: &Queue,
+    library: &std::sync::Arc<crate::textures::TextureLibrary>,
+    data_library: &std::sync::Arc<crate::textures::TextureLibrary>,
 ) -> BindGroup {
-    let user_white = frame.user_white_view(device, queue);
+    // Пользовательские текстуры (SG24e/П.3a): полная карта по именам
+    // ресурсов — view назначения или заглушка нужной размерности.
+    let user_views = frame.sg_user_views(device, queue, resolved, library, data_library);
     // Буферы создаются до entries: BindingResource заимствует их, а не
     // создаёт внутри замыкания (время жизни до create_bind_group).
     let owned: Vec<(String, Buffer)> = resolved
@@ -297,12 +300,13 @@ fn bind_group1(
                     })
                 }
                 SgResourceSource::UserTexture => BindingResource::TextureView(
-                    frame
-                        .sg_user_texture(&r.resource.texture)
-                        .unwrap_or(&user_white),
+                    user_views.get(&r.resource.name).expect("карта полная"),
                 ),
                 SgResourceSource::UserSampler => {
                     BindingResource::Sampler(&frame.linear_sampler)
+                }
+                SgResourceSource::UserComparisonSampler => {
+                    BindingResource::Sampler(&frame.comparison_sampler)
                 }
                 _ => unreachable!("движковые слоты отсечены resolve_preview_resources"),
             };

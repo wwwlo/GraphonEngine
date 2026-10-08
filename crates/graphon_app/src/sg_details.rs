@@ -187,31 +187,50 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
                 }
             });
             if r.class == shader_graph::SgResourceClass::SampledTexture {
-                ui.horizontal(|ui| {
-                    ui.label("Текстура");
-                    let current = r.texture.clone();
-                    egui::ComboBox::from_id_salt(("sg_res_tex", &r.name))
-                        .selected_text(if current.is_empty() {
-                            "—".to_string()
-                        } else {
-                            current.clone()
-                        })
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(current.is_empty(), "— (заглушка)")
-                                .clicked()
-                            {
-                                r.texture.clear();
-                                *changed = true;
-                            }
-                            for name in &tex_names {
-                                if ui.selectable_label(&current == name, name).clicked() {
-                                    r.texture = name.clone();
+                if r.ty.contains("_array") {
+                    // Массив (П.3a): список слоёв «имя;имя;…» — комбо один
+                    // слой не выражает, назначение вводится текстом.
+                    ui.horizontal(|ui| {
+                        ui.label("Слои (;)");
+                        let mut buf = r.texture.clone();
+                        if egui::TextEdit::singleline(&mut buf)
+                            .hint_text("шум;маска;деталь")
+                            .desired_width(220.0)
+                            .show(ui)
+                            .response
+                            .lost_focus()
+                        {
+                            r.texture = buf.trim().to_string();
+                            *changed = true;
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label("Текстура");
+                        let current = r.texture.clone();
+                        egui::ComboBox::from_id_salt(("sg_res_tex", &r.name))
+                            .selected_text(if current.is_empty() {
+                                "—".to_string()
+                            } else {
+                                current.clone()
+                            })
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(current.is_empty(), "— (заглушка)")
+                                    .clicked()
+                                {
+                                    r.texture.clear();
                                     *changed = true;
                                 }
-                            }
-                        });
-                });
+                                for name in &tex_names {
+                                    if ui.selectable_label(&current == name, name).clicked() {
+                                        r.texture = name.clone();
+                                        *changed = true;
+                                    }
+                                }
+                            });
+                    });
+                }
             }
         }
     }

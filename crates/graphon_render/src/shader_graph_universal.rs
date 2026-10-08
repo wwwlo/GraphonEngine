@@ -1175,37 +1175,40 @@ impl<'a> FreeLower<'a> {
                 clamp_to_edge,
                 ..
             } => {
-                if *clamp_to_edge
-                    || gather.is_some()
-                    || depth_ref.is_some()
-                    || array_index.is_some()
-                {
-                    return Err(self.err(span, "gather/compare/array-сэмплы не выражаются (SG20d)"));
+                // П.3a/b: gather/compare/bias/array — ВЫРАЗИМЫ (отказ снят);
+                // gradient-сэмплы остаются не выражаемыми (нет узла ddx/ddy
+                // у сэмпла). Сборка — в порядке аргументов WGSL.
+                if *clamp_to_edge {
+                    return Err(self.err(span, "clamp_to_edge-сэмплы не выражаются"));
                 }
-                let (name, arity) = match level {
-                    naga::SampleLevel::Auto => ("textureSample", 3usize),
-                    naga::SampleLevel::Zero => ("textureSampleLevel", 4),
-                    naga::SampleLevel::Exact(l) => {
-                        self.lower(*l)?;
-                        ("textureSampleLevel", 4)
-                    }
-                    _ => return Err(self.err(span, "bias/gradient-сэмплы не выражаются")),
-                };
                 let img = self.lower(*image)?;
                 let sam = self.lower(*sampler)?;
                 let uv = self.lower(*coordinate)?;
-                let mut vals = vec![img, sam, uv];
-                if arity == 4 {
-                    let lvl = match level {
-                        naga::SampleLevel::Exact(l) => self.lower(*l)?,
-                        _ => Val::Expr("0.0".into()),
-                    };
-                    vals.push(lvl);
+                let arr = match array_index {
+                    Some(a) => Some(self.lower(*a)?),
+                    None => None,
+                };
+                match level {
+                    naga::SampleLevel::Gradient { .. } => {
+                        return Err(self.err(span, "gradient-сэмплы не выражаются"));
+                    }
+                    _ => {}
                 }
+                let is_depth_image = matches!(
+                    self.ty_of(*image),
+                    TypeInner::Image {
+                        class: naga::ImageClass::Depth { .. },
+                        ..
+                    }
+                );
+                let (name, vals) = self.build_sample_call(
+                    span, img, sam, uv, arr, level, *gather, *depth_ref,
+                    is_depth_image,
+                )?;
                 let id = self.push_node(
                     SgNodeKind::FreeCall {
                         name: name.into(),
-                        args: arity as u32,
+                        args: vals.len() as u32,
                     },
                     &vals,
                 );
@@ -1218,10 +1221,10 @@ impl<'a> FreeLower<'a> {
                 sample,
                 level,
             } => {
-                if array_index.is_some() || sample.is_some() {
-                    return Err(
-                        self.err(span, "array/multisampled textureLoad не выражаются (SG20d)")
-                    );
+                // П.3a: textureLoad(t, coord, array_index, level) — индекс
+                // ПЕРЕД уровнем (порядок WGSL).
+                if sample.is_some() {
+                    return Err(self.err(span, "multisampled textureLoad не выражаются (SG20d)"));
                 }
                 let img = self.lower(*image)?;
                 let coord = self.lower(*coordinate)?;
@@ -1229,12 +1232,17 @@ impl<'a> FreeLower<'a> {
                     Some(l) => self.lower(*l)?,
                     None => Val::Expr("0".into()),
                 };
+                let mut vals = vec![img, coord];
+                if let Some(a) = array_index {
+                    vals.push(self.lower(*a)?);
+                }
+                vals.push(lvl);
                 let id = self.push_node(
                     SgNodeKind::FreeCall {
                         name: "textureLoad".into(),
-                        args: 3,
+                        args: vals.len() as u32,
                     },
-                    &[img, coord, lvl],
+                    &vals,
                 );
                 Ok(Val::Node(id, 0))
             }
@@ -1866,6 +1874,119 @@ impl<'a> FreeLower<'a> {
 
     /// Тип результата текстурного FreeCall-вызова (для векторных конверсий
     /// vecNf(vecNu) над его результатом): по ресурсу-аргументу.
+    /// Сборка сэмпл-вызова (П.3b): имя WGSL-функции и аргументы в её
+    /// порядке (проверено валидатором naga 30). Формы:
+    /// textureSample/Level/Bias (bias ПОСЛЕ координат), textureGather
+    /// (компонента ПЕРВАЯ у цветных), textureSampleCompare[Level] и
+    /// textureGatherCompare (координаты ТРЕТЬИ, depth_ref четвёртый,
+    /// у Level целый LOD пятым).
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
+    fn build_sample_call(
+        &mut self,
+        span: naga::Span,
+        img: Val,
+        sam: Val,
+        uv: Val,
+        arr: Option<Val>,
+        level: &naga::SampleLevel,
+        gather: Option<naga::SwizzleComponent>,
+        depth_ref: Option<naga::Handle<Expression>>,
+        is_depth_image: bool,
+    ) -> Result<(&'static str, Vec<Val>), Unsupported> {
+        // Явный уровень сэмпла (для Level-форм); Bias-выражение отдельно.
+        let exact = |me: &mut Self, l: &naga::SampleLevel| -> Result<Option<Val>, Unsupported> {
+            Ok(match l {
+                naga::SampleLevel::Zero => Some(Val::Expr("0.0".into())),
+                naga::SampleLevel::Exact(e) => Some(me.lower(*e)?),
+                _ => None,
+            })
+        };
+        if let Some(g) = gather {
+            // Компонента gather — не выражение, а перечисление (SwizzleComponent):
+            // индекс 0..3 литералом. Уровня у gather нет (textureGatherLevel
+            // не существует в naga) — поле IR игнорируется.
+            if depth_ref.is_some() {
+                // textureGatherCompare(t, s, coords, depth_ref[, array]) —
+                // порядок naga: координаты ТРЕТЬИ.
+                let dr = self.lower(depth_ref.expect("проверено выше"))?;
+                let mut vals = vec![img, sam, uv, dr];
+                if let Some(a) = arr {
+                    vals.push(a);
+                }
+                return Ok(("textureGatherCompare", vals));
+            }
+            let mut vals = if is_depth_image {
+                vec![img, sam, uv]
+            } else {
+                vec![Val::Expr(format!("{}i", swizzle_component_index(g))), img, sam, uv]
+            };
+            if let Some(a) = arr {
+                vals.push(a);
+            }
+            return Ok(("textureGather", vals));
+        }
+        if let Some(dr) = depth_ref {
+            let dr = self.lower(dr)?;
+            match level {
+                naga::SampleLevel::Auto => {
+                    // textureSampleCompare(t, s, coords, depth_ref[, array]) —
+                    // порядок naga: координаты ТРЕТЬИ, depth_ref четвёртый.
+                    let mut vals = vec![img, sam, uv, dr];
+                    if let Some(a) = arr {
+                        vals.push(a);
+                    }
+                    return Ok(("textureSampleCompare", vals));
+                }
+                lvl => {
+                    // textureSampleCompareLevel = сравнение на уровне 0:
+                    // пятого (уровневого) аргумента НЕТ — naga трактует его
+                    // как offset и валидацию не проходит. Массив тоже вне
+                    // перегрузки naga.
+                    if !matches!(lvl, naga::SampleLevel::Zero) {
+                        return Err(self.err(span, "compareLevel с явным уровнем не выражается"));
+                    }
+                    if arr.is_some() {
+                        return Err(self.err(
+                            span,
+                            "textureSampleCompareLevel массива не выражается — используй textureSampleCompare",
+                        ));
+                    }
+                    let vals = vec![img, sam, uv, dr];
+                    return Ok(("textureSampleCompareLevel", vals));
+                }
+            }
+        }
+        match level {
+            naga::SampleLevel::Auto => {
+                let mut vals = vec![img, sam, uv];
+                if let Some(a) = arr {
+                    vals.push(a);
+                }
+                Ok(("textureSample", vals))
+            }
+            naga::SampleLevel::Zero | naga::SampleLevel::Exact(_) => {
+                let l = exact(self, level)?.expect("Zero/Exact дают уровень");
+                let mut vals = vec![img, sam, uv, l];
+                if let Some(a) = arr {
+                    vals.push(a);
+                }
+                Ok(("textureSampleLevel", vals))
+            }
+            naga::SampleLevel::Bias(b) => {
+                let b = self.lower(*b)?;
+                let mut vals = vec![img, sam, uv, b];
+                if let Some(a) = arr {
+                    vals.push(a);
+                }
+                Ok(("textureSampleBias", vals))
+            }
+            naga::SampleLevel::Gradient { .. } => {
+                Err(self.err(span, "gradient-сэмплы не выражаются"))
+            }
+        }
+    }
+
     fn texture_call_ty(&self, h: naga::Handle<Expression>) -> Option<TypeInner> {
         let (name, arg0) = match &self.func.expressions[h] {
             // FreeCall не виден в IR — смотрим узлы, созданные из ЭТОГО
@@ -3894,6 +4015,16 @@ fn emit_node_lines(
     Ok(lines)
 }
 
+/// Индекс компоненты gather (П.3b): X/Y/Z/W → 0..3.
+fn swizzle_component_index(c: naga::SwizzleComponent) -> i32 {
+    match c {
+        naga::SwizzleComponent::X => 0,
+        naga::SwizzleComponent::Y => 1,
+        naga::SwizzleComponent::Z => 2,
+        naga::SwizzleComponent::W => 3,
+    }
+}
+
 /// Стейтменты блока без Emit-диапазонов (SG24d: паттерны Kill/Switch).
 fn strip_emits(block: &naga::Block) -> Vec<naga::Statement> {
     block
@@ -5254,6 +5385,127 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         );
         assert!(src.contains("let sg2_0 = in.uv;"), "{src}");
         crate::shader_graph::validate_wgsl(&src).expect("материал с вершиной валиден naga");
+    }
+
+    /// П.3a: сэмпл и загрузка texture_2d_array лоузерятся в FreeCall
+    /// (textureSample ×4, textureLoad ×4 — индекс перед уровнем);
+    /// регенерация валидна naga.
+    #[test]
+    fn p3a_texture_array_samples_import() {
+        let src = r#"
+#import "common.wgsl"
+
+@group(1) @binding(0) var noise_arr: texture_2d_array<f32>;
+@group(1) @binding(1) var linear_sampler: sampler;
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let s = textureSample(noise_arr, linear_sampler, in.uv, 2);
+    let l = textureLoad(noise_arr, vec2i(in.uv * 32.0), 1, 0);
+    return s + l;
+}
+"#;
+        let (g, _) = wgsl_to_free_graph(src, "array_sample").expect("импорт массива");
+        let calls: Vec<(String, u32)> = g
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::FreeCall { name, args } => Some((name.clone(), *args)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            calls.contains(&("textureSample".into(), 4)),
+            "сэмпл массива ×4: {calls:?}"
+        );
+        assert!(
+            calls.contains(&("textureLoad".into(), 4)),
+            "textureLoad массива ×4: {calls:?}"
+        );
+    }
+
+    /// П.3b: gather (компонента первая, индекс массива последним), bias
+    /// (bias после координат) и compare (depth_ref третьим) — FreeCall с
+    /// формами WGSL; comparison-сэмплер — пользовательский слот.
+    #[test]
+    fn p3b_gather_bias_compare_import() {
+        let src = r#"
+#import "common.wgsl"
+
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var linear_sampler: sampler;
+@group(1) @binding(2) var depth: texture_depth_2d;
+@group(1) @binding(3) var cmp_sampler: sampler_comparison;
+@group(1) @binding(4) var tex_arr: texture_2d_array<f32>;
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let g = textureGather(0i, tex, linear_sampler, in.uv);
+    let ga = textureGather(1i, tex_arr, linear_sampler, in.uv, 2i);
+    let b = textureSampleBias(tex, linear_sampler, in.uv, 0.5);
+    let c = textureSampleCompare(depth, cmp_sampler, in.uv, 0.5);
+    let cl = textureSampleCompareLevel(depth, cmp_sampler, in.uv, 0.5, 0i);
+    return vec4f(g.x + ga.x + b.w + c + cl, g.y, g.z, 1.0);
+}
+"#;
+        let (g, _) = wgsl_to_free_graph(src, "gbc").expect("импорт gather/bias/compare");
+        let calls: Vec<(String, u32)> = g
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::FreeCall { name, args } => Some((name.clone(), *args)),
+                _ => None,
+            })
+            .collect();
+        for (name, arity) in [
+            ("textureGather", 4),
+            ("textureGather", 5), // с индексом слоя
+            ("textureSampleBias", 4),
+            ("textureSampleCompare", 4),
+            // textureSampleCompareLevel в naga без уровня — 4 аргумента.
+            ("textureSampleCompareLevel", 4),
+        ] {
+            assert!(
+                calls.contains(&(name.into(), arity)),
+                "{name}×{arity}: {calls:?}"
+            );
+        }
+
+        // comparison-сэмплер резолвится в пользовательский слот.
+        let cmp = g
+            .resources
+            .iter()
+            .find(|r| r.name == "cmp_sampler")
+            .expect("ресурс");
+        assert_eq!(cmp.class, crate::shader_graph::SgResourceClass::ComparisonSampler);
+    }
+
+    /// П.3b: comparison-сэмплер реестра — UserComparisonSampler; мусорный
+    /// тип по-прежнему отказ.
+    #[test]
+    fn p3b_user_comparison_sampler_resolves() {
+        use crate::shader_graph::{SgResource, SgResourceClass};
+        let r = SgResource {
+            name: "my_cmp".into(),
+            class: SgResourceClass::ComparisonSampler,
+            ty: "sampler_comparison".into(),
+            group: 1,
+            binding: 0,
+            min_size: 0,
+            values: Vec::new(),
+            texture: String::new(),
+        };
+        let resolved = crate::sg_runtime::resolve_resources(std::slice::from_ref(&r))
+            .expect("comparison — user-слот");
+        assert_eq!(
+            resolved[0].source,
+            crate::sg_runtime::SgResourceSource::UserComparisonSampler
+        );
+        let bad = SgResource {
+            ty: "sampler".into(),
+            ..r.clone()
+        };
+        assert!(crate::sg_runtime::resolve_resources(std::slice::from_ref(&bad)).is_err());
     }
 
     /// Хвост SG24f: .wgsl с ОБЕИМИ стадиями — @vertex лоузерится в регион

@@ -1366,10 +1366,15 @@ pub struct FrameResources {
     /// пока ресурс свободного графа не получил назначение. Ленивая —
     /// нужен queue (FrameResources::new его не получает).
     sg_user_white: Option<TextureView>,
-    /// Пользовательские текстуры свободных графов (хвост SG24e): имя
-    /// назначения (поле `texture` ресурса) → (поколение слоя, текстура,
-    /// view). Отдельные texture_2d — слой атласа в чужой texture_2d
-    /// не подставить; поколение следит за реимпортом слоя на месте.
+    /// Белая 1×1 заглушка-МАССИВ (П.3a) для пользовательских слотов,
+    /// объявленных texture_2d_array: 2D-заглушка в D2Array-биндинг не
+    /// встанет. Ленивая — как sg_user_white.
+    sg_user_white_array: Option<TextureView>,
+    /// Пользовательские текстуры свободных графов (хвост SG24e): ключ —
+    /// назначение (поле `texture`; для массивов — список «имя;имя;…») →
+    /// (поколение, текстура, view). Отдельные текстуры — слой атласа
+    /// в чужой texture_2d/texture_2d_array не подставить; поколение
+    /// (сумма поколений слоёв) следит за реимпортом на месте.
     sg_user_textures: HashMap<String, (u64, Texture, TextureView)>,
 
     pub rt: RenderTargets,
@@ -1980,6 +1985,7 @@ impl FrameResources {
             linear_sampler,
             comparison_sampler,
             sg_user_white: None,
+            sg_user_white_array: None,
             sg_user_textures: HashMap::new(),
             rt,
             groups,
@@ -6920,6 +6926,8 @@ impl FrameResources {
         device: &Device,
         queue: &Queue,
         free: Option<&crate::snapshot::FreeGraphSnapshot>,
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
     ) {
         let Some(free) = free else {
             self.sg_free_light = None;
@@ -7064,8 +7072,9 @@ impl FrameResources {
             self.sg_free_light = None;
             return;
         }
-        // Пользовательские текстуры (SG24e): заглушка создаётся лениво.
-        let user_white = self.user_white_view(device, queue);
+        // Пользовательские текстуры (SG24e/П.3a): полная карта по именам
+        // ресурсов (загрузка назначения по требованию, заглушки — внутри).
+        let user_views = self.sg_user_views(device, queue, &resolved, library, data_library);
         // Бинд-группы 1 по паритету (shadow_vis — история shadow TAA).
         let groups = std::array::from_fn(|i| {
             let hist = if i == 0 {
@@ -7097,8 +7106,7 @@ impl FrameResources {
                             &self.point_shadow_atlas_view,
                             &self.linear_sampler,
                             &self.comparison_sampler,
-                            &user_white,
-                            self.sg_user_texture(&r.resource.texture),
+                            user_views.get(&r.resource.name).expect("карта полная"),
                         ),
                     };
                     BindGroupEntry {
@@ -7156,6 +7164,8 @@ impl FrameResources {
         device: &Device,
         queue: &Queue,
         free: &[crate::snapshot::FreeGraphSnapshot],
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
     ) {
         // Быстрый путь: состав и код стека не менялись.
         if self.sg_free_compute.len() == free.len()
@@ -7262,8 +7272,8 @@ impl FrameResources {
                 log::error!("free compute[{i}]: пайплайн не собрался: {e}");
                 return;
             }
-            // Пользовательские текстуры (SG24e): заглушка создаётся лениво.
-            let user_white = self.user_white_view(device, queue);
+            // Пользовательские текстуры (SG24e/П.3a): карта по именам.
+            let user_views = self.sg_user_views(device, queue, &resolved, library, data_library);
             let group1 = {
                 let entries: Vec<BindGroupEntry> = resolved
                     .iter()
@@ -7296,8 +7306,7 @@ impl FrameResources {
                                 &self.point_shadow_atlas_view,
                                 &self.linear_sampler,
                                 &self.comparison_sampler,
-                                &user_white,
-                                self.sg_user_texture(&r.resource.texture),
+                                user_views.get(&r.resource.name).expect("карта полная"),
                             ),
                         };
                         BindGroupEntry {
@@ -7422,80 +7431,13 @@ impl FrameResources {
         needed
     }
 
-    /// Подмена заглушки пользовательских текстур (хвост SG24e): для каждого
-    /// назначения — отдельная texture_2d из библиотек текстур снапшота
-    /// (слой атласа в чужой texture_2d не подставить). Цветная библиотека —
-    /// sRGB-формат (декод на сэмпле), data — линейный; смена поколения слоя
-    /// (реимпорт) перезаливает текстуру, имя пропало из библиотеки или из
-    /// назначения — слот удаляется и биндится заглушка.
-    pub fn ensure_sg_user_textures(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        graphs: &[&ShaderGraph],
-        library: &crate::textures::TextureLibrary,
-        data_library: &crate::textures::TextureLibrary,
-    ) {
+    /// Выселение устаревших пользовательских текстур (хвост SG24e): слоты,
+    /// чьё назначение пропало из всех свободных графов кадра, удаляются
+    /// (загрузка по требованию — в sg_user_views). Смена назначения при
+    /// этом держит оба слота ровно до следующего кадра.
+    pub fn ensure_sg_user_textures(&mut self, graphs: &[&ShaderGraph]) {
         let needed = Self::user_texture_names(graphs);
         self.sg_user_textures.retain(|name, _| needed.contains(name));
-        for name in needed {
-            // Цветная библиотека — основной источник пикера; data — фолбэк.
-            let found = library
-                .id_of(&name)
-                .map(|i| (library.asset(i as usize), library.generation(i as usize), true))
-                .or_else(|| {
-                    data_library
-                        .id_of(&name)
-                        .map(|i| (data_library.asset(i as usize), data_library.generation(i as usize), false))
-                });
-            let Some((asset, gen, srgb)) = found else { continue };
-            if self
-                .sg_user_textures
-                .get(&name)
-                .is_some_and(|(g, _, _)| *g == gen)
-            {
-                continue;
-            }
-            let tex = device.create_texture(&TextureDescriptor {
-                label: Some(&format!("sg user texture {name}")),
-                size: Extent3d {
-                    width: crate::textures::TEXTURE_SIZE,
-                    height: crate::textures::TEXTURE_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: if srgb {
-                    TextureFormat::Rgba8UnormSrgb
-                } else {
-                    TextureFormat::Rgba8Unorm
-                },
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &asset.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(crate::textures::TEXTURE_SIZE * 4),
-                    rows_per_image: None,
-                },
-                Extent3d {
-                    width: crate::textures::TEXTURE_SIZE,
-                    height: crate::textures::TEXTURE_SIZE,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let view = tex.create_view(&TextureViewDescriptor::default());
-            self.sg_user_textures.insert(name, (gen, tex, view));
-        }
     }
 
     /// View пользовательской текстуры по назначению ресурса; None —
@@ -7504,9 +7446,140 @@ impl FrameResources {
         self.sg_user_textures.get(name).map(|(_, _, v)| v)
     }
 
-    /// Фактический bindable движкового ресурса для бинд-группы 1.
-    /// Буферные источники (frame/огни/кластеры) сюда не попадают — они
-    /// в движковой frame-группе 0.
+    /// Полная карта пользовательских текстур по ИМЕНИ ресурса: для каждого
+    /// SampledTexture — view назначения или заглушка нужной размерности
+    /// (2D / массив, П.3a). Вызывается до построения бинд-группы; загрузка
+    /// по требованию, выселение — ensure_sg_user_textures.
+    pub(crate) fn sg_user_views(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        resolved: &[crate::sg_runtime::ResolvedResource],
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
+    ) -> HashMap<String, TextureView> {
+        let mut out = HashMap::new();
+        for r in resolved
+            .iter()
+            .filter(|r| r.resource.class == crate::shader_graph::SgResourceClass::SampledTexture)
+        {
+            if out.contains_key(&r.resource.name) {
+                continue;
+            }
+            let view = self.user_texture_view(device, queue, &r.resource, library, data_library);
+            out.insert(r.resource.name.clone(), view);
+        }
+        out
+    }
+
+    /// View пользовательской текстуры ресурса: назначение «имя» — 2D из
+    /// библиотеки, «имя;имя;…» — слои texture_2d_array; слоя нет в
+    /// библиотеке — белая заглушка нужной размерности (ассет может
+    /// доимпортироваться в следующих кадрах — кэш не заполняется).
+    fn user_texture_view(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        r: &crate::shader_graph::SgResource,
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
+    ) -> TextureView {
+        let layers: Vec<String> = r
+            .texture
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let is_array = r.ty.contains("_array") || layers.len() > 1;
+        let stub = |me: &mut Self| {
+            if is_array {
+                me.user_white_array_view(device, queue)
+            } else {
+                me.user_white_view(device, queue)
+            }
+        };
+        if layers.is_empty() {
+            return stub(self);
+        }
+        // Слои: цветная библиотека — основной источник пикера, data —
+        // фолбэк. Хоть одного нет — заглушка.
+        let mut found = Vec::new();
+        for name in &layers {
+            let px = library
+                .id_of(name)
+                .map(|i| (library.asset(i as usize).rgba.clone(), library.generation(i as usize), true))
+                .or_else(|| {
+                    data_library
+                        .id_of(name)
+                        .map(|i| (data_library.asset(i as usize).rgba.clone(), data_library.generation(i as usize), false))
+                });
+            let Some(px) = px else { return stub(self) };
+            found.push(px);
+        }
+        let gen: u64 = found.iter().map(|(_, g, _)| g).sum();
+        if let Some((g, _, view)) = self.sg_user_textures.get(&r.texture) {
+            if *g == gen {
+                return view.clone();
+            }
+        }
+        let srgb = found[0].2;
+        let (tex, view) = if is_array {
+            upload_user_array(device, queue, &found, srgb)
+        } else {
+            upload_user_2d(device, queue, &found[0].0, srgb)
+        };
+        self.sg_user_textures
+            .insert(r.texture.clone(), (gen, tex, view.clone()));
+        view
+    }
+
+    /// Ленивая белая 1×1 заглушка-массив (один слой) для D2Array-слотов.
+    pub(crate) fn user_white_array_view(&mut self, device: &Device, queue: &Queue) -> TextureView {
+        if let Some(v) = self.sg_user_white_array.as_ref() {
+            return v.clone();
+        }
+        let tex = device.create_texture(&TextureDescriptor {
+            label: Some("sg user white array"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = tex.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        self.sg_user_white_array = Some(view.clone());
+        view
+    }
+
     /// Ленивая белая 1×1 заглушка пользовательских текстур (SG24e):
     /// создание требует queue, которого FrameResources::new не получает.
     pub(crate) fn user_white_view(&mut self, device: &Device, queue: &Queue) -> TextureView {
@@ -7559,8 +7632,7 @@ impl FrameResources {
         point_atlas: &'a TextureView,
         linear: &'a Sampler,
         point_cmp: &'a Sampler,
-        user_white: &'a TextureView,
-        user_tex: Option<&'a TextureView>,
+        user_tex: &'a TextureView,
     ) -> BindingResource<'a> {
         use crate::sg_runtime::{RtView, SgResourceSource as S};
         match src {
@@ -7574,10 +7646,11 @@ impl FrameResources {
             S::RtView(RtView::SsaoTex) => BindingResource::TextureView(&rt.ssao),
             S::LinearSampler => BindingResource::Sampler(linear),
             S::PointComparisonSampler => BindingResource::Sampler(point_cmp),
-            // Пользовательские (SG24e): сэмплер — линейный пасса, текстура —
-            // назначение из библиотеки, без него — белая заглушка.
+            // Пользовательские (SG24e/П.3a): сэмплер — линейный пасса,
+            // текстура — карта sg_user_views (назначение или заглушка).
             S::UserSampler => BindingResource::Sampler(linear),
-            S::UserTexture => BindingResource::TextureView(user_tex.unwrap_or(user_white)),
+            S::UserComparisonSampler => BindingResource::Sampler(point_cmp),
+            S::UserTexture => BindingResource::TextureView(user_tex),
             S::FrameUniform | S::PointLights | S::LightClusters => {
                 unreachable!("буферные слоты живут в группе 0")
             }
@@ -8565,6 +8638,99 @@ impl FrameResources {
     pub fn rcas_group(&self) -> &BindGroup {
         &self.groups.rcas
     }
+}
+
+/// Загрузка пользовательской 2D-текстуры из библиотеки (хвост SG24e):
+/// 512² RGBA, формат по источнику (цветная — sRGB с декодом на сэмпле).
+fn upload_user_2d(
+    device: &Device,
+    queue: &Queue,
+    rgba: &[u8],
+    srgb: bool,
+) -> (Texture, TextureView) {
+    let size = crate::textures::TEXTURE_SIZE;
+    let tex = device.create_texture(&TextureDescriptor {
+        label: Some("sg user texture"),
+        size: Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: if srgb {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        },
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size * 4),
+            rows_per_image: None,
+        },
+        Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+    );
+    let view = tex.create_view(&TextureViewDescriptor::default());
+    (tex, view)
+}
+
+/// Загрузка пользовательского массива (П.3a): «имя;имя;…» → слои одной
+/// texture_2d_array (стороны слоёв в библиотеке одинаковы — 512²).
+fn upload_user_array(
+    device: &Device,
+    queue: &Queue,
+    layers: &[(Vec<u8>, u64, bool)],
+    srgb: bool,
+) -> (Texture, TextureView) {
+    let size = crate::textures::TEXTURE_SIZE;
+    let tex = device.create_texture(&TextureDescriptor {
+        label: Some("sg user texture array"),
+        size: Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: layers.len() as u32,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: if srgb {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        },
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (i, (rgba, _, _)) in layers.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: None,
+            },
+            Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        );
+    }
+    let view = tex.create_view(&TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    (tex, view)
 }
 
 #[cfg(test)]

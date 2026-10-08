@@ -139,6 +139,9 @@ pub enum SgResourceSource {
     /// Пользовательский сэмплер (SG24e): чужого имени в реестре нет — пасс
     /// биндит свой линейный сэмплер.
     UserSampler,
+    /// Пользовательский comparison-сэмплер (П.3b): пасс биндит движковый
+    /// comparison_sampler (тот же, что у точечных теней).
+    UserComparisonSampler,
     /// Пользовательская читаемая текстура (SG24e): назначение — поле
     /// `texture` ресурса (имя библиотеки текстур); без назначения пасс
     /// биндит белую 1×1 заглушку — граф запускается, «нет в реестре»
@@ -175,6 +178,7 @@ impl SgResourceSource {
                 SgResourceClass::Uniform
             }
             SgResourceSource::UserSampler => SgResourceClass::Sampler,
+            SgResourceSource::UserComparisonSampler => SgResourceClass::ComparisonSampler,
             SgResourceSource::UserTexture => SgResourceClass::SampledTexture,
             SgResourceSource::LightClusters => SgResourceClass::StorageRead,
             SgResourceSource::RtView(v) => v.class(),
@@ -200,6 +204,7 @@ impl SgResourceSource {
             // Пользовательские: тип сверяется выше явно (сэмплер/текстура
             // движка имеют фиксированную форму), из общей сверки исключены.
             SgResourceSource::UserSampler => "sampler",
+            SgResourceSource::UserComparisonSampler => "sampler_comparison",
             SgResourceSource::UserTexture => "",
         }
     }
@@ -325,10 +330,24 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
                 }
                 SgResourceSource::UserSampler
             }
-            None if r.class == SgResourceClass::SampledTexture => {
-                if canonical_ty(&r.ty) != "texture_2d<f32>" {
+            None if r.class == SgResourceClass::ComparisonSampler => {
+                // П.3b: compare-сэмплы (textureSampleCompare) под движковый
+                // comparison_sampler.
+                if canonical_ty(&r.ty) != "sampler_comparison" {
                     return Err(format!(
-                        "ресурс {:?}: пользовательская текстура — движок подставляет только texture_2d<f32> (512² из библиотеки), заявлен {}",
+                        "ресурс {:?}: пользовательский comparison-сэмплер — заявлен {}",
+                        r.name, r.ty
+                    ));
+                }
+                SgResourceSource::UserComparisonSampler
+            }
+            None if r.class == SgResourceClass::SampledTexture => {
+                // П.3a: пользовательские массивы тоже подставляемы — мост
+                // льёт слои из библиотек по списку «имя;имя;…».
+                let ty = canonical_ty(&r.ty);
+                if ty != "texture_2d<f32>" && ty != "texture_2d_array<f32>" {
+                    return Err(format!(
+                        "ресурс {:?}: пользовательская текстура — движок подставляет только texture_2d<f32> и texture_2d_array<f32> (из библиотеки), заявлен {}",
                         r.name, r.ty
                     ));
                 }
@@ -365,7 +384,9 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
         if src.buffer_capacity().is_none()
             && !matches!(
                 src,
-                SgResourceSource::UserTexture | SgResourceSource::UserSampler
+                SgResourceSource::UserTexture
+                    | SgResourceSource::UserSampler
+                    | SgResourceSource::UserComparisonSampler
             )
             && canonical_ty(src.ty()) != canonical_ty(&r.ty)
         {
