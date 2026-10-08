@@ -1,0 +1,194 @@
+version: 2
+kind: surface
+name: example_water_surface
+consts:
+- name: WATER_DEEP
+  value:
+  - 0.04
+  - 0.12
+  - 0.18
+- name: WATER_SHALLOW
+  value:
+  - 0.12
+  - 0.38
+  - 0.42
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 40.0
+  kind: time
+- id: 2
+  pos:
+  - 40.0
+  - 160.0
+  kind: normalize
+  defaults:
+    x: in.normal
+- id: 3
+  pos:
+  - 40.0
+  - 280.0
+  kind: function-call
+  name: value_noise
+  uid: 4971567977942538003
+  path: shader_graphs/functions/value_noise.gsf
+  args:
+  - name: p
+    ty: vec2f
+    default: ''
+  rets:
+  - name: out
+    ty: f32
+    default: ''
+  defaults:
+    p: ((in.world.xz * vec2f(6.0, 6.0)) + vec2f((sg1_0 * 0.3), ((0.0 - sg1_0) * 0.2)))
+- id: 4
+  pos:
+  - 240.0
+  - 40.0
+  kind: lerp
+  defaults:
+    t: (0.35 + (0.5 * sg3_0))
+- id: 5
+  pos:
+  - 40.0
+  - 400.0
+  kind: material-layer
+- id: 6
+  pos:
+  - 240.0
+  - 160.0
+  kind: sample-texture-layer
+- id: 7
+  pos:
+  - 440.0
+  - 40.0
+  kind: lerp
+  defaults:
+    b: (sg4_0 * sg6_0.rgb)
+    t: select(0.0, 0.5, (sg5_0 > 0))
+- id: 8
+  pos:
+  - 40.0
+  - 520.0
+  kind: normalize
+  defaults:
+    x: (frame.camera_pos.xyz - in.world)
+- id: 9
+  pos:
+  - 240.0
+  - 280.0
+  kind: power
+  defaults:
+    base: (1.0 - sg11_0)
+- id: 10
+  pos:
+  - 240.0
+  - 400.0
+  kind: dot
+- id: 11
+  pos:
+  - 440.0
+  - 160.0
+  kind: max
+- id: 12
+  pos:
+  - 240.0
+  - 520.0
+  kind: multiply
+  defaults:
+    a: (sky_radiance(sg13_0, 0.0) * sg9_0)
+- id: 13
+  pos:
+  - 240.0
+  - 640.0
+  kind: reflect
+  defaults:
+    a: (0.0 - sg8_0)
+- id: 14
+  pos:
+  - 640.0
+  - 40.0
+  kind: surface-output
+  defaults:
+    roughness: (0.08 + (0.2 * sg3_0))
+- id: 15
+  pos:
+  - 40.0
+  - 640.0
+  kind: named-const
+  name: WATER_DEEP
+  ty: vec3
+- id: 16
+  pos:
+  - 40.0
+  - 760.0
+  kind: named-const
+  name: WATER_SHALLOW
+  ty: vec3
+- id: 17
+  pos:
+  - 40.0
+  - 880.0
+  kind: constant-scalar
+  value: 3.0
+- id: 18
+  pos:
+  - 40.0
+  - 1000.0
+  kind: constant-scalar
+  value: 0.6
+edges:
+- from_node: 15
+  from_port: 0
+  to_node: 4
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 4
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 6
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 17
+  from_port: 0
+  to_node: 9
+  to_port: 1
+- from_node: 2
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 10
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 18
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 2
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 7
+  from_port: 0
+  to_node: 14
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 14
+  to_port: 3
+- from_node: 2
+  from_port: 0
+  to_node: 14
+  to_port: 4

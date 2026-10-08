@@ -1,0 +1,171 @@
+version: 2
+kind: function
+name: value_noise
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 40.0
+  kind: function-input
+  name: p
+  ty: vec2f
+  default: ''
+- id: 1000000
+  pos:
+  - 240.0
+  - 40.0
+  kind: floor
+- id: 1000001
+  pos:
+  - 240.0
+  - 160.0
+  kind: fract
+- id: 1000002
+  pos:
+  - 40.0
+  - 160.0
+  kind: multiply
+  defaults:
+    a: (sg1000001_0 * sg1000001_0)
+    b: (vec2f(3.0) - (2.0 * sg1000001_0))
+- id: 1000003
+  pos:
+  - 440.0
+  - 40.0
+  kind: function-call
+  name: hash21
+  uid: 0
+  path: fn:hash21
+  args:
+  - name: p
+    ty: vec2f
+    default: ''
+  rets:
+  - name: out
+    ty: f32
+    default: ''
+- id: 1000004
+  pos:
+  - 40.0
+  - 280.0
+  kind: function-call
+  name: hash21
+  uid: 0
+  path: fn:hash21
+  args:
+  - name: p
+    ty: vec2f
+    default: ''
+  rets:
+  - name: out
+    ty: f32
+    default: ''
+  defaults:
+    p: (sg1000000_0 + vec2f(1.0, 0.0))
+- id: 1000005
+  pos:
+  - 40.0
+  - 400.0
+  kind: function-call
+  name: hash21
+  uid: 0
+  path: fn:hash21
+  args:
+  - name: p
+    ty: vec2f
+    default: ''
+  rets:
+  - name: out
+    ty: f32
+    default: ''
+  defaults:
+    p: (sg1000000_0 + vec2f(0.0, 1.0))
+- id: 1000006
+  pos:
+  - 40.0
+  - 520.0
+  kind: function-call
+  name: hash21
+  uid: 0
+  path: fn:hash21
+  args:
+  - name: p
+    ty: vec2f
+    default: ''
+  rets:
+  - name: out
+    ty: f32
+    default: ''
+  defaults:
+    p: (sg1000000_0 + vec2f(1.0, 1.0))
+- id: 1000007
+  pos:
+  - 640.0
+  - 40.0
+  kind: lerp
+  defaults:
+    t: sg1000002_0.x
+- id: 1000008
+  pos:
+  - 240.0
+  - 280.0
+  kind: lerp
+  defaults:
+    t: sg1000002_0.x
+- id: 1000009
+  pos:
+  - 840.0
+  - 40.0
+  kind: lerp
+  defaults:
+    t: sg1000002_0.y
+- id: 1000010
+  pos:
+  - 1040.0
+  - 40.0
+  kind: function-output
+  outputs:
+  - name: out
+    ty: f32
+    default: ''
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 1000000
+  to_port: 0
+- from_node: 1
+  from_port: 0
+  to_node: 1000001
+  to_port: 0
+- from_node: 1000000
+  from_port: 0
+  to_node: 1000003
+  to_port: 0
+- from_node: 1000003
+  from_port: 0
+  to_node: 1000007
+  to_port: 0
+- from_node: 1000004
+  from_port: 0
+  to_node: 1000007
+  to_port: 1
+- from_node: 1000005
+  from_port: 0
+  to_node: 1000008
+  to_port: 0
+- from_node: 1000006
+  from_port: 0
+  to_node: 1000008
+  to_port: 1
+- from_node: 1000007
+  from_port: 0
+  to_node: 1000009
+  to_port: 0
+- from_node: 1000008
+  from_port: 0
+  to_node: 1000009
+  to_port: 1
+- from_node: 1000009
+  from_port: 0
+  to_node: 1000010
+  to_port: 0

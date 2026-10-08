@@ -1,0 +1,121 @@
+version: 2
+kind: function
+name: hash21
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 40.0
+  kind: function-input
+  name: p
+  ty: vec2f
+  default: ''
+- id: 1000000
+  pos:
+  - 440.0
+  - 40.0
+  kind: cast
+  ty: vec2i
+- id: 1000001
+  pos:
+  - 240.0
+  - 40.0
+  kind: floor
+- id: 1000002
+  pos:
+  - 40.0
+  - 160.0
+  kind: add
+  defaults:
+    a: (sg1000000_0.x * 374761393)
+    b: (sg1000000_0.y * 668265263)
+- id: 1000003
+  pos:
+  - 640.0
+  - 40.0
+  kind: multiply
+  defaults:
+    b: '1274126177'
+- id: 1000004
+  pos:
+  - 240.0
+  - 160.0
+  kind: shift-right
+  defaults:
+    b: '13'
+- id: 1000005
+  pos:
+  - 440.0
+  - 160.0
+  kind: bit-xor
+- id: 1000006
+  pos:
+  - 840.0
+  - 40.0
+  kind: shift-right
+  defaults:
+    b: '16'
+- id: 1000007
+  pos:
+  - 1040.0
+  - 40.0
+  kind: bit-xor
+- id: 1000008
+  pos:
+  - 1240.0
+  - 40.0
+  kind: bit-and
+  defaults:
+    b: '0x7fffffff'
+- id: 1000009
+  pos:
+  - 40.0
+  - 280.0
+  kind: function-output
+  outputs:
+  - name: out
+    ty: f32
+    default: ''
+  defaults:
+    out: (f32(sg1000008_0) / f32(0x7fffffff))
+edges:
+- from_node: 1000001
+  from_port: 0
+  to_node: 1000000
+  to_port: 0
+- from_node: 1
+  from_port: 0
+  to_node: 1000001
+  to_port: 0
+- from_node: 1000005
+  from_port: 0
+  to_node: 1000003
+  to_port: 0
+- from_node: 1000002
+  from_port: 0
+  to_node: 1000004
+  to_port: 0
+- from_node: 1000002
+  from_port: 0
+  to_node: 1000005
+  to_port: 0
+- from_node: 1000004
+  from_port: 0
+  to_node: 1000005
+  to_port: 1
+- from_node: 1000003
+  from_port: 0
+  to_node: 1000006
+  to_port: 0
+- from_node: 1000003
+  from_port: 0
+  to_node: 1000007
+  to_port: 0
+- from_node: 1000006
+  from_port: 0
+  to_node: 1000007
+  to_port: 1
+- from_node: 1000007
+  from_port: 0
+  to_node: 1000008
+  to_port: 0

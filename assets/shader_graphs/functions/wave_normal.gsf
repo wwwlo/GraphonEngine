@@ -1,0 +1,85 @@
+version: 2
+kind: function
+name: wave_normal
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 40.0
+  kind: function-input
+  name: p
+  ty: vec2f
+  default: ''
+- id: 2
+  pos:
+  - 40.0
+  - 160.0
+  kind: function-input
+  name: t
+  ty: f32
+  default: ''
+- id: 1000000
+  pos:
+  - 40.0
+  - 280.0
+  kind: add
+  defaults:
+    a: ((0.60 * 1.7) * sg1000001_0)
+    b: (((0.45 * 2.1) * 0.6) * sg1000002_0)
+- id: 1000001
+  pos:
+  - 40.0
+  - 400.0
+  kind: cos
+  defaults:
+    x: ((p.x * 1.7) + (t * 1.3))
+- id: 1000002
+  pos:
+  - 40.0
+  - 520.0
+  kind: cos
+  defaults:
+    x: ((((p.x * 0.6) + (p.y * 1.1)) * 2.1) - (t * 1.7))
+- id: 1000003
+  pos:
+  - 40.0
+  - 640.0
+  kind: add
+  defaults:
+    a: (((0.45 * 2.1) * 1.1) * sg1000004_0)
+    b: ((0.30 * 3.1) * sg1000005_0)
+- id: 1000004
+  pos:
+  - 40.0
+  - 760.0
+  kind: cos
+  defaults:
+    x: ((((p.x * 0.6) + (p.y * 1.1)) * 2.1) - (t * 1.7))
+- id: 1000005
+  pos:
+  - 40.0
+  - 880.0
+  kind: cos
+  defaults:
+    x: ((p.y * 3.1) + (t * 2.2))
+- id: 1000006
+  pos:
+  - 40.0
+  - 1000.0
+  kind: normalize
+  defaults:
+    x: vec3f(((0.0 - sg1000000_0) * 0.05), 1.0, ((0.0 - sg1000003_0) * 0.05))
+- id: 1000007
+  pos:
+  - 240.0
+  - 40.0
+  kind: function-output
+  outputs:
+  - name: out
+    ty: vec3f
+    default: ''
+edges:
+- from_node: 1000006
+  from_port: 0
+  to_node: 1000007
+  to_port: 0

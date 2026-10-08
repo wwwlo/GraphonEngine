@@ -1,0 +1,164 @@
+version: 2
+kind: surface
+name: example_triplanar_surface
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 40.0
+  kind: normalize
+  defaults:
+    x: in.normal
+- id: 2
+  pos:
+  - 40.0
+  - 160.0
+  kind: material-layer
+- id: 3
+  pos:
+  - 440.0
+  - 40.0
+  kind: multiply
+  defaults:
+    a: object.albedo.rgb
+- id: 4
+  pos:
+  - 240.0
+  - 40.0
+  kind: function-call
+  name: triplanar
+  uid: 10138664776611961930
+  path: shader_graphs/functions/triplanar.gsf
+  args:
+  - name: world_pos
+    ty: vec3f
+    default: ''
+  - name: n
+    ty: vec3f
+    default: ''
+  - name: layer
+    ty: i32
+    default: ''
+  rets:
+  - name: out
+    ty: vec3f
+    default: ''
+  defaults:
+    world_pos: in.world
+- id: 5
+  pos:
+  - 640.0
+  - 40.0
+  kind: power
+- id: 6
+  pos:
+  - 40.0
+  - 280.0
+  kind: abs
+  defaults:
+    x: sg1_0.y
+- id: 7
+  pos:
+  - 40.0
+  - 400.0
+  kind: abs
+  defaults:
+    x: sg1_0.x
+- id: 8
+  pos:
+  - 40.0
+  - 520.0
+  kind: abs
+  defaults:
+    x: sg1_0.z
+- id: 9
+  pos:
+  - 240.0
+  - 160.0
+  kind: max
+- id: 10
+  pos:
+  - 440.0
+  - 160.0
+  kind: max
+- id: 11
+  pos:
+  - 840.0
+  - 40.0
+  kind: lerp
+- id: 12
+  pos:
+  - 1040.0
+  - 40.0
+  kind: surface-output
+  defaults:
+    emissive: (sg3_0 * object.params.z)
+- id: 13
+  pos:
+  - 40.0
+  - 640.0
+  kind: constant-scalar
+  value: 0.65
+- id: 14
+  pos:
+  - 40.0
+  - 760.0
+  kind: constant-scalar
+  value: 0.35
+edges:
+- from_node: 4
+  from_port: 0
+  to_node: 3
+  to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 4
+  to_port: 1
+- from_node: 2
+  from_port: 0
+  to_node: 4
+  to_port: 2
+- from_node: 10
+  from_port: 0
+  to_node: 5
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 9
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 9
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 13
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 11
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 11
+  to_port: 2
+- from_node: 3
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 12
+  to_port: 4
