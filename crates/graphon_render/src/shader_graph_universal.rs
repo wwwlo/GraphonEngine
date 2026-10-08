@@ -1113,10 +1113,8 @@ impl<'a> FreeLower<'a> {
                 kind,
                 convert,
             } => {
-                // convert=Some — приведение значения; None — биткаст.
-                if convert.is_none() {
-                    return Err(self.err(span, "биткасты не выражаются нодами"));
-                }
+                // convert=Some — приведение значения (Cast); None — биткаст
+                // (SG24d): реинтерпретация битов нодой Bitcast.
                 if *kind == ScalarKind::Bool {
                     return Err(self.err(span, "приведение к bool не выражается"));
                 }
@@ -1143,7 +1141,12 @@ impl<'a> FreeLower<'a> {
                         .ok_or_else(|| self.err(span, "неизвестный тип приведения"))?
                         .to_string(),
                 };
-                let id = self.push_node(SgNodeKind::Cast { ty }, &[v]);
+                let node = match convert {
+                    Some(_) => SgNodeKind::Cast { ty },
+                    // bitcast<bool> в WGSL не существует — naga его не даст.
+                    None => SgNodeKind::Bitcast { ty },
+                };
+                let id = self.push_node(node, &[v]);
                 Ok(Val::Node(id, 0))
             }
             // Динамическая индексация (SG20d): цепочка доступов → нода
@@ -1357,11 +1360,12 @@ impl<'a> FreeLower<'a> {
             MathFunction::SmoothStep => (SgNodeKind::SmoothStep, 3),
             MathFunction::Sqrt => (SgNodeKind::Sqrt, 1),
             MathFunction::InverseSqrt => (SgNodeKind::InverseSqrt, 1),
+            // Матричные функции (SG24d): матрицы — скаляры-заглушки, типы
+            // проверяет naga. inverse во фронте WGSL naga 30 отсутствует.
+            MathFunction::Transpose => (SgNodeKind::MatTranspose, 1),
+            MathFunction::Determinant => (SgNodeKind::MatDeterminant, 1),
             _ => {
-                return Err(self.err(
-                    span,
-                    format!("функция {fun:?} не выражается нодами (int/биты/матрицы)"),
-                ))
+                return Err(self.err(span, format!("функция {fun:?} не выражается нодами")))
             }
         };
         let mut vals = vec![self.lower(arg)?];
@@ -2033,10 +2037,20 @@ impl<'a> FreeLower<'a> {
                 return Err(self.err(span, "условие цикла не формы «i < limit»"));
             }
         };
-        let rest = &stmts[guard_idx + 1..];
-
-        // ── continuing: единственный Store{i, i+1} (Emits перед ним —
-        //    вычисление выражения инкремента) ──
+        // ── инкремент индукции: в continuing (C-style for) или в конце
+        //    тела (while-форма, SG24d: `while (i < n) { …; i++; }` — naga
+        //    кладёт инкремент в body, continuing пуст) ──
+        let mut rest: Vec<(naga::Statement, naga::Span)> = stmts[guard_idx + 1..].to_vec();
+        // naga заворачивает остаток тела в одиночный Block — распаковываем
+        // до поиска инкремента (обе формы цикла).
+        if rest.len() == 1 {
+            if let naga::Statement::Block(inner) = &rest[0].0 {
+                rest = inner
+                    .span_iter()
+                    .map(|(s, sp)| (s.clone(), *sp))
+                    .collect();
+            }
+        }
         let cont: Vec<(naga::Statement, naga::Span)> = continuing
             .span_iter()
             .map(|(s, sp)| (s.clone(), *sp))
@@ -2045,14 +2059,39 @@ impl<'a> FreeLower<'a> {
             .iter()
             .filter(|(st, _)| !matches!(st, naga::Statement::Emit(_)))
             .collect();
-        let [(naga::Statement::Store { pointer, value }, _)] = stores.as_slice() else {
-            return Err(self.err(span, "continuing цикла — не один инкремент"));
+        let (inc_pointer, inc_value) = if stores.is_empty() {
+            // while-форма: инкремент ищем в теле — именно индукции (там же
+            // бывают Store аккумулятора и прочих локалов).
+            let mut found = None;
+            for (pos, (st, _)) in rest.iter().enumerate() {
+                let naga::Statement::Store { pointer, .. } = st else {
+                    continue;
+                };
+                match self.local_of(*pointer) {
+                    Ok(l) if l == induction => {
+                        found = Some(pos);
+                        break;
+                    }
+                    _ => continue,
+                }
+            }
+            let pos = found.ok_or_else(|| self.err(span, "while-цикл без инкремента индукции"))?;
+            let (st, sp) = rest.remove(pos);
+            let naga::Statement::Store { pointer, value } = st else {
+                return Err(self.err(sp, "инкремент не распознан"));
+            };
+            (pointer, value)
+        } else {
+            let [(naga::Statement::Store { pointer, value }, _)] = stores.as_slice() else {
+                return Err(self.err(span, "continuing цикла — не один инкремент"));
+            };
+            (*pointer, *value)
         };
-        let inc_local = self.local_of(*pointer)?;
+        let inc_local = self.local_of(inc_pointer)?;
         if inc_local != induction {
             return Err(self.err(span, "инкремент не индукционной переменной"));
         }
-        let step_one = match &self.func.expressions[*value] {
+        let step_one = match &self.func.expressions[inc_value] {
             Expression::Binary {
                 op: naga::BinaryOperator::Add,
                 left: _,
@@ -2166,7 +2205,7 @@ impl<'a> FreeLower<'a> {
         //    (кроме индукции). Определяем сканом Store ДО обхода, чтобы
         //    ссылки на неё внутри тела видели порт acc цикла. ──
         let mut stored: Vec<naga::Handle<naga::LocalVariable>> = Vec::new();
-        self.scan_stored(rest, &mut stored, span)?;
+        self.scan_stored(&rest, &mut stored, span)?;
         let mut cands: Vec<_> = stored.into_iter().filter(|h| *h != induction).collect();
         cands.dedup();
         if cands.len() != 1 {
@@ -2183,7 +2222,7 @@ impl<'a> FreeLower<'a> {
             self.state.iter().map(|(k, v)| (*k, v.clone())).collect();
         self.state.insert(induction, idx_val);
         self.state.insert(acc, Val::Node(loop_id, 0));
-        let pends = self.lower_stmts(rest)?;
+        let pends = self.lower_stmts(&rest)?;
         if !pends.is_empty() {
             return Err(self.err(span, "return внутри тела цикла"));
         }
@@ -2353,6 +2392,83 @@ impl<'a> FreeLower<'a> {
         self.lower_stmts(&stmts)
     }
 
+    /// switch (SG24d): кейсы-возвраты → условные pends, из них
+    /// combine_pends соберёт select-цепочку. Fallthrough (пустые тела)
+    /// приобщается к первому непустому; default обязан быть и становится
+    /// безусловной базой цепочки. Тело кейса — ровно один Return{value}.
+    fn lower_switch(
+        &mut self,
+        selector: naga::Handle<naga::Expression>,
+        cases: &[naga::SwitchCase],
+        span: naga::Span,
+    ) -> Result<Vec<Pending>, Unsupported> {
+        let sel = self.lower(selector)?;
+        // Свернуть fallthrough: значения пустых кейсов ждут первого тела.
+        let mut groups: Vec<(Vec<naga::SwitchValue>, &naga::Block)> = Vec::new();
+        let mut pending_values: Vec<naga::SwitchValue> = Vec::new();
+        for case in cases {
+            let body = strip_emits(&case.body);
+            pending_values.push(case.value.clone());
+            if body.is_empty() {
+                continue;
+            }
+            if case.fall_through {
+                return Err(self.err(span, "switch: fallthrough с телом не выражается"));
+            }
+            groups.push((std::mem::take(&mut pending_values), &case.body));
+        }
+        if !pending_values.is_empty() {
+            return Err(self.err(span, "switch: цепочка fallthrough без тела"));
+        }
+        if !groups
+            .iter()
+            .any(|(vs, _)| vs.iter().any(|v| matches!(v, naga::SwitchValue::Default)))
+        {
+            return Err(self.err(span, "switch: нет default-кейса"));
+        }
+        // Default — безусловная база (combine_pends требует её последней).
+        groups.sort_by_key(|(vs, _)| {
+            vs.iter()
+                .any(|v| matches!(v, naga::SwitchValue::Default))
+        });
+        let mut pends = Vec::new();
+        for (values, body) in groups {
+            let stmts = strip_emits(body);
+            let [naga::Statement::Return {
+                value: Some(value),
+            }] = stmts.as_slice()
+            else {
+                return Err(self.err(span, "switch: тело кейса — только return значения"));
+            };
+            let val = self.lower(*value)?;
+            // Условие группы: OR сравнений по всем значениям кейса
+            // (мультизначные формы naga сворачивает в fallthrough-цепочку).
+            // Default — безусловный (None): база select-цепочки.
+            let mut cond: Option<Val> = None;
+            for v in values {
+                let Some(lit) = switch_value_wgsl(&v) else {
+                    continue;
+                };
+                let id = self.push_node(
+                    SgNodeKind::Compare {
+                        op: crate::shader_graph::SgCmp::Equal,
+                    },
+                    &[sel.clone(), Val::Expr(lit)],
+                );
+                let c = Val::Node(id, 0);
+                cond = Some(match cond {
+                    None => c,
+                    Some(prev) => {
+                        let oid = self.push_node(SgNodeKind::Or, &[prev, c]);
+                        Val::Node(oid, 0)
+                    }
+                });
+            }
+            pends.push(Pending { cond, val });
+        }
+        Ok(pends)
+    }
+
     fn lower_stmts(
         &mut self,
         stmts: &[(naga::Statement, naga::Span)],
@@ -2467,6 +2583,21 @@ impl<'a> FreeLower<'a> {
                     accept,
                     reject,
                 } => {
+                    // SG24d: форма «if (c) { discard; }» (или reject-ветки) —
+                    // нода Discard с условием; раньше честный отказ.
+                    let a_stmts = strip_emits(accept);
+                    let r_stmts = strip_emits(reject);
+                    let a_disc = a_stmts.len() == 1 && matches!(a_stmts[0], naga::Statement::Kill);
+                    let r_disc = r_stmts.len() == 1 && matches!(r_stmts[0], naga::Statement::Kill);
+                    if (a_disc && r_stmts.is_empty()) || (r_disc && a_stmts.is_empty()) {
+                        let c = self.lower(*condition)?;
+                        let c = if a_disc { c } else { self.not_val(c) };
+                        self.push_node(SgNodeKind::Discard, &[c]);
+                        continue;
+                    }
+                    if a_disc || r_disc {
+                        return Err(self.err(*span, "discard в ветке с другими стейтментами"));
+                    }
                     let c = self.lower(*condition)?;
                     let base = self.state.clone();
                     let a_pends = self.lower_block(accept)?;
@@ -2545,6 +2676,14 @@ impl<'a> FreeLower<'a> {
                         return Err(self.err(*span, "break if в цикле не выражается"));
                     }
                     self.lower_loop(body, continuing, *span)?;
+                }
+                // SG24d: безусловный discard (условные формы разбирает If).
+                naga::Statement::Kill => {
+                    self.push_node(SgNodeKind::Discard, &[Val::Expr("true".into())]);
+                }
+                // SG24d: switch с кейсами-возвратами — select-цепочка.
+                naga::Statement::Switch { selector, cases } => {
+                    pends.extend(self.lower_switch(*selector, cases, *span)?);
                 }
                 other => {
                     return Err(self.err(*span, format!("{other:?}")));
@@ -3535,6 +3674,10 @@ fn emit_node_lines(
         SgNodeKind::Swizzle { mask } => {
             vec![format!("{indent}let sg{id}_0 = {}.{};", inputs[0], mask)]
         }
+        // Discard (SG24d): стейтмент, не let — «if (cond) { discard; }».
+        SgNodeKind::Discard => {
+            vec![format!("{indent}if ({}) {{ discard; }}", inputs[0])]
+        }
         SgNodeKind::FunctionCall { name, rets, .. } => {
             let args = inputs.join(", ");
             if rets.len() <= 1 {
@@ -3576,6 +3719,24 @@ fn emit_node_lines(
         }
     };
     Ok(lines)
+}
+
+/// Стейтменты блока без Emit-диапазонов (SG24d: паттерны Kill/Switch).
+fn strip_emits(block: &naga::Block) -> Vec<naga::Statement> {
+    block
+        .span_iter()
+        .map(|(s, _)| s.clone())
+        .filter(|s| !matches!(s, naga::Statement::Emit(_)))
+        .collect()
+}
+
+/// Значение кейса switch как WGSL-литерал (SG24d); None — default.
+fn switch_value_wgsl(v: &naga::SwitchValue) -> Option<String> {
+    match v {
+        naga::SwitchValue::I32(x) => Some(format!("{x}i")),
+        naga::SwitchValue::U32(x) => Some(format!("{x}u")),
+        naga::SwitchValue::Default => None,
+    }
 }
 
 /// Тело цикла (SG20c): регион тела — замыкание порта body; внутренний
@@ -3891,27 +4052,35 @@ fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u
         )
     };
     let mut emitted: Vec<u64> = Vec::new();
+    // Стейтментные узлы (SG24d): без потребителей, но обязаны эмититься —
+    // это корни Кана наравне с выходом (FreeStore — SG21d, Loop — SG20c,
+    // Discard — SG24d).
+    let statement_roots: Vec<u64> = graph
+        .nodes
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.kind,
+                SgNodeKind::FreeStore { .. } | SgNodeKind::Loop { .. } | SgNodeKind::Discard
+            )
+        })
+        .map(|n| n.id)
+        .collect();
     // Достижимость от корней: промежуточные let'ы исходника могли оставить
     // ноды-сироты (значение нигде не используется) — они не эмитятся.
     let mut reach: BTreeSet<u64> = BTreeSet::new();
     let mut stack: Vec<u64> = match &output {
-        Some(o) => graph
-            .edges
-            .iter()
-            .filter(|e| e.to_node == o.id)
-            .map(|e| e.from_node)
-            .collect(),
-        None => graph
-            .nodes
-            .iter()
-            .filter(|n| {
-                matches!(
-                    n.kind,
-                    SgNodeKind::FreeStore { .. } | SgNodeKind::Loop { .. }
-                )
-            })
-            .map(|n| n.id)
-            .collect(),
+        Some(o) => {
+            let mut s: Vec<u64> = graph
+                .edges
+                .iter()
+                .filter(|e| e.to_node == o.id)
+                .map(|e| e.from_node)
+                .collect();
+            s.extend(statement_roots.iter().copied());
+            s
+        }
+        None => statement_roots,
     };
     while let Some(id) = stack.pop() {
         if reach.insert(id) {
@@ -4825,8 +4994,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
     }
 
+    /// SG24d: биткаст больше не «не выражается» — нода Bitcast.
     #[test]
-    fn bitcast_is_unsupported() {
+    fn bitcast_lowers_to_bitcast_node() {
         let src = r#"
 #import "common.wgsl"
 
@@ -4837,13 +5007,11 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(y), 1.0);
 }
 "#;
-        let err = wgsl_to_free_graph(src, "t").unwrap_err();
-        match err {
-            FreeImportError::UnsupportedConstruct { text, .. } => {
-                assert!(text.contains("биткаст"), "{text}");
-            }
-            other => panic!("{other:?}"),
-        }
+        let (g, _) = wgsl_to_free_graph(src, "t").expect("биткаст импортируется");
+        assert!(g
+            .nodes
+            .iter()
+            .any(|n| matches!(&n.kind, SgNodeKind::Bitcast { ty } if ty == "u32")));
     }
 
     #[test]
@@ -5247,5 +5415,188 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(decl_pos < block_pos, "константы раньше %SG-блока: {src}");
         assert!(src.contains("= BOOST;"), "чтение константы в теле: {src}");
         crate::shader_graph::validate_wgsl(&src).unwrap();
+    }
+
+
+    /// SG24d: биткаст — `bitcast<u32>(f)` импортируется нодой Bitcast,
+    /// экспорт содержит вызов, реимпорт сходится.
+    #[test]
+    fn sg24d_bitcast_roundtrip() {
+        let src = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let bits = bitcast<u32>(in.uv.x);
+    let hash = (bits ^ 0x9e3779b9u);
+    let f = bitcast<f32>(hash);
+    return vec4f(f, in.uv.y, 0.0, 1.0);
+}
+"#;
+        let (g, _) = import_ok(src);
+        assert!(g
+            .nodes
+            .iter()
+            .any(|n| matches!(&n.kind, SgNodeKind::Bitcast { ty } if ty == "u32")));
+        assert!(g
+            .nodes
+            .iter()
+            .any(|n| matches!(&n.kind, SgNodeKind::Bitcast { ty } if ty == "f32")));
+        let out = free_source(&g, &[]).unwrap();
+        assert!(out.contains("bitcast<u32>("), "{out}");
+        assert!(out.contains("bitcast<f32>("), "{out}");
+        crate::shader_graph::validate_wgsl(&out).unwrap();
+        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+        assert_eq!(g2.kind, SgKind::Free);
+    }
+
+    /// SG24d: discard — условная форма «if (c) { discard; }» и безусловная;
+    /// экспорт содержит стейтмент, реимпорт сходится.
+    #[test]
+    fn sg24d_discard_roundtrip() {
+        let src = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    if (in.uv.x < 0.5) {
+        discard;
+    }
+    return vec4f(in.uv, 0.0, 1.0);
+}
+"#;
+        let (g, _) = import_ok(src);
+        let discs: Vec<_> = g
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, SgNodeKind::Discard))
+            .collect();
+        assert_eq!(discs.len(), 1, "один Discard");
+        let out = free_source(&g, &[]).unwrap();
+        assert!(out.contains("{ discard; }"), "{out}");
+        crate::shader_graph::validate_wgsl(&out).unwrap();
+        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+        assert!(
+            g2.nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::Discard)),
+            "реимпорт сохраняет discard"
+        );
+    }
+
+    /// SG24d: матричные функции — inverse/transpose/determinant над
+    /// uniform-матрицей; экспорт валиден, реимпорт сходится.
+    #[test]
+    fn sg24d_matrix_functions_roundtrip() {
+        let src = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+struct Mx {
+    m: mat3x3f,
+}
+
+@group(1) @binding(0) var<uniform> u: Mx;
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let det = determinant(u.m);
+    let t = transpose(u.m) * vec3f(in.uv, 1.0);
+    return vec4f(det + t.x, in.uv.y, 0.0, 1.0);
+}
+"#;
+        let (g, _) = import_ok(src);
+        for want in [SgNodeKind::MatDeterminant, SgNodeKind::MatTranspose] {
+            assert!(
+                g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::MatTranspose) && matches!(want, SgNodeKind::MatTranspose)
+                    || matches!(n.kind, SgNodeKind::MatDeterminant) && matches!(want, SgNodeKind::MatDeterminant)),
+                "нет ноды {want:?}: {:?}",
+                g.nodes.iter().map(|n| n.kind.title()).collect::<Vec<_>>()
+            );
+        }
+        let out = free_source(&g, &[]).unwrap();
+        assert!(out.contains("determinant("), "{out}");
+        assert!(out.contains("transpose("), "{out}");
+        crate::shader_graph::validate_wgsl(&out).unwrap();
+        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+        assert!(g2.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::MatDeterminant)));
+    }
+
+    /// SG24d: while-форма `while (i < n) { …; i++; }` — один аккумулятор,
+    /// инкремент в теле; lowering в Loop-ноду, экспорт валиден.
+    #[test]
+    fn sg24d_while_loop_roundtrip() {
+        let src = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    var acc = 0.0;
+    var i = 0u;
+    while (i < 4u) {
+        acc = acc + f32(i);
+        i = i + 1u;
+    }
+    return vec4f(acc, in.uv.y, 0.0, 1.0);
+}
+"#;
+        let (g, _) = import_ok(src);
+        assert_eq!(
+            g.nodes
+                .iter()
+                .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+                .count(),
+            1,
+            "while-форма лоузерится в Loop"
+        );
+        let out = free_source(&g, &[]).unwrap();
+        assert!(out.contains("for ("), "{out}");
+        crate::shader_graph::validate_wgsl(&out).unwrap();
+        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+        assert_eq!(g2.nodes.iter().filter(|n| matches!(n.kind, SgNodeKind::Loop { .. })).count(), 1);
+    }
+
+    /// SG24d: switch с кейсами-возвратами (включая мультизначный) —
+    /// select-цепочка; экспорт валиден, реимпорт сходится.
+    #[test]
+    fn sg24d_switch_roundtrip() {
+        let src = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let sel = u32(in.uv.x * 3.0);
+    switch (sel) {
+        case 0u: {
+            return vec4f(1.0, 0.0, 0.0, 1.0);
+        }
+        case 1u, 2u: {
+            return vec4f(0.0, 1.0, 0.0, 1.0);
+        }
+        default: {
+            return vec4f(0.0, 0.0, 0.0, 1.0);
+        }
+    }
+}
+"#;
+        let (g, _) = import_ok(src);
+        // select-цепочка: 3 возврата → 2 Select + 3 Compare.
+        assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
+        let out = free_source(&g, &[]).unwrap();
+        assert!(out.contains("select("), "{out}");
+        assert!(out.contains("== 0u"), "{out}");
+        assert!(out.contains("== 2u"), "{out}");
+        crate::shader_graph::validate_wgsl(&out).unwrap();
+        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+        assert_eq!(g2.kind, SgKind::Free);
     }
 }

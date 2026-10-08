@@ -23,6 +23,9 @@ impl SgNodeKind {
         if let SgNodeKind::Cast { ty } = self {
             return Cow::Owned(format!("Каст {ty}"));
         }
+        if let SgNodeKind::Bitcast { ty } = self {
+            return Cow::Owned(format!("Биткаст {ty}"));
+        }
         if let SgNodeKind::FreeCall { name, args } = self {
             return Cow::Owned(format!("ƒ {name}×{args}"));
         }
@@ -178,6 +181,10 @@ impl SgNodeKind {
             // импорта .wgsl — заголовок обязателен, падение UI на подписи
             // недопустимо (незаполненный вид — отладочный Debug).
             SgNodeKind::FreeOutput { .. } => "Свободный (выход)",
+            // SG24d: покрытие языка.
+            SgNodeKind::Discard => "Discard",
+            SgNodeKind::MatTranspose => "transpose (матрица)",
+            SgNodeKind::MatDeterminant => "determinant (матрица)",
             // Незаполненный вид ноды — отладочная подпись, не падение UI.
             other => return Cow::Owned(format!("{other:?}")),
         })
@@ -272,6 +279,21 @@ impl SgNodeKind {
                     default: zero_expr(t),
                 }]
             }
+            // Биткаст (SG24d): та же форма, тип — цель реинтерпретации.
+            SgNodeKind::Bitcast { ty } => {
+                let t = sg_type_of_wgsl(ty);
+                vec![SgPortVal {
+                    name: "x".into(),
+                    ty: t,
+                    default: zero_expr(t),
+                }]
+            }
+            // Discard (SG24d): условие; false — не срабатывает.
+            SgNodeKind::Discard => vec![SgPortVal {
+                name: "cond".into(),
+                ty: SgType::Bool,
+                default: "false".into(),
+            }],
             // Выход свободного графа: те же правила (SG20a).
             SgNodeKind::FreeOutput { outputs } => outputs
                 .iter()
@@ -951,11 +973,19 @@ impl SgNodeKind {
                 },
             ],
             // Каст свободного графа (SG20c): скаляр-источник.
-            SgNodeKind::Cast { .. } => &[SgPort {
+            SgNodeKind::Cast { .. } | SgNodeKind::Bitcast { .. } => &[SgPort {
                 name: "x",
                 ty: SgType::Scalar,
                 default: "0.0",
             }],
+            // Матричные функции (SG24d): матрица-аргумент (заглушка-скаляр).
+            SgNodeKind::MatTranspose | SgNodeKind::MatDeterminant => {
+                &[SgPort {
+                    name: "m",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                }]
+            }
             _ => &[],
         }
     }
@@ -971,7 +1001,11 @@ impl SgNodeKind {
                 vec![sg_type_of_wgsl(ty)]
             }
             // Каст (SG20c): тип — целевой скаляр.
-            SgNodeKind::Cast { ty } => vec![sg_type_of_wgsl(ty)],
+            SgNodeKind::Cast { ty } | SgNodeKind::Bitcast { ty } => vec![sg_type_of_wgsl(ty)],
+            // Матричные функции (SG24d): матрицы — скаляры-заглушки.
+            SgNodeKind::MatTranspose | SgNodeKind::MatDeterminant => vec![SgType::Scalar],
+            // Discard (SG24d): side-effect, выходов нет.
+            SgNodeKind::Discard => Vec::new(),
             // Свободные вызовы/доступы (SG20d): реальные типы проверяет
             // naga — редактору достаточно скаляра-заглушки.
             SgNodeKind::FreeCall { .. } | SgNodeKind::FreeAccess { .. } => {
@@ -1184,6 +1218,8 @@ impl SgNodeKind {
     /// Структурная нода свободного графа (SG24b): осмысленна только в
     /// Free-классе — ссылается на ресурсы/entry, которых у шаблонных
     /// классов нет (палитра их им не показывает, смена класса — блок).
+    /// Discard (SG24d) там же: это стейтмент, у шаблонного кодогена
+    /// выражений для него нет.
     pub fn free_only(&self) -> bool {
         matches!(
             self,
@@ -1193,6 +1229,7 @@ impl SgNodeKind {
                 | SgNodeKind::FreeCall { .. }
                 | SgNodeKind::FreeAccess { .. }
                 | SgNodeKind::FreeStore { .. }
+                | SgNodeKind::Discard
         )
     }
 
@@ -1499,6 +1536,11 @@ impl SgNodeKind {
             SgNodeKind::Distance => format!("distance({}, {})", ins[0], ins[1]),
             // Каст свободного графа (SG20c): дословный вызов приведения.
             SgNodeKind::Cast { ty } => format!("{ty}({})", ins[0]),
+            // Биткаст (SG24d): реинтерпретация битов.
+            SgNodeKind::Bitcast { ty } => format!("bitcast<{ty}>({})", ins[0]),
+            // Матричные функции (SG24d).
+            SgNodeKind::MatTranspose => format!("transpose({})", ins[0]),
+            SgNodeKind::MatDeterminant => format!("determinant({})", ins[0]),
             // Вызов/доступ свободного графа (SG20d).
             SgNodeKind::FreeCall { name, .. } => {
                 format!("{name}({})", ins.join(", "))
@@ -1693,6 +1735,10 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::Atan2,
             || SgNodeKind::Asin,
             || SgNodeKind::Acos,
+            // Матричные функции (SG24d): матрицы текут скалярами-заглушками,
+            // реальные типы проверяет naga (inverse во фронте naga 30 нет).
+            || SgNodeKind::MatTranspose,
+            || SgNodeKind::MatDeterminant,
         ],
     ),
     // Хелперы движка (SG13e): вызовы функций common.wgsl — та же
@@ -1799,6 +1845,8 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::ShiftLeft,
             || SgNodeKind::ShiftRight,
             || SgNodeKind::BitwiseNot,
+            // Биткаст (SG24d): реинтерпретация битов той же ширины.
+            || SgNodeKind::Bitcast { ty: "i32".to_string() },
         ],
     ),
     // Свободные (SG24b): структурные ноды Free-класса — поля входа,
@@ -1826,6 +1874,8 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
                 path: String::new(),
                 texture: false,
             },
+            // Discard (SG24d): условный отказ фрагмента.
+            || SgNodeKind::Discard,
         ],
     ),
 ];

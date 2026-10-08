@@ -1123,11 +1123,29 @@ pub enum SgNodeKind {
     // ── Свободные графы (SG20c) ──
     /// Приведение скаляра: `i32(x)`, `u32(x)`, `f32(x)` — целые значения
     /// текут через скалярные порты (точность типов проверяет naga).
-    /// Биткасты (convert=None) не выражаются.
+    /// Биткасты (convert=None) — отдельная нода Bitcast (SG24d).
     Cast {
         /// WGSL-имя целевого скалярного типа («i32», «u32», «f32»).
         ty: String,
     },
+
+    // ── Покрытие языка (SG24d) ──
+    /// Биткаст: `bitcast<i32>(x)` — реинтерпретация битов той же ширины
+    /// (i32↔u32↔f32 и vecN-формы). Не путать с Cast — тот арифметический.
+    Bitcast {
+        /// WGSL-имя целевого типа («i32», «vec2<u32>»…).
+        ty: String,
+    },
+    /// discard (SG24d): эмиссия «if (cond) { discard; }»; непоключённый
+    /// cond = false — discard не срабатывает. Импорт форм «if (c) {
+    /// discard; }» и безусловного `discard;` (cond=true).
+    Discard,
+    /// Матричные функции (SG24d): `transpose(m)`, `determinant(m)`.
+    /// Матрицы текут через скалярные порты-заглушки — реальные типы
+    /// проверяет naga. `inverse` недоступен: его нет во фронте WGSL
+    /// naga 30 (Parse «unknown identifier»), узел был бы мёртвым.
+    MatTranspose,
+    MatDeterminant,
 
     // ── Свободные графы (SG20d) ──
     /// Вызов именованной WGSL-функции: textureSampleLevel/textureLoad/
