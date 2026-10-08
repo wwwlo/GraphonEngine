@@ -307,9 +307,25 @@ impl PanelState {
     /// по имени графа — панели нужен список графов .gsf из мира.
     pub fn generated_with(&self, fns: &[ShaderGraph]) -> (String, Option<String>) {
         let g = self.model();
-        // Свободный граф (SG20a): шаблона нет — свой кодоген.
+        // Свободный граф (SG20a): шаблона нет — свой кодоген. С вершинной
+        // стадией (SG24f) граф собирается КАК МАТЕРИАЛ (free_source_surface):
+        // тело уходит в %SG% и %SG_VS% mesh.wgsl — standalone free_source
+        // вершину не выражает.
         if g.kind == shader_graph::SgKind::Free {
-            return match graphon_render::shader_graph_universal::free_source(&g, fns) {
+            let has_vs = g
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput));
+            let src = if has_vs {
+                let tpl = match shader_graph::template_for(shader_graph::SgKind::Surface) {
+                    Ok((t, _)) => t.to_string(),
+                    Err(reason) => return (String::new(), Some(reason)),
+                };
+                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl)
+            } else {
+                graphon_render::shader_graph_universal::free_source(&g, fns)
+            };
+            return match src {
                 Ok(src) => {
                     let err = shader_graph::validate_wgsl(&src).err();
                     (src, err)
@@ -350,11 +366,25 @@ impl PanelState {
 
     /// Экспорт с телами функций (SG24a): свободный граф экспортится своим
     /// кодогеном `free_source` (константы остаются декларациями —
-    /// реимпорт их подхватывает), у функции своего WGSL нет.
+    /// реимпорт их подхватывает), у функции своего WGSL нет. С вершинной
+    /// стадией (SG24f) экспорт — сборка материала (тело в %SG_VS%).
     pub fn export_source_with(&self, fns: &[ShaderGraph]) -> (String, Option<String>) {
         let g = self.model();
         if g.kind == shader_graph::SgKind::Free {
-            return match graphon_render::shader_graph_universal::free_source(&g, fns) {
+            let has_vs = g
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput));
+            let src = if has_vs {
+                let tpl = match shader_graph::template_for(shader_graph::SgKind::Surface) {
+                    Ok((t, _)) => t.to_string(),
+                    Err(reason) => return (String::new(), Some(reason)),
+                };
+                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl)
+            } else {
+                graphon_render::shader_graph_universal::free_source(&g, fns)
+            };
+            return match src {
                 Ok(src) => {
                     let err = shader_graph::validate_wgsl(&src).err();
                     (src, err)
@@ -982,10 +1012,14 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             SgKind::Function => &[SgNodeKind::FunctionOutput {
                 outputs: Vec::new(),
             }],
-            // Свободный граф (SG20a): выход — FreeOutput.
-            SgKind::Free => &[SgNodeKind::FreeOutput {
-                outputs: Vec::new(),
-            }],
+            // Свободный граф (SG20a): выход — FreeOutput; вершинная стадия
+            // (SG24f) — второй пункт, как master stack у surface.
+            SgKind::Free => &[
+                SgNodeKind::FreeOutput {
+                    outputs: Vec::new(),
+                },
+                SgNodeKind::FreeVertexOutput,
+            ],
         };
         for k in out_kinds {
             if let Some(x) = pick(ui, k.clone()) {
@@ -2291,6 +2325,7 @@ mod smoke_layout {
             binding: 0,
             min_size: 0,
             values: vec![0.5],
+            texture: String::new(),
         });
         g.entry = "cs_main".into();
         g.entry_param_ty = String::new();

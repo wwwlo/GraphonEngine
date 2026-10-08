@@ -941,27 +941,33 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     // ── Вершинные выходы ──
     ui.separator();
     ui.strong("Вершинные выходы");
-    if panel.kind != SgKind::Surface {
-        ui.weak("нет — vertex-стадия только в surface-графах");
+    // SG24f: свободный граф — своя нода FreeVertexOutput (тот же контракт
+    // mesh.wgsl: смещения vs_pos/vs_nrm/vs_tan).
+    let (vertex_kind, vertex_label) = if panel.kind == SgKind::Free {
+        (SgNodeKind::FreeVertexOutput, "＋ FreeVertexOutput")
+    } else if panel.kind == SgKind::Surface {
+        (SgNodeKind::VertexOutput, "＋ VertexOutput")
+    } else {
+        ui.weak("нет — vertex-стадия только в surface- и свободных графах");
         return;
-    }
-    match find_node_idx(&panel.snarl, |k| matches!(k, SgNodeKind::VertexOutput)) {
+    };
+    match find_node_idx(&panel.snarl, |k| std::mem::discriminant(k) == std::mem::discriminant(&vertex_kind)) {
         Some((idx, node)) => {
             for (i, p) in node.kind.inputs().iter().enumerate() {
                 let connected = in_connected(&panel.snarl, idx, i);
                 let ty_str = p.ty.wgsl_name();
                 ui.horizontal(|ui| pin_row(ui, &p.name, ty_str, p.ty, "", connected));
             }
-            ui.weak("смещения прибавляются к vs_pos/vs_nrm/vs_tan (SG18)");
+            ui.weak("смещения прибавляются к vs_pos/vs_nrm/vs_tan (SG18/SG24f)");
         }
         None => {
             ui.weak("vertex-стадия не активна");
             if ui
-                .small_button("＋ VertexOutput")
+                .small_button(vertex_label)
                 .on_hover_text("добавить vertex-стадию (master stack)")
                 .clicked()
             {
-                spawn_node(panel, SgNodeKind::VertexOutput, changed);
+                spawn_node(panel, vertex_kind, changed);
             }
         }
     }

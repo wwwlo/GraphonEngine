@@ -1125,6 +1125,12 @@ pub enum SgNodeKind {
     FreeOutput {
         outputs: Vec<SgFnPin>,
     },
+    /// Вершинная стадия свободного графа (SG24f): те же пины-смещения, что
+    /// у VertexOutput surface-графов (position/normal/tangent — объектное
+    /// пространство, прибавляются к vs_pos/vs_nrm/vs_tan после скина).
+    /// Осмысленна только в material-режиме (SG21e): тело инжектится в
+    /// %SG_VS%-маркеры mesh.wgsl; standalone free_source её не выражает.
+    FreeVertexOutput,
 
     // ── Свободные графы (SG20c) ──
     /// Приведение скаляра: `i32(x)`, `u32(x)`, `f32(x)` — целые значения

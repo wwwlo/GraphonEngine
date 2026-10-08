@@ -3712,11 +3712,19 @@ fn emit_node_lines(
             }
         }
         kind => {
-            let expr = kind.expr(&inputs, 0, dom_of(kind));
-            if expr.is_empty() {
-                return Err(format!("free_source: нода {id} ({kind:?}) не выражается"));
+            // SG24f: много-выходные ноды (SplitVec2/3/4, текстурные rgb+alpha)
+            // эмитят let на КАЖДЫЙ выход — раньше был только sgX_0, и чтения
+            // старших портов давали неопределённый идентификатор.
+            let outs = kind.output_count();
+            let mut lines = Vec::new();
+            for o in 0..outs {
+                let expr = kind.expr(&inputs, o, dom_of(kind));
+                if expr.is_empty() {
+                    return Err(format!("free_source: нода {id} ({kind:?}) не выражается"));
+                }
+                lines.push(format!("{indent}let sg{id}_{o} = {expr};"));
             }
-            vec![format!("{indent}let sg{id}_0 = {expr};")]
+            lines
         }
     };
     Ok(lines)
@@ -3824,10 +3832,148 @@ fn loop_block(
     Ok((out, region))
 }
 
+/// Вершинная стадия свободного графа (SG24f): регион ноды FreeVertexOutput —
+/// замыкание назад от пинов; Кан через emit_node_lines, финалы — смещения
+/// vs_pos/vs_nrm/vs_tan (контракт mesh.wgsl, как у surface SG18). Белый
+/// список: vertex_allowed + свободные читатели (FreeIn/FreeGlobal/константы).
+/// Пересечение с фрагментным регионом — ошибка (дубли let).
+fn free_vertex_block(graph: &ShaderGraph) -> Result<String, String> {
+    let Some(vout) = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput))
+    else {
+        return Ok(String::new());
+    };
+    let id = vout.id;
+    let backward = |roots: Vec<u64>| -> BTreeSet<u64> {
+        let mut set: BTreeSet<u64> = BTreeSet::new();
+        let mut stack = roots;
+        while let Some(n) = stack.pop() {
+            if set.insert(n) {
+                stack.extend(
+                    graph
+                        .edges
+                        .iter()
+                        .filter(|e| e.to_node == n)
+                        .map(|e| e.from_node),
+                );
+            }
+        }
+        set
+    };
+    let region = backward(
+        graph
+            .edges
+            .iter()
+            .filter(|e| e.to_node == id)
+            .map(|e| e.from_node)
+            .collect(),
+    );
+    // Белый список vertex-безопасных нод (SG18 + свободные читатели).
+    for nid in &region {
+        let n = graph.nodes.iter().find(|n| n.id == *nid).expect("регион");
+        let ok = n.kind.vertex_allowed()
+            || matches!(
+                n.kind,
+                SgNodeKind::FreeIn { .. }
+                    | SgNodeKind::FreeGlobal { .. }
+                    | SgNodeKind::NamedConst { .. }
+            );
+        if !ok {
+            return Err(format!(
+                "free vertex: нода {nid} ({:?}) небезопасна в вершинной стадии — \
+                 только белый список SG18 + FreeIn/FreeGlobal/константы",
+                n.kind
+            ));
+        }
+    }
+    // Пересечение с фрагментным регионом (замыкание пинов FreeOutput):
+    // одна нода эмиссилась бы в обоих блоках — дубль let с тем же именем.
+    let Some(fout) = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
+    else {
+        return Err("free vertex: нет ноды FreeOutput".into());
+    };
+    let frag = backward(
+        graph
+            .edges
+            .iter()
+            .filter(|e| e.to_node == fout.id)
+            .map(|e| e.from_node)
+            .collect(),
+    );
+    if let Some(shared) = region.intersection(&frag).next() {
+        return Err(format!(
+            "free vertex: нода {shared} используется в обеих стадиях — продублируй её \
+             (иначе let с тем же именем эмиссится дважды)"
+        ));
+    }
+    // Кан по региону (все зависимости — внутри: замыкание полное).
+    let mut out = String::new();
+    out.push_str(&format!(
+        "    // Свободный граф «{}» — вершинная стадия (SG24f).\n",
+        graph.name
+    ));
+    let mut done: Vec<u64> = Vec::new();
+    let mut remaining: Vec<u64> = region.iter().copied().collect();
+    loop {
+        let ready: Vec<u64> = remaining
+            .iter()
+            .copied()
+            .filter(|&nid| {
+                graph
+                    .edges
+                    .iter()
+                    .all(|e| e.to_node != nid || done.contains(&e.from_node))
+            })
+            .collect();
+        if ready.is_empty() {
+            break;
+        }
+        for nid in ready {
+            let n = graph.nodes.iter().find(|n| n.id == nid).expect("готова");
+            for line in emit_node_lines(graph, n, "    ")? {
+                out.push_str(&line);
+                out.push('\n');
+            }
+            done.push(nid);
+            remaining.retain(|&x| x != nid);
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(format!(
+            "free vertex: цикл или недостижимые ноды в вершинном регионе: {remaining:?}"
+        ));
+    }
+    // Финалы: смещения (объектное пространство, после скина).
+    for (i, var) in ["vs_pos", "vs_nrm", "vs_tan"].iter().enumerate() {
+        let e = input_expr(graph, vout, i);
+        out.push_str(&format!("    {var} = {var} + {e};\n"));
+    }
+    Ok(out)
+}
+
 /// WGSL свободного графа: шапка + ресурсы + entry с телом из нод.
 pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, String> {
     if graph.kind != SgKind::Free {
         return Err("free_source: класс графа не Free".into());
+    }
+    // SG24f: вершинная стадия осмысленна только в material-режиме —
+    // standalone-модуль одной @fragment-функцией её не выражает (вершине
+    // нужны атрибуты меша из vertex-layout движка).
+    if graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput))
+    {
+        return Err(
+            "free_source: граф с вершинной стадией экспортируется только материалом поверхности \
+             (назначь его объекту — тело уйдёт в %SG_VS% mesh.wgsl)"
+                .into(),
+        );
     }
     if graph.entry.is_empty() {
         return Err("free_source: нет entry".into());
@@ -4262,6 +4408,9 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
         Some(_) => {}
     }
     let (body, out_id) = free_can_body(graph, false)?;
+    // Вершинная стадия (SG24f): тело для %SG_VS%-маркеров (пусто, если
+    // ноды FreeVertexOutput нет).
+    let vblock = free_vertex_block(graph)?;
     let out_node = graph
         .nodes
         .iter()
@@ -4299,6 +4448,7 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
     }
     let mut out = String::with_capacity(template.len() + block.len() + consts_out.len());
     let mut inside = false;
+    let mut vs_inside = false;
     let mut consts_placed = consts_out.is_empty();
     for line in template.lines() {
         if !consts_placed {
@@ -4321,13 +4471,30 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
             out.push('\n');
             continue;
         }
-        if !inside {
+        // %SG_VS% (SG24f): в ОБЕ vs-функции — как у surface-кодогена.
+        if line.trim_start().starts_with("//%SG_VS_BEGIN%") {
+            vs_inside = true;
+            out.push_str(line);
+            out.push('\n');
+            out.push_str(&vblock);
+            continue;
+        }
+        if line.trim_start().starts_with("//%SG_VS_END%") {
+            vs_inside = false;
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if !inside && !vs_inside {
             out.push_str(line);
             out.push('\n');
         }
     }
     if inside {
         return Err("free_source_surface: %SG_END% не найден в шаблоне".into());
+    }
+    if vs_inside {
+        return Err("free_source_surface: %SG_VS_END% не найден в шаблоне".into());
     }
     if !consts_placed {
         out.push_str(&consts_out);
@@ -4679,6 +4846,211 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     /// sg_*; экспорт инжектирует тело в %SG-блок шаблона поверхности,
     /// собранный модуль валиден naga. Граф без ресурсов/fn — материал
     /// gbuffer-пасса.
+    /// SG24f: вершинная стадия свободного графа — тело FreeVertexOutput
+    /// инжектится в ОБЕ vs-функции mesh.wgsl, фрагмент intact.
+    #[test]
+    fn sg24f_free_vertex_material_assembles() {
+        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.into(),
+        };
+        let mut graph = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Free,
+            name: "wave".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                SgNode::new(
+                    1,
+                    [0.0, 0.0],
+                    SgNodeKind::FreeOutput {
+                        outputs: vec![
+                            pin("sg_albedo", "vec3f", "vec3f(0.2, 0.4, 0.8)"),
+                            pin("sg_rough", "f32", "0.5"),
+                            pin("sg_metal", "f32", "0.0"),
+                            pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                            pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                        ],
+                    },
+                ),
+                SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
+                SgNode::new(3, [80.0, 0.0], SgNodeKind::SplitVec2),
+                SgNode::new(5, [120.0, 40.0], SgNodeKind::ConstantScalar { value: 0.0 }),
+                SgNode::new(6, [160.0, 0.0], SgNodeKind::CombineVec3),
+                SgNode::new(4, [200.0, 0.0], SgNodeKind::FreeVertexOutput),
+            ],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+        };
+        // Вершинный регион: uv → (x, y, 0) — vec3 в пин позиции (naga
+        // проверяет ширину смещения).
+        for e in [
+            (2u64, 0u32, 3u64, 0u32),
+            (3, 0, 6, 0),
+            (3, 1, 6, 1),
+            (5, 0, 6, 2),
+            (6, 0, 4, 0),
+        ] {
+            graph.edges.push(crate::shader_graph::SgEdge {
+                from_node: e.0,
+                from_port: e.1,
+                to_node: e.2,
+                to_port: e.3,
+            });
+        }
+        assert!(is_free_surface(&graph));
+        let (template, _) =
+            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+        let src = free_source_surface(&graph, template).expect("сборка материала с вершиной");
+        // Смещение — в ОБЕ vs-функции.
+        assert_eq!(
+            src.matches("vs_pos = vs_pos +").count(),
+            2,
+            "смещение в обеих vs-функциях: {src}"
+        );
+        assert!(src.contains("let sg2_0 = in.uv;"), "{src}");
+        crate::shader_graph::validate_wgsl(&src).expect("материал с вершиной валиден naga");
+    }
+
+    /// SG24f: standalone free_source вершинную стадию не выражает —
+    /// понятная ошибка вместо модуля.
+    #[test]
+    fn sg24f_free_vertex_standalone_errors() {
+        let mut graph = ShaderGraph::code_shell(SgKind::Free);
+        graph.entry = "fs_free".into();
+        graph
+            .nodes
+            .push(SgNode::new(1, [0.0, 0.0], SgNodeKind::FreeVertexOutput));
+        let err = free_source(&graph, &[]).expect_err("вершина — только материалом");
+        assert!(err.contains("материалом поверхности"), "{err}");
+    }
+
+    /// SG24f: нода, кормящая ОБЕ стадии, — честный отказ (дубль let).
+    #[test]
+    fn sg24f_free_vertex_shared_node_errors() {
+        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.into(),
+        };
+        let mut graph = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Free,
+            name: "shared".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                SgNode::new(
+                    1,
+                    [0.0, 0.0],
+                    SgNodeKind::FreeOutput {
+                        outputs: vec![
+                            pin("sg_albedo", "vec3f", "vec3f(1.0, 0.0, 0.0)"),
+                            pin("sg_rough", "f32", "0.5"),
+                            pin("sg_metal", "f32", "0.0"),
+                            pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                            pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                        ],
+                    },
+                ),
+                SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
+                SgNode::new(4, [120.0, 0.0], SgNodeKind::FreeVertexOutput),
+            ],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+        };
+        // Uv кормит и фрагмент (sg_albedo), и вершину (позиция) — пересечение.
+        for to in [(1u64, 0u32), (4u64, 0u32)] {
+            graph.edges.push(crate::shader_graph::SgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: to.0,
+                to_port: to.1,
+            });
+        }
+        let (template, _) =
+            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+        let err = free_source_surface(&graph, template).expect_err("общая нода — отказ");
+        assert!(err.contains("обеих стадиях"), "{err}");
+    }
+
+    /// SG24f: производная (dpdx) в вершинном регионе — отказ по белому
+    /// списку SG18 (в vs запрещена WGSL).
+    #[test]
+    fn sg24f_free_vertex_whitelist_errors() {
+        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.into(),
+        };
+        let mut graph = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Free,
+            name: "ddx".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                SgNode::new(
+                    1,
+                    [0.0, 0.0],
+                    SgNodeKind::FreeOutput {
+                        outputs: vec![
+                            pin("sg_albedo", "vec3f", "vec3f(1.0, 0.0, 0.0)"),
+                            pin("sg_rough", "f32", "0.5"),
+                            pin("sg_metal", "f32", "0.0"),
+                            pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                            pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                        ],
+                    },
+                ),
+                SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
+                SgNode::new(3, [80.0, 0.0], SgNodeKind::Dpdx),
+                SgNode::new(4, [120.0, 0.0], SgNodeKind::FreeVertexOutput),
+            ],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+        };
+        graph.edges.push(crate::shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 3,
+            to_port: 0,
+        });
+        graph.edges.push(crate::shader_graph::SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 4,
+            to_port: 0,
+        });
+        let (template, _) =
+            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+        let err = free_source_surface(&graph, template).expect_err("dpdx в vs — отказ");
+        assert!(err.contains("небезопасна в вершинной стадии"), "{err}");
+    }
+
     #[test]
     fn free_surface_contract_assembles_into_template() {
         let pin = |name: &str, ty: &str, default: &str| SgFnPin {

@@ -181,6 +181,7 @@ impl SgNodeKind {
             // импорта .wgsl — заголовок обязателен, падение UI на подписи
             // недопустимо (незаполненный вид — отладочный Debug).
             SgNodeKind::FreeOutput { .. } => "Свободный (выход)",
+            SgNodeKind::FreeVertexOutput => "Вершина (свободный)",
             // SG24d: покрытие языка.
             SgNodeKind::Discard => "Discard",
             SgNodeKind::MatTranspose => "transpose (матрица)",
@@ -955,7 +956,8 @@ impl SgNodeKind {
             }],
             // Vertex-стадия (SG18b): пины — СМЕЩЕНИЯ в объектном пространстве
             // (как master stack в Unity), прибавляются к вершине после скина.
-            SgNodeKind::VertexOutput => &[
+            // FreeVertexOutput (SG24f) — тот же контракт mesh.wgsl.
+            SgNodeKind::VertexOutput | SgNodeKind::FreeVertexOutput => &[
                 SgPort {
                     name: "position",
                     ty: SgType::Vec3,
@@ -1122,7 +1124,7 @@ impl SgNodeKind {
             SgNodeKind::GlassOutput => &[],
             SgNodeKind::PostOutput => &[],
             SgNodeKind::ComputeOutput => &[],
-            SgNodeKind::VertexOutput => &[],
+            SgNodeKind::VertexOutput | SgNodeKind::FreeVertexOutput => &[],
             SgNodeKind::FunctionOutput { .. } => &[],
             SgNodeKind::FreeOutput { .. } => &[],
             SgNodeKind::Cast { .. } => &[],
@@ -1230,6 +1232,7 @@ impl SgNodeKind {
                 | SgNodeKind::FreeAccess { .. }
                 | SgNodeKind::FreeStore { .. }
                 | SgNodeKind::Discard
+                | SgNodeKind::FreeVertexOutput
         )
     }
 
