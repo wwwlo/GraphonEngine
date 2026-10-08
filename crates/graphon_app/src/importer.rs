@@ -705,11 +705,15 @@ mod tests {
             )
             .unwrap();
             assert!(regen_wgsl_graph_if_exists("shader_graphs/gen.wgsl").is_some());
-            // SG24c: повторный импорт БЕЗ смены источника не затирает .gsg —
-            // он мог правиться в панели после прошлого импорта.
-            let err = import_wgsl_as_graph("shader_graphs/gen.wgsl")
-                .expect_err("свежий .gsg не затирается");
-            assert!(err.contains("свежее источника"), "{err}");
+            // SG24c/фикс: повторный импорт БЕЗ смены источника не затирает
+            // .gsg (он мог правиться в панели после прошлого импорта) —
+            // существующий граф открывается как есть, байт в байт.
+            let before = std::fs::read(Path::new("assets").join(&gsg_rel)).unwrap();
+            let again = import_wgsl_as_graph("shader_graphs/gen.wgsl")
+                .expect("свежий .gsg открывается, а не отказывает");
+            assert_eq!(again, gsg_rel);
+            let after = std::fs::read(Path::new("assets").join(&gsg_rel)).unwrap();
+            assert_eq!(before, after, "повторный импорт не переписал .gsg");
             // Неимпортированный — графов не плодит.
             std::fs::write(
                 Path::new("assets").join("shader_graphs").join("raw.wgsl"),
@@ -841,10 +845,11 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
         .to_gsg_string()
         .map_err(|e| format!("импорт графа {rel}: {e}"))?;
     let gsg = source.with_extension("gsg");
-    // SG24c: не затирать молча .gsg, который свежее источника — после
-    // прошлого импорта правили граф (панель/руками). Вотчер этот барьер
-    // проходит всегда: он зовётся только на смене .wgsl, когда источник
-    // уже новее.
+    // SG24c/фикс: .gsg свежее источника — после прошлого импорта правили
+    // граф (панель/руками). Затирать нельзя, но и отказывать в открытии
+    // неверно: двойной клик по .wgsl просто открывает существующий граф.
+    // Перегенерация происходит, когда источник НОВЕЕ (правка .wgsl —
+    // вотчер, либо запись ниже).
     if gsg.is_file() {
         let gsg_newer = match (std::fs::metadata(&gsg), std::fs::metadata(&source)) {
             (Ok(g), Ok(w)) => match (g.modified(), w.modified()) {
@@ -854,14 +859,12 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
             _ => false,
         };
         if gsg_newer {
-            return Err(format!(
-                "импорт графа {rel}: {}.gsg свежее источника — повторный импорт стёр бы правки \
-                 графа; измени .wgsl (вотчер перегенерирует сам) или удали .gsg, если затирание нужно",
-                source
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-            ));
+            let gsg_rel = gsg
+                .strip_prefix(asset_ids::ASSETS_ROOT)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| rel.replace(".wgsl", ".gsg"));
+            log::info!("импорт графа {rel}: .gsg свежее источника — открыт существующий граф");
+            return Ok(gsg_rel);
         }
     }
     std::fs::write(&gsg, canonical).map_err(|e| format!("импорт графа {rel}: {e}"))?;
