@@ -6933,6 +6933,17 @@ impl FrameResources {
             self.sg_free_light = None;
             return;
         };
+        // П.3d: MRT-граф (несколько пинов FreeOutput) — пасс рендерит одну
+        // цель (LightBuffer с аддитивным блендингом); мульти-выход не
+        // выражается — честный откат на встроенный light.
+        let outs = crate::sg_runtime::free_output_count(&free.graph);
+        if outs > 1 {
+            log::error!(
+                "free light: MRT-граф ({outs} выходов @location) — пасс пишет одну цель (LightBuffer)"
+            );
+            self.sg_free_light = None;
+            return;
+        }
         // Шейдер пасса — кодоген графа (+ тела его функций).
         let src = match free_source(&free.graph, &free.fns) {
             Ok(src) => src,

@@ -575,6 +575,10 @@ struct FreeLower<'a> {
     /// Лоузер вершинной функции (хвост SG24f): compose-структура в return
     /// разрешена и записывается в sfn_ret (смещения FreeVertexOutput).
     vertex_entry: bool,
+    /// MRT-фрагмент (П.3d): return-структура с полями @location — пины
+    /// FreeOutput. Без флага compose структуры в entry — ошибка «сборка
+    /// не-вектора» (одиночный путь не меняется).
+    entry_mrt: bool,
     /// Константы исходника (SG22e): использование именованной → узел
     /// NamedConst. У fn-графов своей таблицы нет — сюда передаётся пустая
     /// карта (использование фолдится литералом как раньше).
@@ -994,11 +998,12 @@ impl<'a> FreeLower<'a> {
             }
 
             Expression::Compose { ty, components } => {
-                // Return-структура fn (реимпорт экспорта, SG20e) и вершинной
-                // функции (хвост SG24f): компоненты запоминаются — у fn их
-                // порядок = пины выхода FunctionOutput, у вершины — пины
-                // FreeVertexOutput (position/normal/tangent).
-                if (self.mode == FnMode::Function || self.vertex_entry)
+                // Return-структура fn (реимпорт экспорта, SG20e), вершинной
+                // функции (хвост SG24f) и MRT-фрагмента (П.3д): компоненты
+                // запоминаются — у fn их порядок = пины выхода FunctionOutput,
+                // у вершины — пины FreeVertexOutput (position/normal/tangent),
+                // у MRT — пины FreeOutput (@location по порядку).
+                if (self.mode == FnMode::Function || self.vertex_entry || self.entry_mrt)
                     && matches!(&self.module.types[*ty].inner, TypeInner::Struct { .. })
                 {
                     let mut vals = Vec::new();
@@ -3130,6 +3135,9 @@ pub fn wgsl_to_free_graph_impl(
     let mut entry_args: Vec<crate::shader_graph::SgEntryArg> = Vec::new();
     let mut param_ty = String::new();
     let mut result_ty = String::new();
+    // П.3d: пины MRT-выхода (@location-поля структурного return), пусто —
+    // одиночный выход.
+    let mut mrt_pins: Vec<SgFnPin> = Vec::new();
     if compute {
         for a in &entry.function.arguments {
             let Some(name) = &a.name else {
@@ -3190,22 +3198,75 @@ pub fn wgsl_to_free_graph_impl(
                 text: "entry без возвращаемого значения".into(),
             });
         };
-        let ret_location = match &result.binding {
-            Some(naga::Binding::Location { location, .. }) => *location,
-            _ => {
+        // П.3d: результат — либо @location(0)-значение (одна цель), либо
+        // структура с полями @location(0..N-1) (MRT — пины FreeOutput).
+        match &result.binding {
+            Some(naga::Binding::Location { location, .. }) if *location == 0 => {}
+            Some(naga::Binding::Location { location, .. }) => {
                 return Err(FreeImportError::UnsupportedConstruct {
                     line: 0,
-                    text: "результат entry — без @location".into(),
-                })
+                    text: format!(
+                        "@location({location}): одиночный выход пишется в @location(0); \
+                         несколько целей — структурный return с полями @location(0..N-1)"
+                    ),
+                });
             }
-        };
-        if ret_location != 0 {
-            return Err(FreeImportError::UnsupportedConstruct {
-                line: 0,
-                text: format!(
-                    "@location({ret_location}): свободный граф v0 — один выход @location(0)"
-                ),
-            });
+            _ => {
+                let TypeInner::Struct { members, .. } = &module.types[result.ty].inner else {
+                    return Err(FreeImportError::UnsupportedConstruct {
+                        line: 0,
+                        text: "результат entry — без @location".into(),
+                    });
+                };
+                for (i, m) in members.iter().enumerate() {
+                    let want = i as u32;
+                    match &m.binding {
+                        Some(naga::Binding::Location { location, .. }) if *location == want => {}
+                        Some(naga::Binding::Location { location, .. }) => {
+                            return Err(FreeImportError::UnsupportedConstruct {
+                                line: 0,
+                                text: format!(
+                                    "поле №{} результата — @location({location}): \
+                                     выходы идут по порядку @location(0..{})",
+                                    i + 1,
+                                    members.len() - 1
+                                ),
+                            });
+                        }
+                        Some(naga::Binding::BuiltIn(_)) => {
+                            return Err(FreeImportError::UnsupportedConstruct {
+                                line: 0,
+                                text: "результат entry: поле @builtin (напр. frag_depth) \
+                                       не выражается пинами свободного графа"
+                                    .into(),
+                            });
+                        }
+                        None => {
+                            return Err(FreeImportError::UnsupportedConstruct {
+                                line: 0,
+                                text: format!(
+                                    "поле №{} результата — без @location",
+                                    i + 1
+                                ),
+                            });
+                        }
+                    }
+                    let Some(name) = &m.name else {
+                        return Err(FreeImportError::UnsupportedConstruct {
+                            line: 0,
+                            text: "поле результата без имени".into(),
+                        });
+                    };
+                    let ty = wgsl_type(&module, m.ty).ok_or(FreeImportError::Inconsistent {
+                        reason: format!("имя типа поля результата «{name}»"),
+                    })?;
+                    mrt_pins.push(SgFnPin {
+                        name: name.clone(),
+                        ty,
+                        default: String::new(),
+                    });
+                }
+            }
         }
         param_ty = wgsl_type(&module, arg_ty).ok_or(FreeImportError::Inconsistent {
             reason: "имя типа параметра entry".into(),
@@ -3287,6 +3348,7 @@ pub fn wgsl_to_free_graph_impl(
         call_tys: BTreeMap::new(),
         sfn_ret: None,
         vertex_entry: false,
+        entry_mrt: !mrt_pins.is_empty(),
         consts: &user_consts_map,
         const_nodes: BTreeMap::new(),
     };
@@ -3340,24 +3402,65 @@ pub fn wgsl_to_free_graph_impl(
                 text: "entry без return".into(),
             });
         }
-        let ret_val =
-            lower
-                .combine_pends(pends)
-                .map_err(|u| FreeImportError::UnsupportedConstruct {
-                    line: map_err_line(u.span),
-                    text: u.text,
-                })?;
-        let out_pin = SgFnPin {
-            name: "color".into(),
-            ty: result_ty.clone(),
-            default: String::new(),
+        // П.3d: MRT — ровно один безусловный return-компоуз структуры
+        // (контракт как у вершинной стадии SG24f); ветвление return'ами
+        // с разными значениями целей не выражается цепочкой select.
+        let vals: Vec<Val> = if !mrt_pins.is_empty() {
+            if pends.len() != 1 || pends[0].cond.is_some() {
+                return Err(FreeImportError::UnsupportedConstruct {
+                    line: 0,
+                    text: "MRT-фрагмент: ровно один безусловный return-компоуз структуры".into(),
+                });
+            }
+            let vals = lower.sfn_ret.take().ok_or(FreeImportError::UnsupportedConstruct {
+                line: 0,
+                text: "MRT-фрагмент: return — не прямой compose структуры \
+                       (var-обход и вложенные структуры не выражаются)"
+                    .into(),
+            })?;
+            if vals.len() != mrt_pins.len() {
+                return Err(FreeImportError::UnsupportedConstruct {
+                    line: 0,
+                    text: format!(
+                        "MRT-фрагмент: compose дал {} значений, у структуры {} полей",
+                        vals.len(),
+                        mrt_pins.len()
+                    ),
+                });
+            }
+            // Вложенный compose структуры оставил в компонентах служебный
+            // «__sfn__» — такой return не выражается плоскими пинами.
+            if vals
+                .iter()
+                .any(|v| matches!(v, Val::Expr(s) if s == "__sfn__"))
+            {
+                return Err(FreeImportError::UnsupportedConstruct {
+                    line: 0,
+                    text: "MRT-фрагмент: вложенный compose структуры в return не выражается"
+                        .into(),
+                });
+            }
+            vals
+        } else {
+            vec![
+                lower
+                    .combine_pends(pends)
+                    .map_err(|u| FreeImportError::UnsupportedConstruct {
+                        line: map_err_line(u.span),
+                        text: u.text,
+                    })?,
+            ]
         };
-        lower.push_node(
-            SgNodeKind::FreeOutput {
-                outputs: vec![out_pin],
-            },
-            &[ret_val],
-        );
+        let outputs = if !mrt_pins.is_empty() {
+            mrt_pins
+        } else {
+            vec![SgFnPin {
+                name: "color".into(),
+                ty: result_ty.clone(),
+                default: String::new(),
+            }]
+        };
+        lower.push_node(SgNodeKind::FreeOutput { outputs }, &vals);
     } else if pends.iter().any(|p| p.cond.is_none()) {
         return Err(FreeImportError::UnsupportedConstruct {
             line: 0,
@@ -3450,6 +3553,7 @@ pub fn wgsl_to_free_graph_impl(
             call_tys: BTreeMap::new(),
             sfn_ret: None,
             vertex_entry: true,
+            entry_mrt: false,
             consts: &user_consts_map,
             const_nodes: BTreeMap::new(),
         };
@@ -3813,6 +3917,7 @@ fn lower_user_fn<'a>(
         arg_nodes: BTreeMap::new(),
         call_tys: BTreeMap::new(),
         sfn_ret: None,
+        entry_mrt: false,
         // У fn-графов таблицы констант нет: использования фолдятся.
         consts: &BTreeMap::new(),
         const_nodes: BTreeMap::new(),
@@ -4697,6 +4802,36 @@ fn sg_fn_{}({}) -> {} {{
 ",
         );
     }
+    // П.3d: MRT — FreeOutput с N>1 пинами: return-структура с полями
+    // @location(i) по порядку пинов. Имя не пересекается со структурами
+    // графа (исходник мог сам объявить struct SgOut).
+    let mrt: Option<(String, Vec<SgFnPin>)> = if is_compute {
+        None
+    } else {
+        graph.nodes.iter().find_map(|n| match &n.kind {
+            SgNodeKind::FreeOutput { outputs } if outputs.len() > 1 => {
+                let mut name = "SgOut".to_string();
+                let mut n = 2;
+                while graph
+                    .structs
+                    .iter()
+                    .any(|s| s.contains(&format!("struct {name}")))
+                {
+                    name = format!("SgOut{n}");
+                    n += 1;
+                }
+                Some((name, outputs.clone()))
+            }
+            _ => None,
+        })
+    };
+    if let Some((name, pins)) = &mrt {
+        out.push_str(&format!("struct {name} {{\n"));
+        for (i, p) in pins.iter().enumerate() {
+            out.push_str(&format!("    @location({i}) {}: {},\n", p.name, p.ty));
+        }
+        out.push_str("}\n\n");
+    }
     if is_compute {
         let wg = graph.entry_workgroup;
         let args = graph
@@ -4708,6 +4843,11 @@ fn sg_fn_{}({}) -> {} {{
         out.push_str(&format!(
             "@compute\n@workgroup_size({}, {}, {})\nfn {}({}) {{\n",
             wg[0], wg[1], wg[2], graph.entry, args
+        ));
+    } else if let Some((name, _)) = &mrt {
+        out.push_str(&format!(
+            "@fragment\nfn {}(in: {}) -> {name} {{\n",
+            graph.entry, graph.entry_param_ty
         ));
     } else {
         out.push_str(&format!(
@@ -4727,8 +4867,18 @@ fn sg_fn_{}({}) -> {} {{
             .iter()
             .find(|n| n.id == output_id)
             .expect("выход из кан-эмиссии");
-        let ret = input_expr(graph, output, 0);
-        out.push_str(&format!("    return {ret};\n"));
+        match &mrt {
+            Some((name, pins)) => {
+                let exprs: Vec<String> = (0..pins.len())
+                    .map(|i| input_expr(graph, output, i))
+                    .collect();
+                out.push_str(&format!("    return {name}({});\n", exprs.join(", ")));
+            }
+            None => {
+                let ret = input_expr(graph, output, 0);
+                out.push_str(&format!("    return {ret};\n"));
+            }
+        }
     }
     out.push_str("}\n");
     Ok(out)
@@ -5630,6 +5780,188 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             ..r.clone()
         };
         assert!(crate::sg_runtime::resolve_resources(std::slice::from_ref(&bad)).is_err());
+    }
+
+    /// П.3d: структурный return с полями @location(0..N-1) — MRT: FreeOutput
+    /// несёт по пину на цель, имена/типы — из полей исходника.
+    #[test]
+    fn p3d_mrt_import() {
+        let src = r#"
+#import "common.wgsl"
+
+struct MrtOut {
+    @location(0) color: vec4f,
+    @location(1) aux: vec4f,
+}
+
+@fragment
+fn fs_mrt(in: VsOut) -> MrtOut {
+    let lit = frame.sun_dir.xyz * in.uv.x;
+    return MrtOut(vec4f(lit, 1.0), vec4f(in.uv, 0.0, 1.0));
+}
+"#;
+        let (g, _) = import_ok(src);
+        let out = g
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
+            .expect("FreeOutput");
+        let SgNodeKind::FreeOutput { outputs } = &out.kind else {
+            unreachable!("нода выхода — FreeOutput")
+        };
+        assert_eq!(outputs.len(), 2, "{outputs:?}");
+        assert_eq!(outputs[0].name, "color");
+        assert_eq!(outputs[0].ty, "vec4f");
+        assert_eq!(outputs[1].name, "aux");
+        assert_eq!(outputs[1].ty, "vec4f");
+        assert_eq!(g.entry_result_ty, "MrtOut");
+    }
+
+    /// П.3d: экспорт MRT-графа — return-структура с @location(i); модуль
+    /// валиден naga; реимпорт даёт те же пины.
+    #[test]
+    fn p3d_mrt_export_roundtrip() {
+        let src = r#"
+#import "common.wgsl"
+
+struct MrtOut {
+    @location(0) color: vec4f,
+    @location(1) aux: vec4f,
+}
+
+@fragment
+fn fs_mrt(in: VsOut) -> MrtOut {
+    let lit = frame.sun_dir.xyz * in.uv.x;
+    return MrtOut(vec4f(lit, 1.0), vec4f(in.uv, 0.0, 1.0));
+}
+"#;
+        let (g, fns) = import_ok(src);
+        let exported = free_source(&g, &fns).expect("экспорт MRT");
+        assert!(exported.contains("struct SgOut {"), "{exported}");
+        assert!(exported.contains("@location(0) color: vec4f,"), "{exported}");
+        assert!(exported.contains("@location(1) aux: vec4f,"), "{exported}");
+        assert!(exported.contains("return SgOut("), "{exported}");
+        crate::shader_graph::validate_wgsl(&exported).expect("модуль валиден naga");
+        // Реимпорт: пины восстанавливаются из полей SgOut.
+        let (g2, _) = wgsl_to_free_graph(&exported, "round").expect("реимпорт");
+        let out = g2
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
+            .expect("FreeOutput реимпорта");
+        let SgNodeKind::FreeOutput { outputs } = &out.kind else {
+            unreachable!()
+        };
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(
+            outputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            vec!["color", "aux"]
+        );
+    }
+
+    /// П.3d: одиночный @location(0)-return экспортируется как раньше
+    /// (без структуры SgOut).
+    #[test]
+    fn p3d_single_output_export_unchanged() {
+        let (g, fns) = import_ok(STRAIGHT_LINE);
+        let exported = free_source(&g, &fns).expect("экспорт");
+        assert!(!exported.contains("struct SgOut"), "{exported}");
+        assert!(exported.contains("-> @location(0) vec4f"), "{exported}");
+        crate::shader_graph::validate_wgsl(&exported).expect("модуль валиден naga");
+    }
+
+    /// П.3d: ветвление return'ами с разными значениями целей не выражается
+    /// (цепочка select — на значение, не на набор целей) — честный отказ.
+    #[test]
+    fn p3d_mrt_conditional_return_rejected() {
+        let src = r#"
+#import "common.wgsl"
+
+struct MrtOut {
+    @location(0) color: vec4f,
+    @location(1) aux: vec4f,
+}
+
+@fragment
+fn fs_mrt(in: VsOut) -> MrtOut {
+    if (in.uv.x > 0.5) {
+        return MrtOut(vec4f(1.0), vec4f(0.0));
+    }
+    return MrtOut(vec4f(0.0), vec4f(1.0));
+}
+"#;
+        let err = match wgsl_to_free_graph(src, "mrt_cond") {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("условный return в MRT должен быть отвергнут"),
+        };
+        assert!(err.contains("ровно один безусловный"), "{err}");
+    }
+
+    /// П.3d: @builtin-поле результата (frag_depth) пином не выражается.
+    #[test]
+    fn p3d_mrt_builtin_member_rejected() {
+        let src = r#"
+#import "common.wgsl"
+
+struct Bad {
+    @location(0) c: vec4f,
+    @builtin(frag_depth) d: f32,
+}
+
+@fragment
+fn fs_bad(in: VsOut) -> Bad {
+    return Bad(vec4f(1.0), 0.5);
+}
+"#;
+        let err = match wgsl_to_free_graph(src, "mrt_builtin") {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("@builtin в результате должен быть отвергнут"),
+        };
+        assert!(err.contains("@builtin"), "{err}");
+    }
+
+    /// П.3d: поля результата идут по порядку @location(0..N-1) — дырка или
+    /// перестановка ломают контракт «пин = цель по порядку».
+    #[test]
+    fn p3d_mrt_location_order_rejected() {
+        let src = r#"
+#import "common.wgsl"
+
+struct Swapped {
+    @location(1) c: vec4f,
+    @location(0) d: vec4f,
+}
+
+@fragment
+fn fs_sw(in: VsOut) -> Swapped {
+    return Swapped(vec4f(1.0), vec4f(0.0));
+}
+"#;
+        let err = match wgsl_to_free_graph(src, "mrt_order") {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("перестановка локаций должна быть отвергнута"),
+        };
+        assert!(err.contains("по порядку"), "{err}");
+    }
+
+    /// П.3d: скалярный return с @location(1) — понятное сообщение
+    /// (одиночный выход пишется в @location(0)).
+    #[test]
+    fn p3d_scalar_second_location_message() {
+        let src = r#"
+#import "common.wgsl"
+
+@fragment
+fn fs_second(in: VsOut) -> @location(1) vec4f {
+    return vec4f(in.uv, 0.0, 1.0);
+}
+"#;
+        let err = match wgsl_to_free_graph(src, "second_loc") {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("@location(1) без структуры должен быть отвергнут"),
+        };
+        assert!(err.contains("@location(1)"), "{err}");
+        assert!(err.contains("структурный return"), "{err}");
     }
 
     /// П.3c: atomicAdd/atomicExchange по динамическому индексу лоузерятся

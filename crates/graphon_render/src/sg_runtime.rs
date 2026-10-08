@@ -413,6 +413,19 @@ fn is_buffer_class(class: SgResourceClass) -> bool {
     )
 }
 
+/// Число выходов @location свободного фрагментного графа (П.3d): пины
+/// ноды FreeOutput. 0 — выходной ноды нет (compute).
+pub fn free_output_count(graph: &crate::shader_graph::ShaderGraph) -> usize {
+    graph
+        .nodes
+        .iter()
+        .find_map(|n| match &n.kind {
+            crate::shader_graph::SgNodeKind::FreeOutput { outputs } => Some(outputs.len()),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
 /// Ресурс графа вместе со слотом движка (порядок — порядок таблицы).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedResource {
@@ -752,6 +765,33 @@ mod tests {
         assert_eq!(canonical_ty("vec2f"), "vec2<f32>");
         assert_eq!(canonical_ty("texture_2d <f32>"), "texture_2d<f32>");
         assert_eq!(canonical_ty("sampler_comparison"), "sampler_comparison");
+    }
+
+    /// П.3d: число целей свободного графа — пины FreeOutput; без ноды (compute) — 0.
+    #[test]
+    fn free_output_count_is_pin_count() {
+        use crate::shader_graph::{SgFnPin, SgNode, SgNodeKind};
+        let mut g = crate::shader_graph::ShaderGraph::code_shell(crate::shader_graph::SgKind::Free);
+        assert_eq!(free_output_count(&g), 0);
+        g.nodes.push(SgNode::new(
+            1,
+            [0.0, 0.0],
+            SgNodeKind::FreeOutput {
+                outputs: vec![
+                    SgFnPin {
+                        name: "color".into(),
+                        ty: "vec4f".into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "aux".into(),
+                        ty: "vec4f".into(),
+                        default: String::new(),
+                    },
+                ],
+            },
+        ));
+        assert_eq!(free_output_count(&g), 2);
     }
 
     /// SG24e: неизвестные сэмплер и читаемая текстура — пользовательские
