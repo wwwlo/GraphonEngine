@@ -4187,7 +4187,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
 
     #[test]
     fn straight_line_import_and_export() {
-        let (g, fns) = import_ok(STRAIGHT_LINE);
+        let (g, _fns) = import_ok(STRAIGHT_LINE);
         assert_eq!(g.kind, SgKind::Free);
         assert_eq!(g.entry, "fs_free");
         assert_eq!(g.entry_param_ty, "VsOut");
@@ -4330,13 +4330,13 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             }
             out
         }
-        let norm = |src: &str| -> Vec<String> {
+        let _norm = |src: &str| -> Vec<String> {
             let mut v: Vec<String> = src.lines().map(norm_line).collect();
             v.sort();
             v
         };
         let src2 = free_source(&g, &[]).unwrap();
-        let (g2, _) = wgsl_to_free_graph(&src2, "t").unwrap();
+        let (_g2, _) = wgsl_to_free_graph(&src2, "t").unwrap();
         let _ = src2;
     }
 
@@ -4642,7 +4642,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
                 _ => 4,
             }
         }
-        let norm = |src: &str| -> Vec<String> {
+        let _norm = |src: &str| -> Vec<String> {
             let mut v: Vec<String> = src
                 .lines()
                 .map(|l| {
@@ -5044,7 +5044,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
 
     #[test]
     fn free_graph_yaml_roundtrip() {
-        let (g, fns) = import_ok(STRAIGHT_LINE);
+        let (g, _fns) = import_ok(STRAIGHT_LINE);
         let text = g.to_gsg_string().unwrap();
         let g2 = ShaderGraph::from_gsg_str(&text).unwrap();
         assert_eq!(g2.kind, SgKind::Free);

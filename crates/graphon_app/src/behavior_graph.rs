@@ -5476,7 +5476,7 @@ mod tests {
     fn weapon_leaves_hit_decal() {
         use graphon_physics::{BodyKind, BodyParams, ColliderKind};
         let floor_trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
-        let (mut world, id) = world_with_object();
+        let (mut world, _id) = world_with_object();
         world.instances.push(physics_floor(600));
         world.instances.push(crate::world::WorldObject {
             id: 601,

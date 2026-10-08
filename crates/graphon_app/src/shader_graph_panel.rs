@@ -1802,7 +1802,7 @@ mod smoke_layout {
         assert!(!changed, "рендер не должен мутировать состояние");
 
         // (текст, позиция) — для пары опорных меток.
-        let mut at = |needle: &str| -> egui::Pos2 {
+        let at = |needle: &str| -> egui::Pos2 {
             for clipped in &full.shapes {
                 if let egui::epaint::Shape::Text(t) = &clipped.shape {
                     if t.galley.job.text == needle {
@@ -2149,7 +2149,6 @@ mod smoke_layout {
             egui::vec2(1600.0, 2200.0),
         ));
         let mut changed = false;
-        let mut save = false;
         let mut full = ctx.run_ui(raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 crate::sg_blackboard::blackboard_ui(
@@ -2530,7 +2529,7 @@ mod smoke_layout {
                 })
                 .collect();
         }
-        let (world, session) = (world_cell.into_inner(), session_cell.into_inner());
+        let (_world, session) = (world_cell.into_inner(), session_cell.into_inner());
         let texts = last_texts;
         for needle in [
             format!("Родитель: {parent_rel}"),

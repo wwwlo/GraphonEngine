@@ -2295,7 +2295,7 @@ mod tests {
     /// None.
     #[test]
     fn context_menu_targets_probe_and_empty() {
-        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let world = World::from_scene(&crate::scene::SceneData::demo());
         let mut session = test_session();
         // Центр экрана — «Глиняный куб» (тот же луч, что у выбора ЛКМ).
         session.open_context_menu(&world, (640.0, 360.0), (1280, 720));
@@ -2315,7 +2315,7 @@ mod tests {
 
     #[test]
     fn icon_highlight_includes_extra_selected() {
-        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let world = World::from_scene(&crate::scene::SceneData::demo());
         let mut session = test_session();
         let id1 = world.instances[1].id;
         session.extra_selected.push(id1);
@@ -2353,7 +2353,7 @@ mod tests {
     /// «Висячие» индексы после удалений чистятся по всем семи пулам.
     #[test]
     fn clear_stale_selection_all_pools() {
-        let mut world = World::from_scene(&SceneData::demo());
+        let world = World::from_scene(&SceneData::demo());
         let (nl, ne, np, nd) = (
             world.lights.len(),
             world.emitters.len(),
@@ -2555,7 +2555,7 @@ mod tests {
         session.select_entity_slot(EntitySlot::Object(0));
         let x0 = decompose_trs(world.instances[0].instance.transform).0;
 
-        let mut frame = |world: &mut World, session: &mut EditorSession| {
+        let frame = |world: &mut World, session: &mut EditorSession| {
             let slots = session.selected_entity_slots(world);
             let t = MultiTransform {
                 delta: vec3(1.0, 0.0, 0.0),

@@ -133,7 +133,6 @@ mod sg22j_validation {
     /// SG22j: чужие параметры инстанса — оверрайды вне корневого графа.
     #[test]
     fn unknown_instance_params_lists_stale_overrides() {
-        use crate::scene::GesRef;
         use graphon_render::shader_graph::{SgParam, SgParamValue};
         let mut world = crate::world::World::new();
         let rel = "shader_graphs/val_t.gsg";

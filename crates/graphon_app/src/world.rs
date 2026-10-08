@@ -1205,8 +1205,13 @@ mod tests {
         let (_, _, proj) = world.camera(1.0, 50.0, 0.1, 80.0);
         let expected = {
             // Эталон: те же параметры, что у сущности (60/0.2/100).
-            let f = 60.0f32.to_radians();
-            glam::Mat4::perspective_rh(f, 1.0, 0.2, 100.0)
+            // perspective_rh намеренно: эталон ДРУГОЙ формы проекции —
+            // сравнивается глубинное сжатие (ниже, пропорция элементов).
+            #[allow(deprecated)]
+            {
+                let f = 60.0f32.to_radians();
+                glam::Mat4::perspective_rh(f, 1.0, 0.2, 100.0)
+            }
         };
         // directx::perspective vs perspective_rh: форма разная, сравним
         // глубинное сжатие через элементы [2][2]/[2][3] пропорцией.

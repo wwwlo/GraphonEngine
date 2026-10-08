@@ -3997,7 +3997,7 @@ mod tests {
             .nth(2)
             .unwrap()
             .join("assets/shader_graphs");
-        let fn_map = repo_fn_map();
+        let _fn_map = repo_fn_map();
         let Ok(read) = std::fs::read_dir(&root) else {
             panic!("нет {} — прогони: cargo run --bin gsgdump", root.display());
         };

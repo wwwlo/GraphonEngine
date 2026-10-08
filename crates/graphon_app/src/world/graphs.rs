@@ -1938,7 +1938,7 @@ mod sg16_tests {
             with_mat,
             "наборы независимы"
         );
-        let mut empty = World::new();
+        let empty = World::new();
         assert_eq!(
             empty.custom_params_hash(true),
             empty.custom_params_hash(true)

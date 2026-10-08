@@ -921,7 +921,7 @@ mod tests {
     /// пишутся; demo-сцена без физики не тянет секцию settings.physics.
     #[test]
     fn physics_round_trip_and_defaults() {
-        let scene = scene_with_camera();
+        let _scene = scene_with_camera();
         // Демо-объекты без физики — physics: нигде не пишется.
         let demo_text = SceneData::demo().to_ges_string(None).unwrap();
         assert!(!demo_text.contains("physics:"), "demo.ges без физики");

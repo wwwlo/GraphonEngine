@@ -1829,7 +1829,7 @@ use std::collections::{BTreeMap, HashMap};
         // Правка значения буферизованной константы — не структура.
         assert_eq!(g.structure_key(), mk(3.0).structure_key());
         // А страница и её ключ меняются.
-        let mut no = |p: &str| Some(0u32);
+        let mut no = |_p: &str| Some(0u32);
         let (_, _, key8) = params_page(&g, &mut no, &BTreeMap::new());
         let (_, _, key3) = params_page(&mk(3.0), &mut no, &BTreeMap::new());
         assert_ne!(key8, key3, "смена константы — новая страница");
