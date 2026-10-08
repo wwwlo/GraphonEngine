@@ -1081,6 +1081,41 @@ pub fn docked_ui(
 /// Общее ядро: пре-логика загрузки, контейнер (док/окно), пост-логика
 /// сохранения и undo. Возвращает прямоугольник панели в доке (для пина
 /// открепления).
+/// Общий скелет окна SG-панели (R2): плавающее/прикреплённое окно, пин
+/// док/ундок, синхронизация open-флага. Тело получает `&mut EditorSession`
+/// параметром — chrome и тело не спорят за заёмы сессии. Возвращает
+/// прямоугольник показанного окна (для раскладки редактора).
+fn sg_window_ui(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    docked: bool,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui, &mut EditorSession),
+) -> Option<egui::Rect> {
+    let mut open = session.shader_editor_open;
+    let dock_rect = if docked {
+        crate::editor::docked_window_ui(&SHADER_SPEC, ui, true, true, |ui| body(ui, session))
+    } else {
+        let saved = session.float_rect_of(title);
+        let out = crate::editor::floating_window_ui(
+            &SHADER_SPEC,
+            ui,
+            open,
+            false,
+            title.to_string(),
+            saved,
+            |ui| body(ui, session),
+        );
+        open = out.open;
+        if out.pin_dock_clicked {
+            session.shader_editor_docked = true;
+        }
+        out.shown
+    };
+    session.shader_editor_open = open;
+    dock_rect
+}
+
 fn show_core(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1107,55 +1142,36 @@ fn show_core(
     } else {
         session.shader_panel.ensure_loaded(&rel);
     }
-    // Заголовок/прямоугольник окна (39e) — ДО заёма panel.
-    let float_title = (!docked).then(|| {
-        format!(
-            "{} — {}",
-            crate::editor::WIN_SHADER_GRAPH,
-            session.shader_panel.name
-        )
-    });
-    let saved = float_title
-        .as_deref()
-        .and_then(|t| session.float_rects.get(t).copied());
-    let panel = &mut session.shader_panel;
-
-    let mut open = session.shader_editor_open;
+    let title = format!(
+        "{} — {}",
+        crate::editor::WIN_SHADER_GRAPH,
+        session.shader_panel.name
+    );
     // Снимок «до» кадра — на случай структурной правки в нём.
-    let before = panel.model().to_gsg_string().unwrap_or_default();
+    let before = session
+        .shader_panel
+        .model()
+        .to_gsg_string()
+        .unwrap_or_default();
     let mut changed = false;
     let mut save_requested = false;
-    // Захват прямоугольника — отложенный (panel держит заём session).
-    let mut captured: Option<(String, egui::Rect)> = None;
 
-    let dock_rect = if docked {
-        crate::editor::docked_window_ui(&SHADER_SPEC, ui, true, true, |ui| {
-            body_ui(ui, world, panel, &mut changed, &mut save_requested)
-        })
-    } else {
-        let title = float_title.clone().expect("проверено выше");
-        let out = crate::editor::floating_window_ui(
-            &SHADER_SPEC,
+    let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
+        body_ui(
             ui,
-            open,
-            false,
-            title.clone(),
-            saved,
-            |ui| body_ui(ui, world, panel, &mut changed, &mut save_requested),
-        );
-        if let Some(rect) = out.shown {
-            captured = Some((title, rect));
+            world,
+            &mut session.shader_panel,
+            &mut changed,
+            &mut save_requested,
+        )
+    });
+    if !docked {
+        if let Some(rect) = dock_rect {
+            session.capture_float_rect(&title, rect);
         }
-        open = out.open;
-        if out.pin_dock_clicked {
-            session.shader_editor_docked = true;
-        }
-        out.shown
-    };
-
-    session.shader_editor_open = open;
+    }
     if save_requested {
-        match panel.save(world) {
+        match session.shader_panel.save(world) {
             Ok(saved) => {
                 log::info!("шейдер-граф сохранён: {saved}");
                 session.shader_editing = Some(saved.clone());
@@ -1171,12 +1187,13 @@ fn show_core(
             Err(e) => log::warn!("сохранение графа: {e}"),
         }
     }
-    if changed && open {
-        let after = panel.model().to_gsg_string().unwrap_or_default();
+    if changed && session.shader_editor_open {
+        let after = session
+            .shader_panel
+            .model()
+            .to_gsg_string()
+            .unwrap_or_default();
         session.push_shader_graph(rel.clone(), before, after);
-    }
-    if let Some((t, r)) = captured {
-        session.capture_float_rect(&t, r);
     }
     dock_rect
 }
@@ -1225,52 +1242,21 @@ fn show_instance_core(
     let name = inst.name.clone();
     let parent_rel = inst.parent.path.clone();
 
-    let mut open = session.shader_editor_open;
     let mut save_requested = false;
     let mut open_parent = false;
     let title = format!("{} — {} (.gsm)", crate::editor::WIN_SHADER_GRAPH, name);
-    let dock_rect = if docked {
-        crate::editor::docked_window_ui(&SHADER_SPEC, ui, true, true, |ui| {
-            instance_body_ui(
-                ui,
-                world,
-                &mut session.browser,
-                previews,
-                panel,
-                &inst,
-                &mut save_requested,
-                &mut open_parent,
-            )
-        })
-    } else {
-        let saved = session.float_rects.get(&title).copied();
-        let out = crate::editor::floating_window_ui(
-            &SHADER_SPEC,
+    let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
+        instance_body_ui(
             ui,
-            open,
-            false,
-            title.clone(),
-            saved,
-            |ui| {
-                instance_body_ui(
-                    ui,
-                    world,
-                    &mut session.browser,
-                    previews,
-                    panel,
-                    &inst,
-                    &mut save_requested,
-                    &mut open_parent,
-                )
-            },
-        );
-        open = out.open;
-        if out.pin_dock_clicked {
-            session.shader_editor_docked = true;
-        }
-        out.shown
-    };
-    session.shader_editor_open = open;
+            world,
+            &mut session.browser,
+            previews,
+            &mut session.shader_panel,
+            &inst,
+            &mut save_requested,
+            &mut open_parent,
+        )
+    });
     if open_parent {
         session.shader_editing = Some(parent_rel);
     }
@@ -1307,31 +1293,11 @@ fn show_material_core(
         .map(|g| g.path.clone())
         .unwrap_or_default();
 
-    let mut open = session.shader_editor_open;
     let mut open_parent = false;
     let title = format!("{} — {} (материал)", crate::editor::WIN_SHADER_GRAPH, name);
-    let dock_rect = if docked {
-        crate::editor::docked_window_ui(&SHADER_SPEC, ui, true, true, |ui| {
-            material_body_ui(ui, world, session, rel, &mut mat, &mut open_parent)
-        })
-    } else {
-        let saved = session.float_rects.get(&title).copied();
-        let out = crate::editor::floating_window_ui(
-            &SHADER_SPEC,
-            ui,
-            open,
-            false,
-            title.clone(),
-            saved,
-            |ui| material_body_ui(ui, world, session, rel, &mut mat, &mut open_parent),
-        );
-        open = out.open;
-        if out.pin_dock_clicked {
-            session.shader_editor_docked = true;
-        }
-        out.shown
-    };
-    session.shader_editor_open = open;
+    let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
+        material_body_ui(ui, world, session, rel, &mut mat, &mut open_parent)
+    });
     if open_parent && !parent_rel.is_empty() {
         // Граф материала — в редакторе графа (SG22h: живой список
         // параметров в этом окне материала).
