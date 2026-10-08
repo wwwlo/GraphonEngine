@@ -875,6 +875,84 @@ fn main() {
         }
         Err(e) => panic!("граф «{rel}»: {e}"),
     }
+
+    // Превью compute-графа (П.2): градиент через FreeStore в chain_out —
+    // dispatch в 256², блит в sRGB, readback. GRAPHON_COMPUTE_PREVIEW=0
+    // гасит секцию.
+    if std::env::var("GRAPHON_COMPUTE_PREVIEW").as_deref() != Ok("0") {
+        use graphon_render::shader_graph::{SgEdge, SgKind, SgNode, SgNodeKind, SgResource,
+                                           SgResourceClass};
+        let mut g = graphon_render::ShaderGraph::code_shell(SgKind::Free);
+        g.name = "preview_gradient".into();
+        g.entry = "cs_main".into();
+        g.entry_workgroup = [8, 8, 1];
+        g.entry_args = vec![graphon_render::shader_graph::SgEntryArg {
+            attr: "@builtin(global_invocation_id)".into(),
+            name: "gid".into(),
+            ty: "vec3<u32>".into(),
+        }];
+        g.resources = vec![SgResource {
+            name: "chain_out".into(),
+            class: SgResourceClass::StorageTexture,
+            ty: "texture_storage_2d<rgba8unorm, write>".into(),
+            group: 1,
+            binding: 0,
+            min_size: 0,
+            values: Vec::new(),
+            texture: String::new(),
+        }];
+        for (id, kind) in [
+            (1, SgNodeKind::PixelCoord),
+            (2, SgNodeKind::SplitVec2),
+            (3, SgNodeKind::ConstantScalar { value: 256.0 }),
+            (4, SgNodeKind::ConstantScalar { value: 256.0 }),
+            (5, SgNodeKind::Divide),
+            (6, SgNodeKind::Divide),
+            (7, SgNodeKind::ConstantScalar { value: 0.5 }),
+            (11, SgNodeKind::ConstantScalar { value: 1.0 }),
+            (8, SgNodeKind::CombineVec4),
+            // textureStore ждёт vec2i-координату — явный Cast.
+            (10, SgNodeKind::Cast { ty: "vec2i".into() }),
+            (9, SgNodeKind::FreeStore { path: "chain_out".into(), texture: true }),
+        ] {
+            g.nodes.push(SgNode::new(id, [0.0, 0.0], kind));
+        }
+        for (f, fp, t, tp) in [
+            (1u64, 0u32, 2u64, 0u32), // пиксель → сплит
+            (2, 0, 5, 0), (3, 0, 5, 1), // x / 256
+            (2, 1, 6, 0), (4, 0, 6, 1), // y / 256
+            (5, 0, 8, 0), (6, 0, 8, 1), (7, 0, 8, 2), (11, 0, 8, 3), // градиент rgba
+            (1, 0, 10, 0), (10, 0, 9, 0), (8, 0, 9, 1), // textureStore(coord, value)
+        ] {
+            g.edges.push(SgEdge { from_node: f, from_port: fp, to_node: t, to_port: tp });
+        }
+        match renderer.render_compute_preview(
+            &device,
+            &queue,
+            &g,
+            &world.textures,
+            &world.textures_data,
+        ) {
+            Ok(rgba) => {
+                let n = graphon_render::compute_preview::COMPUTE_PREVIEW_SIZE;
+                write_png(
+                    &out_dir.join(format!("sg_compute_preview_{tag}.png")),
+                    &rgba,
+                    n,
+                    n,
+                    false,
+                );
+                // Градиент: пиксель (0,0) почти чёрный, (255,255) — яркий
+                // бирюзовый; средняя яркость заметно выше нуля.
+                let bright = rgba.chunks_exact(4).filter(|px| px[0] + px[1] > 90).count();
+                log::info!(
+                    "превью compute: artifacts/sg_compute_preview_{tag}.png (ярких пикселей {bright})"
+                );
+                assert!(bright > 30_000, "превью compute тёмное ({bright})");
+            }
+            Err(reason) => panic!("превью compute: {reason}"),
+        }
+    }
 }
 
 /// Readback → PNG. `bgra` — свап B/R (таргеты свопчейнного формата);

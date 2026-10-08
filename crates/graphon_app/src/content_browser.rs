@@ -51,6 +51,16 @@ pub struct SgPreviewRequest {
     pub overrides: std::collections::BTreeMap<String, graphon_render::shader_graph::SgParamValue>,
 }
 
+/// Запрос превью compute-графа (П.2): dispatch в 256² и readback.
+/// Оверрайдов нет — compute-граф параметров через uniform-страницу не
+/// читает (собственные буферы несут значения в ресурсах).
+#[derive(Clone, Debug)]
+pub struct SgComputePreviewRequest {
+    pub uid: u64,
+    pub key: String,
+    pub graph: graphon_render::ShaderGraph,
+}
+
 /// Размер тайла сетки (иконка) и его ширина вместе с подписью.
 const TILE: Vec2 = vec2(92.0, 92.0);
 const TILE_W: f32 = 96.0;
@@ -695,6 +705,8 @@ pub struct Browser {
     /// запечённый клон графа (текстуры запекаются на главном потоке, где
     /// живёт библиотека).
     pub(crate) sg_preview_requests: Vec<SgPreviewRequest>,
+    /// Очередь запросов превью compute-графов (П.2): dispatch в 256².
+    pub(crate) sg_compute_requests: Vec<SgComputePreviewRequest>,
     /// Ключи, уже отправленные на рендер превью (без повторных запросов).
     /// Паблик для инвалидации превью графов из панели (SG7d).
     pub pending_previews: HashSet<String>,
@@ -742,6 +754,11 @@ impl Browser {
     /// Drain очереди превью материал-шара (SG7d, кадр main.rs → Job::Frame).
     pub fn take_sg_preview_requests(&mut self) -> Vec<SgPreviewRequest> {
         std::mem::take(&mut self.sg_preview_requests)
+    }
+
+    /// Drain очереди превью compute-графов (П.2, кадр main.rs → Job::Frame).
+    pub fn take_sg_compute_requests(&mut self) -> Vec<SgComputePreviewRequest> {
+        std::mem::take(&mut self.sg_compute_requests)
     }
 
     /// Drain очереди play/stop превью звука (кадр main.rs → аудиосистема).
@@ -1425,6 +1442,46 @@ pub(crate) fn preview_tile_id(
                 browser
                     .sg_preview_requests
                     .push(SgPreviewRequest { graph: g, ..req });
+            }
+            None
+        }
+    }
+}
+
+/// Тайл превью compute-графа (П.2): тот же кэш браузера, но без запекания
+/// текстур (compute текстуры не сэмплит) и с очередью dispatch-превью.
+/// None — превью не будет или кадр ещё печётся.
+pub(crate) fn compute_preview_tile_id(
+    ui: &mut egui::Ui,
+    browser: &mut Browser,
+    previews: &PreviewStore,
+    request: Option<SgComputePreviewRequest>,
+) -> Option<(egui::TextureId, f32, f32)> {
+    let req = request?;
+    let key = req.key.clone();
+    if let Some(handle) = browser.thumbs.get(&key) {
+        return Some((
+            handle.id(),
+            handle.size()[0] as f32,
+            handle.size()[1] as f32,
+        ));
+    }
+    let mut store = previews.lock().unwrap();
+    match store.remove(&key) {
+        Some(image) => {
+            let (w, h) = (image.width() as f32, image.height() as f32);
+            let handle = ui.ctx().load_texture(
+                format!("preview:{key}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            let id = (handle.id(), w, h);
+            browser.thumbs.insert(key, handle);
+            Some(id)
+        }
+        None => {
+            if browser.pending_previews.insert(key.clone()) {
+                browser.sg_compute_requests.push(req);
             }
             None
         }

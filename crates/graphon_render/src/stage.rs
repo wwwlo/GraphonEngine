@@ -782,6 +782,8 @@ pub struct Renderer {
     /// Мини-Renderer превью материал-шаров (SG7d): полный конвейер на 128²,
     /// лениво; таргет — offscreen Rgba8UnormSrgb (readback без BGRA-свапа).
     sg_preview: Option<(Box<Renderer>, wgpu::Texture, wgpu::TextureView)>,
+    /// Превью compute-графов (П.2): dispatch в storage-цель 256², лениво.
+    compute_preview: Option<crate::compute_preview::ComputePreview>,
     /// Ячейка отчёта кадра (RG-a): устанавливается рендер-потоком главного
     /// Renderer'а; превью-рендереры живут без неё.
     report_hook: Option<crate::render_graph::ReportSlot>,
@@ -819,6 +821,7 @@ impl Renderer {
             prev_time_s: 0.0,
             preview: None,
             sg_preview: None,
+            compute_preview: None,
             report_hook: None,
         }
     }
@@ -868,6 +871,27 @@ impl Renderer {
             }
         };
         Some(preview.render(device, queue, gpu, asset.bounds_center, asset.bounds_radius))
+    }
+
+    /// Превью compute-графа (П.2): dispatch в storage-цель 256², блит в
+    /// sRGB и readback — см. compute_preview. Движковые ресурсы графа —
+    /// честный отказ с именем (мини-кадр их не подставляет).
+    pub fn render_compute_preview(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        graph: &crate::shader_graph::ShaderGraph,
+        textures: &std::sync::Arc<crate::textures::TextureLibrary>,
+        textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
+    ) -> Result<Vec<u8>, String> {
+        let preview = match self.compute_preview.as_ref() {
+            Some(p) => p,
+            None => {
+                self.compute_preview = Some(crate::compute_preview::ComputePreview::new(device));
+                self.compute_preview.as_ref().expect("только что вставлен")
+            }
+        };
+        preview.render(device, queue, graph, &mut self.resources, textures, textures_data)
     }
 
     /// Превью материал-шара (SG7d): полный конвейер (GBuffer → свет →
@@ -1554,11 +1578,15 @@ impl Renderer {
         // Универсальный пасс (SG21c): свободный граф-замена deferred light.
         // Сначала — заливка пользовательских текстур свободных графов
         // (хвост SG24e): подмена заглушки изображением из библиотек снапшота.
+        let mut user_graphs: Vec<&crate::shader_graph::ShaderGraph> = Vec::new();
+        if let Some(f) = &snapshot.free_light {
+            user_graphs.push(&f.graph);
+        }
+        user_graphs.extend(snapshot.free_compute.iter().map(|f| &f.graph));
         self.resources.ensure_sg_user_textures(
             device,
             queue,
-            snapshot.free_light.as_ref(),
-            &snapshot.free_compute,
+            &user_graphs,
             &snapshot.textures,
             &snapshot.textures_data,
         );

@@ -7407,12 +7407,9 @@ impl FrameResources {
 
     /// Имена пользовательских текстур, назначенные свободным графам
     /// (хвост SG24e): у читаемой текстуры непустое поле `texture`.
-    fn user_texture_names(
-        free_light: Option<&crate::snapshot::FreeGraphSnapshot>,
-        free_compute: &[crate::snapshot::FreeGraphSnapshot],
-    ) -> Vec<String> {
+    fn user_texture_names(graphs: &[&ShaderGraph]) -> Vec<String> {
         let mut needed: Vec<String> = Vec::new();
-        let mut collect = |g: &ShaderGraph| {
+        for g in graphs {
             for r in &g.resources {
                 if !r.texture.is_empty()
                     && r.class == crate::shader_graph::SgResourceClass::SampledTexture
@@ -7421,12 +7418,6 @@ impl FrameResources {
                     needed.push(r.texture.clone());
                 }
             }
-        };
-        if let Some(f) = free_light {
-            collect(&f.graph);
-        }
-        for fc in free_compute {
-            collect(&fc.graph);
         }
         needed
     }
@@ -7441,12 +7432,11 @@ impl FrameResources {
         &mut self,
         device: &Device,
         queue: &Queue,
-        free_light: Option<&crate::snapshot::FreeGraphSnapshot>,
-        free_compute: &[crate::snapshot::FreeGraphSnapshot],
+        graphs: &[&ShaderGraph],
         library: &crate::textures::TextureLibrary,
         data_library: &crate::textures::TextureLibrary,
     ) {
-        let needed = Self::user_texture_names(free_light, free_compute);
+        let needed = Self::user_texture_names(graphs);
         self.sg_user_textures.retain(|name, _| needed.contains(name));
         for name in needed {
             // Цветная библиотека — основной источник пикера; data — фолбэк.
@@ -7510,7 +7500,7 @@ impl FrameResources {
 
     /// View пользовательской текстуры по назначению ресурса; None —
     /// назначения нет либо текстуры ещё нет в библиотеке (заглушка).
-    fn sg_user_texture(&self, name: &str) -> Option<&TextureView> {
+    pub(crate) fn sg_user_texture(&self, name: &str) -> Option<&TextureView> {
         self.sg_user_textures.get(name).map(|(_, _, v)| v)
     }
 
@@ -7519,7 +7509,7 @@ impl FrameResources {
     /// в движковой frame-группе 0.
     /// Ленивая белая 1×1 заглушка пользовательских текстур (SG24e):
     /// создание требует queue, которого FrameResources::new не получает.
-    fn user_white_view(&mut self, device: &Device, queue: &Queue) -> TextureView {
+    pub(crate) fn user_white_view(&mut self, device: &Device, queue: &Queue) -> TextureView {
         if let Some(v) = self.sg_user_white.as_ref() {
             return v.clone();
         }
@@ -8581,7 +8571,6 @@ impl FrameResources {
 mod sg_user_texture_tests {
     use super::*;
     use crate::shader_graph::SgResourceClass;
-    use crate::snapshot::FreeGraphSnapshot;
 
     fn user_tex(name: &str, texture: &str) -> crate::shader_graph::SgResource {
         crate::shader_graph::SgResource {
@@ -8611,21 +8600,14 @@ mod sg_user_texture_tests {
         ];
         let mut compute = crate::shader_graph::ShaderGraph::new_surface("compute");
         compute.resources = vec![user_tex("mask", "assets/tex/mask.png")];
-        let free_light = FreeGraphSnapshot {
-            graph: light,
-            fns: Vec::new(),
-        };
-        let free_compute = vec![FreeGraphSnapshot {
-            graph: compute,
-            fns: Vec::new(),
-        }];
+        let graphs = [&light, &compute];
         assert_eq!(
-            FrameResources::user_texture_names(Some(&free_light), &free_compute),
+            FrameResources::user_texture_names(&graphs),
             vec![
                 "assets/tex/noise.png".to_string(),
                 "assets/tex/mask.png".to_string(),
             ]
         );
-        assert!(FrameResources::user_texture_names(None, &[]).is_empty());
+        assert!(FrameResources::user_texture_names(&[]).is_empty());
     }
 }

@@ -1167,6 +1167,8 @@ fn show_core(
             ui,
             world,
             &mut session.shader_panel,
+            &mut session.browser,
+            previews,
             &mut changed,
             &mut save_requested,
         )
@@ -1689,6 +1691,8 @@ fn body_ui(
     ui: &mut egui::Ui,
     world: &mut World,
     panel: &mut PanelState,
+    browser: &mut crate::content_browser::Browser,
+    previews: &crate::content_browser::PreviewStore,
     changed: &mut bool,
     save_requested: &mut bool,
 ) {
@@ -1733,6 +1737,38 @@ fn body_ui(
             }
         }
     });
+    // Превью compute-графа (П.2): dispatch в 256² по хэшу кода — правка
+    // графа меняет хэш и даёт перерендер. Движковые ресурсы честно
+    // отказывают (причина в логе), тайл просто не показывается.
+    if panel.base.as_ref().is_some_and(|g| {
+        g.kind == SgKind::Free && g.entry_workgroup[0] > 0
+    }) {
+        let fns = fn_graphs(world);
+        let (src, gen_err) = panel.generated_with(&fns);
+        if gen_err.is_none() {
+            let uid = panel
+                .loaded
+                .as_deref()
+                .and_then(|rel| world.shader_uid_of(rel));
+            if let Some(uid) = uid {
+                let request = crate::content_browser::SgComputePreviewRequest {
+                    uid,
+                    key: format!("sgcompute:{uid}:{:x}", graphon_render::hash::fnv1a(src.as_bytes())),
+                    graph: panel.model(),
+                };
+                if let Some((id, w, h)) = crate::content_browser::compute_preview_tile_id(
+                    ui,
+                    browser,
+                    previews,
+                    Some(request),
+                ) {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(160.0, 160.0), egui::Sense::hover());
+                    crate::content_browser::paint_image(ui.painter(), rect, id, w, h);
+                }
+            }
+        }
+    }
     if panel.wgsl_open {
         let fns = fn_graphs(world);
         let (src, err) = panel.generated_with(&fns);
@@ -1963,6 +1999,8 @@ mod smoke_layout {
                             ui,
                             &mut world,
                             &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
                             &mut changed,
                             &mut save,
                         )
@@ -2021,6 +2059,8 @@ mod smoke_layout {
                             ui,
                             &mut world,
                             &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
                             &mut changed,
                             &mut save,
                         )
@@ -2136,6 +2176,8 @@ mod smoke_layout {
                             ui,
                             &mut world,
                             &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
                             &mut changed,
                             &mut save,
                         )
@@ -2217,6 +2259,8 @@ mod smoke_layout {
                                     ui,
                                     &mut world,
                                     &mut session.shader_panel,
+                                    &mut session.browser,
+                                    &Default::default(),
                                     &mut changed,
                                     &mut save,
                                 )
@@ -2272,6 +2316,8 @@ mod smoke_layout {
                             ui,
                             &mut world,
                             &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
                             &mut changed,
                             &mut save,
                         )
@@ -2487,6 +2533,8 @@ mod smoke_layout {
                             ui,
                             &mut world,
                             &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
                             &mut changed,
                             &mut save,
                         )
@@ -2537,6 +2585,8 @@ mod smoke_layout {
                             ui,
                             &mut world,
                             &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
                             &mut changed,
                             &mut save,
                         )

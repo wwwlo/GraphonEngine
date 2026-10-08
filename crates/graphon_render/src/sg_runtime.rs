@@ -399,8 +399,11 @@ pub struct ResolvedResource {
     pub source: SgResourceSource,
 }
 
-/// Запись одного ресурса.
-fn entry_of(r: &SgResource, stages: ShaderStages) -> BindGroupLayoutEntry {
+/// Запись одного ресурса (публична для превью compute-графа, П.2).
+pub(crate) fn entry_of(
+    r: &SgResource,
+    stages: ShaderStages,
+) -> BindGroupLayoutEntry {
     let ty = match r.class {
         SgResourceClass::Uniform => BindingType::Buffer {
             ty: BufferBindingType::Uniform,

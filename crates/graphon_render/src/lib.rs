@@ -15,6 +15,7 @@ pub mod gem;
 pub mod hash;
 pub mod mesh;
 pub mod pose_mod;
+pub mod compute_preview;
 pub mod preview;
 pub mod passes {
     pub mod blit;

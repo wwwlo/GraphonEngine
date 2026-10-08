@@ -12,7 +12,9 @@ use graphon_gfx::Gfx;
 use graphon_render::mesh::MeshId;
 use graphon_render::{RenderSnapshot, Renderer};
 
-use crate::content_browser::{PREVIEW_SIZE, PreviewStore, SgPreviewRequest};
+use crate::content_browser::{
+    PREVIEW_SIZE, PreviewStore, SgComputePreviewRequest, SgPreviewRequest,
+};
 use crate::editor::UiFrame;
 
 /// Задание рендер-потоку.
@@ -29,6 +31,7 @@ pub enum Job {
         ui: Option<UiFrame>,
         previews: Vec<(u32, String)>,
         sg_previews: Vec<SgPreviewRequest>,
+        sg_compute_previews: Vec<SgComputePreviewRequest>,
     },
     /// Окно изменило размер.
     Resize(u32, u32),
@@ -100,6 +103,7 @@ enum Pending<S> {
         ui: Option<UiFrame>,
         previews: Vec<(u32, String)>,
         sg_previews: Vec<SgPreviewRequest>,
+        sg_compute_previews: Vec<SgComputePreviewRequest>,
     },
     Exit,
 }
@@ -108,8 +112,8 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
     match job {
         Job::Resize(w, h) => Pending::Resize(w, h),
         Job::Exit => Pending::Exit,
-        Job::Frame { snapshot, photo, ui, previews, sg_previews } => {
-            Pending::Frame { snapshot, photo, ui, previews, sg_previews }
+        Job::Frame { snapshot, photo, ui, previews, sg_previews, sg_compute_previews } => {
+            Pending::Frame { snapshot, photo, ui, previews, sg_previews, sg_compute_previews }
         }
     }
 }
@@ -121,6 +125,7 @@ struct FrameJob<S> {
     ui: Option<UiFrame>,
     previews: Vec<(u32, String)>,
     sg_previews: Vec<SgPreviewRequest>,
+    sg_compute_previews: Vec<SgComputePreviewRequest>,
 }
 
 /// Итог слияния очереди за одно пробуждение рендер-потока.
@@ -147,9 +152,9 @@ fn coalesce<S>(
                 batch.exit = true;
                 break;
             }
-            Pending::Frame { snapshot, photo, ui, previews, sg_previews } => {
+            Pending::Frame { snapshot, photo, ui, previews, sg_previews, sg_compute_previews } => {
                 batch.frame = Some(match batch.frame.take() {
-                    None => FrameJob { snapshot, photo, ui, previews, sg_previews },
+                    None => FrameJob { snapshot, photo, ui, previews, sg_previews, sg_compute_previews },
                     Some(mut prev) => {
                         prev.snapshot = snapshot;
                         prev.photo = prev.photo.or(photo);
@@ -161,6 +166,15 @@ fn coalesce<S>(
                         for req in sg_previews {
                             if !prev.sg_previews.iter().any(|r| r.key == req.key) {
                                 prev.sg_previews.push(req);
+                            }
+                        }
+                        for req in sg_compute_previews {
+                            if !prev
+                                .sg_compute_previews
+                                .iter()
+                                .any(|r| r.key == req.key)
+                            {
+                                prev.sg_compute_previews.push(req);
                             }
                         }
                         // Примитивы и масштаб — от свежего кадра; дельты
@@ -352,7 +366,14 @@ fn run(
             window.request_redraw();
             continue;
         };
-        let FrameJob { snapshot, photo, ui, previews: requests, sg_previews: sg_requests } = frame_job;
+        let FrameJob {
+            snapshot,
+            photo,
+            ui,
+            previews: requests,
+            sg_previews: sg_requests,
+            sg_compute_previews: sg_compute_requests,
+        } = frame_job;
             let target = frame.texture.create_view(&Default::default());
 
             let size = (gfx.config.width, gfx.config.height);
@@ -435,6 +456,33 @@ fn run(
                         &rgba,
                     );
                     previews.lock().unwrap().insert(req.key.clone(), image);
+                }
+            }
+
+            // Превью compute-графов (П.2): dispatch в 256², ≤2 за кадр.
+            // Отказ (движковые ресурсы) — в лог, ключ остаётся pending:
+            // ретрай бессмыслен, пока граф не изменится (новый хэш-ключ).
+            for req in sg_compute_requests.iter().take(2) {
+                let ready = previews.lock().unwrap().contains_key(&req.key);
+                if ready {
+                    continue;
+                }
+                match renderer.render_compute_preview(
+                    &gfx.device,
+                    &gfx.queue,
+                    &req.graph,
+                    &snapshot.textures,
+                    &snapshot.textures_data,
+                ) {
+                    Ok(rgba) => {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [graphon_render::compute_preview::COMPUTE_PREVIEW_SIZE as usize,
+                             graphon_render::compute_preview::COMPUTE_PREVIEW_SIZE as usize],
+                            &rgba,
+                        );
+                        previews.lock().unwrap().insert(req.key.clone(), image);
+                    }
+                    Err(reason) => log::info!("превью compute {}: {reason}", req.uid),
                 }
             }
 
@@ -617,6 +665,7 @@ mod tests {
             }),
             previews: previews.iter().map(|(id, n)| (*id, n.to_string())).collect(),
             sg_previews: Vec::new(),
+            sg_compute_previews: Vec::new(),
         }
     }
 

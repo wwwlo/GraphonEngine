@@ -545,6 +545,12 @@ impl App {
                 .as_mut()
                 .map(|e| e.session.browser.take_sg_preview_requests())
                 .unwrap_or_default();
+            // Превью compute-графов (П.2) — туда же (≤2/кадр).
+            let sg_compute_requests = self
+                .editor
+                .as_mut()
+                .map(|e| e.session.browser.take_sg_compute_requests())
+                .unwrap_or_default();
             // Play/stop превью звука (этап 11d) — прямиком аудиосистеме.
             let sound_requests = self
                 .editor
@@ -560,6 +566,7 @@ impl App {
                 ui,
                 previews: preview_requests,
                 sg_previews: sg_preview_requests,
+                sg_compute_previews: sg_compute_requests,
             });
         } else if let Some(mut ui) = ui {
             // Рендера нет (закрытие окна): кадр умрёт здесь — гасим дельты,
