@@ -130,7 +130,9 @@ impl PanelState {
         self.load_from(ShaderGraph::new_surface("Новый граф"), "");
     }
 
-    fn load_from(&mut self, g: ShaderGraph, rel: &str) {
+    /// Загрузить граф в снarl (крейт-видимо: тесты Деталей собирают графы
+    /// в панель напрямую).
+    pub(crate) fn load_from(&mut self, g: ShaderGraph, rel: &str) {
         self.snarl = Snarl::new();
         for n in &g.nodes {
             self.snarl
@@ -789,7 +791,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 !k.fragment_only()
             } else {
                 !k.compute_only()
-            } && (panel_kind == SgKind::Surface || !k.vertex_only());
+            } && (panel_kind == SgKind::Surface || !k.vertex_only())
+                // Свободные структурные ноды (SG24b): только Free-графу —
+                // шаблонный класс не несёт ни ресурсов, ни entry.
+                && (panel_kind == SgKind::Free || !k.free_only());
             if !allowed {
                 return None;
             }
@@ -842,8 +847,11 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                         }],
                     });
                 }
-            } else if panel_kind == SgKind::Surface && ui.button("Вызов функции").clicked()
+            } else if matches!(panel_kind, SgKind::Surface | SgKind::Free)
+                && ui.button("Вызов функции").clicked()
             {
+                // Free-граф тоже умеет вызовы (SG24b): free_source эмиссит
+                // FunctionCall как sg_fn_* по имени графа-функции.
                 spawn = Some(SgNodeKind::FunctionCall {
                     name: String::new(),
                     uid: 0,

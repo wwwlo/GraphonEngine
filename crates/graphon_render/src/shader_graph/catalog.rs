@@ -1181,6 +1181,21 @@ impl SgNodeKind {
         )
     }
 
+    /// Структурная нода свободного графа (SG24b): осмысленна только в
+    /// Free-классе — ссылается на ресурсы/entry, которых у шаблонных
+    /// классов нет (палитра их им не показывает, смена класса — блок).
+    pub fn free_only(&self) -> bool {
+        matches!(
+            self,
+            SgNodeKind::FreeIn { .. }
+                | SgNodeKind::FreeGlobal { .. }
+                | SgNodeKind::FreeOutput { .. }
+                | SgNodeKind::FreeCall { .. }
+                | SgNodeKind::FreeAccess { .. }
+                | SgNodeKind::FreeStore { .. }
+        )
+    }
+
     /// Нода допустима в vertex-цепочке (SG18b): только то, чей WGSL валиден
     /// и осмыслен в vs-функции mesh.wgsl — `object`/`frame`/страница
     /// параметров доступны всей модуле, производные (textureSample, dpdx)
@@ -1784,6 +1799,33 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::ShiftLeft,
             || SgNodeKind::ShiftRight,
             || SgNodeKind::BitwiseNot,
+        ],
+    ),
+    // Свободные (SG24b): структурные ноды Free-класса — поля входа,
+    // ресурсы, вызовы, индексируемые доступы и записи. Остальным классам
+    // не показываются (free_only, фильтр в pick).
+    (
+        "Свободные",
+        &[
+            || SgNodeKind::FreeIn {
+                name: "uv".to_string(),
+                ty: "vec2f".to_string(),
+            },
+            || SgNodeKind::FreeGlobal {
+                path: String::new(),
+                ty: "vec3f".to_string(),
+            },
+            || SgNodeKind::FreeCall {
+                name: String::new(),
+                args: 1,
+            },
+            || SgNodeKind::FreeAccess {
+                path: String::new(),
+            },
+            || SgNodeKind::FreeStore {
+                path: String::new(),
+                texture: false,
+            },
         ],
     ),
 ];

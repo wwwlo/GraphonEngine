@@ -3919,3 +3919,27 @@ use std::collections::{BTreeMap, HashMap};
             assert!(template_for(kind).is_ok(), "{kind:?} — шаблонный класс");
         }
     }
+
+    /// SG24b: классификатор свободных нод — палитра показывает «Свободные»
+    /// только Free-классу, смена класса блокируется по тем же нодам.
+    #[test]
+    fn sg24b_free_only_and_menu_category() {
+        assert!(SgNodeKind::FreeIn { name: "uv".into(), ty: "vec2f".into() }.free_only());
+        assert!(SgNodeKind::FreeGlobal { path: "frame".into(), ty: "vec3f".into() }.free_only());
+        assert!(SgNodeKind::FreeOutput { outputs: Vec::new() }.free_only());
+        assert!(SgNodeKind::FreeCall { name: "f".into(), args: 1 }.free_only());
+        assert!(SgNodeKind::FreeAccess { path: "a[{0}]".into() }.free_only());
+        assert!(SgNodeKind::FreeStore { path: "data".into(), texture: false }.free_only());
+        assert!(!SgNodeKind::Time.free_only());
+        assert!(!SgNodeKind::SurfaceOutput.free_only());
+        // Категория палитры «Свободные»: только свободные ноды.
+        let cat = NODE_MENU
+            .iter()
+            .find(|(c, _)| *c == "Свободные")
+            .expect("категория «Свободные»");
+        assert!(!cat.1.is_empty());
+        for make in cat.1 {
+            let k = make();
+            assert!(k.free_only(), "{:?} не free_only", k);
+        }
+    }

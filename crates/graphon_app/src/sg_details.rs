@@ -68,8 +68,25 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
                 });
             // Смена класса = замена выходной ноды (у каждого свой набор
             // входов); undo накрывает общий снимок YAML при сохранении.
+            let mut class_blocked = false;
             if panel.kind != before_kind {
-                let out_kind = match panel.kind {
+                // SG24b: свободные ноды ссылаются на ресурсы/entry, которых
+                // шаблонный класс не хранит (модель пишет их только при
+                // равенстве классов) — тихая порча, поэтому блок.
+                if panel.snarl.nodes().any(|n| n.kind.free_only()) {
+                    panel.kind = before_kind;
+                    log::warn!(
+                        "смена класса заблокирована: сначала удали свободные ноды — \
+                         вместе с классом Free стираются ресурсы/entry/структуры графа"
+                    );
+                    class_blocked = true;
+                } else {
+                    if before_kind == SgKind::Free {
+                        log::warn!(
+                            "смена класса свободного графа: ресурсы/entry/структуры не переносятся"
+                        );
+                    }
+                    let out_kind = match panel.kind {
                     SgKind::Surface => SgNodeKind::SurfaceOutput,
                     SgKind::Glass => SgNodeKind::GlassOutput,
                     SgKind::Post => SgNodeKind::PostOutput,
@@ -113,6 +130,23 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
                     .snarl
                     .insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], out_kind));
                 *changed = true;
+                }
+            }
+            // SG24b: постоянная подсказка — свободный граф несёт поля,
+            // которых шаблонный класс не сохранит.
+            if panel.kind == SgKind::Free {
+                ui.end_row();
+                ui.label("");
+                ui.colored_label(
+                    crate::sg_blackboard::WARN_AMBER,
+                    "свободный граф: смена класса заблокирована, пока есть свободные ноды",
+                );
+                ui.end_row();
+            } else if class_blocked {
+                ui.colored_label(
+                    crate::sg_blackboard::ERROR_RED,
+                    "сначала удали свободные ноды",
+                );
             }
             ui.end_row();
             ui.label("Нод");
@@ -242,7 +276,8 @@ fn details_node_ui(
     }
     ui.separator();
 
-    // ── Свойства ── (функциональные ноды (SG19b) — ниже, своими блоками)
+    // ── Свойства ── (функциональные ноды (SG19b) и свободные (SG24b) —
+    // ниже, своими блоками)
     let is_function_node = matches!(
         panel.snarl.get_node(idx).map(|n| &n.kind),
         Some(
@@ -251,11 +286,15 @@ fn details_node_ui(
                 | SgNodeKind::FunctionOutput { .. }
         )
     );
+    let is_free_node = panel
+        .snarl
+        .get_node(idx)
+        .is_some_and(|n| n.kind.free_only());
     egui::CollapsingHeader::new("Свойства")
         .id_salt(("sg_details_props", node_id))
         .default_open(true)
         .show(ui, |ui| {
-            if is_function_node {
+            if is_function_node || is_free_node {
                 return;
             }
             let Some(node) = panel.snarl.get_node_mut(idx) else {
@@ -486,6 +525,27 @@ fn details_node_ui(
                         *changed = true;
                     }
                 });
+        }
+        // Свободные ноды (SG24b): выходные пины и тела — правятся здесь
+        // (имена/типы/пути/аргументы), на холсте — только чтение.
+        Some(SgNodeKind::FreeOutput { .. }) => {
+            egui::CollapsingHeader::new("Выходные пины")
+                .id_salt(("sg_details_freeout", node_id))
+                .default_open(true)
+                .show(ui, |ui| {
+                    let Some(node) = panel.snarl.get_node_mut(idx) else {
+                        return;
+                    };
+                    let SgNodeKind::FreeOutput { outputs } = &mut node.kind else {
+                        return;
+                    };
+                    if function_output_ui(ui, node_id, outputs) {
+                        *changed = true;
+                    }
+                });
+        }
+        Some(k) if k.free_only() => {
+            free_node_ui(ui, panel, idx, node_id, changed);
         }
         _ => {}
     }
@@ -763,6 +823,7 @@ fn pin_default_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use graphon_render::shader_graph::ShaderGraph;
 
     #[test]
     fn parse_literals() {
@@ -860,6 +921,118 @@ mod tests {
         assert!(t.contains("Сведения"), "сведения: {t}");
         // normal = "vec3f(0.0, 0.0, 1.0)" — литерал: типизированные поля.
         assert!(t.contains("vec3"), "подпись типа входа: {t}");
+    }
+
+    /// SG24b: «Детали» свободного графа — секция пинов FreeOutput (та же
+    /// правка имени/типа, что у FunctionOutput), тела свободных нод и
+    /// подсказка о блоке смены класса в свойствах графа.
+    #[test]
+    fn sg24b_free_details_sections() {
+        let mut panel = PanelState::default();
+        let mut g = ShaderGraph::code_shell(SgKind::Free);
+        g.name = "свободный".into();
+        g.entry = "fs_free".into();
+        g.nodes.push(SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FreeIn {
+                name: "uv".into(),
+                ty: "vec2f".into(),
+            },
+        ));
+        g.nodes.push(SgNode::new(
+            2,
+            [80.0, 40.0],
+            SgNodeKind::FreeCall {
+                name: "textureSampleLevel".into(),
+                args: 2,
+            },
+        ));
+        g.nodes.push(SgNode::new(
+            3,
+            [120.0, 40.0],
+            SgNodeKind::FreeOutput {
+                outputs: vec![SgFnPin {
+                    name: "color".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        panel.load_from(g, "");
+
+        // Без выделения — свойства графа с подсказкой блока смены класса.
+        let t = frame_texts(&details_frame(&mut panel));
+        assert!(
+            t.contains("смена класса заблокирована"),
+            "нет подсказки Free-класса: {t}"
+        );
+
+        // FreeOutput — секция «Выходные пины» с пином color.
+        panel.selected = vec![2];
+        let t = frame_texts(&details_frame(&mut panel));
+        assert!(t.contains("Выходные пины"), "секция пинов: {t}");
+        assert!(t.contains("color"), "имя пина: {t}");
+        assert!(t.contains("+ пин"), "добавление пина: {t}");
+
+        // FreeIn — тело с полем входа.
+        panel.selected = vec![0];
+        let t = frame_texts(&details_frame(&mut panel));
+        assert!(t.contains("Свободная нода"), "секция тела: {t}");
+        assert!(t.contains("Поле входа"), "поле входа: {t}");
+        assert!(t.contains("эмиссия: in.uv"), "эмиссия: {t}");
+
+        // FreeCall — имя функции и число аргументов.
+        panel.selected = vec![1];
+        let t = frame_texts(&details_frame(&mut panel));
+        assert!(t.contains("Аргументов"), "аргументы вызова: {t}");
+        assert!(t.contains("textureSampleLevel"), "имя функции: {t}");
+    }
+
+    /// SG24b: сжатие тела свободной ноды (аргументы вызова) отрезает
+    /// рёбра в исчезнувшие порты — иначе модель получила бы битое ребро.
+    #[test]
+    fn sg24b_shrink_ports_drops_stale_wires() {
+        let mut panel = PanelState::default();
+        let mut g = ShaderGraph::code_shell(SgKind::Free);
+        g.entry = "fs".into();
+        g.nodes.push(SgNode::new(
+            1,
+            [0.0, 0.0],
+            SgNodeKind::ConstantScalar { value: 1.0 },
+        ));
+        g.nodes.push(SgNode::new(
+            3,
+            [80.0, 0.0],
+            SgNodeKind::FreeCall {
+                name: "min".into(),
+                args: 2,
+            },
+        ));
+        panel.load_from(g, "");
+        let call = egui_snarl::NodeId(1);
+        for port in [0usize, 1] {
+            panel.snarl.connect(
+                egui_snarl::OutPinId {
+                    node: egui_snarl::NodeId(0),
+                    output: 0,
+                },
+                egui_snarl::InPinId {
+                    node: call,
+                    input: port,
+                },
+            );
+        }
+        assert_eq!(panel.snarl.wires().count(), 2);
+        // Правка args 2→1 (как в free_node_ui) + отрезание устаревших.
+        let mut node = panel.snarl.get_node_mut(call).unwrap();
+        if let SgNodeKind::FreeCall { args, .. } = &mut node.kind {
+            *args = 1;
+        }
+        drop(node);
+        let inputs = panel.snarl.get_node(call).unwrap().kind.inputs().len();
+        drop_stale_input_wires(&mut panel, call, inputs);
+        assert_eq!(panel.snarl.wires().count(), 1, "ребро в a1 обязано уйти");
     }
 }
 
@@ -1114,4 +1287,150 @@ fn type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
             }
         });
     changed
+}
+
+/// Редактор тела свободной ноды (SG24b): поле входа, ресурс, вызов,
+/// доступ, запись. Единственное место правки — «Детали»; тела тех нод,
+/// где правка меняет число портов (аргументы вызова, дырки пути, тип
+/// записи), после себя отрезают рёбра в исчезнувшие порты.
+fn free_node_ui(
+    ui: &mut egui::Ui,
+    panel: &mut PanelState,
+    idx: egui_snarl::NodeId,
+    node_id: u64,
+    changed: &mut bool,
+) {
+    let mut ports_dirty = false;
+    egui::CollapsingHeader::new("Свободная нода")
+        .id_salt(("sg_details_free", node_id))
+        .default_open(true)
+        .show(ui, |ui| {
+            let Some(node) = panel.snarl.get_node_mut(idx) else {
+                return;
+            };
+            match &mut node.kind {
+                SgNodeKind::FreeIn { name, ty } => {
+                    egui::Grid::new(("sg_free_in", node_id)).show(ui, |ui| {
+                        ui.label("Поле входа");
+                        if ui
+                            .add_sized(
+                                [140.0, 18.0],
+                                egui::TextEdit::singleline(name).hint_text("uv (без «in.»)"),
+                            )
+                            .changed()
+                        {
+                            *changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Тип");
+                        if type_combo(egui::Id::new(("sg_free_in_ty", node_id)), ui, ty) {
+                            *changed = true;
+                        }
+                        ui.end_row();
+                    });
+                    ui.weak(format!("эмиссия: in.{name}"));
+                }
+                SgNodeKind::FreeGlobal { path, ty } => {
+                    egui::Grid::new(("sg_free_global", node_id)).show(ui, |ui| {
+                        ui.label("Путь");
+                        if ui
+                            .add_sized(
+                                [140.0, 18.0],
+                                egui::TextEdit::singleline(path)
+                                    .hint_text("frame.camera_pos"),
+                            )
+                            .changed()
+                        {
+                            *changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Тип");
+                        if type_combo(egui::Id::new(("sg_free_global_ty", node_id)), ui, ty) {
+                            *changed = true;
+                        }
+                        ui.end_row();
+                    });
+                }
+                SgNodeKind::FreeCall { name, args } => {
+                    egui::Grid::new(("sg_free_call", node_id)).show(ui, |ui| {
+                        ui.label("Функция");
+                        if ui
+                            .add_sized(
+                                [140.0, 18.0],
+                                egui::TextEdit::singleline(name)
+                                    .hint_text("textureSampleLevel"),
+                            )
+                            .changed()
+                        {
+                            *changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Аргументов");
+                        if ui.add(egui::DragValue::new(args).range(0..=8)).changed() {
+                            ports_dirty = true;
+                            *changed = true;
+                        }
+                        ui.end_row();
+                    });
+                    ui.weak("типы аргументов проверяет naga на компиляции");
+                }
+                SgNodeKind::FreeAccess { path } => {
+                    ui.label("Путь (индексы — дырки {0}, {1}…)");
+                    if ui
+                        .add_sized(
+                            [230.0, 18.0],
+                            egui::TextEdit::singleline(path)
+                                .hint_text("point_lights[{0}].pos_radius"),
+                        )
+                        .changed()
+                    {
+                        ports_dirty = true;
+                        *changed = true;
+                    }
+                }
+                SgNodeKind::FreeStore { path, texture } => {
+                    egui::Grid::new(("sg_free_store", node_id)).show(ui, |ui| {
+                        ui.label("Цель");
+                        if ui
+                            .add_sized(
+                                [140.0, 18.0],
+                                egui::TextEdit::singleline(path).hint_text("data"),
+                            )
+                            .changed()
+                        {
+                            ports_dirty = true;
+                            *changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Форма");
+                        if ui.checkbox(texture, "текстура (textureStore)").changed() {
+                            ports_dirty = true;
+                            *changed = true;
+                        }
+                        ui.end_row();
+                    });
+                    ui.weak("последний порт v — записываемое значение");
+                }
+                _ => {}
+            }
+        });
+    if ports_dirty {
+        if let Some(n) = panel.snarl.get_node(idx).map(|nd| nd.kind.inputs().len()) {
+            drop_stale_input_wires(panel, idx, n);
+        }
+    }
+}
+
+/// Отрезать рёбра, ведущие в порты за новым числом входов (SG24b):
+/// snarl хранит рёбра по индексам портов — после сжатия они дали бы
+/// битое ребро в модели (BadEdge на кодогене).
+fn drop_stale_input_wires(panel: &mut PanelState, idx: egui_snarl::NodeId, new_count: usize) {
+    let stale: Vec<(egui_snarl::OutPinId, egui_snarl::InPinId)> = panel
+        .snarl
+        .wires()
+        .filter(|(_, to)| to.node == idx && to.input >= new_count)
+        .collect();
+    for (from, to) in stale {
+        panel.snarl.disconnect(from, to);
+    }
 }
