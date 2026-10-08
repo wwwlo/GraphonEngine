@@ -123,12 +123,24 @@ pub enum SgFold {
 }
 
 impl SgFold {
+    /// Все операции в порядке палитры.
+    pub const ALL: &[SgFold] = &[SgFold::Add, SgFold::Min, SgFold::Max];
+
     /// WGSL-выражение свёртки с подставленными аккумулятором и телом.
     pub(super) fn expr(self, acc: &str, body: &str) -> String {
         match self {
             SgFold::Add => format!("({acc} + {body})"),
             SgFold::Min => format!("min({acc}, {body})"),
             SgFold::Max => format!("max({acc}, {body})"),
+        }
+    }
+
+    /// Подпись для редактора нод (панель).
+    pub fn label(self) -> &'static str {
+        match self {
+            SgFold::Add => "сумма",
+            SgFold::Min => "минимум",
+            SgFold::Max => "максимум",
         }
     }
 }
@@ -147,6 +159,16 @@ pub enum SgCmp {
 }
 
 impl SgCmp {
+    /// Все операции в порядке палитры.
+    pub const ALL: &[SgCmp] = &[
+        SgCmp::Less,
+        SgCmp::LessEqual,
+        SgCmp::Greater,
+        SgCmp::GreaterEqual,
+        SgCmp::Equal,
+        SgCmp::NotEqual,
+    ];
+
     /// WGSL-оператор (universal-кодоген тоже — SG20a).
     pub(crate) fn op(self) -> &'static str {
         match self {

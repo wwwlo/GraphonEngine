@@ -1534,3 +1534,196 @@ impl SgNodeKind {
         })
     }
 }
+
+/// Конструктор ноды для палитры: ноды с данными (путь текстуры, маска
+/// свизла) создаются с дефолтными полями при клике.
+pub type NodeMaker = fn() -> SgNodeKind;
+
+/// Каталог палитры (R3): категория → конструкторы статических нод для меню
+/// «Добавить ноду». Единственный источник списка; заголовки — `title()`,
+/// фильтры класса (fragment_only/compute_only/vertex_only) применяет панель.
+/// Динамические пункты панель дорисовывает сама: кастомные параметры
+/// (42a/42b), .gsf (SG19), переключатели (SG11b), параметры (SG8), выходы
+/// стадии (SG18b).
+pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
+    (
+        "Входы",
+        &[
+            || SgNodeKind::Uv,
+            || SgNodeKind::WorldPos,
+            || SgNodeKind::Normal,
+            || SgNodeKind::TangentWorld,
+            || SgNodeKind::Time,
+            || SgNodeKind::ObjectAlbedo,
+            || SgNodeKind::ObjectRoughness,
+            || SgNodeKind::ObjectMetalness,
+            || SgNodeKind::ObjectEmissive,
+            // Vertex-стадия (SG18b): входы vs-функции, только surface
+            // (фильтр в pick).
+            || SgNodeKind::VertexPosition,
+            || SgNodeKind::VertexNormal,
+            || SgNodeKind::VertexTangent,
+        ],
+    ),
+    (
+        "Текстуры и экран",
+        &[
+            || SgNodeKind::SampleTexture,
+            || SgNodeKind::ConstantTexture {
+                path: String::new(),
+            },
+            || SgNodeKind::SampleNormal,
+            || SgNodeKind::SceneColor,
+            || SgNodeKind::SampleTextureLevel,
+            || SgNodeKind::SceneDepth,
+            || SgNodeKind::TextureLoad,
+            || SgNodeKind::TextureDimensions,
+            || SgNodeKind::LinearDepth,
+        ],
+    ),
+    // Compute-ноды (SG15b): чтения фиксированных биндингов
+    // compute_graph.wgsl — предлагаются только compute-графу
+    // (фильтр в pick), категория дублирует это в названии.
+    (
+        "Compute",
+        &[
+            || SgNodeKind::PixelCoord,
+            || SgNodeKind::DepthLoad,
+            || SgNodeKind::Gbuffer1Load,
+            || SgNodeKind::PyramidLoad,
+            || SgNodeKind::TextureLevels,
+            || SgNodeKind::ChainLoad,
+        ],
+    ),
+    (
+        "Математика",
+        &[
+            || SgNodeKind::Add,
+            || SgNodeKind::Subtract,
+            || SgNodeKind::Multiply,
+            || SgNodeKind::Divide,
+            || SgNodeKind::Min,
+            || SgNodeKind::Max,
+            || SgNodeKind::Power,
+            || SgNodeKind::Lerp,
+            || SgNodeKind::SmoothStep,
+            || SgNodeKind::Remap,
+            || SgNodeKind::Clamp,
+            || SgNodeKind::Step,
+            || SgNodeKind::Dot,
+            || SgNodeKind::Distance,
+            || SgNodeKind::Cross,
+            || SgNodeKind::Normalize,
+            || SgNodeKind::Length,
+            || SgNodeKind::Reflect,
+            || SgNodeKind::Fresnel,
+            || SgNodeKind::Sqrt,
+            || SgNodeKind::InverseSqrt,
+            || SgNodeKind::Exp,
+            || SgNodeKind::Exp2,
+            || SgNodeKind::Log,
+            || SgNodeKind::Log2,
+            || SgNodeKind::Mod,
+            || SgNodeKind::Sign,
+            || SgNodeKind::Ceil,
+            || SgNodeKind::Round,
+            || SgNodeKind::Trunc,
+            || SgNodeKind::Atan,
+            || SgNodeKind::Atan2,
+            || SgNodeKind::Asin,
+            || SgNodeKind::Acos,
+        ],
+    ),
+    // Хелперы движка (SG13e): вызовы функций common.wgsl — та же
+    // семантика, что у рукописных пассов (реконструкция позиций, небо,
+    // хэш, ACES/грейд/виньетка композита).
+    (
+        "Движок",
+        &[
+            || SgNodeKind::WorldFromDepth,
+            || SgNodeKind::ViewFromDepth,
+            || SgNodeKind::ProjectToUv,
+            || SgNodeKind::EdgeFade,
+            || SgNodeKind::Hash12,
+            || SgNodeKind::SkyRadiance,
+            || SgNodeKind::OctDecode,
+            || SgNodeKind::OctNormalWorld,
+            || SgNodeKind::PointLightFalloff,
+            || SgNodeKind::FresnelSchlickVec,
+            || SgNodeKind::AcesTonemap,
+            || SgNodeKind::Grade,
+            || SgNodeKind::Vignette,
+        ],
+    ),
+    // Логика (SG13b): сравнения и select для ветвлений, any/all —
+    // сведе́ние bool-вектора к скаляру (NaN-guard `any(p != p)`).
+    (
+        "Логика",
+        &[
+            || SgNodeKind::Compare { op: SgCmp::Less },
+            || SgNodeKind::Select,
+            || SgNodeKind::And,
+            || SgNodeKind::Or,
+            || SgNodeKind::Not,
+            || SgNodeKind::Any,
+            || SgNodeKind::All,
+        ],
+    ),
+    (
+        "Функции",
+        &[
+            || SgNodeKind::OneMinus,
+            || SgNodeKind::Saturate,
+            || SgNodeKind::Abs,
+            || SgNodeKind::Fract,
+            || SgNodeKind::Floor,
+            || SgNodeKind::Sin,
+            || SgNodeKind::Cos,
+            || SgNodeKind::Tan,
+            || SgNodeKind::TangentNormalToWorld,
+            || SgNodeKind::SplitVec2,
+            || SgNodeKind::SplitVec3,
+            || SgNodeKind::SplitVec4,
+            || SgNodeKind::CombineVec2,
+            || SgNodeKind::CombineVec3,
+            || SgNodeKind::CombineVec4,
+            || SgNodeKind::Swizzle {
+                mask: "xyz".to_string(),
+            },
+            || SgNodeKind::Dpdx,
+            || SgNodeKind::Dpdy,
+            || SgNodeKind::Fwidth,
+            || SgNodeKind::Luminance,
+        ],
+    ),
+    (
+        "Константы",
+        &[
+            || SgNodeKind::ConstantScalar { value: 0.5 },
+            || SgNodeKind::ConstantColor {
+                value: [1.0, 1.0, 1.0],
+            },
+            || SgNodeKind::ConstantVec2 { value: [0.0, 0.0] },
+        ],
+    ),
+    // Освещение (SG12): данные света кадра + аттенюация тени. Ноды
+    // читают те же uniform, что и deferred-пасс; точечные — через тело
+    // цикла (PointLightByIndex живёт внутри Loop).
+    (
+        "Освещение",
+        &[
+            || SgNodeKind::SunDirection,
+            || SgNodeKind::SunColor,
+            || SgNodeKind::AmbientSky,
+            || SgNodeKind::AmbientGround,
+            || SgNodeKind::CameraPos,
+            || SgNodeKind::FovTan,
+            || SgNodeKind::CameraAspect,
+            || SgNodeKind::NumPointLights,
+            || SgNodeKind::PointLightByIndex,
+            || SgNodeKind::ShadowAtten,
+        ],
+    ),
+    // Свёртка по умолчанию — сумма (типовой цикл по огням).
+    ("Циклы", &[|| SgNodeKind::Loop { fold: SgFold::Add }]),
+];

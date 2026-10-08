@@ -18,6 +18,7 @@ mod model;
 mod params;
 mod templates;
 
+pub use catalog::{NODE_MENU, NodeMaker};
 pub use codegen::*;
 pub use model::*;
 pub use params::*;

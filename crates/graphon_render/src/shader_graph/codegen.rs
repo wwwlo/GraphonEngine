@@ -1738,13 +1738,10 @@ impl<'g> Codegen<'g> {
             SgNodeKind::MaterialParameters { .. } => {
                 return self.custom_param_expr(id, out_port as u32, false);
             }
-            SgNodeKind::ParamScalar { name } => {
-                let i = self.param_slot(name, id)?;
-                return Ok(format!("sg_params.data[{i}].x"));
-            }
-            // Целое (SG22a) — читается как f32 (страница хранит в .x,
-            // значения < 2²⁴ точны); «целость» живёт только в редакторе.
-            SgNodeKind::ParamInt { name } => {
+            // Целое (SG22a) читается как f32: страница хранит значение в .x
+            // (значения < 2²⁴ точны); «целость» живёт только в редакторе —
+            // выражение совпадает со скалярным параметром.
+            SgNodeKind::ParamScalar { name } | SgNodeKind::ParamInt { name } => {
                 let i = self.param_slot(name, id)?;
                 return Ok(format!("sg_params.data[{i}].x"));
             }

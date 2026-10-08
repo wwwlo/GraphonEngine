@@ -595,18 +595,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             SgNodeKind::Loop { fold } => {
                 // Операция свёртки цикла (SG12): сумма / минимум / максимум.
                 egui::ComboBox::from_id_salt(("sg_fold", node_id))
-                    .selected_text(match fold {
-                        SgFold::Add => "сумма",
-                        SgFold::Min => "минимум",
-                        SgFold::Max => "максимум",
-                    })
+                    .selected_text(fold.label())
                     .show_ui(ui, |ui| {
-                        for (f, label) in [
-                            (SgFold::Add, "сумма"),
-                            (SgFold::Min, "минимум"),
-                            (SgFold::Max, "максимум"),
-                        ] {
-                            ui.selectable_value(fold, f, label);
+                        for f in SgFold::ALL {
+                            ui.selectable_value(fold, *f, f.label());
                         }
                     });
             }
@@ -633,15 +625,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 egui::ComboBox::from_id_salt(("sg_cmp", node_id))
                     .selected_text(op.op_label())
                     .show_ui(ui, |ui| {
-                        for (o, label) in [
-                            (SgCmp::Less, "<"),
-                            (SgCmp::LessEqual, "<="),
-                            (SgCmp::Greater, ">"),
-                            (SgCmp::GreaterEqual, ">="),
-                            (SgCmp::Equal, "="),
-                            (SgCmp::NotEqual, "≠"),
-                        ] {
-                            ui.selectable_value(op, o, label);
+                        for o in SgCmp::ALL {
+                            ui.selectable_value(op, *o, o.op_label());
                         }
                     });
             }
@@ -715,234 +700,33 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             }
             ui.button(k.title()).clicked().then_some(k)
         };
-        ui.menu_button("Входы", |ui| {
-            for k in [
-                SgNodeKind::Uv,
-                SgNodeKind::WorldPos,
-                SgNodeKind::Normal,
-                SgNodeKind::TangentWorld,
-                SgNodeKind::Time,
-                SgNodeKind::ObjectAlbedo,
-                SgNodeKind::ObjectRoughness,
-                SgNodeKind::ObjectMetalness,
-                SgNodeKind::ObjectEmissive,
-                // Vertex-стадия (SG18b): входы vs-функции, только surface
-                // (фильтр в pick).
-                SgNodeKind::VertexPosition,
-                SgNodeKind::VertexNormal,
-                SgNodeKind::VertexTangent,
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
+        // Статические категории — из каталога (R3), фильтры класса в pick.
+        for (category, makers) in shader_graph::NODE_MENU {
+            ui.menu_button(*category, |ui| {
+                for make in *makers {
+                    if let Some(k) = pick(ui, make()) {
+                        spawn = Some(k);
+                    }
                 }
-            }
-            // Кастомные параметры (42a/42b): пины — снапшот layout'а
-            // проекта, только surface-графам (буферы блоков биндит
-            // geometry-группа).
-            if panel_kind == SgKind::Surface {
-                let surface = SgNodeKind::SurfaceParameters {
-                    params: self.custom.clone(),
-                };
-                if let Some(k) = pick(ui, surface) {
-                    spawn = Some(k);
+                // Кастомные параметры (42a/42b): пины — снапшот layout'а
+                // проекта, только surface-графам (буферы блоков биндит
+                // geometry-группа).
+                if *category == "Входы" && panel_kind == SgKind::Surface {
+                    let surface = SgNodeKind::SurfaceParameters {
+                        params: self.custom.clone(),
+                    };
+                    if let Some(k) = pick(ui, surface) {
+                        spawn = Some(k);
+                    }
+                    let material = SgNodeKind::MaterialParameters {
+                        params: self.custom_material.clone(),
+                    };
+                    if let Some(k) = pick(ui, material) {
+                        spawn = Some(k);
+                    }
                 }
-                let material = SgNodeKind::MaterialParameters {
-                    params: self.custom_material.clone(),
-                };
-                if let Some(k) = pick(ui, material) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        ui.menu_button("Текстуры и экран", |ui| {
-            for k in [
-                SgNodeKind::SampleTexture,
-                SgNodeKind::ConstantTexture {
-                    path: String::new(),
-                },
-                SgNodeKind::SampleNormal,
-                SgNodeKind::SceneColor,
-                SgNodeKind::SampleTextureLevel,
-                SgNodeKind::SceneDepth,
-                SgNodeKind::TextureLoad,
-                SgNodeKind::TextureDimensions,
-                SgNodeKind::LinearDepth,
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        // Compute-ноды (SG15b): чтения фиксированных биндингов
-        // compute_graph.wgsl — предлагаются только compute-графу
-        // (фильтр в pick), категория дублирует это в названии.
-        ui.menu_button("Compute", |ui| {
-            for k in [
-                SgNodeKind::PixelCoord,
-                SgNodeKind::DepthLoad,
-                SgNodeKind::Gbuffer1Load,
-                SgNodeKind::PyramidLoad,
-                SgNodeKind::TextureLevels,
-                SgNodeKind::ChainLoad,
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        ui.menu_button("Математика", |ui| {
-            for k in [
-                SgNodeKind::Add,
-                SgNodeKind::Subtract,
-                SgNodeKind::Multiply,
-                SgNodeKind::Divide,
-                SgNodeKind::Min,
-                SgNodeKind::Max,
-                SgNodeKind::Power,
-                SgNodeKind::Lerp,
-                SgNodeKind::SmoothStep,
-                SgNodeKind::Remap,
-                SgNodeKind::Clamp,
-                SgNodeKind::Step,
-                SgNodeKind::Dot,
-                SgNodeKind::Distance,
-                SgNodeKind::Cross,
-                SgNodeKind::Normalize,
-                SgNodeKind::Length,
-                SgNodeKind::Reflect,
-                SgNodeKind::Fresnel,
-                SgNodeKind::Sqrt,
-                SgNodeKind::InverseSqrt,
-                SgNodeKind::Exp,
-                SgNodeKind::Exp2,
-                SgNodeKind::Log,
-                SgNodeKind::Log2,
-                SgNodeKind::Mod,
-                SgNodeKind::Sign,
-                SgNodeKind::Ceil,
-                SgNodeKind::Round,
-                SgNodeKind::Trunc,
-                SgNodeKind::Atan,
-                SgNodeKind::Atan2,
-                SgNodeKind::Asin,
-                SgNodeKind::Acos,
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        // Хелперы движка (SG13e): вызовы функций common.wgsl — та же
-        // семантика, что у рукописных пассов (реконструкция позиций, небо,
-        // хэш, ACES/грейд/виньетка композита).
-        ui.menu_button("Движок", |ui| {
-            for k in [
-                SgNodeKind::WorldFromDepth,
-                SgNodeKind::ViewFromDepth,
-                SgNodeKind::ProjectToUv,
-                SgNodeKind::EdgeFade,
-                SgNodeKind::Hash12,
-                SgNodeKind::SkyRadiance,
-                SgNodeKind::OctDecode,
-                SgNodeKind::OctNormalWorld,
-                SgNodeKind::PointLightFalloff,
-                SgNodeKind::FresnelSchlickVec,
-                SgNodeKind::AcesTonemap,
-                SgNodeKind::Grade,
-                SgNodeKind::Vignette,
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        // Логика (SG13b): сравнения и select для ветвлений, any/all —
-        // сведе́ние bool-вектора к скаляру (NaN-guard `any(p != p)`).
-        ui.menu_button("Логика", |ui| {
-            for k in [
-                SgNodeKind::Compare { op: SgCmp::Less },
-                SgNodeKind::Select,
-                SgNodeKind::And,
-                SgNodeKind::Or,
-                SgNodeKind::Not,
-                SgNodeKind::Any,
-                SgNodeKind::All,
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        ui.menu_button("Функции", |ui| {
-            for k in [
-                SgNodeKind::OneMinus,
-                SgNodeKind::Saturate,
-                SgNodeKind::Abs,
-                SgNodeKind::Fract,
-                SgNodeKind::Floor,
-                SgNodeKind::Sin,
-                SgNodeKind::Cos,
-                SgNodeKind::Tan,
-                SgNodeKind::TangentNormalToWorld,
-                SgNodeKind::SplitVec2,
-                SgNodeKind::SplitVec3,
-                SgNodeKind::SplitVec4,
-                SgNodeKind::CombineVec2,
-                SgNodeKind::CombineVec3,
-                SgNodeKind::CombineVec4,
-                SgNodeKind::Swizzle {
-                    mask: "xyz".to_string(),
-                },
-                SgNodeKind::Dpdx,
-                SgNodeKind::Dpdy,
-                SgNodeKind::Fwidth,
-                SgNodeKind::Luminance,
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        ui.menu_button("Константы", |ui| {
-            for k in [
-                SgNodeKind::ConstantScalar { value: 0.5 },
-                SgNodeKind::ConstantColor {
-                    value: [1.0, 1.0, 1.0],
-                },
-                SgNodeKind::ConstantVec2 { value: [0.0, 0.0] },
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        // Освещение (SG12): данные света кадра + аттенюация тени. Ноды
-        // читают те же uniform, что и deferred-пасс; точечные — через тело
-        // цикла (PointLightByIndex живёт внутри Loop).
-        ui.menu_button("Освещение", |ui| {
-            for k in [
-                SgNodeKind::SunDirection,
-                SgNodeKind::SunColor,
-                SgNodeKind::AmbientSky,
-                SgNodeKind::AmbientGround,
-                SgNodeKind::CameraPos,
-                SgNodeKind::FovTan,
-                SgNodeKind::CameraAspect,
-                SgNodeKind::NumPointLights,
-                SgNodeKind::PointLightByIndex,
-                SgNodeKind::ShadowAtten,
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        ui.menu_button("Циклы", |ui| {
-            // Свёртка по умолчанию — сумма (типовой цикл по огням).
-            if let Some(k) = pick(ui, SgNodeKind::Loop { fold: SgFold::Add }) {
-                spawn = Some(k);
-            }
-        });
+            });
+        }
         // Функции .gsf (SG19b): вход/выход — в редакторе функции,
         // вызов — в surface-графах (сигнатура — в «Детали»).
         ui.menu_button("Функции .gsf", |ui| {
