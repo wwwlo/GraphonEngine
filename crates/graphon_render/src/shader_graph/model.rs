@@ -1212,6 +1212,33 @@ pub enum SgNodeKind {
     WorkgroupVar {
         ty: String,
     },
+
+    // ── Подграфы (SG10c): свёрнутая группа нод того же .gsg ──
+    /// Нода-подграф в ОСНОВНОМ списке: заменяет группу нод, спрятанную в
+    /// [`ShaderGraph::subgraphs`] под тем же id. Пины зафиксированы на
+    /// момент сворачивания (граница = перерезанные рёбра).
+    Subgraph {
+        /// id записи в [`ShaderGraph::subgraphs`] (поле не «id»: под
+        /// serde(flatten) оно дублировало бы SgNode.id в .gsg).
+        sub: u64,
+        name: String,
+        /// Входные пины (снаружи внутрь) — типы портов, в которые ребра
+        /// входили при сворачивании.
+        inputs: Vec<SgFnPin>,
+        /// Выходные пины (изнутри наружу).
+        outputs: Vec<SgFnPin>,
+    },
+    /// Псевдо-нода «Вход подграфа» ВНУТРИ записи: выходы = пины ноды
+    /// Subgraph (i-й выход читает то, что подано на i-й вход ноды).
+    /// В палитре нет, кодоген не видит (флэттен снимает запись).
+    SubIn {
+        pins: Vec<SgFnPin>,
+    },
+    /// Псевдо-нода «Выход подграфа» внутри записи: входы = пины ноды
+    /// Subgraph; неподключённый вход — дефолт пина.
+    SubOut {
+        pins: Vec<SgFnPin>,
+    },
 }
 
 /// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
@@ -1261,6 +1288,20 @@ pub struct SgEdge {
     pub to_port: u32,
 }
 
+/// Свёрнутая группа нод (SG10c): внутренности подграфа + граница
+/// (псевдо-ноды SubIn/SubOut внутри). Кодогену разворачивается флэттеном —
+/// WGSL не меняется (golden-инвариант: collapse → flatten ≡ исходный).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SgSubgraph {
+    /// Совпадает с id ноды [`SgNodeKind::Subgraph`] в основном списке.
+    pub id: u64,
+    pub name: String,
+    /// Ноды записи (включая SubIn/SubOut); id уникальны в масштабе графа.
+    pub nodes: Vec<SgNode>,
+    /// Внутренние рёбра записи.
+    pub edges: Vec<SgEdge>,
+}
+
 /// Шейдер-граф как ассет .gsg.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShaderGraph {
@@ -1282,6 +1323,10 @@ pub struct ShaderGraph {
     pub nodes: Vec<SgNode>,
     #[serde(default)]
     pub edges: Vec<SgEdge>,
+    /// Свёрнутые подграфы (SG10c): основной список держит ноды Subgraph,
+    /// внутренности — здесь. Пусто у графов без подграфов.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subgraphs: Vec<SgSubgraph>,
     // ── Свободные графы (SG20a): пусто у всех остальных классов ──
     /// Ресурсы (@group/@binding), снятые с исходника; кодоген free_source
     /// эмитит их шапкой модуля, SG21a строит по ним BGL.
@@ -1348,6 +1393,7 @@ impl ShaderGraph {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         }
     }
 
@@ -1371,6 +1417,7 @@ impl ShaderGraph {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         }
     }
 

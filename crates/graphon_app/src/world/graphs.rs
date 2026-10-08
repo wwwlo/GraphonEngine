@@ -248,6 +248,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let uid = 0xF21E_0000_0000_0001;
         self.shader_graphs.insert(uid, graph);

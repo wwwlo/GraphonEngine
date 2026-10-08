@@ -635,6 +635,32 @@ fn details_node_ui(
                     }
                 });
         }
+        // Подграф (SG10c): имя ноды (и записи) правится здесь; пины
+        // зафиксированы сворачиванием.
+        Some(SgNodeKind::Subgraph { .. }) => {
+            egui::CollapsingHeader::new("Подграф")
+                .id_salt(("sg_details_subgraph", node_id))
+                .default_open(true)
+                .show(ui, |ui| {
+                    let Some(node) = panel.snarl.get_node_mut(idx) else {
+                        return;
+                    };
+                    let SgNodeKind::Subgraph { name, .. } = &mut node.kind else {
+                        return;
+                    };
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(name)
+                                .hint_text("имя подграфа")
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                    ui.weak("пины зафиксированы сворачиванием; новые границы — расформировать и свернуть заново");
+                });
+        }
         Some(k) if k.free_only() => {
             free_node_ui(ui, panel, idx, node_id, changed);
         }

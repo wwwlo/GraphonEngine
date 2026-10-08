@@ -81,6 +81,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -125,6 +126,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -160,6 +162,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -188,6 +191,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert_eq!(
@@ -224,6 +228,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert_eq!(err, SgError::Cycle { node: 1 });
@@ -279,6 +284,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -355,6 +361,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -398,6 +405,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)),
@@ -456,6 +464,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -497,6 +506,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&mk("zza"))),
@@ -553,6 +563,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(post, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -607,6 +618,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&surface)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -637,6 +649,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let psrc = fragment_source(post_tpl, Some(&post)).unwrap();
         validate_wgsl(&psrc).unwrap();
@@ -682,6 +695,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -712,6 +726,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -748,6 +763,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -796,6 +812,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -826,6 +843,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -857,6 +875,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&double)).unwrap_err(),
@@ -881,6 +900,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(POST_WGSL, Some(&in_post)).unwrap_err(),
@@ -911,6 +931,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(GLASS_WGSL, Some(&glass)).unwrap_err(),
@@ -950,6 +971,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
         assert!(matches!(err, SgError::BadEdge { .. }));
@@ -977,6 +999,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -1033,6 +1056,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let s = g.to_gsg_string().unwrap();
         let back = ShaderGraph::from_gsg_str(&s).unwrap();
@@ -1083,6 +1107,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             norm(&fragment_source(MESH_WGSL, Some(&g)).unwrap()),
@@ -1107,6 +1132,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             norm(&fragment_source(GLASS_WGSL, Some(&gg)).unwrap()),
@@ -1128,6 +1154,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             norm(&fragment_source(COMPUTE_WGSL, Some(&gc)).unwrap()),
@@ -1155,6 +1182,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -1185,6 +1213,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             fragment_source(COMPUTE_WGSL, Some(&g)).unwrap_err(),
@@ -1247,6 +1276,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -1311,6 +1341,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -1351,6 +1382,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -1381,6 +1413,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             fragment_source(GLASS_WGSL, Some(&g)).unwrap_err(),
@@ -1408,6 +1441,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -1452,6 +1486,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         validate_wgsl(&fragment_source(POST_WGSL, Some(&g2)).unwrap()).unwrap();
     }
@@ -1494,6 +1529,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let missing = bake_textures(&mut g, &mut |p| {
             (p == "assets/textures/grid.png").then_some(3)
@@ -1540,6 +1576,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let missing = bake_textures(&mut g, &mut |_| None);
         assert_eq!(missing, vec!["assets/textures/нет.png".to_string()]);
@@ -1571,6 +1608,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -1655,6 +1693,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         // Сортировка по имени: scale=0, tex=1, tint=2 — независимо от
         // порядка в файле.
@@ -1708,6 +1747,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let a = mk(1.0);
         let b = mk(2.0);
@@ -1753,6 +1793,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let a = mk([1.0, 0.0, 0.0, 1.0], "tint");
         let b = mk([0.0, 1.0, 0.0, 0.5], "tint");
@@ -1812,6 +1853,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         // Слоты по возрастанию id: n2 → 16, n6 → 17.
         let g = mk(8.0);
@@ -1874,6 +1916,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(g.buffered_consts().len(), MAX_SG_CONSTS);
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -1924,6 +1967,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert!(g.params_use(), "константы требуют декларации sg_params");
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -2027,6 +2071,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let mut resolve = |p: &str| (p == "assets/t.png").then_some(7);
         let (page, missing, key) = params_page(&g, &mut resolve, &BTreeMap::new());
@@ -2226,6 +2271,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         // Слоты по имени: alb=0, count=1, flag=2, nrm=3, uv_scale=4.
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -2416,6 +2462,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -2463,6 +2510,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -2514,6 +2562,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         // Стат false (0.0): live-ветка — roughness материала; sin не эмитится.
         let off = mk(0.0);
@@ -2584,6 +2633,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -2626,6 +2676,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -2677,6 +2728,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -2722,6 +2774,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -2765,6 +2818,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -2814,6 +2868,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -2864,6 +2919,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert!(matches!(
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
@@ -2902,6 +2958,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
@@ -3096,6 +3153,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         g.nodes.push(SgNode::new(
             1,
@@ -3390,6 +3448,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         fn_g.nodes.push(SgNode::new(
             1,
@@ -3574,6 +3633,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let custom = custom_layout(&[
             ("wipe", SgCustomKind::F32),
@@ -3625,6 +3685,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let err = fragment_source(MESH_WGSL, Some(&g))
             .unwrap_err()
@@ -3655,6 +3716,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let custom = custom_layout(&[("другое", SgCustomKind::F32)]);
         let err = fragment_source_with(MESH_WGSL, &g, &BTreeMap::new(), &NoFnSource, &custom)
@@ -3686,6 +3748,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let err = fragment_source(GLASS_WGSL, Some(&g))
             .unwrap_err()
@@ -3719,6 +3782,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             g.nodes[0].kind.outputs().len(),
@@ -3790,6 +3854,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let custom = SgCustomParams {
             surface: vec![SgCustomParam {
@@ -3859,6 +3924,7 @@ use std::collections::{BTreeMap, HashMap};
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert_eq!(
             g.nodes[0].kind.outputs().len(),

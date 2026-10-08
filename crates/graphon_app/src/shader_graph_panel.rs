@@ -88,6 +88,9 @@ pub struct PanelState {
     /// показывает предупреждение и кнопку «Перечитать с диска»; снимается
     /// сохранением (оставить своё) или перечиткой (оставить чужое).
     pub conflict: bool,
+    /// Открытый подграф (SG10c): snarl показывает его внутренности вместо
+    /// основного списка; model() маршрутизирует видимые ноды в запись.
+    pub open_subgraph: Option<u64>,
 }
 
 impl Default for PanelState {
@@ -108,6 +111,7 @@ impl Default for PanelState {
             param_confirm_remove: None,
             selected: Vec::new(),
             defaults_edit: None,
+            open_subgraph: None,
             instance_loaded: None,
             instance: None,
             loaded_mtime: None,
@@ -147,28 +151,8 @@ impl PanelState {
     /// Загрузить граф в снarl (крейт-видимо: тесты Деталей собирают графы
     /// в панель напрямую).
     pub(crate) fn load_from(&mut self, g: ShaderGraph, rel: &str) {
-        self.snarl = Snarl::new();
-        for n in &g.nodes {
-            self.snarl
-                .insert_node(egui::Pos2::new(n.pos[0], n.pos[1]), n.clone());
-        }
-        for e in &g.edges {
-            let from = match g.nodes.iter().position(|n| n.id == e.from_node) {
-                Some(i) => OutPinId {
-                    node: egui_snarl::NodeId(i),
-                    output: e.from_port as usize,
-                },
-                None => continue,
-            };
-            let to = match g.nodes.iter().position(|n| n.id == e.to_node) {
-                Some(i) => InPinId {
-                    node: egui_snarl::NodeId(i),
-                    input: e.to_port as usize,
-                },
-                None => continue,
-            };
-            self.snarl.connect(from, to);
-        }
+        self.load_snarl_from(&g.nodes, &g.edges);
+        self.open_subgraph = None;
         self.name = g.name.clone();
         self.kind = g.kind;
         self.params = g.params.clone();
@@ -188,6 +172,88 @@ impl PanelState {
         // Граф вытесняет режим инстанса (SG17c).
         self.instance_loaded = None;
         self.instance = None;
+    }
+
+    /// Залить snarl списком нод/рёбер (основной вид или внутренности
+    /// подграфа — SG10c).
+    fn load_snarl_from(&mut self, nodes: &[SgNode], edges: &[shader_graph::SgEdge]) {
+        self.snarl = Snarl::new();
+        for n in nodes {
+            self.snarl
+                .insert_node(egui::Pos2::new(n.pos[0], n.pos[1]), n.clone());
+        }
+        for e in edges {
+            let from = match nodes.iter().position(|n| n.id == e.from_node) {
+                Some(i) => OutPinId {
+                    node: egui_snarl::NodeId(i),
+                    output: e.from_port as usize,
+                },
+                None => continue,
+            };
+            let to = match nodes.iter().position(|n| n.id == e.to_node) {
+                Some(i) => InPinId {
+                    node: egui_snarl::NodeId(i),
+                    input: e.to_port as usize,
+                },
+                None => continue,
+            };
+            self.snarl.connect(from, to);
+        }
+    }
+
+    /// Войти в подграф (SG10c): snarl показывает внутренности записи.
+    pub(crate) fn enter_subgraph(&mut self, sub: u64) {
+        // Смена вида теряет snarl — текущий вид сперва коммитится в base.
+        self.commit_view();
+        let Some((rec_nodes, rec_edges)) = self
+            .base
+            .as_ref()
+            .and_then(|b| b.subgraphs.iter().find(|r| r.id == sub))
+            .map(|r| (r.nodes.clone(), r.edges.clone()))
+        else {
+            return;
+        };
+        self.load_snarl_from(&rec_nodes, &rec_edges);
+        self.open_subgraph = Some(sub);
+    }
+
+    /// Выйти из подграфа: snarl — основной список.
+    pub(crate) fn exit_subgraph(&mut self) {
+        self.commit_view();
+        let Some((nodes, edges)) = self
+            .base
+            .as_ref()
+            .map(|b| (b.nodes.clone(), b.edges.clone()))
+        else {
+            self.open_subgraph = None;
+            return;
+        };
+        self.load_snarl_from(&nodes, &edges);
+        self.open_subgraph = None;
+    }
+
+    /// Текущий вид (основной список или запись подграфа) — в base.
+    fn commit_view(&mut self) {
+        let g = self.model();
+        self.base = Some(g);
+    }
+
+    /// Заменить модель целиком (структурные действия подграфов): base и
+    /// snarl из нового графа, правка незаписана (dirty).
+    fn replace_model(&mut self, g: ShaderGraph) {
+        self.load_snarl_from(&g.nodes, &g.edges);
+        self.open_subgraph = None;
+        self.base = Some(g);
+        self.dirty = true;
+    }
+
+    /// Следующий свободный id ноды: глобально по base (основной список +
+    /// все записи подграфов) и snarl — иначе спавн внутри подграфа дал бы
+    /// коллизию с id основного списка.
+    fn next_node_id(&self) -> u64 {
+        let from_base = self.base.as_ref().map(shader_graph::max_node_id).unwrap_or(0);
+        let from_snarl = self.snarl.nodes().map(|n| n.id).max().unwrap_or(0);
+        from_base.max(from_snarl) + 1
     }
 
     /// Внешняя смена .gsg (SG24c): чистый snarl перечитывается молча, при
@@ -262,6 +328,10 @@ impl PanelState {
             });
         }
         edges.sort_by_key(|e| (e.to_node, e.to_port, e.from_node, e.from_port));
+        // Видимые ноды — вход в подграф (SG10c): копия для маршрутизации
+        // в запись (основной список при этом берётся из base).
+        let snarl_nodes = nodes.clone();
+        let snarl_edges = edges.clone();
         let mut g = ShaderGraph {
             version: shader_graph::SG_VERSION,
             kind: self.kind,
@@ -278,6 +348,7 @@ impl PanelState {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         // Ресурсы/entry/структуры свободного графа (SG20a) панель не правит —
         // модель сохраняется ЦЕЛИКОМ из загруженного ассета (SG20f; иначе
@@ -292,6 +363,27 @@ impl PanelState {
                 g.entry_workgroup = base.entry_workgroup;
                 g.entry_args = base.entry_args.clone();
                 g.structs = base.structs.clone();
+                g.subgraphs = base.subgraphs.clone();
+            }
+        }
+        // Имя записи = имя ноды (переименовывается в «Детали»).
+        for n in &g.nodes {
+            if let shader_graph::SgNodeKind::Subgraph { sub, name, .. } = &n.kind {
+                if let Some(rec) = g.subgraphs.iter_mut().find(|r| r.id == *sub) {
+                    rec.name = name.clone();
+                }
+            }
+        }
+        // Вход в подграф (SG10c): видимые ноды — внутренности записи,
+        // основной список — из base (его snarl в этом режиме не держит).
+        if let Some(sub) = self.open_subgraph {
+            if let Some(base) = self.base.as_ref().filter(|b| b.kind == self.kind) {
+                g.nodes = base.nodes.clone();
+                g.edges = base.edges.clone();
+                if let Some(rec) = g.subgraphs.iter_mut().find(|r| r.id == sub) {
+                    rec.nodes = snarl_nodes;
+                    rec.edges = snarl_edges;
+                }
             }
         }
         g
@@ -629,6 +721,20 @@ fn is_polymorphic(kind: &SgNodeKind) -> bool {
 #[derive(Default)]
 struct Events {
     changed: bool,
+    /// Отложенное действие подграфа (SG10c): применяет snarl_ui, у которой
+    /// есть &mut PanelState (вьюер панель не видит).
+    action: Option<PendingAction>,
+}
+
+/// Структурное действие над подграфами из меню ноды.
+#[derive(Debug)]
+enum PendingAction {
+    /// Свернуть выделение (ids нод) в подграф с именем.
+    Collapse { ids: Vec<u64>, name: String },
+    /// Войти в подграф (показать внутренности записи).
+    Expand { sub: u64 },
+    /// Расформировать подграф (внутренности — в основной список).
+    Dissolve { sub: u64 },
 }
 
 /// Вьюер snarl: пины из портовой таблицы, палитра в контекстном меню.
@@ -646,6 +752,11 @@ struct GraphViewer<'a> {
     /// Текущая трансформация холста (SG22c): снarl сообщает её вьюеру
     /// после pan/zoom — переводит точку дропа из экрана в координаты графа.
     transform: egui::emath::TSTransform,
+    /// Следующий свободный id ноды (SG10c): глобальный по base+записям —
+    /// спавн внутри подграфа не должен коллидировать с основным списком.
+    next_id: u64,
+    /// Выделение снarla в id нод (SG10c): «Свернуть в подграф» из меню.
+    selected: Vec<u64>,
 }
 
 impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
@@ -892,7 +1003,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     fn show_graph_menu(&mut self, pos: egui::Pos2, ui: &mut egui::Ui, snarl: &mut Snarl<SgNode>) {
         ui.set_min_width(150.0);
         ui.label(egui::RichText::new("Добавить ноду").small());
-        let next_id = snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+        let next_id = self.next_id;
         let mut spawn: Option<SgNodeKind> = None;
         // Ноды чужого класса не предлагаются (SG15): compute-шаблон не
         // биндит фрагментные ресурсы и наоборот. Vertex-стадия (SG18b):
@@ -1044,6 +1155,70 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         ui: &mut egui::Ui,
         snarl: &mut Snarl<SgNode>,
     ) {
+        let node_id = snarl.get_node(node).map(|n| n.id);
+        let kind = snarl.get_node(node).map(|n| n.kind.clone());
+        match kind.as_ref() {
+            // Нода-подграф: вход (просмотр внутренностей) и расформировать.
+            Some(SgNodeKind::Subgraph { sub, .. }) => {
+                if ui
+                    .button("Раскрыть (войти)")
+                    .on_hover_text("показать внутренности; правки пишутся в запись подграфа")
+                    .clicked()
+                {
+                    ui.close();
+                    self.events.action = Some(PendingAction::Expand { sub: *sub });
+                }
+                if ui
+                    .button("Расформировать")
+                    .on_hover_text("вернуть ноды в основной список и удалить подграф")
+                    .clicked()
+                {
+                    ui.close();
+                    self.events.action = Some(PendingAction::Dissolve { sub: *sub });
+                }
+            }
+            _ => {
+                // Свернуть выделение (+ эта нода) в подграф: границы —
+                // перерезанные рёбра; проверка видов — как в collapse.
+                let mut ids = self.selected.clone();
+                if let Some(id) = node_id {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                let by_id = |id: u64| {
+                    snarl.nodes()
+                        .find(|n| n.id == id)
+                        .map(|n| &n.kind)
+                };
+                let ok = !ids.is_empty()
+                    && ids.iter().all(|id| {
+                        by_id(*id).is_some_and(shader_graph::collapsible)
+                    });
+                let btn = ui.add_enabled(
+                    ok,
+                    egui::Button::new("Свернуть в подграф"),
+                );
+                if ok && btn.clicked() {
+                    ui.close();
+                    let count = snarl
+                        .nodes()
+                        .filter(|n| matches!(n.kind, SgNodeKind::Subgraph { .. }))
+                        .count();
+                    self.events.action = Some(PendingAction::Collapse {
+                        ids,
+                        name: format!("Подграф {}", count + 1),
+                    });
+                } else if !ok {
+                    btn.on_disabled_hover_text(
+                        "выделение пусто либо содержит выходную ноду, вершинную стадию или подграф",
+                    );
+                }
+            }
+        }
+        ui.separator();
         if ui.button("Удалить").clicked() {
             ui.close();
             snarl.remove_node(node);
@@ -1696,6 +1871,23 @@ fn body_ui(
     changed: &mut bool,
     save_requested: &mut bool,
 ) {
+    // SG10c: вход в подграф — крошка с возвратом (правки кадра пишутся
+    // в запись через model()).
+    if let Some(sub) = panel.open_subgraph {
+        let name = panel
+            .base
+            .as_ref()
+            .and_then(|b| b.subgraphs.iter().find(|r| r.id == sub))
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| "?".into());
+        ui.horizontal(|ui| {
+            if ui.button("← Основной граф").clicked() {
+                panel.exit_subgraph();
+            }
+            ui.label(format!("▣ подграф «{name}»"));
+        });
+        ui.separator();
+    }
     ui.horizontal(|ui| {
         ui.label("Имя:");
         if ui.text_edit_singleline(&mut panel.name).changed() {
@@ -1864,6 +2056,14 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
         custom: snapshot_pins(&world.custom_params.surface),
         custom_material: snapshot_pins(&world.custom_params.material),
         transform: egui::emath::TSTransform::IDENTITY,
+        next_id: panel.next_node_id(),
+        // Выделение прошлого кадра (индексы) → id нод: меню «Свернуть в
+        // подграф» работает по выделению (отставание на кадр незаметно).
+        selected: panel
+            .selected
+            .iter()
+            .filter_map(|i| panel.snarl.get_node(egui_snarl::NodeId(*i)).map(|n| n.id))
+            .collect(),
     };
     // Snarl::show не отдаёт Response — область холста берём до отрисовки
     // (снarl заполняет всё доступное место своей ячейки).
@@ -1911,7 +2111,7 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             if over {
                 let p = pos.unwrap();
                 let snarl_pos = viewer.transform.inverse() * p;
-                let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+                let next_id = panel.next_node_id();
                 panel.snarl.insert_node(
                     snarl_pos,
                     SgNode::new(next_id, [snarl_pos.x, snarl_pos.y], stage_kind),
@@ -1929,7 +2129,7 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             if over {
                 let p = pos.unwrap();
                 let snarl_pos = viewer.transform.inverse() * p;
-                let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+                let next_id = panel.next_node_id();
                 let kind = if is_const {
                     SgNodeKind::NamedConst {
                         name: name.clone(),
@@ -1949,6 +2149,29 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     }
     if events.changed {
         *changed = true;
+    }
+    // SG10c: структурные действия подграфов — панель здесь под рукой.
+    match events.action.take() {
+        Some(PendingAction::Collapse { ids, name }) => {
+            let mut g = panel.model();
+            match shader_graph::collapse(&mut g, &ids, &name) {
+                Ok(_) => panel.replace_model(g),
+                Err(reason) => log::warn!("свернуть в подграф: {reason}"),
+            }
+            *changed = true;
+        }
+        Some(PendingAction::Expand { sub }) => {
+            panel.enter_subgraph(sub);
+        }
+        Some(PendingAction::Dissolve { sub }) => {
+            let mut g = panel.model();
+            match shader_graph::dissolve(&mut g, sub) {
+                Ok(_) => panel.replace_model(g),
+                Err(reason) => log::warn!("расформировать подграф: {reason}"),
+            }
+            *changed = true;
+        }
+        None => {}
     }
 }
 
@@ -2958,4 +3181,100 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
                 .collect::<Vec<_>>()
         );
     }
+
+/// SG10c: панельный цикл подграфа — свернуть, войти, править внутри,
+/// выйти; модель маршрутизирует ноды в запись, основной список цел,
+/// кодоген с записью = исходный.
+#[test]
+fn sg10c_subgraph_panel_cycle() {
+    use shader_graph::{SgEdge, SgNodeKind};
+    let n = |id: u64, kind: SgNodeKind| {
+        SgNode::new(id, [id as f32 * 100.0, 40.0], kind)
+    };
+    let e = |from_node: u64, from_port: u32, to_node: u64, to_port: u32| SgEdge {
+        from_node,
+        from_port,
+        to_node,
+        to_port,
+    };
+    let g0 = ShaderGraph {
+        version: shader_graph::SG_VERSION,
+        kind: SgKind::Surface,
+        name: "панель-подграф".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, SgNodeKind::ObjectAlbedo),
+            n(2, SgNodeKind::Multiply),
+            n(3, SgNodeKind::Time),
+            n(9, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 9, 0)],
+        subgraphs: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+    };
+    let src0 = {
+        let (src, err) = {
+            let mut panel = PanelState::default();
+            panel.load_from(g0.clone(), "shader_graphs/sg10c.gsg");
+            panel.generated()
+        };
+        assert!(err.is_none(), "{err:?}");
+        src
+    };
+
+    let mut panel = PanelState::default();
+    panel.load_from(g0.clone(), "shader_graphs/sg10c.gsg");
+    // Свернуть Multiply и Time (model → collapse → replace_model — тот же
+    // путь, что у отложенного действия в snarl_ui).
+    let mut g = panel.model();
+    let sub = shader_graph::collapse(&mut g, &[2, 3], "Подграф 1").expect("сворачивание");
+    panel.replace_model(g);
+    let m = panel.model();
+    assert_eq!(m.subgraphs.len(), 1);
+    assert!(m.nodes.iter().any(
+        |nd| matches!(nd.kind, SgNodeKind::Subgraph { sub: s, .. } if s == sub)
+    ));
+    let (src, err) = panel.generated();
+    assert!(err.is_none(), "{err:?}");
+    assert_eq!(src, src0, "кодоген с записью = исходный WGSL");
+
+    // Войти: правки внутри записи маршрутизируются в неё, основной
+    // список не трогается.
+    panel.enter_subgraph(sub);
+    let nid = panel.next_node_id();
+    panel
+        .snarl
+        .insert_node(egui::Pos2::new(600.0, 60.0), SgNode::new(nid, [600.0, 60.0], SgNodeKind::Time));
+    let m = panel.model();
+    assert_eq!(
+        m.nodes.len(),
+        g0.nodes.len() - 2 + 1,
+        "основной список: исходные минус свёрнутые плюс нода-подграф"
+    );
+    assert_eq!(m.subgraphs[0].nodes.len(), 5, "2 ноды + SubIn + SubOut + новая");
+
+    // Выйти: основной список с нодой-подграфом, правка осталась в записи.
+    panel.exit_subgraph();
+    let m = panel.model();
+    assert!(m.nodes.iter().any(|nd| matches!(nd.kind, SgNodeKind::Subgraph { .. })));
+    assert_eq!(m.subgraphs[0].nodes.len(), 5, "правка внутри записи сохранилась");
+
+    // Расформировать: исходное множество нод, кодоген исходный.
+    let mut g = panel.model();
+    shader_graph::dissolve(&mut g, sub).expect("расформировать");
+    panel.replace_model(g);
+    let m = panel.model();
+    assert!(m.subgraphs.is_empty());
+    assert_eq!(m.nodes.len(), g0.nodes.len() + 1, "+ нода Time из записи");
+    let (_, err) = panel.generated();
+    assert!(err.is_none(), "{err:?}");
+}
 }

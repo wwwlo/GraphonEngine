@@ -253,13 +253,15 @@ struct CgEnv<'a> {
 fn fn_def(
     fname: &str,
     path: &str,
-    g: &ShaderGraph,
+    graph: &ShaderGraph,
     env: &CgEnv,
 ) -> Result<String, SgError> {
+    // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
+    let graph = &crate::shader_graph::flatten(graph);
     // Константы функции — ВСЕГДА литералы: страница sg_params принадлежит
     // графу-потребителю (у .gsf её слотов нет; параметры запрещены, SG19).
     let ctx = Codegen::new_with_fns(
-        g,
+        graph,
         env.statics,
         true,
         SgStage::Fragment,
@@ -281,7 +283,7 @@ fn fn_def(
     }
     // Аргументы: все FunctionInput .gsf по возрастанию id (канонический
     // порядок = порядок параметров).
-    let args: Vec<&SgNode> = g
+    let args: Vec<&SgNode> = graph
         .nodes
         .iter()
         .filter(|n| matches!(n.kind, SgNodeKind::FunctionInput { .. }))
@@ -362,7 +364,7 @@ fn fn_def(
     };
     text.push_str(&format!(
         "// Функция «{}» (SG19): {} → {} аргументов (сгенерировано, не правится руками).\n",
-        if g.name.is_empty() { path } else { &g.name },
+        if graph.name.is_empty() { path } else { &graph.name },
         path,
         args.len()
     ));
@@ -372,10 +374,10 @@ fn fn_def(
     ));
     let mut lines = emit_body(
         &ctx,
-        g,
+        graph,
         format!(
             "    // Тело функции «{}»: {} нод (сгенерировано, не правится руками).",
-            g.name,
+            graph.name,
             ctx.reachable.len()
         ),
     )?;
@@ -610,6 +612,8 @@ fn surface_block(
     inline_consts: bool,
     env: &CgEnv,
 ) -> Result<String, SgError> {
+    // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
+    let graph = &crate::shader_graph::flatten(graph);
     let ctx = Codegen::new_with_fns(
         graph,
         env.statics,
@@ -660,6 +664,8 @@ fn vertex_block(
     inline_consts: bool,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
+    // Подграфы (SG10c): вершина — та же плоская модель.
+    let graph = &crate::shader_graph::flatten(graph);
     let Some(out_node) = graph
         .nodes
         .iter()

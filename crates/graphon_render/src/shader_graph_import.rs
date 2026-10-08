@@ -1833,6 +1833,7 @@ impl BlockParse {
                 })
                 .collect(),
             edges,
+        subgraphs: Vec::new(),
         };
         layout(&mut g);
         Ok(g)
@@ -2135,6 +2136,7 @@ impl BlockParse {
                 })
                 .collect(),
             edges,
+        subgraphs: Vec::new(),
         };
         // Имя графа — восстанавливается снаружи (из комментария блока).
         layout(&mut g);
@@ -4119,6 +4121,7 @@ impl BlockParse {
                 })
                 .collect(),
             edges,
+        subgraphs: Vec::new(),
         })
     }
 }
@@ -4238,6 +4241,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
@@ -4398,6 +4402,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Post).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4465,6 +4470,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Compute).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4640,6 +4646,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         }
     }
 
@@ -4750,6 +4757,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         let mut map = FnMap(std::collections::HashMap::new());
         map.0.insert(

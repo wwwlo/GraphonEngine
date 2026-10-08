@@ -3654,6 +3654,7 @@ pub fn wgsl_to_free_graph_impl(
         },
         entry_args,
         structs: user_structs,
+    subgraphs: Vec::new(),
     };
     graph.nodes.extend(vertex_nodes);
     graph.edges.extend(vertex_edges);
@@ -4007,6 +4008,7 @@ fn lower_user_fn<'a>(
         entry_workgroup: [0; 3],
         entry_args: Vec::new(),
         structs: Vec::new(),
+    subgraphs: Vec::new(),
     };
     for (id, d) in lower.defaults {
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
@@ -4624,6 +4626,8 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
     if graph.kind != SgKind::Free {
         return Err("free_source: класс графа не Free".into());
     }
+    // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
+    let graph = &crate::shader_graph::flatten(graph);
     // SG24f: вершинная стадия осмысленна только в material-режиме —
     // standalone-модуль одной @fragment-функцией её не выражает (вершине
     // нужны атрибуты меша из vertex-layout движка).
@@ -5111,6 +5115,8 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
     if graph.kind != SgKind::Free {
         return Err("free_source_surface: класс графа не Free".into());
     }
+    // Подграфы (SG10c): флэттен до инжекции — вершина и фрагмент видят плоский граф.
+    let graph = &crate::shader_graph::flatten(graph);
     if !graph.resources.is_empty() {
         return Err(
             "free_source_surface: surface-граф не несёт ресурсов (лейаут gbuffer-пасса фиксирован)"
@@ -5630,6 +5636,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         // Вершинный регион: uv → (x, y, 0) — vec3 в пин позиции (naga
         // проверяет ширину смещения).
@@ -6253,6 +6260,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         // Uv кормит и фрагмент (sg_albedo), и вершину (позиция) — пересечение.
         for to in [(1u64, 0u32), (4u64, 0u32)] {
@@ -6311,6 +6319,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         graph.edges.push(crate::shader_graph::SgEdge {
             from_node: 2,
@@ -6365,6 +6374,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+        subgraphs: Vec::new(),
         };
         assert!(is_free_surface(&graph));
         let (template, _) =

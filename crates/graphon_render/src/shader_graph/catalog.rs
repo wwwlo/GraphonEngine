@@ -190,6 +190,12 @@ impl SgNodeKind {
             SgNodeKind::WorkgroupVar { .. } => "Переменная группы",
             SgNodeKind::MatTranspose => "transpose (матрица)",
             SgNodeKind::MatDeterminant => "determinant (матрица)",
+            // SG10c: подграфы (SubIn/SubOut внутри записи, в палитре нет).
+            SgNodeKind::Subgraph { name, .. } => {
+                return Cow::Owned(format!("▣ {name}"));
+            }
+            SgNodeKind::SubIn { .. } => "Вход подграфа",
+            SgNodeKind::SubOut { .. } => "Выход подграфа",
             // Незаполненный вид ноды — отладочная подпись, не падение UI.
             other => return Cow::Owned(format!("{other:?}")),
         })
@@ -229,6 +235,26 @@ impl SgNodeKind {
                     }
                 })
                 .collect(),
+            // SG10c: входы ноды-подграфа и входы «Выхода подграфа» — из
+            // пинов вида (зафиксированы на сворачивании); «Вход подграфа»
+            // входов не имеет.
+            SgNodeKind::Subgraph { inputs, .. } | SgNodeKind::SubOut { pins: inputs } => inputs
+                .iter()
+                .map(|p| {
+                    let ty = p.sg_type();
+                    let default = if p.default.is_empty() {
+                        zero_expr(ty)
+                    } else {
+                        p.default.clone()
+                    };
+                    SgPortVal {
+                        name: p.name.clone(),
+                        ty,
+                        default,
+                    }
+                })
+                .collect(),
+            SgNodeKind::SubIn { .. } => Vec::new(),
             // Вызов функции (SG20d): порты a0..a{args-1}.
             SgNodeKind::FreeCall { args, .. } => (0..*args)
                 .map(|i| SgPortVal {
@@ -1045,6 +1071,12 @@ impl SgNodeKind {
             },
             SgNodeKind::WorkgroupBarrier | SgNodeKind::WorkgroupVar { .. } => Vec::new(),
             SgNodeKind::FunctionCall { rets, .. } => rets.iter().map(|p| p.sg_type()).collect(),
+            // SG10c: выходы ноды-подграфа и «Входа подграфа» — из пинов вида;
+            // «Выход подграфа» выходов не имеет.
+            SgNodeKind::Subgraph { outputs, .. } | SgNodeKind::SubIn { pins: outputs } => {
+                outputs.iter().map(|p| p.sg_type()).collect()
+            }
+            SgNodeKind::SubOut { .. } => Vec::new(),
             // Кастомные параметры (42a/42b): 4 built-in + параметры снапшота —
             // всё скаляры (int-слова прозрачно конвертируются кодогеном).
             SgNodeKind::SurfaceParameters { params }

@@ -16,12 +16,14 @@ mod catalog;
 mod codegen;
 mod model;
 mod params;
+mod subgraph;
 mod templates;
 
 pub use catalog::{NODE_MENU, NodeMaker};
 pub use codegen::*;
 pub use model::*;
 pub use params::*;
+pub use subgraph::{collapse, collapsible, dissolve, flatten, max_node_id};
 pub use templates::*;
 
 #[cfg(test)]
