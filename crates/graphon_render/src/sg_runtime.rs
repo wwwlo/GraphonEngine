@@ -197,8 +197,8 @@ impl SgResourceSource {
             SgResourceSource::PointComparisonSampler => "sampler_comparison",
             SgResourceSource::SgChainOut => "texture_storage_2d<rgba8unorm, write>",
             SgResourceSource::GraphOwned => "",
-            // Пользовательские: тип проверяется по ресурсу графа, слот сам
-            // WGSL-тип не диктует.
+            // Пользовательские: тип сверяется выше явно (сэмплер/текстура
+            // движка имеют фиксированную форму), из общей сверки исключены.
             SgResourceSource::UserSampler => "sampler",
             SgResourceSource::UserTexture => "",
         }
@@ -312,9 +312,28 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
             }
             // SG24e: неизвестные сэмплер и читаемая текстура — пользовательские
             // (сэмплер — линейный пасса, текстура — назначение в поле `texture`
-            // или белая заглушка). Остальные классы — честный отказ.
-            None if r.class == SgResourceClass::Sampler => SgResourceSource::UserSampler,
-            None if r.class == SgResourceClass::SampledTexture => SgResourceSource::UserTexture,
+            // или белая заглушка). Тип слота сверяется сразу: движок кладёт
+            // строго filtering-sampler и 512² texture_2d<f32>, всё остальное —
+            // честный отказ до naga (иначе ловится только на компиляции
+            // пайплайна, розовым error-вариантом).
+            None if r.class == SgResourceClass::Sampler => {
+                if canonical_ty(&r.ty) != "sampler" {
+                    return Err(format!(
+                        "ресурс {:?}: пользовательский сэмплер — движок подставляет только sampler (filtering), заявлен {}",
+                        r.name, r.ty
+                    ));
+                }
+                SgResourceSource::UserSampler
+            }
+            None if r.class == SgResourceClass::SampledTexture => {
+                if canonical_ty(&r.ty) != "texture_2d<f32>" {
+                    return Err(format!(
+                        "ресурс {:?}: пользовательская текстура — движок подставляет только texture_2d<f32> (512² из библиотеки), заявлен {}",
+                        r.name, r.ty
+                    ));
+                }
+                SgResourceSource::UserTexture
+            }
             None => {
                 return Err(format!(
                     "ресурс {:?}: нет в реестре движка (bindable неизвестен)",
@@ -741,6 +760,23 @@ mod tests {
         };
         let r = resolve_resources(std::slice::from_ref(&smp)).expect("сэмплер — user-слот");
         assert_eq!(r[0].source, SgResourceSource::UserSampler);
+
+        // Сверка типов пользовательских слотов (раньше ловил только naga):
+        // comparison-сэмплер в классе Sampler и не-f32 текстура — отказ.
+        let cmp = SgResource {
+            ty: "sampler_comparison".into(),
+            ..smp.clone()
+        };
+        assert!(resolve_resources(std::slice::from_ref(&cmp))
+            .unwrap_err()
+            .contains("только sampler"));
+        let u32tex = SgResource {
+            ty: "texture_2d<u32>".into(),
+            ..tex.clone()
+        };
+        assert!(resolve_resources(std::slice::from_ref(&u32tex))
+            .unwrap_err()
+            .contains("только texture_2d<f32>"));
 
         // Чужой storage-texture записью — движок подставить не может.
         let storage = SgResource {

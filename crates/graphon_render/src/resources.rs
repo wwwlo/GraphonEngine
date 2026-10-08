@@ -1366,6 +1366,11 @@ pub struct FrameResources {
     /// пока ресурс свободного графа не получил назначение. Ленивая —
     /// нужен queue (FrameResources::new его не получает).
     sg_user_white: Option<TextureView>,
+    /// Пользовательские текстуры свободных графов (хвост SG24e): имя
+    /// назначения (поле `texture` ресурса) → (поколение слоя, текстура,
+    /// view). Отдельные texture_2d — слой атласа в чужой texture_2d
+    /// не подставить; поколение следит за реимпортом слоя на месте.
+    sg_user_textures: HashMap<String, (u64, Texture, TextureView)>,
 
     pub rt: RenderTargets,
     groups: RtGroups,
@@ -1975,6 +1980,7 @@ impl FrameResources {
             linear_sampler,
             comparison_sampler,
             sg_user_white: None,
+            sg_user_textures: HashMap::new(),
             rt,
             groups,
             target_format,
@@ -6929,13 +6935,16 @@ impl FrameResources {
             }
         };
         let hash = crate::hash::fnv1a(src.as_bytes());
-        // Хэш значений собственных буферов (SG21d): смена = upload без
-        // перекомпиляции.
+        // Хэш значений собственных буферов (SG21d) + назначений текстур:
+        // смена = upload/пересборка бинд-групп без перекомпиляции.
         let values_hash = {
             let mut t = String::new();
             for r in &free.graph.resources {
                 for v in &r.values {
                     t.push_str(&format!("{}:{:x}\n", r.name, v.to_bits()));
+                }
+                if !r.texture.is_empty() {
+                    t.push_str(&format!("{}tex={}\n", r.name, r.texture));
                 }
             }
             crate::hash::fnv1a(t.as_bytes())
@@ -7089,6 +7098,7 @@ impl FrameResources {
                             &self.linear_sampler,
                             &self.comparison_sampler,
                             &user_white,
+                            self.sg_user_texture(&r.resource.texture),
                         ),
                     };
                     BindGroupEntry {
@@ -7287,6 +7297,7 @@ impl FrameResources {
                                 &self.linear_sampler,
                                 &self.comparison_sampler,
                                 &user_white,
+                                self.sg_user_texture(&r.resource.texture),
                             ),
                         };
                         BindGroupEntry {
@@ -7330,12 +7341,16 @@ impl FrameResources {
         self.sg_free_compute = out;
     }
 
-    /// Хэш значений собственных буферов графа (SG21d).
+    /// Хэш значений собственных буферов графа (SG21d) + назначений
+    /// пользовательских текстур (их смена пересобирает бинд-группы).
     fn free_values_hash(graph: &ShaderGraph) -> u64 {
         let mut t = String::new();
         for r in &graph.resources {
             for v in &r.values {
                 t.push_str(&format!("{}:{:x}\n", r.name, v.to_bits()));
+            }
+            if !r.texture.is_empty() {
+                t.push_str(&format!("{}tex={}\n", r.name, r.texture));
             }
         }
         crate::hash::fnv1a(t.as_bytes())
@@ -7388,6 +7403,115 @@ impl FrameResources {
             C::StorageRead | C::StorageRw => base | wgpu::BufferUsages::STORAGE,
             _ => base | wgpu::BufferUsages::UNIFORM,
         }
+    }
+
+    /// Имена пользовательских текстур, назначенные свободным графам
+    /// (хвост SG24e): у читаемой текстуры непустое поле `texture`.
+    fn user_texture_names(
+        free_light: Option<&crate::snapshot::FreeGraphSnapshot>,
+        free_compute: &[crate::snapshot::FreeGraphSnapshot],
+    ) -> Vec<String> {
+        let mut needed: Vec<String> = Vec::new();
+        let mut collect = |g: &ShaderGraph| {
+            for r in &g.resources {
+                if !r.texture.is_empty()
+                    && r.class == crate::shader_graph::SgResourceClass::SampledTexture
+                    && !needed.contains(&r.texture)
+                {
+                    needed.push(r.texture.clone());
+                }
+            }
+        };
+        if let Some(f) = free_light {
+            collect(&f.graph);
+        }
+        for fc in free_compute {
+            collect(&fc.graph);
+        }
+        needed
+    }
+
+    /// Подмена заглушки пользовательских текстур (хвост SG24e): для каждого
+    /// назначения — отдельная texture_2d из библиотек текстур снапшота
+    /// (слой атласа в чужой texture_2d не подставить). Цветная библиотека —
+    /// sRGB-формат (декод на сэмпле), data — линейный; смена поколения слоя
+    /// (реимпорт) перезаливает текстуру, имя пропало из библиотеки или из
+    /// назначения — слот удаляется и биндится заглушка.
+    pub fn ensure_sg_user_textures(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        free_light: Option<&crate::snapshot::FreeGraphSnapshot>,
+        free_compute: &[crate::snapshot::FreeGraphSnapshot],
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
+    ) {
+        let needed = Self::user_texture_names(free_light, free_compute);
+        self.sg_user_textures.retain(|name, _| needed.contains(name));
+        for name in needed {
+            // Цветная библиотека — основной источник пикера; data — фолбэк.
+            let found = library
+                .id_of(&name)
+                .map(|i| (library.asset(i as usize), library.generation(i as usize), true))
+                .or_else(|| {
+                    data_library
+                        .id_of(&name)
+                        .map(|i| (data_library.asset(i as usize), data_library.generation(i as usize), false))
+                });
+            let Some((asset, gen, srgb)) = found else { continue };
+            if self
+                .sg_user_textures
+                .get(&name)
+                .is_some_and(|(g, _, _)| *g == gen)
+            {
+                continue;
+            }
+            let tex = device.create_texture(&TextureDescriptor {
+                label: Some(&format!("sg user texture {name}")),
+                size: Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: if srgb {
+                    TextureFormat::Rgba8UnormSrgb
+                } else {
+                    TextureFormat::Rgba8Unorm
+                },
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &asset.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(crate::textures::TEXTURE_SIZE * 4),
+                    rows_per_image: None,
+                },
+                Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let view = tex.create_view(&TextureViewDescriptor::default());
+            self.sg_user_textures.insert(name, (gen, tex, view));
+        }
+    }
+
+    /// View пользовательской текстуры по назначению ресурса; None —
+    /// назначения нет либо текстуры ещё нет в библиотеке (заглушка).
+    fn sg_user_texture(&self, name: &str) -> Option<&TextureView> {
+        self.sg_user_textures.get(name).map(|(_, _, v)| v)
     }
 
     /// Фактический bindable движкового ресурса для бинд-группы 1.
@@ -7446,6 +7570,7 @@ impl FrameResources {
         linear: &'a Sampler,
         point_cmp: &'a Sampler,
         user_white: &'a TextureView,
+        user_tex: Option<&'a TextureView>,
     ) -> BindingResource<'a> {
         use crate::sg_runtime::{RtView, SgResourceSource as S};
         match src {
@@ -7460,9 +7585,9 @@ impl FrameResources {
             S::LinearSampler => BindingResource::Sampler(linear),
             S::PointComparisonSampler => BindingResource::Sampler(point_cmp),
             // Пользовательские (SG24e): сэмплер — линейный пасса, текстура —
-            // белая заглушка (назначение изображения — хвост SG24e).
+            // назначение из библиотеки, без него — белая заглушка.
             S::UserSampler => BindingResource::Sampler(linear),
-            S::UserTexture => BindingResource::TextureView(user_white),
+            S::UserTexture => BindingResource::TextureView(user_tex.unwrap_or(user_white)),
             S::FrameUniform | S::PointLights | S::LightClusters => {
                 unreachable!("буферные слоты живут в группе 0")
             }
@@ -8449,5 +8574,58 @@ impl FrameResources {
     /// FSR RCAS: читает upscaled (фаза 5).
     pub fn rcas_group(&self) -> &BindGroup {
         &self.groups.rcas
+    }
+}
+
+#[cfg(test)]
+mod sg_user_texture_tests {
+    use super::*;
+    use crate::shader_graph::SgResourceClass;
+    use crate::snapshot::FreeGraphSnapshot;
+
+    fn user_tex(name: &str, texture: &str) -> crate::shader_graph::SgResource {
+        crate::shader_graph::SgResource {
+            name: name.into(),
+            class: SgResourceClass::SampledTexture,
+            ty: "texture_2d<f32>".into(),
+            group: 1,
+            binding: 0,
+            min_size: 0,
+            values: Vec::new(),
+            texture: texture.into(),
+        }
+    }
+
+    /// Сбор назначений: только у SampledTexture с непустым `texture`,
+    /// без дублей, из light и compute-стека вместе.
+    #[test]
+    fn user_texture_names_collect_unique() {
+        let mut light = crate::shader_graph::ShaderGraph::new_surface("light");
+        light.resources = vec![
+            user_tex("noise", "assets/tex/noise.png"),
+            user_tex("mask", "assets/tex/mask.png"),
+            // Дубль назначения — второй раз не собирается.
+            user_tex("noise2", "assets/tex/noise.png"),
+            // Пустое назначение и движковый ресурс не собираются.
+            user_tex("stub", ""),
+        ];
+        let mut compute = crate::shader_graph::ShaderGraph::new_surface("compute");
+        compute.resources = vec![user_tex("mask", "assets/tex/mask.png")];
+        let free_light = FreeGraphSnapshot {
+            graph: light,
+            fns: Vec::new(),
+        };
+        let free_compute = vec![FreeGraphSnapshot {
+            graph: compute,
+            fns: Vec::new(),
+        }];
+        assert_eq!(
+            FrameResources::user_texture_names(Some(&free_light), &free_compute),
+            vec![
+                "assets/tex/noise.png".to_string(),
+                "assets/tex/mask.png".to_string(),
+            ]
+        );
+        assert!(FrameResources::user_texture_names(None, &[]).is_empty());
     }
 }

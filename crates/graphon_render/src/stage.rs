@@ -1552,6 +1552,16 @@ impl Renderer {
             &snapshot.custom_params.layout,
         );
         // Универсальный пасс (SG21c): свободный граф-замена deferred light.
+        // Сначала — заливка пользовательских текстур свободных графов
+        // (хвост SG24e): подмена заглушки изображением из библиотек снапшота.
+        self.resources.ensure_sg_user_textures(
+            device,
+            queue,
+            snapshot.free_light.as_ref(),
+            &snapshot.free_compute,
+            &snapshot.textures,
+            &snapshot.textures_data,
+        );
         self.resources
             .ensure_free_light(device, queue, snapshot.free_light.as_ref());
         // Свободные compute-графы (SG21d): стек SG15-стиля.
