@@ -77,6 +77,17 @@ pub struct PanelState {
     /// Рабочая копия .gsm: правится таблицей оверрайдов, пишется кнопкой
     /// «Сохранить» (undo — Command::MaterialInstance по снапшотам текста).
     pub instance: Option<crate::material_instance::MaterialInstance>,
+    /// mtime .gsg на момент загрузки/сохранения (SG24c): вотчер и внешние
+    /// редакторы меняют файл — панель обязана увидеть это до «Сохранить»,
+    /// иначе сохранение молча откатит внешнюю правку. None — новый граф.
+    pub loaded_mtime: Option<std::time::SystemTime>,
+    /// Есть правки со времени загрузки/сохранения (SG24c): отличает «просто
+    /// перечитать файл» от конфликта с пользовательской работой.
+    pub dirty: bool,
+    /// Внешняя смена .gsg при несохранённых правках (SG24c): панель
+    /// показывает предупреждение и кнопку «Перечитать с диска»; снимается
+    /// сохранением (оставить своё) или перечиткой (оставить чужое).
+    pub conflict: bool,
 }
 
 impl Default for PanelState {
@@ -99,6 +110,9 @@ impl Default for PanelState {
             defaults_edit: None,
             instance_loaded: None,
             instance: None,
+            loaded_mtime: None,
+            dirty: false,
+            conflict: false,
         }
     }
 }
@@ -161,9 +175,69 @@ impl PanelState {
         self.consts = g.consts.clone();
         self.base = Some(g);
         self.loaded = Some(rel.to_string());
+        // SG24c: точка отсчёта внешних смен файла; правок и конфликта нет.
+        self.loaded_mtime = if rel.is_empty() {
+            None
+        } else {
+            std::fs::metadata(crate::gltf::resolve_asset_path(rel))
+                .and_then(|m| m.modified())
+                .ok()
+        };
+        self.dirty = false;
+        self.conflict = false;
         // Граф вытесняет режим инстанса (SG17c).
         self.instance_loaded = None;
         self.instance = None;
+    }
+
+    /// Внешняя смена .gsg (SG24c): чистый snarl перечитывается молча, при
+    /// несохранённых правках — конфликт (предупреждение в тулбаре, решение
+    /// за пользователем). Зовётся каждый кадр показа графа.
+    pub fn check_external(&mut self) {
+        if self.conflict {
+            return; // конфликт уже показан — ждём решения
+        }
+        let Some(rel) = self.loaded.as_deref().filter(|r| !r.is_empty()) else {
+            return;
+        };
+        let Some(stamp) = self.loaded_mtime else {
+            return;
+        };
+        let Ok(mtime) = std::fs::metadata(crate::gltf::resolve_asset_path(rel))
+            .and_then(|m| m.modified())
+        else {
+            return;
+        };
+        if mtime <= stamp {
+            return;
+        }
+        if self.dirty {
+            self.conflict = true;
+            log::warn!(
+                "шейдер-граф «{rel}» изменён снаружи при несохранённых правках — \
+                 сохрани (оставить своё) или перечитай с диска"
+            );
+        } else {
+            log::info!("шейдер-граф «{rel}» изменён снаружи — перечитан");
+            self.reload();
+        }
+    }
+
+    /// Перечитать текущий .gsg с диска (SG24c) — в обход same-rel guard
+    /// [`PanelState::ensure_loaded`]; сбрасывает dirty/conflict через
+    /// [`PanelState::load_from`].
+    pub fn reload(&mut self) {
+        let Some(rel) = self.loaded.clone().filter(|r| !r.is_empty()) else {
+            return;
+        };
+        let resolved = crate::gltf::resolve_asset_path(&rel);
+        match std::fs::read_to_string(&resolved)
+            .map_err(|e| e.to_string())
+            .and_then(|t| ShaderGraph::from_gsg_str(&t).map_err(|e| e.to_string()))
+        {
+            Ok(g) => self.load_from(g, &rel),
+            Err(e) => log::warn!("перечитка «{rel}»: {e}"),
+        }
     }
 
     /// Модель из snarl (id ноды = индекс в snarl; рёбра — wires).
@@ -369,6 +443,14 @@ pub fn save_open_graph(
         Ok(saved) => {
             log::info!("шейдер-граф сохранён: {saved}");
             session.shader_editing = Some(saved.clone());
+            // SG24c: сохранение = «оставить своё» — конфликт снят, точка
+            // отсчёта внешних смен переставлена на свежую запись.
+            let panel = &mut session.shader_panel;
+            panel.dirty = false;
+            panel.conflict = false;
+            panel.loaded_mtime = std::fs::metadata(crate::gltf::resolve_asset_path(&saved))
+                .and_then(|m| m.modified())
+                .ok();
             // Превью материал-шара протухло (SG7d): сняв кэши, тайл
             // браузера перезапросит кадр со свежим графом.
             if let Some(uid) = world.shader_uid_of(&saved) {
@@ -1028,6 +1110,9 @@ fn show_core(
         session.shader_panel.ensure_blank();
     } else {
         session.shader_panel.ensure_loaded(&rel);
+        // SG24c: внешняя смена .gsg — раньше «Сохранить»: чистый snarl
+        // перечитывается, правки пользователя дают конфликт с решением.
+        session.shader_panel.check_external();
     }
     let title = format!(
         "{} — {}",
@@ -1061,6 +1146,8 @@ fn show_core(
         save_open_graph(session, previews, world);
     }
     if changed && session.shader_editor_open {
+        // SG24c: правка панели — аргумент для конфликта при внешней смене.
+        session.shader_panel.dirty = true;
         let after = session
             .shader_panel
             .model()
@@ -1579,6 +1666,21 @@ fn body_ui(
         ui.separator();
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
+        }
+        // SG24c: файл меняли снаружи при несохранённых правках — выбор за
+        // пользователем; сохранение оставляет версию панели.
+        if panel.conflict {
+            ui.colored_label(
+                crate::sg_blackboard::ERROR_RED,
+                "файл изменён снаружи при несохранённых правках",
+            );
+            if ui
+                .button("Перечитать с диска")
+                .on_hover_text("отбросить правки панели и загрузить файл (правки будут потеряны)")
+                .clicked()
+            {
+                panel.reload();
+            }
         }
         ui.toggle_value(&mut panel.details_open, "Детали")
             .on_hover_text("Панель свойств выделенной ноды (как Details в Unreal)");
@@ -2508,6 +2610,71 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         let res = session.shader_panel.save(&mut world);
         let err = res.expect_err("битый граф не сохраняется");
         assert!(err.contains("не генерируется"), "{err}");
+    }
+
+    /// SG24c: внешняя смена .gsg — при несохранённых правках панели это
+    /// конфликт (версия панели не тронута, снимается сохранением), без
+    /// правок — тихая перечитка с диска. Абсолютный rel: resolve_asset_path
+    /// пропускает существующий путь как есть — CWD процесса не трогается
+    /// (параллельные CWD-тесты импортёра не ломаются).
+    #[test]
+    fn sg24c_external_change_conflict_reload_save() {
+        let root = std::env::temp_dir().join(format!("ge_sg24c_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets").join("shader_graphs")).unwrap();
+        struct T(std::path::PathBuf);
+        impl Drop for T {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _t = T(root.clone());
+        let file = root.join("assets").join("shader_graphs").join("sg24c.gsg");
+        let rel = file.to_string_lossy().replace('\\', "/");
+        let write_graph = |name: &str| {
+            std::fs::write(
+                &file,
+                ShaderGraph::new_surface(name).to_gsg_string().unwrap(),
+            )
+            .unwrap();
+        };
+        write_graph("мой");
+
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_loaded(&rel);
+        assert_eq!(session.shader_panel.name, "мой");
+        assert!(session.shader_panel.loaded_mtime.is_some(), "точка отсчёта");
+
+        // Правка панели + внешняя смена → конфликт, версия панели цела.
+        session.shader_panel.dirty = true;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_graph("чужой");
+        session.shader_panel.check_external();
+        assert!(session.shader_panel.conflict, "правки + смена = конфликт");
+        assert_eq!(session.shader_panel.name, "мой", "версия панели не тронута");
+        check_external_is_sticky(&mut session.shader_panel);
+
+        // «Оставить своё»: сохранение (путь UI — save_open_graph) снимает
+        // конфликт и переставляет точку отсчёта внешних смен.
+        let mut world = crate::world::World::new();
+        let previews = crate::content_browser::PreviewStore::default();
+        save_open_graph(&mut session, &previews, &mut world);
+        assert!(!session.shader_panel.conflict);
+        assert!(!session.shader_panel.dirty);
+        assert!(session.shader_panel.loaded_mtime.is_some());
+
+        // Внешняя смена при чистом snarl — тихая перечитка.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_graph("чужой2");
+        session.shader_panel.check_external();
+        assert!(!session.shader_panel.conflict);
+        assert_eq!(session.shader_panel.name, "чужой2", "чистый snarl перечитан");
+    }
+
+    /// Конфликт не сбрасывается повторными check_external до решения.
+    fn check_external_is_sticky(panel: &mut PanelState) {
+        panel.check_external();
+        assert!(panel.conflict, "конфликт обязан держаться до решения");
     }
 
     /// SG22i: material-core (.gmat) — шапка с шейдером, «Открыть граф»,
