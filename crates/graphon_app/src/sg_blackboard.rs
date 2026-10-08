@@ -28,6 +28,16 @@ pub const PARAM_TYPES: [SgParamType; 7] = [
     SgParamType::Texture,
 ];
 
+/// Палитра SG-UI (R4): общие оттенки предупреждений и ошибок. Pin-цвета по
+/// типам портов — отдельно, в panel::pin_color.
+pub(crate) const WARN_AMBER: egui::Color32 = egui::Color32::from_rgb(0xd0, 0xa0, 0x40);
+/// Оранжевый: конфликт имён, неполный контракт, чужие параметры.
+pub(crate) const WARN_ORANGE: egui::Color32 = egui::Color32::from_rgb(0xe0, 0xa0, 0x40);
+/// Приглушённое уведомление (нет параметров у родительского графа).
+pub(crate) const WARN_SOFT: egui::Color32 = egui::Color32::from_rgb(0xd0, 0xb0, 0x60);
+/// Ошибка валидации (WGSL, рёбра, типы).
+pub(crate) const ERROR_RED: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x70, 0x60);
+
 /// Payload перетаскивания параметра из Blackboard на холст (SG22c):
 /// дроп над снarlом спавнит ноду-чтение в точке отпускания.
 #[derive(Clone)]
@@ -168,7 +178,7 @@ pub fn param_value_ui(
                 });
             if !path.is_empty() && !tex_names.iter().any(|n| n == path) {
                 ui.colored_label(
-                    egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
+                    WARN_AMBER,
                     "нет в библиотеке",
                 )
                 .on_hover_text("путь не найден — рантайм подставит белый слой 0");
@@ -420,7 +430,7 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     }
     for d in &dups {
         ui.colored_label(
-            egui::Color32::from_rgb(0xe0, 0xa0, 0x40),
+            WARN_ORANGE,
             format!("имя «{d}» занято (константа/параметр)"),
         );
     }
@@ -489,7 +499,7 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             if needs_confirm && panel.const_confirm_remove.as_deref() == Some(c.name.as_str()) {
                 ui.horizontal(|ui| {
                     ui.colored_label(
-                        egui::Color32::from_rgb(0xe0, 0x70, 0x60),
+                        ERROR_RED,
                         format!("константа {} — отвалятся {} нод", c.name, usages[i]),
                     );
                     if ui.small_button("Удалить всё равно").clicked() {
@@ -914,7 +924,7 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 .collect();
             if !missing.is_empty() {
                 ui.colored_label(
-                    egui::Color32::from_rgb(0xe0, 0xa0, 0x40),
+                    WARN_ORANGE,
                     format!("контракту не хватает: {}", missing.join(", ")),
                 )
                 .on_hover_text(
@@ -966,9 +976,7 @@ pub fn blackboard_ui(
     panel: &mut PanelState,
     changed: &mut bool,
 ) {
-    let tex_names: Vec<String> = (0..world.textures.len() as u32)
-        .map(|l| world.textures.name_of(l).to_string())
-        .collect();
+    let tex_names: Vec<String> = world.texture_names();
 
     ui.horizontal(|ui| {
         ui.strong("Blackboard");
@@ -1043,13 +1051,13 @@ pub fn blackboard_ui(
     ));
     if dynamic > MAX_SG_PARAMS {
         ui.colored_label(
-            egui::Color32::from_rgb(0xe0, 0x70, 0x60),
+            ERROR_RED,
             "сверх лимита кодоген отвергнет — сделай часть параметров статами",
         );
     }
     for d in &dups {
         ui.colored_label(
-            egui::Color32::from_rgb(0xe0, 0x70, 0x60),
+            ERROR_RED,
             format!("дубль имени «{d}»"),
         );
     }
@@ -1171,7 +1179,7 @@ pub fn blackboard_ui(
                         why.push(format!("{} оверрайдов", ov_hits[i]));
                     }
                     ui.colored_label(
-                        egui::Color32::from_rgb(0xe0, 0x70, 0x60),
+                        ERROR_RED,
                         format!("параметр {} — отвалятся", why.join(", ")),
                     );
                     if ui.small_button("Удалить всё равно").clicked() {

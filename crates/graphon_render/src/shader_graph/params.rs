@@ -26,26 +26,28 @@ pub fn bake_textures(
     missing
 }
 
-/// Страница параметров кадра (SG8): значения дефолтов (оверрайды `overrides`
-/// поверх, SG9) по сортированной таблице — раскладка та же, что в кодогене.
-/// Константы графа (SG17a) — строки после параметров, значения берутся из
-/// самих нод ([`ShaderGraph::buffered_consts`]). Текстурные пути резолвятся
-/// в слои (`resolve`; нет в библиотеке — белый слой 0, warn звонит
-/// вызывающий по списку ненайденных). Возвращает (страница, ненайденные
-/// пути, ключ значений): ключ группирует дро-слоты — графы с одинаковыми
-/// значениями → один draw.
-pub fn params_page(
-    graph: &ShaderGraph,
+/// Компонентов в строке страницы (vec4f) — f32 на канал.
+const ROW_FLOATS: usize = 4;
+
+/// Срез строки страницы: `row` компонент по [`ROW_FLOATS`] на строку.
+fn page_row(page: &mut [f32; SG_PARAMS_PAGE_FLOATS], row: usize) -> &mut [f32] {
+    let at = row * ROW_FLOATS;
+    &mut page[at..at + ROW_FLOATS]
+}
+
+/// Шаг 1 [`params_page`]: значения параметров (оверрайды `overrides`
+/// поверх дефолтов) в строки 0..MAX_SG_PARAMS. Возвращает ненайденные
+/// текстурные пути.
+fn fill_param_rows(
+    page: &mut [f32; SG_PARAMS_PAGE_FLOATS],
+    params: &[SgParam],
     resolve: &mut dyn FnMut(&str) -> Option<u32>,
     overrides: &BTreeMap<String, SgParamValue>,
-) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
-    let mut g = graph.clone();
-    g.canonicalize();
-    let mut page = [0.0f32; SG_PARAMS_PAGE_FLOATS];
+) -> Vec<String> {
     let mut missing = Vec::new();
-    for (i, p) in g.params.iter().take(MAX_SG_PARAMS).enumerate() {
+    for (i, p) in params.iter().take(MAX_SG_PARAMS).enumerate() {
         let v = overrides.get(&p.name).unwrap_or(&p.default);
-        let row = &mut page[i * 4..i * 4 + 4];
+        let row = page_row(page, i);
         match v {
             SgParamValue::Scalar(x) => row[0] = *x,
             // Целое/флаг едут в .x как f32 (чтение ParamInt — тот же слот).
@@ -70,13 +72,44 @@ pub fn params_page(
             },
         }
     }
-    for (i, (_, _, values)) in graph.buffered_consts().into_iter().enumerate() {
-        let row = (MAX_SG_PARAMS + i) * 4;
-        page[row..row + 4].copy_from_slice(&values);
+    missing
+}
+
+/// Шаг 2 [`params_page`]: константы графа (SG17a) — строки после параметров,
+/// значения из самих нод.
+fn fill_const_rows(page: &mut [f32; SG_PARAMS_PAGE_FLOATS], consts: &[(u64, &'static str, [f32; 4])]) {
+    for (i, (_, _, values)) in consts.iter().enumerate() {
+        let row = (MAX_SG_PARAMS + i) * ROW_FLOATS;
+        page[row..row + ROW_FLOATS].copy_from_slice(values);
     }
+}
+
+/// Шаг 3 [`params_page`]: ключ значений страницы — FNV по битам f32;
+/// группирует дро-слоты: графы с одинаковыми значениями → один draw.
+fn page_key(page: &[f32; SG_PARAMS_PAGE_FLOATS]) -> u64 {
     let mut bytes = Vec::with_capacity(page.len() * 4);
-    for f in &page {
+    for f in page {
         bytes.extend_from_slice(&f.to_bits().to_le_bytes());
     }
-    (page, missing, crate::hash::fnv1a(&bytes))
+    crate::hash::fnv1a(&bytes)
+}
+
+/// Страница параметров кадра (SG8): значения дефолтов (оверрайды `overrides`
+/// поверх, SG9) по сортированной таблице — раскладка та же, что в кодогене.
+/// Константы графа (SG17a) — строки после параметров. Текстурные пути
+/// резолвятся в слои (`resolve`; нет в библиотеке — белый слой 0, warn
+/// звонит вызывающий по списку ненайденных). Возвращает (страница,
+/// ненайденные пути, ключ значений).
+pub fn params_page(
+    graph: &ShaderGraph,
+    resolve: &mut dyn FnMut(&str) -> Option<u32>,
+    overrides: &BTreeMap<String, SgParamValue>,
+) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
+    let mut g = graph.clone();
+    g.canonicalize();
+    let mut page = [0.0f32; SG_PARAMS_PAGE_FLOATS];
+    let missing = fill_param_rows(&mut page, &g.params, resolve, overrides);
+    let consts = graph.buffered_consts();
+    fill_const_rows(&mut page, &consts);
+    (page, missing, page_key(&page))
 }

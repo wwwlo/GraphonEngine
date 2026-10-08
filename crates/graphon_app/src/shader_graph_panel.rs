@@ -587,7 +587,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 let found = key.is_empty() || self.textures.iter().any(|n| n == key);
                 if !found {
                     ui.colored_label(
-                        egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
+                        crate::sg_blackboard::WARN_AMBER,
                         "нет в библиотеке — белый слой",
                     );
                 }
@@ -615,7 +615,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     && mask.chars().all(|c| matches!(c, 'x' | 'y' | 'z' | 'w'));
                 if !ok {
                     ui.colored_label(
-                        egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
+                        crate::sg_blackboard::WARN_AMBER,
                         "маска: 1–4 символа xyzw",
                     );
                 }
@@ -1032,11 +1032,13 @@ fn show_instance_core(
     let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
         instance_body_ui(
             ui,
-            world,
-            &mut session.browser,
-            previews,
-            &mut session.shader_panel,
-            &inst,
+            InstanceBody {
+                world,
+                browser: &mut session.browser,
+                previews,
+                panel: &mut session.shader_panel,
+                inst: &inst,
+            },
             &mut save_requested,
             &mut open_parent,
         )
@@ -1141,9 +1143,7 @@ fn material_body_ui(
         .unwrap_or_default();
     if !graph_params.is_empty() {
         ui.strong("Параметры графа");
-        let tex_names: Vec<String> = (0..world.textures.len() as u32)
-            .map(|l| world.textures.name_of(l).to_string())
-            .collect();
+        let tex_names: Vec<String> = world.texture_names();
         let mut dirty_params = false;
         for p in &graph_params {
             let overridden = mat.sg_params.contains_key(&p.name);
@@ -1186,18 +1186,30 @@ fn material_body_ui(
     }
 }
 
+/// Данные тела инстанса (R4): источники таблицы оверрайдов одним пакетом.
+struct InstanceBody<'a> {
+    world: &'a mut World,
+    browser: &'a mut crate::content_browser::Browser,
+    previews: &'a crate::content_browser::PreviewStore,
+    panel: &'a mut PanelState,
+    inst: &'a crate::material_instance::MaterialInstance,
+}
+
 /// Тело режима инстанса: шапка (родитель, открыть граф, сохранить, WGSL) +
 /// таблица оверрайдов параметров корневого графа.
 fn instance_body_ui(
     ui: &mut egui::Ui,
-    world: &mut World,
-    browser: &mut crate::content_browser::Browser,
-    previews: &crate::content_browser::PreviewStore,
-    panel: &mut PanelState,
-    inst: &crate::material_instance::MaterialInstance,
+    cx: InstanceBody<'_>,
     save_requested: &mut bool,
     open_parent: &mut bool,
 ) {
+    let InstanceBody {
+        world,
+        browser,
+        previews,
+        panel,
+        inst,
+    } = cx;
     ui.horizontal(|ui| {
         ui.label(format!("Родитель: {}", inst.parent.path));
         if ui
@@ -1254,9 +1266,7 @@ fn instance_body_ui(
             inherited.insert(k.clone(), v.clone());
         }
     }
-    let tex_names: Vec<String> = (0..world.textures.len() as u32)
-        .map(|l| world.textures.name_of(l).to_string())
-        .collect();
+    let tex_names: Vec<String> = world.texture_names();
 
     // Превью-шар (SG22j): корень цепочки + мерж (родитель ← сам инстанс),
     // ключ sgpreview:{root}:{хэш} — как тайл браузера; запрос идёт в
@@ -1292,7 +1302,7 @@ fn instance_body_ui(
     if graph_params.is_empty() {
         if !unknown.is_empty() {
             ui.colored_label(
-                egui::Color32::from_rgb(0xe0, 0xa0, 0x40),
+                crate::sg_blackboard::WARN_ORANGE,
                 format!(
                     "Чужие параметры ({}): {} — у корневого графа параметров нет, рантайм не читает",
                     unknown.len(),
@@ -1301,7 +1311,7 @@ fn instance_body_ui(
             );
         }
         ui.colored_label(
-            egui::Color32::from_rgb(0xd0, 0xb0, 0x60),
+            crate::sg_blackboard::WARN_SOFT,
             "У родительского графа нет параметров (или он не загружен)",
         );
         return;
@@ -1367,7 +1377,7 @@ fn instance_body_ui(
         if !unknown.is_empty() {
             ui.separator();
             ui.colored_label(
-                egui::Color32::from_rgb(0xe0, 0xa0, 0x40),
+                crate::sg_blackboard::WARN_ORANGE,
                 format!(
                     "Чужие параметры ({}) — нет у корневого графа:",
                     unknown.len()
@@ -1399,7 +1409,7 @@ fn instance_body_ui(
                     ui.monospace(egui::RichText::new(src).small());
                 });
             if let Some(e) = err {
-                ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
+                ui.colored_label(crate::sg_blackboard::ERROR_RED, e);
             }
         }
     });
@@ -1502,7 +1512,7 @@ fn body_ui(
                 ui.monospace(egui::RichText::new(src).small());
             });
         if let Some(e) = err {
-            ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
+            ui.colored_label(crate::sg_blackboard::ERROR_RED, e);
         }
         ui.separator();
     }
@@ -1568,9 +1578,7 @@ fn body_ui(
 fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, changed: &mut bool) {
     let style = SnarlStyle::default();
     let mut events = Events::default();
-    let tex_names: Vec<String> = (0..world.textures.len() as u32)
-        .map(|l| world.textures.name_of(l).to_string())
-        .collect();
+    let tex_names: Vec<String> = world.texture_names();
     // Снапшоты пинов кастомных параметров (42a/42b): имена/типы layout'а
     // «Мира» на момент создания ноды.
     let snapshot_pins = |list: &[crate::world::CustomParam]| {

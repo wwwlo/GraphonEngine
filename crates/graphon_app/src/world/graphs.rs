@@ -26,6 +26,24 @@ pub struct ShaderFunctionAsset {
 }
 
 impl World {
+    /// Имена слоёв библиотеки текстур — для пикеров SG-UI (индекс = слой).
+    pub(crate) fn texture_names(&self) -> Vec<String> {
+        (0..self.textures.len() as u32)
+            .map(|l| self.textures.name_of(l).to_string())
+            .collect()
+    }
+
+    /// Слой библиотеки текстур для опционального пути ассета (44b):
+    /// цветная или data-библиотека; пути нет / ассета нет — слой 0 (белый).
+    fn texture_layer(
+        &self,
+        path: Option<&crate::scene::GesRef>,
+        lib: &graphon_render::textures::TextureLibrary,
+    ) -> u32 {
+        path.and_then(|t| lib.id_of(&crate::scene::asset_key(&self.assets, t)))
+            .unwrap_or(0)
+    }
+
     /// Стек compute-графов из списка ключей (SG15): загрузка + фильтр по
     /// классу + кап длины. Непустой стек заменяет built-in GTAO.
     pub(crate) fn apply_compute_stack(&mut self, keys: &[String]) {
@@ -757,39 +775,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         for (k, v) in &mat.custom_params {
             material_params.insert(k.clone(), *v);
         }
-        let texture_layer = mat
-            .texture
-            .as_ref()
-            .and_then(|t| {
-                self.textures
-                    .id_of(&crate::scene::asset_key(&self.assets, t))
-            })
-            .unwrap_or(0);
+        let texture_layer = self.texture_layer(mat.texture.as_ref(), &self.textures);
         // Карты (44b): normal/MR — data-библиотека, emissive — цветная.
-        let texture_normal_layer = mat
-            .texture_normal
-            .as_ref()
-            .and_then(|t| {
-                self.textures_data
-                    .id_of(&crate::scene::asset_key(&self.assets, t))
-            })
-            .unwrap_or(0);
-        let texture_mr_layer = mat
-            .texture_mr
-            .as_ref()
-            .and_then(|t| {
-                self.textures_data
-                    .id_of(&crate::scene::asset_key(&self.assets, t))
-            })
-            .unwrap_or(0);
-        let texture_emissive_layer = mat
-            .texture_emissive
-            .as_ref()
-            .and_then(|t| {
-                self.textures
-                    .id_of(&crate::scene::asset_key(&self.assets, t))
-            })
-            .unwrap_or(0);
+        let texture_normal_layer =
+            self.texture_layer(mat.texture_normal.as_ref(), &self.textures_data);
+        let texture_mr_layer =
+            self.texture_layer(mat.texture_mr.as_ref(), &self.textures_data);
+        let texture_emissive_layer =
+            self.texture_layer(mat.texture_emissive.as_ref(), &self.textures);
         Some(ResolvedMaterialAsset {
             albedo: glam::Vec3::new(mat.albedo[0], mat.albedo[1], mat.albedo[2]),
             roughness: mat.roughness,

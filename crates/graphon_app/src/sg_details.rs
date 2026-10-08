@@ -203,9 +203,7 @@ fn details_node_ui(
     idx: egui_snarl::NodeId,
     changed: &mut bool,
 ) {
-    let tex_names: Vec<String> = (0..world.textures.len() as u32)
-        .map(|l| world.textures.name_of(l).to_string())
-        .collect();
+    let tex_names: Vec<String> = world.texture_names();
     let Some(node) = panel.snarl.get_node(idx) else {
         return;
     };
@@ -327,7 +325,7 @@ fn details_node_ui(
                     let key = path.trim();
                     if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
                         ui.colored_label(
-                            egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
+                            crate::sg_blackboard::WARN_AMBER,
                             "нет в библиотеке — белый слой",
                         );
                     }
@@ -396,7 +394,7 @@ fn details_node_ui(
                         && mask.chars().all(|c| matches!(c, 'x' | 'y' | 'z' | 'w'));
                     if !ok {
                         ui.colored_label(
-                            egui::Color32::from_rgb(0xd0, 0xa0, 0x40),
+                            crate::sg_blackboard::WARN_AMBER,
                             "маска: 1–4 символа xyzw",
                         );
                     }
@@ -664,7 +662,7 @@ fn pin_default_ui(
     ui.weak(type_label(port.ty));
     let overridden = defaults.contains_key(port.name.as_str());
     if overridden {
-        ui.colored_label(egui::Color32::from_rgb(0xd0, 0xa0, 0x40), "•")
+        ui.colored_label(crate::sg_blackboard::WARN_AMBER, "•")
             .on_hover_text("переопределён — «⟳» вернёт статический дефолт");
     }
     let effective = defaults

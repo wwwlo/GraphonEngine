@@ -20,12 +20,8 @@ pub(crate) fn sg_type_of_wgsl(ty: &str) -> SgType {
     }
 }
 
-/// Нулевое WGSL-выражение типа — дефолт непоключённого пина.
-/// Нулевое WGSL-выражение типа — публичная обёртка (импортёр .gsf).
-pub fn zero_expr_public(t: SgType) -> String {
-    zero_expr(t)
-}
-
+/// Нулевое WGSL-выражение типа — дефолт непоключённого пина
+/// (импортёр .gsf тоже — SG19).
 pub(crate) fn zero_expr(t: SgType) -> String {
     match t {
         SgType::Scalar => "0.0".into(),
@@ -242,24 +238,34 @@ fn visit_graph(
     Ok(())
 }
 
+/// Общий контекст кодогена кадра (R4): значения статических параметров,
+/// имена функций плана (SG19) и смещения кастомных параметров (42a).
+struct CgEnv<'a> {
+    statics: &'a BTreeMap<String, SgParamValue>,
+    fn_names: &'a HashMap<(u64, String), String>,
+    custom: &'a SgCustomParams,
+}
+
 /// Тело одной функции (SG19): `fn sg_fn_<имя>(аргументы) -> тип` либо
 /// (несколько выходов) return-структура `SgFnOut_<имя>` + fn. Тело —
 /// Кана-эмиссия достижимого множества .gsf-графа, финалы — пины его
 /// FunctionOutput.
 fn fn_def(
     fname: &str,
-    _uid: u64,
     path: &str,
     g: &ShaderGraph,
-    statics: &BTreeMap<String, SgParamValue>,
-    _inline_consts: bool,
-    _fns: &dyn SgFnSource,
-    fn_names: &HashMap<(u64, String), String>,
-    custom: &SgCustomParams,
+    env: &CgEnv,
 ) -> Result<String, SgError> {
     // Константы функции — ВСЕГДА литералы: страница sg_params принадлежит
     // графу-потребителю (у .gsf её слотов нет; параметры запрещены, SG19).
-    let ctx = Codegen::new_with_fns(g, statics, true, SgStage::Fragment, fn_names, custom)?;
+    let ctx = Codegen::new_with_fns(
+        g,
+        env.statics,
+        true,
+        SgStage::Fragment,
+        env.fn_names,
+        env.custom,
+    )?;
     let out_id = ctx.output_id;
     let SgNodeKind::FunctionOutput { outputs } = &ctx.node(out_id).kind else {
         return Err(SgError::BadFunction {
@@ -417,6 +423,11 @@ fn generate_fragment(
 
     // Функции (SG19): тела всех вызовов (включая вложенные) до блока.
     let plan = plan_functions(graph, fns)?;
+    let env = CgEnv {
+        statics,
+        fn_names: &plan.names,
+        custom,
+    };
     let mut fn_defs = String::new();
     for (fname, uid, path) in &plan.order {
         let Some(fg) = fns.resolve_fn(*uid, path) else {
@@ -425,20 +436,10 @@ fn generate_fragment(
                 path: path.clone(),
             });
         };
-        fn_defs.push_str(&fn_def(
-            fname,
-            *uid,
-            path,
-            fg,
-            statics,
-            inline_consts,
-            fns,
-            &plan.names,
-            custom,
-        )?);
+        fn_defs.push_str(&fn_def(fname, path, fg, &env)?);
     }
 
-    let block = surface_block(graph, statics, inline_consts, fns, &plan.names, custom)?;
+    let block = surface_block(graph, inline_consts, &env)?;
     let mut out = String::with_capacity(base.len() + block.len() + fn_defs.len());
     out.push_str(&base[..begin]);
     out.push_str(&block);
@@ -606,19 +607,16 @@ fn defaults_sidecar(graph: &ShaderGraph) -> Vec<(u64, String, String)> {
 /// sg_metal/sg_emissive. Отступ — как у кода fs_gbuffer (4 пробела).
 fn surface_block(
     graph: &ShaderGraph,
-    statics: &BTreeMap<String, SgParamValue>,
     inline_consts: bool,
-    _fns: &dyn SgFnSource,
-    fn_names: &HashMap<(u64, String), String>,
-    custom: &SgCustomParams,
+    env: &CgEnv,
 ) -> Result<String, SgError> {
     let ctx = Codegen::new_with_fns(
         graph,
-        statics,
+        env.statics,
         inline_consts,
         SgStage::Fragment,
-        fn_names,
-        custom,
+        env.fn_names,
+        env.custom,
     )?;
     let mut lines = emit_body(
         &ctx,

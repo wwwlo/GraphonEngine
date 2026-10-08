@@ -380,9 +380,7 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 .id_salt(("post_params", uid))
                 .default_open(false)
                 .show(ui, |ui| {
-                    let tex_names: Vec<String> = (0..world.textures.len() as u32)
-                        .map(|l| world.textures.name_of(l).to_string())
-                        .collect();
+                    let tex_names: Vec<String> = world.texture_names();
                     for p in &decl {
                         let overridden = current.contains_key(&p.name);
                         let mut value = current

@@ -2740,9 +2740,7 @@ fn sg_params_section(
     let fallbacks = world
         .effective_material(shader, &std::collections::BTreeMap::new())
         .1;
-    let tex_names: Vec<String> = (0..world.textures.len() as u32)
-        .map(|l| world.textures.name_of(l).to_string())
-        .collect();
+    let tex_names: Vec<String> = world.texture_names();
     for p in &graph_params {
         let overridden = edits.sg_params.contains_key(&p.name);
         let mut value = edits
@@ -2806,9 +2804,7 @@ fn instance_params_section(
         .map(|root| object_graph_params_live(world, session, root))
         .unwrap_or_default();
     let chain = resolved.map(|r| r.merged).unwrap_or_default();
-    let tex_names: Vec<String> = (0..world.textures.len() as u32)
-        .map(|l| world.textures.name_of(l).to_string())
-        .collect();
+    let tex_names: Vec<String> = world.texture_names();
     ui.horizontal(|ui| {
         if ui
             .small_button("Открыть инстанс")

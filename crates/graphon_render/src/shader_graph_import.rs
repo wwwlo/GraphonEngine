@@ -1636,7 +1636,7 @@ impl BlockParse {
             let ty = pin.sg_type();
             out_vals.push(self.bind_slot(
                 rhs,
-                &crate::shader_graph::zero_expr_public(ty),
+                &crate::shader_graph::zero_expr(ty),
                 ty.is_bool(),
             )?);
         }
