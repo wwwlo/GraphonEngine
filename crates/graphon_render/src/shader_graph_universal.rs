@@ -565,6 +565,9 @@ struct FreeLower<'a> {
     call_tys: BTreeMap<u64, naga::Handle<naga::Type>>,
     /// Return-структура SgFnOut_* в теле fn (реимпорт экспорта, SG20e).
     sfn_ret: Option<Vec<Val>>,
+    /// Лоузер вершинной функции (хвост SG24f): compose-структура в return
+    /// разрешена и записывается в sfn_ret (смещения FreeVertexOutput).
+    vertex_entry: bool,
     /// Константы исходника (SG22e): использование именованной → узел
     /// NamedConst. У fn-графов своей таблицы нет — сюда передаётся пустая
     /// карта (использование фолдится литералом как раньше).
@@ -984,9 +987,11 @@ impl<'a> FreeLower<'a> {
             }
 
             Expression::Compose { ty, components } => {
-                // Return-структура fn (реимпорт экспорта, SG20e): компоненты
-                // запоминаются — их порядок = пины выхода FunctionOutput.
-                if self.mode == FnMode::Function
+                // Return-структура fn (реимпорт экспорта, SG20e) и вершинной
+                // функции (хвост SG24f): компоненты запоминаются — у fn их
+                // порядок = пины выхода FunctionOutput, у вершины — пины
+                // FreeVertexOutput (position/normal/tangent).
+                if (self.mode == FnMode::Function || self.vertex_entry)
                     && matches!(&self.module.types[*ty].inner, TypeInner::Struct { .. })
                 {
                     let mut vals = Vec::new();
@@ -2840,10 +2845,41 @@ pub fn wgsl_to_free_graph(
     name: &str,
 ) -> Result<(ShaderGraph, Vec<ShaderGraph>), FreeImportError> {
     let (graph, fns) = wgsl_to_free_graph_impl(src, name)?;
-    let regenerated = free_source(&graph, &fns).map_err(|reason| {
-        eprintln!("SELFCHECK-FAIL:\n{reason}");
-        FreeImportError::Inconsistent { reason }
-    })?;
+    let has_vertex = graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput));
+    // Standalone-выражения у вершины нет (принципиально: нужны атрибуты
+    // меша). Самопроверка вершины — сборкой %SG_VS% в шаблоне поверхности
+    // (SG-блок — стаб контракта: тело вершины валидно naga в vs-контексте).
+    let regenerated = if has_vertex {
+        let reason_of = |reason: String| FreeImportError::Inconsistent { reason };
+        let vblock = free_vertex_block(&graph).map_err(reason_of)?;
+        let (template, _) =
+            crate::shader_graph::template_for(SgKind::Surface).map_err(reason_of)?;
+        let stub = "    let sg_albedo = vec3f(0.2, 0.4, 0.8);\n    \
+             let sg_rough = 0.5;\n    let sg_metal = 0.0;\n    \
+             let sg_emissive = vec3f(0.0);\n    \
+             let sg_normal = vec3f(0.0, 0.0, 1.0);\n    \
+             let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;\n    \
+             let sg_shading_model = 0.0;\n";
+        let probe = inject_sg_blocks(template, stub, &vblock, "").map_err(reason_of)?;
+        crate::shader_graph::validate_wgsl(&probe).map_err(|reason| {
+            eprintln!(
+                "VALIDATE-FAIL (vertex):
+{reason}
+---SOURCE---
+{probe}"
+            );
+            FreeImportError::Inconsistent { reason }
+        })?;
+        probe
+    } else {
+        free_source(&graph, &fns).map_err(|reason| {
+            eprintln!("SELFCHECK-FAIL:\n{reason}");
+            FreeImportError::Inconsistent { reason }
+        })?
+    };
     crate::shader_graph::validate_wgsl(&regenerated).map_err(|reason| {
         eprintln!(
             "VALIDATE-FAIL:
@@ -3072,6 +3108,7 @@ pub fn wgsl_to_free_graph_impl(
         arg_nodes: BTreeMap::new(),
         call_tys: BTreeMap::new(),
         sfn_ret: None,
+        vertex_entry: false,
         consts: &user_consts_map,
         const_nodes: BTreeMap::new(),
     };
@@ -3150,6 +3187,130 @@ pub fn wgsl_to_free_graph_impl(
         });
     }
 
+    // 6b. Хвост SG24f: @vertex-функция исходника → регион FreeVertexOutput.
+    // Контракт лоузера: ровно один аргумент (атрибуты меша — FreeIn),
+    // результат — структура ИЗ ТРЁХ vec3-полей position/normal/tangent
+    // (СМЕЩЕНИЯ объектного пространства — пины ноды «Вершина (свободный)»,
+    // тот же контракт, что у %SG_VS% mesh.wgsl); return — прямой compose.
+    // Полный vs (поле с @builtin(position), builtin-параметры) смещениями
+    // не выражается — честный отказ.
+    let vs_entry = module.entry_points.iter().find(|e| {
+        e.stage == naga::ShaderStage::Vertex && src.contains(&format!("fn {}", e.name))
+    });
+    let mut vertex_nodes: Vec<SgNode> = Vec::new();
+    let mut vertex_edges: Vec<SgEdge> = Vec::new();
+    if let Some(vs) = vs_entry {
+        let vs_err = |text: String| FreeImportError::UnsupportedConstruct { line: 0, text };
+        if vs.function.arguments.len() != 1 {
+            return Err(vs_err(format!(
+                "@vertex {}: ровно один аргумент-структура (builtin-параметры не выражены)",
+                vs.name
+            )));
+        }
+        if !matches!(
+            module.types[vs.function.arguments[0].ty].inner,
+            TypeInner::Struct { .. }
+        ) {
+            return Err(vs_err("@vertex: аргумент — не структура атрибутов меша".into()));
+        }
+        let Some(res) = &vs.function.result else {
+            return Err(vs_err("@vertex: нет результата".into()));
+        };
+        let TypeInner::Struct { members, .. } = &module.types[res.ty].inner else {
+            return Err(vs_err(
+                "@vertex: результат — не структура смещений position/normal/tangent".into(),
+            ));
+        };
+        if members.len() != 3 {
+            return Err(vs_err(format!(
+                "@vertex: результат — {} полей, контракт смещений — ровно 3 (position/normal/tangent, vec3f)",
+                members.len()
+            )));
+        }
+        const WANT: [&str; 3] = ["position", "normal", "tangent"];
+        for (i, m) in members.iter().enumerate() {
+            let Some(name) = &m.name else {
+                return Err(vs_err("@vertex: поле результата без имени".into()));
+            };
+            if name.as_str() != WANT[i] {
+                return Err(vs_err(format!(
+                    "@vertex: поле №{} — «{name}», контракт смещений требует порядок {WANT:?}                      (compose отображается по порядку полей)",
+                    i + 1
+                )));
+            }
+            if !matches!(
+                &module.types[m.ty].inner,
+                TypeInner::Vector {
+                    size: naga::VectorSize::Tri,
+                    scalar: naga::Scalar {
+                        kind: naga::ScalarKind::Float,
+                        width: 4,
+                    },
+                }
+            ) {
+                return Err(vs_err(format!(
+                    "@vertex: поле «{name}» — не vec3<f32>"
+                )));
+            }
+        }
+        // Тело: свежий лоузер (id продолжаются после фрагмента — общие
+        // подвыражения стадий дублируются узлами: пересечение стадий —
+        // ошибка кодогена, а не импорта).
+        let mut vlower = FreeLower {
+            module: &module,
+            func: &vs.function,
+            mode: FnMode::Entry,
+            user_fns: &user_fns,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            defaults: BTreeMap::new(),
+            next_id: lower.next_id,
+            memo: BTreeMap::new(),
+            state: BTreeMap::new(),
+            ptr_state: BTreeMap::new(),
+            arg_nodes: BTreeMap::new(),
+            call_tys: BTreeMap::new(),
+            sfn_ret: None,
+            vertex_entry: true,
+            consts: &user_consts_map,
+            const_nodes: BTreeMap::new(),
+        };
+        for (lv, local) in vs.function.local_variables.iter() {
+            let Some(init) = local.init else { continue };
+            let v = vlower.lower(init).map_err(|u| FreeImportError::UnsupportedConstruct {
+                line: map_err_line(u.span),
+                text: u.text,
+            })?;
+            vlower.state.insert(lv, v);
+        }
+        let vpends = vlower
+            .lower_block(&vs.function.body)
+            .map_err(|u| FreeImportError::UnsupportedConstruct {
+                line: map_err_line(u.span),
+                text: u.text,
+            })?;
+        if vpends.len() != 1 || vpends[0].cond.is_some() {
+            return Err(vs_err(
+                "@vertex: ровно один безусловный return compose-структурой".into(),
+            ));
+        }
+        vlower.combine_pends(vpends).map_err(|u| {
+            FreeImportError::UnsupportedConstruct {
+                line: map_err_line(u.span),
+                text: u.text,
+            }
+        })?;
+        let vals = vlower.sfn_ret.clone().ok_or_else(|| {
+            vs_err("@vertex: return — не compose смещений (напр. VsOffsets(a, b, c))".into())
+        })?;
+        if vals.len() != 3 {
+            return Err(vs_err("@vertex: compose не дал три смещения".into()));
+        }
+        vlower.push_node(SgNodeKind::FreeVertexOutput, &vals);
+        vertex_nodes = vlower.nodes;
+        vertex_edges = vlower.edges;
+    }
+
     // 7. Ресурсы и импорты.
     let resources = collect_resources(&module, &|off| {
         lm.origins
@@ -3197,6 +3358,8 @@ pub fn wgsl_to_free_graph_impl(
         entry_args,
         structs: user_structs,
     };
+    graph.nodes.extend(vertex_nodes);
+    graph.edges.extend(vertex_edges);
     for (id, d) in lower.defaults {
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
             n.defaults = d;
@@ -3446,6 +3609,7 @@ fn lower_user_fn<'a>(
         func: fdef,
         mode: FnMode::Function,
         user_fns,
+        vertex_entry: false,
         nodes: Vec::new(),
         edges: Vec::new(),
         defaults: BTreeMap::new(),
@@ -3832,6 +3996,133 @@ fn loop_block(
     Ok((out, region))
 }
 
+/// Ширина WGSL-имени типа («vec3<f32>»/«vec3f» → 3, «f32» → 1); None —
+/// не скалярно-векторное (матрицы и прочее не проверяем).
+fn wgsl_ty_width(ty: &str) -> Option<usize> {
+    let t: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(rest) = t.strip_prefix("vec") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        return digits.parse().ok();
+    }
+    match t.as_str() {
+        "f32" | "i32" | "u32" | "bool" => Some(1),
+        _ => None,
+    }
+}
+
+/// Полиморфная математика (SG13 и раньше): тип выхода = доминирование
+/// фактических входов, таблица outputs() врёт (там плейсхолдер-скаляр).
+fn is_polymorphic_math(kind: &SgNodeKind) -> bool {
+    matches!(
+        kind,
+        SgNodeKind::Add
+            | SgNodeKind::Subtract
+            | SgNodeKind::Multiply
+            | SgNodeKind::Divide
+            | SgNodeKind::Min
+            | SgNodeKind::Max
+            | SgNodeKind::Power
+            | SgNodeKind::Lerp
+            | SgNodeKind::SmoothStep
+            | SgNodeKind::Remap
+            | SgNodeKind::Clamp
+            | SgNodeKind::Sqrt
+            | SgNodeKind::Exp
+            | SgNodeKind::Exp2
+            | SgNodeKind::Log
+            | SgNodeKind::Log2
+            | SgNodeKind::InverseSqrt
+            | SgNodeKind::Sign
+            | SgNodeKind::Ceil
+            | SgNodeKind::Round
+            | SgNodeKind::Trunc
+            | SgNodeKind::Mod
+            | SgNodeKind::Atan
+            | SgNodeKind::Atan2
+            | SgNodeKind::Asin
+            | SgNodeKind::Acos
+            | SgNodeKind::Rem
+            | SgNodeKind::OneMinus
+            | SgNodeKind::Saturate
+            | SgNodeKind::Abs
+            | SgNodeKind::Fract
+            | SgNodeKind::Floor
+            | SgNodeKind::Sin
+            | SgNodeKind::Cos
+            | SgNodeKind::Tan
+            | SgNodeKind::Dpdx
+            | SgNodeKind::Dpdy
+            | SgNodeKind::Fwidth
+            | SgNodeKind::BitAnd
+            | SgNodeKind::BitOr
+            | SgNodeKind::BitXor
+            | SgNodeKind::ShiftLeft
+            | SgNodeKind::ShiftRight
+            | SgNodeKind::BitwiseNot
+            | SgNodeKind::Select
+    )
+}
+
+/// Хвост SG24f: выведенная ширина выхода ноды. Some — уверены и проверяем,
+/// None — не знаем (StaticSwitch, NamedConst, чужие таблицы) и молчим:
+/// недостреленная проверка хуже криптики naga только если она врёт.
+fn node_output_width(
+    graph: &ShaderGraph,
+    nid: u64,
+    port: u32,
+    seen: &mut Vec<u64>,
+) -> Option<usize> {
+    let n = graph.nodes.iter().find(|n| n.id == nid)?;
+    if seen.contains(&nid) {
+        return None; // защита от цикла по рёбрам — ширину не рискуем
+    }
+    seen.push(nid);
+    match &n.kind {
+        SgNodeKind::FreeIn { ty, .. } | SgNodeKind::FreeGlobal { ty, .. } => wgsl_ty_width(ty),
+        // Константы инлайнятся литералом (outputs() пуст) — ширина по виду.
+        SgNodeKind::ConstantScalar { .. } => Some(1),
+        SgNodeKind::ConstantVec2 { .. } => Some(2),
+        SgNodeKind::ConstantColor { .. } => Some(4),
+        // Цикл: index — скаляр; аккумулятор наследует ширину init (вход 1).
+        SgNodeKind::Loop { .. } => {
+            if port == 1 {
+                Some(1)
+            } else {
+                match graph
+                    .edges
+                    .iter()
+                    .find(|e| e.to_node == nid && e.to_port == 1)
+                {
+                    Some(e) => node_output_width(graph, e.from_node, e.from_port, seen),
+                    None => Some(1), // дефолт «0.0»
+                }
+            }
+        }
+        SgNodeKind::Swizzle { mask } => Some(mask.chars().count()),
+        SgNodeKind::FunctionCall { rets, .. } => {
+            rets.get(port as usize).and_then(|p| wgsl_ty_width(&p.ty))
+        }
+        k if is_polymorphic_math(k) => {
+            // Доминирование фактических входов (как dom_of в emit, но по
+            // выведенным ширинам, а не объявлениям пинов).
+            let mut dom = None;
+            for i in 0..k.inputs().len() {
+                let w = match graph
+                    .edges
+                    .iter()
+                    .find(|e| e.to_node == nid && e.to_port as usize == i)
+                {
+                    Some(e) => node_output_width(graph, e.from_node, e.from_port, seen),
+                    None => k.inputs().get(i).map(|p| p.ty.width()),
+                };
+                dom = dom.max(w);
+            }
+            dom
+        }
+        k => k.outputs().get(port as usize).map(|t| t.width()),
+    }
+}
+
 /// Вершинная стадия свободного графа (SG24f): регион ноды FreeVertexOutput —
 /// замыкание назад от пинов; Кан через emit_node_lines, финалы — смещения
 /// vs_pos/vs_nrm/vs_tan (контракт mesh.wgsl, как у surface SG18). Белый
@@ -3947,6 +4238,37 @@ fn free_vertex_block(graph: &ShaderGraph) -> Result<String, String> {
         return Err(format!(
             "free vertex: цикл или недостижимые ноды в вершинном регионе: {remaining:?}"
         ));
+    }
+    // Хвост SG24f: ширина пинов — смещения по контракту mesh.wgsl vec3.
+    // Фактическая ширина выводится снизу вверх (таблицы + доминирование
+    // входов); неуверенный вывод (None) не проверяется, уверенное
+    // несовпадение — понятная ошибка вместо криптики naga.
+    let pins = vout.kind.inputs();
+    for (i, var) in ["vs_pos", "vs_nrm", "vs_tan"].iter().enumerate() {
+        let Some(e) = graph
+            .edges
+            .iter()
+            .find(|e| e.to_node == id && e.to_port as usize == i)
+        else {
+            continue;
+        };
+        let mut seen = Vec::new();
+        let Some(w) = node_output_width(graph, e.from_node, e.from_port, &mut seen) else {
+            continue;
+        };
+        if w != 3 {
+            let src = graph.nodes.iter().find(|n| n.id == e.from_node);
+            return Err(format!(
+                "free vertex: пин «{}» ({var}) требует vec3 (смещение вершины), \
+                 а подано выражение ширины {w} — нода {} ({}); \
+                 расширь до vec3 (vec3f(sg{}_{}…) / CombineVec3)",
+                pins.get(i).map(|p| p.name.as_str()).unwrap_or("?"),
+                e.from_node,
+                src.map(|n| format!("{:?}", n.kind)).unwrap_or_else(|| "?".into()),
+                e.from_node,
+                e.from_port
+            ));
+        }
     }
     // Финалы: смещения (объектное пространство, после скина).
     for (i, var) in ["vs_pos", "vs_nrm", "vs_tan"].iter().enumerate() {
@@ -4436,14 +4758,27 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
     // Инжекция в %SG-блок шаблона. Точное совпадение маркеров: текст
     // шаблона УПОМИНАЕТ маркеры в комментарии над блоком — contains()
     // ловит его и вставляет тело на уровень модуля.
-    // Константы (SG22e) — на уровень модуля: после ведущей шапки
-    // (комментарии/#import), до первого содержимого.
+    // Константы (SG22e) — на уровень модуля.
     let mut consts_out = String::new();
     for c in &graph.consts {
         consts_out.push_str(&c.wgsl_decl());
         consts_out.push('\n');
     }
-    if !consts_out.is_empty() {
+    inject_sg_blocks(template, &block, &vblock, &consts_out)
+}
+
+/// Инжекция в маркерные блоки шаблона: тело фрагмента — в %SG_BEGIN%,
+/// тело вершины (SG24f) — в %SG_VS_BEGIN%, константы (SG22e) — до первого
+/// содержимого после шапки (комментарии/#import).
+fn inject_sg_blocks(
+    template: &str,
+    block: &str,
+    vblock: &str,
+    consts: &str,
+) -> Result<String, String> {
+    let mut consts_out = String::new();
+    if !consts.is_empty() {
+        consts_out.push_str(consts);
         consts_out.push('\n');
     }
     let mut out = String::with_capacity(template.len() + block.len() + consts_out.len());
@@ -4462,7 +4797,7 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
             inside = true;
             out.push_str(line);
             out.push('\n');
-            out.push_str(&block);
+            out.push_str(block);
             continue;
         }
         if line.trim_start().starts_with("//%SG_END%") {
@@ -4476,7 +4811,7 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
             vs_inside = true;
             out.push_str(line);
             out.push('\n');
-            out.push_str(&vblock);
+            out.push_str(vblock);
             continue;
         }
         if line.trim_start().starts_with("//%SG_VS_END%") {
@@ -4919,6 +5254,142 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         );
         assert!(src.contains("let sg2_0 = in.uv;"), "{src}");
         crate::shader_graph::validate_wgsl(&src).expect("материал с вершиной валиден naga");
+    }
+
+    /// Хвост SG24f: .wgsl с ОБЕИМИ стадиями — @vertex лоузерится в регион
+    /// FreeVertexOutput (контракт смещений: compose трёх vec3
+    /// position/normal/tangent), фрагмент — как раньше.
+    #[test]
+    fn sg24f_free_vertex_import_lowers_vs() {
+        let src = r#"
+#import "common.wgsl"
+
+struct MeshIn {
+    @location(0) pos: vec3f,
+    @location(1) uv: vec2f,
+};
+
+struct FsIn {
+    @location(0) uv: vec2f,
+};
+
+struct VsOffsets {
+    position: vec3f,
+    normal: vec3f,
+    tangent: vec3f,
+};
+
+@group(1) @binding(0) var noise_tex: texture_2d<f32>;
+@group(1) @binding(5) var linear_sampler: sampler;
+
+@vertex
+fn vs_free(in: MeshIn) -> VsOffsets {
+    let wave = sin(in.pos.y * 2.0 + frame.params.x) * 0.1;
+    return VsOffsets(vec3f(0.0, wave, 0.0), vec3f(0.0), vec3f(0.0));
+}
+
+@fragment
+fn fs_free(in: FsIn) -> @location(0) vec4f {
+    return textureSample(noise_tex, linear_sampler, in.uv);
+}
+"#;
+        let (g, _) = wgsl_to_free_graph(src, "wave").expect("импорт обеих стадий");
+        // Регион вершины: нода + три пина, кормящая цепочка sin/mul/add.
+        let vout = g
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput))
+            .expect("FreeVertexOutput создан");
+        let pins: Vec<u64> = g
+            .edges
+            .iter()
+            .filter(|e| e.to_node == vout.id)
+            .map(|e| e.from_node)
+            .collect();
+        assert_eq!(pins.len(), 3, "три смещения: {pins:?}");
+        // Самопроверка уже прошла (vertex-блок валиден в vs-контексте);
+        // standalone-выражение вершины по-прежнему честно отказывает (4c).
+        let err = free_source(&g, &[]).unwrap_err();
+        assert!(err.contains("материалом поверхности"), "{err}");
+        // И тело вершины собирается отдельно (кодоген SG24f).
+        assert!(free_vertex_block(&g).is_ok());
+    }
+
+    /// Хвост SG24f: полный vs (поле с @builtin(position)) смещениями не
+    /// выражается — честный отказ с причиной.
+    #[test]
+    fn sg24f_free_vertex_import_full_vs_rejected() {
+        let src = r#"
+struct VsIn {
+    @location(0) pos: vec3f,
+};
+
+struct VsOut {
+    @builtin(position) pos: vec4f,
+};
+
+@vertex
+fn vs_full(in: VsIn) -> VsOut {
+    var o: VsOut;
+    o.pos = vec4f(in.pos, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    return vec4f(1.0);
+}
+"#;
+        let err = wgsl_to_free_graph_impl(src, "full").unwrap_err();
+        match err {
+            FreeImportError::UnsupportedConstruct { text, .. } => {
+                assert!(text.contains("контракт смещений"), "{text}");
+            }
+            e => panic!("не та ошибка: {e:?}"),
+        }
+    }
+
+    /// Хвост SG24f: vec2 в vec3-пин вершины — дружелюбная ошибка с именем
+    /// пина, шириной и нодой, а не криптика naga на компиляции.
+    #[test]
+    fn sg24f_free_vertex_pin_width_errors() {
+        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.into(),
+        };
+        let mut graph = ShaderGraph::code_shell(SgKind::Free);
+        graph.name = "wide".into();
+        graph.nodes = vec![
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::FreeOutput {
+                    outputs: vec![
+                        pin("sg_albedo", "vec3f", "vec3f(0.2, 0.4, 0.8)"),
+                        pin("sg_rough", "f32", "0.5"),
+                        pin("sg_metal", "f32", "0.0"),
+                        pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                        pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                    ],
+                },
+            ),
+            SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
+            SgNode::new(4, [200.0, 0.0], SgNodeKind::FreeVertexOutput),
+        ];
+        // uv (vec2) — прямо в пин позиции вершины.
+        graph.edges.push(crate::shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 4,
+            to_port: 0,
+        });
+        let (template, _) =
+            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+        let err = free_source_surface(&graph, template).unwrap_err();
+        assert!(err.contains("требует vec3"), "{err}");
+        assert!(err.contains("position"), "{err}");
+        assert!(err.contains("ширины 2"), "{err}");
     }
 
     /// SG24f: standalone free_source вершинную стадию не выражает —
@@ -5973,3 +6444,5 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert_eq!(g2.kind, SgKind::Free);
     }
 }
+
+
