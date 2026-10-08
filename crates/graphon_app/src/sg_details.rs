@@ -62,6 +62,10 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
                         (SgKind::Glass, "стекло"),
                         (SgKind::Post, "пост-обработка"),
                         (SgKind::Compute, "вычисления"),
+                        // Свободный (SG24e-фикс): класс рукописного графа —
+                        // конвертация шаблонного разрешена (entry сеется
+                        // ниже); обратная смена под охраной свободных нод.
+                        (SgKind::Free, "свободный (рукописный)"),
                     ] {
                         ui.selectable_value(&mut panel.kind, k, label);
                     }
@@ -86,6 +90,13 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
                             "смена класса свободного графа: ресурсы/entry/структуры не переносятся"
                         );
                     }
+                    // Конвертация В свободный (SG24e-фикс): free-поля панель
+                    // авторит через base (модель мержит их при равенстве
+                    // классов) — без посева entry граф не сгенерится и не
+                    // сохранится (валидация SG24a).
+                    if panel.kind == SgKind::Free && before_kind != SgKind::Free {
+                        seed_free_base(panel);
+                    }
                     let out_kind = match panel.kind {
                     SgKind::Surface => SgNodeKind::SurfaceOutput,
                     SgKind::Glass => SgNodeKind::GlassOutput,
@@ -94,7 +105,6 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
                     SgKind::Function => SgNodeKind::FunctionOutput {
                         outputs: Vec::new(),
                     },
-                    // Свободный граф (SG20a) не создаётся сменой класса.
                     SgKind::Free => SgNodeKind::FreeOutput {
                         outputs: Vec::new(),
                     },
@@ -208,6 +218,22 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
     ui.add_space(6.0);
     ui.weak("Выделите ноду — здесь появятся её свойства.");
     ui.weak("Параметры графа — колонка «Параметры» (Blackboard) справа.");
+}
+
+/// Посев free-полей base при конвертации шаблонного графа в свободный
+/// (SG24e-фикс): панель правит ресурсы/entry только из base (модель
+/// мержит их при равенстве классов) — без минимального entry граф
+/// не сгенерится и «Сохранить» его откажет. Существующие поля не трогаем.
+fn seed_free_base(panel: &mut PanelState) {
+    let base = panel
+        .base
+        .get_or_insert_with(|| graphon_render::shader_graph::ShaderGraph::code_shell(SgKind::Free));
+    base.kind = SgKind::Free;
+    if base.entry.is_empty() {
+        base.entry = "fs_free".into();
+        base.entry_param_ty = "VsOut".into();
+        base.entry_result_ty = "vec4f".into();
+    }
 }
 
 /// Несколько выделенных: сводка + групповые операции.
@@ -1033,6 +1059,26 @@ mod tests {
         let t = frame_texts(&details_frame(&mut panel));
         assert!(t.contains("Аргументов"), "аргументы вызова: {t}");
         assert!(t.contains("textureSampleLevel"), "имя функции: {t}");
+    }
+
+    /// SG24e-фикс: конвертация шаблонного графа в свободный — посев entry
+    /// в base делает граф генерируемым (иначе «Сохранить» отказал бы).
+    #[test]
+    fn sg24e_convert_to_free_seeds_entry() {
+        let mut panel = PanelState::default();
+        panel.ensure_blank(); // surface с SurfaceOutput
+        assert_eq!(panel.kind, SgKind::Surface);
+        // Как клик по «свободный (рукописный)» в «Детали».
+        panel.kind = SgKind::Free;
+        seed_free_base(&mut panel);
+        let m = panel.model();
+        assert_eq!(m.kind, SgKind::Free);
+        assert_eq!(m.entry, "fs_free");
+        assert_eq!(m.entry_param_ty, "VsOut");
+        assert_eq!(m.entry_result_ty, "vec4f");
+        // Повторная конвертация (или Free→шаблон→Free) не затирает поля.
+        seed_free_base(&mut panel);
+        assert_eq!(panel.base.as_ref().unwrap().entry, "fs_free");
     }
 
     /// SG24e: секция «Ресурсы» в свойствах свободного графа — таблица
