@@ -220,6 +220,13 @@ fn size_len(size: VectorSize) -> usize {
 fn wgsl_type(module: &Module, ty: naga::Handle<naga::Type>) -> Option<String> {
     Some(match &module.types[ty].inner {
         TypeInner::Scalar(s) => scalar_wgsl(*s)?.to_string(),
+        // Атомики (П.3c): atomic<u32>/atomic<i32> — хранимые типы
+        // свободных compute-графов (storage-RW).
+        TypeInner::Atomic(s) => match s.kind {
+            ScalarKind::Uint => "atomic<u32>".to_string(),
+            ScalarKind::Sint => "atomic<i32>".to_string(),
+            _ => return None,
+        },
         TypeInner::Vector { size, scalar } => {
             if scalar.kind == ScalarKind::Bool {
                 format!("vec{}<bool>", size_wgsl(*size))
@@ -2658,6 +2665,56 @@ impl<'a> FreeLower<'a> {
                         &[coord, v],
                     );
                 }
+                // Атомики (П.3c): Add/Exchange с результатом и Store
+                // (Exchange без результата). Минусы/биты — честный отказ
+                // (узел-перечисление их не несёт). atomicLoad/atomicStore
+                // фронт naga опускает до Load/Store — они идут общим путём.
+                naga::Statement::Atomic {
+                    pointer,
+                    fun,
+                    value,
+                    result,
+                } => {
+                    let op = match *fun {
+                        naga::AtomicFunction::Exchange { compare: None } => {
+                            if result.is_some() {
+                                crate::shader_graph::AtomicOp::Exchange
+                            } else {
+                                crate::shader_graph::AtomicOp::Store
+                            }
+                        }
+                        naga::AtomicFunction::Add if result.is_some() => {
+                            crate::shader_graph::AtomicOp::Add
+                        }
+                        other => {
+                            return Err(self.err(
+                                *span,
+                                format!("atomic-операция {other:?} не выражается узлом Atomic"),
+                            ));
+                        }
+                    };
+                    let Some((path, holes)) = self.access_target(*pointer) else {
+                        return Err(self.err(*span, "цель атомика — не статический путь"));
+                    };
+                    if matches!(op, crate::shader_graph::AtomicOp::Store | crate::shader_graph::AtomicOp::Exchange)
+                        && !holes.is_empty()
+                        && !path.contains('{')
+                    {
+                        // дырки уже в пути — ок; проверка не нужна, оставлена
+                        // как маркер для читателя.
+                    }
+                    let v = self.lower(*value)?;
+                    let mut vals: Vec<Val> = holes;
+                    if !matches!(op, crate::shader_graph::AtomicOp::Load) {
+                        vals.push(v);
+                    }
+                    self.push_node(SgNodeKind::Atomic { op, path }, &vals);
+                    if let Some(r) = result {
+                        if let Some(nid) = self.nodes.last().map(|n| n.id) {
+                            self.memo.insert(*r, Val::Node(nid, 0));
+                        }
+                    }
+                }
                 naga::Statement::Store { pointer, value } => {
                     // Запись *ptr-параметра (SG20e, режим Function).
                     if let Expression::FunctionArgument(i) = &self.func.expressions[*pointer] {
@@ -3456,7 +3513,22 @@ pub fn wgsl_to_free_graph_impl(
 
     // Пользовательские структуры (SG21d): дословные блоки исходника —
     // типы собственных ресурсов экспорта (модули #import приносит сам).
-    let user_structs = harvest_structs(&lm);
+    let mut user_structs = harvest_structs(&lm);
+    // Переменные рабочих групп (П.3c): module-scope в WGSL — дословные
+    // объявления в тот же сырой список (free_source выводит их целиком).
+    for (gv, var) in module.global_variables.iter() {
+        if var.space != AddressSpace::WorkGroup || !lm.is_user_span(module.global_variables.get_span(gv)) {
+            continue;
+        }
+        let Some(name) = &var.name else { continue };
+        let Some(ty) = wgsl_type(&module, var.ty) else {
+            return Err(FreeImportError::UnsupportedConstruct {
+                line: 0,
+                text: format!("var<workgroup> {name}: неименованный тип"),
+            });
+        };
+        user_structs.push(format!("var<workgroup> {name}: {ty};"));
+    }
 
     let mut graph = ShaderGraph {
         version: SG_VERSION,
@@ -3976,6 +4048,39 @@ fn emit_node_lines(
                 v
             }
         }
+        // Атомик (П.3c): Load/Add/Exchange — let, Store — стейтмент.
+        SgNodeKind::Atomic { op, path } => {
+            let holes = path.matches('{').count();
+            let mut addr = path.clone();
+            for (i, a) in inputs.iter().take(holes).enumerate() {
+                addr = addr.replace(&format!("{{{i}}}"), a);
+            }
+            match op {
+                crate::shader_graph::AtomicOp::Store => {
+                    vec![format!(
+                        "{indent}atomicStore(&{addr}, {});",
+                        inputs.last().expect("Store со значением")
+                    )]
+                }
+                crate::shader_graph::AtomicOp::Load => {
+                    vec![format!("{indent}let sg{id}_0 = atomicLoad(&{addr});")]
+                }
+                crate::shader_graph::AtomicOp::Add => vec![format!(
+                    "{indent}let sg{id}_0 = atomicAdd(&{addr}, {});",
+                    inputs[holes]
+                )],
+                crate::shader_graph::AtomicOp::Exchange => vec![format!(
+                    "{indent}let sg{id}_0 = atomicExchange(&{addr}, {});",
+                    inputs[holes]
+                )],
+            }
+        }
+        SgNodeKind::WorkgroupBarrier => {
+            vec![format!("{indent}workgroupBarrier();")]
+        }
+        // var<workgroup> объявляется на уровне модуля (free_source) —
+        // нода в теле пуста.
+        SgNodeKind::WorkgroupVar { .. } => Vec::new(),
         // Запись свободного compute-графа (SG21d): «data[i] = v» либо
         // «textureStore(цель, coord, v)». Порты: дырки пути, последняя —
         // значение (у текстуры: координата, значение).
@@ -4462,6 +4567,17 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
     if !graph.resources.is_empty() {
         out.push('\n');
     }
+    // Переменные рабочих групп (П.3c): var<workgroup> — module-scope WGSL.
+    for n in graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::WorkgroupVar { .. }))
+    {
+        if let SgNodeKind::WorkgroupVar { ty } = &n.kind {
+            out.push_str(&format!("var<workgroup> sg_wg{}: {ty};
+", n.id));
+        }
+    }
     // Пользовательские структуры (SG21d): типы собственных ресурсов.
     for s in &graph.structs {
         out.push_str(s);
@@ -4661,7 +4777,15 @@ fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u
         .filter(|n| {
             matches!(
                 n.kind,
-                SgNodeKind::FreeStore { .. } | SgNodeKind::Loop { .. } | SgNodeKind::Discard
+                SgNodeKind::FreeStore { .. }
+                    | SgNodeKind::Loop { .. }
+                    | SgNodeKind::Discard
+                    // П.3c: стейтментные атомики и барьеры — тоже корни.
+                    | SgNodeKind::Atomic {
+                        op: crate::shader_graph::AtomicOp::Store,
+                        ..
+                    }
+                    | SgNodeKind::WorkgroupBarrier
             )
         })
         .map(|n| n.id)
@@ -5506,6 +5630,106 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             ..r.clone()
         };
         assert!(crate::sg_runtime::resolve_resources(std::slice::from_ref(&bad)).is_err());
+    }
+
+    /// П.3c: atomicAdd/atomicExchange по динамическому индексу лоузерятся
+    /// в узлы Atomic; var<workgroup> — дословное объявление модуля.
+    #[test]
+    fn p3c_atomic_import() {
+        let src = r#"
+#import "common.wgsl"
+
+@group(1) @binding(0) var<storage, read_write> counters: array<atomic<u32>>;
+@group(1) @binding(1) var chain_out: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let old = atomicAdd(&counters[gid.x], 1u);
+    atomicExchange(&counters[gid.y], old);
+    textureStore(chain_out, vec2i(gid.xy), vec4f(f32(old) / 255.0, 0.0, 0.0, 1.0));
+}
+"#;
+        let (g, _) = wgsl_to_free_graph(src, "atomics").expect("импорт атомиков");
+        let atomics: Vec<(u32, String)> = g
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::Atomic { op, path } => Some((
+                    match op {
+                        crate::shader_graph::AtomicOp::Add => 0u32,
+                        crate::shader_graph::AtomicOp::Exchange => 1u32,
+                        _ => 2u32,
+                    },
+                    path.clone(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(atomics.len(), 2, "две атомик-ноды: {atomics:?}");
+        assert!(atomics.iter().any(|(o, p)| *o == 0 && p.contains("counters[{0}]")));
+        assert!(atomics.iter().any(|(o, p)| *o == 1 && p.contains("counters[{0}]")));
+        // var<workgroup> нет в источнике — и в графе не появилось.
+        assert!(g.structs.iter().all(|s| !s.contains("var<workgroup>")));
+    }
+
+    /// П.3c: кодоген связки workgroup — var<workgroup> на уровень модуля,
+    /// атомик по ней, барьер, запись; модуль валиден naga.
+    #[test]
+    fn p3c_workgroup_codegen_validates() {
+        let mut g = ShaderGraph::code_shell(SgKind::Free);
+        g.name = "wg".into();
+        g.entry = "cs_main".into();
+        g.entry_workgroup = [8, 8, 1];
+        g.entry_args = vec![crate::shader_graph::SgEntryArg {
+            attr: "@builtin(global_invocation_id)".into(),
+            name: "gid".into(),
+            ty: "vec3<u32>".into(),
+        }];
+        use crate::shader_graph::{AtomicOp, SgEdge, SgNode, SgNodeKind, SgResource, SgResourceClass};
+        g.nodes = vec![
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::WorkgroupVar { ty: "atomic<u32>".into() }),
+            SgNode::new(2, [0.0, 0.0], SgNodeKind::PixelCoord),
+            SgNode::new(3, [0.0, 0.0], SgNodeKind::Atomic { op: AtomicOp::Add, path: "sg_wg1".into() }),
+            SgNode::new(4, [0.0, 0.0], SgNodeKind::WorkgroupBarrier),
+            SgNode::new(5, [0.0, 0.0], SgNodeKind::ConstantScalar { value: 0.001 }),
+            SgNode::new(6, [0.0, 0.0], SgNodeKind::Cast { ty: "vec2i".into() }),
+            SgNode::new(7, [0.0, 0.0], SgNodeKind::FreeStore { path: "chain_out".into(), texture: true }),
+            // u32-значение атомика: константа → каст.
+            SgNode::new(8, [0.0, 0.0], SgNodeKind::ConstantScalar { value: 1.0 }),
+            SgNode::new(9, [0.0, 0.0], SgNodeKind::Cast { ty: "u32".into() }),
+            // Результат атомика → красный канал записи: f32 → vec4.
+            SgNode::new(10, [0.0, 0.0], SgNodeKind::Cast { ty: "f32".into() }),
+            SgNode::new(11, [0.0, 0.0], SgNodeKind::CombineVec4),
+        ];
+        g.resources = vec![SgResource {
+            name: "chain_out".into(),
+            class: SgResourceClass::StorageTexture,
+            ty: "texture_storage_2d<rgba8unorm, write>".into(),
+            group: 1,
+            binding: 0,
+            min_size: 0,
+            values: Vec::new(),
+            texture: String::new(),
+        }];
+        for (f, fp, t, tp) in [
+            (2u64, 0u32, 6u64, 0u32), // пиксель → vec2i (координата)
+            (8, 0, 9, 0),             // константа → u32
+            (9, 0, 3, 0),             // u32 — значение атомика
+            (3, 0, 10, 0),            // результат атомика → f32
+            (10, 0, 11, 0),           // vec4(r, 0.001, 0.001, 0.001)
+            (5, 0, 11, 1),
+            (5, 0, 11, 2),
+            (5, 0, 11, 3),
+            (6, 0, 7, 0),             // textureStore(coord, value)
+            (11, 0, 7, 1),
+        ] {
+            g.edges.push(SgEdge { from_node: f, from_port: fp, to_node: t, to_port: tp });
+        }
+        let src = free_source(&g, &[]).expect("сборка workgroup-графа");
+        assert!(src.contains("var<workgroup> sg_wg1: atomic<u32>;"), "{src}");
+        assert!(src.contains("atomicAdd(&sg_wg1,"), "{src}");
+        assert!(src.contains("workgroupBarrier();"), "{src}");
+        crate::shader_graph::validate_wgsl(&src).expect("модуль валиден naga");
     }
 
     /// Хвост SG24f: .wgsl с ОБЕИМИ стадиями — @vertex лоузерится в регион

@@ -184,6 +184,10 @@ impl SgNodeKind {
             SgNodeKind::FreeVertexOutput => "Вершина (свободный)",
             // SG24d: покрытие языка.
             SgNodeKind::Discard => "Discard",
+            // П.3c: атомики и workgroup.
+            SgNodeKind::Atomic { .. } => "Атомик",
+            SgNodeKind::WorkgroupBarrier => "Барьер группы",
+            SgNodeKind::WorkgroupVar { .. } => "Переменная группы",
             SgNodeKind::MatTranspose => "transpose (матрица)",
             SgNodeKind::MatDeterminant => "determinant (матрица)",
             // Незаполненный вид ноды — отладочная подпись, не падение UI.
@@ -272,6 +276,25 @@ impl SgNodeKind {
             // Приведение (SG23c): вход одной ширины с целью — vec2i(x)
             // принимает vec2f (WGSL-конверсия той же ширины), скалярные
             // касты — скаляр.
+            SgNodeKind::Atomic { op, path } => {
+                // Дырки пути + значение (у Load значения нет).
+                let mut ports: Vec<SgPortVal> = (0..path.matches('{').count())
+                    .map(|i| SgPortVal {
+                        name: format!("i{i}"),
+                        ty: SgType::Scalar,
+                        default: zero_expr(SgType::Scalar),
+                    })
+                    .collect();
+                if *op != crate::shader_graph::AtomicOp::Load {
+                    ports.push(SgPortVal {
+                        name: "v".into(),
+                        ty: SgType::Scalar,
+                        default: zero_expr(SgType::Scalar),
+                    });
+                }
+                ports
+            }
+            SgNodeKind::WorkgroupBarrier | SgNodeKind::WorkgroupVar { .. } => Vec::new(),
             SgNodeKind::Cast { ty } => {
                 let t = sg_type_of_wgsl(ty);
                 vec![SgPortVal {
@@ -1015,6 +1038,12 @@ impl SgNodeKind {
             }
             // Запись (SG21d): side-effect, выходов нет.
             SgNodeKind::FreeStore { .. } => Vec::new(),
+            // Атомик Load/Add/Exchange дают старое значение (скаляр).
+            SgNodeKind::Atomic { op, .. } => match op {
+                crate::shader_graph::AtomicOp::Store => Vec::new(),
+                _ => vec![SgType::Scalar],
+            },
+            SgNodeKind::WorkgroupBarrier | SgNodeKind::WorkgroupVar { .. } => Vec::new(),
             SgNodeKind::FunctionCall { rets, .. } => rets.iter().map(|p| p.sg_type()).collect(),
             // Кастомные параметры (42a/42b): 4 built-in + параметры снапшота —
             // всё скаляры (int-слова прозрачно конвертируются кодогеном).
@@ -1202,6 +1231,10 @@ impl SgNodeKind {
                 | SgNodeKind::PyramidLoad
                 | SgNodeKind::TextureLevels
                 | SgNodeKind::ChainLoad
+                // П.3c: атомики/барьер/workgroup-переменные — только compute.
+                | SgNodeKind::Atomic { .. }
+                | SgNodeKind::WorkgroupBarrier
+                | SgNodeKind::WorkgroupVar { .. }
         )
     }
 
@@ -1554,6 +1587,24 @@ impl SgNodeKind {
                     out = out.replace(&format!("{{{i}}}"), arg);
                 }
                 out
+            }
+            // Атомик Store — стейтмент (эмитится в emit_node_lines), тут пусто.
+            SgNodeKind::Atomic { op, path } => {
+                let holes = path.matches('{').count();
+                let mut addr = path.clone();
+                for (i, arg) in ins.iter().take(holes).enumerate() {
+                    addr = addr.replace(&format!("{{{i}}}"), arg);
+                }
+                match op {
+                    crate::shader_graph::AtomicOp::Load => format!("atomicLoad(&{addr})"),
+                    crate::shader_graph::AtomicOp::Add => {
+                        format!("atomicAdd(&{addr}, {})", ins[holes])
+                    }
+                    crate::shader_graph::AtomicOp::Exchange => {
+                        format!("atomicExchange(&{addr}, {})", ins[holes])
+                    }
+                    crate::shader_graph::AtomicOp::Store => String::new(),
+                }
             }
             SgNodeKind::Dpdx => format!("dpdx({})", ins[0]),
             SgNodeKind::Dpdy => format!("dpdy({})", ins[0]),

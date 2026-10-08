@@ -109,6 +109,16 @@ pub enum SgKind {
     Free,
 }
 
+/// Операция атомика [`SgNodeKind::Atomic`] (П.3c): Load/Add/Exchange дают
+/// значение (старое), Store — только запись.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AtomicOp {
+    Load,
+    Add,
+    Store,
+    Exchange,
+}
+
 /// Операция свёртки узла [`SgNodeKind::Loop`] (SG12).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1185,6 +1195,22 @@ pub enum SgNodeKind {
         path: String,
         /// true — textureStore (i0 = координата), false — присваивание.
         texture: bool,
+    },
+    /// Атомик-операция свободного compute-графа (П.3c): «atomicAdd(&path[...], v)».
+    /// Порты i0..iN — дырки пути, последний порт v — значение (у Load его нет).
+    /// Load/Add/Exchange дают let (результат — старое значение), Store — стейтмент.
+    Atomic {
+        op: AtomicOp,
+        /// Путь цели без «&» («counts[{0}]», «sg_wg0»).
+        path: String,
+    },
+    /// Барьер рабочей группы (П.3c): workgroupBarrier(); — стейтмент.
+    WorkgroupBarrier,
+    /// Переменная рабочей группы (П.3c): var<workgroup> sg_wg{id}: {ty}; —
+    /// объявление кодоген собирает на уровень модуля, доступ — FreeAccess
+    /// по имени sg_wg{id} / Atomic.
+    WorkgroupVar {
+        ty: String,
     },
 }
 
