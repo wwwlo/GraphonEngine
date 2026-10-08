@@ -767,6 +767,8 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
     // SG19c: сперва кодоген-вывод (round-trip), при NotTemplate — рукописный
     // шейдер по контракту SG16; не сошёлся и он — универсальный импорт
     // (SG20f): произвольный .wgsl → свободный граф (kind=free).
+    // Причина отказа SG16 не глотается (SG23a): уходит в итоговую ошибку —
+    // иначе пользователь видит только вердикт универсального импорта.
     let (mut graph, fn_graphs) =
         match graphon_render::shader_graph_import::wgsl_to_graph_full(&text) {
             Ok(r) => r,
@@ -783,10 +785,18 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
                 match graphon_render::shader_graph_import::handwritten_to_graph(&text, stem)
                 {
                     Ok(r) => r,
-                    Err(_) => graphon_render::shader_graph_universal::wgsl_to_free_graph(
-                        &text, stem,
-                    )
-                    .map_err(|e| format!("импорт графа {rel}: {e}"))?,
+                    Err(sg16) => {
+                        match graphon_render::shader_graph_universal::wgsl_to_free_graph(
+                            &text, stem,
+                        ) {
+                            Ok(r) => r,
+                            Err(universal) => {
+                                return Err(format!(
+                                    "импорт графа {rel}: {universal}; контракт SG16: {sg16}"
+                                ));
+                            }
+                        }
+                    }
                 }
             }
             Err(e) => return Err(format!("импорт графа {rel}: {e}")),
