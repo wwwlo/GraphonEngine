@@ -1077,6 +1077,9 @@ pub struct SgFreeComputePass {
     pub group1: BindGroup,
     /// Граф-собственные буферы (имя → буфер) — живость биндингов + upload.
     owned: Vec<(String, Buffer)>,
+    /// Пользовательские storage-цели записи (1b) — живость view'ов.
+    #[allow(dead_code)]
+    owned_tex: Vec<(String, Texture, TextureView)>,
 }
 
 pub struct FrameResources {
@@ -1163,8 +1166,15 @@ pub struct FrameResources {
     /// Универсальный пасс (SG21c): свободный граф-замена deferred light.
     /// None — встроенный (нет графа, реестр не сошёлся, компиляция упала).
     pub sg_free_light: Option<SgFreeLightPass>,
+    /// Внутренний размер, под который собраны бинд-группы sg_free_light:
+    /// ресайз пересоздаёт rt-текстуры — кэш с видами старых подлежит
+    /// перестройке (штамп сравнивается в fast-path).
+    sg_free_light_size: (u32, u32),
     /// Свободные compute-графы (SG21d): стек SG15-стиля, по шагу на граф.
     pub sg_free_compute: Vec<SgFreeComputePass>,
+    /// Размер бинд-групп стека free compute (те же rt-виды + пользовательские
+    /// storage-цели 1b) — см. sg_free_light_size.
+    sg_free_compute_size: (u32, u32),
     pub sky_pipeline: RenderPipeline,
     pub composite_pipeline: RenderPipeline,
     pub blit_pipeline: RenderPipeline,
@@ -1859,7 +1869,9 @@ impl FrameResources {
             grid_vertex_capacity,
             light_pipeline,
             sg_free_light: None,
+            sg_free_light_size: (0, 0),
             sg_free_compute: Vec::new(),
+            sg_free_compute_size: (0, 0),
             sky_pipeline,
             composite_pipeline,
             bloom_down0_pipeline,
@@ -6968,10 +6980,11 @@ impl FrameResources {
             }
             crate::hash::fnv1a(t.as_bytes())
         };
-        if self
-            .sg_free_light
-            .as_ref()
-            .is_some_and(|p| p.hash == hash && p.values_hash == values_hash)
+        if self.sg_free_light_size == self.rt.size
+            && self
+                .sg_free_light
+                .as_ref()
+                .is_some_and(|p| p.hash == hash && p.values_hash == values_hash)
         {
             return;
         }
@@ -6997,6 +7010,16 @@ impl FrameResources {
             .any(|r| r.source == crate::sg_runtime::SgResourceSource::SgChainOut)
         {
             log::error!("free light: chain_out — ресурс compute-графа, не фрагментного");
+            self.sg_free_light = None;
+            return;
+        }
+        // Пользовательская storage-запись (1b) — только compute: фрагментному
+        // пассу цель записи не подставляется.
+        if resolved
+            .iter()
+            .any(|r| r.source == crate::sg_runtime::SgResourceSource::UserStorageTexture)
+        {
+            log::error!("free light: пользовательская storage-цель записи — только compute-графам");
             self.sg_free_light = None;
             return;
         }
@@ -7117,7 +7140,8 @@ impl FrameResources {
                             &self.point_shadow_atlas_view,
                             &self.linear_sampler,
                             &self.comparison_sampler,
-                            user_views.get(&r.resource.name).expect("карта полная"),
+                            &user_views,
+                            &r.resource.name,
                         ),
                     };
                     BindGroupEntry {
@@ -7156,6 +7180,7 @@ impl FrameResources {
                 queue.write_buffer(buf, 0, &bytes);
             }
         }
+        self.sg_free_light_size = self.rt.size;
         self.sg_free_light = Some(SgFreeLightPass {
             hash,
             values_hash,
@@ -7178,8 +7203,11 @@ impl FrameResources {
         library: &crate::textures::TextureLibrary,
         data_library: &crate::textures::TextureLibrary,
     ) {
-        // Быстрый путь: состав и код стека не менялись.
-        if self.sg_free_compute.len() == free.len()
+        // Быстрый путь: состав и код стека не менялись И размер кадра тот
+        // же (бинд-группы держат виды rt-текстур и пользовательских
+        // storage-целей 1б — после ресайза они указывают в мёртвые текстуры).
+        if self.sg_free_compute_size == self.rt.size
+            && self.sg_free_compute.len() == free.len()
             && free.iter().zip(self.sg_free_compute.iter()).all(|(f, p)| {
                 free_source(&f.graph, &f.fns)
                     .map(|s| crate::hash::fnv1a(s.as_bytes()) == p.hash)
@@ -7248,6 +7276,35 @@ impl FrameResources {
                     )
                 })
                 .collect();
+            // Пользовательские storage-цели записи (1b): формат из decl,
+            // размер — внутренний кадр (сетка dispatch по target_size).
+            // Usage строго STORAGE_BINDING: rgba32float/r32uint нерендерабельны,
+            // RENDER_ATTACHMENT из rt_texture здесь не нужен.
+            let owned_tex: Vec<(String, Texture, TextureView)> = resolved
+                .iter()
+                .filter(|r| r.source == crate::sg_runtime::SgResourceSource::UserStorageTexture)
+                .map(|r| {
+                    let fmt = crate::sg_runtime::parse_storage_texture(&r.resource.ty)
+                        .map(|(f, _)| f)
+                        .unwrap_or(TextureFormat::Rgba8Unorm);
+                    let tex = device.create_texture(&TextureDescriptor {
+                        label: Some(&format!("sg user storage {}", r.resource.name)),
+                        size: Extent3d {
+                            width: self.rt.size.0.max(1),
+                            height: self.rt.size.1.max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: TextureDimension::D2,
+                        format: fmt,
+                        usage: TextureUsages::STORAGE_BINDING,
+                        view_formats: &[],
+                    });
+                    let view = tex.create_view(&Default::default());
+                    (r.resource.name.clone(), tex, view)
+                })
+                .collect();
             // Группа 1: chain_out — цель записи шага (chain[p] или ssao).
             let higher: Vec<crate::shader_graph::SgResource> = fc
                 .graph
@@ -7298,6 +7355,13 @@ impl FrameResources {
                                     &self.rt.sg_chain[parity]
                                 },
                             ),
+                            crate::sg_runtime::SgResourceSource::UserStorageTexture => {
+                                let (_, _, view) = owned_tex
+                                    .iter()
+                                    .find(|(n, _, _)| *n == r.resource.name)
+                                    .expect("пользовательская storage-цель создана выше");
+                                BindingResource::TextureView(view)
+                            }
                             crate::sg_runtime::SgResourceSource::GraphOwned => {
                                 let (_, buf) = owned
                                     .iter()
@@ -7317,7 +7381,8 @@ impl FrameResources {
                                 &self.point_shadow_atlas_view,
                                 &self.linear_sampler,
                                 &self.comparison_sampler,
-                                user_views.get(&r.resource.name).expect("карта полная"),
+                                &user_views,
+                                &r.resource.name,
                             ),
                         };
                         BindGroupEntry {
@@ -7343,6 +7408,7 @@ impl FrameResources {
                 workgroup,
                 group1,
                 owned,
+                owned_tex,
             });
         }
         // Значения собственных буферов (SG21d): стек собран заново —
@@ -7358,6 +7424,7 @@ impl FrameResources {
                 }
             }
         }
+        self.sg_free_compute_size = self.rt.size;
         self.sg_free_compute = out;
     }
 
@@ -7639,7 +7706,11 @@ impl FrameResources {
         point_atlas: &'a TextureView,
         linear: &'a Sampler,
         point_cmp: &'a Sampler,
-        user_tex: &'a TextureView,
+        // Карта пользовательских текстур: lookup ВНУТРИ руки UserTexture —
+        // карта покрывает только SampledTexture-класс (П.3a), жадный
+        // аргумент-lookup паниковал на движковых сэмплерах/depth.
+        user_views: &'a HashMap<String, TextureView>,
+        resource_name: &str,
     ) -> BindingResource<'a> {
         use crate::sg_runtime::{RtView, SgResourceSource as S};
         match src {
@@ -7657,12 +7728,14 @@ impl FrameResources {
             // текстура — карта sg_user_views (назначение или заглушка).
             S::UserSampler => BindingResource::Sampler(linear),
             S::UserComparisonSampler => BindingResource::Sampler(point_cmp),
-            S::UserTexture => BindingResource::TextureView(user_tex),
+            S::UserTexture => BindingResource::TextureView(
+                user_views.get(resource_name).expect("карта полная: SampledTexture в карте"),
+            ),
             S::FrameUniform | S::PointLights | S::LightClusters => {
                 unreachable!("буферные слоты живут в группе 0")
             }
-            S::GraphOwned | S::SgChainOut => {
-                unreachable!("собственные буферы и chain_out разбирает вызывающий")
+            S::GraphOwned | S::SgChainOut | S::UserStorageTexture => {
+                unreachable!("собственные буферы, chain_out и storage-цели разбирает вызывающий")
             }
         }
     }

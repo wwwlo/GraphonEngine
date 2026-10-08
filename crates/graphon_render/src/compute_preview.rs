@@ -152,10 +152,70 @@ impl ComputePreview {
         // Цель записи (chain_out) — та же форма, что у стека сцены.
         let chain = storage_target(device);
         let chain_view = chain.create_view(&TextureViewDescriptor::default());
+        // Пользовательские storage-цели (1b): та же сторона превью, формат
+        // из decl; блит требует TEXTURE_BINDING.
+        let user_storage: Vec<(String, Texture, TextureView, TextureFormat)> = resolved
+            .iter()
+            .filter(|r| r.source == SgResourceSource::UserStorageTexture)
+            .map(|r| {
+                let fmt = crate::sg_runtime::parse_storage_texture(&r.resource.ty)
+                    .map(|(f, _)| f)
+                    .unwrap_or(TextureFormat::Rgba8Unorm);
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(&format!("compute preview storage {}", r.resource.name)),
+                    size: Extent3d {
+                        width: COMPUTE_PREVIEW_SIZE,
+                        height: COMPUTE_PREVIEW_SIZE,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: fmt,
+                    usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&TextureViewDescriptor::default());
+                (r.resource.name.clone(), tex, view, fmt)
+            })
+            .collect();
+        // Что блитим: chain_out, без него — первая пользовательская цель
+        // (по порядку таблицы); нет обеих — цепь (граф пишет только буферы).
+        let has_chain = resolved
+            .iter()
+            .any(|r| r.source == SgResourceSource::SgChainOut);
+        let blit_view: &TextureView = if has_chain {
+            &chain_view
+        } else if let Some((_, _, view, fmt)) = user_storage.first() {
+            // Блит сэмплингом float-фильтруемую текстуру: нефильтруемый
+            // формат (r32float/rgba32float/r32uint) — честный отказ,
+            // валидация bind-группы блита кричала бы криптикой.
+            if !matches!(
+                fmt,
+                TextureFormat::Rgba8Unorm | TextureFormat::Rgba16Float
+            ) {
+                return Err(format!(
+                    "превью: цель записи {fmt:?} не фильтруемая — блит превью её не выражает; \
+                     запусти граф на сцене (стек compute-графов)"
+                ));
+            }
+            view
+        } else {
+            &chain_view
+        };
         let srgb = blit_target(device);
         let srgb_view = srgb.create_view(&TextureViewDescriptor::default());
-        let bind =
-            bind_group1(device, &group1, &resolved, &chain_view, frame, queue, textures, textures_data);
+        let bind = bind_group1(
+            device,
+            &group1,
+            &resolved,
+            &chain_view,
+            &user_storage,
+            frame,
+            queue,
+            textures,
+            textures_data,
+        );
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("compute preview"),
@@ -202,7 +262,7 @@ impl ComputePreview {
                     entries: &[
                         BindGroupEntry {
                             binding: 0,
-                            resource: BindingResource::TextureView(&chain_view),
+                            resource: BindingResource::TextureView(blit_view),
                         },
                         BindGroupEntry {
                             binding: 1,
@@ -231,6 +291,8 @@ fn resolve_preview_resources(graph: &ShaderGraph) -> Result<Vec<ResolvedResource
                 | SgResourceSource::UserComparisonSampler
                 | SgResourceSource::GraphOwned
                 | SgResourceSource::SgChainOut
+                // 1b: пользовательская storage-цель — превью создаёт 256² сам.
+                | SgResourceSource::UserStorageTexture
         );
         if !supported {
             return Err(format!(
@@ -267,6 +329,7 @@ fn bind_group1(
     layout: &BindGroupLayout,
     resolved: &[ResolvedResource],
     chain_view: &TextureView,
+    user_storage: &[(String, Texture, TextureView, TextureFormat)],
     frame: &mut FrameResources,
     queue: &Queue,
     library: &std::sync::Arc<crate::textures::TextureLibrary>,
@@ -288,6 +351,13 @@ fn bind_group1(
         .map(|r| {
             let resource = match r.source {
                 SgResourceSource::SgChainOut => BindingResource::TextureView(chain_view),
+                SgResourceSource::UserStorageTexture => {
+                    let (_, _, view, _) = user_storage
+                        .iter()
+                        .find(|(n, ..)| *n == r.resource.name)
+                        .expect("пользовательская storage-цель создана выше");
+                    BindingResource::TextureView(view)
+                }
                 SgResourceSource::GraphOwned => {
                     let (_, buffer) = owned
                         .iter()
@@ -479,6 +549,15 @@ mod tests {
             "Params",
         )]);
         assert!(resolve_preview_resources(&owned).is_ok());
+
+        // 1b: пользовательская storage-цель — превью создаёт её сам.
+        let target = graph_with(vec![res(
+            "my_target",
+            SgResourceClass::StorageTexture,
+            "texture_storage_2d<rgba8unorm, write>",
+        )]);
+        let resolved = resolve_preview_resources(&target).expect("storage — user-цель превью");
+        assert_eq!(resolved[0].source, SgResourceSource::UserStorageTexture);
 
         let engine = graph_with(vec![res("g_depth", SgResourceClass::DepthTexture, "texture_depth_2d")]);
         let err = resolve_preview_resources(&engine).unwrap_err();

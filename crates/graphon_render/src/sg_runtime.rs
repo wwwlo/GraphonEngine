@@ -147,6 +147,11 @@ pub enum SgResourceSource {
     /// биндит белую 1×1 заглушку — граф запускается, «нет в реестре»
     /// больше не уводит его на error-путь.
     UserTexture,
+    /// Пользовательская storage-цель записи (1b): неизвестная
+    /// texture_storage_2d<fmt, write> — пасс создаёт текстуру сам
+    /// (формат из decl, размер — внутренний кадр) и биндит её view.
+    /// Только compute: фрагментному пассу storage-запись не подставляется.
+    UserStorageTexture,
 }
 
 /// View, который движок подставит в биндинг.
@@ -180,6 +185,7 @@ impl SgResourceSource {
             SgResourceSource::UserSampler => SgResourceClass::Sampler,
             SgResourceSource::UserComparisonSampler => SgResourceClass::ComparisonSampler,
             SgResourceSource::UserTexture => SgResourceClass::SampledTexture,
+            SgResourceSource::UserStorageTexture => SgResourceClass::StorageTexture,
             SgResourceSource::LightClusters => SgResourceClass::StorageRead,
             SgResourceSource::RtView(v) => v.class(),
             SgResourceSource::LinearSampler => SgResourceClass::Sampler,
@@ -206,6 +212,7 @@ impl SgResourceSource {
             SgResourceSource::UserSampler => "sampler",
             SgResourceSource::UserComparisonSampler => "sampler_comparison",
             SgResourceSource::UserTexture => "",
+            SgResourceSource::UserStorageTexture => "",
         }
     }
 
@@ -353,6 +360,31 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
                 }
                 SgResourceSource::UserTexture
             }
+            // 1b: неизвестная storage-текстура — собственная цель записи:
+            // пасс создаёт текстуру (формат из decl, внутренний размер).
+            None if r.class == SgResourceClass::StorageTexture => {
+                if r.group == 0 {
+                    return Err(format!(
+                        "ресурс {:?}: собственная storage-текстура в группе 0 — она забрана движком",
+                        r.name
+                    ));
+                }
+                let Some((_, access)) = parse_storage_texture(&r.ty) else {
+                    return Err(format!(
+                        "ресурс {:?}: формат storage-текстуры «{}» не поддержан \
+                         (rgba8unorm, rgba16float, r32float, rgba32float, r32uint)",
+                        r.name, r.ty
+                    ));
+                };
+                if access != "write" {
+                    return Err(format!(
+                        "ресурс {:?}: режим доступа «{access}» — пользовательская цель \
+                         подставляется только write (чтение своей записи — цепочкой шагов)",
+                        r.name
+                    ));
+                }
+                SgResourceSource::UserStorageTexture
+            }
             None => {
                 return Err(format!(
                     "ресурс {:?}: нет в реестре движка (bindable неизвестен)",
@@ -387,6 +419,7 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
                 SgResourceSource::UserTexture
                     | SgResourceSource::UserSampler
                     | SgResourceSource::UserComparisonSampler
+                    | SgResourceSource::UserStorageTexture
             )
             && canonical_ty(src.ty()) != canonical_ty(&r.ty)
         {
@@ -518,6 +551,12 @@ fn view_dimension(ty: &str) -> TextureViewDimension {
 /// Формат storage-текстуры из WGSL-имени («texture_storage_2d<rgba8unorm,
 /// write>»). Неизвестный — rgba8unorm (несовпадение поймает биндинг).
 fn storage_format(ty: &str) -> wgpu::TextureFormat {
+    parse_storage_texture(ty).map(|(f, _)| f).unwrap_or(wgpu::TextureFormat::Rgba8Unorm)
+}
+
+/// Разбор decl storage-текстуры: формат И режим доступа. None — формат вне
+/// списка (честный отказ резолва, не молчаливая подмена).
+pub fn parse_storage_texture(ty: &str) -> Option<(wgpu::TextureFormat, &'static str)> {
     let inner = ty
         .split('<')
         .nth(1)
@@ -525,15 +564,24 @@ fn storage_format(ty: &str) -> wgpu::TextureFormat {
         .split('>')
         .next()
         .unwrap_or("");
-    let fmt = inner.split(',').next().unwrap_or("").trim();
-    match fmt {
+    let mut parts = inner.split(',');
+    let fmt = parts.next().unwrap_or("").trim();
+    // WGSL требует режим доступа явно; без него decl не валиден.
+    let access = match parts.next()?.trim() {
+        "write" => "write",
+        "read_write" => "read_write",
+        "read" => "read",
+        _ => return None,
+    };
+    let format = match fmt {
         "rgba8unorm" => wgpu::TextureFormat::Rgba8Unorm,
         "rgba16float" => wgpu::TextureFormat::Rgba16Float,
         "r32float" => wgpu::TextureFormat::R32Float,
         "rgba32float" => wgpu::TextureFormat::Rgba32Float,
         "r32uint" => wgpu::TextureFormat::R32Uint,
-        _ => wgpu::TextureFormat::Rgba8Unorm,
-    }
+        _ => return None,
+    };
+    Some((format, access))
 }
 
 #[cfg(test)]
@@ -713,14 +761,12 @@ mod tests {
             texture: String::new(),
         };
         // SG24e: неизвестная ЧИТАЕМАЯ текстура — пользовательский слот, граф
-        // запускается; отказ остался за классами, которые движок подставить
-        // не может (storage-текстура записи).
+        // запускается; 1b: собственная storage-цель записи — тоже больше не
+        // отказ (пасс создаёт текстуру сам; отказы группы 0/формата/dоступа —
+        // в user_storage_target_validation).
         let unknown = vec![one("my_custom_tex", SgResourceClass::StorageTexture, "texture_storage_2d<rgba8unorm, write>", 0)];
-        assert!(
-            resolve_resources(&unknown)
-                .unwrap_err()
-                .contains("нет в реестре")
-        );
+        let resolved = resolve_resources(&unknown).expect("storage-запись — user-цель");
+        assert_eq!(resolved[0].source, SgResourceSource::UserStorageTexture);
         // Глубина, объявленная цветной текстурой, — несовпадение класса.
         let wrong_class = vec![one("g_depth", SgResourceClass::SampledTexture, "texture_2d<f32>", 0)];
         assert!(
@@ -842,7 +888,7 @@ mod tests {
             .unwrap_err()
             .contains("только texture_2d<f32>"));
 
-        // Чужой storage-texture записью — движок подставить не может.
+        // Чужая storage-texture записью (1b) — собственная цель пасса.
         let storage = SgResource {
             name: "my_target".into(),
             class: SgResourceClass::StorageTexture,
@@ -853,6 +899,60 @@ mod tests {
             values: Vec::new(),
             texture: String::new(),
         };
-        assert!(resolve_resources(std::slice::from_ref(&storage)).is_err());
+        let r = resolve_resources(std::slice::from_ref(&storage)).expect("storage — user-цель");
+        assert_eq!(r[0].source, SgResourceSource::UserStorageTexture);
+    }
+
+    /// 1b: пользовательская storage-цель — группа 0 отказ, формат вне
+    /// списка отказ, режим доступа кроме write отказ; chain_out остаётся
+    /// движковым слотом.
+    #[test]
+    fn user_storage_target_validation() {
+        let one = |name: &str, ty: &str, group: u32| SgResource {
+            name: name.into(),
+            class: SgResourceClass::StorageTexture,
+            ty: ty.into(),
+            group,
+            binding: 0,
+            min_size: 0,
+            values: Vec::new(),
+            texture: String::new(),
+        };
+        // Группа 0 забрана движком.
+        let g0 = one("my_target", "texture_storage_2d<rgba8unorm, write>", 0);
+        assert!(resolve_resources(std::slice::from_ref(&g0))
+            .unwrap_err()
+            .contains("группе 0"));
+        // Неизвестный формат — отказ с перечнем.
+        let bad_fmt = one("my_target", "texture_storage_2d<rg11bfloat, write>", 1);
+        assert!(resolve_resources(std::slice::from_ref(&bad_fmt))
+            .unwrap_err()
+            .contains("не поддержан"));
+        // read_write — честный отказ (v1 — только запись).
+        let rw = one("my_target", "texture_storage_2d<r32float, read_write>", 1);
+        assert!(resolve_resources(std::slice::from_ref(&rw))
+            .unwrap_err()
+            .contains("только write"));
+        // Каждому формату из списка — своя цель (размер/биндинг резолву не важны).
+        let fmts = [
+            "texture_storage_2d<rgba8unorm, write>",
+            "texture_storage_2d<rgba16float, write>",
+            "texture_storage_2d<r32float, write>",
+            "texture_storage_2d<rgba32float, write>",
+            "texture_storage_2d<r32uint, write>",
+        ];
+        for ty in fmts {
+            let r = one("my_target", ty, 1);
+            let resolved = resolve_resources(std::slice::from_ref(&r)).expect(ty);
+            assert_eq!(resolved[0].source, SgResourceSource::UserStorageTexture, "{ty}");
+        }
+        // chain_out не стал пользовательским — по-прежнему движковый слот.
+        let chain = one("chain_out", "texture_storage_2d<rgba8unorm, write>", 1);
+        let resolved = resolve_resources(std::slice::from_ref(&chain)).expect("chain_out");
+        assert_eq!(
+            resolved[0].source,
+            SgResourceSource::SgChainOut,
+            "движковое имя не перехватывается"
+        );
     }
 }

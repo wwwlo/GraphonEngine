@@ -742,6 +742,10 @@ fn main() {
         };
         readback.unmap();
 
+        // 1b: «боковая цель» — первым шагом (пользовательская storage-текстура,
+        // кадр не меняет, но её биндинг обязан собраться: иначе ensure убьёт
+        // весь стек и A/B ниже поймает откат на built-in GTAO).
+        world.load_user_storage_demo();
         world.load_flat_ao_compute();
         assert!(!world.free_compute.is_empty(), "flat_ao не загрузился");
         render_frames(

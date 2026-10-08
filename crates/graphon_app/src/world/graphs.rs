@@ -183,6 +183,32 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 
+    /// Демо-граф «боковая цель» (1b): textureStore в ПОЛЬЗОВАТЕЛЬСКУЮ
+    /// storage-текстуру — пасс создаёт её сам (формат из decl, внутренний
+    /// размер кадра). Кадр не меняет (никто не читает): смок гонит его
+    /// первым шагом стека — если биндинг user-цели не собирается, ensure
+    /// убивает весь стек и A/B-ассерт flat_ao падает.
+    pub fn load_user_storage_demo(&mut self) {
+        let src = r#"
+#import "common.wgsl"
+
+@group(1) @binding(0) var side_out: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
+    textureStore(side_out, vec2<i32>(gid.xy), vec4f(0.0, 0.5, 0.0, 1.0));
+}
+"#;
+        match graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "user_storage") {
+            Ok((graph, fns)) => {
+                log::info!("свободный compute: +«user_storage» ({} нод)", graph.nodes.len());
+                self.free_compute
+                    .push(graphon_render::snapshot::FreeGraphSnapshot { graph, fns });
+            }
+            Err(e) => log::error!("user_storage: импорт не сошёлся: {e}"),
+        }
+    }
+
     /// Демо-материал из свободного графа (SG21e): красная поверхность одним
     /// FreeOutput — значения задаются дефолтами пинов контракта, нод нет.
     /// Регистрируется в shader_graphs под демо-uid (SG21e-метка в старшем
