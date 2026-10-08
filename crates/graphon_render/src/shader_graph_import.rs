@@ -26,9 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::shader_graph::{
-    self, fmt_f32, sg_params_decls, SgCmp, SgEdge, SgFold, SgKind, SgNode, SgNodeKind, SgParam,
-    SgParamValue, ShaderGraph, MAX_SG_PARAMS, SG_BEGIN, SG_END, SG_SHADOW_DECLS, SG_VERSION,
-    SURFACE_EPILOGUE,
+    self, fmt_f32, sg_params_decls, SgCmp, SgConst, SgEdge, SgFold, SgKind, SgNode, SgNodeKind,
+    SgParam, SgParamType, SgParamValue, ShaderGraph, MAX_SG_PARAMS, SG_BEGIN, SG_END,
+    SG_SHADOW_DECLS, SG_VERSION, SURFACE_EPILOGUE,
 };
 
 // ─── Ошибки ──────────────────────────────────────────────────────────────
@@ -556,6 +556,8 @@ enum Rhs {
     Bin(String, Box<Rhs>, Box<Rhs>),
     /// (!x)
     Not(Box<Rhs>),
+    /// (~x) — битовое отрицание (SG23c).
+    BNot(Box<Rhs>),
     /// e.rgb / e.x.
     Comp(Box<Rhs>, String),
     /// vec3f(a, b, c), vecNf(x), vec3<bool>(x).
@@ -573,6 +575,7 @@ impl Rhs {
             Rhs::Call(name, args) => fmt_call(name, args),
             Rhs::Bin(op, a, b) => format!("({} {op} {})", a.render(), b.render()),
             Rhs::Not(x) => format!("(!{})", x.render()),
+            Rhs::BNot(x) => format!("(~{})", x.render()),
             Rhs::Comp(e, c) => format!("{}.{}", e.render(), c),
             Rhs::Ctor(name, args) => fmt_call(name, args),
             Rhs::Raw(s) => s.clone(),
@@ -635,12 +638,13 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
             continue;
         }
         let rest: String = b[i..].iter().take(2).collect();
-        if ["<=", ">=", "==", "!=", "&&", "||"].contains(&rest.as_str()) {
+        // «<<»/«>>» — сдвиги (SG23c), раньше односимвольных «<»/«>».
+        if ["<=", ">=", "==", "!=", "&&", "||", "<<", ">>"].contains(&rest.as_str()) {
             out.push(Tok::P(rest));
             i += 2;
             continue;
         }
-        if "()[]{},;+-*/<>!.".contains(c) {
+        if "()[]{},;+-*/<>!.&|^%~".contains(c) {
             out.push(Tok::P(c.to_string()));
             i += 1;
             continue;
@@ -710,13 +714,32 @@ impl<'t> P<'t> {
         Ok(a)
     }
     fn cmp_level(&mut self) -> Result<Rhs, String> {
-        let a = self.add_level()?;
+        let a = self.bit_level()?;
         for op in ["<=", ">=", "==", "!=", "<", ">"] {
             if matches!(self.peek(), Some(Tok::P(x)) if x == op) {
                 self.pos += 1;
-                let b = self.add_level()?;
+                let b = self.bit_level()?;
                 return Ok(Rhs::Bin(op.into(), Box::new(a), Box::new(b)));
             }
+        }
+        Ok(a)
+    }
+    /// Целочисленные/битовые уровни (SG23c): сдвиги и битовые операции в
+    /// одном лево-ассоциативном уровне между сравнениями и сложением.
+    /// Прецеденция & ^ | относительно друг друга не различается — канон и
+    /// рукописный код пишут скобки; дерево нужно лишь для узнавания нод.
+    fn bit_level(&mut self) -> Result<Rhs, String> {
+        let mut a = self.add_level()?;
+        loop {
+            let op = match self.peek() {
+                Some(Tok::P(x)) if ["<<", ">>", "&", "|", "^"].contains(&x.as_str()) => {
+                    x.clone()
+                }
+                _ => break,
+            };
+            self.pos += 1;
+            let b = self.add_level()?;
+            a = Rhs::Bin(op, Box::new(a), Box::new(b));
         }
         Ok(a)
     }
@@ -742,6 +765,8 @@ impl<'t> P<'t> {
                 "*"
             } else if self.eat("/") {
                 "/"
+            } else if self.eat("%") {
+                "%"
             } else {
                 break;
             };
@@ -754,13 +779,24 @@ impl<'t> P<'t> {
         if self.eat("!") {
             return Ok(Rhs::Not(Box::new(self.unary()?)));
         }
+        if self.eat("~") {
+            // ~x — битовое отрицание (SG23c).
+            return Ok(Rhs::BNot(Box::new(self.unary()?)));
+        }
         if self.eat("-") {
-            let Some(Tok::Num(n)) = self.peek() else {
-                return Err("«-» без числа".into());
-            };
-            let n = format!("-{n}");
-            self.pos += 1;
-            return Ok(Rhs::Lit(n));
+            if let Some(Tok::Num(n)) = self.peek() {
+                let n = n.clone();
+                self.pos += 1;
+                return Ok(Rhs::Lit(format!("-{n}")));
+            }
+            // Общее отрицание (SG23): `-expr` → Subtract(0.0, expr);
+            // каноничную форму эмиттит регенерация, типы проверит naga.
+            let e = self.unary()?;
+            return Ok(Rhs::Bin(
+                "-".into(),
+                Box::new(Rhs::Lit("0.0".into())),
+                Box::new(e),
+            ));
         }
         self.postfix()
     }
@@ -932,6 +968,9 @@ enum PortVal {
     ConstScalar(f32),
     ConstColor([f32; 3]),
     ConstVec2([f32; 2]),
+    /// Именованная константа графа (SG23b): читается нодой NamedConst,
+    /// значение живёт в ShaderGraph::consts.
+    ConstNamed(String, SgParamType),
     /// Не подключён — регенерация возьмёт дефолт порта.
     Free,
     /// Не подключён, но выражение отличается от статического дефолта —
@@ -977,6 +1016,9 @@ struct BlockParse {
     pending_calls: BTreeMap<u64, (String, Vec<Rhs>)>,
     /// Константы рукописного шейдера (SG19c): имя → значение (f32).
     consts: BTreeMap<String, f32>,
+    /// Именованные константы графа (SG23b): имя → тип (значение — в
+    /// ShaderGraph::consts, читается нодой NamedConst).
+    named_consts: BTreeMap<String, SgParamType>,
     /// Локальные let-переменные рукописного кода: имя → синтетический id.
     locals: BTreeMap<String, u64>,
     next_local: u64,
@@ -997,6 +1039,7 @@ impl BlockParse {
             fn_args: BTreeMap::new(),
             pending_calls: BTreeMap::new(),
             consts: BTreeMap::new(),
+            named_consts: BTreeMap::new(),
             locals: BTreeMap::new(),
             next_local: 1,
             line: 0,
@@ -1086,6 +1129,15 @@ impl BlockParse {
             }
             Rhs::Ctor(_, args) if args.len() == 1 => self.bind_slot(&args[0], default, is_bool),
             Rhs::Lit(s) => {
+                // Целые не-десятичные формы (гекс 0x7fffffff, суффиксы 5u/3i,
+                // SG23c) — дословно: f32-парсинг их ломает.
+                if s.starts_with("0x")
+                    || s.starts_with("0X")
+                    || s.ends_with('u')
+                    || s.ends_with('i')
+                {
+                    return Ok(PortVal::Override(s.clone()));
+                }
                 let v: f32 = s.parse().map_err(|_| SgImportError::UnsupportedConstruct {
                     line: self.line,
                     text: format!("неканонический литерал «{s}»"),
@@ -1145,6 +1197,11 @@ impl BlockParse {
             Rhs::Raw(s) if self.fn_args.contains_key(s) => Ok(PortVal::Edge(self.fn_args[s].0, 0)),
             // Константа рукописного шейдера (SG19c): const NAME = lit.
             Rhs::Raw(s) if self.consts.contains_key(s) => Ok(PortVal::ConstScalar(self.consts[s])),
+            // Именованная константа графа (SG23b): const NAME = vec3f(…) и
+            // прочие не-f32 литералы — читается нодой NamedConst.
+            Rhs::Raw(s) if self.named_consts.contains_key(s) => {
+                Ok(PortVal::ConstNamed(s.clone(), self.named_consts[s]))
+            }
             // Не ссылка, не литерал, не дефолт — выражение, которым нода
             // переопределила дефолт пина («Детали»): уезжает дословно.
             other => Ok(PortVal::Override(other.render())),
@@ -1296,8 +1353,54 @@ impl BlockParse {
     /// Извлечение ВЛОЖЕННЫХ вызовов функций (SG19c): `a * triplanar(…)` —
     /// вызов становится собственным узлом, в дереве остаётся ссылка.
     /// Вызов верхнего уровня не трогается — его разбирает match_let с id lhs.
-    fn extract_calls(&mut self, r: &mut Rhs) -> Result<(), SgImportError> {
-        self.extract_calls_inner(r, false, false)
+    /// Битовые/остатковые подвыражения (SG23c) — в отдельные ноды: словарь
+    /// match_let узнаёт только верхнеуровневый бином, вложенные биномы
+    /// bind_slot связал бы дословной строкой без рёбер.
+    fn extract_bit_ops(&mut self, r: &mut Rhs) -> Result<(), SgImportError> {
+        match r {
+            Rhs::Bin(op, a, b) => {
+                self.extract_bit_ops(a)?;
+                self.extract_bit_ops(b)?;
+                let kind = match op.as_str() {
+                    "%" => SgNodeKind::Rem,
+                    "&" => SgNodeKind::BitAnd,
+                    "|" => SgNodeKind::BitOr,
+                    "^" => SgNodeKind::BitXor,
+                    "<<" => SgNodeKind::ShiftLeft,
+                    ">>" => SgNodeKind::ShiftRight,
+                    _ => return Ok(()),
+                };
+                let pa = self.bind_slot(a, "0.0", false)?;
+                let pb = self.bind_slot(b, "0.0", false)?;
+                let id = self.next_local;
+                self.next_local += 1;
+                self.outs.insert((id, 0), (false, 1));
+                self.nodes.push((id, kind, vec![pa, pb]));
+                *r = Rhs::Ref(id, 0);
+                Ok(())
+            }
+            Rhs::BNot(x) => {
+                self.extract_bit_ops(x)?;
+                let px = self.bind_slot(x, "0.0", false)?;
+                let id = self.next_local;
+                self.next_local += 1;
+                self.outs.insert((id, 0), (false, 1));
+                self.nodes.push((id, SgNodeKind::BitwiseNot, vec![px]));
+                *r = Rhs::Ref(id, 0);
+                Ok(())
+            }
+            Rhs::Call(_, args) | Rhs::Ctor(_, args) => {
+                for a in args.iter_mut() {
+                    self.extract_bit_ops(a)?;
+                }
+                Ok(())
+            }
+            Rhs::Comp(e, _) => self.extract_bit_ops(e),
+            Rhs::Not(_) | Rhs::Lit(_) | Rhs::BoolLit(_) | Rhs::Raw(_) | Rhs::Ref(..) => Ok(()),
+        }
+    }
+
+    fn extract_calls(&mut self, r: &mut Rhs) -> Result<(), SgImportError> {        self.extract_calls_inner(r, false, false)
     }
 
     /// `top` — верхний вызов не трогается (его строит match_let с id lhs);
@@ -1419,6 +1522,13 @@ impl BlockParse {
             }
         }
         // Голое имя let (рукописный код, SG19c) → синтетический sg-узел.
+        // RHS сперва (SG23): переприсваивание `let x = x + e` должно
+        // прочитать СТАРУЮ привязку (SSA-цепочка), а не саму себя.
+        let rhs_raw = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
+            line: self.line,
+            text: format!("{rhs_src} — {e}"),
+        })?;
+        let mut rhs = self.resolve_locals(&rhs_raw);
         let lhs_eff = if parse_sg_ref(lhs).is_none() {
             let id = self.next_local;
             self.next_local += 1;
@@ -1430,15 +1540,11 @@ impl BlockParse {
         let (id, port) = parse_sg_ref(&lhs_eff).ok_or(SgImportError::Inconsistent {
             reason: format!("lhs «{lhs_eff}»"),
         })?;
-        let rhs_raw = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
-            line: self.line,
-            text: format!("{rhs_src} — {e}"),
-        })?;
-        let mut rhs = self.resolve_locals(&rhs_raw);
         // Вложенные вызовы — отдельные узлы; верхнеуровневый остаётся
         // match_let'у (там id lhs и мерж много-выходных).
         let top_is_fn = matches!(&rhs, Rhs::Call(n, _) if self.fn_defs.contains_key(n) || codegen_fn_arity(n).is_some());
         self.extract_calls_inner(&mut rhs, top_is_fn, false)?;
+        self.extract_bit_ops(&mut rhs)?;
         // Чтение поля temp-вызова: `let sg{ID}_{i} = sg{ID}_c.{pin};` (SG19).
         if let Rhs::Raw(s) = &rhs {
             if let Some((head, field)) = s.split_once('.') {
@@ -1602,6 +1708,7 @@ impl BlockParse {
             })?;
             let mut rr = self.resolve_locals(&rhs);
             self.extract_calls(&mut rr)?;
+            self.extract_bit_ops(&mut rr)?;
             self.finals.push(rr);
         }
         Ok(())
@@ -1665,6 +1772,13 @@ impl BlockParse {
                         continue;
                     }
                     PortVal::ConstScalar(v) => (SgNodeKind::ConstantScalar { value: *v }, 0),
+                    PortVal::ConstNamed(name, ty) => (
+                        SgNodeKind::NamedConst {
+                            name: name.clone(),
+                            ty: *ty,
+                        },
+                        0,
+                    ),
                     PortVal::ConstColor(c) => (SgNodeKind::ConstantColor { value: *c }, 0),
                     PortVal::ConstVec2(c) => (SgNodeKind::ConstantVec2 { value: *c }, 0),
                     PortVal::Override(expr) => {
@@ -1948,6 +2062,13 @@ impl BlockParse {
                         continue;
                     }
                     PortVal::ConstScalar(v) => (SgNodeKind::ConstantScalar { value: *v }, 0),
+                    PortVal::ConstNamed(name, ty) => (
+                        SgNodeKind::NamedConst {
+                            name: name.clone(),
+                            ty: *ty,
+                        },
+                        0,
+                    ),
                     PortVal::ConstColor(c) => (SgNodeKind::ConstantColor { value: *c }, 0),
                     PortVal::ConstVec2(c) => (SgNodeKind::ConstantVec2 { value: *c }, 0),
                     PortVal::Override(expr) => {
@@ -2181,6 +2302,20 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             out_ty: (true, 1),
         });
     }
+    // Голый литерал (SG23: `let h = 0.0;` — десахаринг var/накопителей):
+    // узел-константа, финальные значения_read поднимут её в цепочку.
+    if let Rhs::Lit(s) = r {
+        let v: f32 = s.parse().map_err(|_| SgImportError::UnsupportedConstruct {
+            line: im.line,
+            text: format!("неканонический литерал «{s}»"),
+        })?;
+        return Ok(Matched {
+            kind: SgNodeKind::ConstantScalar { value: v },
+            in_ports: Vec::new(),
+            out_port: 0,
+            out_ty: (false, 1),
+        });
+    }
     // Сырые атрибуты (путь парсер собирает через Comp) — входные ноды.
     if let Some(s) = flatten_raw(r) {
         let (kind, w) = match s.as_str() {
@@ -2244,6 +2379,14 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                     });
                 }
             }
+        }
+    }
+    // Голый 4-арг textureSample без свизла (SG23): локал держит rgb-выход
+    // (порт 0). Чтение «.a» поверх такого локала даст naga-ошибку — канон
+    // (свизл на вызове) остаётся предпочтительным.
+    if let Rhs::Call(name, args) = r {
+        if name == "textureSample" && args.len() == 4 {
+            return texture_family(im, args, 0);
         }
     }
     // Свизлы поверх вызовов/ссылок.
@@ -2445,6 +2588,12 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             ("vec2f", 2) => (SgNodeKind::CombineVec2, vec!["x", "y"], 2u8),
             ("vec3f", 3) => (SgNodeKind::CombineVec3, vec!["x", "y", "z"], 3),
             ("vec4f", 4) => (SgNodeKind::CombineVec4, vec!["x", "y", "z", "w"], 4),
+            // Целочисленное приведение одноарг-конструктором (SG23c):
+            // текст конверсии сохраняет нода Cast. Одноарг vecNf (сплат)
+            // сюда не доходит — bind_slot связывает его насквозь.
+            ("vec2i" | "vec2u", 1) => (SgNodeKind::Cast { ty: name.clone() }, Vec::new(), 2),
+            ("vec3i" | "vec3u", 1) => (SgNodeKind::Cast { ty: name.clone() }, Vec::new(), 3),
+            ("vec4i" | "vec4u", 1) => (SgNodeKind::Cast { ty: name.clone() }, Vec::new(), 4),
             _ => return im.err(r.render()),
         };
         let mut in_ports = Vec::new();
@@ -2767,6 +2916,12 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             "-" => SgNodeKind::Subtract,
             "*" => SgNodeKind::Multiply,
             "/" => SgNodeKind::Divide,
+            "%" => SgNodeKind::Rem,
+            "&" => SgNodeKind::BitAnd,
+            "|" => SgNodeKind::BitOr,
+            "^" => SgNodeKind::BitXor,
+            "<<" => SgNodeKind::ShiftLeft,
+            ">>" => SgNodeKind::ShiftRight,
             _ => return im.err(r.render()),
         };
         let dom = dom_of(im, &[a, b]);
@@ -2784,6 +2939,17 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
         let px = im.bind_slot(x, "false", true)?;
         return Ok(Matched {
             kind: SgNodeKind::Not,
+            in_ports: vec![px],
+            out_port: 0,
+            out_ty: t,
+        });
+    }
+    // Битовое отрицание (SG23c): ~x — как Not, но с числовым дефолтом.
+    if let Rhs::BNot(x) = r {
+        let t = im.slot_ty(x);
+        let px = im.bind_slot(x, "0.0", false)?;
+        return Ok(Matched {
+            kind: SgNodeKind::BitwiseNot,
             in_ports: vec![px],
             out_port: 0,
             out_ty: t,
@@ -3264,6 +3430,9 @@ pub fn handwritten_to_graph(
     let full = src.replace("\r\n", "\n");
     let lines: Vec<&str> = full.lines().collect();
     let mut consts: BTreeMap<String, f32> = BTreeMap::new();
+    // Именованные константы не-f32 (SG23b): vec2f/vec3f/int/bool — едут в
+    // ShaderGraph::consts, чтения — нодами NamedConst.
+    let mut named_consts: BTreeMap<String, SgConst> = BTreeMap::new();
     let mut defs: Vec<FnDef> = Vec::new();
     let mut fs_body: Option<(usize, Vec<String>)> = None; // (строка 1-based, стейтменты)
     let mut vertex_helper_seen = false;
@@ -3282,21 +3451,33 @@ pub fn handwritten_to_graph(
             i = skip_block(&lines, i, "{", "}");
             continue;
         }
-        // Константы: const NAME = float;
+        // Константы: const NAME = float; — инлайн-скаляр (как раньше,
+        // SG19c); vec2f/vec3f/int/bool — именованная константа графа (SG23b).
         if let Some(rest) = t.strip_prefix("const ") {
             let Some((n, v)) = rest.strip_suffix(';').and_then(|r| r.split_once(" = ")) else {
                 return line_err(&lines, i, t);
             };
-            let val: f32 = v
-                .trim()
-                .parse()
-                .map_err(|_| SgImportError::UnsupportedConstruct {
-                    line: i + 1,
-                    text: format!("константа «{t}» — не float-литерал"),
-                })?;
-            consts.insert(n.trim().to_string(), val);
-            i += 1;
-            continue;
+            let name = n.trim().to_string();
+            if let Ok(val) = v.trim().parse::<f32>() {
+                consts.insert(name, val);
+                i += 1;
+                continue;
+            }
+            match parse_named_const(&name, v.trim()) {
+                Some(c) => {
+                    named_consts.insert(name, c);
+                    i += 1;
+                    continue;
+                }
+                None => {
+                    return Err(SgImportError::UnsupportedConstruct {
+                        line: i + 1,
+                        text: format!(
+                            "константа «{t}» — не float/vec2f/vec3f/int/bool-литерал"
+                        ),
+                    });
+                }
+            }
         }
         // Структуры и байнды — канонический договор, до содержимого не смотрим.
         if t.starts_with("struct ") {
@@ -3332,7 +3513,10 @@ pub fn handwritten_to_graph(
                 .unwrap_or(false)
                 && t[paren..].contains("in: VsIn");
             if is_vertex_helper {
-                check_vertex_helper(&lines, i)?;
+                // Канон SG18c (смещения вершин нодами) — необязателен
+                // (SG23): рукописная вершинная логика (волны, процедурная
+                // деформация) остаётся рукописной, импортируется только
+                // фрагментный материал. Не-канон — пропуск, не отказ.
                 vertex_helper_seen = true;
                 i = skip_block(&lines, i, "{", "}");
                 continue;
@@ -3368,12 +3552,19 @@ pub fn handwritten_to_graph(
     // Фрагмент: let'ы → ноды; хвост GBufferOut → финалы выхода.
     let mut bp = BlockParse::new();
     bp.consts = consts.clone();
+    bp.named_consts = named_consts
+        .iter()
+        .map(|(n, c)| (n.clone(), c.value.ty()))
+        .collect();
     for (n, d) in &defs_map {
         bp.fn_defs.insert(n.clone(), d.clone());
     }
     let finals = parse_fs_body(&mut bp, fs_line, &body)?;
     let mut g = bp.assemble_handwritten(&finals)?;
     g.name = name.to_string();
+    // Именованные константы — в модель (SG23b): кодоген сверяет имена
+    // NamedConst с этой таблицей и объявляет их шапкой модуля.
+    g.consts = named_consts.into_values().collect();
     layout(&mut g);
     // Тела функций (порядок исходника).
     let fn_graphs = defs
@@ -3393,6 +3584,73 @@ pub fn handwritten_to_graph(
 
 fn self_line(_lines: &[&str], _i: usize) -> Result<(), SgImportError> {
     Ok(())
+}
+
+/// Идентификатор WGSL (для lhs присваиваний, SG23).
+fn is_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Стейтмент тела функции → let-форма (SG23): `var x = e`, `x = e` и
+/// составные `x op= e` → `let x = …`. Циклы/ветвления сюда не доходят
+/// (отсеяны выше); неизвестная форма возвращается как есть — её отвергнет
+/// парсер тела с внятной ошибкой.
+fn desugar_fn_statement(lt: &str) -> String {
+    let s = lt.strip_suffix(';').unwrap_or(lt).trim();
+    if let Some(rest) = s.strip_prefix("var ") {
+        return format!("let {rest};");
+    }
+    for op in ["+=", "-=", "*=", "/=", "%="] {
+        if let Some((lhs, rhs)) = s.split_once(op) {
+            let lhs = lhs.trim();
+            if is_ident(lhs) {
+                return format!("let {lhs} = {lhs} {} ({rhs});", &op[..op.len() - 1]);
+            }
+        }
+    }
+    if let Some((lhs, _)) = s.split_once(" = ") {
+        if is_ident(lhs.trim()) {
+            return format!("let {s};");
+        }
+    }
+    // Неузнанная форма — как есть (с исходным «;»), отвергнет парсер тела.
+    lt.to_string()
+}
+
+/// Именованная константа не-f32 (SG23b): `vec2f(a, b)`, `vec3f(a, b, c)`,
+/// целочисленный или булев литерал → SgConst. None — форма не узнана.
+fn parse_named_const(name: &str, v: &str) -> Option<SgConst> {
+    let value = if let Some(inner) = v
+        .strip_prefix("vec2f(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let mut c = [0.0f32; 2];
+        for (i, part) in inner.split(',').enumerate() {
+            c[i] = part.trim().parse().ok()?;
+        }
+        SgParamValue::Vec2(c)
+    } else if let Some(inner) = v
+        .strip_prefix("vec3f(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let mut c = [0.0f32; 3];
+        for (i, part) in inner.split(',').enumerate() {
+            c[i] = part.trim().parse().ok()?;
+        }
+        SgParamValue::Vec3(c)
+    } else if let Ok(b) = v.trim().parse::<bool>() {
+        SgParamValue::Bool(b)
+    } else if let Ok(x) = v.trim().parse::<i32>() {
+        SgParamValue::Int(crate::shader_graph::SgInt(x))
+    } else {
+        return None;
+    };
+    Some(SgConst {
+        name: name.to_string(),
+        value,
+    })
 }
 
 fn line_err(
@@ -3483,21 +3741,35 @@ fn parse_handwritten_fn(lines: &[&str], start: usize) -> Result<(FnDef, usize), 
     let mut body_lines: Vec<String> = Vec::new();
     let mut rets_expr: Vec<String> = Vec::new();
     let mut sidecar: Vec<String> = Vec::new();
+    // Склейка продолжений (SG23): стейтмент может занимать несколько строк —
+    // накапливаем до «;» (пустые и коммент-строки вне стейтмента пропускаем).
+    let mut merged: Vec<String> = Vec::new();
+    let mut acc = String::new();
     for l in body {
+        let lt = l.trim();
+        if (lt.is_empty() || lt.starts_with("//")) && acc.is_empty() {
+            continue;
+        }
+        if acc.is_empty() {
+            acc.push_str(lt);
+        } else {
+            acc.push(' ');
+            acc.push_str(lt);
+        }
+        if lt.ends_with(';') {
+            merged.push(std::mem::take(&mut acc));
+        }
+    }
+    if !acc.trim().is_empty() {
+        merged.push(acc);
+    }
+    for l in merged {
         let lt = l.trim();
         if lt.is_empty() || lt.starts_with("//") {
             continue;
         }
         if let Some(e) = lt.strip_prefix("return ").and_then(|e| e.strip_suffix(';')) {
             rets_expr.push(e.trim().to_string());
-        } else if lt.starts_with("var ") {
-            return Err(SgImportError::UnsupportedConstruct {
-                line: start + 1,
-                text: format!(
-                    "функция «{name}»: var-стейтменты не представимы нодами \
-                     (перепиши через let или перенеси в редактор графа)"
-                ),
-            });
         } else if lt.starts_with("for ") || lt.starts_with("if ") || lt.starts_with("loop ") {
             return Err(SgImportError::UnsupportedConstruct {
                 line: start + 1,
@@ -3506,7 +3778,11 @@ fn parse_handwritten_fn(lines: &[&str], start: usize) -> Result<(FnDef, usize), 
         } else if lt.starts_with("// graphon-default:") {
             sidecar.push(l.to_string());
         } else {
-            body_lines.push(l.to_string());
+            // Десахаринг до let-цепочки (SG23): `var x = e`, `x = e` и
+            // составные `x op= e` становятся let. Переприсваивание локала —
+            // новая вершина (SSA), return читает последнюю, мёртвые вершины
+            // кодоген не эмиттит.
+            body_lines.push(desugar_fn_statement(lt));
         }
     }
     if rets_expr.len() != 1 {
@@ -3560,53 +3836,6 @@ fn check_vs_wrapper(lines: &[&str], start: usize) -> Result<(), SgImportError> {
     Ok(())
 }
 
-/// Каноническое тело вершинного хелпера (стартер/примеры): трансформы и
-/// заполнение VsOutGBuffer без смещений.
-fn check_vertex_helper(lines: &[&str], start: usize) -> Result<(), SgImportError> {
-    const CANONICAL: &[&str] = &[
-        "let oi = cull[ii];",
-        "let object = instances[oi];",
-        "let base = u32(object.info.y);",
-        "let skin = skin_matrix(base, in.joints, in.weights);",
-        "var vs_pos = in.pos;",
-        "var vs_nrm = in.normal;",
-        "var vs_tan = in.tangent;",
-        "var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;",
-        "var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;",
-        "var vs_tan = (skin * vec4f(in.tangent, 0.0)).xyz;",
-        "let world = object.model * vec4f(vs_pos, 1.0);",
-        "let world = object.model * vec4f(in.pos, 1.0);",
-        "out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);",
-        "out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);",
-        "var out: VsOutGBuffer;",
-        "out.pos = frame.view_proj * world;",
-        "out.world = world.xyz;",
-        "out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);",
-        "out.tangent = normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz);",
-        "out.clip_now = out.pos;",
-        "out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);",
-        "out.obj = oi;",
-        "out.uv = in.uv;",
-        "return out;",
-    ];
-    let (_, body) = collect_block_body(lines, start);
-    for l in body {
-        let t = l.trim();
-        if t.is_empty() || t.starts_with("//") {
-            continue;
-        }
-        if !CANONICAL.contains(&t) {
-            return Err(SgImportError::UnsupportedConstruct {
-                line: start + 1,
-                text: format!(
-                    "вершинный хелпер: «{t}» — не канонический стейтмент \
-                     (смещения вершины делай vertex-стадией шейдер-графа)"
-                ),
-            });
-        }
-    }
-    Ok(())
-}
 
 /// Фрагмент: let'ы → ноды, канонический хвост GBufferOut → финалы
 /// (albedo, rough, metal, emissive, normal, shading_model).
@@ -3745,6 +3974,19 @@ fn parse_fs_body(
                 })?;
             continue;
         }
+        // Голое переприсваивание `x = e;` (SG23): как let — RHS читает
+        // СТАРУЮ привязку (SSA-цепочка), финалы берут последнюю, мёртвые
+        // вершины кодоген не эмиттит.
+        if let Some((lhs, rhs_src)) = t.strip_suffix(';').and_then(|s| s.split_once(" = ")) {
+            if is_ident(lhs.trim()) {
+                bp.parse_let(lhs.trim(), rhs_src)
+                    .map_err(|e| SgImportError::UnsupportedConstruct {
+                        line: bp.line,
+                        text: format!("«{t}» — {}", e_text(&e)),
+                    })?;
+                continue;
+            }
+        }
         return line_err_fs(bp, t);
     }
     Ok(finals)
@@ -3814,6 +4056,13 @@ impl BlockParse {
                         continue;
                     }
                     PortVal::ConstScalar(v) => (SgNodeKind::ConstantScalar { value: *v }, 0),
+                    PortVal::ConstNamed(name, ty) => (
+                        SgNodeKind::NamedConst {
+                            name: name.clone(),
+                            ty: *ty,
+                        },
+                        0,
+                    ),
                     PortVal::ConstColor(c) => (SgNodeKind::ConstantColor { value: *c }, 0),
                     PortVal::ConstVec2(c) => (SgNodeKind::ConstantVec2 { value: *c }, 0),
                     PortVal::Override(expr) => {
@@ -3874,6 +4123,57 @@ impl BlockParse {
 mod tests {
     use super::*;
     use crate::shader_graph::fragment_source_export;
+
+    /// Приёмка SG23: рукописный «вода» (пример SG16 с vec3f-константами и
+    /// битовым хэшем) импортируется целиком; кодоген поверхности с его
+    /// функциями проходит naga-валидацию.
+    #[test]
+    fn sg23_handwritten_water_surface_imports() {
+        let src = include_str!("../../../assets/shader_graphs/examples/example_water_surface.wgsl");
+        let (g, fns) = handwritten_to_graph(src, "water")
+            .expect("пример «вода» обязан импортироваться (SG23b/c)");
+        // SG23b: vec3f-константы — именованные, не инлайн.
+        for expect in ["WATER_DEEP", "WATER_SHALLOW"] {
+            assert!(
+                g.consts.iter().any(|c| c.name == expect),
+                "нет именованной константы {expect}: {:?}",
+                g.consts
+            );
+        }
+        // SG23c: битовый хэш выразился нодами.
+        let bit_nodes = fns
+            .iter()
+            .flat_map(|f| f.nodes.iter())
+            .filter(|n| {
+                matches!(
+                    n.kind,
+                    SgNodeKind::BitXor
+                        | SgNodeKind::ShiftRight
+                        | SgNodeKind::BitAnd
+                        | SgNodeKind::Cast { .. }
+                )
+            })
+            .count();
+        assert!(bit_nodes >= 5, "битовые операции hash21 не выразились");
+        // Функции: hash21, value_noise, wave_height, wave_normal.
+        assert_eq!(fns.len(), 4, "не все модульные fn стали графами");
+        // Кодоген поверхности (с FunctionCall на .gsf-тела) валиден.
+        let mut map = std::collections::HashMap::new();
+        for fg in &fns {
+            map.insert((0u64, format!("fn:{}", fg.name)), fg.clone());
+        }
+        let (tpl, _) = crate::shader_graph::template_for(g.kind);
+        let src_out = crate::shader_graph::fragment_source_with(
+            tpl,
+            &g,
+            &std::collections::BTreeMap::new(),
+            &crate::shader_graph::FnMap(map),
+            &crate::shader_graph::SgCustomParams::default(),
+        )
+        .expect("кодоген «воды»");
+        crate::shader_graph::validate_wgsl(&src_out)
+            .expect("WGSL «воды» не проходит naga-валидацию");
+    }
 
     /// Та же нормализация, что в verify (множество строк).
     fn sorted_norm(s: &str) -> Vec<String> {

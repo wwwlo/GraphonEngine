@@ -90,6 +90,13 @@ impl SgNodeKind {
             SgNodeKind::Round => "Округление",
             SgNodeKind::Trunc => "Целая часть",
             SgNodeKind::Mod => "Остаток (mod)",
+            SgNodeKind::Rem => "Остаток (%)",
+            SgNodeKind::BitAnd => "Битовое И (&)",
+            SgNodeKind::BitOr => "Битовое ИЛИ (|)",
+            SgNodeKind::BitXor => "Битовое XOR (^)",
+            SgNodeKind::ShiftLeft => "Сдвиг влево (<<)",
+            SgNodeKind::ShiftRight => "Сдвиг вправо (>>)",
+            SgNodeKind::BitwiseNot => "Битовое НЕ (~)",
             SgNodeKind::Distance => "Расстояние",
             SgNodeKind::Atan => "Арктангенс",
             SgNodeKind::Atan2 => "Арктангенс (y/x)",
@@ -253,6 +260,17 @@ impl SgNodeKind {
                     default: zero_expr(SgType::Vec4),
                 });
                 ports
+            }
+            // Приведение (SG23c): вход одной ширины с целью — vec2i(x)
+            // принимает vec2f (WGSL-конверсия той же ширины), скалярные
+            // касты — скаляр.
+            SgNodeKind::Cast { ty } => {
+                let t = sg_type_of_wgsl(ty);
+                vec![SgPortVal {
+                    name: "x".into(),
+                    ty: t,
+                    default: zero_expr(t),
+                }]
             }
             // Выход свободного графа: те же правила (SG20a).
             SgNodeKind::FreeOutput { outputs } => outputs
@@ -479,6 +497,25 @@ impl SgNodeKind {
                     default: "1.0",
                 },
             ],
+            // Целые/битовые (SG23c): скалярные порты, типы текут текстом.
+            SgNodeKind::Rem
+            | SgNodeKind::BitAnd
+            | SgNodeKind::BitOr
+            | SgNodeKind::BitXor
+            | SgNodeKind::ShiftLeft
+            | SgNodeKind::ShiftRight => &[
+                SgPort {
+                    name: "a",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "b",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+            ],
+            SgNodeKind::BitwiseNot => SCALAR_IN,
             SgNodeKind::Atan2 => &[
                 SgPort {
                     name: "y",
@@ -1431,6 +1468,15 @@ impl SgNodeKind {
             SgNodeKind::Mod => {
                 format!("({} - {} * floor({} / {}))", ins[0], ins[1], ins[0], ins[1])
             }
+            // Целые/битовые (SG23c): операторы дословно; на f32-портах это
+            // эмиттится как есть, типовую корректность проверяет naga.
+            SgNodeKind::Rem => format!("({} % {})", ins[0], ins[1]),
+            SgNodeKind::BitAnd => format!("({} & {})", ins[0], ins[1]),
+            SgNodeKind::BitOr => format!("({} | {})", ins[0], ins[1]),
+            SgNodeKind::BitXor => format!("({} ^ {})", ins[0], ins[1]),
+            SgNodeKind::ShiftLeft => format!("({} << {})", ins[0], ins[1]),
+            SgNodeKind::ShiftRight => format!("({} >> {})", ins[0], ins[1]),
+            SgNodeKind::BitwiseNot => format!("(~{})", ins[0]),
             SgNodeKind::Atan => format!("atan({})", ins[0]),
             SgNodeKind::Atan2 => format!("atan2({}, {})", ins[0], ins[1]),
             SgNodeKind::Asin => format!("asin({})", ins[0]),
@@ -1726,4 +1772,18 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
     ),
     // Свёртка по умолчанию — сумма (типовой цикл по огням).
     ("Циклы", &[|| SgNodeKind::Loop { fold: SgFold::Add }]),
+    // Целые/битовые (SG23c): остались от импорта рукописных шейдеров
+    // (хэши, маски); на f32-значениях бессмысленны — типы проверяет naga.
+    (
+        "Биты",
+        &[
+            || SgNodeKind::Rem,
+            || SgNodeKind::BitAnd,
+            || SgNodeKind::BitOr,
+            || SgNodeKind::BitXor,
+            || SgNodeKind::ShiftLeft,
+            || SgNodeKind::ShiftRight,
+            || SgNodeKind::BitwiseNot,
+        ],
+    ),
 ];

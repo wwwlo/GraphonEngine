@@ -1061,8 +1061,10 @@ impl<'a> FreeLower<'a> {
                         let id = self.push_node(SgNodeKind::Not, &[v]);
                         Ok(Val::Node(id, 0))
                     }
+                    // Битовое отрицание (SG23c): нода эмиттит ~x дословно.
                     UnaryOperator::BitwiseNot => {
-                        Err(self.err(span, "битовые операции не выражаются"))
+                        let id = self.push_node(SgNodeKind::BitwiseNot, &[v]);
+                        Ok(Val::Node(id, 0))
                     }
                 }
             }
@@ -1275,7 +1277,7 @@ impl<'a> FreeLower<'a> {
         op: BinaryOperator,
         left: naga::Handle<Expression>,
         right: naga::Handle<Expression>,
-        span: naga::Span,
+        _span: naga::Span,
     ) -> Result<Val, Unsupported> {
         let l = self.lower(left)?;
         let r = self.lower(right)?;
@@ -1298,7 +1300,15 @@ impl<'a> FreeLower<'a> {
             },
             BinaryOperator::LogicalAnd => SgNodeKind::And,
             BinaryOperator::LogicalOr => SgNodeKind::Or,
-            _ => return Err(self.err(span, "оператор вне словаря нод (int/биты)")),
+            // Целые/битовые (SG23c): ноды эмиттят операторы дословно, типы
+            // текут текстом (точность проверяет naga при сборке варианта).
+            // Имена naga: And/InclusiveOr/ExclusiveOr — битовые.
+            BinaryOperator::Modulo => SgNodeKind::Rem,
+            BinaryOperator::And => SgNodeKind::BitAnd,
+            BinaryOperator::InclusiveOr => SgNodeKind::BitOr,
+            BinaryOperator::ExclusiveOr => SgNodeKind::BitXor,
+            BinaryOperator::ShiftLeft => SgNodeKind::ShiftLeft,
+            BinaryOperator::ShiftRight => SgNodeKind::ShiftRight,
         };
         let id = self.push_node(kind, &[l, r]);
         Ok(Val::Node(id, 0))
