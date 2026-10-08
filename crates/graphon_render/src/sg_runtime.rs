@@ -136,6 +136,14 @@ pub enum SgResourceSource {
     /// Граф-собственный буфер (SG21d): var<uniform>/<storage>, которого нет
     /// в реестре — пасс создаёт и наполняет его сам (кэп 4 КиБ).
     GraphOwned,
+    /// Пользовательский сэмплер (SG24e): чужого имени в реестре нет — пасс
+    /// биндит свой линейный сэмплер.
+    UserSampler,
+    /// Пользовательская читаемая текстура (SG24e): назначение — поле
+    /// `texture` ресурса (имя библиотеки текстур); без назначения пасс
+    /// биндит белую 1×1 заглушку — граф запускается, «нет в реестре»
+    /// больше не уводит его на error-путь.
+    UserTexture,
 }
 
 /// View, который движок подставит в биндинг.
@@ -166,6 +174,8 @@ impl SgResourceSource {
             SgResourceSource::FrameUniform | SgResourceSource::PointLights => {
                 SgResourceClass::Uniform
             }
+            SgResourceSource::UserSampler => SgResourceClass::Sampler,
+            SgResourceSource::UserTexture => SgResourceClass::SampledTexture,
             SgResourceSource::LightClusters => SgResourceClass::StorageRead,
             SgResourceSource::RtView(v) => v.class(),
             SgResourceSource::LinearSampler => SgResourceClass::Sampler,
@@ -187,6 +197,10 @@ impl SgResourceSource {
             SgResourceSource::PointComparisonSampler => "sampler_comparison",
             SgResourceSource::SgChainOut => "texture_storage_2d<rgba8unorm, write>",
             SgResourceSource::GraphOwned => "",
+            // Пользовательские: тип проверяется по ресурсу графа, слот сам
+            // WGSL-тип не диктует.
+            SgResourceSource::UserSampler => "sampler",
+            SgResourceSource::UserTexture => "",
         }
     }
 
@@ -296,6 +310,11 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
                 }
                 SgResourceSource::GraphOwned
             }
+            // SG24e: неизвестные сэмплер и читаемая текстура — пользовательские
+            // (сэмплер — линейный пасса, текстура — назначение в поле `texture`
+            // или белая заглушка). Остальные классы — честный отказ.
+            None if r.class == SgResourceClass::Sampler => SgResourceSource::UserSampler,
+            None if r.class == SgResourceClass::SampledTexture => SgResourceSource::UserTexture,
             None => {
                 return Err(format!(
                     "ресурс {:?}: нет в реестре движка (bindable неизвестен)",
@@ -322,7 +341,15 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
             }
             _ => {}
         }
-        if src.buffer_capacity().is_none() && canonical_ty(src.ty()) != canonical_ty(&r.ty) {
+        // Пользовательские (SG24e): WGSL-тип диктует сам граф — слот не
+        // сверяется (движок не знает, что кладёт).
+        if src.buffer_capacity().is_none()
+            && !matches!(
+                src,
+                SgResourceSource::UserTexture | SgResourceSource::UserSampler
+            )
+            && canonical_ty(src.ty()) != canonical_ty(&r.ty)
+        {
             return Err(format!(
                 "ресурс {:?}: тип {} ≠ движкового {}",
                 r.name,
@@ -466,6 +493,7 @@ mod tests {
             binding,
             min_size: min,
             values: Vec::new(),
+            texture: String::new(),
         }
     }
 
@@ -626,8 +654,12 @@ mod tests {
             binding: 0,
             min_size: min,
             values: Vec::new(),
+            texture: String::new(),
         };
-        let unknown = vec![one("my_custom_tex", SgResourceClass::SampledTexture, "texture_2d<f32>", 0)];
+        // SG24e: неизвестная ЧИТАЕМАЯ текстура — пользовательский слот, граф
+        // запускается; отказ остался за классами, которые движок подставить
+        // не может (storage-текстура записи).
+        let unknown = vec![one("my_custom_tex", SgResourceClass::StorageTexture, "texture_storage_2d<rgba8unorm, write>", 0)];
         assert!(
             resolve_resources(&unknown)
                 .unwrap_err()
@@ -667,6 +699,7 @@ mod tests {
             binding: 1,
             min_size: 1024,
             values: Vec::new(),
+            texture: String::new(),
         }];
         assert!(resolve_resources(&r).is_ok());
     }
@@ -676,5 +709,50 @@ mod tests {
         assert_eq!(canonical_ty("vec2f"), "vec2<f32>");
         assert_eq!(canonical_ty("texture_2d <f32>"), "texture_2d<f32>");
         assert_eq!(canonical_ty("sampler_comparison"), "sampler_comparison");
+    }
+
+    /// SG24e: неизвестные сэмплер и читаемая текстура — пользовательские
+    /// слоты (запускают граф без реестра движка), тип не сверяется;
+    /// прочие неизвестные классы — честный отказ.
+    #[test]
+    fn sg24e_user_texture_sampler_slots() {
+        let tex = SgResource {
+            name: "my_tex".into(),
+            class: SgResourceClass::SampledTexture,
+            ty: "texture_2d<f32>".into(),
+            group: 1,
+            binding: 0,
+            min_size: 0,
+            values: Vec::new(),
+            texture: String::new(),
+        };
+        let r = resolve_resources(std::slice::from_ref(&tex)).expect("текстура — user-слот");
+        assert_eq!(r[0].source, SgResourceSource::UserTexture);
+
+        let smp = SgResource {
+            name: "my_sampler".into(),
+            class: SgResourceClass::Sampler,
+            ty: "sampler".into(),
+            group: 1,
+            binding: 1,
+            min_size: 0,
+            values: Vec::new(),
+            texture: String::new(),
+        };
+        let r = resolve_resources(std::slice::from_ref(&smp)).expect("сэмплер — user-слот");
+        assert_eq!(r[0].source, SgResourceSource::UserSampler);
+
+        // Чужой storage-texture записью — движок подставить не может.
+        let storage = SgResource {
+            name: "my_target".into(),
+            class: SgResourceClass::StorageTexture,
+            ty: "texture_storage_2d<rgba8unorm, write>".into(),
+            group: 1,
+            binding: 2,
+            min_size: 0,
+            values: Vec::new(),
+            texture: String::new(),
+        };
+        assert!(resolve_resources(std::slice::from_ref(&storage)).is_err());
     }
 }

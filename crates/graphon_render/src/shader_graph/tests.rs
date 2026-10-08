@@ -3943,3 +3943,23 @@ use std::collections::{BTreeMap, HashMap};
             assert!(k.free_only(), "{:?} не free_only", k);
         }
     }
+
+/// SG24e: назначение текстуры пользовательского ресурса переживает
+/// канонический .gsg (поле пусто — не пишется, как у values).
+#[test]
+fn sg24e_resource_texture_yaml_roundtrip() {
+    let mut g = ShaderGraph::code_shell(SgKind::Free);
+    g.resources.push(SgResource {
+        name: "my_tex".into(),
+        class: SgResourceClass::SampledTexture,
+        ty: "texture_2d<f32>".into(),
+        group: 1,
+        binding: 0,
+        min_size: 0,
+        values: Vec::new(),
+        texture: "assets/textures/x.png".into(),
+    });
+    let text = g.to_gsg_string().unwrap();
+    let back = ShaderGraph::from_gsg_str(&text).unwrap();
+    assert_eq!(back.resources[0].texture, "assets/textures/x.png");
+}

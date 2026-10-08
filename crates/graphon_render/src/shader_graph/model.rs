@@ -589,6 +589,12 @@ pub struct SgResource {
     /// (инспектор редактирует; пусто — нули). У движковых ресурсов пусто.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<f32>,
+    /// Назначение пользовательской текстуры (SG24e): имя в библиотеке
+    /// текстур мира. Пусто — белая 1×1 заглушка пасса. Пользовательские
+    /// текстуры/сэмплеры (SG24e) запускают граф без реестра движка;
+    /// подмена заглушки изображением по этому полю — хвост этапа.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub texture: String,
 }
 
 impl SgResource {

@@ -405,6 +405,7 @@ fn collect_resources(
             binding: binding.binding,
             min_size,
             values: Vec::new(),
+            texture: String::new(),
         });
     }
     Ok(out)

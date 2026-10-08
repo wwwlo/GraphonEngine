@@ -28,14 +28,14 @@ pub fn details_ui(
         .filter(|id| panel.snarl.get_node(*id).is_some())
         .collect();
     match selected.as_slice() {
-        [] => details_graph_ui(ui, panel, changed),
+        [] => details_graph_ui(ui, world, panel, changed),
         [one] => details_node_ui(ui, world, panel, *one, changed),
         many => details_multi_ui(ui, panel, many, changed),
     }
 }
 
 /// Нет выделения — свойства графа (в UE здесь свойства материала).
-fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
+fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, changed: &mut bool) {
     egui::Grid::new("sg_details_graph")
         .num_columns(2)
         .spacing([8.0, 4.0])
@@ -159,6 +159,52 @@ fn details_graph_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut boo
             ui.label(panel.params.len().to_string());
             ui.end_row();
         });
+    // Ресурсы свободного графа (SG24e): пользовательские текстуры/сэмплеры
+    // запускают граф без реестра движка; текстурному слоту назначается имя
+    // из библиотеки текстур (без назначения — белая заглушка пасса).
+    if panel.kind == SgKind::Free && !panel.base.as_ref().is_some_and(|b| b.resources.is_empty())
+    {
+        ui.add_space(6.0);
+        ui.strong("Ресурсы");
+        let tex_names = world.texture_names();
+        for r in panel.base.as_mut().unwrap().resources.iter_mut() {
+            ui.horizontal(|ui| {
+                ui.label(&r.name);
+                ui.weak(format!("{:?}", r.class));
+                if r.texture.is_empty() && r.class == shader_graph::SgResourceClass::SampledTexture
+                {
+                    ui.weak("заглушка");
+                }
+            });
+            if r.class == shader_graph::SgResourceClass::SampledTexture {
+                ui.horizontal(|ui| {
+                    ui.label("Текстура");
+                    let current = r.texture.clone();
+                    egui::ComboBox::from_id_salt(("sg_res_tex", &r.name))
+                        .selected_text(if current.is_empty() {
+                            "—".to_string()
+                        } else {
+                            current.clone()
+                        })
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(current.is_empty(), "— (заглушка)")
+                                .clicked()
+                            {
+                                r.texture.clear();
+                                *changed = true;
+                            }
+                            for name in &tex_names {
+                                if ui.selectable_label(&current == name, name).clicked() {
+                                    r.texture = name.clone();
+                                    *changed = true;
+                                }
+                            }
+                        });
+                });
+            }
+        }
+    }
     ui.add_space(6.0);
     ui.weak("Выделите ноду — здесь появятся её свойства.");
     ui.weak("Параметры графа — колонка «Параметры» (Blackboard) справа.");
@@ -989,6 +1035,31 @@ mod tests {
         assert!(t.contains("textureSampleLevel"), "имя функции: {t}");
     }
 
+    /// SG24e: секция «Ресурсы» в свойствах свободного графа — таблица
+    /// с классом и заглушкой у неназначенной пользовательской текстуры.
+    #[test]
+    fn sg24e_resources_section_renders() {
+        let mut panel = PanelState::default();
+        let mut g = ShaderGraph::code_shell(SgKind::Free);
+        g.name = "свободный".into();
+        g.entry = "fs_free".into();
+        g.resources.push(shader_graph::SgResource {
+            name: "my_tex".into(),
+            class: shader_graph::SgResourceClass::SampledTexture,
+            ty: "texture_2d<f32>".into(),
+            group: 1,
+            binding: 0,
+            min_size: 0,
+            values: Vec::new(),
+            texture: String::new(),
+        });
+        panel.load_from(g, "");
+        let t = frame_texts(&details_frame(&mut panel));
+        assert!(t.contains("Ресурсы"), "секция ресурсов: {t}");
+        assert!(t.contains("my_tex"), "имя ресурса: {t}");
+        assert!(t.contains("заглушка"), "признак заглушки: {t}");
+    }
+
     /// SG24b: сжатие тела свободной ноды (аргументы вызова) отрезает
     /// рёбра в исчезнувшие порты — иначе модель получила бы битое ребро.
     #[test]
@@ -1025,11 +1096,11 @@ mod tests {
         }
         assert_eq!(panel.snarl.wires().count(), 2);
         // Правка args 2→1 (как в free_node_ui) + отрезание устаревших.
-        let mut node = panel.snarl.get_node_mut(call).unwrap();
-        if let SgNodeKind::FreeCall { args, .. } = &mut node.kind {
-            *args = 1;
+        if let Some(node) = panel.snarl.get_node_mut(call) {
+            if let SgNodeKind::FreeCall { args, .. } = &mut node.kind {
+                *args = 1;
+            }
         }
-        drop(node);
         let inputs = panel.snarl.get_node(call).unwrap().kind.inputs().len();
         drop_stale_input_wires(&mut panel, call, inputs);
         assert_eq!(panel.snarl.wires().count(), 1, "ребро в a1 обязано уйти");

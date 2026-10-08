@@ -1362,6 +1362,10 @@ pub struct FrameResources {
     mesh_gens: HashMap<MeshId, u64>,
     pub linear_sampler: Sampler,
     pub comparison_sampler: Sampler,
+    /// Белая 1×1 заглушка пользовательских текстур (SG24e): биндится,
+    /// пока ресурс свободного графа не получил назначение. Ленивая —
+    /// нужен queue (FrameResources::new его не получает).
+    sg_user_white: Option<TextureView>,
 
     pub rt: RenderTargets,
     groups: RtGroups,
@@ -1970,6 +1974,7 @@ impl FrameResources {
             mesh_gens,
             linear_sampler,
             comparison_sampler,
+            sg_user_white: None,
             rt,
             groups,
             target_format,
@@ -4543,6 +4548,7 @@ impl FrameResources {
             ..Default::default()
         });
 
+
         // SG-вариант geometry-группы (SG8+SG12): создаётся здесь, а не рядом
         // с geometry_group — биндит теневой атлас, созданный выше.
         let geometry_sg_group = Self::build_geometry_sg_group(
@@ -7049,6 +7055,8 @@ impl FrameResources {
             self.sg_free_light = None;
             return;
         }
+        // Пользовательские текстуры (SG24e): заглушка создаётся лениво.
+        let user_white = self.user_white_view(device, queue);
         // Бинд-группы 1 по паритету (shadow_vis — история shadow TAA).
         let groups = std::array::from_fn(|i| {
             let hist = if i == 0 {
@@ -7080,6 +7088,7 @@ impl FrameResources {
                             &self.point_shadow_atlas_view,
                             &self.linear_sampler,
                             &self.comparison_sampler,
+                            &user_white,
                         ),
                     };
                     BindGroupEntry {
@@ -7243,6 +7252,8 @@ impl FrameResources {
                 log::error!("free compute[{i}]: пайплайн не собрался: {e}");
                 return;
             }
+            // Пользовательские текстуры (SG24e): заглушка создаётся лениво.
+            let user_white = self.user_white_view(device, queue);
             let group1 = {
                 let entries: Vec<BindGroupEntry> = resolved
                     .iter()
@@ -7275,6 +7286,7 @@ impl FrameResources {
                                 &self.point_shadow_atlas_view,
                                 &self.linear_sampler,
                                 &self.comparison_sampler,
+                                &user_white,
                             ),
                         };
                         BindGroupEntry {
@@ -7381,6 +7393,50 @@ impl FrameResources {
     /// Фактический bindable движкового ресурса для бинд-группы 1.
     /// Буферные источники (frame/огни/кластеры) сюда не попадают — они
     /// в движковой frame-группе 0.
+    /// Ленивая белая 1×1 заглушка пользовательских текстур (SG24e):
+    /// создание требует queue, которого FrameResources::new не получает.
+    fn user_white_view(&mut self, device: &Device, queue: &Queue) -> TextureView {
+        if let Some(v) = self.sg_user_white.as_ref() {
+            return v.clone();
+        }
+        let tex = device.create_texture(&TextureDescriptor {
+            label: Some("sg user white"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = tex.create_view(&TextureViewDescriptor::default());
+        self.sg_user_white = Some(view.clone());
+        view
+    }
+
     fn free_bindable<'a>(
         src: crate::sg_runtime::SgResourceSource,
         rt: &'a RenderTargets,
@@ -7389,6 +7445,7 @@ impl FrameResources {
         point_atlas: &'a TextureView,
         linear: &'a Sampler,
         point_cmp: &'a Sampler,
+        user_white: &'a TextureView,
     ) -> BindingResource<'a> {
         use crate::sg_runtime::{RtView, SgResourceSource as S};
         match src {
@@ -7402,6 +7459,10 @@ impl FrameResources {
             S::RtView(RtView::SsaoTex) => BindingResource::TextureView(&rt.ssao),
             S::LinearSampler => BindingResource::Sampler(linear),
             S::PointComparisonSampler => BindingResource::Sampler(point_cmp),
+            // Пользовательские (SG24e): сэмплер — линейный пасса, текстура —
+            // белая заглушка (назначение изображения — хвост SG24e).
+            S::UserSampler => BindingResource::Sampler(linear),
+            S::UserTexture => BindingResource::TextureView(user_white),
             S::FrameUniform | S::PointLights | S::LightClusters => {
                 unreachable!("буферные слоты живут в группе 0")
             }
