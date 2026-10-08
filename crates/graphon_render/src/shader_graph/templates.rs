@@ -1,0 +1,103 @@
+use super::*;
+
+/// Маркеры заменяемого блока поверхности в mesh.wgsl.
+pub const SG_BEGIN: &str = "//%SG_BEGIN%";
+pub const SG_END: &str = "//%SG_END%";
+
+/// Маркеры заменяемого блока vertex-стадии (SG18b) — в ОБЕИХ vs-функциях
+/// mesh.wgsl (vs_mesh и vs_mesh_skinned); кодоген вставляет между ними
+/// вычисление смещений и операторы `vs_pos = vs_pos + …` и т.д.
+pub const SG_VS_BEGIN: &str = "//%SG_VS_BEGIN%";
+pub const SG_VS_END: &str = "//%SG_VS_END%";
+
+/// Эпилог surface-блока (SG7b): tangent-space нормаль графа → мир через
+/// screen-space TBN (cotangent frame по производным мировой позиции и UV).
+/// Читает sg_normal (порт normal выхода; (0,0,1) — «карты нет»), пишет
+/// n_view — его код ниже маркеров ждёт так же, как раньше ждала строка с
+/// in.normal. Эпилог в шаблоне не живёт: дефолтный пайплайн (без графа)
+/// компилирует mesh.wgsl как есть, а генератор дописывает его в блок.
+/// select, не ветвление — dpdx обязаны быть в uniform control flow.
+pub const SURFACE_EPILOGUE: &str = concat!(
+    "    // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.\n",
+    "    let sg_t1 = dpdx(in.world);\n",
+    "    let sg_t2 = dpdy(in.world);\n",
+    "    let sg_u1 = dpdx(in.uv);\n",
+    "    let sg_u2 = dpdy(in.uv);\n",
+    "    let sg_tan = normalize(sg_t1 * sg_u2.y - sg_t2 * sg_u1.y);\n",
+    "    let sg_bit = normalize(sg_t2 * sg_u1.x - sg_t1 * sg_u2.x);\n",
+    "    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);\n",
+    "    let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));\n",
+    "    let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;\n",
+);
+
+/// Декларации теней (SG12c): инжектятся в surface-вариант ТОЛЬКО когда граф
+/// использует ноду [`SgNodeKind::ShadowAtten`] — лимит
+/// `max_sampled_textures_per_shader_stage` (16) wgpu считает по БИНД-ЛЕЙАУТУ
+/// (не по использованию шейдером), поэтому атлас не может жить в общем
+/// bgl_frame. Биндинг — группа 1 b6/b7 (`bgl_geometry_sg`, только у
+/// SG-вариантов). Вставляется ПОСЛЕ последнего `#import`: хелпер зовёт
+/// cascade_* из common.wgsl (WGSL требует объявления до использования).
+pub const SG_SHADOW_DECLS: &str = concat!(
+    "\n// Теневой атлас (SG12): только для графов с shadow-atten.\n",
+    "@group(1) @binding(6) var sg_shadow_atlas: texture_depth_2d;\n",
+    "@group(1) @binding(7) var sg_shadow_sampler: sampler;\n\n",
+    // Один тап атласа по каскаду текущей view-дистанции — жёсткая тень
+    // (сглаженное поле shadow_vis в gbuffer-фазе ещё не существует).
+    // Вне диапазона каскадов — считаем освещённым.
+    "fn sg_custom_shadow(world: vec3f) -> f32 {\n",
+    "    let view_dist = -(frame.view * vec4f(world, 1.0)).z;\n",
+    "    let k = cascade_index(view_dist);\n",
+    "    if (view_dist > cascade_split_far(k) || view_dist < cascade_split_near(k)) {\n",
+    "        return 1.0;\n",
+    "    }\n",
+    "    let pos = frame.csm[k] * vec4f(world, 1.0);\n",
+    "    let ndc = pos.xyz / pos.w;\n",
+    "    let tile = cascade_tile(k);\n",
+    "    let tuv = tile + vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * 0.5;\n",
+    "    return select(0.0, 1.0, textureSampleLevel(sg_shadow_atlas, sg_shadow_sampler, tuv, 0) >= ndc.z - 0.002);\n",
+    "}\n\n",
+);
+
+/// Базовый исходник object-шейдера — шаблон кодогенерации surface-графов
+/// (вариант пайплайна = mesh.wgsl с заменённым блоком между маркерами).
+pub const MESH_WGSL: &str = include_str!("../../../../shaders/mesh.wgsl");
+/// Шаблон forward-пасса стекла (графы [`SgKind::Glass`], SG3).
+pub const GLASS_WGSL: &str = include_str!("../../../../shaders/glass.wgsl");
+/// Шаблон пост-пасса (графы [`SgKind::Post`], SG4).
+pub const POST_WGSL: &str = include_str!("../../../../shaders/post_graph.wgsl");
+/// Шаблон compute-пасса (графы [`SgKind::Compute`], SG15).
+pub const COMPUTE_WGSL: &str = include_str!("../../../../shaders/compute_graph.wgsl");
+
+/// Шаблон под класс графа: исходник + имена финальных переменных,
+/// которые блок обязан определить (их читает код после маркеров).
+pub fn template_for(kind: SgKind) -> (&'static str, &'static [&'static str]) {
+    match kind {
+        SgKind::Surface => (
+            MESH_WGSL,
+            &[
+                "sg_albedo",
+                "sg_rough",
+                "sg_metal",
+                "sg_emissive",
+                "sg_normal",
+                // Кастомное освещение (SG12): 0/1/2 → канал gbuffer2.b (×0.5).
+                "sg_shading_model",
+            ],
+        ),
+        SgKind::Glass => (GLASS_WGSL, &["sg_glass_color"]),
+        SgKind::Post => (POST_WGSL, &["sg_color"]),
+        SgKind::Compute => (COMPUTE_WGSL, &["sg_color"]),
+        // Функция (SG19) рендерится только через вызов (FunctionCall);
+        // верхнеуровневого шаблона у неё нет.
+        SgKind::Function => {
+            panic!(
+                "template_for(Function): у функции нет своего шаблона — эмиссия через FunctionCall"
+            )
+        }
+        // Свободный граф (SG20a): источник — собственная кодоген-ветка
+        // shader_graph_universal::free_source, шаблон не нужен.
+        SgKind::Free => {
+            panic!("template_for(Free): у свободного графа нет шаблона — эмиссия через free_source")
+        }
+    }
+}

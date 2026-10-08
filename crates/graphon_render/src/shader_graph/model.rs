@@ -1,0 +1,1665 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+
+/// Версия формата .gsg (несовместимые правки модели — инкремент).
+/// SG8 (v2): секция `params` — именованные параметры графа; их значения
+/// едут в uniform-странице кадра и в структуру варианта не входят.
+pub const SG_VERSION: u32 = 2;
+
+/// Тип значения на порту. Скаляр на векторном входе сплатится.
+/// Bool-семейство (SG13b) — результат сравнений и вход select/any/all:
+/// булевы значения НЕ сплатятся к float и наоборот (проверка строгая).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SgType {
+    Scalar,
+    Vec2,
+    Vec3,
+    Vec4,
+    Bool,
+    BoolVec2,
+    BoolVec3,
+    BoolVec4,
+}
+
+impl SgType {
+    pub fn wgsl_name(self) -> &'static str {
+        match self {
+            SgType::Scalar => "f32",
+            SgType::Vec2 => "vec2f",
+            SgType::Vec3 => "vec3f",
+            SgType::Vec4 => "vec4f",
+            SgType::Bool => "bool",
+            SgType::BoolVec2 => "vec2<bool>",
+            SgType::BoolVec3 => "vec3<bool>",
+            SgType::BoolVec4 => "vec4<bool>",
+        }
+    }
+
+    /// Число компонент (ширина) — по ней выбирается доминирующий тип.
+    pub fn width(self) -> usize {
+        match self {
+            SgType::Scalar | SgType::Bool => 1,
+            SgType::Vec2 | SgType::BoolVec2 => 2,
+            SgType::Vec3 | SgType::BoolVec3 => 3,
+            SgType::Vec4 | SgType::BoolVec4 => 4,
+        }
+    }
+
+    /// Float-тип по ширине (bool-семейство им не порождается).
+    pub fn from_width(w: usize) -> SgType {
+        match w {
+            1 => SgType::Scalar,
+            2 => SgType::Vec2,
+            3 => SgType::Vec3,
+            _ => SgType::Vec4,
+        }
+    }
+
+    /// Bool-тип той же ширины (результат сравнения float-значений).
+    pub fn bool_of(width: usize) -> SgType {
+        match width {
+            1 => SgType::Bool,
+            2 => SgType::BoolVec2,
+            3 => SgType::BoolVec3,
+            _ => SgType::BoolVec4,
+        }
+    }
+
+    /// Булев ли тип (сравнения/логика; со float не смешивается).
+    pub fn is_bool(self) -> bool {
+        matches!(
+            self,
+            SgType::Bool | SgType::BoolVec2 | SgType::BoolVec3 | SgType::BoolVec4
+        )
+    }
+}
+
+impl fmt::Display for SgType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.wgsl_name())
+    }
+}
+
+// ─── Модель узлов ────────────────────────────────────────────────────────
+
+/// Класс графа. SG1 реализует только Surface; Glass/Post — SG3/SG4.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgKind {
+    /// Поверхность непрозрачного материала: подмена блока fs_gbuffer.
+    #[default]
+    Surface,
+    /// Forward-пасс стекла (этап SG3, резерв).
+    Glass,
+    /// Пост-эффект на весь экран (этап SG4, резерв).
+    Post,
+    /// Compute-пасс на весь экран (SG15): стек сцены, пинг-понг chain.
+    Compute,
+    /// Граф-функция (SG19, ассет .gsf): сам пайплайна не имеет — его тело
+    /// кодоген эмитит как `fn sg_fn_*` в consumers' исходник (нода
+    /// FunctionCall surface-графа). Выход — нода FunctionOutput.
+    Function,
+    /// Свободный граф (SG20a): разобран из произвольного рукописного .wgsl,
+    /// не привязан к шаблонам surface/glass/post/compute. Ресурсы —
+    /// собственная таблица [`ShaderGraph::resources`] (@group/@binding из
+    /// исходника), вход/выход — entry-функция. До SG21 пайплайна не имеет
+    /// (как Function); кодоген — [`crate::shader_graph_universal::free_source`].
+    Free,
+}
+
+/// Операция свёртки узла [`SgNodeKind::Loop`] (SG12).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgFold {
+    /// acc = acc + body — накопление света/цвета (типовой кейс).
+    #[default]
+    Add,
+    /// acc = min(acc, body).
+    Min,
+    /// acc = max(acc, body).
+    Max,
+}
+
+impl SgFold {
+    /// WGSL-выражение свёртки с подставленными аккумулятором и телом.
+    pub(super) fn expr(self, acc: &str, body: &str) -> String {
+        match self {
+            SgFold::Add => format!("({acc} + {body})"),
+            SgFold::Min => format!("min({acc}, {body})"),
+            SgFold::Max => format!("max({acc}, {body})"),
+        }
+    }
+}
+
+/// Операция сравнения узла [`SgNodeKind::Compare`] (SG13b).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgCmp {
+    #[default]
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    NotEqual,
+}
+
+impl SgCmp {
+    /// WGSL-оператор (universal-кодоген тоже — SG20a).
+    pub(crate) fn op(self) -> &'static str {
+        match self {
+            SgCmp::Less => "<",
+            SgCmp::LessEqual => "<=",
+            SgCmp::Greater => ">",
+            SgCmp::GreaterEqual => ">=",
+            SgCmp::Equal => "==",
+            SgCmp::NotEqual => "!=",
+        }
+    }
+
+    /// Подпись для редактора нод (панель).
+    pub fn op_label(self) -> &'static str {
+        match self {
+            SgCmp::Less => "<",
+            SgCmp::LessEqual => "<=",
+            SgCmp::Greater => ">",
+            SgCmp::GreaterEqual => ">=",
+            SgCmp::Equal => "=",
+            SgCmp::NotEqual => "≠",
+        }
+    }
+}
+
+// ─── Параметры графа (SG8) ───────────────────────────────────────────────
+
+/// Максимум параметров на граф: страница uniform-буфера — первые
+/// MAX_SG_PARAMS строк, параметр занимает одну строку (позиция — в
+/// отсортированной по имени таблице).
+pub const MAX_SG_PARAMS: usize = 16;
+/// Лимит узлов-констант в uniform-странице (SG17a): строки сразу после
+/// параметров. Константы сверх лимита инлайнятся литералами (как до SG17a)
+/// и остаются структурными.
+pub const MAX_SG_CONSTS: usize = 16;
+/// Всего строк страницы: параметры + константы.
+pub const SG_PAGE_ROWS: usize = MAX_SG_PARAMS + MAX_SG_CONSTS;
+/// f32 на страницу ({SG_PAGE_ROWS} × vec4 = 512 Б — выравнивание
+/// динамического offset'а uniform).
+pub const SG_PARAMS_PAGE_FLOATS: usize = SG_PAGE_ROWS * 4;
+
+/// Тип параметра — выводится из значения ([`SgParamValue::ty`]).
+/// Serialize/Deserialize (SG22e): тип хранится в узле NamedConst (тип
+/// константы может смениться независимо от узлов-чтений).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgParamType {
+    Scalar,
+    /// Целый (SG22a): в шейдер едет как f32 (страница хранит его в .x);
+    /// «целость» — редакторская (шаг 1 в UI, целый бейдж).
+    Int,
+    /// Флаг (SG22a): нода-чтение даёт bool (`.x > 0.5`).
+    Bool,
+    Vec2,
+    Vec3,
+    Color,
+    Texture,
+}
+
+impl fmt::Display for SgParamType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SgParamType::Scalar => "число",
+            SgParamType::Int => "целое",
+            SgParamType::Bool => "флаг",
+            SgParamType::Vec2 => "vec2",
+            SgParamType::Vec3 => "vec3",
+            SgParamType::Color => "цвет",
+            SgParamType::Texture => "текстура",
+        })
+    }
+}
+
+/// Целое значение параметра (SG22a). В YAML целые литералы (`default: 1`)
+/// неотличимы от старых float-дефолтов Scalar, поэтому Int сериализуется
+/// явно тегированной формой `{ int: 5 }` — старые файлы грузятся как и
+/// раньше (число → Scalar), новые целые ездят через save/load без смены типа.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SgInt(pub i32);
+
+impl Serialize for SgInt {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Tagged<'a> {
+            int: &'a i32,
+        }
+        Tagged { int: &self.0 }.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for SgInt {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Tagged {
+            int: i32,
+        }
+        Ok(SgInt(Tagged::deserialize(d)?.int))
+    }
+}
+
+/// Значение параметра: дефолт в .gsg или оверрайд в материале (SG9).
+/// Untagged-сериализация: число — скаляр, массивы 2/3/4 — vec2/vec3/цвет
+/// RGBA, строка — путь текстуры, `{int: N}` — целое, true/false — флаг.
+/// Порядок вариантов важен: Scalar первым (целые литералы старых файлов
+/// остаются скалярами), Int/Bool последними (ловят только свои формы).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SgParamValue {
+    Scalar(f32),
+    Vec2([f32; 2]),
+    Vec3([f32; 3]),
+    Color([f32; 4]),
+    Texture(String),
+    Int(SgInt),
+    Bool(bool),
+}
+
+impl SgParamValue {
+    pub fn ty(&self) -> SgParamType {
+        match self {
+            SgParamValue::Scalar(_) => SgParamType::Scalar,
+            SgParamValue::Int(_) => SgParamType::Int,
+            SgParamValue::Bool(_) => SgParamType::Bool,
+            SgParamValue::Vec2(_) => SgParamType::Vec2,
+            SgParamValue::Vec3(_) => SgParamType::Vec3,
+            SgParamValue::Color(_) => SgParamType::Color,
+            SgParamValue::Texture(_) => SgParamType::Texture,
+        }
+    }
+
+    /// Нулевое значение того же типа — для [`ShaderGraph::structure_key`]:
+    /// значения не структурны, их смена не перекомпилирует вариант.
+    pub fn zeroed(&self) -> Self {
+        match self {
+            SgParamValue::Scalar(_) => SgParamValue::Scalar(0.0),
+            SgParamValue::Int(_) => SgParamValue::Int(SgInt(0)),
+            SgParamValue::Bool(_) => SgParamValue::Bool(false),
+            SgParamValue::Vec2(_) => SgParamValue::Vec2([0.0; 2]),
+            SgParamValue::Vec3(_) => SgParamValue::Vec3([0.0; 3]),
+            SgParamValue::Color(_) => SgParamValue::Color([0.0; 4]),
+            SgParamValue::Texture(_) => SgParamValue::Texture(String::new()),
+        }
+    }
+
+    /// Дефолтное значение типа — для создания/конвертации параметра в
+    /// панели (SG22b).
+    pub fn default_of(ty: SgParamType) -> Self {
+        match ty {
+            SgParamType::Scalar => SgParamValue::Scalar(0.5),
+            SgParamType::Int => SgParamValue::Int(SgInt(0)),
+            SgParamType::Bool => SgParamValue::Bool(false),
+            SgParamType::Vec2 => SgParamValue::Vec2([0.0, 0.0]),
+            SgParamType::Vec3 => SgParamValue::Vec3([0.0, 0.0, 0.0]),
+            SgParamType::Color => SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
+            SgParamType::Texture => SgParamValue::Texture(String::new()),
+        }
+    }
+}
+
+/// Параметр графа: имя + значение по умолчанию. Тип — из значения.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgParam {
+    pub name: String,
+    pub default: SgParamValue,
+    /// Статический параметр (SG11b, UE StaticSwitch / Unigine states):
+    /// значение — ЧАСТЬ СТРУКТУРЫ ВАРИАНТА (смена = перекомпиляция, мёртвая
+    /// ветка StaticSwitch не эмитится); в uniform-страницу не попадает.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_static: bool,
+    /// Диапазон слайдера (SG22a, Unity Mode: Slider) для Scalar/Int:
+    /// [min, max]; None — свободный ввод. Чисто редакторское — на кодоген
+    /// и structure_key не влияет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<[f32; 2]>,
+}
+
+/// Константа графа (SG22e): именованная compile-time константа, запечённая
+/// в WGSL шапкой модуля (`const ИМЯ: ty = литерал;`). В отличие от
+/// параметра в uniform-странице не ездит — значение ЧАСТЬ СТРУКТУРЫ
+/// (смена = перекомпиляция варианта). Читается узлом
+/// [`SgNodeKind::NamedConst`]; в свободном графе та же константа приходит
+/// из импорта исходника.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgConst {
+    pub name: String,
+    /// Значение-литерал. Разрешены Scalar/Int/Bool/Vec2/Vec3/Color;
+    /// Texture запрещён (ресурс, не литерал).
+    pub value: SgParamValue,
+}
+
+impl SgConst {
+    /// Типы, доступные в меню добавления константы (SG22e).
+    pub const TYPES: [SgParamType; 6] = [
+        SgParamType::Scalar,
+        SgParamType::Int,
+        SgParamType::Bool,
+        SgParamType::Vec2,
+        SgParamType::Vec3,
+        SgParamType::Color,
+    ];
+
+    pub fn allowed(value: &SgParamValue) -> bool {
+        !matches!(value, SgParamValue::Texture(_))
+    }
+
+    /// WGSL-тип константы: «f32», «i32», «bool», «vec2f», «vec3f», «vec4f».
+    pub fn wgsl_ty(&self) -> &'static str {
+        match self.value {
+            SgParamValue::Scalar(_) => "f32",
+            SgParamValue::Int(_) => "i32",
+            SgParamValue::Bool(_) => "bool",
+            SgParamValue::Vec2(_) => "vec2f",
+            SgParamValue::Vec3(_) => "vec3f",
+            SgParamValue::Color(_) => "vec4f",
+            // Не разрешён (allowed); строка нужна только для ошибок.
+            SgParamValue::Texture(_) => "f32",
+        }
+    }
+
+    /// WGSL-литерал константы.
+    pub fn wgsl_expr(&self) -> String {
+        match &self.value {
+            SgParamValue::Scalar(v) => fmt_f32(*v),
+            SgParamValue::Int(v) => v.0.to_string(),
+            SgParamValue::Bool(b) => b.to_string(),
+            SgParamValue::Vec2(c) => format!("vec2f({}, {})", fmt_f32(c[0]), fmt_f32(c[1])),
+            SgParamValue::Vec3(c) => format!(
+                "vec3f({}, {}, {})",
+                fmt_f32(c[0]),
+                fmt_f32(c[1]),
+                fmt_f32(c[2])
+            ),
+            SgParamValue::Color(c) => format!(
+                "vec4f({}, {}, {}, {})",
+                fmt_f32(c[0]),
+                fmt_f32(c[1]),
+                fmt_f32(c[2]),
+                fmt_f32(c[3])
+            ),
+            SgParamValue::Texture(_) => "0.0".into(),
+        }
+    }
+
+    /// Строка WGSL-объявления: `const ИМЯ: ty = литерал;`
+    pub fn wgsl_decl(&self) -> String {
+        format!(
+            "const {}: {} = {};",
+            self.name,
+            self.wgsl_ty(),
+            self.wgsl_expr()
+        )
+    }
+}
+
+// ─── Функции (SG19): пины и значения портов ──────────────────────────────
+
+/// Пин функции (SG19): имя + WGSL-тип («f32», «vec3f», «i32», «bool»…).
+/// Хранится в нодах FunctionInput/FunctionOutput (.gsf) и в снапшоте пинов
+/// FunctionCall — кодоген доверяет факту из .gsf, снапшот нужен только
+/// для пинов/рёбер/дефолтов точки вызова.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgFnPin {
+    pub name: String,
+    /// WGSL-имя типа.
+    pub ty: String,
+    /// Дефолт (WGSL-выражение) для входа вызова без ребра; у выходных
+    /// пинов пуст.
+    #[serde(default)]
+    pub default: String,
+}
+
+impl SgFnPin {
+    /// Проекция WGSL-типа на порт-тип редактора: int-семейство показывается
+    /// скаляром (точность int-типов проверяет только naga на компиляции).
+    pub fn sg_type(&self) -> SgType {
+        sg_type_of_wgsl(&self.ty)
+    }
+}
+
+// ─── Кастомные параметры (42a): layout кадра и слова буфера ──────────────
+
+/// Тип слова кастомного параметра (42a): f32/i32/u32 — 4 байта в блоке
+/// буфера поверхностей; зеркало `world::ParamKind` (app не виден render'у).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SgCustomKind {
+    F32,
+    I32,
+    U32,
+}
+
+/// Кастомный параметр кадра (42a): имя + тип. Порядок = порядок слов блока
+/// после built-in vec4; единый источник смещений для кодогена нод
+/// «Параметры поверхности/материала» и записи буферов в stage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SgCustomParam {
+    pub name: String,
+    pub kind: SgCustomKind,
+}
+
+/// Наборы кастомных параметров кадра (42a/42b): поверхностный (у каждой
+/// поверхности свои значения) и материальный (общие для материала).
+/// Пустой набор — соответствующая нода даёт ошибку варианта (имя не
+/// резолвится).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SgCustomParams {
+    pub surface: Vec<SgCustomParam>,
+    pub material: Vec<SgCustomParam>,
+}
+
+impl SgCustomParams {
+    /// Набор layout'а: поверхностный или материальный.
+    pub(crate) fn set_of(&self, surface: bool) -> &[SgCustomParam] {
+        if surface {
+            &self.surface
+        } else {
+            &self.material
+        }
+    }
+
+    /// Слово параметра в блоке по имени: built-in vec4 (слова 0..4), далее
+    /// по одному слову на параметр набора. Нет имени — None (ошибку
+    /// варианта даёт кодоген).
+    pub fn word_of(&self, name: &str, surface: bool) -> Option<(u32, SgCustomKind)> {
+        let set = self.set_of(surface);
+        set.iter()
+            .position(|p| p.name == name)
+            .map(|i| (4 + i as u32, set[i].kind))
+    }
+
+    /// Блок на инстанс в строках vec4<u32>: built-in vec4 + параметры,
+    /// хвост — паддинг до кратности 16 байт.
+    pub fn block_rows_of(&self, surface: bool) -> u32 {
+        (4 + self.set_of(surface).len() as u32).div_ceil(4)
+    }
+
+    /// Размер блока в байтах (кратен 16).
+    pub fn block_bytes_of(&self, surface: bool) -> u64 {
+        self.block_rows_of(surface) as u64 * 16
+    }
+
+    /// Упаковка значения в слово блока (зеркало биткастов шейдера):
+    /// f32 — биты, i32/u32 — усечение (Rust-каст сатурацией).
+    pub fn pack_custom_value(kind: SgCustomKind, value: f32) -> u32 {
+        match kind {
+            SgCustomKind::F32 => value.to_bits(),
+            SgCustomKind::I32 => (value as i32) as u32,
+            SgCustomKind::U32 => value as u32,
+        }
+    }
+
+    /// Хэш layout'а (FNV-1a): подмешивается в хэш варианта — смена layout
+    /// перекомпилирует варианты, не трогая ключ их регистрации
+    /// (uid + стат-хэш), чтобы поиск варианта инстансом сходился.
+    pub fn layout_hash(&self) -> u64 {
+        let mut h = 0xcbf29ce484222325u64;
+        for set in [&self.surface, &self.material] {
+            h = h.wrapping_mul(0x100000001b3) ^ set.len() as u64;
+            for p in set {
+                for b in p.name.bytes() {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+                h ^= match p.kind {
+                    SgCustomKind::F32 => 0,
+                    SgCustomKind::I32 => 1,
+                    SgCustomKind::U32 => 2,
+                };
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        h
+    }
+}
+
+// ─── Ресурсы свободного графа (SG20a) ────────────────────────────────────
+
+/// Класс ресурса свободного графа: определяет форму декларации в WGSL и
+/// (SG21a) запись BindGroupLayout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgResourceClass {
+    /// var<uniform>.
+    Uniform,
+    /// var<storage, read>.
+    StorageRead,
+    /// var<storage, read_write>.
+    StorageRw,
+    /// var tex: texture_…<…>.
+    SampledTexture,
+    /// var tex: texture_depth_2d.
+    DepthTexture,
+    /// var tex: texture_storage_2d<f…, write> (SG21d): запись из compute.
+    StorageTexture,
+    /// var s: sampler.
+    Sampler,
+    /// var s: sampler_comparison.
+    ComparisonSampler,
+}
+
+/// Декларация `@group/@binding` свободного графа, снятая с исходника при
+/// импорте. Тип хранится дословной WGSL-строкой («array<PointLight, 32>»,
+/// «texture_2d<f32>») — структуры приходят из `#import`, своих определений
+/// свободный граф не несёт.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgResource {
+    pub name: String,
+    pub class: SgResourceClass,
+    /// Полный WGSL-тип (для буферов — целиком, с массивом).
+    pub ty: String,
+    pub group: u32,
+    pub binding: u32,
+    /// Минимальный размер биндинга буфера в байтах (SG21a), снимается с IR
+    /// при импорте; runtime-sized массив — размер элемента. У текстур и
+    /// сэмплеров 0 (BGL размер не требует).
+    #[serde(default)]
+    pub min_size: u64,
+    /// Значения граф-собственного буфера (SG21d), f32-плоским массивом
+    /// (инспектор редактирует; пусто — нули). У движковых ресурсов пусто.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<f32>,
+}
+
+impl SgResource {
+    /// Строка декларации в шапке модуля.
+    pub fn decl(&self) -> String {
+        let Self {
+            name,
+            class,
+            ty,
+            group,
+            binding,
+            ..
+        } = self;
+        let space = match class {
+            SgResourceClass::Uniform => "var<uniform>",
+            SgResourceClass::StorageRead => "var<storage, read>",
+            SgResourceClass::StorageRw => "var<storage, read_write>",
+            SgResourceClass::SampledTexture
+            | SgResourceClass::DepthTexture
+            | SgResourceClass::StorageTexture
+            | SgResourceClass::Sampler
+            | SgResourceClass::ComparisonSampler => "var",
+        };
+        format!("@group({group}) @binding({binding}) {space} {name}: {ty};")
+    }
+}
+
+/// Порт как значение: статическая таблица ноды либо owned-пин функции
+/// (SG19). Везде, где кодогену/редактору нужен список портов, он получает
+/// именно его — статические таблицы копируются в значения.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SgPortVal {
+    pub name: String,
+    pub ty: SgType,
+    pub default: String,
+}
+
+impl SgPortVal {
+    pub(super) fn from_static(p: &SgPort) -> Self {
+        SgPortVal {
+            name: p.name.to_string(),
+            ty: p.ty,
+            default: p.default.to_string(),
+        }
+    }
+}
+
+/// Вид ноды. Портовые таблицы — [`SgNodeKind::inputs`]/[`SgNodeKind::outputs`].
+/// Clone без Copy: ConstantTexture несёт путь (String).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SgNodeKind {
+    // ── Входы фрагмента ──
+    /// UV меша (in.uv).
+    Uv,
+    /// Мировая позиция (in.world).
+    WorldPos,
+    /// Мировая нормаль (in.normal).
+    Normal,
+    /// Мировой тангент (in.tangent, SG18a): интерполяция вершинного тангента;
+    /// только surface-графы (у glass/decal входа тангента нет).
+    TangentWorld,
+    /// Время сцены в секундах (frame.params.x).
+    Time,
+    /// Базовый альбедо материала (object.albedo.rgb).
+    ObjectAlbedo,
+    /// Шероховатость материала (object.params.x).
+    ObjectRoughness,
+    /// Металличность материала (object.params.y).
+    ObjectMetalness,
+    /// Интенсивность свечения материала (object.params.z).
+    ObjectEmissive,
+
+    // ── Входы vertex-стадии (SG18b) ──
+    /// Позиция вершины (vs_pos): объектное пространство, после скина,
+    /// до model-трансформа и деформации графа.
+    VertexPosition,
+    /// Нормаль вершины (vs_nrm): объектное пространство, после скина.
+    VertexNormal,
+    /// Тангент вершины (vs_tan): объектное пространство, после скина.
+    VertexTangent,
+
+    // ── Текстуры ──
+    /// Сэмпл альбедо-слоя материала (object.info.w). Вход uv по умолчанию —
+    /// UV меша; выходы rgb (vec3, линейный после sRGB-декода) и alpha.
+    SampleTexture,
+    /// Сэмпл с ЯВНЫМ слоем (SG19): второй вход уходит в textureSample
+    /// дословно (i32-выражение) — функции .gsf с параметром-слоем
+    /// (трипланар и т.п.). Дефолт — слой материала.
+    SampleTextureLayer,
+    /// Слой материала как скаляр (SG19): i32(object.info.w + 0.5) —
+    /// аргумент функций, сэмплирующих слой самани.
+    MaterialLayer,
+    /// Текстура по пути ассета (SG7a): при сборке кадра `World::extract`
+    /// переписывает ноду в [`SgNodeKind::BakedTexture`] — слой библиотеки
+    /// становится константой WGSL. Ключ — как у материалов
+    /// («assets/textures/x.png»); нет в библиотеке — белый слой 0.
+    ConstantTexture {
+        path: String,
+    },
+    /// Запечённая текстура (SG7a, внутренняя): результат запекания
+    /// ConstantTexture; в .gsg не пишется, слой — константа в WGSL, поэтому
+    /// входит в хэш графа (смена слоя = перекомпиляция варианта).
+    BakedTexture {
+        layer: u32,
+    },
+    /// Нормал-карта из слоя материала (SG7b): сэмпл + приближённая поправка
+    /// pow(1/2.2) против sRGB-декода массива; выход — tangent-space нормаль
+    /// [-1,1] на порт normal выхода поверхности.
+    SampleNormal,
+    /// Цвет кадра пост-пасса (SG4): сэмпл входного HDR. Вход uv —
+    /// экранные текстурные координаты.
+    SceneColor,
+    /// Линейная view-глубина пост-пасса (SG4): загрузка g_depth + линейзация.
+    SceneDepth,
+    /// Цвет кадра с явным уровнем LOD (SG13d): textureSampleLevel на
+    /// scene_color — циклы фильтров (tent/радиальный блюр) по mipmap'ам.
+    /// Биндинг scene_color есть только в post-шаблоне.
+    SampleTextureLevel,
+    /// Сырая (нелинеаризованная) глубина (SG13d): textureLoad g_depth без
+    /// linear_depth — сравнения порогов (небо = 1.0) и neighbor-clamp'ы.
+    TextureLoad,
+    /// Размер кадра в пикселях (SG13d): vec2f(textureDimensions(scene_color))
+    /// — шаг соседних сэмплов, зерно по пикселям экрана.
+    TextureDimensions,
+
+    // ── Константы (запекаются в WGSL) ──
+    ConstantScalar {
+        value: f32,
+    },
+    ConstantColor {
+        value: [f32; 3],
+    },
+    /// vec2-константа (SG13c): инлайнится vec2f(a, b) — скорость, масштабы,
+    /// UV-сдвиги.
+    ConstantVec2 {
+        value: [f32; 2],
+    },
+    /// Чтение константы графа (SG22e): эмиссия ИМЕНИ — `const` объявлена
+    /// шапкой модуля из [`ShaderGraph::consts`]. Тип — из `ty` узла;
+    /// кодоген сверяет имя с таблицей (незнакомое — ошибка, не паника).
+    /// Как Constant*: виртуальный один выход, инлайнится в позицию
+    /// выражения.
+    NamedConst {
+        name: String,
+        ty: SgParamType,
+    },
+
+    // ── Арифметика (все входы одного типа либо скаляр — сплат) ──
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Min,
+    Max,
+    Power,
+
+    // ── Функции (доминирующий тип = самый широкий вход) ──
+    /// linear interpolate: a, b, t.
+    Lerp,
+    /// hermite: edge0, edge1, x.
+    SmoothStep,
+    /// remap: x, in_min, in_max, out_min, out_max.
+    Remap,
+
+    // ── Математика SG13a: ядро встроенных функций ──
+    /// clamp(x, min, max).
+    Clamp,
+    /// sqrt(x).
+    Sqrt,
+    /// exp(x) = eˣ.
+    Exp,
+    /// exp2(x) = 2ˣ.
+    Exp2,
+    /// log(x) — натуральный.
+    Log,
+    /// log2(x).
+    Log2,
+    /// inverseSqrt(x) = 1/√x.
+    InverseSqrt,
+    /// sign(x): −1/0/+1.
+    Sign,
+    /// ceil(x).
+    Ceil,
+    /// round(x) — к ближайшему.
+    Round,
+    /// trunc(x) — целая часть.
+    Trunc,
+    /// GLSL-mod: a − b·floor(a/b). Не WGSL `%` (тот trunc-базный, у
+    /// отрицательных знак делителя — эффекты переносятся с GLSL-семантикой).
+    Mod,
+    /// atan(x).
+    Atan,
+    /// atan2(y, x) — угол точки (x, y).
+    Atan2,
+    /// asin(x).
+    Asin,
+    /// acos(x).
+    Acos,
+    /// Расстояние между точками: distance(a, b) → скаляр (как Dot/Length).
+    Distance,
+
+    // ── Производные и удобство (SG13f) ──
+    /// dpdx(x) — производная по экранному X (валидно во фрагменте;
+    /// uniform control flow — как в эпилоге TBN).
+    Dpdx,
+    /// dpdy(x) — производная по экранному Y.
+    Dpdy,
+    /// fwidth(x) = |dpdx| + |dpdy| — ширина пикселя в единицах значения.
+    Fwidth,
+    /// Яркость по Rec.709: dot(c, vec3(0.2126, 0.7152, 0.0722)) → скаляр.
+    Luminance,
+
+    // ── Логика SG13b: сравнения, select, булевы операции ──
+    /// Сравнение a и b (та же ширина либо скаляр-сплат): выход — bool той же
+    /// ширины, что доминирующий тип входов.
+    Compare {
+        op: SgCmp,
+    },
+    /// select(a, b, cond): cond — bool (скаляр или вектор ширины выхода);
+    /// a/b — float одной ширины (скаляры сплатятся).
+    Select,
+    /// Логическое И (bool-входы одной ширины, скаляр-сплат).
+    And,
+    /// Логическое ИЛИ.
+    Or,
+    /// Логическое НЕ.
+    Not,
+    /// any(x): хоть одна компонента true — вход строго bool-ВЕКТОР
+    /// (any на скаляре в WGSL не существует); выход — скалярный bool.
+    Any,
+    /// all(x): все компоненты true.
+    All,
+
+    // ── Унарные (тип = тип входа, любой) ──
+    OneMinus,
+    Saturate,
+    Abs,
+    Fract,
+    Floor,
+    Sin,
+    // SG10a: расширение математики.
+    Cos,
+    Tan,
+    /// Нормализация вектора (полиморфная).
+    Normalize,
+    /// Длина вектора → скаляр.
+    Length,
+    /// Шаг: 0 если x < edge, иначе 1.
+    Step,
+    /// Скалярное произведение → скаляр.
+    Dot,
+    /// Векторное произведение (строго vec3).
+    Cross,
+    /// Отражение падающего вектора a относительно направления b.
+    Reflect,
+    /// Шлик: f0 + (1−f0)·(1−cosθ)^5.
+    Fresnel,
+    /// Нормаль из касательного пространства в мир (SG10b): cotangent-фрейм
+    /// по производным мировой позиции и UV — только в surface-шаблоне
+    /// (нужны in.world/in.uv; в glass/post даст ошибку валидации).
+    TangentNormalToWorld,
+    /// Статический переключатель (SG11b): значение статического параметра
+    /// выбирает вход на этапе кодогена — мёртвая ветка не эмитится. Значение
+    /// входит в structure_key варианта: смена = честная перекомпиляция.
+    StaticSwitch {
+        name: String,
+    },
+
+    // ── Освещение (SG12, surface-шаблон) ──
+    /// Направление НА солнце (frame.sun_dir.xyz, нормализовано).
+    SunDirection,
+    /// Радианс солнца: цвет × интенсивность (frame.sun_color.rgb · w).
+    SunColor,
+    /// Цвет небесной полусферы ambient (frame.ambient_sky.rgb).
+    AmbientSky,
+    /// Цвет земной полусферы ambient (frame.ambient_ground.rgb).
+    AmbientGround,
+    /// Позиция камеры (frame.camera_pos.xyz).
+    CameraPos,
+    /// Тангенс половины вертикального FOV (frame.fog.z) — реконструкции
+    /// и перевод пикселя в метры (GTAO, SG15d).
+    FovTan,
+    /// Аспект кадра (frame.misc.z).
+    CameraAspect,
+    /// Линеаризация сырой глубины — linear_depth() (SG15d, compute-ноды
+    /// загружают глубину по пикселю без линеаризации).
+    LinearDepth,
+    /// Число точечных огней кадра (frame.params.w) — счётчик для узла Loop.
+    NumPointLights,
+    /// Точечный огонь по индексу (тело Loop): выходы pos (vec3), radius,
+    /// color (vec3). Динамическая индексация uniform-массива — как в
+    /// light.wgsl; биндинг уже в bgl_frame (b1), в glass/post не объявлен.
+    PointLightByIndex,
+    /// Теневая аттенюация по теневому атласу (SG12c): один тап, жёсткая
+    /// тень (сглаженное shadow_vis в gbuffer-фазе ещё не существует).
+    ShadowAtten,
+
+    // ── Хелперы движка (SG13e): вызовы готовых функций common.wgsl ──
+    /// Мировая позиция пикселя по экранному uv и глубине — world_pos()
+    /// (реконструкция через inv_view_proj; типовой кейс — пост-графы).
+    WorldFromDepth,
+    /// View-позиция пикселя по uv и глубине — view_pos().
+    ViewFromDepth,
+    /// Проекция view-точки в экранные uv — project_to_uv() (SSR/SSAO-марши).
+    ProjectToUv,
+    /// Затухание сэмплов к краям экрана — edge_fade(uv, k): против швов
+    /// промахов за кадром.
+    EdgeFade,
+    /// hash12 Дэйва Хоскинса — стабильный float-хэш (зерно, дизеринг,
+    /// вращение сэмплов SSAO).
+    Hash12,
+    /// Процедурное небо — sky_radiance(dir, sun_scale): градиент + диск
+    /// солнца (фолбэк SSR/GI, скайбоксы).
+    SkyRadiance,
+    /// Октаэдральная нормаль [0,1]² → vec3 — oct_decode().
+    OctDecode,
+    /// Октаэдральная нормаль сразу в мир — oct_normal_world().
+    OctNormalWorld,
+    /// Квадратичное затухание точечного огня внутри радиуса —
+    /// point_light_falloff(dist, radius).
+    PointLightFalloff,
+    /// Френель Шлика с векторным f0 — fresnel_schlick(cos_theta, f0).
+    FresnelSchlickVec,
+    /// ACES-тонмап (Stephen Hill fit) — tonemap_aces(): та же кривая, что
+    /// у композита (SG13e).
+    AcesTonemap,
+    /// Грейд пост-стека — apply_grade(): saturation/contrast/temperature из
+    /// post.grade (единые с композитом).
+    Grade,
+    /// Виньетка пост-стека — apply_vignette(color, uv): параметры
+    /// post.vignette (единые с композитом).
+    Vignette,
+
+    // ── Compute (SG15b): чтения фиксированных биндингов compute-шаблона ──
+    /// Пиксель вызова: vec2f(gid.xy).
+    PixelCoord,
+    /// Сырая глубина по пикселю: textureLoad(g_depth, vec2i(pix), 0).
+    DepthLoad,
+    /// GBuffer1 по пикселю: выходы — нормаль (view, vec3) и шероховатость.
+    Gbuffer1Load,
+    /// Пирамида глубин по пикселю и уровню мипа (сырое значение).
+    PyramidLoad,
+    /// Число уровней пирамиды глубин.
+    TextureLevels,
+    /// Вход цепочки стека compute-графов: textureLoad(chain_in, …) → vec4.
+    ChainLoad,
+
+    // ── Циклы (SG12) ──
+    /// Цикл-свёртка (аналог Unigine Loop): count итераций, аккумулятор
+    /// стартует с init, каждый проход выполняет тело (подграф, подключённый
+    /// к порту body — он может читать выход index) и сворачивает через fold.
+    /// Единственный много-стейтментный узел кодогена: эмитится как
+    /// `var acc; for …` + let'ы тела внутри (см. Codegen::loop_lines).
+    Loop {
+        /// Операция свёртки (по умолчанию — сумма).
+        #[serde(default)]
+        fold: SgFold,
+    },
+
+    // ── Сборка/разбор векторов ──
+    /// vec2 → два скаляра x, y (компоненты UV).
+    SplitVec2,
+    /// vec3 → три скаляра x, y, z.
+    SplitVec3,
+    /// vec4 → четыре скаляра x, y, z, w (SG13c).
+    SplitVec4,
+    /// Три скаляра → vec3.
+    CombineVec3,
+    /// Два скаляра → vec2 (SG13c).
+    CombineVec2,
+    /// Четыре скаляра → vec4 (SG13c).
+    CombineVec4,
+    /// Свизл (SG13c): произвольная маска компонент («zyx», «xy», «xyx» —
+    /// hash12 требует именно повторные маски). Вход vec2/3/4, выход —
+    /// ширина маски; валидация маски — на кодогене ([`SgError::BadSwizzle`]).
+    Swizzle {
+        mask: String,
+    },
+
+    // ── Параметры графа (SG8) ──
+    /// Скалярный параметр: чтение из uniform-страницы кадра
+    /// (sg_params.data[i].x); значение в структуру варианта не входит —
+    /// смена дефолта/оверрайда не перекомпилирует.
+    ParamScalar {
+        name: String,
+    },
+    /// Цветовой параметр (выход rgb из vec4-страницы).
+    ParamColor {
+        name: String,
+    },
+    /// Текстурный параметр: extract резолвит путь в слой библиотеки
+    /// (динамический индекс сэмпла — смена текстуры без перекомпиляции).
+    ParamTexture {
+        name: String,
+    },
+    /// Целый параметр (SG22a): читается как f32 из страницы (значения
+    /// < 2²⁴ точны); «целость» — редакторская (шаг 1, целый бейдж).
+    ParamInt {
+        name: String,
+    },
+    /// Флаг (SG22a): выход bool — `.x > 0.5` из страницы.
+    ParamBool {
+        name: String,
+    },
+    /// vec2-параметр (SG22a): выход `.xy` строки страницы.
+    ParamVec2 {
+        name: String,
+    },
+    /// vec3-параметр (SG22a): выход `.xyz` строки страницы.
+    ParamVec3 {
+        name: String,
+    },
+
+    // ── Выход (ровно одна нода на граф, класс по kind графа) ──
+    SurfaceOutput,
+    /// Цвет стекла (SG3): tint умножается на смесь преломления/отражения.
+    GlassOutput,
+    /// Цвет кадра после эффекта (SG4).
+    PostOutput,
+    /// Результат compute-графа (SG15): vec4 пишется в chain_out по gid.
+    ComputeOutput,
+    /// Выход vertex-стадии (SG18b, master stack как в Unity): пины —
+    /// смещения позиции/нормали/тангента в объектном пространстве.
+    /// Ровно одна нода при наличии, только surface-графы.
+    VertexOutput,
+
+    // ── Функции (SG19, .gsf) ──
+    /// Аргумент функции: только в .gsf-графах. Выход — значение параметра
+    /// эмиттированной `fn sg_fn_*` (голый идентификатор в теле).
+    FunctionInput {
+        /// Имя аргумента = идентификатор WGSL (валидация на кодогене).
+        name: String,
+        /// WGSL-тип аргумента («f32», «vec3f», «i32»…).
+        ty: String,
+        /// Дефолт точки вызова (WGSL-выражение): пин вызова без ребра.
+        #[serde(default)]
+        default: String,
+    },
+    /// Выход функции: только в .gsf-графах, ровно одна нода. Входы —
+    /// возвращаемые пины (их порядок = порядок полей return-структуры).
+    FunctionOutput {
+        outputs: Vec<SgFnPin>,
+    },
+    /// Вызов функции-графа (.gsf) из surface-графа: только фрагментная
+    /// стадия, только surface-корни. `args`/`rets` — снапшот сигнатуры
+    /// на момент связывания (правка .gsf обновляет снапшоты при загрузке).
+    FunctionCall {
+        /// Имя функции (для отображения и имени `fn sg_fn_*`).
+        name: String,
+        /// uid ассета .gsf (0 — резолв только по пути).
+        #[serde(default)]
+        uid: u64,
+        /// Относительный путь к .gsf (как в GesRef .gsm).
+        path: String,
+        #[serde(default)]
+        args: Vec<SgFnPin>,
+        #[serde(default)]
+        rets: Vec<SgFnPin>,
+    },
+
+    // ── Кастомные параметры (42a) ──
+    /// Параметры поверхности: built-in идентификаторы снапшота (object_id,
+    /// surface_index, instance, material_slot) + по выходу-скаляру на каждый
+    /// параметр layout'а проекта («Мир → Кастомные параметры»). Читает
+    /// storage-буфер блоков по obj (flat-индекс инстанса из vs); только
+    /// surface-графы, только фрагмент. `params` — снапшот layout'а на момент
+    /// создания ноды (пины/подписи редактора); смещения кодоген резолвит по
+    /// живому layout'у кадра — устаревшее имя даёт ошибку варианта.
+    SurfaceParameters {
+        /// Снапшот поверхностного набора: имя + WGSL-тип («f32»/«i32»/«u32»).
+        #[serde(default)]
+        params: Vec<SgFnPin>,
+    },
+
+    // ── Кастомные параметры (42b) ──
+    /// Параметры материала: те же built-in идентификаторы снапшота и чтение
+    /// буфера блоков по obj, но слова параметров — материальный набор
+    /// layout'а (общие для всех поверхностей материала). `params` — снапшот
+    /// на момент создания ноды; смещения — по живому layout'у, как у
+    /// «Параметров поверхности».
+    MaterialParameters {
+        /// Снапшот материального набора: имя + WGSL-тип.
+        #[serde(default)]
+        params: Vec<SgFnPin>,
+    },
+
+    // ── Свободные графы (SG20a) ──
+    /// Поле входа entry-функции свободного графа («in.uv» свободного
+    /// .wgsl). `name` — путь поля без корня «in.» («uv», «pos»);
+    /// корень всегда называется «in» — кодоген экспорта нормализует имя
+    /// параметра.
+    FreeIn {
+        name: String,
+        /// WGSL-тип поля.
+        ty: String,
+    },
+    /// Глобальный ресурс свободного графа или его статический путь
+    /// («frame», «frame.camera_pos»): поле структуры/компонента вектора —
+    /// статический AccessIndex; динамическая индексация массивов —
+    /// отдельные ноды (SG20d).
+    FreeGlobal {
+        /// Дословный путь от имени ресурса.
+        path: String,
+        /// WGSL-тип значения.
+        ty: String,
+    },
+    /// Выход свободного графа: ровно одна нода, входы — возвращаемые
+    /// значения по порядку @location.
+    FreeOutput {
+        outputs: Vec<SgFnPin>,
+    },
+
+    // ── Свободные графы (SG20c) ──
+    /// Приведение скаляра: `i32(x)`, `u32(x)`, `f32(x)` — целые значения
+    /// текут через скалярные порты (точность типов проверяет naga).
+    /// Биткасты (convert=None) не выражаются.
+    Cast {
+        /// WGSL-имя целевого скалярного типа («i32», «u32», «f32»).
+        ty: String,
+    },
+
+    // ── Свободные графы (SG20d) ──
+    /// Вызов именованной WGSL-функции: textureSampleLevel/textureLoad/
+    /// textureDimensions и движковые хелперы (point_shadow_factor…).
+    /// Порты a0..a{args-1} — скаляры в редакторе; реальные типы проверяет
+    /// naga на компиляции.
+    FreeCall {
+        /// Имя функции (дословно в WGSL).
+        name: String,
+        /// Число аргументов (= число портов).
+        args: u32,
+    },
+    /// Цепочка доступов с динамическими индексами: «point_lights[{0}].
+    /// pos_radius» — статические члены запечены в путь, каждый индекс —
+    /// порт i0..iN (ребро). Только для свободных графов.
+    FreeAccess {
+        /// Путь с дырками {0},{1}… под индексы.
+        path: String,
+    },
+    /// Запись свободного compute-графа (SG21d): «data[{0}] = v» или
+    /// «textureStore(цель, {0}, v)». Порты i0..iN — дырки пути (у текстуры
+    /// i0 — координата), последний порт v — значение.
+    FreeStore {
+        /// Путь цели записи; у текстуры — имя ресурса целиком.
+        path: String,
+        /// true — textureStore (i0 = координата), false — присваивание.
+        texture: bool,
+    },
+}
+
+/// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
+/// (когда ребро не подключено). Контекст выражений — тело fs_gbuffer:
+/// доступны `in` (VsOutGBuffer), `object` (Object), `frame`.
+#[derive(Clone, Copy, Debug)]
+pub struct SgPort {
+    pub name: &'static str,
+    pub ty: SgType,
+    pub default: &'static str,
+}
+
+/// Узел графа: стабильный id (переиспользуется в undo и рёбрах), позиция
+/// для редактора и вид.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SgNode {
+    pub id: u64,
+    /// Позиция на канвасе редактора (в единицах графа).
+    pub pos: [f32; 2],
+    #[serde(flatten)]
+    pub kind: SgNodeKind,
+    /// Дефолты входов этой ноды (аналог «Default Value» в UE): имя порта →
+    /// WGSL-выражение, используется когда ребро не подключено. Пусто —
+    /// статический дефолт портовой таблицы ([`SgPort::default`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: BTreeMap<String, String>,
+}
+
+impl SgNode {
+    /// Новый узел без переопределённых дефолтов входов.
+    pub fn new(id: u64, pos: [f32; 2], kind: SgNodeKind) -> Self {
+        SgNode {
+            id,
+            pos,
+            kind,
+            defaults: BTreeMap::new(),
+        }
+    }
+}
+
+/// Ребро: выход (узел, порт) → вход (узел, порт). На вход — не более одного.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SgEdge {
+    pub from_node: u64,
+    pub from_port: u32,
+    pub to_node: u64,
+    pub to_port: u32,
+}
+
+/// Шейдер-граф как ассет .gsg.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShaderGraph {
+    pub version: u32,
+    pub kind: SgKind,
+    #[serde(default)]
+    pub name: String,
+    /// Именованные параметры (SG8): узлы Param* читают их значения из
+    /// uniform-страницы кадра. В структуре варианта — только объявления
+    /// (имена), значения — нет ([`ShaderGraph::structure_key`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<SgParam>,
+    /// Именованные константы (SG22e): запекаются в WGSL шапкой модуля,
+    /// читаются узлами NamedConst. В structure_key НЕ обнуляются —
+    /// значение константы структурно (смена = перекомпиляция).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consts: Vec<SgConst>,
+    #[serde(default)]
+    pub nodes: Vec<SgNode>,
+    #[serde(default)]
+    pub edges: Vec<SgEdge>,
+    // ── Свободные графы (SG20a): пусто у всех остальных классов ──
+    /// Ресурсы (@group/@binding), снятые с исходника; кодоген free_source
+    /// эмитит их шапкой модуля, SG21a строит по ним BGL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<SgResource>,
+    /// Имя entry-функции («fs_deferred_light»).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry: String,
+    /// WGSL-тип единственного структурного параметра entry («VsOut»);
+    /// кодоген экспорта нормализует имя параметра в «in».
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry_param_ty: String,
+    /// WGSL-тип результата entry с location («vec4f»).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry_result_ty: String,
+    /// Модули `#import`, необходимые исходнику (порядок исходника).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<String>,
+    /// Workgroup свободного compute-entry (SG21d); [0,0,0] — фрагментный
+    /// граф (дефолт: старые ассеты целы).
+    #[serde(default, skip_serializing_if = "is_zero_workgroup")]
+    pub entry_workgroup: [u32; 3],
+    /// Builtin-параметры compute-entry (SG21d): «@builtin(global_
+    /// invocation_id) gid: vec3<u32>» по порядку объявления.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_args: Vec<SgEntryArg>,
+    /// Пользовательские структуры исходника (SG21d) — дословные WGSL-
+    /// определения (типы собственных ресурсов). Структуры #import-модулей
+    /// не дублируются (приносит сам импорт).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structs: Vec<String>,
+}
+
+/// Builtin-параметр compute-entry (SG21d).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgEntryArg {
+    /// Дословный WGSL-атрибут («@builtin(global_invocation_id)»).
+    pub attr: String,
+    pub name: String,
+    pub ty: String,
+}
+
+fn is_zero_workgroup(w: &[u32; 3]) -> bool {
+    w[0] == 0 && w[1] == 0 && w[2] == 0
+}
+
+impl ShaderGraph {
+    /// Пустой surface-граф: один выход без подключений — все входы по
+    /// умолчанию, генерирует дефолтную поверхность.
+    pub fn new_surface(name: &str) -> Self {
+        ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: name.to_string(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput)],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+        }
+    }
+
+    /// Каркас под рукописный код (SG16): класс важен, узлов нет — вариант
+    /// компилируется из текста файла целиком, кодоген не вызывается.
+    /// Снапшот-записи raw носят его вместо запечённого графа.
+    pub fn code_shell(kind: SgKind) -> Self {
+        ShaderGraph {
+            version: SG_VERSION,
+            kind,
+            name: String::new(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+        }
+    }
+
+    /// Каноническая запись .gsg (узлы по id, рёбра по назначению) —
+    /// byte-stable диффы в git, как у .ges.
+    pub fn to_gsg_string(&self) -> Result<String, serde_yaml_ng::Error> {
+        let mut g = self.clone();
+        g.canonicalize();
+        serde_yaml_ng::to_string(&g)
+    }
+
+    pub fn from_gsg_str(s: &str) -> Result<Self, serde_yaml_ng::Error> {
+        serde_yaml_ng::from_str(s)
+    }
+
+    /// Канонизация: узлы по возрастанию id, рёбра по (to_node, to_port),
+    /// параметры по имени (индекс строки uniform-страницы — позиция здесь).
+    pub fn canonicalize(&mut self) {
+        self.params.sort_by(|a, b| a.name.cmp(&b.name));
+        self.nodes.sort_by_key(|n| n.id);
+        self.edges
+            .sort_by_key(|e| (e.to_node, e.to_port, e.from_node, e.from_port));
+    }
+
+    /// Структурный ключ варианта (SG8): канонический текст графа, где
+    /// значения дефолтов параметров и констант в uniform-странице (SG17a)
+    /// обнулены. Параметры и буферизованные константы едут в
+    /// uniform-странице кадра — смена значения не перекомпилирует вариант.
+    /// Всё остальное — ноды, рёбра, имена, константы сверх лимита
+    /// [`MAX_SG_CONSTS`] (инлайн-фолбэк) и запечённые слои BakedTexture
+    /// (инлайнятся в WGSL) — структурно.
+    pub fn structure_key(&self) -> String {
+        self.structure_key_with(&BTreeMap::new(), &NoFnSource)
+    }
+
+    /// То же с оверрайдами статических параметров (SG11b): значения статов —
+    /// часть структуры (смена = перекомпиляция варианта), динамика — нули.
+    /// `fns` (SG19): структура всех вызванных функций — тоже часть ключа,
+    /// правка .gsf перекомпилирует потребителей.
+    pub fn structure_key_with(
+        &self,
+        statics: &BTreeMap<String, SgParamValue>,
+        fns: &dyn SgFnSource,
+    ) -> String {
+        let mut out = String::new();
+        self.append_structure_key(statics, fns, &mut BTreeSet::new(), &mut out);
+        out
+    }
+
+    fn append_structure_key(
+        &self,
+        statics: &BTreeMap<String, SgParamValue>,
+        fns: &dyn SgFnSource,
+        visited: &mut BTreeSet<(u64, String)>,
+        out: &mut String,
+    ) {
+        let mut g = self.clone();
+        g.canonicalize();
+        for p in &mut g.params {
+            p.range = None; // слайдер — редакторское, структуру не меняет
+            if p.is_static {
+                if let Some(v) = statics.get(&p.name) {
+                    p.default = v.clone();
+                }
+            } else {
+                p.default = p.default.zeroed();
+            }
+        }
+        // У функций (SG19) и свободных графов (SG20a) страницы нет —
+        // константы всегда литералы, то есть структурны: в ключе не
+        // обнуляются.
+        let slotted: BTreeSet<u64> = if matches!(self.kind, SgKind::Function | SgKind::Free) {
+            BTreeSet::new()
+        } else {
+            self.buffered_consts()
+                .into_iter()
+                .map(|(id, ..)| id)
+                .collect()
+        };
+        for n in &mut g.nodes {
+            if !slotted.contains(&n.id) {
+                continue;
+            }
+            match &mut n.kind {
+                SgNodeKind::ConstantScalar { value } => *value = 0.0,
+                SgNodeKind::ConstantColor { value } => *value = [0.0; 3],
+                SgNodeKind::ConstantVec2 { value } => *value = [0.0; 2],
+                _ => {}
+            }
+        }
+        out.push_str(&serde_yaml_ng::to_string(&g).unwrap_or_default());
+        // Тела вызванных функций (SG19) — рекурсивно, с защитой от циклов
+        // (FnCycle поймает кодоген, ключ должен просто не зависнуть).
+        let calls: Vec<(u64, String)> = g
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::FunctionCall { uid, path, .. } => Some((*uid, path.clone())),
+                _ => None,
+            })
+            .collect();
+        for key in calls {
+            if !visited.insert(key.clone()) {
+                continue;
+            }
+            let Some(fg) = fns.resolve_fn(key.0, &key.1) else {
+                out.push_str(&format!("fn-missing: {}\n", key.1));
+                continue;
+            };
+            fg.append_structure_key(&BTreeMap::new(), fns, visited, out);
+        }
+    }
+
+    /// Узлы-константы в uniform-странице (SG17a): (id, суффикс чтения,
+    /// значения) в порядке слотов — сортировка по id, лимит
+    /// [`MAX_SG_CONSTS`]. Единый источник раскладки для кодогена,
+    /// [`Self::structure_key`] и [`params_page`]: раскладка страницы
+    /// зависит только от графа, не от статов/достижимости.
+    pub fn buffered_consts(&self) -> Vec<(u64, &'static str, [f32; 4])> {
+        let mut consts: Vec<(u64, &'static str, [f32; 4])> = self
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::ConstantScalar { value } => Some((n.id, "x", [*value, 0.0, 0.0, 0.0])),
+                SgNodeKind::ConstantColor { value } => {
+                    Some((n.id, "rgb", [value[0], value[1], value[2], 0.0]))
+                }
+                SgNodeKind::ConstantVec2 { value } => {
+                    Some((n.id, "xy", [value[0], value[1], 0.0, 0.0]))
+                }
+                _ => None,
+            })
+            .collect();
+        consts.sort_by_key(|(id, ..)| *id);
+        consts.truncate(MAX_SG_CONSTS);
+        consts
+    }
+
+    /// Хэш набора статических значений (ключ варианта: одинаковые статы —
+    /// один вариант пайплайнов). Пустой набор — 0 (дефолты и так в
+    /// structure_key).
+    pub fn static_hash_of(statics: &BTreeMap<String, SgParamValue>) -> u64 {
+        Self::static_hash(statics)
+    }
+
+    /// См. [`Self::static_hash_of`].
+    pub fn static_hash(statics: &BTreeMap<String, SgParamValue>) -> u64 {
+        if statics.is_empty() {
+            return 0;
+        }
+        let mut buf = Vec::new();
+        for (k, v) in statics {
+            buf.extend_from_slice(k.as_bytes());
+            buf.push(0);
+            match v {
+                SgParamValue::Scalar(x) => buf.extend_from_slice(&x.to_bits().to_le_bytes()),
+                SgParamValue::Int(x) => buf.extend_from_slice(&x.0.to_le_bytes()),
+                SgParamValue::Bool(b) => buf.push(*b as u8),
+                SgParamValue::Vec2(c) => {
+                    for f in c {
+                        buf.extend_from_slice(&f.to_bits().to_le_bytes());
+                    }
+                }
+                SgParamValue::Vec3(c) => {
+                    for f in c {
+                        buf.extend_from_slice(&f.to_bits().to_le_bytes());
+                    }
+                }
+                SgParamValue::Color(c) => {
+                    for f in c {
+                        buf.extend_from_slice(&f.to_bits().to_le_bytes());
+                    }
+                }
+                SgParamValue::Texture(p) => buf.extend_from_slice(p.as_bytes()),
+            }
+        }
+        crate::hash::fnv1a(&buf)
+    }
+
+    /// Статические значения графа: оверрайды `overrides` поверх дефолтов.
+    pub fn resolve_statics(
+        &self,
+        overrides: &BTreeMap<String, SgParamValue>,
+    ) -> BTreeMap<String, SgParamValue> {
+        let mut out = BTreeMap::new();
+        let mut g = self.clone();
+        g.canonicalize();
+        for p in &g.params {
+            if !p.is_static {
+                continue;
+            }
+            let v = overrides.get(&p.name).unwrap_or(&p.default);
+            out.insert(p.name.clone(), v.clone());
+        }
+        out
+    }
+
+    /// Входящие рёбра: (узел, порт) → источник.
+    pub(super) fn incoming(&self) -> HashMap<(u64, u32), SgEdge> {
+        let mut map = HashMap::new();
+        for e in &self.edges {
+            map.insert((e.to_node, e.to_port), *e);
+        }
+        map
+    }
+
+    /// Стабильный свободный id узла.
+    pub fn free_node_id(&self) -> u64 {
+        self.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1
+    }
+
+    /// Нужна ли декларация sg_params (SG8): узлы-параметры или константы в
+    /// uniform-странице (SG17a).
+    pub fn params_use(&self) -> bool {
+        self.nodes.iter().any(|n| {
+            matches!(
+                n.kind,
+                SgNodeKind::ParamScalar { .. }
+                    | SgNodeKind::ParamInt { .. }
+                    | SgNodeKind::ParamBool { .. }
+                    | SgNodeKind::ParamVec2 { .. }
+                    | SgNodeKind::ParamVec3 { .. }
+                    | SgNodeKind::ParamColor { .. }
+                    | SgNodeKind::ParamTexture { .. }
+                    | SgNodeKind::ConstantScalar { .. }
+                    | SgNodeKind::ConstantColor { .. }
+                    | SgNodeKind::ConstantVec2 { .. }
+            )
+        })
+    }
+}
+
+// ─── Ошибки ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SgError {
+    /// Цикл в графе — кодогенерация невозможна.
+    Cycle { node: u64 },
+    /// Тип входа не согласован с доминирующим типом ноды.
+    TypeMismatch {
+        node: u64,
+        port: String,
+        want: SgType,
+        got: SgType,
+    },
+    /// Ребро ссылается на несуществующий узел или порт.
+    BadEdge { edge: SgEdge },
+    /// Выходных нод не ровно одна.
+    OutputCount { found: usize },
+    /// NaN/бесконечность в константе — YAML их допускает, WGSL нет.
+    BadConstant { node: u64 },
+    /// Узел NamedConst (SG22e) ссылается на имя вне ShaderGraph::consts
+    /// (или константа удалена) — эмиссия невозможна.
+    UnknownConst { node: u64, name: String },
+    /// Секция params некорректна: дубль имени, превышен лимит, NaN-дефолт.
+    BadParams { reason: String },
+    /// Узел-параметр ссылается на неописанное имя или не тот тип.
+    BadParam {
+        node: u64,
+        name: String,
+        reason: String,
+    },
+    /// Узел тела Loop потребляется снаружи цикла (SG12): тело эмитится
+    /// внутри for-блока — внешний читатель видел бы let вне скоупа.
+    LoopBodyLeak { node: u64, loop_node: u64 },
+    /// Выход index цикла прочитан вне тела этого цикла (SG12): индекс
+    /// существует только внутри for-блока.
+    LoopIndexLeak { node: u64, loop_node: u64 },
+    /// Вложенный Loop в теле другого Loop (SG12, не поддерживается в v1).
+    LoopNested { node: u64 },
+    /// Свизл (SG13c): маска не из xyzw / длиннее 4 / компонента за шириной
+    /// входа.
+    BadSwizzle {
+        node: u64,
+        mask: String,
+        reason: String,
+    },
+    /// Нода недоступна в классе графа (SG15): compute-шаблон не биндит
+    /// фрагментные ресурсы (и наоборот), производные в compute запрещены.
+    NodeKindForbidden { node: u64, reason: String },
+    /// Вызов функции (SG19): .gsf не найден по (uid, путь).
+    FnMissing { node: u64, path: String },
+    /// Цикл в цепочке вызовов функций (SG19): функция вызывает сама себя.
+    FnCycle { path: String },
+    /// Функция некорректна (SG19): нет FunctionOutput, параметры внутри
+    /// функции, вызов вне surface-корня и т.п.
+    BadFunction { node: u64, reason: String },
+}
+
+impl fmt::Display for SgError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SgError::Cycle { node } => write!(f, "цикл в графе через узел {node}"),
+            SgError::TypeMismatch {
+                node,
+                port,
+                want,
+                got,
+            } => {
+                write!(
+                    f,
+                    "узел {node}, вход «{port}»: ожидается {want}, приходит {got}"
+                )
+            }
+            SgError::BadEdge { edge } => write!(
+                f,
+                "ребро {:#x}.{} → {:#x}.{} ведёт в никуда",
+                edge.from_node, edge.from_port, edge.to_node, edge.to_port
+            ),
+            SgError::OutputCount { found } => {
+                write!(
+                    f,
+                    "выходных нод (по классу графа) должно быть ровно одна, найдено {found}"
+                )
+            }
+            SgError::BadConstant { node } => {
+                write!(f, "узел {node}: константа NaN/∞ недопустима")
+            }
+            SgError::UnknownConst { node, name } => {
+                write!(
+                    f,
+                    "узел {node}: константы «{name}» нет в графе — добавь её в Blackboard \
+                     или удали ноду"
+                )
+            }
+            SgError::BadParams { reason } => write!(f, "параметры графа: {reason}"),
+            SgError::BadParam { node, name, reason } => {
+                write!(f, "узел {node}: параметр «{name}»: {reason}")
+            }
+            SgError::LoopBodyLeak { node, loop_node } => write!(
+                f,
+                "узел {node} из тела цикла {loop_node} используется снаружи цикла — \
+                 продублируй ноду для внешнего потребителя"
+            ),
+            SgError::LoopIndexLeak { node, loop_node } => write!(
+                f,
+                "узел {node} читает index цикла {loop_node} вне его тела — \
+                 index доступен только нодам тела"
+            ),
+            SgError::LoopNested { node } => {
+                write!(f, "узел {node}: вложенный цикл в теле другого цикла")
+            }
+            SgError::BadSwizzle { node, mask, reason } => {
+                write!(f, "узел {node}: свизл «{mask}»: {reason}")
+            }
+            SgError::NodeKindForbidden { node, reason } => {
+                write!(f, "узел {node}: {reason}")
+            }
+            SgError::FnMissing { node, path } => {
+                write!(f, "узел {node}: функция не найдена: {path}")
+            }
+            SgError::FnCycle { path } => {
+                write!(f, "цикл вызовов функций через {path}")
+            }
+            SgError::BadFunction { node, reason } => {
+                write!(f, "узел {node}: функция: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SgError {}
+
+// ─── Кодогенерация ───────────────────────────────────────────────────────
+
+/// Источник графов-функций (SG19): кодоген резолвит ноду FunctionCall по
+/// (uid, путь) к телу .gsf. Мир реализует по своим картам; импортёр и
+/// тесты — по локальным таблицам. [`NoFnSource`] — «функций нет».
+pub trait SgFnSource {
+    fn resolve_fn(&self, uid: u64, path: &str) -> Option<&ShaderGraph>;
+}
+
+/// Пустой источник: любой вызов даёт [`SgError::FnMissing`].
+pub struct NoFnSource;
+impl SgFnSource for NoFnSource {
+    fn resolve_fn(&self, _uid: u64, _path: &str) -> Option<&ShaderGraph> {
+        None
+    }
+}
+
+/// Карта «(uid, путь) → граф» — реализация [`SgFnSource`] для тестов,
+/// импортёра и панели (владеет графами).
+pub struct FnMap(pub HashMap<(u64, String), ShaderGraph>);
+impl SgFnSource for FnMap {
+    fn resolve_fn(&self, uid: u64, path: &str) -> Option<&ShaderGraph> {
+        self.0.get(&(uid, path.to_string()))
+    }
+}
