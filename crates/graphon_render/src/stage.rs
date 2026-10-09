@@ -164,9 +164,10 @@ pub fn default_stages() -> Vec<Stage> {
 pub const FOG_DENSITY: f32 = 0.004;
 pub const FOG_HEIGHT_FALLOFF: f32 = 0.15;
 
-/// Вес истории TAA (новый кадр × 0.1 + история × 0.9); значения — часть
-/// контракта с шейдерами, менять нельзя.
-const TAA_HISTORY_ALPHA: f32 = 0.1;
+/// Вес истории TAA по умолчанию (новый кадр × 0.1 + история × 0.9) и
+/// значение фото-A/B; рантайм-величина живёт в снапшоте
+/// (RenderSnapshot::taa_history_alpha, ползунок «Сглаживание и денойз»).
+pub const TAA_HISTORY_ALPHA: f32 = 0.1;
 /// Число фаз Гальтона джиттера TAA (Гальтон 2/3, 8 фаз).
 const TAA_JITTER_PHASES: u64 = 8;
 /// Радиус диагностики каскадов (level ≥ 3.5: каскад = матрица камеры).
@@ -289,10 +290,10 @@ fn build_frame_uniform(
     let outlier_on = pt_temporal && pt_denoise;
     let (pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k) = if pt_temporal {
         (
-            PT_TEMPORAL_MAX_FRAMES,
+            snapshot.pt_temporal_max_frames,
             PT_TEMPORAL_DEPTH_THRESHOLD,
             PT_TEMPORAL_VELOCITY_PX,
-            if outlier_on { PT_TEMPORAL_OUTLIER_K } else { 0.0 },
+            if outlier_on { snapshot.pt_outlier_sigmas } else { 0.0 },
         )
     } else {
         (0.0, 0.0, 0.0, 0.0)
@@ -1018,6 +1019,9 @@ impl Renderer {
             glass_enabled: false,
             pt_temporal_enabled: false,
             pt_denoise_enabled: false,
+            taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
+            pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
+            pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
             scene_version: 0,
             selected: Vec::new(),
             editor_grid: None,
@@ -1254,9 +1258,10 @@ impl Renderer {
         let inv_view_proj = view_proj.inverse();
 
         let prev_view_proj = self.prev_view_proj.unwrap_or(view_proj);
-        // Первый кадр / выключенный TAA — alpha=1 (прозрачная история).
+        // Первый кадр / выключенный TAA — alpha=1 (прозрачная история);
+        // иначе — вес истории из снапшота (ползунок редактора).
         let taa_alpha = if snapshot.taa_enabled && self.prev_view_proj.is_some() {
-            TAA_HISTORY_ALPHA
+            snapshot.taa_history_alpha
         } else {
             1.0
         };
@@ -2086,6 +2091,9 @@ mod pt_scene_tests {
             glass_enabled: true,
             pt_temporal_enabled: true,
             pt_denoise_enabled: true,
+            taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
+            pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
+            pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
             scene_version: 0,
             selected: Vec::new(),
             editor_grid: None,

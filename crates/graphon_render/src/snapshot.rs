@@ -335,6 +335,17 @@ pub struct RenderSnapshot {
     /// порядок Unigine «денойз → temporal»). Выключено → identity-копия,
     /// σ-детектор истории при этом тоже гасится (см. build_frame_uniform).
     pub pt_denoise_enabled: bool,
+    /// Вес истории TAA (frame.taa.x): доля нового кадра в смешивании.
+    /// Дефолт TAA_HISTORY_ALPHA; 1.0 — история прозрачна (taa.wgsl
+    /// возвращает текущий кадр без смешивания).
+    pub taa_history_alpha: f32,
+    /// Предел temporal-накопления трассировщика в кадрах
+    /// (frame.pt_temporal.x; дефолт PT_TEMPORAL_MAX_FRAMES).
+    pub pt_temporal_max_frames: f32,
+    /// Сигмы детектора несовместимости истории (frame.pt_temporal.w,
+    /// SVGF-style; дефолт PT_TEMPORAL_OUTLIER_K, 0 — выкл). Активен
+    /// только при включённых temporal-накоплении и денойзе.
+    pub pt_outlier_sigmas: f32,
     /// Счётчик мутаций контента (редактор, этап 3): входит в ключ сброса
     /// PT/GI-накопления — правки сцены не оставляют гостинг.
     pub scene_version: u64,

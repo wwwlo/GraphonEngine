@@ -290,7 +290,6 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
 
     ui.checkbox(&mut world.shadows_enabled, "Тени (N)");
     ui.checkbox(&mut world.paused, "Пауза анимаций (Space)");
-    ui.checkbox(&mut world.pt_temporal_enabled, "Temporal PT (Y)");
     ui.checkbox(&mut world.glass_enabled, "Стекло");
     ui.checkbox(&mut world.ssr_enabled, "SSR");
     ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
@@ -301,6 +300,63 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
     ui.checkbox(&mut session.render_graph_open, "Конвейер (Ctrl+R)");
     ui.checkbox(&mut session.anim_open, WIN_ANIM);
     ui.checkbox(&mut session.behavior_editor_open, WIN_BEHAVIOR);
+    // Сглаживание и денойз: вес истории TAA и фильтры трассировщика.
+    // Без world.touch(): ручки не мутируют контент сцены, сброс
+    // PT-накопителя им не нужен (в отличие от тумана/экспозиции ниже).
+    ui.separator();
+    egui::CollapsingHeader::new("Сглаживание и денойз")
+        .id_salt("smoothing_denoise")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.checkbox(&mut world.taa_enabled, "TAA");
+            let mut alpha = world.taa_history_alpha;
+            let alpha_resp = ui.add_enabled(
+                world.taa_enabled,
+                egui::Slider::new(&mut alpha, 0.02..=1.0).text("Вес истории (1 — выкл)"),
+            );
+            if alpha_resp
+                .on_hover_text(
+                    "Доля нового кадра в смешивании TAA: меньше — глаже, \
+                     но сильнее мыло и шлейфы",
+                )
+                .changed()
+            {
+                world.taa_history_alpha = alpha;
+            }
+            ui.checkbox(&mut world.pt_denoise_enabled, "Денойз трассировщика (R)")
+                .on_hover_text("Пространственный à-trous фильтр свежего сэмпла path tracer'а");
+            ui.checkbox(&mut world.pt_temporal_enabled, "Temporal-накопление (Y)")
+                .on_hover_text(
+                    "Репроекция истории трассировщика вместо сброса при движении камеры",
+                );
+            let mut frames = world.pt_temporal_max_frames;
+            let frames_resp = ui.add_enabled(
+                world.pt_temporal_enabled,
+                egui::Slider::new(&mut frames, 1.0..=1000.0)
+                    .logarithmic(true)
+                    .text("Кадры накопления"),
+            );
+            if frames_resp
+                .on_hover_text("Предел временного накопления path tracer'а в кадрах")
+                .changed()
+            {
+                world.pt_temporal_max_frames = frames;
+            }
+            let mut sigmas = world.pt_outlier_sigmas;
+            let sigmas_resp = ui.add_enabled(
+                world.pt_temporal_enabled && world.pt_denoise_enabled,
+                egui::Slider::new(&mut sigmas, 0.0..=8.0).text("Сигмы детектора истории"),
+            );
+            if sigmas_resp
+                .on_hover_text(
+                    "Порог отбраковки несовместимой истории (SVGF-style); \
+                     0 — выкл; активен только с денойзом",
+                )
+                .changed()
+            {
+                world.pt_outlier_sigmas = sigmas;
+            }
+        });
     // Физика (этап 22): гравитация Play — правки напрямую
     // + touch (как огни, этап 6); тела считаются в Play.
     ui.separator();

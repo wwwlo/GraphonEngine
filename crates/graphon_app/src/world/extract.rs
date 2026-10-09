@@ -483,6 +483,9 @@ impl World {
             glass_enabled: self.glass_enabled,
             pt_temporal_enabled: self.pt_temporal_enabled,
             pt_denoise_enabled: self.pt_denoise_enabled,
+            taa_history_alpha: self.taa_history_alpha,
+            pt_temporal_max_frames: self.pt_temporal_max_frames,
+            pt_outlier_sigmas: self.pt_outlier_sigmas,
             // Редактор (этап 3): версия сцены — в ключ сброса PT/GI,
             // выделение подставляет App (живёт в EditorUi).
             scene_version: self.scene_version,

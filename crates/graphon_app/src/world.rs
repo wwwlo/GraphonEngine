@@ -931,6 +931,16 @@ pub struct World {
     /// Пространственный денойз свежего сэмпла трассировщика (à-trous,
     /// порядок Unigine «денойз → temporal»), KeyR. Default — вкл.
     pub pt_denoise_enabled: bool,
+    /// Вес истории TAA: доля нового кадра в смешивании (дефолт
+    /// TAA_HISTORY_ALPHA; 1.0 — без истории). Ползунок «Сглаживание
+    /// и денойз» главного окна.
+    pub taa_history_alpha: f32,
+    /// Предел temporal-накопления трассировщика в кадрах (дефолт
+    /// PT_TEMPORAL_MAX_FRAMES).
+    pub pt_temporal_max_frames: f32,
+    /// Сигмы детектора несовместимости истории SVGF-style (0 — выкл;
+    /// активен только с денойзом). Дефолт PT_TEMPORAL_OUTLIER_K.
+    pub pt_outlier_sigmas: f32,
     /// Аномальные пятна (deferred-декали) — узлы иерархии (39).
     pub decals: Vec<DecalNode>,
     /// Живые инстансы префабов (этап 14b).
