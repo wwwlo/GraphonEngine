@@ -569,6 +569,133 @@ fn retarget_open_editors(session: &mut EditorSession, old_rel: &str, new_rel: &s
     if session.behavior_editing.as_deref() == Some(old_rel) {
         session.behavior_editing = Some(new_rel.to_string());
     }
+    // SG17c-хвост: панель инстанса — сам открытый .gsm и ссылка на родителя.
+    let p = &mut session.shader_panel;
+    let dir_old = format!("{old_rel}/");
+    let dir_new = format!("{new_rel}/");
+    let remap = |s: &str| -> Option<String> {
+        if s == old_rel {
+            Some(new_rel.to_string())
+        } else if s.starts_with(&dir_old) {
+            Some(format!("{dir_new}{}", &s[dir_old.len()..]))
+        } else {
+            None
+        }
+    };
+    if let Some(nu) = remap(p.instance_loaded.as_deref().unwrap_or("")) {
+        p.instance_loaded = Some(nu);
+    }
+    if let Some(nu) = remap(p.loaded.as_deref().unwrap_or("")) {
+        p.loaded = Some(nu);
+    }
+    // Рабочая копия: родитель переехал — путь в ней тоже.
+    if let Some(inst) = p.instance.as_mut() {
+        if let Some(nu) = remap(&inst.parent.path) {
+            inst.parent.path = nu;
+        }
+    }
+}
+
+/// SG17c-хвост: перезаписать parent.path в .gsm-файлах, ссылающихся на
+/// перенесённый/переименованный .gsg (точное совпадение или префикс папки).
+/// Резолв по uid пережил бы переезд (uid в .meta стабилен), но «Открыть
+/// граф», отображение и загрузка по пути должны указывать на новое место.
+fn retarget_instance_parents(
+    world: &mut World,
+    session: &mut EditorSession,
+    old_rel: &str,
+    new_rel: &str,
+    is_dir: bool,
+) {
+    retarget_instance_parents_in(Path::new(ROOT), world, session, old_rel, new_rel, is_dir);
+}
+
+/// Ядро ретаргета с явным корнем (тесты гоняют его во временном каталоге).
+pub(crate) fn retarget_instance_parents_in(
+    root: &Path,
+    world: &mut World,
+    session: &mut EditorSession,
+    old_rel: &str,
+    new_rel: &str,
+    is_dir: bool,
+) {
+    if !(old_rel.ends_with(".gsg") || is_dir) {
+        return; // ретаргетят только родители-графы
+    }
+    if session.refs_dirty {
+        session.refs = crate::refs_index::RefsIndex::build(root);
+        session.refs_dirty = false;
+    }
+    // Кандидаты-родители: сам файл и (для папки) все .gsg под новым
+    // префиксом, промэпленные назад в старые rel для запроса индекса.
+    let mut old_parents: Vec<String> = vec![old_rel.to_string()];
+    if is_dir {
+        let dir_old = format!("{old_rel}/");
+        let dir_new = format!("{new_rel}/");
+        let mut stack = vec![root.join(&new_rel).to_string_lossy().into_owned()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p.to_string_lossy().into_owned());
+                } else if p.extension().is_some_and(|x| x == "gsg") {
+                    let nu = p
+                        .strip_prefix(root)
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let ou = format!("{dir_old}{}", &nu[dir_new.len()..]);
+                    old_parents.push(ou);
+                }
+            }
+        }
+    }
+    let mut users: Vec<String> = Vec::new();
+    for op in &old_parents {
+        users.extend(session.refs.users_of(op).iter().cloned());
+    }
+    users.sort();
+    users.dedup();
+    let dir_old = format!("{old_rel}/");
+    let dir_new = format!("{new_rel}/");
+    for user in users {
+        if !user.ends_with(".gsm") {
+            continue;
+        }
+        let path = root.join(&user);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut inst) =
+            crate::material_instance::MaterialInstance::from_gsm_str(&text)
+        else {
+            continue;
+        };
+        inst.parent.path = if inst.parent.path == old_rel {
+            new_rel.to_string()
+        } else if let Some(tail) = inst.parent.path.strip_prefix(&dir_old) {
+            format!("{dir_new}{tail}")
+        } else {
+            continue;
+        };
+        let Ok(after) = inst.to_gsm_string() else {
+            continue;
+        };
+        if after == text {
+            continue;
+        }
+        if let Err(e) = std::fs::write(&path, &after) {
+            log::warn!("ретаргет {user}: {e}");
+            continue;
+        }
+        // Мир: перезагрузка (uid тот же, кэши резолва сбросятся).
+        if let Err(e) = world.load_material_instance(&user) {
+            log::warn!("ретаргет {user}: {e}");
+        }
+        log::info!("ретаргет {user}: родитель → {}", inst.parent.path);
+    }
 }
 
 /// Реакция на дисковое изменение переноса/переименования: свежий реестр
@@ -592,6 +719,7 @@ fn move_asset(world: &mut World, session: &mut EditorSession, old_rel: &str, des
                 .replace_asset_rel(old_rel, &new_rel);
             session.browser.settings.save();
             retarget_open_editors(session, old_rel, &new_rel);
+            retarget_instance_parents(world, session, old_rel, &new_rel, false);
             after_fs_change(world, session, old_rel);
             log::info!("{old_rel} → {new_rel}");
         }
@@ -610,6 +738,7 @@ fn rename_asset(world: &mut World, session: &mut EditorSession, old_rel: &str, n
                 .replace_asset_rel(old_rel, &new_rel);
             session.browser.settings.save();
             retarget_open_editors(session, old_rel, &new_rel);
+            retarget_instance_parents(world, session, old_rel, &new_rel, false);
             after_fs_change(world, session, old_rel);
             log::info!("{old_rel} → {new_rel}");
         }
@@ -628,6 +757,7 @@ fn rename_folder(world: &mut World, session: &mut EditorSession, old_rel: &str, 
                 .replace_folder_rel(old_rel, &new_rel);
             session.browser.settings.save();
             retarget_open_editors(session, old_rel, &new_rel);
+            retarget_instance_parents(world, session, old_rel, &new_rel, true);
             after_fs_change(world, session, old_rel);
             log::info!("папка {old_rel} → {new_rel}");
         }
@@ -4463,6 +4593,11 @@ pub(crate) mod sg22i_material_files {
     }
 
     fn with_cwd<T>(root: &Path, f: impl FnOnce() -> T) -> T {
+        // Замок (заявлен выше): параллельные cwd-тесты ловили бы чужой
+        // cwd; отравление не каскадим — упавший тест не ломает соседей.
+        // Вложенных with_cwd нет: каждый тест входит один раз, внешние
+        // _serial на этот замок не берутся (нереентерабельно).
+        let _lock = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::current_dir().unwrap();
         std::env::set_current_dir(root).unwrap();
         let _guard = Cwd(prev);
@@ -4473,7 +4608,6 @@ pub(crate) mod sg22i_material_files {
     /// копии на новый граф (как в UE копия материала независима).
     #[test]
     fn sg22i_duplicate_material_copies_graph() {
-        let _serial = CWD_LOCK.lock().unwrap();
         let root = std::env::temp_dir().join(format!("ge_sg22i_dup_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         // ROOT браузера — «assets» от cwd: макет <temp>/assets/…
@@ -4543,7 +4677,6 @@ pub(crate) mod sg22i_material_files {
     /// в мир; повторный вызов не конфликтует по имени.
     #[test]
     fn sg22i_create_material_pair_in_folder() {
-        let _serial = CWD_LOCK.lock().unwrap();
         let root = std::env::temp_dir().join(format!("ge_sg22i_new_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("assets/materials")).unwrap();
@@ -4572,5 +4705,112 @@ pub(crate) mod sg22i_material_files {
                 .exists());
         });
         let _ = std::fs::remove_dir_all(&root);
+    }
+    /// SG17c-хвост: перенос/переименование родительского .gsg переписывает
+    /// parent.path в ссылающихся .gsm (файл и мир), резолв по uid цел.
+    #[test]
+    fn gsm_parent_retargeted_on_parent_rename() {
+        use std::path::Path;
+        let sandbox = std::env::temp_dir().join(format!(
+            "graphon_sg17_retarget_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(sandbox.join("assets/shader_graphs")).unwrap();
+        with_cwd(&sandbox, || {
+            // Родитель: surface-граф с параметром (как в SG17-инстансах).
+            let mut g = graphon_render::ShaderGraph::new_surface("корень");
+            use graphon_render::shader_graph::SgParamValue;
+            g.params.push(graphon_render::shader_graph::SgParam {
+                name: "tint".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+                range: None,
+            });
+            let parent_rel = "shader_graphs/parent.gsg";
+            std::fs::write(
+                format!("assets/{parent_rel}"),
+                g.to_gsg_string().unwrap(),
+            )
+            .unwrap();
+            let mut world = crate::world::World::new();
+            let root_uid = world
+                .load_shader_graph(parent_rel)
+                .expect("родитель грузится");
+            // Инстанс-потомок.
+            let inst =
+                crate::material_instance::MaterialInstance::new("child", 0, parent_rel);
+            let child_rel = "shader_graphs/child.gsm";
+            std::fs::write(
+                format!("assets/{child_rel}"),
+                inst.to_gsm_string().unwrap(),
+            )
+            .unwrap();
+            let child_uid = world
+                .load_material_instance(child_rel)
+                .expect("инстанс грузится");
+
+            // Переименование родителя на диске + ретаргет (индекс строится
+            // лениво внутри — как в проде после fs-операции). Sidecar .meta
+            // переезжает вместе с файлом — контракт fs_move_rel (14a):
+            // uid родителя переживает переименование.
+            std::fs::rename(
+                format!("assets/{parent_rel}"),
+                format!("assets/shader_graphs/moved.gsg"),
+            )
+            .unwrap();
+            std::fs::rename(
+                format!("assets/{parent_rel}.meta"),
+                format!("assets/shader_graphs/moved.gsg.meta"),
+            )
+            .unwrap();
+            let mut session = crate::editor::test_session();
+            session.refs_dirty = true;
+            // Файл переписан, мир перезагружен, резолв по uid жив.
+            // Свежезаписанные файлы на Windows AV может секунду держать
+            // (чтение ловит os error 5 → перезагрузка инстанса warn-ится и
+            // в мире остаётся старая запись) — блок повторяется: ретаргет
+            // и рескан идемпотентны, перезагрузка доезжает на ретрае.
+            let mut failure = String::new();
+            for attempt in 0..5 {
+                crate::content_browser::retarget_instance_parents_in(
+                    Path::new("assets"),
+                    &mut world,
+                    &mut session,
+                    parent_rel,
+                    "shader_graphs/moved.gsg",
+                    false,
+                );
+                // Реестр — как в проде: after_fs_change ресканит после
+                // ретаргета.
+                world.rescan_assets();
+                let text =
+                    std::fs::read_to_string(format!("assets/{child_rel}")).unwrap();
+                let file_ok = text.contains("shader_graphs/moved.gsg");
+                if file_ok {
+                    // Явная перезагрузка — ретрай того, что в проде делает
+                    // вотчер, если ретаргетова перезагрузка не дошла.
+                    let _ = world.load_material_instance(child_rel);
+                }
+                let path_ok = world
+                    .material_instances
+                    .get(&child_uid)
+                    .is_some_and(|inst| inst.parent.path == "shader_graphs/moved.gsg");
+                let root_ok = world
+                    .resolve_material(child_uid)
+                    .is_some_and(|r| r.root_uid == root_uid);
+                if file_ok && path_ok && root_ok {
+                    failure.clear();
+                    break;
+                }
+                failure = format!(
+                    "попытка {attempt}: file={file_ok} path={path_ok} root_ok={root_ok}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(
+                    25 * (attempt + 1),
+                ));
+            }
+            assert!(failure.is_empty(), "{failure}");
+        });
     }
 }

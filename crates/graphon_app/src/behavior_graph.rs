@@ -5294,9 +5294,15 @@ mod tests {
                 0.0,
                 BgNodeKind::SpawnObject {
                     mesh: "procedural:cube".into(),
-                    // Тесты запускаются из каталога крейта — путь до корня
-                    // ассетов репозитория относительный.
-                    script: Some("../../assets/behaviors/chase.geb".into()),
+                    // Абсолютный путь от манифеста крейта: cwd у процесса
+                    // один, параллельные cwd-тесты уводят относительные пути.
+                    script: Some(
+                        concat!(
+                            env!("CARGO_MANIFEST_DIR"),
+                            "/../../assets/behaviors/chase.geb"
+                        )
+                        .into(),
+                    ),
                     health: Some(25.0),
                     collider: true,
                 },

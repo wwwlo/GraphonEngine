@@ -2287,8 +2287,12 @@ mod tests {
     #[test]
     fn test_play_scene_loads_camera_features() {
         // Реальная демо-сцена: cwd cargo test — каталог крейта, ассеты —
-        // от корня репозитория. chdir процесс-глобальный, но реальные
-        // файлы читает только этот тест — гонок нет.
+        // от корня репозитория. chdir процесс-глобальный и без восстановления:
+        // общий с content_browser/importer замок — чтобы параллельные
+        // cwd-тесты в песочницах не поймали чужой каталог.
+        let _serial = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         std::env::set_current_dir(&root).expect("cwd корня репозитория");
         let assets = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));

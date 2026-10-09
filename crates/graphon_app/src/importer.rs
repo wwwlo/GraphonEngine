@@ -410,8 +410,12 @@ mod tests {
     /// мьютекс: тесты с подменой CWD не могут идти параллельно — CWD у
     /// процесса один.
     fn with_cwd<T>(root: &Path, f: impl FnOnce() -> T) -> T {
-        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Замок ОБЩИЙ с content_browser/shader_graph_panel: локальный
+        // статик сериализовал бы только importer-тесты, а CWD у процесса
+        // один — параллельный cwd-тест соседа читал бы чужую песочницу.
+        let _guard = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         // Возврат CWD через Drop: паника теста не должна оставлять процесс
         // в удалённой песочнице (ломает параллельные CWD-тесты).
         struct Restore(PathBuf);

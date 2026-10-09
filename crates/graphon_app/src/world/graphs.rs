@@ -55,6 +55,32 @@ impl World {
                 log::warn!("стек compute-графов: лимит {MAX_SG_COMPUTE_STACK}, «{key}» отброшен");
                 break;
             }
+            // Инстанс compute-графа (SG17c-хвост): .gsm → корень + мердж
+            // в оверрайды страницы (шаблонные compute-графы читают sg_params).
+            if key.ends_with(".gsm") {
+                match self
+                    .load_material_instance(key)
+                    .ok()
+                    .and_then(|uid| self.resolve_material(uid))
+                {
+                    Some(resolved) if resolved.root_uid != 0 => {
+                        let kind = self.shader_kind_of(resolved.root_uid);
+                        if kind == Some(graphon_render::SgKind::Compute) {
+                            if !self.compute_graph_uids.contains(&resolved.root_uid) {
+                                self.compute_graph_uids.push(resolved.root_uid);
+                                self.compute_sg_params
+                                    .insert(resolved.root_uid, resolved.merged);
+                            } else {
+                                log::warn!("compute-инстанс «{key}»: корень уже в стеке");
+                            }
+                        } else {
+                            log::warn!("compute-инстанс «{key}»: корень — {kind:?}, пропущен");
+                        }
+                    }
+                    _ => log::warn!("compute-инстанс «{key}»: не резолвится"),
+                }
+                continue;
+            }
             let loaded = if key.ends_with(".wgsl") {
                 self.load_shader_code(key)
             } else {
@@ -960,6 +986,34 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.post_graph_uids.clear();
         self.post_sg_params.clear();
         for key in keys {
+            // Инстанс пост-графа (SG17c-хвост): .gsm резолвится до корня,
+            // мердж цепочки едет в оверрайды страницы. Два инстанса одного
+            // корня в цепочке конфликтуют (карта по корню) — первый с
+            // оверрайдами выигрывает, дубликат корня не пушится.
+            if key.ends_with(".gsm") {
+                match self
+                    .load_material_instance(key)
+                    .ok()
+                    .and_then(|uid| self.resolve_material(uid))
+                {
+                    Some(resolved) if resolved.root_uid != 0 => {
+                        let kind = self.shader_kind_of(resolved.root_uid);
+                        if kind == Some(graphon_render::SgKind::Post) {
+                            if !self.post_graph_uids.contains(&resolved.root_uid) {
+                                self.post_graph_uids.push(resolved.root_uid);
+                                self.post_sg_params
+                                    .insert(resolved.root_uid, resolved.merged);
+                            } else {
+                                log::warn!("пост-инстанс «{key}»: корень уже в цепочке");
+                            }
+                        } else {
+                            log::warn!("пост-инстанс «{key}»: корень — {kind:?}, пропущен");
+                        }
+                    }
+                    _ => log::warn!("пост-инстанс «{key}»: не резолвится"),
+                }
+                continue;
+            }
             let loaded = if key.ends_with(".wgsl") {
                 self.load_shader_code(key)
             } else {
@@ -1727,6 +1781,77 @@ mod sg16_tests {
         let (uid, eff) = world.effective_material(root, &BTreeMap::new());
         assert_eq!(uid, root);
         assert!(eff.is_empty());
+    }
+
+    /// SG17c-хвост: .gsm в пост-цепочке и compute-стеке резолвится до
+    /// корня, мердж цепочки едет в оверрайды страницы; чужой класс корня
+    /// пропускается.
+    #[test]
+    fn chains_accept_gsm_instances() {
+        use graphon_render::shader_graph::{SgParam, SgParamValue};
+        let mk_root = |root: &std::path::Path, name: &str, kind: graphon_render::SgKind| {
+            let mut g = graphon_render::ShaderGraph::code_shell(kind);
+            g.name = name.into();
+            g.params.push(SgParam {
+                name: "tint".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+                range: None,
+            });
+            let p = root.join(format!("{name}.gsg"));
+            std::fs::write(&p, g.to_gsg_string().unwrap()).unwrap();
+            p.to_string_lossy().replace('\\', "/")
+        };
+        let root = std::env::temp_dir().join(format!(
+            // Префикс уникален относительно тегов TempInst («chain» занят
+            // тестом material_instances_chain_merge — параллельный прогон
+            // ловил его remove_dir_all в Drop: os error 5/2 на свежих файлах).
+            "graphon_sg17_chainacc_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let post = mk_root(&root, "post_root", graphon_render::SgKind::Post);
+        let compute = mk_root(&root, "compute_root", graphon_render::SgKind::Compute);
+        let surface = mk_root(&root, "surface_root", graphon_render::SgKind::Surface);
+        let write_inst = |name: &str, parent: &str| {
+            let inst = MaterialInstance::new(name, 0, parent);
+            let p = root.join(format!("{name}.gsm"));
+            std::fs::write(&p, inst.to_gsm_string().unwrap()).unwrap();
+            let mut inst = inst;
+            inst.params.insert("tint".into(), SgParamValue::Scalar(0.9));
+            std::fs::write(&p, inst.to_gsm_string().unwrap()).unwrap();
+            p.to_string_lossy().replace('\\', "/")
+        };
+        let post_inst = write_inst("post_inst", &post);
+        let compute_inst = write_inst("compute_inst", &compute);
+        let surface_inst = write_inst("surface_inst", &surface);
+
+        let mut world = empty_world();
+        let post_uid = world.load_shader_graph(&post).unwrap();
+        let compute_uid = world.load_shader_graph(&compute).unwrap();
+
+        world.apply_post_chain(&[post_inst.clone(), surface_inst.clone()]);
+        assert_eq!(world.post_graph_uids, vec![post_uid], "инстанс → корень");
+        assert_eq!(
+            world.post_sg_params.get(&post_uid).and_then(|m| m.get("tint")),
+            Some(&SgParamValue::Scalar(0.9)),
+            "мердж инстанса — в оверрайды страницы"
+        );
+
+        world.apply_compute_stack(&[compute_inst.clone(), surface_inst.clone()]);
+        assert_eq!(world.compute_graph_uids, vec![compute_uid]);
+        assert_eq!(
+            world
+                .compute_sg_params
+                .get(&compute_uid)
+                .and_then(|m| m.get("tint")),
+            Some(&SgParamValue::Scalar(0.9))
+        );
+
+        // Чужой класс корня — пропуск: поверхностный .gsm не попадает никуда.
+        world.apply_post_chain(&[surface_inst]);
+        assert!(world.post_graph_uids.is_empty());
     }
 
     /// SG22d: свип оверрайдов при переименовании/удалении параметра —

@@ -91,6 +91,8 @@ pub struct PanelState {
     /// Открытый подграф (SG10c): snarl показывает его внутренности вместо
     /// основного списка; model() маршрутизирует видимые ноды в запись.
     pub open_subgraph: Option<u64>,
+    /// Показать холст родителя в режиме инстанса (SG17c-хвост, read-only).
+    pub canvas_open: bool,
 }
 
 impl Default for PanelState {
@@ -112,6 +114,7 @@ impl Default for PanelState {
             selected: Vec::new(),
             defaults_edit: None,
             open_subgraph: None,
+            canvas_open: true,
             instance_loaded: None,
             instance: None,
             loaded_mtime: None,
@@ -561,6 +564,13 @@ pub fn save_open_graph(
     previews: &crate::content_browser::PreviewStore,
     world: &mut World,
 ) {
+    // Режим инстанса (SG17c): панель держит РОДИТЕЛЬСКИЙ .gsg — глобальный
+    // Ctrl+S обязан писать .gsm (та же семантика, что у кнопки «Сохранить»),
+    // иначе молча перезаписывался бы родитель.
+    if let Some(rel) = session.shader_panel.instance_loaded.clone() {
+        save_instance(world, session, previews, &rel);
+        return;
+    }
     match session.shader_panel.save(world) {
         Ok(saved) => {
             log::info!("шейдер-граф сохранён: {saved}");
@@ -757,6 +767,9 @@ struct GraphViewer<'a> {
     next_id: u64,
     /// Выделение снarla в id нод (SG10c): «Свернуть в подграф» из меню.
     selected: Vec<u64>,
+    /// Только чтение (SG17c-хвост): холст в режиме инстанса — правки
+    /// (рёбра, меню, спавн) игнорируются, граф правится в своём окне.
+    read_only: bool,
 }
 
 impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
@@ -958,6 +971,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     /// входы полиморфных нод принимают любой тип. Один вход — одно ребро
     /// (прежние вытесняются).
     fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<SgNode>) {
+        if self.read_only {
+            return;
+        }
         let (want, target_poly, target_swizzle) = match snarl.get_node(to.id.node) {
             Some(n) => (
                 n.kind
@@ -995,12 +1011,18 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         self.events.changed = true;
     }
     fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<SgNode>) {
+        if self.read_only {
+            return;
+        }
         snarl.disconnect(from.id, to.id);
         self.events.changed = true;
     }
 
     /// Палитра нод: правый клик по фону, категории.
     fn show_graph_menu(&mut self, pos: egui::Pos2, ui: &mut egui::Ui, snarl: &mut Snarl<SgNode>) {
+        if self.read_only {
+            return;
+        }
         ui.set_min_width(150.0);
         ui.label(egui::RichText::new("Добавить ноду").small());
         let next_id = self.next_id;
@@ -1144,7 +1166,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     }
 
     fn has_node_menu(&mut self, _node: &SgNode) -> bool {
-        true
+        !self.read_only
     }
 
     fn show_node_menu(
@@ -1406,9 +1428,14 @@ fn show_instance_core(
     let Some(inst) = panel.instance.clone() else {
         return None;
     };
-    // Родительский граф в snarl — источник params и WGSL-просмотра.
+    // Родительский граф в snarl — источник params и холста.
     if panel.loaded.as_deref() != Some(inst.parent.path.as_str()) {
         panel.ensure_loaded(&inst.parent.path);
+    }
+    // Холст инстанса — основной список: вход в подграф из прошлого
+    // состояния панели сбрасывается (из read-only записи не выйти).
+    if panel.open_subgraph.is_some() {
+        panel.exit_subgraph();
     }
     let name = inst.name.clone();
     let parent_rel = inst.parent.path.clone();
@@ -1610,9 +1637,25 @@ fn instance_body_ui(
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
         }
+        ui.toggle_value(&mut panel.canvas_open, "Холст")
+            .on_hover_text("Холст родительского графа — только чтение (правки в его окне)");
         ui.toggle_value(&mut panel.wgsl_open, "WGSL");
     });
     ui.separator();
+    // Холст родителя read-only (SG17c-хвост): видеть граф, который
+    // переопределяет инстанс; правки (рёбра/меню/дропы) вьюер игнорирует.
+    // Высота ограничена: snarl занимает доступную ячейку целиком, без
+    // потолка он выталкивает таблицу параметров за клип окна.
+    if panel.canvas_open {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_min_height(300.0);
+            ui.set_max_height(300.0);
+            ui.set_min_width(ui.available_width());
+            let mut ro_changed = false;
+            snarl_ui(ui, world, panel, &mut ro_changed);
+        });
+        ui.separator();
+    }
 
     // Параметры корневого графа + унаследованные значения (корневые
     // дефолты ← цепочка выше родителя; сам инстанс в цепочку не входит).
@@ -1680,7 +1723,9 @@ fn instance_body_ui(
         if let Some((id, w, h)) =
             crate::content_browser::preview_tile_id(ui, world, browser, previews, request)
         {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 96.0), egui::Sense::hover());
+            // Превью в окне инстанса крупнее тайла браузера (SG17c-хвост).
+            let side = 160.0;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
             crate::content_browser::paint_image(ui.painter(), rect, id, w, h);
         }
     }
@@ -2048,6 +2093,9 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             })
             .collect::<Vec<shader_graph::SgFnPin>>()
     };
+    // Холст инстанса (SG17c-хвост) — только чтение: правки графа делаются
+    // в его собственном окне.
+    let read_only = panel.instance_loaded.is_some();
     let mut viewer = GraphViewer {
         events: &mut events,
         kind: panel.kind,
@@ -2057,6 +2105,7 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
         custom_material: snapshot_pins(&world.custom_params.material),
         transform: egui::emath::TSTransform::IDENTITY,
         next_id: panel.next_node_id(),
+        read_only,
         // Выделение прошлого кадра (индексы) → id нод: меню «Свернуть в
         // подграф» работает по выделению (отставание на кадр незаметно).
         selected: panel
@@ -2103,7 +2152,7 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             drag_stage = Some(p.kind.clone());
         }
     }
-    if let Some(stage_kind) = drag_stage {
+    if let Some(stage_kind) = drag_stage.filter(|_| !read_only) {
         let released = ui.input(|i| i.pointer.any_released());
         let pos = ui.input(|i| i.pointer.latest_pos());
         if released {
@@ -2121,7 +2170,7 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             egui::DragAndDrop::clear_payload(ui.ctx());
         }
     }
-    if let Some((is_const, name, ty)) = drag {
+    if let Some((is_const, name, ty)) = drag.filter(|_| !read_only) {
         let released = ui.input(|i| i.pointer.any_released());
         let pos = ui.input(|i| i.pointer.latest_pos());
         if released {
@@ -3089,7 +3138,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     fn sg22j_instance_window_validation_and_preview() {
         let _serial = crate::content_browser::sg22i_material_files::CWD_LOCK
             .lock()
-            .unwrap();
+            .unwrap_or_else(|e| e.into_inner());
         let parent_rel = "shader_graphs/sg22j.gsg";
         let rel = "shader_graphs/sg22j_inst.gsm";
         let mut g = ShaderGraph::new_surface("sg22j");
