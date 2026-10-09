@@ -8,6 +8,14 @@
 
 const CLUSTER_STRIDE: u32 = 17u; // 1 + CLUSTER_LIST_CAP (resources.rs)
 
+// Просвечивание листвы (SG-T2): сила backlight-термина. Маска и цвет
+// берутся из gbuffer2.a × albedo; геометрия — классическая аппроксимация
+// «свет сквозь тонкую пластину»: вклад растёт с (-n·l). БЕЗ теневого
+// фактора: собственная alpha-tested тень кроны иначе гасит просвечивание
+// целиком (листва в атласе — сплошной окклюдер), а цена ошибки мала —
+// лист «просветит» и сквозь ствол.
+const SSS_GAIN: f32 = 6.0;
+
 @group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
 @group(0) @binding(2) var<storage, read> light_clusters: array<u32>;
 
@@ -81,6 +89,10 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
     let rough = clamp(g1.z, 0.045, 1.0);
     let metal = g2.r;
     let f0 = mix(vec3f(0.04), albedo, metal);
+    // Просвечивание (SG-T2): маска SSS из gbuffer2.a — backlight-термин
+    // ниже, в ветках солнца и точечных (shade() тут не годится: его ранний
+    // return при n·l≤0 убивает свет сзади).
+    let trans = g2.a;
 
     let v = normalize(frame.camera_pos.xyz - world);
     let view_dist = -(frame.view * vec4f(world, 1.0)).z;
@@ -141,6 +153,15 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
             // сырым полем марша.
             let sun_shadow = mix(1.0, shadow, frame.shadows.x);
             result += shade(n, l, v, f0, rough, albedo, metal) * radiance * sun_shadow;
+            // Backlight (SG-T2): view-аппроксимация «тонкой пластины»
+            // (GDC 2010, Approximating Translucency) — свет за точкой
+            // относительно зрителя, БЕЗ нормали: карточки листвы экспортёров
+            // сплошь с «нормалью вверх» (под ветер), -dot(n,l) на них ноль.
+            // Без теневого фактора (комментарий у SSS_GAIN) и без if:
+            // trans==0 гасит термин сам (импортер свободных графов не
+            // знает if-накопление).
+            let back = pow(saturate(dot(v, -l)), 2.0);
+            result += albedo * trans * back * radiance * SSS_GAIN;
         }
 
         // Точечные света через кластеры (фаза 3, приём Bevy): пиксель шейдит
@@ -163,8 +184,14 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
                 let l = to_light / dist;
                 // Тени точечных (38d): атлас граней, линейная глубина.
                 let shadow = point_shadow_factor(world, n, pl, point_atlas, point_cmp);
+                // Backlight точечных (SG-T2) слагаемым того же накопления —
+                // импортер свободных графов держит одно += на if; view-формула
+                // та же, что у солнца (нормали листвы «вверх»).
+                let back = pow(saturate(dot(v, -l)), 2.0);
                 result += shade(n, l, v, f0, rough, albedo, metal) * pl.color.rgb
-                    * point_light_falloff(dist, r) * spot_factor(pl, l) * shadow;
+                    * point_light_falloff(dist, r) * spot_factor(pl, l) * shadow
+                    + albedo * trans * back * pl.color.rgb
+                        * point_light_falloff(dist, r) * spot_factor(pl, l) * SSS_GAIN;
             }
         }
 

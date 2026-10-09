@@ -3143,7 +3143,9 @@ pub fn wgsl_to_free_graph(
              let sg_emissive = vec3f(0.0);\n    \
              let sg_normal = vec3f(0.0, 0.0, 1.0);\n    \
              let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;\n    \
-             let sg_shading_model = 0.0;\n";
+             let sg_shading_model = 0.0;\n    \
+             let sg_alpha = 1.0;\n    \
+             let sg_translucency = 0.0;\n";
         let probe = inject_sg_blocks(template, stub, &vblock, "").map_err(reason_of)?;
         crate::shader_graph::validate_wgsl(&probe).map_err(|reason| {
             eprintln!(
@@ -5387,6 +5389,14 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
     }
     if !has("sg_shading_model") {
         block.push_str("    let sg_shading_model = 0.0;\n");
+    }
+    // Срез альфы/просвечивание (листва): опциональные члены контракта с
+    // нейтральными дефолтами (ничего не режется, поверхность непрозрачная).
+    if !has("sg_alpha") {
+        block.push_str("    let sg_alpha = 1.0;\n");
+    }
+    if !has("sg_translucency") {
+        block.push_str("    let sg_translucency = 0.0;\n");
     }
 
     // Инжекция в %SG-блок шаблона. Точное совпадение маркеров: текст

@@ -234,6 +234,9 @@ pub struct SceneMaterial {
     /// ассетом, inline-поля не используются (как назначенный материал
     /// в Unity).
     pub material: Option<String>,
+    /// Порог среза альфы (листва): альфа-канал альбедо-текстуры ниже
+    /// порога отбрасывается. 0 — выключен.
+    pub alpha_cutoff: f32,
     /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
     /// ассета — материал-«инстанс» в духе Unigine .mat / UE MaterialInstance.
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -260,6 +263,7 @@ impl Default for SceneMaterial {
             texture_emissive: None,
             shader: None,
             material: None,
+            alpha_cutoff: 0.0,
             sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
         }
@@ -811,6 +815,9 @@ pub struct GesMaterial {
     /// определяется ассетом.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<GesRef>,
+    /// Порог среза альфы (листва); 0 — выключен, не пишется.
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub alpha_cutoff: f32,
     /// Оверрайды параметров графа (SG9); пустая — не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -1237,6 +1244,7 @@ impl Default for GesMaterial {
             texture_emissive: None,
             shader: None,
             material: None,
+            alpha_cutoff: 0.0,
             sg_params: BTreeMap::new(),
             custom_params: BTreeMap::new(),
         }

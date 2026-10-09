@@ -744,6 +744,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                             world.assets.path_of(mm.shader).map(str::to_string)
                         },
                         material: None,
+                        alpha_cutoff: trim_zero(mm.alpha_cutoff),
                         sg_params,
                         params: sm.map(|s| s.material_params.clone()).unwrap_or_default(),
                     }
@@ -808,6 +809,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                     world.assets.path_of(m.shader).map(str::to_string)
                 },
                 material: None,
+                alpha_cutoff: trim_zero(m.alpha_cutoff),
                 sg_params: o.instance.sg_params.clone(),
                 params: o.instance.material_params.clone(),
             }
@@ -1033,6 +1035,7 @@ impl SceneMaterial {
                 .as_deref()
                 .and_then(|name| textures.id_of(name))
                 .unwrap_or(0),
+            alpha_cutoff: self.alpha_cutoff,
             // Шейдер-граф (SG5): в снимке всегда 0 — uid досматривает
             // сборщик мира (load.rs) и спавн префабов по пути из файла.
             shader: 0,

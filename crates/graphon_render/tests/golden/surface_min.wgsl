@@ -137,8 +137,10 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
     // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
     // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive/sg_normal
-    // и n_view (эпилог TBN, SG7b — shader_graph::SURFACE_EPILOGUE), а с SG12
-    // ещё sg_shading_model (0/1/2 — канал кастомного освещения gbuffer2.b).
+    // и n_view (эпилог TBN, SG7b — shader_graph::SURFACE_EPILOGUE), с SG12
+    // ещё sg_shading_model (0/1/2 — канал кастомного освещения gbuffer2.b),
+    // с SG-T1/T2 — sg_alpha (срез по params3.w) и sg_translucency
+    // (gbuffer2.a). Дефолтное тело ниже определяет всё то же самое.
         // Шейдер-граф «golden»: 3 нод, 2 связей (сгенерировано, не правится руками).
     let sg1_0 = object.albedo.rgb;
     let sg2_0 = frame.params.x;
@@ -148,6 +150,8 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let sg_emissive = sg_albedo * object.params.z;
     let sg_normal = vec3f(0.0, 0.0, 1.0);
     let sg_shading_model = 0.0;
+    let sg_alpha = 1.0;
+    let sg_translucency = 0.0;
     // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.
     let sg_t1 = dpdx(in.world);
     let sg_t2 = dpdy(in.world);
@@ -160,6 +164,13 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
 
 
+    // Срез альфы (листва): ниже порога фрагмент выбрасывается ДО записи
+    // GBuffer — глубина/velocity/GTAO наследуют контур автоматически. После
+    // эпилога: dpdx обязаны быть в uniform control flow (до discard).
+    if (object.params3.w > 0.0 && sg_alpha < object.params3.w) {
+        discard;
+    }
+
     // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).
     let ndc_now = in.clip_now.xy / in.clip_now.w;
     let ndc_prev = in.clip_prev.xy / in.clip_prev.w;
@@ -170,7 +181,14 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);
     // Канал b — shading model (SG12): 0 стандарт / 1 кастомный прямой /
     // 2 кастомный без GI. RGBA8 unorm хранит [0,1] — код ×0.5 (0/0.5/1.0).
-    out.gbuffer2 = vec4f(clamp(sg_metal, 0.0, 1.0), 0.04, clamp(sg_shading_model * 0.5, 0.0, 1.0), 1.0);
+    // Канал a — просвечивание (листва): маска SSS для backlight-термина
+    // light.wgsl.
+    out.gbuffer2 = vec4f(
+        clamp(sg_metal, 0.0, 1.0),
+        0.04,
+        clamp(sg_shading_model * 0.5, 0.0, 1.0),
+        clamp(sg_translucency, 0.0, 1.0),
+    );
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     out.mask = vec4u(0u);
     return out;

@@ -948,7 +948,10 @@ fn main() {
                 );
                 // Градиент: пиксель (0,0) почти чёрный, (255,255) — яркий
                 // бирюзовый; средняя яркость заметно выше нуля.
-                let bright = rgba.chunks_exact(4).filter(|px| px[0] + px[1] > 90).count();
+                let bright = rgba
+                .chunks_exact(4)
+                .filter(|px| u16::from(px[0]) + u16::from(px[1]) > 90)
+                .count();
                 log::info!(
                     "превью compute: artifacts/sg_compute_preview_{tag}.png (ярких пикселей {bright})"
                 );

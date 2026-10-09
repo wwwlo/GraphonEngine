@@ -139,10 +139,15 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
     // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
     // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive/sg_normal
-    // и n_view (эпилог TBN, SG7b — shader_graph::SURFACE_EPILOGUE), а с SG12
-    // ещё sg_shading_model (0/1/2 — канал кастомного освещения gbuffer2.b).
+    // и n_view (эпилог TBN, SG7b — shader_graph::SURFACE_EPILOGUE), с SG12
+    // ещё sg_shading_model (0/1/2 — канал кастомного освещения gbuffer2.b),
+    // с SG-T1/T2 — sg_alpha (срез по params3.w) и sg_translucency
+    // (gbuffer2.a). Дефолтное тело ниже определяет всё то же самое.
     //%SG_BEGIN%
     var albedo = object.albedo.rgb;
+    // Альфа среза (листва): из альфа-канала альбедо-текстуры; без текстуры
+    // и в шахматке — 1. Порог живёт в params3.w (0 = выключен).
+    var alpha = 1.0;
     var sg_rough = object.params.x;
     var sg_metal = object.params.y;
     if (object.params.w > 0.5) {
@@ -153,11 +158,14 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     } else {
         // Альбедо-текстура (этап 7b): слой в info.w, 0 = белый (нет текстуры).
         // Формат слоя sRGB — сэмпл уже линейный; альбедо материала — тонировка.
+        // sRGB-декод альфу не трогает — она уже линейная маска среза.
         let layer = i32(object.info.w + 0.5);
         let tex = textureSample(material_tex, material_sampler, in.uv, layer);
         albedo = albedo * tex.rgb;
+        alpha = tex.a;
     }
     let sg_albedo = albedo;
+    let sg_alpha = alpha;
     // Emissive-карта (44b): RGB свечения × интенсивность; без карты —
     // albedo × интенсивность (слой 0 — белый, гасится селектом).
     let e_layer = i32(object.params3.z + 0.5);
@@ -195,7 +203,17 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
     // Кастомное освещение (SG12): 0 — стандартный deferred-свет.
     let sg_shading_model = 0.0;
+    // Просвечивание (листва): маска подповерхностного рассеивания —
+    // термин backlight в light.wgsl; 0 = обычная непрозрачная поверхность.
+    let sg_translucency = 0.0;
     //%SG_END%
+
+    // Срез альфы (листва): ниже порога фрагмент выбрасывается ДО записи
+    // GBuffer — глубина/velocity/GTAO наследуют контур автоматически. После
+    // эпилога: dpdx обязаны быть в uniform control flow (до discard).
+    if (object.params3.w > 0.0 && sg_alpha < object.params3.w) {
+        discard;
+    }
 
     // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).
     let ndc_now = in.clip_now.xy / in.clip_now.w;
@@ -207,7 +225,14 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);
     // Канал b — shading model (SG12): 0 стандарт / 1 кастомный прямой /
     // 2 кастомный без GI. RGBA8 unorm хранит [0,1] — код ×0.5 (0/0.5/1.0).
-    out.gbuffer2 = vec4f(clamp(sg_metal, 0.0, 1.0), 0.04, clamp(sg_shading_model * 0.5, 0.0, 1.0), 1.0);
+    // Канал a — просвечивание (листва): маска SSS для backlight-термина
+    // light.wgsl.
+    out.gbuffer2 = vec4f(
+        clamp(sg_metal, 0.0, 1.0),
+        0.04,
+        clamp(sg_shading_model * 0.5, 0.0, 1.0),
+        clamp(sg_translucency, 0.0, 1.0),
+    );
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     out.mask = vec4u(0u);
     return out;

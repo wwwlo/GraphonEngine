@@ -1791,6 +1791,7 @@ mod tests {
                 sg_params: std::collections::BTreeMap::new(),
                 params: std::collections::BTreeMap::new(),
                 material: None,
+                alpha_cutoff: 0.0,
                 albedo: [0.8, 0.8, 0.8],
                 roughness: 0.8,
                 metalness: 0.0,

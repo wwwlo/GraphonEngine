@@ -24,13 +24,54 @@ pub fn load_png_rgba(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
     let info = reader.next_frame(&mut buf).map_err(|e| format!("текстура {path}: {e}"))?;
     let (w, h) = (info.width, info.height);
     let bytes = &buf[..info.buffer_size()];
-    match info.color_type {
-        png::ColorType::Rgba if info.bit_depth == png::BitDepth::Eight => {
-            Ok((bytes.to_vec(), w, h))
+    match (info.color_type, info.bit_depth) {
+        (png::ColorType::Rgba, png::BitDepth::Eight) => Ok((bytes.to_vec(), w, h)),
+        // Unity-паки сплошь RGB-альбедо и 16-бит карты — расширяем до
+        // RGBA8 (альфа 255; у 16-бит берётся старший байт — PNG хранит
+        // сэмплы big-endian).
+        (png::ColorType::Rgb, png::BitDepth::Eight) => {
+            let n = (w * h) as usize;
+            let mut out = vec![255u8; n * 4];
+            for i in 0..n {
+                out[i * 4..i * 4 + 3].copy_from_slice(&bytes[i * 3..i * 3 + 3]);
+            }
+            Ok((out, w, h))
         }
-        _ => Err(format!(
-            "текстура {path}: нужен RGBA8, получен {:?}/{:?}",
-            info.color_type, info.bit_depth
+        (png::ColorType::Rgb, png::BitDepth::Sixteen) => {
+            let n = (w * h) as usize;
+            let mut out = vec![255u8; n * 4];
+            for i in 0..n {
+                out[i * 4] = bytes[i * 6];
+                out[i * 4 + 1] = bytes[i * 6 + 2];
+                out[i * 4 + 2] = bytes[i * 6 + 4];
+            }
+            Ok((out, w, h))
+        }
+        (png::ColorType::Grayscale, depth) => {
+            let step = if depth == png::BitDepth::Sixteen { 2 } else { 1 };
+            let n = (w * h) as usize;
+            let mut out = vec![255u8; n * 4];
+            for i in 0..n {
+                let g = bytes[i * step];
+                out[i * 4..i * 4 + 3].copy_from_slice(&[g, g, g]);
+            }
+            Ok((out, w, h))
+        }
+        (png::ColorType::GrayscaleAlpha, depth) => {
+            let step = if depth == png::BitDepth::Sixteen { 4 } else { 2 };
+            let n = (w * h) as usize;
+            let mut out = vec![255u8; n * 4];
+            for i in 0..n {
+                let g = bytes[i * step];
+                let a = bytes[i * step + step / 2];
+                out[i * 4..i * 4 + 3].copy_from_slice(&[g, g, g]);
+                out[i * 4 + 3] = a;
+            }
+            Ok((out, w, h))
+        }
+        (ct, bd) => Err(format!(
+            "текстура {path}: нужен RGBA8 (или RGB/Grayscale 8/16-бит), получен {:?}/{:?}",
+            ct, bd
         )),
     }
 }

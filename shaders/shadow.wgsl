@@ -19,24 +19,60 @@
 // sel[1].x. CPU-запись: stage.rs (shadow ids / point face ids).
 @group(0) @binding(1) var<uniform> sel: array<vec4<u32>, 2u>;
 @group(0) @binding(2) var<storage, read> shadow_list: array<u32>;
+// Альбедо-массив материалов (срез альфы): те же индексы b3/b4, что в
+// mesh.wgsl. Декларация на группе 0 теневого лейаута — бинд-группы vp
+// несут view массива и сэмплер всегда (лимит сэмпл-текстур по ЛЕЙАУТУ,
+// но 1 текстура на теневой пасс дешевле отдельного пайплайна-варианта).
+@group(0) @binding(3) var material_tex: texture_2d_array<f32>;
+@group(0) @binding(4) var material_sampler: sampler;
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 // binding 1 (cull-буфер) в лейауте группы есть, но depth-only шейдеру не нужен.
 // Палитра скиннинга (этап 13c): статичный vs_shadow её не объявляет.
 @group(1) @binding(2) var<storage, read> skin_mats: array<mat4x4f>;
 
+// Выход теневых vs: позиция + uv/инстанс для фрагмента (срез альфы).
+// uv у каскадов раньше не выходил — фрагментной стадии не было вовсе.
+struct ShadowVsOut {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) @interpolate(flat) obj: u32,
+};
+
+// Срез альфы (листва): альфа из альфа-канала альбедо-слоя, порог в
+// params3.w (0 = выкл). textureSampleLevel — явный LOD: после discard
+// производные невалидны, явный уровень легален в любой ветке. Слоя нет
+// (info.w = 0) — альфа 1, фрагмент живёт.
+@fragment
+fn fs_shadow(in: ShadowVsOut) {
+    let object = instances[in.obj];
+    let cutoff = object.params3.w;
+    let layer = i32(object.info.w + 0.5);
+    if (cutoff > 0.0 && layer > 0) {
+        let a = textureSampleLevel(material_tex, material_sampler, in.uv, layer, 0.0).a;
+        if (a < cutoff) {
+            discard;
+        }
+    }
+}
+
 @vertex
 fn vs_shadow(
     @location(0) pos: vec3f,
+    @location(2) uv: vec2f,
     @builtin(instance_index) raw: u32,
-) -> @builtin(position) vec4f {
+) -> ShadowVsOut {
     // Косвенная выборка: raw — позиция в списке кастеров (объём, меш).
     let ii = shadow_list[raw];
     // Страховка (списки уже per-меш): инстанс другого меша → вершины за
     // клипом, треугольник вырождается.
     if (u32(instances[ii].info.x) != sel[0].x) {
-        return vec4f(0.0, 0.0, 2.0, 1.0);
+        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii);
     }
-    return cascade_vp * instances[ii].model * vec4f(pos, 1.0);
+    return ShadowVsOut(
+        cascade_vp * instances[ii].model * vec4f(pos, 1.0),
+        uv,
+        ii,
+    );
 }
 
 // Скин-вариант (этап 13c): JOINTS/WEIGHTS второй записью, та же косвенная
@@ -49,10 +85,10 @@ fn vs_shadow_skinned(
     @location(4) joints: vec4u,
     @location(5) weights: vec4f,
     @builtin(instance_index) raw: u32,
-) -> @builtin(position) vec4f {
+) -> ShadowVsOut {
     let ii = shadow_list[raw];
     if (u32(instances[ii].info.x) != sel[0].x) {
-        return vec4f(0.0, 0.0, 2.0, 1.0);
+        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii);
     }
     let object = instances[ii];
     let base = u32(object.info.y);
@@ -60,7 +96,11 @@ fn vs_shadow_skinned(
              + skin_mats[base + joints.y] * weights.y
              + skin_mats[base + joints.z] * weights.z
              + skin_mats[base + joints.w] * weights.w;
-    return cascade_vp * object.model * (skin * vec4f(pos, 1.0));
+    return ShadowVsOut(
+        cascade_vp * object.model * (skin * vec4f(pos, 1.0)),
+        uv,
+        ii,
+    );
 }
 
 // === Грани точечных источников (38d) ========================================
@@ -81,7 +121,7 @@ fn point_shadow_vertex(world: vec3f) -> vec4f {
     let clip = cascade_vp * vec4f(world, 1.0);
     // Геометрия за плоскостью грани (df ≤ 0) — вершины за клипом.
     if (clip.w <= 0.0) {
-        return vec4f(0.0, 0.0, 2.0, 1.0);
+        return vec4f(0.0, 0.0, 2.0, (1.0));
     }
     let ndc = clip.xy / clip.w;
     let depth = length(world - light_pos) * inv_range;
@@ -91,11 +131,12 @@ fn point_shadow_vertex(world: vec3f) -> vec4f {
 @vertex
 fn vs_point_shadow(
     @location(0) pos: vec3f,
+    @location(2) uv: vec2f,
     @builtin(instance_index) raw: u32,
-) -> @builtin(position) vec4f {
+) -> ShadowVsOut {
     let ii = shadow_list[raw];
     let world_node = instances[ii].model * vec4f(pos, 1.0);
-    return point_shadow_vertex(world_node.xyz);
+    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii);
 }
 
 // Скин-вариант: JOINTS/WEIGHTS второй записью, палитра как у каскадов.
@@ -107,7 +148,7 @@ fn vs_point_shadow_skinned(
     @location(4) joints: vec4u,
     @location(5) weights: vec4f,
     @builtin(instance_index) raw: u32,
-) -> @builtin(position) vec4f {
+) -> ShadowVsOut {
     let ii = shadow_list[raw];
     let object = instances[ii];
     let base = u32(object.info.y);
@@ -116,5 +157,5 @@ fn vs_point_shadow_skinned(
              + skin_mats[base + joints.z] * weights.z
              + skin_mats[base + joints.w] * weights.w;
     let world_node = object.model * (skin * vec4f(pos, 1.0));
-    return point_shadow_vertex(world_node.xyz);
+    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii);
 }

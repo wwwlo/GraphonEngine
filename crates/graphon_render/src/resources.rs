@@ -2605,7 +2605,14 @@ impl FrameResources {
                 buffers: &[Some(vertex_layout())],
                 compilation_options: Default::default(),
             },
-            fragment: None,
+            // Фрагментная стадия (срез альфы, листва): depth-only запись
+            // остаётся, цветовых целей нет.
+            fragment: Some(FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
             primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
@@ -2633,7 +2640,14 @@ impl FrameResources {
                 buffers: &[Some(vertex_layout()), Some(skin_layout())],
                 compilation_options: Default::default(),
             },
-            fragment: None,
+            // Фрагментная стадия (срез альфы, листва): depth-only запись
+            // остаётся, цветовых целей нет.
+            fragment: Some(FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
             primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
@@ -2661,7 +2675,14 @@ impl FrameResources {
                 buffers: &[Some(vertex_layout())],
                 compilation_options: Default::default(),
             },
-            fragment: None,
+            // Фрагментная стадия (срез альфы, листва): depth-only запись
+            // остаётся, цветовых целей нет.
+            fragment: Some(FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
             primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
@@ -2687,7 +2708,14 @@ impl FrameResources {
                 buffers: &[Some(vertex_layout()), Some(skin_layout())],
                 compilation_options: Default::default(),
             },
-            fragment: None,
+            // Фрагментная стадия (срез альфы, листва): depth-only запись
+            // остаётся, цветовых целей нет.
+            fragment: Some(FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
             primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
@@ -4404,6 +4432,8 @@ impl FrameResources {
                     buffer,
                     &shadow_mesh_ids,
                     &shadow_cull_buffer,
+                    &material_tex_view,
+                    &material_sampler,
                     i,
                 )
             })
@@ -4429,6 +4459,8 @@ impl FrameResources {
                     buffer,
                     &point_face_ids,
                     &shadow_cull_buffer,
+                    &material_tex_view,
+                    &material_sampler,
                     i,
                 )
             })
@@ -6033,6 +6065,8 @@ impl FrameResources {
                     buffer,
                     &self.shadow_mesh_ids,
                     &self.shadow_cull_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
                     i,
                 )
             })
@@ -6078,6 +6112,8 @@ impl FrameResources {
                     buffer,
                     &self.shadow_mesh_ids,
                     &self.shadow_cull_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
                     i,
                 )
             })
@@ -6100,6 +6136,8 @@ impl FrameResources {
                     buffer,
                     &self.point_face_ids,
                     &self.shadow_cull_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
                     i,
                 )
             })
@@ -6414,6 +6452,8 @@ impl FrameResources {
         vp: &Buffer,
         shadow_mesh_ids: &Buffer,
         shadow_cull: &Buffer,
+        material_view: &TextureView,
+        material_sampler: &Sampler,
         index: usize,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
@@ -6441,6 +6481,15 @@ impl FrameResources {
                         offset: 0,
                         size: BufferSize::new(SHADOW_LIST_CAP * 4),
                     }),
+                },
+                // Альбедо-массив + сэмплер (срез альфы, fs_shadow).
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(material_view),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(material_sampler),
                 },
             ],
         })
@@ -8389,6 +8438,42 @@ impl FrameResources {
             );
             // Пост-графы биндят цветной массив (SG4) — группы пересобираются.
             self.rebuild_post_groups(device);
+            // Теневые vp-группы несут view того же массива (срез альфы,
+            // fs_shadow) — пересборка обязательна.
+            self.shadow_vp_groups = self
+                .shadow_vp_buffers
+                .iter()
+                .enumerate()
+                .map(|(i, buffer)| {
+                    Self::build_shadow_vp_group(
+                        device,
+                        &self.bgl_shadow_vp,
+                        buffer,
+                        &self.shadow_mesh_ids,
+                        &self.shadow_cull_buffer,
+                        &self.material_tex_view,
+                        &self.material_sampler,
+                        i,
+                    )
+                })
+                .collect();
+            self.point_face_vp_groups = self
+                .point_face_vp_buffers
+                .iter()
+                .enumerate()
+                .map(|(i, buffer)| {
+                    Self::build_shadow_vp_group(
+                        device,
+                        &self.bgl_shadow_vp,
+                        buffer,
+                        &self.point_face_ids,
+                        &self.shadow_cull_buffer,
+                        &self.material_tex_view,
+                        &self.material_sampler,
+                        i,
+                    )
+                })
+                .collect();
         }
         Self::upload_layers(
             queue,

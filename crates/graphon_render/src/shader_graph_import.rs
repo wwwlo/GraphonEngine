@@ -4046,18 +4046,47 @@ fn check_vs_wrapper(lines: &[&str], start: usize) -> Result<(), SgImportError> {
 
 
 /// Фрагмент: let'ы → ноды, канонический хвост GBufferOut → финалы
-/// (albedo, rough, metal, emissive, normal, shading_model).
+/// (0 albedo, 1 rough, 2 metal, 3 emissive, 4 normal, 5 shading_model,
+/// 6 alpha, 7 translucency). Срез альфы/просвечивание — новые члены
+/// контракта: рукописный файл старого вида даёт None (дефолты портов).
 fn parse_fs_body(
     bp: &mut BlockParse,
     line0: usize,
     body: &[String],
-) -> Result<[Option<Rhs>; 6], SgImportError> {
-    let mut finals: [Option<Rhs>; 6] = [None, None, None, None, None, None];
+) -> Result<Vec<Option<Rhs>>, SgImportError> {
+    let mut finals: Vec<Option<Rhs>> = vec![None; 8];
+    // Многострочная форма discard из шаблона (срез альфы): «if (...) {» /
+    // «discard;» / «}» — узлов не требует, шаблон переэмитит сам.
+    let mut in_discard = false;
     for (k, l) in body.iter().enumerate() {
         let t = l.trim();
         bp.line = line0 + k;
+        if in_discard {
+            if t == "}" {
+                in_discard = false;
+            }
+            continue;
+        }
+        if t == "if (object.params3.w > 0.0 && sg_alpha < object.params3.w) {" {
+            in_discard = true;
+            continue;
+        }
+        if t == "discard;" || t.starts_with("if (object.params3.w > 0.0") {
+            continue;
+        }
         if t.is_empty() || t.starts_with("//") || t == "var out: GBufferOut;" || t == "return out;"
         {
+            continue;
+        }
+        // Новые финалы (листва): канонический let внутри тела.
+        if let Some(rest) = t.strip_prefix("let sg_alpha = ").and_then(|r| r.strip_suffix(';')) {
+            finals[6] = Some(bp_rhs(bp, rest)?);
+            continue;
+        }
+        if let Some(rest) =
+            t.strip_prefix("let sg_translucency = ").and_then(|r| r.strip_suffix(';'))
+        {
+            finals[7] = Some(bp_rhs(bp, rest)?);
             continue;
         }
         // Канонический velocity — в шаблоне, узлов не требует.
@@ -4133,15 +4162,26 @@ fn parse_fs_body(
             finals[1] = Some(bp_rhs(bp, parts[1].trim())?);
             continue;
         }
-        // gbuffer2 = vec4f(clamp(M, 0.0, 1.0), 0.04, SHADING, 1.0);
-        // SHADING — «SM * 0.5» или «0.0».
+        // gbuffer2 = vec4f(clamp(M, 0.0, 1.0), 0.04, SHADING, TRANS);
+        // SHADING — «SM * 0.5» или «0.0»; TRANS — «1.0» (старый вид) или
+        // «clamp(T, 0.0, 1.0)» — финал translucency.
         if let Some(rest) = t
             .strip_prefix("out.gbuffer2 = vec4f(")
             .and_then(|r| r.strip_suffix(");"))
         {
             let parts = split_top_commas(rest);
-            if parts.len() != 4 || parts[1].trim() != "0.04" || parts[3].trim() != "1.0" {
+            if parts.len() != 4 || parts[1].trim() != "0.04" {
                 return line_err_fs(bp, t);
+            }
+            if parts[3].trim() != "1.0" {
+                let Some(tr) = parts[3]
+                    .trim()
+                    .strip_prefix("clamp(")
+                    .and_then(|r| r.strip_suffix(", 0.0, 1.0)"))
+                else {
+                    return line_err_fs(bp, t);
+                };
+                finals[7] = Some(bp_rhs(bp, tr.trim())?);
             }
             let Some(m) = parts[0]
                 .trim()
@@ -4207,7 +4247,7 @@ fn bp_rhs(bp: &mut BlockParse, e: &str) -> Result<Rhs, SgImportError> {
     })
 }
 
-fn line_err_fs(bp: &BlockParse, t: &str) -> Result<[Option<Rhs>; 6], SgImportError> {
+fn line_err_fs(bp: &BlockParse, t: &str) -> Result<Vec<Option<Rhs>>, SgImportError> {
     Err(SgImportError::UnsupportedConstruct {
         line: bp.line,
         text: format!("fs_gbuffer: «{t}» — не канонический стейтмент"),
@@ -4223,7 +4263,7 @@ impl BlockParse {
     /// (None — дефолт порта). Константы-ноды и рёбра — общий хвост.
     fn assemble_handwritten(
         &mut self,
-        finals: &[Option<Rhs>; 6],
+        finals: &[Option<Rhs>],
     ) -> Result<ShaderGraph, SgImportError> {
         let mut nodes = std::mem::take(&mut self.nodes);
         let output_id = nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1;
@@ -4237,7 +4277,7 @@ impl BlockParse {
         let out_ports = SgNodeKind::SurfaceOutput.inputs();
         let mut out_vals: Vec<PortVal> = Vec::new();
         for (i, p) in out_ports.iter().enumerate() {
-            match &finals[i] {
+            match finals.get(i).and_then(|f| f.as_ref()) {
                 Some(rhs) => {
                     let mut r = self.resolve_locals(rhs);
                     self.extract_calls(&mut r)?;

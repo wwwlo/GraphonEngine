@@ -466,6 +466,40 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     /// — граф/.gsm/.wgsl), текстура доливается в библиотеку, если ещё не
     /// загружена (сцена грузит только свои texture_refs). Ошибка возвращается
     /// наружу, старый ассет под тем же uid не затирается.
+    /// Долив текстуры в библиотеку по ключу, если её там ещё нет (44b:
+    /// data=true — линейный массив карт, иначе цветной sRGB). Вызывается
+    /// загрузкой .gmat для своих слотов и текстурных параметров.
+    fn ensure_texture_loaded(&mut self, key: &str, data: bool) {
+        let loaded = if data {
+            self.textures_data.id_of(key)
+        } else {
+            self.textures.id_of(key)
+        };
+        if loaded.is_some() {
+            return;
+        }
+        match crate::gltf::load_png_rgba(key) {
+            Ok((rgba, w, h)) => {
+                let len = if data {
+                    self.textures_data.len()
+                } else {
+                    self.textures.len()
+                };
+                log::info!(
+                    "текстура «{key}»: {w}×{h} → слой {}{}",
+                    len,
+                    if data { " (data)" } else { "" }
+                );
+                if data {
+                    std::sync::Arc::make_mut(&mut self.textures_data).push(key.to_string(), &rgba, w, h);
+                } else {
+                    std::sync::Arc::make_mut(&mut self.textures).push(key.to_string(), &rgba, w, h);
+                }
+            }
+            Err(e) => log::warn!("{e} — материал останется без текстуры"),
+        }
+    }
+
     pub fn load_material_asset(&mut self, path: &str) -> Result<u64, String> {
         use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
@@ -497,33 +531,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         {
             let tex = tex.unwrap();
             let key = crate::scene::asset_key(&self.assets, tex);
-            let loaded = if data {
-                self.textures_data.id_of(&key)
-            } else {
-                self.textures.id_of(&key)
-            };
-            if loaded.is_none() {
-                match crate::gltf::load_png_rgba(&key) {
-                    Ok((rgba, w, h)) => {
-                        let len = if data {
-                            self.textures_data.len()
-                        } else {
-                            self.textures.len()
-                        };
-                        log::info!(
-                            "текстура «{key}»: {w}×{h} → слой {}{}",
-                            len,
-                            if data { " (data)" } else { "" }
-                        );
-                        if data {
-                            std::sync::Arc::make_mut(&mut self.textures_data)
-                                .push(key, &rgba, w, h);
-                        } else {
-                            std::sync::Arc::make_mut(&mut self.textures).push(key, &rgba, w, h);
-                        }
-                    }
-                    Err(e) => log::warn!("{e} — материал останется без текстуры"),
-                }
+            self.ensure_texture_loaded(&key, data);
+        }
+        // Текстурные параметры графа (SG8): путь — уже ключ библиотеки
+        // («assets/...»); долив в цветную библиотеку, иначе extract запечёт
+        // слой 0 (белый) и параметр потеряет смысл.
+        for value in mat.sg_params.values() {
+            if let SgParamValue::Texture(key) = value {
+                self.ensure_texture_loaded(key, false);
             }
         }
         self.materials.insert(uid, mat);
@@ -849,6 +864,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             texture_mr_layer,
             texture_emissive_layer,
             transparent: mat.transparent,
+            alpha_cutoff: mat.alpha_cutoff,
             shader: shader_uid.unwrap_or(0),
             sg_params: mat.sg_params.clone(),
             material_params,

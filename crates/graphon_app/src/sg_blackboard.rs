@@ -761,13 +761,17 @@ fn stage_input_row(ui: &mut egui::Ui, kind: &SgNodeKind, hint: &str) {
 }
 
 /// WGSL-имена финалов surface-выхода (пин → переменная кодогена).
-const SURFACE_OUT_WGSL: [(&str, &str); 6] = [
+const SURFACE_OUT_WGSL: [(&str, &str); 8] = [
     ("base_color", "sg_albedo"),
     ("roughness", "sg_rough"),
     ("metallic", "sg_metal"),
     ("emissive", "sg_emissive"),
     ("normal", "sg_normal"),
     ("custom_lighting", "sg_shading_model"),
+    // Срез альфы (листва): discard при sg_alpha < params3.w.
+    ("alpha", "sg_alpha"),
+    // Просвечивание (листва): маска SSS → gbuffer2.a.
+    ("translucency", "sg_translucency"),
 ];
 
 /// Контракт свободного surface-графа (SG21e) — держать в синхроне с

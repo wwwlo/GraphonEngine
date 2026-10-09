@@ -1,0 +1,37 @@
+# Тест прозрачности (листва): alpha cutout по альфа-каналу альбедо +
+# просвечивание по маске SSS (_trans) + теневой cutout. Дерево —
+# assets/test_opasity/tree.blend (Unity-ассет tree_lvl_03).
+# Комментарии при Ctrl+S не сохраняются (писатель их не хранит).
+# Запуск: GRAPHON_SCENE=assets/scenes/test_foliage.ges
+scene:
+  version: 1
+  name: "Тест прозрачности (листва)"
+settings:
+  camera: { orbit_radius: 16.0, height: 5.5, target: [0.0, 4.0, 0.0] }
+  # Солнце за деревом относительно камеры — backlight для SSS-термина.
+  sun: { dir: [0.35, 0.55, -0.75], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: "Земля"
+    kind: mesh
+    transform: { scale: [30.0, 1.0, 30.0] }
+    mesh:
+      source: { path: "procedural:plane" }
+      material: { albedo: [0.4, 0.45, 0.35], roughness: 0.95 }
+  - id: 2
+    name: "Дерево"
+    kind: mesh
+    transform: { scale: [1.0, 1.0, 1.0] }
+    mesh:
+      source: { path: "test_opasity/tree.blend" }
+      material: { albedo: [1.0, 1.0, 1.0] }
+      surfaces:
+        - index: 0
+          name: Anomaly_bark
+          material:
+            material: { uid: 0, path: materials/bark_test.gmat }
+        - index: 1
+          name: tree_leaves
+          material:
+            material: { uid: 0, path: materials/leaves_foliage.gmat }

@@ -73,6 +73,10 @@ pub struct GraphonMaterial {
     /// Прозрачный материал (alpha blend → forward-ветка).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transparent: bool,
+    /// Порог среза альфы (листва): альфа-канал альбедо-текстуры ниже
+    /// порога отбрасывается (discard, opaque-ветка). 0 — выключен.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub alpha_cutoff: f32,
     /// Оверрайды параметров графа; пустая карта не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -127,6 +131,7 @@ impl Default for GraphonMaterial {
             transmission: 0.0,
             ior: 1.5,
             transparent: false,
+            alpha_cutoff: 0.0,
             sg_params: BTreeMap::new(),
             custom_params: BTreeMap::new(),
         }

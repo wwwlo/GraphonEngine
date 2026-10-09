@@ -129,7 +129,7 @@ wgpu не имеет include-механизма, поэтому в `resources.rs
 | MRT0 | **LightBuffer** | RGBA16F | финальный HDR-цвет: emissive/небо пишутся уже в `gbuffer`, свет копится аддитивно (Flax) |
 | MRT1 | GBuffer0 | RGBA8 | RGB альбедо, A — AO |
 | MRT2 | GBuffer1 | RGBA8 | RG нормаль (view-space), B шероховатость, A — свободно |
-| MRT3 | GBuffer2 | RGBA8 | R металличность, G f0, B shading model: 0 — стандарт, 1 — кастомный прямой свет графа, 2 — без GI (SG12; RGBA8 unorm хранит [0,1] — код ×0.5), A — свободно |
+| MRT3 | GBuffer2 | RGBA8 | R металличность, G f0, B shading model: 0 — стандарт, 1 — кастомный прямой свет графа, 2 — без GI (SG12; RGBA8 unorm хранит [0,1] — код ×0.5), A — просвечивание листвы (маска SSS → backlight-термин light.wgsl) |
 | Depth | — | D32F | глубина |
 | Velocity | **RG16F (вкл. с 2c)** | NDC-дельта (текущий − прошлый клип) для TAA движущихся объектов | **фаза 2c** |
 | Material Mask | **R32U (2c)** | бит 0 — поверхность помечена декалью; потребитель — пульс аномалий в композите (Unigine: юзерские биты) | **фаза 2** |

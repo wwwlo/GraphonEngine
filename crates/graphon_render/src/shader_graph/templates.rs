@@ -85,6 +85,12 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
                 "sg_normal",
                 // Кастомное освещение (SG12): 0/1/2 → канал gbuffer2.b (×0.5).
                 "sg_shading_model",
+                // Срез альфы (листва): discard в шаблоне после маркеров
+                // режет фрагмент, если sg_alpha < params3.w.
+                "sg_alpha",
+                // Просвечивание (листва): маска SSS → gbuffer2.a →
+                // backlight-термин light.wgsl.
+                "sg_translucency",
             ],
         )),
         SgKind::Glass => Ok((GLASS_WGSL, &["sg_glass_color"])),

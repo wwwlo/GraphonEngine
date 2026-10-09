@@ -1088,7 +1088,7 @@ mod tests {
         panel.selected = vec![0];
         let t = frame_texts(&details_frame(&mut panel));
         assert!(t.contains("Поверхность (выход)"), "заголовок ноды: {t}");
-        assert!(t.contains("Входы (6)"), "секция входов: {t}");
+        assert!(t.contains("Входы (8)"), "секция входов: {t}");
         assert!(
             t.contains("✎"),
             "семантические дефолты — правка по «✎»: {t}"

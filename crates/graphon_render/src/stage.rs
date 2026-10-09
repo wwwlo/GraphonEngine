@@ -473,12 +473,13 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
         instance.material.texture as f32,
     ]);
     // Слои карт (44b): normal/MR — data-массив (линейный), emissive —
-    // material-массив (sRGB). Ноль = карты нет.
+    // material-массив (sRGB). Ноль = карты нет. w — порог среза альфы
+    // (листва): 0 = выключен, discard в GBuffer/тенях.
     u.extend_from_slice(&[
         instance.material.texture_normal as f32,
         instance.material.texture_mr as f32,
         instance.material.texture_emissive as f32,
-        0.0,
+        instance.material.alpha_cutoff,
     ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u

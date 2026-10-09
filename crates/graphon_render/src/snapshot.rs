@@ -49,6 +49,10 @@ pub struct MaterialSnapshot {
     /// Слой emissive-карты в material-массиве (44b, цветной sRGB); 0 — нет
     /// (свечение = albedo × интенсивность, как раньше).
     pub texture_emissive: u32,
+    /// Порог среза альфы (листва): фрагмент с альбедо-альфой ниже порога
+    /// отбрасывается (discard) в GBuffer и тенях. 0 — выключен; альфа
+    /// берётся из альфа-канала альбедо-текстуры. Едет в Object.params3.w.
+    pub alpha_cutoff: f32,
     /// Шейдер-граф поверхности (этап SG2): uid ассета .gsg, 0 — дефолтный
     /// PBR-путь. CPU-поле: вариант пайплайна выбирает draw-группировка,
     /// GPU-запись Object не меняется (флаг в params2.z ставит stage).
@@ -76,6 +80,7 @@ impl Default for MaterialSnapshot {
             texture_normal: 0,
             texture_mr: 0,
             texture_emissive: 0,
+            alpha_cutoff: 0.0,
             shader: 0,
             sg_params_key: 0,
             sg_statics_key: 0,

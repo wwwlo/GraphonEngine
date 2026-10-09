@@ -376,6 +376,25 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Альбедо-массив + сэмплер (срез альфы, листва): те же индексы
+        // b3/b4, что в mesh.wgsl. Фрагментная стадия fs_shadow сэмплит
+        // альфу и discard'ит ниже params3.w.
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
     ]
 }
 /// `bgl shadow cull` — compute-куллер кастеров (38c): инстансы, буфер
@@ -1420,7 +1439,7 @@ mod tests {
         ("bgl_geometry", 3),
         ("bgl_geometry_sg", 8),
         ("bgl_cull_compute", 2),
-        ("bgl_shadow_vp", 3),
+        ("bgl_shadow_vp", 5),
         ("bgl_shadow_cull", 3),
         ("bgl_light", 10),
         ("bgl_sky", 3),

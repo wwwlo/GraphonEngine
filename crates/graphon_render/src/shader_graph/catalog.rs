@@ -1003,6 +1003,22 @@ impl SgNodeKind {
                     ty: SgType::Scalar,
                     default: "0.0",
                 },
+                // Альфа среза (листва): граф отдаёт альфу (обычно .a альбедо
+                // — у сэмпл-нод это порт 1); discard после маркеров шаблона
+                // режет фрагмент, если альфа < params3.w. 1.0 = не режется.
+                SgPort {
+                    name: "alpha",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+                // Просвечивание (листва): маска подповерхностного
+                // рассеивания → gbuffer2.a; light.wgsl добавляет backlight
+                // от солнца/точечных за поверхностью. 0 = выкл.
+                SgPort {
+                    name: "translucency",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
             ],
             SgNodeKind::GlassOutput => &[SgPort {
                 name: "tint",
