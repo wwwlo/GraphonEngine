@@ -210,9 +210,17 @@ impl EditorUi {
                         button: winit::event::MouseButton::Right,
                         ..
                     }
-                ) || matches!(event, WindowEvent::MouseWheel { .. })
-                {
+                ) {
                     false
+                } else if matches!(event, WindowEvent::MouseWheel { .. }) {
+                    // Колесо над плавающим окном/меню (интерактивная Area) —
+                    // egui: скролл списка или пан холста, камера молчит.
+                    // Плавающие окна не входят в ui_rects доков — без этой
+                    // ветки колесо над окном шейдер-графа зумило камеру.
+                    // Над вьюпортом Area нет — колесо всегда камере.
+                    self.ctx
+                        .input(|i| i.pointer.latest_pos())
+                        .is_some_and(|p| pointer_over_egui_area(&self.ctx, p))
                 } else {
                     resp.consumed
                 }
@@ -535,6 +543,74 @@ impl EditorUi {
             textures_delta: full.textures_delta,
             primitives,
         }
+    }
+}
+
+/// Точка над интерактивной Area прошлого кадра (плавающие окна, попап-меню).
+/// Сквозные слои редактора (гизмо, значки, box-select) и тултипы egui
+/// interactable=false — не гейтят: колесо над вьюпортом доходит до камеры.
+pub(crate) fn pointer_over_egui_area(ctx: &Context, pos: egui::Pos2) -> bool {
+    let ids: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    ids.into_iter().any(|l| {
+        l.order != egui::Order::Background
+            && egui::AreaState::load(ctx, l.id)
+                .is_some_and(|s| s.interactable && s.rect().contains(pos))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Гейт колеса (регресс): курсор над плавающим окном (интерактивная
+    /// Area) — «над egui»; вне окна и над сквозным слоем (interactable=false)
+    /// — «над вьюпортом», колесо камере.
+    #[test]
+    fn wheel_gate_floating_window_area() {
+        let ctx = Context::default();
+        let frame = |raw: egui::RawInput| {
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::Area::new(egui::Id::new("float_window"))
+                    .current_pos(egui::pos2(100.0, 100.0))
+                    .show(ctx, |ui| {
+                        ui.set_min_size(egui::vec2(200.0, 150.0));
+                        ui.button("x");
+                    });
+                // Сквозной слой (гизмо/box-select): клипает клики? нет —
+                // interactable=false пропускает ввод мимо.
+                egui::Area::new(egui::Id::new("passthrough"))
+                    .current_pos(egui::pos2(500.0, 100.0))
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        ui.set_min_size(egui::vec2(100.0, 100.0));
+                    });
+            });
+            full.textures_delta.clear();
+        };
+        let input_at = |x: f32, y: f32| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            raw
+        };
+        // Прогрев: в первом кадре Area ещё в sizing pass и interactable=false
+        // (egui так гасит попапы на миг появления) — в редакторе кадры идут
+        // постоянно, гейт читает устоявшееся состояние прошлого кадра.
+        frame(egui::RawInput::default());
+        frame(input_at(150.0, 120.0));
+        assert!(
+            pointer_over_egui_area(&ctx, egui::pos2(150.0, 120.0)),
+            "курсор над плавающим окном — гейт обязан сработать"
+        );
+        frame(input_at(550.0, 120.0));
+        assert!(
+            !pointer_over_egui_area(&ctx, egui::pos2(550.0, 120.0)),
+            "сквозной слой (interactable=false) не гейтит колесо"
+        );
+        frame(input_at(40.0, 40.0));
+        assert!(
+            !pointer_over_egui_area(&ctx, egui::pos2(40.0, 40.0)),
+            "вне окон — колесо камере"
+        );
     }
 }
 
