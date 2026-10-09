@@ -31,6 +31,7 @@ pub mod hud;
 pub mod sg_blackboard;
 pub mod sg_details;
 pub mod shader_graph_panel;
+pub mod sky_env;
 pub mod theme;
 pub mod toolbar;
 pub mod watcher;

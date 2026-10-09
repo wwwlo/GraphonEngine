@@ -269,6 +269,19 @@ impl Default for PostSettingsSnapshot {
     }
 }
 
+/// HDRI-небо (sky-пасс): декодированный .exr equirect в rgba16float.
+/// Arc — клонирование снапшота не копирует пиксели; рендер перезаливает
+/// GPU-текстуру при смене `key` (ensure_sky_env).
+#[derive(Clone)]
+pub struct SkyEnvSnapshot {
+    /// Хэш контента; смена — перезаливка. 0 зарезервирован («нет env»).
+    pub key: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Пиксели RGBA f16 (байты half), row-major, верхняя строка — зенит.
+    pub rgba_f16: std::sync::Arc<Vec<u8>>,
+}
+
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
     pub time_s: f32,
@@ -346,6 +359,10 @@ pub struct RenderSnapshot {
     /// SVGF-style; дефолт PT_TEMPORAL_OUTLIER_K, 0 — выкл). Активен
     /// только при включённых temporal-накоплении и денойзе.
     pub pt_outlier_sigmas: f32,
+    /// HDRI-небо (sky-пасс): None — процедурный градиент + диск солнца.
+    pub sky_env: Option<SkyEnvSnapshot>,
+    /// Множитель яркости HDRI-неба (солнце в .exr достигает 10⁴ нит).
+    pub sky_env_intensity: f32,
     /// Счётчик мутаций контента (редактор, этап 3): входит в ключ сброса
     /// PT/GI-накопления — правки сцены не оставляют гостинг.
     pub scene_version: u64,

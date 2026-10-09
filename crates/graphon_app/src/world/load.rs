@@ -331,6 +331,8 @@ impl World {
             taa_history_alpha: graphon_render::stage::TAA_HISTORY_ALPHA,
             pt_temporal_max_frames: graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: graphon_render::stage::PT_TEMPORAL_OUTLIER_K,
+            sky_env: None,
+            sky_env_intensity: 1.0,
             decals,
             prefab_instances: Vec::new(),
             prefab_links: std::collections::HashMap::new(),

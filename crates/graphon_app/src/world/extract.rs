@@ -486,6 +486,13 @@ impl World {
             taa_history_alpha: self.taa_history_alpha,
             pt_temporal_max_frames: self.pt_temporal_max_frames,
             pt_outlier_sigmas: self.pt_outlier_sigmas,
+            sky_env: self.sky_env.clone().map(|s| graphon_render::snapshot::SkyEnvSnapshot {
+                key: s.key,
+                width: s.width,
+                height: s.height,
+                rgba_f16: s.rgba_f16,
+            }),
+            sky_env_intensity: self.sky_env_intensity,
             // Редактор (этап 3): версия сцены — в ключ сброса PT/GI,
             // выделение подставляет App (живёт в EditorUi).
             scene_version: self.scene_version,

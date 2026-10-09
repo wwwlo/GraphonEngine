@@ -39,6 +39,8 @@ struct Frame {
                         // статистического теста несовместимости истории
                         // (SVGF-style variance-guided rejection, 0 = выкл);
                         // x <= 0 → temporal выключен (старый reset-на-движении)
+    sky: vec4f,         // x = HDRI-небо (1 = equirect env в sky-пассе,
+                        // 0 = процедурный градиент), y = множитель яркости
 }
 
 struct PointLight {

@@ -30,8 +30,9 @@ mod bgl_specs;
 use bgl_specs::*;
 
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
-/// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post + shadows.
-pub const FRAME_UNIFORM_SIZE: u64 = 800;
+/// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post +
+/// shadows + pt_temporal + sky.
+pub const FRAME_UNIFORM_SIZE: u64 = 816;
 /// Uniform-массив точечного света (этап 36):
 /// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
@@ -1316,6 +1317,12 @@ pub struct FrameResources {
     /// Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
     material_tex: Texture,
     material_sampler: Sampler,
+    /// HDRI-небо (sky-пасс): equirect rgba16float полного разрешения;
+    /// 1×1 чёрная при процедурном небе (заменяется ensure_sky_env).
+    sky_env_tex: Texture,
+    sky_env_view: TextureView,
+    /// Хэш залитого env (снапшотный ключ); 0 — процедурное небо.
+    sky_env_key: u64,
     /// View массива для групп, которые frame_group не разделяет (SG4: пост).
     material_tex_view: TextureView,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
@@ -1631,10 +1638,35 @@ impl FrameResources {
         full: (u32, u32),
     ) -> Self {
         let layouts = Self::create_layouts(device);
+        // HDRI-небо: пустая 1×1 (процедурное небо) — ensure_sky_env заменит
+        // при непустом снапшоте и пересоберёт sky-группу.
+        let sky_env_tex = device.create_texture(&TextureDescriptor {
+            label: Some("sky env"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let sky_env_view = sky_env_tex.create_view(&TextureViewDescriptor::default());
         let shaders = Self::create_shaders(device);
         let pipelines = Self::create_pipelines(device, &layouts, &shaders, target_format);
         let buffers = Self::create_buffers(device, &layouts, size);
-        let groups = Self::build_groups(device, &layouts, &buffers, target_format, size, full);
+        let groups = Self::build_groups(
+            device,
+            &layouts,
+            &buffers,
+            target_format,
+            size,
+            full,
+            &sky_env_view,
+        );
 
         // GPU-буферы мешей создаются ЛЕНИВО из библиотеки снапшота
         // (ensure_meshes) — к первому кадру процедурные и файловые залиты
@@ -1951,6 +1983,9 @@ impl FrameResources {
             post_blit_group,
             material_sampler,
             material_tex_layers: INITIAL_TEXTURE_LAYERS,
+            sky_env_tex,
+            sky_env_view,
+            sky_env_key: 0,
             textures_uploaded: 0,
             texture_gens: Vec::new(),
             material_data_tex,
@@ -4475,6 +4510,7 @@ impl FrameResources {
         target_format: TextureFormat,
         size: (u32, u32),
         full: (u32, u32),
+        sky_env: &TextureView,
     ) -> FrameGroups {
         let FrameLayouts {
             bgl_geometry_sg,
@@ -4612,6 +4648,7 @@ impl FrameResources {
             &particle_params_buffer,
             &exposure_buffer,
             &fog_volumes_buffer,
+            sky_env,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -4721,6 +4758,7 @@ impl FrameResources {
         particle_params: &Buffer,
         exposure_buffer: &Buffer,
         fog_volumes_buffer: &Buffer,
+        sky_env: &TextureView,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -4940,14 +4978,7 @@ impl FrameResources {
                 ],
             })
         });
-        let sky = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("sky group"),
-            layout: sky,
-            entries: &[BindGroupEntry {
-                binding: 0,
-                resource: tex(&rt.depth),
-            }],
-        });
+        let sky = Self::build_sky_group(device, sky, &rt.depth, sky_env, linear);
         // GTAO: интеграл → ao_raw; денойз ×2: ao_raw→ao_hist→ssao.
         let gtao_main = device.create_bind_group(&BindGroupDescriptor {
             label: Some("gtao main group"),
@@ -6716,6 +6747,7 @@ impl FrameResources {
                 &self.particle_params_buffer,
                 &self.exposure_buffer,
                 &self.fog_volumes_buffer,
+                &self.sky_env_view,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
@@ -8160,6 +8192,92 @@ impl FrameResources {
     /// GPU-буферы меша (к моменту пассов `ensure_meshes` уже отработал).
     pub fn mesh(&self, id: MeshId) -> &GpuMesh {
         &self.meshes[&id]
+    }
+
+    /// HDRI-небо (sky-пасс): смена ключа снапшота — заливка equirect
+    /// rgba16float полного разрешения и пересбор sky-группы. None →
+    /// ключ 0: текстура остаётся с прошлого env (кадрируется frame.sky.x),
+    /// группа не трогается.
+    pub fn ensure_sky_env(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        env: Option<&crate::snapshot::SkyEnvSnapshot>,
+    ) {
+        let key = env.map_or(0, |e| e.key);
+        if key == self.sky_env_key {
+            return;
+        }
+        if let Some(env) = env {
+            let size = Extent3d {
+                width: env.width,
+                height: env.height,
+                depth_or_array_layers: 1,
+            };
+            self.sky_env_tex = device.create_texture(&TextureDescriptor {
+                label: Some("sky env"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba16Float,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            // RGBA f16 — 8 байт на пиксель, row-major без паддинга.
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.sky_env_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &env.rgba_f16,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(env.width * 8),
+                    rows_per_image: Some(env.height),
+                },
+                size,
+            );
+            self.sky_env_view = self.sky_env_tex.create_view(&TextureViewDescriptor::default());
+        }
+        self.sky_env_key = key;
+        self.groups.sky = Self::build_sky_group(
+            device,
+            &self.bgl_sky,
+            &self.rt.depth,
+            &self.sky_env_view,
+            &self.linear_sampler,
+        );
+    }
+
+    /// Sky-группа: глубина (ручное перекрытие) + env equirect + сэмплер.
+    fn build_sky_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        depth: &TextureView,
+        env: &TextureView,
+        linear: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sky group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(depth),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(env),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        })
     }
 
     /// Ленивая заливка слоёв текстурных массивов из библиотек снапшота

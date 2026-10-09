@@ -18,6 +18,14 @@ fn fs_fog_apply(in: VsOut) -> @location(0) vec4f {
     let far = frame.misc.y;
     let vol_slices = f32(textureDimensions(volume).z);
 
+    // HDRI-небо не туманим: equirect-карта несёт собственную атмосферу,
+    // двойная перспектива заливала горизонт в молоко. Процедурное небо
+    // (depth=1 при frame.sky.x == 0) туманится, как раньше.
+    if (frame.sky.x > 0.0 && depth >= 1.0) {
+        let sky = textureSampleLevel(scene, vol_sampler, in.uv, 0).rgb;
+        return vec4f(sky, 1.0);
+    }
+
     // Глубина конца луча: фрагмент или бесконечность (небо).
     var frag_view_z = far;
     if (depth < 1.0) {

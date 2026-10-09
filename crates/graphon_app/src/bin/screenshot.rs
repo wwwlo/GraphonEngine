@@ -142,6 +142,27 @@ fn main() {
         if std::env::var("GRAPHON_TAA").as_deref() == Ok("0") {
             world.taa_enabled = false;
         }
+        // HDRI-небо: GRAPHON_SKY=textures/...exr — equirect в sky-пасс
+        // (A/B с процедурным градиентом; GRAPHON_SKY_INTENSITY — яркость).
+        if let Ok(rel) = std::env::var("GRAPHON_SKY") {
+            match graphon_app::sky_env::load_exr(
+                &std::path::Path::new(graphon_app::asset_ids::ASSETS_ROOT).join(&rel),
+            ) {
+                Ok(a) => {
+                    world.sky_env = Some(graphon_app::sky_env::SkyEnvState {
+                        rel,
+                        width: a.width,
+                        height: a.height,
+                        key: a.key,
+                        rgba_f16: std::sync::Arc::new(a.rgba_f16),
+                    });
+                }
+                Err(e) => log::warn!("GRAPHON_SKY: {e}"),
+            }
+        }
+        if let Ok(v) = std::env::var("GRAPHON_SKY_INTENSITY") {
+            world.sky_env_intensity = v.parse::<f32>().unwrap_or(1.0);
+        }
         // GRAPHON_FOG=0 / GRAPHON_DECALS=0 — A/B тумана и декалей.
         // GRAPHON_PARTICLES=0 — A/B частиц (этап 17).
         if std::env::var("GRAPHON_PARTICLES").as_deref() == Ok("0") {

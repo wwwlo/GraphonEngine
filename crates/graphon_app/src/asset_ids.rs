@@ -76,7 +76,8 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
     match ext.as_str() {
         "gltf" | "glb" | "blend" | "gem" => Some(MetaKind::Mesh),
         "gesk" => Some(MetaKind::Skeleton),
-        "png" => Some(MetaKind::Texture),
+        // Текстуры: png — материалы; exr — HDRI-небо (sky-пасс, float).
+        "png" | "exr" => Some(MetaKind::Texture),
         "ges" => Some(MetaKind::Scene),
         "gesp" => Some(MetaKind::Prefab),
         // Звук (37a): wav + сжатые (symphonia декодирует по контенту).

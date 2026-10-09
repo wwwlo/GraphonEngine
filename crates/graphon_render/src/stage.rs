@@ -184,7 +184,7 @@ const DBG_UNIFORM_RANGE: std::ops::Range<usize> = 72..80;
 const DBG_UNIFORM_SUN_RANGE: std::ops::Range<usize> = 76..80;
 
 /// Собирает Frame-uniform в f32-массив (побайтно зеркалит Frame в shaders/*.wgsl;
-/// 196 × f32 = 784 байт — см. resources::FRAME_UNIFORM_SIZE).
+/// 204 × f32 = 816 байт — см. resources::FRAME_UNIFORM_SIZE).
 #[allow(clippy::too_many_arguments)]
 fn build_frame_uniform(
     snapshot: &RenderSnapshot,
@@ -299,6 +299,15 @@ fn build_frame_uniform(
         (0.0, 0.0, 0.0, 0.0)
     };
     v4(&mut u, pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k);
+    // sky: x = HDRI-небо (1 = equirect env, 0 = процедурный градиент),
+    // y = множитель яркости env.
+    v4(
+        &mut u,
+        if snapshot.sky_env.is_some() { 1.0 } else { 0.0 },
+        snapshot.sky_env_intensity,
+        0.0,
+        0.0,
+    );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }
@@ -1022,6 +1031,8 @@ impl Renderer {
             taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
+            sky_env: None,
+            sky_env_intensity: 1.0,
             scene_version: 0,
             selected: Vec::new(),
             editor_grid: None,
@@ -1391,6 +1402,8 @@ impl Renderer {
         // Текстурные слои — так же (этап 7b).
         self.resources.ensure_meshes(device, &snapshot.meshes);
         self.resources.ensure_textures(device, queue, &snapshot.textures, &snapshot.textures_data);
+        self.resources
+            .ensure_sky_env(device, queue, snapshot.sky_env.as_ref());
 
         // Кластерные битмаски света (фаза 3, приём Bevy).
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
@@ -2094,6 +2107,8 @@ mod pt_scene_tests {
             taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
+            sky_env: None,
+            sky_env_intensity: 1.0,
             scene_version: 0,
             selected: Vec::new(),
             editor_grid: None,

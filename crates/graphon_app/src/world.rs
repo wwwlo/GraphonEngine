@@ -941,6 +941,11 @@ pub struct World {
     /// Сигмы детектора несовместимости истории SVGF-style (0 — выкл;
     /// активен только с денойзом). Дефолт PT_TEMPORAL_OUTLIER_K.
     pub pt_outlier_sigmas: f32,
+    /// HDRI-небо (sky-пасс): декодированный .exr equirect. None —
+    /// процедурный градиент + диск солнца.
+    pub sky_env: Option<crate::sky_env::SkyEnvState>,
+    /// Множитель яркости HDRI-неба (солнце в .exr достигает 10⁴ нит).
+    pub sky_env_intensity: f32,
     /// Аномальные пятна (deferred-декали) — узлы иерархии (39).
     pub decals: Vec<DecalNode>,
     /// Живые инстансы префабов (этап 14b).

@@ -452,7 +452,27 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
 }
 /// `bgl sky` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_sky_entries() -> Vec<BindGroupLayoutEntry> {
-    vec![depth_tex_entry(0)]
+    vec![
+        depth_tex_entry(0),
+        // HDRI-небо: equirect rgba16float (фильтруемый float) + сэмплер.
+        // Пустой env — 1×1 чёрная, кадрируется frame.sky.x.
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
 }
 /// `bgl depth pyramid (seed)` — сид уровня 0: главная глубина → storage.
 pub(super) fn bgl_depth_pyramid_seed_entries() -> Vec<BindGroupLayoutEntry> {
@@ -1403,7 +1423,7 @@ mod tests {
         ("bgl_shadow_vp", 3),
         ("bgl_shadow_cull", 3),
         ("bgl_light", 10),
-        ("bgl_sky", 1),
+        ("bgl_sky", 3),
         ("bgl_composite", 19),
         ("bgl_depth_pyramid_seed", 2),
         ("bgl_depth_pyramid_down", 2),
