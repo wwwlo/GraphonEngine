@@ -762,6 +762,12 @@ struct GraphViewer<'a> {
     /// Текущая трансформация холста (SG22c): снarl сообщает её вьюеру
     /// после pan/zoom — переводит точку дропа из экрана в координаты графа.
     transform: egui::emath::TSTransform,
+    /// Сдвиг вьюпорта холста с прошлого кадра: to_global хранится в
+    /// экранных координатах — при переносе окна или смене раскладки колонок
+    /// холст уезжает, а трансформ оставался бы на месте экрана (ноды
+    /// «отрывались» от окна). current_transform добавляет дельту к
+    /// трансформу до его сохранения и отрисовки.
+    viewport_shift: egui::Vec2,
     /// Следующий свободный id ноды (SG10c): глобальный по base+записям —
     /// спавн внутри подграфа не должен коллидировать с основным списком.
     next_id: u64,
@@ -796,6 +802,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         to_global: &mut egui::emath::TSTransform,
         _snarl: &mut Snarl<SgNode>,
     ) {
+        // Компенсация сдвига вьюпорта (перенос окна, ресайз дока, колонки):
+        // egui-snarl зовёт это ДО set_to_global — патч попадает и в
+        // хранимый трансформ, и в отрисовку этого кадра.
+        to_global.translation += self.viewport_shift;
         self.transform = *to_global;
     }
 
@@ -2097,6 +2107,25 @@ fn body_ui(
     });
 }
 
+/// Дельта «якоря» холста с прошлого кадра (+ запись текущего): якорь —
+/// clip-прямоугольник Ui тела ОКНА (вызов передаёт `ui.clip_rect().min`).
+/// Трансформ снarla хранится в egui-data в ЭКРАННЫХ координатах — при
+/// переносе плавающего окна ноды оставались бы на месте экрана («отрывались»
+/// от окна). Якорь именно окна, а не вьюпорта холста: смена раскладки
+/// колонок (закрытие «Деталей») тоже сдвигает вьюпорт холста, но окно
+/// стоит — там компенсация не нужна. Ключ — тот же persistent id, что у
+/// снarla, плюс суффикс.
+pub(crate) fn snarl_viewport_shift(
+    ui: &egui::Ui,
+    salt: &str,
+    anchor_min: egui::Pos2,
+) -> egui::Vec2 {
+    let key = ui.make_persistent_id(salt).with("viewport_min");
+    let prev = ui.ctx().data(|d| d.get_temp::<egui::Pos2>(key));
+    ui.ctx().data_mut(|d| d.insert_temp(key, anchor_min));
+    prev.map_or(egui::Vec2::ZERO, |prev| anchor_min - prev)
+}
+
 /// Холст snarl (общий для раскладок): рендер + снимок выделения в
 /// `panel.selected` для колонки «Детали» (читает egui temp data снarla
 /// по тому же persistent id — выражение повторяет вызов `Snarl::show`).
@@ -2118,6 +2147,9 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     // Холст инстанса (SG17c-хвост) — только чтение: правки графа делаются
     // в его собственном окне.
     let read_only = panel.instance_loaded.is_some();
+    // Snarl::show не отдаёт Response — область холста берём до отрисовки
+    // (снarl заполняет всё доступное место своей ячейки).
+    let snarl_rect = ui.available_rect_before_wrap();
     let mut viewer = GraphViewer {
         events: &mut events,
         kind: panel.kind,
@@ -2126,6 +2158,9 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
         custom: snapshot_pins(&world.custom_params.surface),
         custom_material: snapshot_pins(&world.custom_params.material),
         transform: egui::emath::TSTransform::IDENTITY,
+        // Якорь — clip тела окна (едет с окном при переносе, стоит при
+        // смене раскладки колонок) — см. snarl_viewport_shift.
+        viewport_shift: snarl_viewport_shift(ui, "shader_graph", ui.clip_rect().min),
         next_id: panel.next_node_id(),
         read_only,
         // Выделение прошлого кадра (индексы) → id нод: меню «Свернуть в
@@ -2136,9 +2171,6 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             .filter_map(|i| panel.snarl.get_node(egui_snarl::NodeId(*i)).map(|n| n.id))
             .collect(),
     };
-    // Snarl::show не отдаёт Response — область холста берём до отрисовки
-    // (снarl заполняет всё доступное место своей ячейки).
-    let snarl_rect = ui.available_rect_before_wrap();
     panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
     panel.selected =
         egui_snarl::ui::get_selected_nodes(ui.make_persistent_id("shader_graph"), ui.ctx())
@@ -2249,6 +2281,184 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
 #[cfg(test)]
 mod smoke_layout {
     use super::*;
+
+    /// Страж растягивания окна на реальном примере (регресс SG24):
+    /// открытие example_water_surface.wgsl («Импорт как граф») растягивало
+    /// окно по горизонтали бесконечно (+52 px/кадр): строки констант vec3 в
+    /// Blackboard были шире колонки — ScrollArea раздувался под контент, а
+    /// холст каждый кадр съедал остаток «available». Двухстрочная компоновка
+    /// строк Blackboard удерживает колонку в ширине 300 px.
+    #[test]
+    fn water_example_window_does_not_grow() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/examples/example_water_surface.gsg"
+        ))
+        .expect("пример из examples на месте");
+        let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("пример читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/examples/example_water_surface.gsg");
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut widths: Vec<f32> = Vec::new();
+        for _ in 0..8 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                    if let Some(rect) = out.shown {
+                        widths.push(rect.width());
+                    }
+                });
+            });
+            full.textures_delta.clear();
+        }
+        assert!(
+            widths[widths.len() - 1] <= widths[0] + 1.0,
+            "окно растёт по кадрам: {widths:?}"
+        );
+    }
+
+    /// Страж «ноды едут с окном» (SG-хвост): трансформ снarla хранится в
+    /// экранных координатах — при переносе плавающего окна ноды оставались
+    /// бы на месте экрана («отрывались» от окна). Эмулируем драг заголовка
+    /// окна и требуем, чтобы заголовок ноды «Время» поехал вместе с окном.
+    /// Компенсация — по дельте clip-прямоугольника тела окна (см.
+    /// [`snarl_viewport_shift`]): смена раскладки колонок её не включает.
+    #[test]
+    fn nodes_follow_snarl_viewport_shift() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/examples/example_water_surface.gsg"
+        ))
+        .expect("пример из examples на месте");
+        let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("пример читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/examples/example_water_surface.gsg");
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            raw.events = events;
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    // Окно в фиксированной точке (saved_rect), чтобы драг
+                    // заголовка был воспроизводим.
+                    crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        Some([100.0, 100.0, 920.0, 640.0]),
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                });
+            });
+            full.textures_delta.clear();
+            full
+        };
+        let find_time = |full: &egui::FullOutput| {
+            let mut v: Vec<(String, egui::Pos2)> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t)
+                        if t.galley.job.text == "Время" || t.galley.job.text == "out" =>
+                    {
+                        Some((t.galley.job.text.clone(), t.pos))
+                    }
+                    _ => None,
+                })
+                .collect();
+            v.sort_by(|a, b| a.1.x.total_cmp(&b.1.x).then(a.1.y.total_cmp(&b.1.y)));
+            v
+        };
+        // Прогрев: sizing pass первого кадра и стабильная раскладка второго.
+        frame(vec![]);
+        let before = find_time(&frame(vec![]));
+        // Перенос окна за заголовок: press (110,110) → тяга (−50, −30) →
+        // release. Ноды обязаны поехать вместе с окном.
+        let press = egui::Event::PointerButton {
+            pos: egui::pos2(110.0, 110.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(egui::pos2(110.0, 110.0)), press]);
+        eprintln!("[dbg] mid={:?}", find_time(&frame(vec![egui::Event::PointerMoved(egui::pos2(60.0, 80.0))])));
+        let release = egui::Event::PointerButton {
+            pos: egui::pos2(60.0, 80.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        eprintln!("[dbg] rel={:?}", find_time(&frame(vec![release])));
+        let after = find_time(&frame(vec![]));
+        // Окно уехало на (−50, −30) — тексты нод обязаны последовать.
+        let find = |v: &[(String, egui::Pos2)], text: &str| {
+            v.iter()
+                .find(|(t, _)| t == text)
+                .map(|(_, p)| *p)
+                .unwrap_or(egui::pos2(f32::NAN, f32::NAN))
+        };
+        let (b_time, a_time) = (find(&before, "Время"), find(&after, "Время"));
+        eprintln!("[dbg] Время {b_time:?} -> {a_time:?}; out до {:?} после {:?}",
+            find(&before, "out"), find(&after, "out"));
+        assert!(
+            (a_time.x - (b_time.x - 50.0)).abs() <= 2.0
+                && (a_time.y - (b_time.y - 30.0)).abs() <= 2.0,
+            "ноды не поехали с окном: до {b_time:?}, после {a_time:?} (ожидался сдвиг (−50, −30))"
+        );
+    }
 
     /// Страж падения браузера (регресс SG21e): двойной клик по
     /// examples/example_depth_fade_compute.gsg вешал движок — рендер ноды

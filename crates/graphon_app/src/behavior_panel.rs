@@ -181,9 +181,21 @@ struct GraphViewer<'a> {
     events: &'a mut Events,
     /// Ключи библиотеки звука на кадр (комбо звуковых нод, 37b).
     buffers: Vec<String>,
+    /// Сдвиг вьюпорта холста с прошлого кадра: трансформ снarla хранится в
+    /// экранных координатах — без компенсации ноды оставались бы на месте
+    /// экрана при переносе окна (см. shader_graph_panel::snarl_viewport_shift).
+    viewport_shift: egui::Vec2,
 }
 
 impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
+    fn current_transform(
+        &mut self,
+        to_global: &mut egui::emath::TSTransform,
+        _snarl: &mut Snarl<BgNode>,
+    ) {
+        to_global.translation += self.viewport_shift;
+    }
+
     fn title(&mut self, node: &BgNode) -> String {
         node.kind.title().to_string()
     }
@@ -705,7 +717,16 @@ fn body_ui(
     }
     let style = SnarlStyle::default();
     let mut events = Events::default();
-    let mut viewer = GraphViewer { events: &mut events, buffers };
+    let mut viewer = GraphViewer {
+        events: &mut events,
+        buffers,
+        // Якорь — clip тела окна (см. snarl_viewport_shift).
+        viewport_shift: crate::shader_graph_panel::snarl_viewport_shift(
+            ui,
+            "behavior_graph",
+            ui.clip_rect().min,
+        ),
+    };
     panel.snarl.show(&mut viewer, &style, "behavior_graph", ui);
     if events.changed {
         *changed = true;

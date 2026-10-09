@@ -446,71 +446,83 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         }
         let ty = c.value.ty();
         ui.push_id(format!("const{i}"), |ui| {
-            ui.horizontal(|ui| {
-                const_badge(ui, &c.name, ty);
-                let before = c.name.clone();
-                ui.add_sized(
-                    [96.0, 18.0],
-                    egui::TextEdit::singleline(&mut c.name).hint_text("имя"),
-                );
-                if c.name != before {
-                    renames.push((before, c.name.clone()));
-                }
+            // Две строки: имя+кнопки / значение. Одна строка с vec-значением
+            // (badge + имя + xyz + 3 DragValue + меню + ✕) желает ~380 px —
+            // шире колонки; ScrollArea раздувается под контент, холст каждый
+            // кадр съедает остаток «available» — окно растягивается вправо
+            // бесконечно (поймано на example_water_surface: +52 px/кадр).
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    const_badge(ui, &c.name, ty);
+                    let before = c.name.clone();
+                    ui.add_sized(
+                        [96.0, 18.0],
+                        egui::TextEdit::singleline(&mut c.name).hint_text("имя"),
+                    );
+                    if c.name != before {
+                        renames.push((before, c.name.clone()));
+                    }
+                    ui.menu_button("⋮", |ui| {
+                        if ui.button("Дублировать").clicked() {
+                            duplicate = Some(i);
+                            ui.close();
+                        }
+                        ui.separator();
+                        ui.menu_button("Конвертировать в", |ui| {
+                            for t in SgConst::TYPES {
+                                if t == ty {
+                                    continue;
+                                }
+                                if ui.button(t.to_string()).clicked() {
+                                    converts.push((i, t));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        ui.separator();
+                        if ui.button("✕ Удалить").clicked() {
+                            remove = Some(i);
+                            ui.close();
+                        }
+                    });
+                    if ui.button("✕").on_hover_text("Удалить константу").clicked() {
+                        remove = Some(i);
+                    }
+                });
                 // Значение: те же редакторы, что у параметров, но без
                 // текстур (константа — литерал; диапазон слайдера тоже
                 // не заводится — редакторские гроувсы константе не нужны).
-                if param_value_ui(
-                    ui,
-                    egui::Id::new("bb_const").with(i),
-                    &mut c.value,
-                    &[],
-                    None,
-                ) {
-                    *changed = true;
-                }
-                ui.menu_button("⋮", |ui| {
-                    if ui.button("Дублировать").clicked() {
-                        duplicate = Some(i);
-                        ui.close();
+                // Отступ — под бейдж первой строки.
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    if param_value_ui(
+                        ui,
+                        egui::Id::new("bb_const").with(i),
+                        &mut c.value,
+                        &[],
+                        None,
+                    ) {
+                        *changed = true;
                     }
-                    ui.separator();
-                    ui.menu_button("Конвертировать в", |ui| {
-                        for t in SgConst::TYPES {
-                            if t == ty {
-                                continue;
-                            }
-                            if ui.button(t.to_string()).clicked() {
-                                converts.push((i, t));
-                                ui.close();
-                            }
+                });
+                let needs_confirm = usages[i] > 0;
+                if needs_confirm && panel.const_confirm_remove.as_deref() == Some(c.name.as_str())
+                {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            ERROR_RED,
+                            format!("константа {} — отвалятся {} нод", c.name, usages[i]),
+                        );
+                        if ui.small_button("Удалить всё равно").clicked() {
+                            remove = Some(i);
+                            panel.const_confirm_remove = None;
+                        }
+                        if ui.button("Отмена").clicked() {
+                            panel.const_confirm_remove = None;
                         }
                     });
-                    ui.separator();
-                    if ui.button("✕ Удалить").clicked() {
-                        remove = Some(i);
-                        ui.close();
-                    }
-                });
-                if ui.button("✕").on_hover_text("Удалить константу").clicked() {
-                    remove = Some(i);
                 }
             });
-            let needs_confirm = usages[i] > 0;
-            if needs_confirm && panel.const_confirm_remove.as_deref() == Some(c.name.as_str()) {
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        ERROR_RED,
-                        format!("константа {} — отвалятся {} нод", c.name, usages[i]),
-                    );
-                    if ui.small_button("Удалить всё равно").clicked() {
-                        remove = Some(i);
-                        panel.const_confirm_remove = None;
-                    }
-                    if ui.button("Отмена").clicked() {
-                        panel.const_confirm_remove = None;
-                    }
-                });
-            }
         });
         ui.separator();
     }
@@ -1080,123 +1092,132 @@ pub fn blackboard_ui(
         }
         let ty = p.default.ty();
         ui.push_id(i, |ui| {
-            ui.horizontal(|ui| {
-                type_badge(ui, &p.name, ty);
-                let before = p.name.clone();
-                ui.add_sized(
-                    [96.0, 18.0],
-                    egui::TextEdit::singleline(&mut p.name).hint_text("имя"),
-                );
-                if p.name != before {
-                    renames.push((before, p.name.clone()));
-                }
-                if ui
-                    .checkbox(&mut p.is_static, "стат")
-                    .on_hover_text(
-                        "статический: значение — часть варианта (SG11b), заводи StaticSwitch",
-                    )
-                    .changed()
-                {
-                    *changed = true;
-                }
-                if param_value_ui(
-                    ui,
-                    egui::Id::new("bb_val").with(i),
-                    &mut p.default,
-                    &tex_names,
-                    p.range,
-                ) {
-                    *changed = true;
-                }
-                ui.menu_button("⋮", |ui| {
-                    if ui.button("Дублировать").clicked() {
-                        duplicate = Some(i);
-                        ui.close();
+            // Две строки (как у констант): имя/стат/кнопки и значение —
+            // одна строка с vec-значением шире колонки и растягивает окно
+            // (см. consts_ui).
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    type_badge(ui, &p.name, ty);
+                    let before = p.name.clone();
+                    ui.add_sized(
+                        [96.0, 18.0],
+                        egui::TextEdit::singleline(&mut p.name).hint_text("имя"),
+                    );
+                    if p.name != before {
+                        renames.push((before, p.name.clone()));
                     }
-                    ui.separator();
-                    ui.menu_button("Конвертировать в", |ui| {
-                        for t in PARAM_TYPES {
-                            if t == ty {
-                                continue;
+                    if ui
+                        .checkbox(&mut p.is_static, "стат")
+                        .on_hover_text(
+                            "статический: значение — часть варианта (SG11b), заводи StaticSwitch",
+                        )
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                    ui.menu_button("⋮", |ui| {
+                        if ui.button("Дублировать").clicked() {
+                            duplicate = Some(i);
+                            ui.close();
+                        }
+                        ui.separator();
+                        ui.menu_button("Конвертировать в", |ui| {
+                            for t in PARAM_TYPES {
+                                if t == ty {
+                                    continue;
+                                }
+                                if ui.button(t.to_string()).clicked() {
+                                    converts.push((i, t));
+                                    ui.close();
+                                }
                             }
-                            if ui.button(t.to_string()).clicked() {
-                                converts.push((i, t));
-                                ui.close();
+                        });
+                        ui.separator();
+                        if ui.button("✕ Удалить").clicked() {
+                            remove = Some(i);
+                            ui.close();
+                        }
+                    });
+                    if ui.button("✕").on_hover_text("Удалить параметр").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    if param_value_ui(
+                        ui,
+                        egui::Id::new("bb_val").with(i),
+                        &mut p.default,
+                        &tex_names,
+                        p.range,
+                    ) {
+                        *changed = true;
+                    }
+                });
+                // Диапазон слайдера (SG22a, Unity Mode: Slider) — Scalar/Int.
+                if matches!(ty, SgParamType::Scalar | SgParamType::Int) {
+                    ui.horizontal(|ui| {
+                        let mut slider = p.range.is_some();
+                        if ui
+                            .checkbox(&mut slider, "слайдер")
+                            .on_hover_text("ограничить значение диапазоном (инспектор и .gsm)")
+                            .changed()
+                        {
+                            p.range = slider.then(|| {
+                                // Дефолтный диапазон вокруг текущего значения.
+                                let v = match p.default {
+                                    SgParamValue::Scalar(v) => v,
+                                    SgParamValue::Int(v) => v.0 as f32,
+                                    _ => 0.5,
+                                };
+                                [(v * 0.5).floor().max(0.0), (v * 1.5).ceil().max(1.0)]
+                            });
+                            *changed = true;
+                        }
+                        if let Some(r) = &mut p.range {
+                            if ui
+                                .add(egui::DragValue::new(&mut r[0]).speed(0.05))
+                                .changed()
+                                || ui
+                                    .add(egui::DragValue::new(&mut r[1]).speed(0.05))
+                                    .changed()
+                            {
+                                if r[1] < r[0] {
+                                    let t = r[0];
+                                    r[0] = r[1];
+                                    r[1] = t;
+                                }
+                                *changed = true;
                             }
                         }
                     });
-                    ui.separator();
-                    if ui.button("✕ Удалить").clicked() {
-                        remove = Some(i);
-                        ui.close();
-                    }
-                });
-                if ui.button("✕").on_hover_text("Удалить параметр").clicked() {
-                    remove = Some(i);
+                }
+                // Подтверждение удаления при живых нодах/оверрайдах (SG22d).
+                let needs_confirm = usages[i] > 0 || ov_hits.get(i).copied().unwrap_or(0) > 0;
+                if needs_confirm && panel.param_confirm_remove.as_deref() == Some(p.name.as_str())
+                {
+                    ui.horizontal(|ui| {
+                        let mut why = Vec::new();
+                        if usages[i] > 0 {
+                            why.push(format!("читают {} нод", usages[i]));
+                        }
+                        if ov_hits.get(i).copied().unwrap_or(0) > 0 {
+                            why.push(format!("{} оверрайдов", ov_hits[i]));
+                        }
+                        ui.colored_label(
+                            ERROR_RED,
+                            format!("параметр {} — отвалятся", why.join(", ")),
+                        );
+                        if ui.small_button("Удалить всё равно").clicked() {
+                            remove = Some(i);
+                            panel.param_confirm_remove = None;
+                        }
+                        if ui.button("Отмена").clicked() {
+                            panel.param_confirm_remove = None;
+                        }
+                    });
                 }
             });
-            // Диапазон слайдера (SG22a, Unity Mode: Slider) — Scalar/Int.
-            if matches!(ty, SgParamType::Scalar | SgParamType::Int) {
-                ui.horizontal(|ui| {
-                    let mut slider = p.range.is_some();
-                    if ui
-                        .checkbox(&mut slider, "слайдер")
-                        .on_hover_text("ограничить значение диапазоном (инспектор и .gsm)")
-                        .changed()
-                    {
-                        p.range = slider.then(|| {
-                            // Дефолтный диапазон вокруг текущего значения.
-                            let v = match p.default {
-                                SgParamValue::Scalar(v) => v,
-                                SgParamValue::Int(v) => v.0 as f32,
-                                _ => 0.5,
-                            };
-                            [(v * 0.5).floor().max(0.0), (v * 1.5).ceil().max(1.0)]
-                        });
-                        *changed = true;
-                    }
-                    if let Some(r) = &mut p.range {
-                        if ui
-                            .add(egui::DragValue::new(&mut r[0]).speed(0.05))
-                            .changed()
-                            || ui
-                                .add(egui::DragValue::new(&mut r[1]).speed(0.05))
-                                .changed()
-                        {
-                            if r[1] < r[0] {
-                                let t = r[0];
-                                r[0] = r[1];
-                                r[1] = t;
-                            }
-                            *changed = true;
-                        }
-                    }
-                });
-            }
-            // Подтверждение удаления при живых нодах/оверрайдах (SG22d).
-            let needs_confirm = usages[i] > 0 || ov_hits.get(i).copied().unwrap_or(0) > 0;
-            if needs_confirm && panel.param_confirm_remove.as_deref() == Some(p.name.as_str()) {
-                ui.horizontal(|ui| {
-                    let mut why = Vec::new();
-                    if usages[i] > 0 {
-                        why.push(format!("читают {} нод", usages[i]));
-                    }
-                    if ov_hits.get(i).copied().unwrap_or(0) > 0 {
-                        why.push(format!("{} оверрайдов", ov_hits[i]));
-                    }
-                    ui.colored_label(
-                        ERROR_RED,
-                        format!("параметр {} — отвалятся", why.join(", ")),
-                    );
-                    if ui.small_button("Удалить всё равно").clicked() {
-                        remove = Some(i);
-                        panel.param_confirm_remove = None;
-                    }
-                    if ui.button("Отмена").clicked() {
-                        panel.param_confirm_remove = None;
-                    }
-                });
-            }
         });
         ui.separator();
     }
