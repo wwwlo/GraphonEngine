@@ -839,8 +839,28 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     SgNodeKind::SplitVec2 => ["x", "y"][pin.id.output as usize % 2],
                     SgNodeKind::SplitVec3 => ["x", "y", "z"][pin.id.output as usize % 3],
                     SgNodeKind::SplitVec4 => ["x", "y", "z", "w"][pin.id.output as usize % 4],
-                    // SG12: у цикла — результат и индекс; у огня — данные.
-                    SgNodeKind::Loop { .. } => ["out", "i"][pin.id.output as usize % 2],
+                    // SG12/SG25: у цикла — результаты каналов, индекс и
+                    // feedback prev (значения начала итерации).
+                    SgNodeKind::Loop { accs, .. } => {
+                        const OUTS: [&str; 8] = [
+                            "out", "out_1", "out_2", "out_3", "out_4", "out_5", "out_6", "out_7",
+                        ];
+                        const PREVS: [&str; 8] = [
+                            "prev_0", "prev_1", "prev_2", "prev_3", "prev_4", "prev_5", "prev_6",
+                            "prev_7",
+                        ];
+                        let n = (*accs)
+                            .clamp(1, graphon_render::shader_graph::MAX_LOOP_ACCS)
+                            as usize;
+                        let p = pin.id.output as usize;
+                        if p < n {
+                            OUTS[p]
+                        } else if p == n {
+                            "i"
+                        } else {
+                            PREVS[(p - n - 1).min(7)]
+                        }
+                    }
                     SgNodeKind::PointLightByIndex => {
                         ["pos", "radius", "color"][pin.id.output as usize % 3]
                     }
@@ -925,8 +945,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     );
                 }
             }
-            SgNodeKind::Loop { fold } => {
-                // Операция свёртки цикла (SG12): сумма / минимум / максимум.
+            SgNodeKind::Loop { fold, .. } => {
+                // Операция свёртки цикла (SG12; Set — SG25): сумма /
+                // минимум / максимум / замена. Каналы и предикат cont —
+                // в «Детали» (структурная правка).
                 egui::ComboBox::from_id_salt(("sg_fold", node_id))
                     .selected_text(fold.label())
                     .show_ui(ui, |ui| {

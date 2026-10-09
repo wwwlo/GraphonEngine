@@ -995,6 +995,8 @@ struct BlockParse {
     outs: BTreeMap<(u64, u32), Ty>,
     /// Алиасы (свёрнутый StaticSwitch): (id, порт) → цель.
     alias: BTreeMap<(u64, u32), (u64, u32)>,
+    /// Число каналов разобранных циклов (SG25): id → N (prev-порт = N+1+k).
+    loop_shapes: BTreeMap<u64, u32>,
     /// Ноды: id → (вид, входы).
     nodes: Vec<(u64, SgNodeKind, Vec<PortVal>)>,
     /// Слоты uniform-страницы параметров: индекс → нулевое значение.
@@ -1031,6 +1033,7 @@ impl BlockParse {
         BlockParse {
             outs: BTreeMap::new(),
             alias: BTreeMap::new(),
+            loop_shapes: BTreeMap::new(),
             nodes: Vec::new(),
             param_slots: BTreeMap::new(),
             finals: Vec::new(),
@@ -1084,10 +1087,21 @@ impl BlockParse {
             },
             Rhs::Lit(_) => (false, 1),
             Rhs::BoolLit(_) => (true, 1),
-            Rhs::Raw(s) => match self.fn_args.get(s) {
-                Some((_, ty)) => pin_ty(ty),
-                None => (false, raw_width(s)),
-            },
+            Rhs::Raw(s) => {
+                // prev/out цикла (SG25): те же слоты, что у их портов.
+                if let Some((n, k)) = parse_loop_prev(s) {
+                    if let Some(&accs) = self.loop_shapes.get(&n) {
+                        return self.ty_of(n, accs + 1 + k);
+                    }
+                }
+                if let Some((n, k)) = parse_loop_out(s) {
+                    return self.ty_of(n, k);
+                }
+                match self.fn_args.get(s) {
+                    Some((_, ty)) => pin_ty(ty),
+                    None => (false, raw_width(s)),
+                }
+            }
             Rhs::Comp(_, c) => (false, c.len() as u8),
             Rhs::Ctor(name, _) => (
                 name.contains("bool"),
@@ -1116,15 +1130,18 @@ impl BlockParse {
                 let (n, p) = self.resolve(*n, *p);
                 Ok(PortVal::Edge(n, p))
             }
-            // f32(sgX_i) — чтение индекса цикла (SG12): ребро на порт index.
+            // f32(sgX_i) — чтение индекса цикла (SG12): ребро на порт index
+            // (SG25: порт N каналов).
             Rhs::Call(name, args) if name == "f32" && args.len() == 1 => {
                 let target = match &args[0] {
-                    Rhs::Raw(s) => parse_loop_index(s).map(|n| (n, 1)),
+                    Rhs::Raw(s) => parse_loop_index(s)
+                        .and_then(|n| self.loop_shapes.get(&n).map(|&accs| (n, accs))),
                     Rhs::Ref(n, 1) => Some(self.resolve(*n, 1)),
                     _ => None,
                 };
                 match target {
                     Some((n, 1)) => Ok(PortVal::Edge(n, 1)),
+                    Some((n, accs)) => Ok(PortVal::Edge(n, accs)),
                     _ => self.err(format!("f32(…) над «{}»", args[0].render())),
                 }
             }
@@ -1196,6 +1213,22 @@ impl BlockParse {
             }
             // Аргумент функции (SG19, тело .gsf): ребро на FunctionInput.
             Rhs::Raw(s) if self.fn_args.contains_key(s) => Ok(PortVal::Edge(self.fn_args[s].0, 0)),
+            // feedback-выход prev и out-канал N>1 цикла (SG25): рёбра на
+            // соответствующие порты (порты см. loop_shapes).
+            Rhs::Raw(s) if parse_loop_prev(s).is_some() => {
+                let (n, k) = parse_loop_prev(s).unwrap();
+                match self.loop_shapes.get(&n) {
+                    Some(&accs) if k < accs => Ok(PortVal::Edge(n, accs + 1 + k)),
+                    _ => self.err(format!("prev «{s}» вне цикла")),
+                }
+            }
+            Rhs::Raw(s) if parse_loop_out(s).is_some() => {
+                let (n, k) = parse_loop_out(s).unwrap();
+                match self.loop_shapes.get(&n) {
+                    Some(&accs) if k < accs => Ok(PortVal::Edge(n, k)),
+                    _ => self.err(format!("out «{s}» вне цикла")),
+                }
+            }
             // Константа рукописного шейдера (SG19c): const NAME = lit.
             Rhs::Raw(s) if self.consts.contains_key(s) => Ok(PortVal::ConstScalar(self.consts[s])),
             // Именованная константа графа (SG23b): const NAME = vec3f(…) и
@@ -1238,7 +1271,7 @@ impl BlockParse {
                 i += 1;
                 continue;
             }
-            if t.starts_with("var sg") && t.contains("_acc = ") {
+            if t.starts_with("var sg") && t.contains("_acc") && t.contains(" = ") {
                 i = self.parse_loop(&lines, i)?;
                 continue;
             }
@@ -1304,7 +1337,7 @@ impl BlockParse {
                 i += 1;
                 continue;
             }
-            if t.starts_with("var sg") && t.contains("_acc = ") {
+            if t.starts_with("var sg") && t.contains("_acc") && t.contains(" = ") {
                 i = self.parse_loop(&lines, i)?;
                 continue;
             }
@@ -1687,7 +1720,7 @@ impl BlockParse {
                 i += 1;
                 continue;
             }
-            if t.starts_with("var sg") && t.contains("_acc = ") {
+            if t.starts_with("var sg") && t.contains("_acc") && t.contains(" = ") {
                 i = self.parse_loop(&lines, i)?;
                 continue;
             }
@@ -1839,9 +1872,11 @@ impl BlockParse {
         Ok(g)
     }
 
-    /// Блок цикла (SG12). Возвращает индекс строки ПОСЛЕ закрывающего let.
+    /// Блок цикла (SG12; каналы/prev/cont — SG25). Возвращает индекс строки
+    /// ПОСЛЕ закрывающих let'ов.
     fn parse_loop(&mut self, lines: &[&str], start: usize) -> Result<usize, SgImportError> {
-        // var sg{id}_acc = INIT;
+        // var sg{id}_acc = INIT; (N=1) — либо серия var sg{id}_acc{k} = INIT;
+        // (SG25: k = 0..N-1), за которой следует for-строка.
         let t = lines[start].trim_start();
         let Some((lhs, init_src)) = t.split_once(" = ") else {
             return self.err(t.to_string());
@@ -1849,25 +1884,66 @@ impl BlockParse {
         let Some(init_src) = init_src.strip_suffix(';') else {
             return self.err(t.to_string());
         };
-        let Some(id_str) = lhs
-            .strip_prefix("var sg")
-            .and_then(|s| s.strip_suffix("_acc"))
-        else {
+        let Some(acc_rest) = lhs.strip_prefix("var sg") else {
+            return self.err(t.to_string());
+        };
+        let Some((id_str, k_str)) = acc_rest.split_once("_acc") else {
             return self.err(t.to_string());
         };
         let id: u64 = id_str.parse().map_err(|_| SgImportError::Inconsistent {
             reason: format!("var «{lhs}»"),
         })?;
+        // Канал 0: без суффикса (N=1, легаси) либо «acc0» (N>1).
+        let multi = !k_str.is_empty();
+        if multi && k_str != "0" {
+            return Err(SgImportError::Inconsistent {
+                reason: format!("var «{lhs}»"),
+            });
+        }
         let init_rhs = parse_rhs(init_src).map_err(|e| SgImportError::UnsupportedConstruct {
             line: self.line,
             text: format!("{init_src} — {e}"),
         })?;
+        // Каналы N>1: строки var sg{id}_acc{k} = INIT; до for-строки.
+        let mut inits: Vec<Rhs> = vec![init_rhs];
+        let mut i = start + 1;
+        if multi {
+            loop {
+                let Some(l) = lines.get(i) else {
+                    return Err(SgImportError::Inconsistent {
+                        reason: "обрыв каналов цикла".into(),
+                    });
+                };
+                let lt = l.trim_start();
+                if lt.starts_with("for (var sg") {
+                    break;
+                }
+                let Some((lhs_k, init_k)) = lt.split_once(" = ") else {
+                    return self.err(lt.to_string());
+                };
+                let Some(init_k) = init_k.strip_suffix(';') else {
+                    return self.err(lt.to_string());
+                };
+                if lhs_k != format!("var sg{id}_acc{}", inits.len()) {
+                    return self.err(lt.to_string());
+                }
+                inits.push(parse_rhs(init_k).map_err(|e| {
+                    SgImportError::UnsupportedConstruct {
+                        line: self.line,
+                        text: format!("{init_k} — {e}"),
+                    }
+                })?);
+                i += 1;
+            }
+        }
+        let n = inits.len() as u32;
+        self.loop_shapes.insert(id, n);
         // for (var sg{id}_i = 0u; sg{id}_i < u32(max(C, 0.0)); sg{id}_i++) {
-        let fl = lines.get(start + 1).ok_or(SgImportError::Inconsistent {
+        let fl = lines.get(i).ok_or(SgImportError::Inconsistent {
             reason: "обрыв блока цикла".into(),
         })?;
         let fl = fl.trim_start();
-        self.line = start + 2;
+        self.line = i + 1;
         let Some(p) = fl.find("u32(max(") else {
             return self.err(fl.to_string());
         };
@@ -1879,11 +1955,16 @@ impl BlockParse {
             line: self.line,
             text: format!("{} — {e}", &rest[..q]),
         })?;
-        // Индекс цикла доступен телу: (id, 1) — скаляр.
-        self.outs.insert((id, 1), (false, 1));
-        // Тело: 8-пробельные let'ы до строки свёртки.
-        let mut i = start + 2;
-        let fold_line;
+        // Индекс цикла доступен телу: (id, N) — скаляр.
+        self.outs.insert((id, n), (false, 1));
+        // Тело: prev-let'ы (SG25), let'ы тела, строка break-предиката,
+        // строки свёртки — по одной на канал.
+        let acc_prefix = format!("sg{id}_acc");
+        let mut prev_used: Vec<bool> = vec![false; n as usize];
+        let mut cont_rhs: Option<Rhs> = None;
+        let mut breakable = false;
+        let mut fold_lines: Vec<String> = Vec::new();
+        i += 1;
         loop {
             let Some(l) = lines.get(i) else {
                 return Err(SgImportError::Inconsistent {
@@ -1892,10 +1973,24 @@ impl BlockParse {
             };
             let t = l.trim_start();
             self.line = i + 1;
-            if t.starts_with("let ") {
-                let Some((lhs, rhs_src)) = t.strip_prefix("let ").unwrap().split_once(" = ") else {
-                    return self.err(t.to_string());
-                };
+            if let Some((lhs, rhs_src)) = t.strip_prefix("let ").and_then(|s| s.split_once(" = "))
+            {
+                // prev-let (SG25): let sg{id}_prev{k} = sg{id}_acc{k};
+                if let Some((pid, pk)) = parse_loop_prev(lhs) {
+                    if pid != id
+                        || pk >= n
+                        || rhs_src.trim_end_matches(';') != format!("sg{id}_acc{pk}")
+                    {
+                        return self.err(t.to_string());
+                    }
+                    // Ширина — старт канала; после свёртки уточняется до
+                    // доминанты init/body.
+                    let init_ty = self.slot_ty(&inits[pk as usize]);
+                    self.outs.insert((id, n + 1 + pk), init_ty);
+                    prev_used[pk as usize] = true;
+                    i += 1;
+                    continue;
+                }
                 let Some(rhs_src) = rhs_src.strip_suffix(';') else {
                     return self.err(t.to_string());
                 };
@@ -1903,10 +1998,40 @@ impl BlockParse {
                 i += 1;
                 continue;
             }
-            if t.starts_with(&format!("sg{id}_acc")) {
-                fold_line = t.to_string();
+            // break-предикат (SG25): if (!(EXPR)) { break; }
+            if let Some(expr) = t
+                .strip_prefix("if (!(")
+                .and_then(|s| s.strip_suffix(")) { break; }"))
+            {
+                cont_rhs = Some(parse_rhs(expr).map_err(|e| {
+                    SgImportError::UnsupportedConstruct {
+                        line: self.line,
+                        text: format!("{expr} — {e}"),
+                    }
+                })?);
+                breakable = true;
                 i += 1;
-                break;
+                continue;
+            }
+            // Свёртка канала: sg{id}_acc[…{k}] = FOLD; — подряд по k.
+            if t.starts_with(&acc_prefix) {
+                let Some((lhs_f, _)) = t.split_once(" = ") else {
+                    return self.err(t.to_string());
+                };
+                let expected = if n == 1 {
+                    acc_prefix.clone()
+                } else {
+                    format!("{acc_prefix}{}", fold_lines.len())
+                };
+                if lhs_f != expected {
+                    return self.err(t.to_string());
+                }
+                fold_lines.push(t.to_string());
+                i += 1;
+                if fold_lines.len() == n as usize {
+                    break;
+                }
+                continue;
             }
             return self.err(t.to_string());
         }
@@ -1918,60 +2043,109 @@ impl BlockParse {
         if close.trim() != "}" {
             return self.err(close.to_string());
         }
-        let Some(final_line) = lines.get(i + 1) else {
-            return Err(SgImportError::Inconsistent {
-                reason: "нет let цикла".into(),
-            });
-        };
-        if final_line.trim() != format!("let sg{id}_0 = sg{id}_acc;") {
-            return self.err(final_line.to_string());
+        // Финальные let'ы: N=1 — let sg{id}_0 = sg{id}_acc; N>1 — по каналу.
+        for k in 0..n {
+            let expected = if n == 1 {
+                format!("let sg{id}_0 = sg{id}_acc;")
+            } else {
+                format!("let sg{id}_out{k} = sg{id}_acc{k};")
+            };
+            let Some(fin) = lines.get(i + 1 + k as usize) else {
+                return Err(SgImportError::Inconsistent {
+                    reason: "нет let цикла".into(),
+                });
+            };
+            if fin.trim() != expected {
+                return self.err(fin.to_string());
+            }
         }
-        // Свёртка: (acc + body) | min(acc, body) | max(acc, body).
-        let Some((_, fold_src)) = fold_line.split_once(" = ") else {
-            return Err(SgImportError::Inconsistent {
-                reason: "строка свёртки".into(),
-            });
-        };
-        let Some(fold_src) = fold_src.strip_suffix(';') else {
-            return Err(SgImportError::Inconsistent {
-                reason: "строка свёртки".into(),
-            });
-        };
-        let fr = parse_rhs(fold_src).map_err(|e| SgImportError::UnsupportedConstruct {
-            line: self.line,
-            text: format!("{fold_src} — {e}"),
-        })?;
-        let acc_name = format!("sg{id}_acc");
-        let (fold, body_rhs) = match fr {
-            Rhs::Bin(op, acc, body) if op == "+" && acc.render() == acc_name => {
-                (SgFold::Add, *body)
+        i += 1 + n as usize;
+        // Свёртка канала: (acc + body) | min(acc, body) | max(acc, body) |
+        // тело без чтения acc (Set — SG25).
+        let mut body_rhs: Vec<Rhs> = Vec::with_capacity(n as usize);
+        let mut folds: Vec<SgFold> = Vec::with_capacity(n as usize);
+        for (k, fl_text) in fold_lines.iter().enumerate() {
+            let Some((_, fold_src)) = fl_text.split_once(" = ") else {
+                return Err(SgImportError::Inconsistent {
+                    reason: "строка свёртки".into(),
+                });
+            };
+            let Some(fold_src) = fold_src.strip_suffix(';') else {
+                return Err(SgImportError::Inconsistent {
+                    reason: "строка свёртки".into(),
+                });
+            };
+            let fr = parse_rhs(fold_src).map_err(|e| SgImportError::UnsupportedConstruct {
+                line: self.line,
+                text: format!("{fold_src} — {e}"),
+            })?;
+            let name_k = if n == 1 {
+                acc_prefix.clone()
+            } else {
+                format!("{acc_prefix}{k}")
+            };
+            let (fold_k, body_k) = if !fr.render().contains(&name_k) {
+                (SgFold::Set, fr)
+            } else {
+                match fr {
+                    Rhs::Bin(op, acc, body) if op == "+" && acc.render() == name_k => {
+                        (SgFold::Add, *body)
+                    }
+                    Rhs::Call(op, args)
+                        if args.len() == 2
+                            && args[0].render() == name_k
+                            && (op == "min" || op == "max") =>
+                    {
+                        (
+                            if op == "min" {
+                                SgFold::Min
+                            } else {
+                                SgFold::Max
+                            },
+                            args[1].clone(),
+                        )
+                    }
+                    other => return self.err(other.render()),
+                }
+            };
+            folds.push(fold_k);
+            body_rhs.push(body_k);
+        }
+        if folds.windows(2).any(|w| w[0] != w[1]) {
+            return self.err("каналы цикла с разными свёртками не выражаются");
+        }
+        let fold = folds[0];
+        // Типы выходов: out_k — доминанта init/body канала; prev_k — тот же
+        // аккумулятор (уточнение стартовой ширины).
+        for k in 0..n as usize {
+            let init_ty = self.slot_ty(&inits[k]);
+            let body_ty = self.slot_ty(&body_rhs[k]);
+            let dom = (false, init_ty.1.max(body_ty.1));
+            self.outs.insert((id, k as u32), dom);
+            if prev_used[k] {
+                self.outs.insert((id, n + 1 + k as u32), dom);
             }
-            Rhs::Call(op, args)
-                if args.len() == 2
-                    && args[0].render() == acc_name
-                    && (op == "min" || op == "max") =>
-            {
-                (
-                    if op == "min" {
-                        SgFold::Min
-                    } else {
-                        SgFold::Max
-                    },
-                    args[1].clone(),
-                )
-            }
-            other => return self.err(other.render()),
-        };
-        let init_ty = self.slot_ty(&init_rhs);
-        let body_ty = self.slot_ty(&body_rhs);
-        let dom = (false, init_ty.1.max(body_ty.1));
-        self.outs.insert((id, 0), dom);
+        }
         let count = self.bind_slot(&count_rhs, "1.0", false)?;
-        let init = self.bind_slot(&init_rhs, "0.0", false)?;
-        let body = self.bind_slot(&body_rhs, "0.0", false)?;
-        self.nodes
-            .push((id, SgNodeKind::Loop { fold }, vec![count, init, body]));
-        Ok(i + 2)
+        let mut in_ports: Vec<PortVal> = Vec::with_capacity(1 + 2 * n as usize);
+        in_ports.push(count);
+        for k in 0..n as usize {
+            in_ports.push(self.bind_slot(&inits[k], "0.0", false)?);
+            in_ports.push(self.bind_slot(&body_rhs[k], "0.0", false)?);
+        }
+        if let Some(cr) = &cont_rhs {
+            in_ports.push(self.bind_slot(cr, "true", true)?);
+        }
+        self.nodes.push((
+            id,
+            SgNodeKind::Loop {
+                fold,
+                accs: n,
+                breakable,
+            },
+            in_ports,
+        ));
+        Ok(i)
     }
 
     /// Сборка графа: выход, рёбра, константные ноды, параметры, раскладка.
@@ -2166,6 +2340,32 @@ fn parse_loop_index(s: &str) -> Option<u64> {
         return None;
     }
     a.parse().ok()
+}
+
+/// sg{id}_prev{k} — feedback-выход цикла (SG25) → (id, k).
+fn parse_loop_prev(s: &str) -> Option<(u64, u32)> {
+    let inner = s.strip_prefix("sg")?;
+    let (a, b) = inner.split_once("_prev")?;
+    if a.is_empty() || !a.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if b.is_empty() || !b.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+/// sg{id}_out{k} — выход канала k цикла с N>1 (SG25) → (id, k).
+fn parse_loop_out(s: &str) -> Option<(u64, u32)> {
+    let inner = s.strip_prefix("sg")?;
+    let (a, b) = inner.split_once("_out")?;
+    if a.is_empty() || !a.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if b.is_empty() || !b.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((a.parse().ok()?, b.parse().ok()?))
 }
 
 fn param_slot(name: &str) -> Option<usize> {
@@ -4295,6 +4495,101 @@ mod tests {
             .nodes
             .iter()
             .any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
+    }
+
+    /// SG25: shift-регистры проходят обратный импортёр — форма цикла
+    /// (2 канала, Set), prev-рёбра и финалы out_k восстанавливаются;
+    /// регенерация сходится с исходником.
+    #[test]
+    fn sg25_shift_register_roundtrip() {
+        use crate::shader_graph::{SgFold, SG_VERSION};
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "sg25 roundtrip".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 3.0 }),
+                n(
+                    2,
+                    0.0,
+                    0.0,
+                    SgNodeKind::Loop {
+                        fold: SgFold::Set,
+                        accs: 2,
+                        breakable: false,
+                    },
+                ),
+                n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+                n(6, 0.0, 0.0, SgNodeKind::Add),
+                n(8, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.25 }),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0), // count
+                e(3, 0, 2, 1), // init_0
+                e(3, 0, 2, 3), // init_1
+                e(2, 3, 6, 0), // prev_0 → тело
+                e(8, 0, 6, 1),
+                e(6, 0, 2, 2), // body_0
+                e(2, 4, 2, 4), // body_1 = prev_1 (само-ребро, Set)
+                e(2, 0, 5, 1), // out_0 → roughness
+                e(2, 1, 5, 3), // out_1 → emissive
+            ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+        };
+        let src = fragment_source_export(
+            crate::shader_graph::MESH_WGSL,
+            &g,
+            &shader_graph::NoFnSource,
+        )
+        .unwrap();
+        let back = wgsl_to_graph(&src).unwrap();
+        let loops: Vec<_> = back
+            .nodes
+            .iter()
+            .filter(|x| {
+                matches!(
+                    x.kind,
+                    SgNodeKind::Loop {
+                        fold: SgFold::Set,
+                        accs: 2,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(loops.len(), 1, "форма цикла восстановлена: {src}");
+        // prev-ребро: prev_0 (порт 3) → Add.
+        assert!(back.edges.iter().any(|x| x.from_port == 3
+            && back
+                .nodes
+                .iter()
+                .any(|nd| nd.id == x.from_node
+                    && matches!(nd.kind, SgNodeKind::Loop { .. }))
+            && back.nodes.iter().any(|nd| nd.id == x.to_node
+                && matches!(nd.kind, SgNodeKind::Add))));
+        // Регенерация — тот же текст (нормированно).
+        let regenerated = fragment_source_export(
+            crate::shader_graph::MESH_WGSL,
+            &back,
+            &shader_graph::NoFnSource,
+        )
+        .unwrap();
+        assert_eq!(
+            sorted_norm(&src),
+            sorted_norm(&regenerated),
+            "регенерация импортированного разошлась"
+        );
     }
 
     /// ГЛАВНЫЙ: round-trip всех ассетов репозитория — generate → import →

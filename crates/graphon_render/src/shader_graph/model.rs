@@ -119,7 +119,7 @@ pub enum AtomicOp {
     Exchange,
 }
 
-/// Операция свёртки узла [`SgNodeKind::Loop`] (SG12).
+/// Операция свёртки узла [`SgNodeKind::Loop`] (SG12; Set — SG25).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SgFold {
@@ -130,18 +130,23 @@ pub enum SgFold {
     Min,
     /// acc = max(acc, body).
     Max,
+    /// acc = body (SG25): замена без чтения аккумулятора. С feedback-пином
+    /// prev даёт полную shift-регистровую семантику (тело читает значение
+    /// прошлой итерации через prev, пишет новое в body).
+    Set,
 }
 
 impl SgFold {
     /// Все операции в порядке палитры.
-    pub const ALL: &[SgFold] = &[SgFold::Add, SgFold::Min, SgFold::Max];
+    pub const ALL: &[SgFold] = &[SgFold::Add, SgFold::Min, SgFold::Max, SgFold::Set];
 
     /// WGSL-выражение свёртки с подставленными аккумулятором и телом.
-    pub(super) fn expr(self, acc: &str, body: &str) -> String {
+    pub(crate) fn expr(self, acc: &str, body: &str) -> String {
         match self {
             SgFold::Add => format!("({acc} + {body})"),
             SgFold::Min => format!("min({acc}, {body})"),
             SgFold::Max => format!("max({acc}, {body})"),
+            SgFold::Set => body.to_string(),
         }
     }
 
@@ -151,6 +156,7 @@ impl SgFold {
             SgFold::Add => "сумма",
             SgFold::Min => "минимум",
             SgFold::Max => "максимум",
+            SgFold::Set => "замена",
         }
     }
 }
@@ -971,16 +977,30 @@ pub enum SgNodeKind {
     /// Вход цепочки стека compute-графов: textureLoad(chain_in, …) → vec4.
     ChainLoad,
 
-    // ── Циклы (SG12) ──
-    /// Цикл-свёртка (аналог Unigine Loop): count итераций, аккумулятор
-    /// стартует с init, каждый проход выполняет тело (подграф, подключённый
-    /// к порту body — он может читать выход index) и сворачивает через fold.
-    /// Единственный много-стейтментный узел кодогена: эмитится как
-    /// `var acc; for …` + let'ы тела внутри (см. Codegen::loop_lines).
+    // ── Циклы (SG12; каналы/предикат — SG25) ──
+    /// Цикл-свёртка (аналог Unigine Loop): count итераций, аккумуляторы
+    /// стартуют с init, каждый проход выполняет тело (подграф, подключённый
+    /// к порту body — он может читать выход index и feedback-пины prev) и
+    /// сворачивает через fold. Единственный много-стейтментный узел
+    /// кодогена: эмитится как `var acc; for …` + let'ы тела внутри (см.
+    /// Codegen::loop_lines).
+    ///
+    /// SG25 «Loop v2»: `accs` — число каналов аккумуляторов (shift-регистры,
+    /// у каждого свой prev-выход — значение на входе итерации); `breakable`
+    /// добавляет вход cont (Bool): итерация с cont = false не сворачивается
+    /// и завершает цикл (break после тела, до свёртки). Дефолты (1 / false)
+    /// не сериализуются — старые .gsg читаются и пишутся байт-в-байт.
     Loop {
         /// Операция свёртки (по умолчанию — сумма).
         #[serde(default)]
         fold: SgFold,
+        /// Число каналов аккумуляторов (1..=[`MAX_LOOP_ACCS`]); клампится —
+        /// правка YAML руками не должна ломать порты.
+        #[serde(default = "default_loop_accs", skip_serializing_if = "loop_accs_is_default")]
+        accs: u32,
+        /// Предикат continue (SG25): вход cont, break после тела.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        breakable: bool,
     },
 
     // ── Сборка/разбор векторов ──
@@ -1239,6 +1259,51 @@ pub enum SgNodeKind {
     SubOut {
         pins: Vec<SgFnPin>,
     },
+}
+
+/// Предел каналов аккумуляторов цикла (SG25): каждый канал — var + let prev
+/// + let out; выше — давление на регистры без пользы.
+pub const MAX_LOOP_ACCS: u32 = 8;
+
+/// Сериализация Loop: дефолт числа каналов — 1 (не сериализуется).
+fn default_loop_accs() -> u32 {
+    1
+}
+
+/// Сериализация Loop: accs = 1 — дефолт, в YAML не пишется (нулевые диффы).
+fn loop_accs_is_default(accs: &u32) -> bool {
+    *accs == 1
+}
+
+impl SgNodeKind {
+    /// Число каналов аккумуляторов цикла (SG25), кламп 1..=MAX_LOOP_ACCS.
+    /// У не-цикловых нод — 1 (порты init/body легаси-раскладки).
+    pub fn loop_accs(&self) -> u32 {
+        match self {
+            SgNodeKind::Loop { accs, .. } => (*accs).clamp(1, MAX_LOOP_ACCS),
+            _ => 1,
+        }
+    }
+
+    /// Есть ли у цикла предикат continue (SG25, вход cont).
+    pub fn loop_breakable(&self) -> bool {
+        matches!(self, SgNodeKind::Loop { breakable: true, .. })
+    }
+
+    /// Порт входа body канала k (SG25: init_k = 1+2k, body_k = 2+2k).
+    pub fn loop_body_port(k: u32) -> u32 {
+        2 + 2 * k
+    }
+
+    /// Порт выхода index цикла (SG25: после out_0..out_{N-1}).
+    pub fn loop_index_port(accs: u32) -> u32 {
+        accs
+    }
+
+    /// Порт выхода prev канала k (SG25: после index).
+    pub fn loop_prev_port(accs: u32, k: u32) -> u32 {
+        accs + 1 + k
+    }
 }
 
 /// Описание входного порта: имя, тип и WGSL-выражение по умолчанию
@@ -1686,6 +1751,9 @@ pub enum SgError {
     /// Выход index цикла прочитан вне тела этого цикла (SG12): индекс
     /// существует только внутри for-блока.
     LoopIndexLeak { node: u64, loop_node: u64 },
+    /// Feedback-выход prev канала (SG25) прочитан вне тела цикла: prev-let
+    /// живёт внутри for-блока — значение прошлой итерации снаружи это out.
+    LoopPrevLeak { node: u64, loop_node: u64 },
     /// Вложенный Loop в теле другого Loop (SG12, не поддерживается в v1).
     LoopNested { node: u64 },
     /// Свизл (SG13c): маска не из xyzw / длиннее 4 / компонента за шириной
@@ -1760,6 +1828,11 @@ impl fmt::Display for SgError {
                 f,
                 "узел {node} читает index цикла {loop_node} вне его тела — \
                  index доступен только нодам тела"
+            ),
+            SgError::LoopPrevLeak { node, loop_node } => write!(
+                f,
+                "узел {node} читает prev цикла {loop_node} вне его тела — \
+                 значение прошлой итерации снаружи это выход out"
             ),
             SgError::LoopNested { node } => {
                 write!(f, "узел {node}: вложенный цикл в теле другого цикла")

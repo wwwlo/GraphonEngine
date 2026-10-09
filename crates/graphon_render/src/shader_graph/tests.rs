@@ -2701,7 +2701,7 @@ use std::collections::{BTreeMap, HashMap};
             consts: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::NumPointLights),
-                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false }),
                 n(
                     3,
                     0.0,
@@ -2754,7 +2754,7 @@ use std::collections::{BTreeMap, HashMap};
             consts: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 4.0 }),
-                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Min }),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Min, accs: 1, breakable: false }),
                 n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
                 n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.5 }),
                 n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -2799,7 +2799,7 @@ use std::collections::{BTreeMap, HashMap};
             consts: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::NumPointLights),
-                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false }),
                 n(4, 0.0, 0.0, SgNodeKind::PointLightByIndex),
                 n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
@@ -2840,7 +2840,7 @@ use std::collections::{BTreeMap, HashMap};
             consts: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::NumPointLights),
-                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false }),
                 n(3, 0.0, 0.0, SgNodeKind::PointLightByIndex),
                 n(
                     4,
@@ -2890,8 +2890,8 @@ use std::collections::{BTreeMap, HashMap};
             consts: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
-                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
-                n(3, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add }),
+                n(2, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false }),
+                n(3, 0.0, 0.0, SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false }),
                 n(
                     4,
                     0.0,
@@ -2925,6 +2925,236 @@ use std::collections::{BTreeMap, HashMap};
             fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
             SgError::LoopNested { .. }
         ));
+    }
+
+    /// SG25: shift-регистры — два канала аккумуляторов, тело читает prev
+    /// (значение начала итерации), свёртка Set (замена).
+    #[test]
+    fn sg25_loop_shift_registers() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "shift-регистры".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 3.0 }), // count
+                n(
+                    2,
+                    0.0,
+                    0.0,
+                    SgNodeKind::Loop {
+                        fold: SgFold::Set,
+                        accs: 2,
+                        breakable: false,
+                    },
+                ),
+                n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }), // init0
+                n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.5 }), // init1
+                n(6, 0.0, 0.0, SgNodeKind::Add),                           // body0 = prev0 + 0.25
+                n(7, 0.0, 0.0, SgNodeKind::Multiply), // body1 = prev1 * 2.0
+                n(8, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.25 }),
+                n(9, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0), // count
+                e(3, 0, 2, 1), // init_0
+                e(4, 0, 2, 3), // init_1
+                e(2, 3, 6, 0), // prev_0 → тело
+                e(8, 0, 6, 1),
+                e(6, 0, 2, 2), // body_0
+                e(2, 4, 7, 0), // prev_1 → тело
+                e(9, 0, 7, 1),
+                e(7, 0, 2, 4), // body_1
+                e(2, 0, 5, 1), // out_0 → roughness
+                e(2, 1, 5, 3), // out_1 → emissive (сплат)
+            ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        // Канальные аккумуляторы и feedback-пины до тела.
+        assert!(src.contains("var sg2_acc0 = "), "{src}");
+        assert!(src.contains("var sg2_acc1 = "), "{src}");
+        assert!(src.contains("let sg2_prev0 = sg2_acc0;"), "{src}");
+        assert!(src.contains("let sg2_prev1 = sg2_acc1;"), "{src}");
+        assert!(src.contains("let sg6_0 = (sg2_prev0 + "), "{src}");
+        assert!(src.contains("let sg7_0 = (sg2_prev1 * "), "{src}");
+        // Свёртка Set — тело без чтения аккумулятора.
+        assert!(src.contains("sg2_acc0 = sg6_0;"), "{src}");
+        assert!(src.contains("sg2_acc1 = sg7_0;"), "{src}");
+        // Выходы каналов.
+        assert!(src.contains("let sg2_out0 = sg2_acc0;"), "{src}");
+        assert!(src.contains("let sg2_out1 = sg2_acc1;"), "{src}");
+        assert!(src.contains("let sg_rough = sg2_out0;"), "{src}");
+        assert!(src.contains("let sg_emissive = vec3f(sg2_out1);"), "{src}");
+    }
+
+    /// SG25: breakable — предикат cont; источник cont (сравнение с prev)
+    /// живёт в теле, итерация с cont = false не сворачивается (break до
+    /// свёртки).
+    #[test]
+    fn sg25_loop_breakable_cont() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "break".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 4.0 }), // count
+                n(
+                    2,
+                    0.0,
+                    0.0,
+                    SgNodeKind::Loop {
+                        fold: SgFold::Add,
+                        accs: 1,
+                        breakable: true,
+                    },
+                ),
+                n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }), // init
+                n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }), // body
+                n(
+                    6,
+                    0.0,
+                    0.0,
+                    SgNodeKind::Compare {
+                        op: crate::shader_graph::SgCmp::Greater,
+                    },
+                ), // cont = prev0 > 10
+                n(7, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 10.0 }),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0), // count
+                e(3, 0, 2, 1), // init
+                e(4, 0, 2, 2), // body
+                e(2, 2, 6, 0), // prev_0 → сравнение
+                e(7, 0, 6, 1),
+                e(6, 0, 2, 3), // cont
+                e(2, 0, 5, 3), // out → emissive
+            ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg2_prev0 = sg2_acc;"), "{src}");
+        assert!(src.contains("let sg6_0 = (sg2_prev0 > "), "{src}");
+        assert!(src.contains("if (!(sg6_0)) { break; }"), "{src}");
+        // break — ДО свёртки.
+        let brk = src.find("if (!(sg6_0)) { break; }").unwrap();
+        let fold = src.find("sg2_acc = (sg2_acc + ").unwrap();
+        assert!(brk < fold, "break обязан стоять до свёртки");
+    }
+
+    /// SG25: чтение prev вне тела цикла — ошибка (prev-let живёт внутри
+    /// for-блока; снаружи это out).
+    #[test]
+    fn sg25_loop_prev_leak_is_error() {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "утечка prev".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+                n(
+                    2,
+                    0.0,
+                    0.0,
+                    SgNodeKind::Loop {
+                        fold: SgFold::Add,
+                        accs: 1,
+                        breakable: true,
+                    },
+                ),
+                n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }), // init
+                n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }), // body
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                e(1, 0, 2, 0),
+                e(3, 0, 2, 1),
+                e(4, 0, 2, 2),
+                e(2, 2, 5, 0), // УТЕЧКА: prev_0 → base_color снаружи
+                e(2, 0, 5, 3),
+            ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+        };
+        assert!(matches!(
+            fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+            SgError::LoopPrevLeak { .. }
+        ));
+    }
+
+    /// SG25: дефолты (accs = 1, breakable = false) не сериализуются —
+    /// старые .gsg пишутся байт-в-байт; нестандартная форма — пишется.
+    #[test]
+    fn sg25_yaml_defaults_not_serialized() {
+        let mk = |accs: u32, breakable: bool| ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "yaml".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(
+                    2,
+                    0.0,
+                    0.0,
+                    SgNodeKind::Loop {
+                        fold: SgFold::Add,
+                        accs,
+                        breakable,
+                    },
+                ),
+                n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(2, 0, 5, 3)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+        };
+        let legacy = mk(1, false).to_gsg_string().unwrap();
+        assert!(!legacy.contains("accs"), "{legacy}");
+        assert!(!legacy.contains("breakable"), "{legacy}");
+        assert!(legacy.contains("fold: add"), "{legacy}");
+        let shaped = mk(3, true).to_gsg_string().unwrap();
+        assert!(shaped.contains("accs: 3"), "{shaped}");
+        assert!(shaped.contains("breakable: true"), "{shaped}");
     }
 
     /// SG12c: ShadowAtten зовёт хелпер атласа; полный модуль валиден

@@ -344,6 +344,38 @@ impl SgNodeKind {
                 ty: SgType::Bool,
                 default: "false".into(),
             }],
+            // Цикл (SG25): count, каналы init/body (k=0 — легаси-имена без
+            // суффикса, порты 0/1/2 неподвижны), предикат cont последним
+            // при breakable. Аккумуляторы — любой тип (сплат до доминирующего).
+            SgNodeKind::Loop { accs, breakable, .. } => {
+                let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+                let mut ports = vec![SgPortVal {
+                    name: "count".into(),
+                    ty: SgType::Scalar,
+                    default: "1.0".into(),
+                }];
+                for k in 0..n {
+                    let sfx = if k == 0 { String::new() } else { format!("_{k}") };
+                    ports.push(SgPortVal {
+                        name: format!("init{sfx}"),
+                        ty: SgType::Scalar,
+                        default: "0.0".into(),
+                    });
+                    ports.push(SgPortVal {
+                        name: format!("body{sfx}"),
+                        ty: SgType::Scalar,
+                        default: "0.0".into(),
+                    });
+                }
+                if *breakable {
+                    ports.push(SgPortVal {
+                        name: "cont".into(),
+                        ty: SgType::Bool,
+                        default: "true".into(),
+                    });
+                }
+                ports
+            }
             // Выход свободного графа: те же правила (SG20a).
             SgNodeKind::FreeOutput { outputs } => outputs
                 .iter()
@@ -856,23 +888,7 @@ impl SgNodeKind {
                     default: "in.uv",
                 },
             ],
-            SgNodeKind::Loop { .. } => &[
-                SgPort {
-                    name: "count",
-                    ty: SgType::Scalar,
-                    default: "1.0",
-                },
-                SgPort {
-                    name: "init",
-                    ty: SgType::Scalar,
-                    default: "0.0",
-                },
-                SgPort {
-                    name: "body",
-                    ty: SgType::Scalar,
-                    default: "0.0",
-                },
-            ],
+            // Цикл (SG25): порты динамические, в inputs() — см. выше.
             SgNodeKind::SplitVec2 => &[SgPort {
                 name: "v",
                 ty: SgType::Vec2,
@@ -1045,6 +1061,14 @@ impl SgNodeKind {
     /// Выходные порты (типы). Функциональные ноды (SG19) отдают owned-список.
     pub fn outputs(&self) -> Vec<SgType> {
         match self {
+            // Цикл (SG25): out_0..out_{N-1} (реальные ширины выводит
+            // кодоген из init/body канала), index, prev_0..prev_{N-1}
+            // (значение аккумулятора на входе итерации) — все скаляры-
+            // плейсхолдеры.
+            SgNodeKind::Loop { accs, .. } => {
+                let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS) as usize;
+                vec![SgType::Scalar; 2 * n + 1]
+            }
             SgNodeKind::FunctionInput { ty, .. } => vec![sg_type_of_wgsl(ty)],
             // Свободные графы (SG20a): чтение поля входа/ресурса — один
             // выход WGSL-типа.
@@ -1165,8 +1189,8 @@ impl SgNodeKind {
             | SgNodeKind::Not
             | SgNodeKind::Any
             | SgNodeKind::All => &[SgType::Bool],
-            // (out — полиморфный, реальный тип в Codegen::out_type; index).
-            SgNodeKind::Loop { .. } => &[SgType::Scalar, SgType::Scalar],
+            // (out — полиморфный, реальный тип в Codegen::out_type; SG25:
+            // порты цикла — динамические, в outputs() выше).
             SgNodeKind::PointLightByIndex => &[SgType::Vec3, SgType::Scalar, SgType::Vec3],
             SgNodeKind::ParamScalar { .. } => &[SgType::Scalar],
             SgNodeKind::ParamInt { .. } => &[SgType::Scalar],
@@ -1918,7 +1942,7 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
         ],
     ),
     // Свёртка по умолчанию — сумма (типовой цикл по огням).
-    ("Циклы", &[|| SgNodeKind::Loop { fold: SgFold::Add }]),
+    ("Циклы", &[|| SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false }]),
     // Целые/битовые (SG23c): остались от импорта рукописных шейдеров
     // (хэши, маски); на f32-значениях бессмысленны — типы проверяет naga.
     (

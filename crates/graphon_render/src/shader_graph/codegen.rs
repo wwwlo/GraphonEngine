@@ -777,7 +777,10 @@ fn emit_body<'g>(
         emitted.insert(id);
         for dep in ctx.dependents(id) {
             let dep = *dep;
+            // SG25: само-рёбра цикла (prev → body/cont) делают цикл своим
+            // же dependent'ом — уже эмитенное не переэмиссится.
             if ctx.reachable.contains(&dep)
+                && !emitted.contains(&dep)
                 && !ctx.is_loop_body_node(&dep)
                 && ctx.deps_ready(dep, &emitted)
             {
@@ -801,10 +804,14 @@ fn emit_body<'g>(
 /// Регион тела узла [`SgNodeKind::Loop`] (SG12): узлы, эмитящиеся внутри
 /// for-блока цикла, и их внешние зависимости (эмитятся до цикла).
 struct LoopInfo {
-    /// Узлы тела (предки порта body, кроме самого цикла).
+    /// Узлы тела (предки портов body, кроме самого цикла; SG25 — все
+    /// каналы + предикат cont).
     region: BTreeSet<u64>,
     /// Источники вне региона, от которых зависит тело: цикл ждёт их в Кана.
     external: BTreeSet<u64>,
+    /// Каналы prev с реальными потребителями в теле (SG25): только для них
+    /// эмитятся let'ы начала итерации.
+    prev_used: BTreeSet<u32>,
 }
 
 /// Стадия кодогенерации (SG18b): фрагментный выход класса графа или
@@ -1116,20 +1123,33 @@ impl<'g> Codegen<'g> {
                 }
             }
         }
-        // Регионы циклов (SG12). Тело Loop — предки порта body (2).
-        // Валидации: вложенных Loop нет; узел тела не потребляется снаружи
-        // (его let живёт только внутри for-блока); index читает только тело;
-        // внешняя зависимость тела — не узел чужого региона (чужой let тоже
-        // скоупится чужим for-блоком).
+        // Регионы циклов (SG12; SG25 — регион по ВСЕМ каналам body). Тело
+        // Loop — предки портов body_k (2+2k). Валидации: вложенных Loop нет;
+        // узел тела не потребляется снаружи (его let живёт только внутри
+        // for-блока); index и prev читает только тело; внешняя зависимость
+        // тела — не узел чужого региона (чужой let тоже скоупится чужим
+        // for-блоком).
         let mut loops: BTreeMap<u64, LoopInfo> = BTreeMap::new();
         for &loop_id in reachable.iter() {
             if !matches!(nodes[&loop_id].kind, SgNodeKind::Loop { .. }) {
                 continue;
             }
+            let n = nodes[&loop_id].kind.loop_accs();
+            let breakable = nodes[&loop_id].kind.loop_breakable();
             let mut region: BTreeSet<u64> = BTreeSet::new();
             let mut external: BTreeSet<u64> = BTreeSet::new();
-            if let Some(e) = incoming.get(&(loop_id, 2)) {
-                let mut stack = vec![e.from_node];
+            // Корни региона: body всех каналов + cont (его let читается
+            // строкой break внутри for-блока — тоже тело).
+            let mut roots: Vec<u64> = (0..n)
+                .filter_map(|k| incoming.get(&(loop_id, 2 + 2 * k)).map(|e| e.from_node))
+                .collect();
+            if breakable {
+                if let Some(e) = incoming.get(&(loop_id, 1 + 2 * n)) {
+                    roots.push(e.from_node);
+                }
+            }
+            for root in roots {
+                let mut stack = vec![root];
                 while let Some(id) = stack.pop() {
                     if id == loop_id || !reachable.contains(&id) || !region.insert(id) {
                         continue;
@@ -1147,8 +1167,8 @@ impl<'g> Codegen<'g> {
             for &id in &region {
                 for (port_idx, _port) in nodes[&id].kind.inputs().iter().enumerate() {
                     if let Some(e2) = incoming.get(&(id, port_idx as u32)) {
-                        // index (порт 1) приходит от самого цикла — он
-                        // существует внутри for-блока, внешним не считается.
+                        // Выходы самого цикла (index/prev) существуют внутри
+                        // for-блока, внешними не считаются.
                         if e2.from_node != loop_id && !region.contains(&e2.from_node) {
                             external.insert(e2.from_node);
                         }
@@ -1163,20 +1183,53 @@ impl<'g> Codegen<'g> {
                     }
                 }
             }
-            // Потребители index (from_port 1) — только узлы тела.
+            // Потребители index (порт N) и prev (порты N+1..2N) — только
+            // узлы тела (SG25: prev-let живёт внутри for-блока). Само-рёбра
+            // цикла (например, prev → cont) легальны: читают внутри тела —
+            // и учитывают канал как используемый.
+            let index_port = n;
+            let mut prev_used: BTreeSet<u32> = BTreeSet::new();
             for &id in reachable {
+                if id == loop_id {
+                    continue;
+                }
                 for (port_idx, _port) in nodes[&id].kind.inputs().iter().enumerate() {
                     if let Some(e2) = incoming.get(&(id, port_idx as u32)) {
-                        if e2.from_node == loop_id && e2.from_port == 1 && !region.contains(&id) {
+                        if e2.from_node != loop_id {
+                            continue;
+                        }
+                        if e2.from_port == index_port && !region.contains(&id) {
                             return Err(SgError::LoopIndexLeak {
                                 node: id,
                                 loop_node: loop_id,
                             });
                         }
+                        if e2.from_port > index_port {
+                            if !region.contains(&id) {
+                                return Err(SgError::LoopPrevLeak {
+                                    node: id,
+                                    loop_node: loop_id,
+                                });
+                            }
+                            prev_used.insert(e2.from_port - index_port - 1);
+                        }
                     }
                 }
             }
-            loops.insert(loop_id, LoopInfo { region, external });
+            // Само-рёбра prev → (cont/init/body): тоже использование prev.
+            for (key, e) in incoming.iter() {
+                if e.from_node == loop_id && key.0 == loop_id && e.from_port > index_port {
+                    prev_used.insert(e.from_port - index_port - 1);
+                }
+            }
+            loops.insert(
+                loop_id,
+                LoopInfo {
+                    region,
+                    external,
+                    prev_used,
+                },
+            );
         }
         // Внешняя зависимость тела не может быть узлом другого региона:
         // тот let тоже живёт внутри чужого for-блока.
@@ -1373,14 +1426,25 @@ impl<'g> Codegen<'g> {
     /// Зависимости узла (источники подключённых рёбер) в достижимом множестве.
     /// У StaticSwitch (SG11b) мёртвая ветка не требуется — её подграф не
     /// эмитится вовсе. У Loop (SG12) тело не считается: оно эмитится вместе
-    /// с циклом; ждём только count/init и внешние зависимости тела.
+    /// с циклом; ждём count/init-каналы и внешние зависимости тела (SG25:
+    /// источник cont снаружи региона — тоже ждём, внутри — эмитится в теле).
     fn deps_ready(&self, id: u64, done: &BTreeSet<u64>) -> bool {
         let kind = &self.nodes[&id].kind;
-        if let SgNodeKind::Loop { .. } = kind {
+        if let SgNodeKind::Loop { accs, breakable, .. } = kind {
             let info = &self.loops[&id];
-            for port_idx in [0usize, 1] {
-                if let Some(e) = self.incoming.get(&(id, port_idx as u32)) {
+            let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+            // count (0) + init-каналы (1+2k).
+            for port in std::iter::once(0u32).chain((0..n).map(|k| 1 + 2 * k)) {
+                if let Some(e) = self.incoming.get(&(id, port)) {
                     if !done.contains(&e.from_node) {
+                        return false;
+                    }
+                }
+            }
+            if *breakable {
+                if let Some(e) = self.incoming.get(&(id, 1 + 2 * n)) {
+                    let internal = e.from_node == id || info.region.contains(&e.from_node);
+                    if !internal && !done.contains(&e.from_node) {
                         return false;
                     }
                 }
@@ -1481,19 +1545,18 @@ impl<'g> Codegen<'g> {
                     .count()
                     .max(1),
             ),
-            // SG12: у Loop out = доминирующий тип init/body (index — скаляр).
-            SgNodeKind::Loop { .. } => {
-                if port == 0 {
-                    let mut w = 1;
-                    for p in [1usize, 2] {
-                        w = w.max(
-                            self.input_type(id, p as u32, &node.kind.inputs()[p])
-                                .width(),
-                        );
-                    }
-                    SgType::from_width(w)
-                } else {
+            // SG12/SG25: тип аккумулятора канала = тип его init-порта
+            // (`var acc_k = init_k`); prev — тот же аккумулятор, index —
+            // скаляр. Доминанта тела тут циклична (тело читает prev) —
+            // сплат тела до ширины аккумулятора делает loop_lines.
+            SgNodeKind::Loop { accs, .. } => {
+                let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+                if port == n {
                     SgType::Scalar
+                } else {
+                    let k = if port < n { port } else { port - n - 1 };
+                    let pi = 1 + 2 * k;
+                    self.input_type(id, pi, &node.kind.inputs()[pi as usize])
                 }
             }
             SgNodeKind::Add
@@ -1573,9 +1636,21 @@ impl<'g> Codegen<'g> {
             }
             // Константа графа (SG22e): голое имя (объявление — шапка модуля).
             SgNodeKind::NamedConst { name, .. } => name.clone(),
-            SgNodeKind::Loop { .. } if e.from_port == 1 => {
-                let n = e.from_node;
-                format!("f32(sg{n}_i)")
+            // Цикл (SG12/SG25): out_k — let свёртки (легаси sgN_0 при одном
+            // канале), index — переменная for-блока, prev_k — let начала
+            // итерации (скоуп проверяет Codegen::new — LoopIndex/PrevLeak).
+            SgNodeKind::Loop { accs, .. } => {
+                let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+                let p = e.from_port;
+                if p == n {
+                    format!("f32(sg{}_i)", e.from_node)
+                } else if p > n {
+                    format!("sg{}_prev{}", e.from_node, p - n - 1)
+                } else if n == 1 {
+                    format!("sg{}_0", e.from_node)
+                } else {
+                    format!("sg{}_out{}", e.from_node, p)
+                }
             }
             _ => format!("sg{}_{}", e.from_node, e.from_port),
         }
@@ -1998,25 +2073,20 @@ impl<'g> Codegen<'g> {
         Some(format!("sg_params.data[{row}].{suffix}"))
     }
 
-    /// Эмиссия узла Loop (SG12): var-аккумулятор + for-блок, внутри — let'ы
-    /// тела (локальный Кана по региону), свёртка fold'ом. Внешние
-    /// зависимости тела гарантированно эмитятся до цикла (deps_ready цикла
-    /// их ждёт), поэтому в теле доступны по имени.
+    /// Эмиссия узла Loop (SG12; каналы/prev/cont — SG25): var-аккумуляторы
+    /// по каналам + for-блок, внутри — prev-let'ы (значения начала
+    /// итерации), let'ы тела (локальный Кана по региону), предикат cont и
+    /// свёртка fold'ом. Итерация с cont = false не сворачивается и завершает
+    /// цикл (break после тела, ДО свёртки). Внешние зависимости тела
+    /// гарантированно эмитятся до цикла (deps_ready цикла их ждёт), поэтому
+    /// в теле доступны по имени.
     fn loop_lines(&self, id: u64) -> Result<Vec<String>, SgError> {
         let info = &self.loops[&id];
         let node = self.node(id);
-        let SgNodeKind::Loop { fold } = &node.kind else {
+        let SgNodeKind::Loop { fold, accs, breakable } = &node.kind else {
             unreachable!("loop_lines: узел не цикл")
         };
-        // Доминирующий тип аккумулятора — самый широкий из init/body.
-        let mut w = 1;
-        for p in [1usize, 2] {
-            w = w.max(
-                self.input_type(id, p as u32, &node.kind.inputs()[p])
-                    .width(),
-            );
-        }
-        let dom = SgType::from_width(w);
+        let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS) as usize;
         // count — строгий скаляр (ошибка типа вместо мусорного WGSL).
         let count_decl = &node.kind.inputs()[0];
         let count_expr = self.input_expr(id, count_decl)?;
@@ -2029,10 +2099,42 @@ impl<'g> Codegen<'g> {
                 got: count_ty,
             });
         }
-        let init_t = self.input_type(id, 1, &node.kind.inputs()[1]);
-        let init_expr = splat(&self.input_expr(id, &node.kind.inputs()[1])?, init_t, dom);
-        let body_t = self.input_type(id, 2, &node.kind.inputs()[2]);
-        let body_expr = splat(&self.input_expr(id, &node.kind.inputs()[2])?, body_t, dom);
+        // Каналы: доминирующая ширина init_k/body_k, выражения со сплатом.
+        let mut init_exprs = Vec::with_capacity(n);
+        let mut body_exprs = Vec::with_capacity(n);
+        for k in 0..n {
+            let (pi, pb) = (1 + 2 * k, 2 + 2 * k);
+            let mut w = 1;
+            for p in [pi, pb] {
+                w = w.max(self.input_type(id, p as u32, &node.kind.inputs()[p]).width());
+            }
+            let dom = SgType::from_width(w);
+            let init_t = self.input_type(id, pi as u32, &node.kind.inputs()[pi]);
+            let init_e =
+                splat(&self.input_expr(id, &node.kind.inputs()[pi])?, init_t, dom);
+            let body_t = self.input_type(id, pb as u32, &node.kind.inputs()[pb]);
+            let body_e =
+                splat(&self.input_expr(id, &node.kind.inputs()[pb])?, body_t, dom);
+            init_exprs.push(init_e);
+            body_exprs.push(body_e);
+        }
+        // cont — строгий Bool: сплат булева к float невозможен.
+        let cont_expr = if *breakable {
+            let p = 1 + 2 * n;
+            let decl = &node.kind.inputs()[p];
+            let t = self.input_type(id, p as u32, decl);
+            if t != SgType::Bool {
+                return Err(SgError::TypeMismatch {
+                    node: id,
+                    port: "cont".into(),
+                    want: SgType::Bool,
+                    got: t,
+                });
+            }
+            Some(self.input_expr(id, decl)?)
+        } else {
+            None
+        };
 
         // Локальный Кана по региону: источник считается готовым, если он
         // вне региона (эмитится до цикла) или уже эмитен внутри.
@@ -2058,11 +2160,27 @@ impl<'g> Codegen<'g> {
             }
         }
 
-        let mut lines = Vec::with_capacity(order.len() + 5);
-        lines.push(format!("    var sg{id}_acc = {init_expr};"));
+        // Имена аккумуляторов: N=1 — легаси sg{id}_acc, N>1 — sg{id}_acc{k}.
+        let acc = |k: usize| {
+            if n == 1 {
+                format!("sg{id}_acc")
+            } else {
+                format!("sg{id}_acc{k}")
+            }
+        };
+        let mut lines = Vec::with_capacity(order.len() + 6 + 2 * n);
+        for k in 0..n {
+            lines.push(format!("    var {} = {};", acc(k), init_exprs[k]));
+        }
         lines.push(format!(
             "    for (var sg{id}_i = 0u; sg{id}_i < u32(max({count_expr}, 0.0)); sg{id}_i++) {{"
         ));
+        // Feedback (SG25): значения начала итерации — до let'ов тела.
+        for k in 0..n {
+            if info.prev_used.contains(&(k as u32)) {
+                lines.push(format!("        let sg{id}_prev{k} = {};", acc(k)));
+            }
+        }
         for nid in &order {
             let rn = self.node(*nid);
             for out_port in 0..rn.kind.outputs().len() {
@@ -2070,12 +2188,24 @@ impl<'g> Codegen<'g> {
                 lines.push(format!("        let sg{nid}_{out_port} = {expr};"));
             }
         }
-        lines.push(format!(
-            "        sg{id}_acc = {};",
-            fold.expr(&format!("sg{id}_acc"), &body_expr)
-        ));
+        if let Some(cont) = &cont_expr {
+            lines.push(format!("        if (!({cont})) {{ break; }}"));
+        }
+        for k in 0..n {
+            lines.push(format!(
+                "        {} = {};",
+                acc(k),
+                fold.expr(&acc(k), &body_exprs[k])
+            ));
+        }
         lines.push("    }".to_string());
-        lines.push(format!("    let sg{id}_0 = sg{id}_acc;"));
+        if n == 1 {
+            lines.push(format!("    let sg{id}_0 = {};", acc(0)));
+        } else {
+            for k in 0..n {
+                lines.push(format!("    let sg{id}_out{k} = {};", acc(k)));
+            }
+        }
         Ok(lines)
     }
 }

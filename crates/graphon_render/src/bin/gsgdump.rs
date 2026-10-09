@@ -194,7 +194,16 @@ fn demo_toon() -> ShaderGraph {
             n(16, 940.0, 320.0, SgNodeKind::Multiply),
             // ── Точечные: цикл-свёртка (тело — toon-полоса × фаллофф) ──
             n(20, 40.0, 560.0, SgNodeKind::NumPointLights),
-            n(21, 1180.0, 300.0, SgNodeKind::Loop { fold: SgFold::Add }),
+            n(
+                21,
+                1180.0,
+                300.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
             n(
                 22,
                 940.0,

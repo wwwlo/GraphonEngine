@@ -319,6 +319,37 @@ fn details_row(
     .inner
 }
 
+/// Снятие рёбер цикла после смены формы (SG25): сохраняются только
+/// семантически неподвижные порты — count (0) и init/body уцелевших
+/// каналов; cont и каналы сверх сужения мертвы; index/prev хранят позиции
+/// только при неизменном числе каналов.
+fn prune_loop_wires(
+    snarl: &mut egui_snarl::Snarl<SgNode>,
+    idx: egui_snarl::NodeId,
+    n_old: u32,
+    n_new: u32,
+    _b_old: bool,
+    _b_new: bool,
+) {
+    let n_keep = n_old.min(n_new) as usize;
+    let n_same = n_old == n_new;
+    let stale: Vec<(egui_snarl::OutPinId, egui_snarl::InPinId)> = snarl
+        .wires()
+        .filter(|(from, to)| {
+            if to.node == idx {
+                to.input > 2 * n_keep
+            } else if from.node == idx {
+                from.output >= n_keep && !n_same
+            } else {
+                false
+            }
+        })
+        .collect();
+    for (from, to) in stale {
+        snarl.disconnect(from, to);
+    }
+}
+
 /// Одна выделенная нода: «Свойства», «Входы» (дефолты неприсоединённых
 /// пинов — SD3), «Сведения».
 fn details_node_ui(
@@ -381,6 +412,9 @@ fn details_node_ui(
         .snarl
         .get_node(idx)
         .is_some_and(|n| n.kind.free_only());
+    // SG25: структурная правка цикла (каналы/cont) из «Свойств» —
+    // применяется после закрытия заёма snarl снятием мёртвых рёбер.
+    let mut loop_shape: Option<(u32, u32, bool, bool)> = None;
     egui::CollapsingHeader::new("Свойства")
         .id_salt(("sg_details_props", node_id))
         .default_open(true)
@@ -467,25 +501,44 @@ fn details_node_ui(
                         ui.weak(format!("{layer} (запечён)"));
                     });
                 }
-                SgNodeKind::Loop { fold } => {
+                SgNodeKind::Loop { fold, accs, breakable } => {
                     if details_row(ui, "Свёртка", |ui| {
                         egui::ComboBox::from_id_salt(("sg_details_fold", node_id))
-                            .selected_text(match fold {
-                                SgFold::Add => "сумма",
-                                SgFold::Min => "минимум",
-                                SgFold::Max => "максимум",
-                            })
+                            .selected_text(fold.label())
                             .show_ui(ui, |ui| {
-                                for (f, label) in [
-                                    (SgFold::Add, "сумма"),
-                                    (SgFold::Min, "минимум"),
-                                    (SgFold::Max, "максимум"),
-                                ] {
-                                    ui.selectable_value(fold, f, label);
+                                for f in SgFold::ALL {
+                                    ui.selectable_value(fold, *f, f.label());
                                 }
                             })
                             .response
                     }) {
+                        *changed = true;
+                    }
+                    // Каналы аккумуляторов и предикат cont (SG25): форма
+                    // ноды меняется — применяем после закрытия заёма snarl
+                    // (сужение снимает рёбра сместившихся портов).
+                    let n_old = (*accs).clamp(1, shader_graph::MAX_LOOP_ACCS);
+                    let b_old = *breakable;
+                    let mut n_new = n_old;
+                    let mut b_new = b_old;
+                    let mut shape_changed = false;
+                    if details_row(ui, "Каналы (shift)", |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut n_new)
+                                .range(1..=shader_graph::MAX_LOOP_ACCS),
+                        )
+                    }) {
+                        shape_changed = true;
+                    }
+                    if details_row(ui, "Предикат cont", |ui| {
+                        ui.add(egui::Checkbox::without_text(&mut b_new))
+                    }) {
+                        shape_changed = true;
+                    }
+                    if shape_changed {
+                        loop_shape = Some((n_old, n_new, b_old, b_new));
+                        *accs = n_new;
+                        *breakable = b_new;
                         *changed = true;
                     }
                 }
@@ -665,6 +718,11 @@ fn details_node_ui(
             free_node_ui(ui, panel, idx, node_id, changed);
         }
         _ => {}
+    }
+
+    // SG25: форма цикла изменилась — снимаем рёбра сместившихся портов.
+    if let Some((n_old, n_new, b_old, b_new)) = loop_shape {
+        prune_loop_wires(&mut panel.snarl, idx, n_old, n_new, b_old, b_new);
     }
 
     // ── Входы: подключение или редактируемый дефолт (аналог Default

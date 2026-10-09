@@ -2312,12 +2312,89 @@ impl<'a> FreeLower<'a> {
             }
         };
 
+        // ── mid-body break (SG25): «if (c) { break; }» в конце тела —
+        //    предикат cont = !c (итерация с cont=false не сворачивается и
+        //    завершает цикл). Условие лоузерится ПОСЛЕ подстановки
+        //    индукции/prev-портов аккумуляторов. ──
+        let mut breakable = false;
+        let mut break_cond: Option<naga::Handle<naga::Expression>> = None;
+        {
+            let mut found: Option<usize> = None;
+            for (pos, (st, _)) in rest.iter().enumerate() {
+                let naga::Statement::If {
+                    condition: _,
+                    accept,
+                    reject,
+                } = st
+                else {
+                    continue;
+                };
+                let accs_stmts: Vec<&naga::Statement> =
+                    accept.span_iter().map(|(s, _)| s).collect();
+                let rej: Vec<&naga::Statement> = reject.span_iter().map(|(s, _)| s).collect();
+                if rej.is_empty()
+                    && accs_stmts.len() == 1
+                    && matches!(accs_stmts[0], naga::Statement::Break)
+                {
+                    found = Some(pos);
+                    break;
+                }
+            }
+            if let Some(pos) = found {
+                // После break допустимы только вычисления выражений (Emit) и
+                // записи аккумуляторов (это свёртка — cont её и так гасит);
+                // прочие эффекты после break не выражаются честно.
+                let mut stored: Vec<naga::Handle<naga::LocalVariable>> = Vec::new();
+                self.scan_stored(&rest, &mut stored, span)?;
+                let mut cand_h: Vec<_> = stored.into_iter().filter(|h| *h != induction).collect();
+                cand_h.dedup();
+                let tail_ok = rest[pos + 1..].iter().all(|(st, _)| match st {
+                    naga::Statement::Emit(_) => true,
+                    naga::Statement::Store { pointer, .. } => {
+                        matches!(self.local_of(*pointer), Ok(l) if cand_h.contains(&l))
+                    }
+                    _ => false,
+                });
+                if !tail_ok {
+                    return Err(self.err(
+                        span,
+                        "break в теле цикла — только перед свёрткой аккумуляторов",
+                    ));
+                }
+                if let naga::Statement::If { condition, .. } = &rest[pos].0 {
+                    break_cond = Some(*condition);
+                }
+                breakable = true;
+                rest.remove(pos);
+            }
+        }
+
+        // ── тело: аккумуляторы — var'ы, ПРИСВАИВАЕМЫЕ в теле (кроме
+        //    индукции). Определяем сканом Store ДО обхода, чтобы ссылки на
+        //    них внутри тела видели prev-порты цикла (SG25: shift-регистры).
+        //    Голое присваивание без чтения — fold Set. ──
+        let mut stored: Vec<naga::Handle<naga::LocalVariable>> = Vec::new();
+        self.scan_stored(&rest, &mut stored, span)?;
+        let mut accs_h: Vec<_> = stored.into_iter().filter(|h| *h != induction).collect();
+        accs_h.dedup();
+        let m = accs_h.len();
+        if m == 0 || m > crate::shader_graph::MAX_LOOP_ACCS as usize {
+            return Err(self.err(
+                span,
+                format!(
+                    "тело цикла должно накапливать 1..{} переменных (присваивается {m})",
+                    crate::shader_graph::MAX_LOOP_ACCS
+                ),
+            ));
+        }
         // ── нода цикла: fold уточняется после разбора тела ──
-        // init-порт — старт АККУМУЛЯТОРА (не индукции!): плейсхолдер,
-        // патчится после разбора тела.
+        // init-порты — старт АККУМУЛЯТОРОВ (не индукции!): плейсхолдеры,
+        // патчатся после разбора тела.
         let loop_id = self.push_node(
             SgNodeKind::Loop {
                 fold: crate::shader_graph::SgFold::Add,
+                accs: m as u32,
+                breakable,
             },
             &[
                 count_val,
@@ -2325,8 +2402,8 @@ impl<'a> FreeLower<'a> {
                 Val::Expr("__body__".into()),
             ],
         );
-        // ── индекс для тела: целый локал — через Cast ──
-        let idx_f32 = Val::Node(loop_id, 1);
+        // ── индекс для тела: целый локал — через Cast (порт index = m). ──
+        let idx_f32 = Val::Node(loop_id, m as u32);
         let i_ty = self.func.local_variables[induction].ty;
         let idx_val = match &self.module.types[i_ty].inner {
             TypeInner::Scalar(sc) if sc.kind == ScalarKind::Sint => {
@@ -2340,30 +2417,35 @@ impl<'a> FreeLower<'a> {
             _ => idx_f32.clone(),
         };
 
-        // ── тело: аккумулятор — единственная var, ПРИСВАИВАЕМАЯ в теле
-        //    (кроме индукции). Определяем сканом Store ДО обхода, чтобы
-        //    ссылки на неё внутри тела видели порт acc цикла. ──
-        let mut stored: Vec<naga::Handle<naga::LocalVariable>> = Vec::new();
-        self.scan_stored(&rest, &mut stored, span)?;
-        let mut cands: Vec<_> = stored.into_iter().filter(|h| *h != induction).collect();
-        cands.dedup();
-        if cands.len() != 1 {
-            return Err(self.err(
-                span,
-                format!(
-                    "тело цикла должно накапливать одну переменную (присваивается {})",
-                    cands.len()
-                ),
-            ));
-        }
-        let acc = cands[0];
         let before: Vec<(naga::Handle<naga::LocalVariable>, Val)> =
             self.state.iter().map(|(k, v)| (*k, v.clone())).collect();
         self.state.insert(induction, idx_val);
-        self.state.insert(acc, Val::Node(loop_id, 0));
+        for (j, h) in accs_h.iter().enumerate() {
+            // Чтение аккумулятора внутри тела — значение НАЧАЛА итерации
+            // (feedback prev; порт m+1+j).
+            self.state.insert(*h, Val::Node(loop_id, (m + 1 + j) as u32));
+        }
+        // Условие break — после подстановки induction/acc (может их читать).
+        let cont_val = if breakable {
+            let cond = break_cond.expect("break-if найден");
+            let c_val = self.lower(cond)?;
+            let id = self.push_node(SgNodeKind::Not, &[c_val]);
+            Some(Val::Node(id, 0))
+        } else {
+            None
+        };
         let pends = self.lower_stmts(&rest)?;
         if !pends.is_empty() {
             return Err(self.err(span, "return внутри тела цикла"));
+        }
+        // Проводка предиката: ребро Not → порт cont (1+2N).
+        if let Some(Val::Node(from, from_port)) = cont_val {
+            self.edges.push(SgEdge {
+                from_node: from,
+                from_port,
+                to_node: loop_id,
+                to_port: (1 + 2 * m) as u32,
+            });
         }
         let changed: Vec<naga::Handle<naga::LocalVariable>> = self
             .state
@@ -2380,148 +2462,164 @@ impl<'a> FreeLower<'a> {
             })
             .map(|(k, _)| *k)
             .collect();
-        if changed.len() != 1 {
+        if changed.len() != m {
             return Err(self.err(
                 span,
                 format!(
-                    "тело цикла должно накапливать одну переменную (меняется {})",
+                    "тело цикла должно накапливать {m} переменных (меняется {})",
                     changed.len()
                 ),
             ));
         }
-        let acc = changed[0];
-        let init_val = before
-            .iter()
-            .find(|(b, _)| b == &acc)
-            .map(|(_, v)| v.clone())
-            .unwrap_or(Val::Expr("0.0".into()));
-        let post = self.state[&acc].clone();
-        let Val::Node(post_id, _) = &post else {
-            return Err(self.err(span, "форма накопления не распознана"));
-        };
-        let post_id = *post_id;
 
-        // ── форма накопления → (fold, значение тела) ──
-        let acc_in = Val::Node(loop_id, 0);
+        // ── форма накопления каждого канала → fold (один на цикл) и тела ──
         let add_k = SgNodeKind::Add;
         let min_k = SgNodeKind::Min;
         let max_k = SgNodeKind::Max;
-        let (fold, body_val) = if self.is_bin_with_kind(&post, &add_k, &acc_in) {
-            let x = self
-                .other_arg(post_id, &acc_in)
-                .ok_or_else(|| self.err(span, "не хватает операнда накопления"))?;
-            (crate::shader_graph::SgFold::Add, x)
-        } else if self.is_bin_with_kind(&post, &min_k, &acc_in)
-            || self.is_bin_with_kind(&post, &max_k, &acc_in)
-        {
-            let fold = if self.is_bin_with_kind(&post, &min_k, &acc_in) {
-                crate::shader_graph::SgFold::Min
-            } else {
-                crate::shader_graph::SgFold::Max
+        let mut folds: Vec<crate::shader_graph::SgFold> = Vec::with_capacity(m);
+        let mut body_vals: Vec<Val> = Vec::with_capacity(m);
+        for (j, h) in accs_h.iter().enumerate() {
+            let acc_in = Val::Node(loop_id, (m + 1 + j) as u32);
+            let post = self.state[h].clone();
+            let post_node = match &post {
+                Val::Node(id, _) => Some(*id),
+                _ => None,
             };
-            let x = self
-                .other_arg(post_id, &acc_in)
-                .ok_or_else(|| self.err(span, "не хватает операнда накопления"))?;
-            (fold, x)
-        } else if let SgNodeKind::Select = self.node_kind(post_id) {
-            // select(acc, acc+X, c) → тело select(0.0, X, c) (fold Add);
-            // select(acc, min/max(acc, X), c) → тело select(±нейтраль, X, c).
-            let (Some(f), Some(t), Some(c)) = (
-                self.node_arg(post_id, 0),
-                self.node_arg(post_id, 1),
-                self.node_arg(post_id, 2),
-            ) else {
-                return Err(self.err(span, "select накопления неполон"));
-            };
-            if f != acc_in {
-                return Err(self.err(span, "форма накопления не распознана (select не от acc)"));
-            }
-            if self.is_bin_with_kind(&t, &add_k, &acc_in) {
+            let (fold_j, body_val) = if self.is_bin_with_kind(&post, &add_k, &acc_in) {
+                let pid = post_node.expect("Add-форма");
                 let x = self
-                    .other_arg(node_of_val(&t), &acc_in)
+                    .other_arg(pid, &acc_in)
                     .ok_or_else(|| self.err(span, "не хватает операнда накопления"))?;
-                // Нейтраль — аддитивный ноль ТИПА аккумулятора, не стартовое
-                // значение: к циклу аккумулятор уже может нести вклад
-                // (в light.wgsl солнце копится до цикла огней) — стартовое
-                // значение вне условия прибавлялось бы заново.
-                let acc_inner = self.module.types[self.func.local_variables[acc].ty]
-                    .inner
-                    .clone();
-                let neutral = Val::Expr(additive_zero(&acc_inner));
-                (
-                    crate::shader_graph::SgFold::Add,
-                    self.select_val(neutral, x, c),
-                )
-            } else if self.is_bin_with_kind(&t, &min_k, &acc_in)
-                || self.is_bin_with_kind(&t, &max_k, &acc_in)
+                (crate::shader_graph::SgFold::Add, x)
+            } else if self.is_bin_with_kind(&post, &min_k, &acc_in)
+                || self.is_bin_with_kind(&post, &max_k, &acc_in)
             {
-                let fold = if self.is_bin_with_kind(&t, &min_k, &acc_in) {
+                let fold = if self.is_bin_with_kind(&post, &min_k, &acc_in) {
                     crate::shader_graph::SgFold::Min
                 } else {
                     crate::shader_graph::SgFold::Max
                 };
+                let pid = post_node.expect("min/max-форма");
                 let x = self
-                    .other_arg(node_of_val(&t), &acc_in)
+                    .other_arg(pid, &acc_in)
                     .ok_or_else(|| self.err(span, "не хватает операнда накопления"))?;
-                let neutral = match fold {
-                    crate::shader_graph::SgFold::Min => Val::Expr("1e30".into()),
-                    _ => Val::Expr("-1e30".into()),
+                (fold, x)
+            } else if let SgNodeKind::Select = self.node_kind(post_node.unwrap_or(loop_id)) {
+                // select(acc, acc+X, c) → тело select(0.0, X, c) (fold Add);
+                // select(acc, min/max(acc, X), c) → тело select(±нейтраль, X, c).
+                let pid = post_node.expect("select-форма");
+                let (Some(f), Some(t), Some(c)) = (
+                    self.node_arg(pid, 0),
+                    self.node_arg(pid, 1),
+                    self.node_arg(pid, 2),
+                ) else {
+                    return Err(self.err(span, "select накопления неполон"));
                 };
-                (fold, self.select_val(neutral, x, c))
-            } else {
-                return Err(self.err(span, "форма накопления не распознана (select)"));
-            }
-        } else {
-            return Err(self.err(span, "форма накопления не распознана"));
-        };
-        // init-порт: стартовое значение аккумулятора (патчим всегда —
-        // при создании стоял плейсхолдер).
-        if let Some(d) = self.defaults.get_mut(&loop_id) {
-            d.remove("init");
-        }
-        match init_val {
-            Val::Node(from, from_port) => self.edges.push(SgEdge {
-                from_node: from,
-                from_port,
-                to_node: loop_id,
-                to_port: 1,
-            }),
-            Val::Expr(v) => {
-                self.defaults
-                    .entry(loop_id)
-                    .or_default()
-                    .insert("init".into(), v);
-            }
-        }
-        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == loop_id) {
-            n.kind = SgNodeKind::Loop { fold };
-        }
-        // Порт body: ребро или дефолт-выражение.
-        match body_val {
-            Val::Node(from, from_port) => {
-                if let Some(d) = self.defaults.get_mut(&loop_id) {
-                    d.remove("body");
+                if f != acc_in {
+                    return Err(self.err(span, "форма накопления не распознана (select не от acc)"));
                 }
-                self.edges.push(SgEdge {
+                if self.is_bin_with_kind(&t, &add_k, &acc_in) {
+                    let x = self
+                        .other_arg(node_of_val(&t), &acc_in)
+                        .ok_or_else(|| self.err(span, "не хватает операнда накопления"))?;
+                    // Нейтраль — аддитивный ноль ТИПА аккумулятора, не стартовое
+                    // значение: к циклу аккумулятор уже может нести вклад
+                    // (в light.wgsl солнце копится до цикла огней) — стартовое
+                    // значение вне условия прибавлялось бы заново.
+                    let acc_inner = self.module.types[self.func.local_variables[*h].ty]
+                        .inner
+                        .clone();
+                    let neutral = Val::Expr(additive_zero(&acc_inner));
+                    (
+                        crate::shader_graph::SgFold::Add,
+                        self.select_val(neutral, x, c),
+                    )
+                } else if self.is_bin_with_kind(&t, &min_k, &acc_in)
+                    || self.is_bin_with_kind(&t, &max_k, &acc_in)
+                {
+                    let fold = if self.is_bin_with_kind(&t, &min_k, &acc_in) {
+                        crate::shader_graph::SgFold::Min
+                    } else {
+                        crate::shader_graph::SgFold::Max
+                    };
+                    let x = self
+                        .other_arg(node_of_val(&t), &acc_in)
+                        .ok_or_else(|| self.err(span, "не хватает операнда накопления"))?;
+                    let neutral = match fold {
+                        crate::shader_graph::SgFold::Min => Val::Expr("1e30".into()),
+                        _ => Val::Expr("-1e30".into()),
+                    };
+                    (fold, self.select_val(neutral, x, c))
+                } else {
+                    return Err(self.err(span, "форма накопления не распознана (select)"));
+                }
+            } else {
+                // Голое присваивание (SG25): тело заменяет аккумулятор; его
+                // чтения внутри тела уже идут через prev — семантика целая.
+                (crate::shader_graph::SgFold::Set, post)
+            };
+            folds.push(fold_j);
+            body_vals.push(body_val);
+        }
+        if folds.windows(2).any(|w| w[0] != w[1]) {
+            return Err(self.err(
+                span,
+                "каналы цикла с разными свёртками не выражаются (fold один на цикл)",
+            ));
+        }
+        let fold = folds[0];
+        // init-порты: стартовые значения аккумуляторов (патчим всегда —
+        // при создании стоял плейсхолдер канала 0).
+        for (j, h) in accs_h.iter().enumerate() {
+            let init_name = if j == 0 { "init".to_string() } else { format!("init_{j}") };
+            let body_name = if j == 0 { "body".to_string() } else { format!("body_{j}") };
+            let init_val = before
+                .iter()
+                .find(|(b, _)| b == h)
+                .map(|(_, v)| v.clone())
+                .unwrap_or(Val::Expr("0.0".into()));
+            if let Some(d) = self.defaults.get_mut(&loop_id) {
+                d.remove(init_name.as_str());
+                d.remove(body_name.as_str());
+            }
+            match init_val {
+                Val::Node(from, from_port) => self.edges.push(SgEdge {
                     from_node: from,
                     from_port,
                     to_node: loop_id,
-                    to_port: 2,
-                });
-            }
-            Val::Expr(v) => {
-                if let Some(d) = self.defaults.get_mut(&loop_id) {
-                    d.remove("body");
+                    to_port: (1 + 2 * j) as u32,
+                }),
+                Val::Expr(v) => {
+                    self.defaults
+                        .entry(loop_id)
+                        .or_default()
+                        .insert(init_name, v);
                 }
-                self.defaults
-                    .entry(loop_id)
-                    .or_default()
-                    .insert("body".into(), v);
+            }
+            // Порты body: рёбра или дефолт-выражения.
+            match &body_vals[j] {
+                Val::Node(from, from_port) => self.edges.push(SgEdge {
+                    from_node: *from,
+                    from_port: *from_port,
+                    to_node: loop_id,
+                    to_port: (2 + 2 * j) as u32,
+                }),
+                Val::Expr(v) => {
+                    self.defaults
+                        .entry(loop_id)
+                        .or_default()
+                        .insert(body_name, v.clone());
+                }
             }
         }
-        // После цикла: аккумулятор — свернутое значение; индукция мертва
-        // (WGSL не даёт прочитать её снаружи — повторное чтение не встретится).
-        self.state.insert(acc, Val::Node(loop_id, 0));
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == loop_id) {
+            n.kind = SgNodeKind::Loop { fold, accs: m as u32, breakable };
+        }
+        // После цикла: аккумуляторы — свёрнутые значения (порты out);
+        // индукция мертва (WGSL не даёт прочитать её снаружи).
+        for (j, h) in accs_h.iter().enumerate() {
+            self.state.insert(*h, Val::Node(loop_id, j as u32));
+        }
         Ok(())
     }
 
@@ -4029,17 +4127,31 @@ fn input_expr(graph: &ShaderGraph, node: &SgNode, port_index: usize) -> String {
         .iter()
         .find(|e| e.to_node == node.id && e.to_port as usize == port_index)
     {
-        // Порт индекса цикла (SG20c) — f32(sgN_i), как в шаблонном кодогене.
-        let is_loop_index = matches!(
-            graph
-                .nodes
-                .iter()
-                .find(|n| n.id == e.from_node)
-                .map(|n| &n.kind),
-            Some(SgNodeKind::Loop { .. })
-        ) && e.from_port == 1;
-        if is_loop_index {
-            return format!("f32(sg{}_i)", e.from_node);
+        // Выходы цикла (SG20c/SG25): index — f32(sgN_i), prev — let начала
+        // итерации, out-каналы N>1 — let'ы sg{id}_out{k} (легаси N=1 —
+        // sg{id}_0, общая ссылка).
+        let loop_special = match graph
+            .nodes
+            .iter()
+            .find(|n| n.id == e.from_node)
+            .map(|n| &n.kind)
+        {
+            Some(SgNodeKind::Loop { accs, .. }) => {
+                let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+                if e.from_port == n {
+                    Some(format!("f32(sg{}_i)", e.from_node))
+                } else if e.from_port > n {
+                    Some(format!("sg{}_prev{}", e.from_node, e.from_port - n - 1))
+                } else if n > 1 {
+                    Some(format!("sg{}_out{}", e.from_node, e.from_port))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(expr) = loop_special {
+            return expr;
         }
         return format!("sg{}_{}", e.from_node, e.from_port);
     }
@@ -4062,12 +4174,13 @@ fn dom_of(kind: &SgNodeKind) -> SgType {
     dom
 }
 
-/// Регион цикла (SG20c): тело-замыкание ∩ прямое замыкание потребителей
-/// индекса/аккумулятора. Узлы тела, НЕ зависящие от индекса/acc, остаются
-/// снаружи (иначе счётчик самого цикла попадает в его же тело — дедлок).
-fn loop_region(graph: &ShaderGraph, loop_id: u64, body_root: u64) -> BTreeSet<u64> {
+/// Регион цикла (SG20c; каналы — SG25): тело-замыкание ∩ прямое замыкание
+/// потребителей выходов цикла (out/index/prev). Узлы тела, НЕ зависящие от
+/// выходов, остаются снаружи (иначе счётчик самого цикла попадает в его же
+/// тело — дедлок).
+fn loop_region(graph: &ShaderGraph, loop_id: u64, body_roots: &[u64]) -> BTreeSet<u64> {
     let mut body: BTreeSet<u64> = BTreeSet::new();
-    let mut stack = vec![body_root];
+    let mut stack: Vec<u64> = body_roots.to_vec();
     while let Some(n) = stack.pop() {
         if n == loop_id || !body.insert(n) {
             continue;
@@ -4080,12 +4193,12 @@ fn loop_region(graph: &ShaderGraph, loop_id: u64, body_root: u64) -> BTreeSet<u6
                 .map(|e| e.from_node),
         );
     }
-    // Прямое замыкание от потребителей портов 0 (acc) и 1 (index).
+    // Прямое замыкание от потребителей любых выходов цикла.
     let mut carried: BTreeSet<u64> = BTreeSet::new();
     let mut stack: Vec<u64> = graph
         .edges
         .iter()
-        .filter(|e| e.from_node == loop_id && (e.from_port == 0 || e.from_port == 1))
+        .filter(|e| e.from_node == loop_id)
         .map(|e| e.to_node)
         .collect();
     while let Some(n) = stack.pop() {
@@ -4101,6 +4214,34 @@ fn loop_region(graph: &ShaderGraph, loop_id: u64, body_root: u64) -> BTreeSet<u6
         );
     }
     body.intersection(&carried).copied().collect()
+}
+
+/// Корни региона цикла (SG25): body-каналы (порт 2+2k) + предикат cont —
+/// его let читается строкой break внутри for-блока, значит тоже тело.
+fn loop_body_roots(graph: &ShaderGraph, loop_id: u64) -> Vec<u64> {
+    let Some(node) = graph.nodes.iter().find(|n| n.id == loop_id) else {
+        return Vec::new();
+    };
+    let n = node.kind.loop_accs();
+    let mut roots: Vec<u64> = (0..n)
+        .filter_map(
+            |k| graph
+                .edges
+                .iter()
+                .find(|e| e.to_node == loop_id && e.to_port == 2 + 2 * k)
+                .map(|e| e.from_node),
+        )
+        .collect();
+    if node.kind.loop_breakable() {
+        if let Some(e) = graph
+            .edges
+            .iter()
+            .find(|e| e.to_node == loop_id && e.to_port == 1 + 2 * n)
+        {
+            roots.push(e.from_node);
+        }
+    }
+    roots
 }
 
 /// Строки узла (let/вызов): логика — вне expr(), FunctionCall — 1+ строк
@@ -4255,8 +4396,9 @@ fn switch_value_wgsl(v: &naga::SwitchValue) -> Option<String> {
     }
 }
 
-/// Тело цикла (SG20c): регион тела — замыкание порта body; внутренний
-/// Кан, свёртка аккумулятора. Утёкшие наружу узлы региона — ошибка.
+/// Тело цикла (SG20c; каналы/prev/cont — SG25): регион тела — замыкание
+/// портов body всех каналов; внутренний Кан, prev-let'ы, предикат cont,
+/// свёртка аккумуляторов. Утёкшие наружу узлы региона — ошибка.
 fn loop_block(
     graph: &ShaderGraph,
     node: &SgNode,
@@ -4265,15 +4407,50 @@ fn loop_block(
     reach: &BTreeSet<u64>,
 ) -> Result<(String, BTreeSet<u64>), String> {
     let id = node.id;
-    let Some(body_edge) = graph
-        .edges
-        .iter()
-        .find(|e| e.to_node == id && e.to_port == 2)
-    else {
-        return Err(format!("free_source: цикл {id} без тела"));
+    let (accs, breakable) = match &node.kind {
+        SgNodeKind::Loop { accs, breakable, .. } => (
+            (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS),
+            *breakable,
+        ),
+        _ => unreachable!("loop_block: узел не цикл"),
     };
-    // Регион: тело-замыкание ∩ носители индекса/acc.
-    let region: BTreeSet<u64> = loop_region(graph, id, body_edge.from_node);
+    let n = accs as usize;
+    // Тело каждого канала: ребро или переопределение пина (литеральный
+    // операнд свёртки живёт в defaults — SG25; совсем ничего — ошибка).
+    let mut body_exprs: Vec<String> = Vec::with_capacity(n);
+    let mut roots: Vec<u64> = Vec::with_capacity(n);
+    for k in 0..n {
+        let port = (2 + 2 * k) as u32;
+        let body_name = if k == 0 { "body".to_string() } else { format!("body_{k}") };
+        match graph
+            .edges
+            .iter()
+            .find(|e| e.to_node == id && e.to_port == port)
+        {
+            Some(body_edge) => {
+                roots.push(body_edge.from_node);
+                body_exprs.push(input_expr(graph, node, port as usize));
+            }
+            None => {
+                if !node.defaults.contains_key(&body_name) {
+                    return Err(format!("free_source: цикл {id} без тела (канал {k})"));
+                }
+                body_exprs.push(input_expr(graph, node, port as usize));
+            }
+        }
+    }
+    // Регион: тело-замыкание ∩ носители выходов; источник cont — тоже тело
+    // (SG25: его let читается внутри for-блока).
+    if breakable {
+        if let Some(e) = graph
+            .edges
+            .iter()
+            .find(|e| e.to_node == id && e.to_port == (1 + 2 * accs))
+        {
+            roots.push(e.from_node);
+        }
+    }
+    let region: BTreeSet<u64> = loop_region(graph, id, &roots);
     // Утечка: ребро из региона в ЖИВОЙ узел вне региона/цикла (рёбра в
     // узлы-сироты — мусор промежуточных let'ов исходника — не в счёт).
     for e in &graph.edges {
@@ -4288,14 +4465,42 @@ fn loop_block(
             ));
         }
     }
+    // Feedback (SG25): prev-каналы с потребителями внутри тела.
+    let prev_used: Vec<bool> = (0..accs)
+        .map(|k| {
+            let port = accs + 1 + k;
+            graph.edges.iter().any(|e| {
+                e.from_node == id && e.from_port == port && region.contains(&e.to_node)
+            })
+        })
+        .collect();
     let count = input_expr(graph, node, 0);
-    let init = input_expr(graph, node, 1);
-    let body = input_expr(graph, node, 2);
+    let inits: Vec<String> = (0..n).map(|k| input_expr(graph, node, 1 + 2 * k)).collect();
+    let cont = if breakable {
+        Some(input_expr(graph, node, 1 + 2 * n))
+    } else {
+        None
+    };
+    // Имена аккумуляторов: N=1 — легаси sg{id}_acc, N>1 — sg{id}_acc{k}.
+    let acc = |k: usize| {
+        if n == 1 {
+            format!("sg{id}_acc")
+        } else {
+            format!("sg{id}_acc{k}")
+        }
+    };
     let mut out = String::new();
-    out.push_str(&format!("    var sg{id}_acc = {init};\n"));
+    for k in 0..n {
+        out.push_str(&format!("    var {} = {};\n", acc(k), inits[k]));
+    }
     out.push_str(&format!(
         "    for (var sg{id}_i = 0u; sg{id}_i < u32(max({count}, 0.0)); sg{id}_i++) {{\n"
     ));
+    for k in 0..n {
+        if prev_used[k] {
+            out.push_str(&format!("        let sg{id}_prev{k} = {};\n", acc(k)));
+        }
+    }
     // Внутренний Кан по региону (источники: emitted + сам цикл + внутренние).
     let mut done: Vec<u64> = Vec::new();
     let mut inner: Vec<u64> = region.iter().copied().collect();
@@ -4328,14 +4533,25 @@ fn loop_block(
     if !inner.is_empty() {
         return Err(format!("free_source: цикл в регионе тела цикла {id}"));
     }
-    let folded = match fold {
-        crate::shader_graph::SgFold::Add => format!("(sg{id}_acc + {body})"),
-        crate::shader_graph::SgFold::Min => format!("min(sg{id}_acc, {body})"),
-        crate::shader_graph::SgFold::Max => format!("max(sg{id}_acc, {body})"),
-    };
-    out.push_str(&format!("        sg{id}_acc = {folded};\n"));
+    // Итерация с cont = false не сворачивается и завершает цикл (SG25).
+    if let Some(cont) = &cont {
+        out.push_str(&format!("        if (!({cont})) {{ break; }}\n"));
+    }
+    for k in 0..n {
+        out.push_str(&format!(
+            "        {} = {};\n",
+            acc(k),
+            fold.expr(&acc(k), &body_exprs[k])
+        ));
+    }
     out.push_str("    }\n");
-    out.push_str(&format!("    let sg{id}_0 = sg{id}_acc;\n"));
+    if n == 1 {
+        out.push_str(&format!("    let sg{id}_0 = {};\n", acc(0)));
+    } else {
+        for k in 0..n {
+            out.push_str(&format!("    let sg{id}_out{k} = {};\n", acc(k)));
+        }
+    }
     Ok((out, region))
 }
 
@@ -4426,15 +4642,18 @@ fn node_output_width(
         SgNodeKind::ConstantScalar { .. } => Some(1),
         SgNodeKind::ConstantVec2 { .. } => Some(2),
         SgNodeKind::ConstantColor { .. } => Some(4),
-        // Цикл: index — скаляр; аккумулятор наследует ширину init (вход 1).
-        SgNodeKind::Loop { .. } => {
-            if port == 1 {
+        // Цикл (SG25): index — скаляр; out_k/prev_k наследуют ширину
+        // init-канала k (вход 1+2k).
+        SgNodeKind::Loop { accs, .. } => {
+            let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+            if port == n {
                 Some(1)
             } else {
+                let k = if port < n { port } else { port - n - 1 };
                 match graph
                     .edges
                     .iter()
-                    .find(|e| e.to_node == nid && e.to_port == 1)
+                    .find(|e| e.to_node == nid && e.to_port == 1 + 2 * k)
                 {
                     Some(e) => node_output_width(graph, e.from_node, e.from_port, seen),
                     None => Some(1), // дефолт «0.0»
@@ -4979,14 +5198,8 @@ fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u
         .iter()
         .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
     {
-        let Some(be) = graph
-            .edges
-            .iter()
-            .find(|e| e.to_node == ln.id && e.to_port == 2)
-        else {
-            continue;
-        };
-        in_region.extend(loop_region(graph, ln.id, be.from_node));
+        let roots = loop_body_roots(graph, ln.id);
+        in_region.extend(loop_region(graph, ln.id, &roots));
     }
     let mut remaining: Vec<u64> = reach
         .iter()
@@ -5000,17 +5213,27 @@ fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u
             .copied()
             .filter(|&id| {
                 graph.edges.iter().all(|e| {
-                    // Порт body цикла (SG20c) блокирует, только если корень
-                    // тела ВНЕ региона (вне-региональное тело эмитится до
-                    // цикла; регион — внутри for-заголовка).
-                    e.to_node != id
-                        || emitted.contains(&e.from_node)
-                        || (e.to_port == 2
-                            && matches!(
-                                graph.nodes.iter().find(|n| n.id == id).map(|n| &n.kind),
-                                Some(SgNodeKind::Loop { .. })
-                            )
-                            && in_region.contains(&e.from_node))
+                    // Порты тела цикла (SG20c/SG25): body-каналы (2+2k) и
+                    // предикат cont блокируют, только если корень ВНЕ
+                    // региона (вне-региональные эмитятся до цикла; регион —
+                    // внутри for-заголовка).
+                    let loop_gated = match graph
+                        .nodes
+                        .iter()
+                        .find(|n| n.id == id)
+                        .map(|n| &n.kind)
+                    {
+                        Some(SgNodeKind::Loop { accs, breakable, .. }) => {
+                            let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+                            let is_body = e.to_port >= 2
+                                && e.to_port < 2 + 2 * n
+                                && (e.to_port - 2) % 2 == 0;
+                            let is_cont = *breakable && e.to_port == 1 + 2 * n;
+                            (is_body || is_cont) && in_region.contains(&e.from_node)
+                        }
+                        _ => false,
+                    };
+                    e.to_node != id || emitted.contains(&e.from_node) || loop_gated
                 })
             })
             .collect();
@@ -5019,8 +5242,8 @@ fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u
         }
         for id in ready {
             let node = graph.nodes.iter().find(|n| n.id == id).expect("ready");
-            // ── Цикл (SG20c): регион тела внутри for-заголовка ──
-            if let SgNodeKind::Loop { fold } = &node.kind {
+            // ── Цикл (SG20c/SG25): регион тела внутри for-заголовка ──
+            if let SgNodeKind::Loop { fold, .. } = &node.kind {
                 let (lines, region) = loop_block(graph, node, *fold, &emitted, &reach)?;
                 out.push_str(&lines);
                 emitted.push(id);
@@ -5513,7 +5736,8 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
                 matches!(
                     n.kind,
                     SgNodeKind::Loop {
-                        fold: crate::shader_graph::SgFold::Add
+                        fold: crate::shader_graph::SgFold::Add,
+                        ..
                     }
                 )
             })
@@ -6461,7 +6685,8 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(g.nodes.iter().any(|n| matches!(
             n.kind,
             SgNodeKind::Loop {
-                fold: crate::shader_graph::SgFold::Add
+                fold: crate::shader_graph::SgFold::Add,
+                ..
             }
         )));
         // Тело — select(0.0, 1.0, cond): условный вклад в аккумулятор.
@@ -6521,7 +6746,8 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(g3.nodes.iter().any(|n| matches!(
             n.kind,
             SgNodeKind::Loop {
-                fold: crate::shader_graph::SgFold::Add
+                fold: crate::shader_graph::SgFold::Add,
+                ..
             }
         )));
         crate::shader_graph::validate_wgsl(&free_source(&g3, &[]).unwrap()).unwrap();
@@ -7223,6 +7449,122 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         crate::shader_graph::validate_wgsl(&out).unwrap();
         let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
         assert_eq!(g2.nodes.iter().filter(|n| matches!(n.kind, SgNodeKind::Loop { .. })).count(), 1);
+    }
+
+    /// SG25: два аккумулятора + break посреди тела — shift-регистры с
+    /// предикатом cont; чтение acc в условии идёт через prev-порт.
+    #[test]
+    fn sg25_two_accumulators_with_break() {
+        let src = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    var acc = 0.0;
+    var sum = 1.0;
+    var i = 0u;
+    while (i < 4u) {
+        if (acc > 8.0) { break; }
+        acc = acc + f32(i);
+        sum = sum + 0.5;
+        i = i + 1u;
+    }
+    return vec4f(acc, sum, 0.0, 1.0);
+}
+"#;
+        let (g, fns) = import_ok(src);
+        let loops: Vec<_> = g
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, SgNodeKind::Loop { accs: 2, breakable: true, .. }))
+            .collect();
+        assert_eq!(loops.len(), 1, "цикл с 2 каналами и cont: {g:?}");
+        let out = free_source(&g, &fns).unwrap();
+        assert!(out.contains("_acc0 = "), "{out}");
+        assert!(out.contains("_acc1 = "), "{out}");
+        assert!(out.contains("_prev0 = "), "{out}");
+        // cont действительно подключён (не дефолтный !(true)) и читает prev.
+        assert!(!out.contains("(!(true))"), "cont не подключён: {out}");
+        assert!(out.contains("> 8.0"), "{out}");
+        assert!(out.contains(")) { break; }"), "{out}");
+        crate::shader_graph::validate_wgsl(&out).unwrap();
+        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+        assert_eq!(
+            g2.nodes
+                .iter()
+                .filter(|n| matches!(n.kind, SgNodeKind::Loop { accs: 2, breakable: true, .. }))
+                .count(),
+            1,
+            "реимпорт сохранил форму цикла"
+        );
+    }
+
+    /// SG25: каналы с разными свёртками — честный отказ (fold один на цикл).
+    #[test]
+    fn sg25_mixed_folds_refused() {
+        let src = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    var acc = 0.0;
+    var prod = 1.0;
+    var i = 0u;
+    while (i < 4u) {
+        acc = acc + f32(i);
+        prod = prod * 2.0;
+        i = i + 1u;
+    }
+    return vec4f(acc, prod, 0.0, 1.0);
+}
+"#;
+        let err = wgsl_to_free_graph(src, "test").expect_err("разные свёртки обязаны отказать");
+        assert!(
+            err.to_string().contains("разными свёртками") || format!("{err:?}").contains("разными свёртками"),
+            "{err:?}"
+        );
+    }
+
+    /// SG25: голое присваивание аккумулятора — fold Set; экспорт валиден,
+    /// реимпорт узнаёт Set по строке свёртки без acc.
+    #[test]
+    fn sg25_bare_assignment_is_set() {
+        let src = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    var acc = 0.0;
+    var i = 0u;
+    while (i < 3u) {
+        acc = f32(i) * 2.0;
+        i = i + 1u;
+    }
+    return vec4f(acc, 0.0, 0.0, 1.0);
+}
+"#;
+        let (g, fns) = import_ok(src);
+        assert!(
+            g.nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::Loop { fold: crate::shader_graph::SgFold::Set, accs: 1, .. })),
+            "голое присваивание — Set: {g:?}"
+        );
+        let out = free_source(&g, &fns).unwrap();
+        crate::shader_graph::validate_wgsl(&out).unwrap();
+        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+        assert!(
+            g2.nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::Loop { fold: crate::shader_graph::SgFold::Set, .. })),
+            "реимпорт сохранил Set"
+        );
     }
 
     /// SG24d: switch с кейсами-возвратами (включая мультизначный) —
