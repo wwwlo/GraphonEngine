@@ -3775,11 +3775,27 @@ fn asset_context_menu(
             ui.close();
         }
         if ui.button("Показать в проводнике").clicked() {
-            let path = std::fs::canonicalize(PathBuf::from(ROOT).join(rel))
-                .unwrap_or_else(|_| PathBuf::from(ROOT).join(rel));
-            let _ = std::process::Command::new("explorer")
-                .arg(format!("/select,{}", path.display()))
-                .spawn();
+            // explorer /select требует канонический вид: без "\\?\…" от canonicalize
+            // и с кавычками только вокруг пути (raw_arg) — иначе открывает Документы.
+            let abs = std::env::current_dir().unwrap_or_default().join(ROOT).join(rel);
+            let path = std::fs::canonicalize(&abs).unwrap_or(abs);
+            let mut sel = path.display().to_string();
+            if let Some(rest) = sel.strip_prefix(r"\\?\UNC\") {
+                sel = format!(r"\\{}", rest);
+            } else if let Some(rest) = sel.strip_prefix(r"\\?\") {
+                sel = rest.to_string();
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("explorer")
+                    .raw_arg(format!("/select,\"{}\"", sel))
+                    .spawn();
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = std::process::Command::new("xdg-open").arg(sel).spawn();
+            }
             ui.close();
         }
     });
