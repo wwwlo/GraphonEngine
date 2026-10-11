@@ -100,6 +100,7 @@ impl EditorUi {
                 },
                 play_snapshot: None,
                 scene_path: String::new(),
+                recent_scenes: Vec::new(),
                 load_error: None,
                 load_warnings: Vec::new(),
                 shader_report: None,

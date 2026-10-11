@@ -130,7 +130,15 @@ pub struct UiPrefs {
     pub browser_expanded: Vec<String>,
     #[serde(default)]
     pub browser_filters: KindFilters,
+    /// Недавние сцены (порядок = свежесть, свежая первая, без дублей,
+    /// не более [`RECENT_SCENES_CAP`]). Пополняет успешная загрузка и
+    /// «Сохранить как»; порядок осознанно не сортируется.
+    #[serde(default)]
+    pub recent_scenes: Vec<String>,
 }
+
+/// Максимальный размер списка недавних сцен.
+pub const RECENT_SCENES_CAP: usize = 10;
 
 fn default_true() -> bool {
     true
@@ -167,13 +175,14 @@ impl Default for UiPrefs {
             browser_search: String::new(),
             browser_expanded: Vec::new(),
             browser_filters: KindFilters::default(),
+            recent_scenes: Vec::new(),
             float_rects: BTreeMap::new(),
         }
     }
 }
 
-/// Вьюпорт (этап 27): сетка (шаг = он же шаг Ctrl-привязки) и значки
-/// сущностей.
+/// Вьюпорт (этап 27): сетка (шаг = он же шаг Ctrl-привязки), значки
+/// сущностей, фрустумы камер и оси гизмо (Local/World).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ViewportPrefs {
     #[serde(default = "default_true")]
@@ -184,6 +193,12 @@ pub struct ViewportPrefs {
     pub show_icons: bool,
     #[serde(default)]
     pub show_icon_labels: bool,
+    /// Фрустумы камер в вьюпорте (35d), тумблер в футере «Иерархии».
+    #[serde(default = "default_true")]
+    pub show_camera_frustums: bool,
+    /// Оси гизмо в локальном пространстве (этап 40); false — мировые.
+    #[serde(default)]
+    pub gizmo_local: bool,
 }
 
 fn default_grid_step() -> f32 {
@@ -197,8 +212,116 @@ impl Default for ViewportPrefs {
             grid_step: default_grid_step(),
             show_icons: true,
             show_icon_labels: false,
+            show_camera_frustums: true,
+            gizmo_local: false,
         }
     }
+}
+
+/// Рендер-переключатели главного окна (между сессиями): тени, стекло,
+/// SSR/CAS, TAA, денойз и накопление трассировщика, частицы, GI и
+/// debug-режим кадра. Загрузка сцены каждый раз ставит константы
+/// (world/load.rs) — редактор возвращает сохранённые значения на старте и
+/// при смене сцены. Настройки сцены (туман-плотность, экспозиция, небо)
+/// сюда не входят — это контент .ges. LOD-тоглы придут вместе с темой LOD
+/// (их поля в мире ещё не закоммичены).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct RenderPrefs {
+    #[serde(default = "default_true")]
+    pub shadows_enabled: bool,
+    #[serde(default = "default_true")]
+    pub glass_enabled: bool,
+    #[serde(default = "default_true")]
+    pub ssr_enabled: bool,
+    #[serde(default = "default_true")]
+    pub cas_enabled: bool,
+    #[serde(default = "default_true")]
+    pub fog_enabled: bool,
+    #[serde(default = "default_true")]
+    pub taa_enabled: bool,
+    #[serde(default)]
+    pub taa_history_alpha: f32,
+    #[serde(default = "default_true")]
+    pub pt_denoise_enabled: bool,
+    #[serde(default = "default_true")]
+    pub pt_temporal_enabled: bool,
+    #[serde(default)]
+    pub pt_temporal_max_frames: f32,
+    #[serde(default)]
+    pub pt_outlier_sigmas: f32,
+    #[serde(default = "default_true")]
+    pub particles_enabled: bool,
+    /// Режим GI — ключ GiMode::as_key: webray/ssrtgi/off; неизвестная
+    /// строка оставляет текущее значение.
+    #[serde(default = "default_gi_mode")]
+    pub gi_mode: String,
+    /// Debug-режим кадра — ключ DebugView::as_str ("final", "unlit", …);
+    /// восстанавливается поиском по DebugView::ALL, неизвестная строка
+    /// оставляет текущий режим.
+    #[serde(default = "default_debug_view")]
+    pub debug_view: String,
+}
+
+fn default_gi_mode() -> String {
+    "webray".to_string()
+}
+
+fn default_debug_view() -> String {
+    "final".to_string()
+}
+
+impl Default for RenderPrefs {
+    /// Дефолты = константы загрузки мира (load.rs + graphon_render::stage),
+    /// поэтому пустая секция поведение не меняет.
+    fn default() -> Self {
+        Self {
+            shadows_enabled: true,
+            glass_enabled: true,
+            ssr_enabled: true,
+            cas_enabled: true,
+            fog_enabled: true,
+            taa_enabled: true,
+            taa_history_alpha: graphon_render::stage::TAA_HISTORY_ALPHA,
+            pt_denoise_enabled: true,
+            pt_temporal_enabled: true,
+            pt_temporal_max_frames: graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
+            pt_outlier_sigmas: graphon_render::stage::PT_TEMPORAL_OUTLIER_K,
+            particles_enabled: true,
+            gi_mode: default_gi_mode(),
+            debug_view: default_debug_view(),
+        }
+    }
+}
+
+/// Снимок камеры редактора для одной сцены: орбита (радиус, высота, цель,
+/// азимут) и свободная камера (включена ли, позиция, yaw/pitch). Пишется
+/// при дифф-сохранении настроек под ключом-путём сцены — ракурс переживает
+/// переключение между сценами и перезапуск редактора (как last-view
+/// Unigine: per-scene view в .application).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub struct SceneCameraPrefs {
+    /// Свободная камера активна (иначе — орбитальный ракурс).
+    #[serde(default)]
+    pub free_cam: bool,
+    /// Позиция глаза свободной камеры.
+    #[serde(default)]
+    pub pos: [f32; 3],
+    /// Курс свободной камеры (yaw/pitch, радианы; camera_dir-конвенция).
+    #[serde(default)]
+    pub yaw: f32,
+    #[serde(default)]
+    pub pitch: f32,
+    /// Орбита: радиус и высота глаза.
+    #[serde(default)]
+    pub orbit_radius: f32,
+    #[serde(default)]
+    pub orbit_height: f32,
+    /// Орбита: точка взгляда.
+    #[serde(default)]
+    pub orbit_target: [f32; 3],
+    /// Орбита: азимут (радианы).
+    #[serde(default)]
+    pub orbit_yaw: f32,
 }
 
 /// Пользовательские настройки редактора.
@@ -226,6 +349,14 @@ pub struct EditorSettings {
     /// GRAPHON_SCENE и файл существует.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_scene: Option<String>,
+    /// Ракурсы камеры редактора по сценам (ключ — путь сцены, как в
+    /// `last_scene`/`world.scene_path`). BTreeMap — детерминированный
+    /// порядок строк в YAML.
+    #[serde(default)]
+    pub scene_cameras: BTreeMap<String, SceneCameraPrefs>,
+    /// Рендер-переключатели главного окна и debug-режим кадра.
+    #[serde(default)]
+    pub render: RenderPrefs,
 }
 
 impl EditorSettings {
@@ -483,7 +614,34 @@ mod tests {
         s.viewport.grid_step = 0.5;
         s.viewport.show_icons = false;
         s.viewport.show_icon_labels = true;
+        // Фрустумы и оси гизмо (вьюпорт): не-дефолты переживают раунд.
+        s.viewport.show_camera_frustums = false;
+        s.viewport.gizmo_local = true;
+        // Недавние сцены: порядок = свежесть, не сортируется.
+        s.ui.recent_scenes =
+            vec!["assets/scenes/demo.ges".into(), "D:/maps/level.ges".into()];
+        // Рендер-переключатели (между сессиями): тоглы и ручки переживают раунд.
+        s.render.shadows_enabled = false;
+        s.render.taa_enabled = false;
+        s.render.taa_history_alpha = 0.42;
+        s.render.pt_temporal_max_frames = 64.0;
+        s.render.gi_mode = "ssrtgi".into();
+        s.render.debug_view = "unlit".into();
         s.last_scene = Some("assets/scenes/my.ges".into());
+        // Ракурсы камеры по сценам: ключ = путь сцены, поля переживают раунд.
+        s.scene_cameras.insert(
+            "assets/scenes/my.ges".into(),
+            SceneCameraPrefs {
+                free_cam: true,
+                pos: [3.5, 2.0, -7.25],
+                yaw: 1.25,
+                pitch: -0.4,
+                orbit_radius: 12.0,
+                orbit_height: 5.0,
+                orbit_target: [0.5, 1.0, 2.0],
+                orbit_yaw: 0.75,
+            },
+        );
         s.save_to(&path).expect("сохранение");
         let loaded = EditorSettings::load_from(&path).expect("загрузка");
         assert_eq!(loaded, s);
@@ -513,6 +671,9 @@ mod tests {
             "плавающие окна по умолчанию не прикреплены"
         );
         assert!(loaded.viewport.show_grid);
+        assert!(loaded.viewport.show_camera_frustums, "фрустумы включены по умолчанию");
+        assert!(!loaded.viewport.gizmo_local, "оси гизмо — мировые по умолчанию");
+        assert!(loaded.ui.recent_scenes.is_empty(), "недавних нет в чистом файле");
     }
 
     /// Старый файл (только избранное, 15e) читается: новые секции — дефолт.

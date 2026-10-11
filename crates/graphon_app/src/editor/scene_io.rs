@@ -42,6 +42,10 @@ impl EditorSession {
             Ok(scene) => {
                 *world = World::from_scene_in(&scene, &assets);
                 world.scene_path = self.scene_path.clone();
+                // Недавние сцены: успешная загрузка — свежая запись
+                // (клон: push_recent_scene занимает сессию мутабельно).
+                let loaded = self.scene_path.clone();
+                self.push_recent_scene(&loaded);
                 // Успешная загрузка гасит прежнее окно ошибки; предупреждения
                 // парсера (uid-подмены, дубли id…) — окном-сводкой.
                 self.load_error = None;
@@ -131,6 +135,9 @@ impl EditorSession {
         }
         self.scene_path = path;
         self.save_scene(world);
+        // Файл появился — запись в недавних оправдана.
+        let saved = self.scene_path.clone();
+        self.push_recent_scene(&saved);
     }
 
     /// Новая сцена (этап 24d): пустой мир, история и выделение сброшены,

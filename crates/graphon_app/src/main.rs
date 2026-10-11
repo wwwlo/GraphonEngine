@@ -152,6 +152,10 @@ struct App {
     settings: graphon_app::editor_settings::EditorSettings,
     /// Таймер дифф-сохранения настроек (не чаще раза в ~2 с).
     settings_check: Instant,
+    /// Путь сцены, чей ракурс сейчас отражён в настройках: смена пути —
+    /// сигнал восстановить снимок камеры новой сцены (между сценами и
+    /// сессиями).
+    cam_scene: String,
     /// Заголовок окна с прошлого кадра: set_title зовётся только когда
     /// строка поменялась (смена сцены), а не каждый кадр.
     last_title: String,
@@ -194,6 +198,18 @@ impl App {
                 world.populate_rocks(n);
             }
         }
+        // Ракурс камеры стартовой сцены (между сессиями): снимок из карты
+        // настроек поверх дефолтов загрузки. Новой сцены в карте нет —
+        // остаются дефолты сцены.
+        if let Some(prefs) = settings.scene_cameras.get(&world.scene_path).copied() {
+            world.apply_editor_camera_prefs(&prefs);
+            log::info!("ракурс камеры сцены восстановлен: {}", world.scene_path);
+        }
+        // Рендер-переключатели и debug-режим (между сессиями): дефолты
+        // секции совпадают с константами загрузки — пустая секция ничего
+        // не меняет.
+        world.apply_render_prefs(&settings.render);
+        let cam_scene = world.scene_path.clone();
         Self {
             window: None,
             render: None,
@@ -226,6 +242,7 @@ impl App {
             )),
             settings,
             settings_check: Instant::now(),
+            cam_scene,
             last_title: String::new(),
         }
     }
@@ -314,6 +331,32 @@ impl App {
         } else {
             Some(editor.session.scene_path.clone())
         };
+        // Камера редактора (между сценами и сессиями): путь сцены сменился —
+        // мир уже перезагружен и камера стоит на дефолтах, возвращаем её
+        // снимок из карты. Текущий ракурс пишется под путём текущей сцены —
+        // дифф-сейв ниже вынесет изменение в файл, когда камера двигалась.
+        // В Play камера редактора стоит на месте: ни восстановление под
+        // ногами игры, ни запись игрового взгляда в настройки.
+        if self.world.scene_path != self.cam_scene {
+            self.cam_scene = self.world.scene_path.clone();
+            if !self.world.playing {
+                if let Some(prefs) =
+                    current.scene_cameras.get(&self.cam_scene).copied()
+                {
+                    self.world.apply_editor_camera_prefs(&prefs);
+                    log::info!("ракурс камеры сцены восстановлен: {}", self.cam_scene);
+                }
+                // Рендер-тоглы — глобальные пользовательские настройки:
+                // сцена сбросила их в константы, возвращаем сохранённые.
+                self.world.apply_render_prefs(&current.render);
+            }
+        }
+        if !self.cam_scene.is_empty() && !self.world.playing {
+            current
+                .scene_cameras
+                .insert(self.cam_scene.clone(), self.world.editor_camera_prefs());
+        }
+        current.render = self.world.render_prefs();
         // Окно: в максимизации размер/позиция не обновляются — храним
         // нормальное (восстановленное) состояние; минимизация — не трогаем.
         if window.is_minimized() != Some(true) {
@@ -848,6 +891,9 @@ impl ApplicationHandler for App {
                 panel_env,
                 icons_env,
             );
+            // Стартовая сцена — в недавних, даже если список был пуст
+            // (свежие настройки или GRAPHON_SCENE).
+            editor.session.push_recent_scene(&self.world.scene_path);
         }
         // Смоук-хук этапа 21: GRAPHON_PLAY=1 — сразу войти в Play
         // (headless-скриншоты игровой камеры без синтетики клавиш).

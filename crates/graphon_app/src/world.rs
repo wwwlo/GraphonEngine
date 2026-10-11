@@ -32,6 +32,7 @@ mod hierarchy;
 mod load;
 mod play;
 mod prefabs;
+mod render_prefs;
 
 pub use camera::{FOV_DEG, NEAR, FAR, sun_angles, sun_dir_from_angles};
 pub(crate) use assets::*;
@@ -1159,8 +1160,9 @@ impl Default for World {
 mod tests {
     use std::sync::Arc;
 
-    use super::{SurfaceMat, World, WorldObject, camera_dir, load_file_mesh, sun_angles,
-        sun_dir_from_angles, trs, MeshInstance};
+    use super::{DebugView, GiMode, SurfaceMat, World, WorldObject, camera_dir,
+        load_file_mesh, sun_angles, sun_dir_from_angles, trs,
+        MeshInstance};
     use glam::{Mat4, Vec3, vec3};
 
     use crate::asset_ids::{ASSETS_ROOT, AssetRegistry};
@@ -2922,6 +2924,87 @@ mod tests {
 
         world.set_demo_time(1.15);
         assert_ne!(world.camera_position(), eye0, "set_demo_time двигает ракурс");
+    }
+
+    /// Снимок/восстановление редакторской камеры: ракурс свободной камеры и
+    /// орбитальный переживают перезагрузку сцены бит-в-бит (настройки
+    /// редактора хранят карту «путь сцены → снимок»).
+    #[test]
+    fn editor_camera_prefs_round_trip() {
+        let mut world = World::new();
+        world.enable_free_camera();
+        world.set_free_camera(vec3(3.5, 2.0, -7.25), vec3(0.5, 1.0, 2.0));
+        world.rotate_camera(0.3, -0.4);
+        let prefs = world.editor_camera_prefs();
+        assert!(prefs.free_cam, "снимок сохраняет режим камеры");
+
+        // Свежая загрузка сцены сбрасывает камеру в дефолты — снимок
+        // возвращает всё: режим, глаз, курс, орбиту.
+        let mut fresh = World::from_scene_in(&SceneData::empty(), &world.assets);
+        fresh.apply_editor_camera_prefs(&prefs);
+        assert_eq!(fresh.free_cam_debug(), world.free_cam_debug());
+        assert_eq!(fresh.camera_target, world.camera_target);
+        assert_eq!(fresh.orbit_yaw, world.orbit_yaw);
+        assert_eq!(
+            (fresh.camera_orbit_radius, fresh.camera_height),
+            (world.camera_orbit_radius, world.camera_height)
+        );
+
+        // Орбитальный ракурс: азимут, радиус/высота/цель возвращаются,
+        // режим остаётся орбитальным.
+        let mut orbit = World::new();
+        orbit.orbit_yaw = 1.25;
+        let prefs = orbit.editor_camera_prefs();
+        assert!(!prefs.free_cam);
+        let mut fresh = World::from_scene_in(&SceneData::empty(), &world.assets);
+        fresh.apply_editor_camera_prefs(&prefs);
+        assert!(!fresh.free_cam);
+        assert_eq!(fresh.orbit_yaw, 1.25);
+        assert_eq!(fresh.camera_orbit_radius, orbit.camera_orbit_radius);
+        assert_eq!(fresh.camera_height, orbit.camera_height);
+        assert_eq!(fresh.camera_target, orbit.camera_target);
+
+        // Тангаж из файла клампится теми же ±89°, что и мышь.
+        let crazy = crate::editor_settings::SceneCameraPrefs { pitch: 2.0, ..prefs };
+        fresh.apply_editor_camera_prefs(&crazy);
+        assert!(fresh.free_cam_debug().2 <= 89.0f32.to_radians());
+    }
+
+    /// Снимок/восстановление рендер-переключателей: тоглы, ручки, GI и
+    /// debug-режим переживают перезагрузку сцены (сцена каждый раз ставит
+    /// константы — редактор возвращает сохранённые).
+    #[test]
+    fn render_prefs_round_trip() {
+        let mut world = World::new();
+        world.shadows_enabled = false;
+        world.gi_mode = GiMode::Ssrtgi;
+        world.debug_view = DebugView::Unlit;
+        world.taa_history_alpha = 0.42;
+        world.pt_temporal_max_frames = 64.0;
+        let prefs = world.render_prefs();
+        assert_eq!(prefs.gi_mode, "ssrtgi", "GI сериализуется ключом as_key");
+        assert_eq!(prefs.debug_view, "unlit");
+
+        let mut fresh = World::from_scene_in(&SceneData::empty(), &world.assets);
+        assert!(fresh.shadows_enabled, "загрузка сцены сбросила в константы");
+        fresh.apply_render_prefs(&prefs);
+        assert!(!fresh.shadows_enabled);
+        assert_eq!(fresh.gi_mode, GiMode::Ssrtgi);
+        assert_eq!(fresh.debug_view, DebugView::Unlit);
+        assert_eq!(fresh.taa_history_alpha, 0.42);
+        assert_eq!(fresh.pt_temporal_max_frames, 64.0);
+
+        // Мусорные строки из чужой руки не ломают восстановление —
+        // текущие значения остаются.
+        let junk = crate::editor_settings::RenderPrefs {
+            gi_mode: "нет такого".into(),
+            debug_view: "тоже".into(),
+            ..crate::editor_settings::RenderPrefs::default()
+        };
+        let (gi0, dv0) = (fresh.gi_mode, fresh.debug_view);
+        fresh.apply_render_prefs(&junk);
+        assert_eq!(fresh.gi_mode, gi0);
+        assert_eq!(fresh.debug_view, dv0);
     }
 
     /// Камерные жесты редактора (этап 8): колесо/панорама включают

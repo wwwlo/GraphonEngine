@@ -110,6 +110,10 @@ pub struct EditorSession {
     pub(crate) play_snapshot: Option<crate::world::WorldSnapshot>,
     /// Путь файла сцены для Ctrl+S/Ctrl+O (инициализируется путём загрузки).
     pub scene_path: String,
+    /// Недавние сцены (свежая первой, без дублей, кап
+    /// [`crate::editor_settings::RECENT_SCENES_CAP`]): меню в главном окне,
+    /// список переживает перезапуск через UiPrefs.recent_scenes.
+    pub recent_scenes: Vec<String>,
     /// Ошибка последней загрузки сцены (старт/Ctrl+O/браузер) — окно
     /// «Загрузка сцены не удалась». ОК/крестик гасят.
     pub load_error: Option<String>,
@@ -534,17 +538,20 @@ impl EditorSession {
             browser_search: self.browser.search_str().to_string(),
             browser_expanded: self.browser.expanded_vec(),
             browser_filters: self.browser.filters,
+            recent_scenes: self.recent_scenes.clone(),
             float_rects: self.float_rects.clone(),
         }
     }
 
-    /// Снапшот вьюпорта (сетка + значки сущностей).
+    /// Снапшот вьюпорта (сетка, значки, фрустумы, оси гизмо).
     pub fn viewport_snapshot(&self) -> crate::editor_settings::ViewportPrefs {
         crate::editor_settings::ViewportPrefs {
             show_grid: self.show_grid,
             grid_step: self.grid_step,
             show_icons: self.show_icons,
             show_icon_labels: self.show_icon_labels,
+            show_camera_frustums: self.show_camera_frustums,
+            gizmo_local: self.gizmo_local,
         }
     }
 
@@ -578,6 +585,8 @@ impl EditorSession {
         self.anim_docked = ui.anim_docked;
         // Раскладка плавающих окон (39e): как док-флаги — без env-гейта.
         self.float_rects = ui.float_rects.clone();
+        // Недавние сцены: порядок осознанный (свежесть), без env-гейта.
+        self.recent_scenes = ui.recent_scenes.clone();
         if !panel_env {
             self.browser.open = ui.browser_open;
             self.browser.docked = ui.browser_docked;
@@ -600,5 +609,20 @@ impl EditorSession {
             self.show_icons = vp.show_icons;
         }
         self.show_icon_labels = vp.show_icon_labels;
+        // Фрустумы (35d) и оси гизмо (40) — без env-гейта.
+        self.show_camera_frustums = vp.show_camera_frustums;
+        self.gizmo_local = vp.gizmo_local;
+    }
+
+    /// Запомнить сцену в недавних: свежая первой, без дублей, не более
+    /// [`crate::editor_settings::RECENT_SCENES_CAP`]. Пустой путь (сцена не
+    /// сохранена) — игнор.
+    pub fn push_recent_scene(&mut self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        self.recent_scenes.retain(|s| s != path);
+        self.recent_scenes.insert(0, path.to_string());
+        self.recent_scenes.truncate(crate::editor_settings::RECENT_SCENES_CAP);
     }
 }

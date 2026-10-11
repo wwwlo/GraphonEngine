@@ -5,6 +5,8 @@
 
 use super::*;
 
+use crate::editor_settings::SceneCameraPrefs;
+
 /// Скорость полёта камеры, мировых единиц в секунду.
 pub(crate) const CAMERA_SPEED: f32 = 6.0;
 
@@ -71,6 +73,38 @@ impl World {
     /// Стартовые параметры орбитальной камеры (для сохранения сцены).
     pub fn orbit_camera(&self) -> (f32, f32, Vec3) {
         (self.camera_orbit_radius, self.camera_height, self.camera_target)
+    }
+
+    /// Снимок редакторской камеры (орбита + свободная) для настроек
+    /// редактора: карта «путь сцены → ракурс» переживает смену сцен и
+    /// перезапуск редактора.
+    pub fn editor_camera_prefs(&self) -> SceneCameraPrefs {
+        SceneCameraPrefs {
+            free_cam: self.free_cam,
+            pos: self.free_cam_pos.to_array(),
+            yaw: self.free_cam_yaw,
+            pitch: self.free_cam_pitch,
+            orbit_radius: self.camera_orbit_radius,
+            orbit_height: self.camera_height,
+            orbit_target: self.camera_target.to_array(),
+            orbit_yaw: self.orbit_yaw,
+        }
+    }
+
+    /// Восстановление снимка редакторской камеры (загрузка сцены, старт
+    /// редактора): орбита и свободная камера целиком, как было на выходе.
+    /// Тангаж клампится теми же ±89°, что и у [`World::rotate_camera`].
+    /// Play-камеру не трогает — вызов гейтится вызывающим (`!playing`).
+    pub fn apply_editor_camera_prefs(&mut self, prefs: &SceneCameraPrefs) {
+        self.free_cam = prefs.free_cam;
+        self.free_cam_pos = Vec3::from_array(prefs.pos);
+        self.free_cam_yaw = prefs.yaw;
+        self.free_cam_pitch =
+            prefs.pitch.clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
+        self.camera_orbit_radius = prefs.orbit_radius;
+        self.camera_height = prefs.orbit_height;
+        self.camera_target = Vec3::from_array(prefs.orbit_target);
+        self.orbit_yaw = prefs.orbit_yaw;
     }
 
     /// Стресс-тест фазы 5: поле статичных «камней» (кубы/сферы) по земле

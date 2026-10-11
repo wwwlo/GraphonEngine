@@ -106,6 +106,7 @@ pub(crate) fn test_session() -> EditorSession {
         behavior_editing: None,
         play_snapshot: None,
         scene_path: String::new(),
+        recent_scenes: Vec::new(),
         spawned: 0,
         gizmo_drag: None,
         undo: Vec::new(),
@@ -867,6 +868,10 @@ mod tests {
         s.show_grid = false;
         s.grid_step = 2.0;
         s.show_icon_labels = true;
+        // Фрустумы/оси гизмо (вьюпорт) и недавние сцены: не-дефолты.
+        s.show_camera_frustums = false;
+        s.gizmo_local = true;
+        s.recent_scenes = vec!["assets/scenes/demo.ges".into()];
         let (ui, vp) = (s.ui_snapshot(), s.viewport_snapshot());
         assert_eq!(ui.outliner_expanded, ["Комната"]);
         assert_eq!(
@@ -897,6 +902,15 @@ mod tests {
         );
         assert!(c.show_icons, "GRAPHON_ICONS сильнее настроек");
         assert!(c.show_icon_labels, "подписи от env не зависят");
+        assert!(
+            !c.show_camera_frustums && c.gizmo_local,
+            "фрустумы/оси гизмо применяются без env-гейта"
+        );
+        assert_eq!(
+            c.recent_scenes,
+            ["assets/scenes/demo.ges"],
+            "недавние применяются без env-гейта"
+        );
         assert_eq!(c.grid_step, 2.0, "сетка применяется");
     }
 
@@ -1751,6 +1765,10 @@ mod tests {
             session.load_error.is_some(),
             "ошибка загрузки видна в редакторе, а не только в логе"
         );
+        assert!(
+            session.recent_scenes.is_empty(),
+            "неудачная загрузка не попадает в недавние"
+        );
 
         // Успешная загрузка (файл демо-сцены из репозитория).
         session.scene_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1764,6 +1782,29 @@ mod tests {
         assert!(session.undo.is_empty(), "история сброшена");
         assert!(session.selected.is_none(), "выделение сброшено");
         assert_eq!(world.instances.len(), 9, "демо-сцена без камней теста");
+        assert_eq!(
+            session.recent_scenes,
+            [session.scene_path.clone()],
+            "успешная загрузка запомнена в недавних"
+        );
+    }
+
+    /// Недавние сцены: пустой путь игнор, свежая наверх, дубли не
+    /// размножаются, список вытесняет хвост за капом 10.
+    #[test]
+    fn recent_scenes_push_dedup_and_cap() {
+        let mut session = test_session();
+        session.push_recent_scene("");
+        assert!(session.recent_scenes.is_empty(), "пустой путь — игнор");
+        for i in 0..12 {
+            session.push_recent_scene(&format!("s{i}.ges"));
+        }
+        assert_eq!(session.recent_scenes.len(), 10, "кап недавних");
+        assert_eq!(session.recent_scenes[0], "s11.ges", "свежая первой");
+        assert!(!session.recent_scenes.contains(&"s1.ges".to_string()));
+        session.push_recent_scene("s5.ges");
+        assert_eq!(session.recent_scenes[0], "s5.ges", "дубль поднялся наверх");
+        assert_eq!(session.recent_scenes.len(), 10, "дубль не размножился");
     }
 
     // ─── Префабы (этап 14b) ──────────────────────────────────────────────

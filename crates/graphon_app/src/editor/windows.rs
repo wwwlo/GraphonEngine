@@ -239,6 +239,24 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         if ui.button("Сохранить как…").clicked() {
             session.save_scene_as(world);
         }
+        // Недавние сцены (editor_settings): порядок = свежесть. Выбор —
+        // обычная загрузка: сессия запомнит путь, мир перезагрузится.
+        if !session.recent_scenes.is_empty() {
+            ui.separator();
+            let mut picked: Option<String> = None;
+            ui.menu_button("🕘 Недавние", |ui| {
+                for path in &session.recent_scenes {
+                    if ui.button(path).clicked() {
+                        picked = Some(path.clone());
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(path) = picked {
+                session.scene_path = path;
+                session.load_scene(world);
+            }
+        }
     });
     ui.separator();
 
