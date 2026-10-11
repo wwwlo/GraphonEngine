@@ -395,6 +395,18 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
+        // Время кадра (срез альфы со стохастикой): seed dither-хэша —
+        // паттерн меняется каждый кадр, теневой TAA усредняет в полутень.
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
     ]
 }
 /// `bgl shadow cull` — compute-куллер кастеров (38c): инстансы, буфер
@@ -1439,7 +1451,7 @@ mod tests {
         ("bgl_geometry", 3),
         ("bgl_geometry_sg", 8),
         ("bgl_cull_compute", 2),
-        ("bgl_shadow_vp", 5),
+        ("bgl_shadow_vp", 6),
         ("bgl_shadow_cull", 3),
         ("bgl_light", 10),
         ("bgl_sky", 3),

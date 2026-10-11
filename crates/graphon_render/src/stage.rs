@@ -481,6 +481,9 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
         instance.material.texture_emissive as f32,
         instance.material.alpha_cutoff,
     ]);
+    // params4: секция меша (41c) — теневой куллер слотит по
+    // (объём, меш, секция), каждая секция рисует свой диапазон.
+    u.extend_from_slice(&[instance.section as f32, 0.0, 0.0, 0.0]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
 }
@@ -1312,6 +1315,13 @@ impl Renderer {
             );
         }
         queue.write_buffer(&self.resources.frame_buffer, 0, frame_uniform_as_bytes(&frame_uniform));
+        // Время для dither-хэша fs_shadow (срез альфы, листва): паттерн
+        // меняется покадрово — теневой TAA усредняет его в полутень.
+        queue.write_buffer(
+            &self.resources.shadow_time_buffer,
+            0,
+            frame_uniform_as_bytes(&[snapshot.time_s, 0.0, 0.0, 0.0]),
+        );
 
         let mut lights_uniform = vec![0.0f32; MAX_POINT_LIGHTS * LIGHT_UNIFORM_STRIDE_F32];
         // Отбор теневых огней один раз (38d): tile_base = k * 6 граней.
@@ -1829,17 +1839,31 @@ impl Renderer {
         }
         queue.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
         let mut shadow_args = vec![0u32; (resources::SHADOW_CULL_ARGS_BASE
-            + resources::MAX_SHADOW_VOLUMES * mesh_count as u64 * resources::CULL_ARGS_STRIDE)
-            as usize];
+            + resources::MAX_SHADOW_VOLUMES
+                * mesh_count as u64
+                * resources::SHADOW_SECTIONS
+                * resources::CULL_ARGS_STRIDE) as usize];
         shadow_args[0] = volumes as u32;
         shadow_args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
         shadow_args[2] = mesh_count as u32;
+        // Аргументы per (объём, меш, секция): диапазон индексов секции
+        // (41c, SURF-блоки). Секции без диапазона — indexCount 0 (дро
+        // no-op); не-секционный меш — одна секция на весь меш.
         for v in 0..volumes {
             for m in 0..mesh_count {
-                let slot = (resources::SHADOW_CULL_ARGS_BASE
-                    + (v as u64 * mesh_count as u64 + m as u64) * resources::CULL_ARGS_STRIDE)
-                    as usize;
-                shadow_args[slot] = snapshot.meshes.asset(MeshId(m as u32)).index_count();
+                let asset = snapshot.meshes.asset(MeshId(m as u32));
+                let sections = asset.surface_count().min(resources::SHADOW_SECTIONS as usize);
+                for s in 0..sections {
+                    let slot = (resources::SHADOW_CULL_ARGS_BASE
+                        + ((v as u64 * mesh_count as u64 + m as u64)
+                            * resources::SHADOW_SECTIONS
+                            + s as u64)
+                            * resources::CULL_ARGS_STRIDE) as usize;
+                    if let Some((first, count)) = asset.surface_range(s) {
+                        shadow_args[slot] = count;
+                        shadow_args[slot + 2] = first;
+                    }
+                }
             }
         }
         queue.write_buffer(self.resources.shadow_cull_buffer(), 0, cluster_bytes(&shadow_args));

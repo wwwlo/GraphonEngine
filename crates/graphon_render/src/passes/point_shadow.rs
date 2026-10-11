@@ -69,30 +69,33 @@ pub fn run(ctx: &mut FrameContext) {
             // список кастеров (грань, меш). Позицию огня vs берёт из слота —
             // глубина линейная, каскадная mesh-страховка не нужна (списки
             // per-грань корректны by construction).
-            pass.set_bind_group(
-                0,
-                group,
-                &[
-                    ctx.resources.point_face_offset(face, mesh_i),
-                    ctx.resources.shadow_list_offset(volume, mesh_i),
-                ],
-            );
-            match &gpu.skin_buffer {
-                Some(skin) => {
-                    pass.set_pipeline(&ctx.resources.shadow_point_skinned_pipeline);
-                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                    pass.set_vertex_buffer(1, skin.slice(..));
+            // Секции (пер-section тени листвы) — как в каскадах.
+            for section in 0..crate::resources::SHADOW_SECTIONS as usize {
+                pass.set_bind_group(
+                    0,
+                    group,
+                    &[
+                        ctx.resources.point_face_offset(face, mesh_i),
+                        ctx.resources.shadow_list_offset(volume, mesh_i, section),
+                    ],
+                );
+                match &gpu.skin_buffer {
+                    Some(skin) => {
+                        pass.set_pipeline(&ctx.resources.shadow_point_skinned_pipeline);
+                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                        pass.set_vertex_buffer(1, skin.slice(..));
+                    }
+                    None => {
+                        pass.set_pipeline(&ctx.resources.shadow_point_pipeline);
+                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    }
                 }
-                None => {
-                    pass.set_pipeline(&ctx.resources.shadow_point_pipeline);
-                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                }
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed_indirect(
+                    ctx.resources.shadow_cull_buffer(),
+                    ctx.resources.shadow_args_offset(volume, mesh_i, section),
+                );
             }
-            pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed_indirect(
-                ctx.resources.shadow_cull_buffer(),
-                ctx.resources.shadow_args_offset(volume, mesh_i),
-            );
         }
     }
 }

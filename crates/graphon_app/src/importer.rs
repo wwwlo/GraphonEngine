@@ -211,6 +211,7 @@ impl Builder {
                             roughness: mi.roughness,
                             metalness: mi.metalness,
                             emissive: mi.emissive,
+                            alpha_cutoff: mi.alpha_cutoff,
                             texture: mi.texture.as_ref().map(|(key, uid)| GesRef {
                                 uid: *uid,
                                 path: key.clone(),
@@ -336,12 +337,19 @@ fn ges_material_of(mesh: &gltf::Mesh) -> (GesMaterial, bool, bool) {
     }
     let pbr = mat.pbr_metallic_roughness();
     let base = pbr.base_color_factor();
+    // Порог среза альфы (листва): glTF alphaCutoff; MASK/BLEND без явного
+    // значения — дефолт спецификации 0.5.
+    let alpha_cutoff = match mat.alpha_mode() {
+        gltf::material::AlphaMode::Opaque => mat.alpha_cutoff().unwrap_or(0.0),
+        _ => mat.alpha_cutoff().unwrap_or(0.5),
+    };
     let material = GesMaterial {
         albedo: [base[0], base[1], base[2]],
         roughness: pbr.roughness_factor(),
         metalness: pbr.metallic_factor(),
         // Движковый emissive — скаляр: берём максимум каналов (сила свечения).
         emissive: mat.emissive_factor().into_iter().fold(0.0f32, f32::max),
+        alpha_cutoff,
         ..Default::default()
     };
     let transparent = !matches!(mat.alpha_mode(), gltf::material::AlphaMode::Opaque);
@@ -378,7 +386,8 @@ mod tests {
       "metallicFactor": 0.25,
       "roughnessFactor": 0.75
     },
-    "alphaMode": "MASK"
+    "alphaMode": "MASK",
+    "alphaCutoff": 0.3
   }],
   "buffers": [{"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/", "byteLength": 36}],
   "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}],
@@ -471,6 +480,11 @@ mod tests {
             assert_eq!(red.pos, [1.0, 2.0, 3.0]);
             assert!((red.scale[0] - 2.0).abs() < 1e-5);
             assert!(red.transparent, "alphaMode MASK → прозрачность");
+            assert!(
+                (red.material.alpha_cutoff - 0.3).abs() < 1e-5,
+                "alphaCutoff документа → порог материала: {}",
+                red.material.alpha_cutoff
+            );
             assert!((red.material.albedo[0] - 0.8).abs() < 1e-5);
             assert!((red.material.metalness - 0.25).abs() < 1e-5);
             assert!((red.material.roughness - 0.75).abs() < 1e-5);

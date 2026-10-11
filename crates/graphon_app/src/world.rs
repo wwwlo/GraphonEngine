@@ -3589,8 +3589,8 @@ edges:
         assert_eq!(mine[0].section, 0);
         assert_eq!(mine[1].section, 1);
         assert!(
-            mine[0].cast_shadows && !mine[1].cast_shadows,
-            "тени несёт только section 0"
+            mine[0].cast_shadows && mine[1].cast_shadows,
+            "тени per-section: обе секции кастуют свои диапазоны"
         );
         // Секция без оверрайда — материал объекта; с оверрайдом — свой,
         // прозрачность поверхности уходит в снапшот.

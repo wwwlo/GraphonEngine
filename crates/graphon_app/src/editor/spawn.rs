@@ -242,6 +242,8 @@ impl EditorSession {
             material.roughness = mi.roughness;
             material.metalness = mi.metalness;
             material.emissive_intensity = mi.emissive;
+            // Порог среза альфы (листва) из glTF/blend-источника.
+            material.alpha_cutoff = mi.alpha_cutoff;
             if let Some((key, _)) = &mi.texture {
                 material.texture = texture_layer_of(world, key, false);
             }
@@ -268,6 +270,7 @@ impl EditorSession {
                     sm.roughness = s.roughness;
                     sm.metalness = s.metalness;
                     sm.emissive_intensity = s.emissive;
+                    sm.alpha_cutoff = s.alpha_cutoff;
                     if let Some((key, _)) = &s.texture {
                         sm.texture = texture_layer_of(world, key, false);
                     }

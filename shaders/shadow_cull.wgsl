@@ -12,9 +12,11 @@
 //
 // Раскладка shadow_cull-буфера (слова u32; зеркалит resources.rs):
 //   [0] volume_count, [1] живое число инстансов, [2] mesh_count, [3] паддинг
-//   [4 .. 4+40*n*8)  indirect-аргументы (объём v, меш m): {indexCount,
+//   [4 ..)           indirect-аргументы (объём v, меш m, секция s): {indexCount,
 //                    instanceCount, firstIndex, baseVertex, firstInstance, паддинг×3}
-//   [list_base ..)   списки по 1024 слов на (объём, меш), 256 Б-выравнивание
+//   [list_base ..)   списки по 256 слов на (объём, меш, секция), 256 Б-выравнивание
+// Секции (пер-section тени листвы): секция берётся из params4.x инстанса;
+// каждая секция рисует свой диапазон индексов со своими материалами.
 
 #import "objects.wgsl"
 
@@ -25,7 +27,8 @@
 const MAX_VOLUMES: u32 = 40u;
 const ARGS_BASE: u32 = 4u;
 const ARGS_STRIDE: u32 = 8u;
-const LIST_CAP: u32 = 1024u;
+const SECTIONS: u32 = 4u; // resources::SHADOW_SECTIONS
+const LIST_CAP: u32 = 256u; // resources::SHADOW_LIST_CAP (слоты ×4, память та же)
 const LIST_ALIGN: u32 = 64u; // 256 Б — шаг динамических offset'ов
 
 // Строки матрицы (WGSL-матрицы колоночно-мажорные) для Gribb-Hartmann.
@@ -51,11 +54,18 @@ fn cs_shadow_cull(@builtin(global_invocation_id) gid: vec3u) {
     if (mesh >= mesh_count) {
         return; // инстанс ссылается на меш вне библиотеки кадра
     }
+    // Секция меша (params4.x): слотинг per (объём, меш, секция) — каждая
+    // секция рисует свой диапазон индексов со своими материалами. Секции
+    // сверх капа не кастуют.
+    let section = u32(inst.params4.x + 0.5);
+    if (section >= SECTIONS) {
+        return;
+    }
     let center = inst.bounds.xyz;
     let radius = inst.bounds.w;
     let volumes = atomicLoad(&shadow_cull[0]);
-    let list_base = (ARGS_BASE + MAX_VOLUMES * mesh_count * ARGS_STRIDE + LIST_ALIGN - 1u)
-        & ~(LIST_ALIGN - 1u);
+    let list_base = (ARGS_BASE + MAX_VOLUMES * mesh_count * SECTIONS * ARGS_STRIDE
+        + LIST_ALIGN - 1u) & ~(LIST_ALIGN - 1u);
     for (var v = 0u; v < volumes; v++) {
         let m = volume_vps[v];
         // 6 плоскостей фрустума объёма (Gribb-Hartmann), порядок: L R B T N F.
@@ -77,12 +87,16 @@ fn cs_shadow_cull(@builtin(global_invocation_id) gid: vec3u) {
         }
         // У каскадов Z-пэд (csm.rs) уже покрывает кастеров над/за сценой;
         // для 90°-граней точечных пирамида near..radius — та же математика.
-        let slot = v * mesh_count + mesh;
+        let slot = (v * mesh_count + mesh) * SECTIONS + section;
         let args = ARGS_BASE + slot * ARGS_STRIDE;
         let list = list_base + slot * LIST_CAP;
         // instanceCount аргумента — счётчик компакции: атомарное добавление
-        // даёт и слот в списке, и финальное число инстансов.
+        // даёт и слот в списке, и финальное число инстансов. Страховка от
+        // переполнения капа списка (256 кастеров одного меша-секции в
+        // одном объёме) — лишние отбрасываются, не портя соседний слот.
         let s = atomicAdd(&shadow_cull[args + 1u], 1u);
-        atomicStore(&shadow_cull[list + s], i);
+        if (s < LIST_CAP) {
+            atomicStore(&shadow_cull[list + s], i);
+        }
     }
 }

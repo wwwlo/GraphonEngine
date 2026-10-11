@@ -25,6 +25,9 @@
 // но 1 текстура на теневой пасс дешевле отдельного пайплайна-варианта).
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
+// Время кадра (dither-сэмпл среза альфы): frame в теневом лейауте не живёт
+// (b0 — cascade_vp), стадия пишет секунды в отдельный uniform.
+@group(0) @binding(5) var<uniform> shadow_time: vec4<f32>;
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 // binding 1 (cull-буфер) в лейауте группы есть, но depth-only шейдеру не нужен.
 // Палитра скиннинга (этап 13c): статичный vs_shadow её не объявляет.
@@ -38,10 +41,13 @@ struct ShadowVsOut {
     @location(1) @interpolate(flat) obj: u32,
 };
 
-// Срез альфы (листва): альфа из альфа-канала альбедо-слоя, порог в
-// params3.w (0 = выкл). textureSampleLevel — явный LOD: после discard
-// производные невалидны, явный уровень легален в любой ветке. Слоя нет
-// (info.w = 0) — альфа 1, фрагмент живёт.
+// Срез альфы (листва) с стохастической полупрозрачностью: альфа из
+// альфа-канала альбедо-слоя. Ниже params3.w — всегда discard (твёрдый
+// контур); выше — discard с вероятностью (params2.x — «Пропускание»
+// материала): меняющийся от кадра к кадру паттерн усредняется теневым
+// TAA (shadow_taa) → тень кроны частичная, без второго coverage-атласа.
+// textureSampleLevel — явный LOD: после discard производные невалидны.
+// Слоя нет (info.w = 0) — фрагмент живёт.
 @fragment
 fn fs_shadow(in: ShadowVsOut) {
     let object = instances[in.obj];
@@ -49,8 +55,18 @@ fn fs_shadow(in: ShadowVsOut) {
     let layer = i32(object.info.w + 0.5);
     if (cutoff > 0.0 && layer > 0) {
         let a = textureSampleLevel(material_tex, material_sampler, in.uv, layer, 0.0).a;
-        if (a < cutoff) {
-            discard;
+        let eff = saturate((a - cutoff) / max(1.0 - cutoff, 1e-3)) * (1.0 - saturate(object.params2.x));
+        if (eff < 1.0) {
+            let px = vec2u(in.pos.xy) & vec2u(65535u);
+            let t = u32(shadow_time.x * 61.0) & 65535u;
+            var h = px.x * 1973u + px.y * 9277u + t * 26699u;
+            h = (h ^ (h >> 16u)) * 2654435761u;
+            h = (h ^ (h >> 16u)) * 2246822519u;
+            h = h ^ (h >> 16u);
+            let r = f32(h & 0xFFFFFFu) / 16777216.0;
+            if (r > eff) {
+                discard;
+            }
         }
     }
 }

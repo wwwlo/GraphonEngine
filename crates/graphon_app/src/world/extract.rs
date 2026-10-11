@@ -265,10 +265,11 @@ impl World {
 
         // Снапшоты инстансов (41c): объект с оверрайдами поверхностей у меша
         // из N>1 поверхностей даёт N снапшотов — по одному на секцию, каждый
-        // со своим материалом (без оверрайда — материал объекта). Тени несёт
-        // только section 0: shadow-пасс рисует меш целиком. Видимость (этап
-        // 24c): выключенные не попадают в кадр вовсе. skin_bases параллелен
-        // исходному instances — индекс i честный до фильтра.
+        // со своим материалом (без оверрайда — материал объекта). Тени —
+        // per-section: секция кастует свой диапазон (пер-section тени листвы).
+        // Видимость (этап 24c): выключенные не попадают в кадр вовсе.
+        // skin_bases параллелен исходному instances — индекс i честный до
+        // фильтра.
         let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
         // Значения кастомных параметров (42c поверхностного набора, 42d
         // материального) по снапшотам: дефолты layout'а + оверрайды
@@ -397,10 +398,12 @@ impl World {
                                 || sm.transparent
                                 || sm_asset_transparent;
                             resolve_shader(&mut material, &sm_sg, transparent);
+                            // Все секции кастуют (пер-section тени): каждая
+                            // рисует свой диапазон со своими материалами.
                             push(
                                 material,
                                 transparent,
-                                o.instance.cast_shadows && si == 0,
+                                o.instance.cast_shadows,
                                 si,
                                 true,
                                 &sm_mat_params,
@@ -410,7 +413,7 @@ impl World {
                             push(
                                 object_material,
                                 object_transparent,
-                                o.instance.cast_shadows && si == 0,
+                                o.instance.cast_shadows,
                                 si,
                                 true,
                                 &object_mat_params,

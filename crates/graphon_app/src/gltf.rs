@@ -213,6 +213,9 @@ pub struct SurfaceMaterialInfo {
     pub metalness: f32,
     pub emissive: f32,
     pub transparent: bool,
+    /// Порог среза альфы (листва) из glTF (alphaCutoff / alphaMode MASK|BLEND);
+    /// 0 — источником не задан.
+    pub alpha_cutoff: f32,
     /// У примитива был материал в документе (без него — дефолт движка).
     pub has_material: bool,
     /// Базовая текстура: ключ в библиотеке мира («assets/…») + uid .meta.
@@ -236,6 +239,8 @@ pub struct MeshMaterialInfo {
     pub metalness: f32,
     pub emissive: f32,
     pub transparent: bool,
+    /// Порог среза альфы первого примитива (см. SurfaceMaterialInfo).
+    pub alpha_cutoff: f32,
     /// У меша был материал в документе (без него — дефолт движка, не автора).
     pub has_material: bool,
     /// Базовая текстура: ключ в библиотеке мира («assets/…») + uid .meta.
@@ -259,14 +264,21 @@ fn primitive_material(
 ) -> SurfaceMaterialInfo {
     let mat = prim.material();
     let has_material = mat.index().is_some();
-    let (albedo, roughness, metalness, emissive, transparent, texture, texture_normal, texture_mr, texture_emissive) = match mat.index() {
-        None => ([1.0, 1.0, 1.0], 1.0, 0.0, 0.0, false, None, None, None, None),
+    let (albedo, roughness, metalness, emissive, transparent, alpha_cutoff, texture, texture_normal, texture_mr, texture_emissive) = match mat.index() {
+        None => ([1.0, 1.0, 1.0], 1.0, 0.0, 0.0, false, 0.0, None, None, None, None),
         Some(_) => {
             let pbr = mat.pbr_metallic_roughness();
             let base = pbr.base_color_factor();
             let emissive = mat.emissive_factor().into_iter().fold(0.0f32, f32::max);
-            let transparent =
-                !matches!(mat.alpha_mode(), gltf::material::AlphaMode::Opaque);
+            let alpha_mode = mat.alpha_mode();
+            let transparent = !matches!(alpha_mode, gltf::material::AlphaMode::Opaque);
+            // Порог среза (листва): glTF alphaCutoff; без явного значения
+            // MASK/BLEND дают дефолт спецификации 0.5 — оверрайд прозрачности
+            // на непрозрачную ветку сразу получает рабочий cutout.
+            let alpha_cutoff = match alpha_mode {
+                gltf::material::AlphaMode::Opaque => mat.alpha_cutoff().unwrap_or(0.0),
+                _ => mat.alpha_cutoff().unwrap_or(0.5),
+            };
             let texture = pbr
                 .base_color_texture()
                 .and_then(|info| extract_image_png(&info.texture().source(), buffers, gltf_path, source_stem, mat.name(), ""));
@@ -281,7 +293,7 @@ fn primitive_material(
             let texture_emissive = mat
                 .emissive_texture()
                 .and_then(|info| extract_image_png(&info.texture().source(), buffers, gltf_path, source_stem, mat.name(), "_emissive"));
-            ([base[0], base[1], base[2]], pbr.roughness_factor(), pbr.metallic_factor(), emissive, transparent, texture, texture_normal, texture_mr, texture_emissive)
+            ([base[0], base[1], base[2]], pbr.roughness_factor(), pbr.metallic_factor(), emissive, transparent, alpha_cutoff, texture, texture_normal, texture_mr, texture_emissive)
         }
     };
     SurfaceMaterialInfo {
@@ -294,6 +306,7 @@ fn primitive_material(
         metalness,
         emissive,
         transparent,
+        alpha_cutoff,
         has_material,
         texture,
         texture_normal,
@@ -334,6 +347,7 @@ pub fn mesh_materials(gltf_path: &Path, source_stem: &str) -> Vec<MeshMaterialIn
             metalness: first.metalness,
             emissive: first.emissive,
             transparent: first.transparent,
+            alpha_cutoff: first.alpha_cutoff,
             has_material: first.has_material,
             texture: first.texture.clone(),
             texture_normal: first.texture_normal.clone(),

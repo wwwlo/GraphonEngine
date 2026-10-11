@@ -65,10 +65,11 @@ pub const PARTICLE_INITIAL_CAPACITY: u64 = 4096;
 pub const fn particle_buffer_size(records: u64) -> u64 {
     records * (crate::snapshot::PARTICLE_RECORD_FLOATS as u64) * 4
 }
-/// Запись инстанса в storage-буфере: 3 mat4 + 6 vec4 (params2 = webray-
-/// материалы: transmission, ior; params3 = слои карт normal/MR/emissive,
-/// 44b). 72 f32 = 288 байт.
-pub const INSTANCE_RECORD_SIZE: u64 = 288;
+/// Запись инстанса в storage-буфере: 3 mat4 + 8 vec4 (params2 = webray-
+/// материалы: transmission, ior; params3 = слои карт normal/MR/emissive (44b)
+/// + порог среза альфы; params4.x = секция меша для per-section теней).
+/// 76 f32 = 304 байта.
+pub const INSTANCE_RECORD_SIZE: u64 = 304;
 /// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl) —
 /// ДИНАМИЧЕСКАЯ, от фактического числа мешей библиотеки (кап снят): слово 0
 /// — заголовок с mesh_count, дальше indirect-аргументы (по 8 слов на меш,
@@ -148,37 +149,45 @@ pub fn cull_header_args_words(mesh_count: u64) -> u64 {
 
 /// Теневые объёмы (38c): 4 каскада CSM, с 38d ещё 36 граней точечных.
 pub const MAX_SHADOW_VOLUMES: u64 = 40;
-/// Ёмкость списка кастеров на (объём, меш), слов u32.
-pub const SHADOW_LIST_CAP: u64 = 1024;
+/// Секций меша в теневом пассе (кап; секции сверх капа не кастуют).
+pub const SHADOW_SECTIONS: u64 = 4;
+/// Ёмкость списка кастеров на (объём, меш, секция), слов u32. Слотов ×4 к
+/// числу мешей, кап ×¼ к прежнему 1024 — суммарная память списков та же.
+pub const SHADOW_LIST_CAP: u64 = 256;
 /// Раскладка shadow_cull-буфера (зеркалит shaders/shadow_cull.wgsl):
 /// заголовок [0]=volume_count, [1]=live, [2]=mesh_count, [3] паддинг;
-/// дальше indirect-аргументы (по 8 слов на (объём, меш)), за ними
-/// 256Б-выровненные списки кастеров.
+/// дальше indirect-аргументы (по 8 слов на (объём, меш, секция)), за ними
+/// 256Б-выровненные списки кастеров. Каждая секция — свой дро со своим
+/// диапазоном индексов и своими материалами (пер-section тени листвы).
 pub const SHADOW_CULL_ARGS_BASE: u64 = 4;
-/// Слово-смещение indirect-аргумента (объём v, меш m).
-pub fn shadow_args_slot(v: u64, m: u64, mesh_count: u64) -> u64 {
-    SHADOW_CULL_ARGS_BASE + (v * mesh_count + m) * CULL_ARGS_STRIDE
+/// Слово-смещение indirect-аргумента (объём v, меш m, секция s).
+pub fn shadow_args_slot(v: u64, m: u64, s: u64, mesh_count: u64) -> u64 {
+    SHADOW_CULL_ARGS_BASE + ((v * mesh_count + m) * SHADOW_SECTIONS + s) * CULL_ARGS_STRIDE
 }
 /// База списков: конец аргументов ВСЕХ 40 объёмов (лейаут не зависит от
 /// активного числа — 38d добавит грани без переезда региона), 256 Б.
 pub fn shadow_list_base(mesh_count: u64) -> u64 {
-    (SHADOW_CULL_ARGS_BASE + MAX_SHADOW_VOLUMES * mesh_count * CULL_ARGS_STRIDE + 63) & !63
+    (SHADOW_CULL_ARGS_BASE
+        + MAX_SHADOW_VOLUMES * mesh_count * SHADOW_SECTIONS * CULL_ARGS_STRIDE
+        + 63) & !63
 }
-/// Слово-смещение списка (объём v, меш m).
-pub fn shadow_list_slot(v: u64, m: u64, mesh_count: u64) -> u64 {
-    shadow_list_base(mesh_count) + (v * mesh_count + m) * SHADOW_LIST_CAP
+/// Слово-смещение списка (объём v, меш m, секция s).
+pub fn shadow_list_slot(v: u64, m: u64, s: u64, mesh_count: u64) -> u64 {
+    shadow_list_base(mesh_count)
+        + ((v * mesh_count + m) * SHADOW_SECTIONS + s) * SHADOW_LIST_CAP
 }
 /// Байт-смещение indirect-аргумента (для draw_indexed_indirect).
-pub fn shadow_args_bytes(v: u64, m: u64, mesh_count: u64) -> u64 {
-    shadow_args_slot(v, m, mesh_count) * 4
+pub fn shadow_args_bytes(v: u64, m: u64, s: u64, mesh_count: u64) -> u64 {
+    shadow_args_slot(v, m, s, mesh_count) * 4
 }
 /// Байт-смещение списка (динамический offset биндинга b2 vs_shadow).
-pub fn shadow_list_bytes(v: u64, m: u64, mesh_count: u64) -> u32 {
-    (shadow_list_slot(v, m, mesh_count) * 4) as u32
+pub fn shadow_list_bytes(v: u64, m: u64, s: u64, mesh_count: u64) -> u32 {
+    (shadow_list_slot(v, m, s, mesh_count) * 4) as u32
 }
 /// Аргументы всех объёмов + списки всех объёмов.
 pub fn shadow_cull_buffer_size(mesh_count: u64) -> u64 {
-    (shadow_list_base(mesh_count) + MAX_SHADOW_VOLUMES * mesh_count * SHADOW_LIST_CAP) * 4
+    (shadow_list_base(mesh_count)
+        + MAX_SHADOW_VOLUMES * mesh_count * SHADOW_SECTIONS * SHADOW_LIST_CAP) * 4
 }
 /// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
 pub const SSR_MISS_CAP: u64 = 2_073_600;
@@ -1360,6 +1369,7 @@ pub struct FrameResources {
     decal_buffers: Vec<Buffer>,
     decal_groups: Vec<BindGroup>,
     shadow_vp_buffers: Vec<Buffer>,
+    pub(crate) shadow_time_buffer: Buffer,
     shadow_mesh_ids: Buffer,
     shadow_vp_groups: Vec<BindGroup>,
 
@@ -1587,6 +1597,7 @@ struct FrameBuffers {
     cull_group: BindGroup,
     shadow_cull_group: BindGroup,
     shadow_vp_buffers: Vec<Buffer>,
+    pub(crate) shadow_time_buffer: Buffer,
     shadow_mesh_ids: Buffer,
     shadow_vp_groups: Vec<BindGroup>,
     decal_buffers: Vec<Buffer>,
@@ -1816,6 +1827,7 @@ impl FrameResources {
             geometry_group,
             cull_group,
             shadow_vp_buffers,
+            shadow_time_buffer,
             shadow_mesh_ids,
             shadow_vp_groups,
             shadow_cull_buffer,
@@ -2019,6 +2031,7 @@ impl FrameResources {
             decal_buffers,
             decal_groups,
             shadow_vp_buffers,
+            shadow_time_buffer,
             shadow_mesh_ids,
             shadow_vp_groups,
             shadow_atlas,
@@ -4422,6 +4435,8 @@ impl FrameResources {
         // земли на сфер/куб-мешах). Ёмкость растёт с библиотекой.
         let shadow_mesh_ids: Buffer =
             uniform_buffer(device, "shadow mesh ids", INITIAL_MESH_CAPACITY * 256);
+        // Время кадра для dither-хэша fs_shadow (срез альфы, листва).
+        let shadow_time_buffer = uniform_buffer(device, "shadow time", 16);
         let shadow_vp_groups: Vec<BindGroup> = shadow_vp_buffers
             .iter()
             .enumerate()
@@ -4434,6 +4449,7 @@ impl FrameResources {
                     &shadow_cull_buffer,
                     &material_tex_view,
                     &material_sampler,
+                    &shadow_time_buffer,
                     i,
                 )
             })
@@ -4449,6 +4465,7 @@ impl FrameResources {
             "point face ids",
             POINT_FACE_TOTAL as u64 * INITIAL_MESH_CAPACITY * 256,
         );
+        let shadow_time_buffer = uniform_buffer(device, "shadow time", 16);
         let point_face_vp_groups: Vec<BindGroup> = point_face_vp_buffers
             .iter()
             .enumerate()
@@ -4461,6 +4478,7 @@ impl FrameResources {
                     &shadow_cull_buffer,
                     &material_tex_view,
                     &material_sampler,
+                    &shadow_time_buffer,
                     i,
                 )
             })
@@ -4519,6 +4537,7 @@ impl FrameResources {
             geometry_group,
             cull_group,
             shadow_vp_buffers,
+            shadow_time_buffer,
             shadow_mesh_ids,
             shadow_vp_groups,
             shadow_cull_buffer,
@@ -6067,6 +6086,7 @@ impl FrameResources {
                     &self.shadow_cull_buffer,
                     &self.material_tex_view,
                     &self.material_sampler,
+                    &self.shadow_time_buffer,
                     i,
                 )
             })
@@ -6114,6 +6134,7 @@ impl FrameResources {
                     &self.shadow_cull_buffer,
                     &self.material_tex_view,
                     &self.material_sampler,
+                    &self.shadow_time_buffer,
                     i,
                 )
             })
@@ -6138,6 +6159,7 @@ impl FrameResources {
                     &self.shadow_cull_buffer,
                     &self.material_tex_view,
                     &self.material_sampler,
+                    &self.shadow_time_buffer,
                     i,
                 )
             })
@@ -6454,6 +6476,7 @@ impl FrameResources {
         shadow_cull: &Buffer,
         material_view: &TextureView,
         material_sampler: &Sampler,
+        shadow_time: &Buffer,
         index: usize,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
@@ -6490,6 +6513,11 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 4,
                     resource: BindingResource::Sampler(material_sampler),
+                },
+                // Время кадра (dither среза альфы, fs_shadow).
+                BindGroupEntry {
+                    binding: 5,
+                    resource: shadow_time.as_entire_binding(),
                 },
             ],
         })
@@ -8453,6 +8481,7 @@ impl FrameResources {
                         &self.shadow_cull_buffer,
                         &self.material_tex_view,
                         &self.material_sampler,
+                        &self.shadow_time_buffer,
                         i,
                     )
                 })
@@ -8470,6 +8499,7 @@ impl FrameResources {
                         &self.shadow_cull_buffer,
                         &self.material_tex_view,
                         &self.material_sampler,
+                        &self.shadow_time_buffer,
                         i,
                     )
                 })
@@ -8687,14 +8717,24 @@ impl FrameResources {
         &self.shadow_volume_vps
     }
 
-    /// Байт-смещение indirect-аргумента (объём v, меш m).
-    pub fn shadow_args_offset(&self, volume: usize, mesh_index: usize) -> u64 {
-        shadow_args_bytes(volume as u64, mesh_index as u64, self.frame_mesh_count)
+    /// Байт-смещение indirect-аргумента (объём v, меш m, секция s).
+    pub fn shadow_args_offset(&self, volume: usize, mesh_index: usize, section: usize) -> u64 {
+        shadow_args_bytes(
+            volume as u64,
+            mesh_index as u64,
+            section as u64,
+            self.frame_mesh_count,
+        )
     }
 
     /// Байт-смещение списка кастеров (динамический offset vs_shadow).
-    pub fn shadow_list_offset(&self, volume: usize, mesh_index: usize) -> u32 {
-        shadow_list_bytes(volume as u64, mesh_index as u64, self.frame_mesh_count)
+    pub fn shadow_list_offset(&self, volume: usize, mesh_index: usize, section: usize) -> u32 {
+        shadow_list_bytes(
+            volume as u64,
+            mesh_index as u64,
+            section as u64,
+            self.frame_mesh_count,
+        )
     }
 
     /// Группа грани точечных (38d): VP грани + слот огня + список кастеров.

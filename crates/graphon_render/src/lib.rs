@@ -172,15 +172,15 @@ mod tests {
     }
 
     /// Раскладка storage-буферов фазы 5 согласована с шейдерами
-    /// (Object в cull/mesh.wgsl = 288 байт; cull-буфер — динамическая
+    /// (Object в cull/mesh.wgsl = 304 байта; cull-буфер — динамическая
     /// раскладка от числа мешей, базы выровнены; значения при n=8 —
     /// регрессионный якорь исторической раскладки с капом 8).
     #[test]
     fn gpu_driven_buffer_layouts_match_shaders() {
-        assert_eq!(resources::INSTANCE_RECORD_SIZE, 288);
+        assert_eq!(resources::INSTANCE_RECORD_SIZE, 304);
         // 3 mat4 (48 float) + albedo + params + params2 + bounds + meta +
-        // params3 (слои карт, 44b) = 72 f.
-        assert_eq!(72 * 4, resources::INSTANCE_RECORD_SIZE as usize);
+        // params3 (слои карт + срез альфы, 44b) + params4 (секция) = 76 f.
+        assert_eq!(76 * 4, resources::INSTANCE_RECORD_SIZE as usize);
         assert_eq!(resources::CULL_ARGS_STRIDE, 8);
         // Историческая раскладка при 8 мешах: аргументы с базы 4, списки
         // с 192 (конец аргументов 132 → вверх до кратного 64 слов).
