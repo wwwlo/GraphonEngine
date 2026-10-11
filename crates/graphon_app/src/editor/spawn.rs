@@ -214,8 +214,6 @@ impl EditorSession {
         };
         let pos = vec3(on_ground.x, y, on_ground.z);
 
-        self.spawned += 1;
-        let name = format!("{} {}", mesh_name_ru(mesh), self.spawned);
         let mut transform = trs(pos, Vec3::ZERO, Vec3::ONE);
         // Прямая ссылка на файловый меш (BL2): геометрия в библиотеке
         // локальная — ориентация и масштаб автора компонуются в трансформ
@@ -236,6 +234,23 @@ impl EditorSession {
             // (embedded PNG извлекается при первом спавне) вместо дефолта.
             source_material = source_material_of_ref(mesh);
         }
+        // Имя из ассета: у файлового меша — имя объекта-источника (у .blend —
+        // имя объекта Blender, «Anomaly_tree_01_LOD0»), без него — ствол
+        // файла; процедурные примитивы — «Куб N». Счётчик им не нужен:
+        // уникальны id, не подписи.
+        let name = if mesh.starts_with("file:") {
+            match &source_material {
+                Some(mi) => mi.mesh.clone(),
+                None => std::path::Path::new(mesh.strip_prefix("file:").unwrap_or(mesh))
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Меш")
+                    .to_string(),
+            }
+        } else {
+            self.spawned += 1;
+            format!("{} {}", mesh_name_ru(mesh), self.spawned)
+        };
         let mut material = MaterialSnapshot::default();
         if let Some(mi) = &source_material {
             material.albedo = vec3(mi.albedo[0], mi.albedo[1], mi.albedo[2]);

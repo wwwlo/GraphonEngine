@@ -20,11 +20,11 @@ nodes:
       source: { path: "procedural:plane" }
       material: { albedo: [0.4, 0.45, 0.35], roughness: 0.95 }
   - id: 2
-    name: "Дерево"
+    name: "Anomaly_tree_01_LOD0"
     kind: mesh
     transform: { scale: [1.0, 1.0, 1.0] }
     mesh:
-      source: { path: "test_opasity/tree.blend" }
+      source: { path: "test_opasity/tree.blend#Anomaly_tree_01_LOD0" }
       material: { albedo: [1.0, 1.0, 1.0] }
       surfaces:
         - index: 0
