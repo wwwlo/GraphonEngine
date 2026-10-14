@@ -20,7 +20,7 @@ use wgpu::{
 
 use crate::csm::{POINT_FACE_TOTAL, POINT_SHADOW_ATLAS_SIZE, SHADOW_ATLAS_SIZE};
 use crate::draw_list::SHADOW_CASCADES;
-use crate::mesh::{skin_layout, vertex_layout, GpuMesh, MeshId, MeshLibrary};
+use crate::mesh::{skin_layout, vertex_layout, CpuMesh, GpuMesh, MeshId, MeshLibrary};
 use crate::passes::gbuffer as gbuffer_spec;
 use crate::shader_graph::{SgKind, ShaderGraph};
 use crate::shader_graph_universal::free_source;
@@ -79,6 +79,11 @@ pub const INSTANCE_RECORD_SIZE: u64 = 304;
 /// mesh_count заголовка — расхождение формул недопустимо.
 pub const CULL_ARGS_BASE: u64 = 4;
 pub const CULL_ARGS_STRIDE: u64 = 8;
+/// Слотов LOD-уровней на меш в раскладке cull-буфера (49d) — зеркалит
+/// LOD_MAX в shaders/cull.wgsl. Аргументы и списки ключуются (меш, уровень);
+/// у ассета с меньшим числом уровней хвостовые слоты пустые (indexCount=0,
+/// пассы не диспетчат; cs_cull пишет только слоты выбранного уровня).
+pub const CULL_LOD_MAX: u64 = 4;
 
 /// Половина cull-буфера, к которой относится indirect-аргумент меша:
 /// непрозрачный forward-регион или прозрачный (за ним).
@@ -94,24 +99,41 @@ pub enum CullRegion {
 pub const INITIAL_MESH_CAPACITY: u64 = 8;
 /// Начальное число слоёв текстурного массива материалов (растёт с библиотекой).
 pub const INITIAL_TEXTURE_LAYERS: u32 = 16;
-/// Аргументы forward-пасса прозрачных (n × 8 слов) сразу за opaque.
+/// Слов в аргументах одной половины (opaque или прозрачные):
+/// n мешей × LOD_MAX слотов × 8 слов.
+pub fn cull_args_words(mesh_count: u64) -> u64 {
+    mesh_count * CULL_LOD_MAX * CULL_ARGS_STRIDE
+}
+/// Слов в списках одной половины: n × LOD_MAX × MAX_INSTANCES.
+pub fn cull_list_words(mesh_count: u64) -> u64 {
+    mesh_count * CULL_LOD_MAX * MAX_INSTANCES as u64
+}
+/// Слово-смещение аргументов (меш m, уровень l) внутри одной половины.
+pub fn cull_args_slot(m: u64, l: u64) -> u64 {
+    (m * CULL_LOD_MAX + l) * CULL_ARGS_STRIDE
+}
+/// Слово-смещение списка (меш m, уровень l) внутри одной половины.
+pub fn cull_list_slot(m: u64, l: u64) -> u64 {
+    (m * CULL_LOD_MAX + l) * MAX_INSTANCES as u64
+}
+/// Аргументы forward-пасса прозрачных (n × LOD_MAX × 8 слов) сразу за opaque.
 pub fn cull_trans_args_base(mesh_count: u64) -> u64 {
-    CULL_ARGS_BASE + mesh_count * CULL_ARGS_STRIDE
+    CULL_ARGS_BASE + cull_args_words(mesh_count)
 }
 /// База списков: конец trans-аргументов, поднят до кратного 64 слов (256 Б)
 /// для динамических offset'ов.
 pub fn cull_list_base(mesh_count: u64) -> u64 {
-    (cull_trans_args_base(mesh_count) + mesh_count * CULL_ARGS_STRIDE + 63) & !63
+    (cull_trans_args_base(mesh_count) + cull_args_words(mesh_count) + 63) & !63
 }
-/// Списки прозрачных — после opaque-списков (n × MAX_INSTANCES).
+/// Списки прозрачных — после opaque-списков (n × LOD_MAX × MAX_INSTANCES).
 pub fn cull_trans_list_base(mesh_count: u64) -> u64 {
-    cull_list_base(mesh_count) + mesh_count * MAX_INSTANCES as u64
+    cull_list_base(mesh_count) + cull_list_words(mesh_count)
 }
 /// Шейдер-графы (SG2): база региона CPU-списков граф-инстансов (в словах).
 /// Слоты по GRAPH_SLOT_ENTRIES записей, выравнивание 1024 Б — годится для
 /// динамических offset'ов биндинга cull.
 pub fn cull_graph_words_base(mesh_count: u64) -> u64 {
-    cull_trans_list_base(mesh_count) + mesh_count * MAX_INSTANCES as u64
+    cull_trans_list_base(mesh_count) + cull_list_words(mesh_count)
 }
 /// Максимум дро-бакетов (вариант × меш × значения параметров) граф-
 /// инстансов за кадр. SG8: бакет ключуется и значениями параметров
@@ -144,7 +166,7 @@ pub fn cull_buffer_size(mesh_count: u64) -> u64 {
 }
 /// Слов в буфере до конца аргументов: заголовок + аргументы opaque+trans.
 pub fn cull_header_args_words(mesh_count: u64) -> u64 {
-    cull_trans_args_base(mesh_count) + mesh_count * CULL_ARGS_STRIDE
+    cull_trans_args_base(mesh_count) + cull_args_words(mesh_count)
 }
 
 /// Теневые объёмы (38c): 4 каскада CSM, с 38d ещё 36 граней точечных.
@@ -199,8 +221,8 @@ pub fn pt_accum_size(internal: (u32, u32)) -> u64 {
 }
 /// Cascade view-proj: одна mat4.
 pub const SHADOW_VP_SIZE: u64 = 64;
-/// Декаль: model + inv_model + color_alpha.
-pub const DECAL_UNIFORM_SIZE: u64 = 160;
+/// Декаль (50a): model + inv_model + color_alpha + params + layers.
+pub const DECAL_RECORD_SIZE: u64 = 176;
 /// Срезов по глубине в froxel-объёме тумана.
 pub const FOG_SLICES: u32 = 64;
 /// Экранных пикселей на фроксель по XY.
@@ -374,10 +396,18 @@ pub struct RenderTargets {
     pub full_size: (u32, u32),
     pub light_buffer: TextureView,
     pub gbuffer0: TextureView,
+    /// Текстура gbuffer0 (источник копии для декалей).
+    pub gbuffer0_tex: Texture,
     pub gbuffer1: TextureView,
-    /// Текстура gbuffer1 (диагностика: CPU-реплей SSAO).
+    /// Текстура gbuffer1 (диагностика: CPU-реплей SSAO; источник копии декалей).
     pub gbuffer1_tex: Texture,
     pub gbuffer2: TextureView,
+    /// Текстура gbuffer2 (источник копии для декалей).
+    pub gbuffer2_tex: Texture,
+    /// Копии GBuffer0/1/2 (50a): декаль читает прежние значения каналов и
+    /// лерпит сама — у пайплайна декалей blend выключен, флаги каналов
+    /// дают честное «не трогать». (текстура, view); пересоздаются при ресайзе.
+    pub decal_copies: [(Texture, TextureView); 3],
     pub depth: TextureView,
     /// Текстура главной глубины (диагностика: CPU-реплей SSAO).
     pub depth_tex: Texture,
@@ -551,7 +581,17 @@ impl RenderTargets {
         );
         let mut make = |label: &str, format: TextureFormat| make_at(label, format, internal);
         let light_buffer = make("light buffer", gbuffer_spec::LIGHT_BUFFER_FORMAT);
-        let gbuffer0 = make("gbuffer0", gbuffer_spec::GBUFFER_FORMATS[0]);
+        // GBuffer0 напрямую: нужна ручка текстуры как источник копии декалей.
+        let (gbuffer0_tex, gbuffer0) = rt_texture(
+            device,
+            "gbuffer0",
+            gbuffer_spec::GBUFFER_FORMATS[0],
+            internal,
+            TextureUsages::COPY_SRC,
+        );
+        readback_cell
+            .borrow_mut()
+            .push(("gbuffer0".into(), gbuffer0_tex.clone(), gbuffer_spec::GBUFFER_FORMATS[0], internal));
         // GBuffer1 напрямую: нужна ручка текстуры для дампа нормалей.
         let (gbuffer1_tex, gbuffer1) = rt_texture(
             device,
@@ -566,7 +606,36 @@ impl RenderTargets {
             gbuffer_spec::GBUFFER_FORMATS[1],
             internal,
         ));
-        let gbuffer2 = make("gbuffer2", gbuffer_spec::GBUFFER_FORMATS[2]);
+        let (gbuffer2_tex, gbuffer2) = rt_texture(
+            device,
+            "gbuffer2",
+            gbuffer_spec::GBUFFER_FORMATS[2],
+            internal,
+            TextureUsages::COPY_SRC,
+        );
+        readback_cell
+            .borrow_mut()
+            .push(("gbuffer2".into(), gbuffer2_tex.clone(), gbuffer_spec::GBUFFER_FORMATS[2], internal));
+        // Копии GBuffer для декалей (50a): не рендер-таргеты — приёмник
+        // копии + сэмплирование фрагментным шейдером декалей.
+        let decal_copies = [0, 1, 2].map(|i| {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some(&format!("decal copy gbuffer{i}")),
+                size: Extent3d {
+                    width: internal.0.max(1),
+                    height: internal.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: gbuffer_spec::GBUFFER_FORMATS[i],
+                usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            (texture, view)
+        });
         // Глубина создаётся напрямую (не через make): нужна ручка текстуры
         // для дампа/CPU-реплея, а make отдаёт только view. Живёт в поле
         // depth_tex, keep_alive не нужен.
@@ -803,9 +872,12 @@ impl RenderTargets {
             full_size: full,
             light_buffer,
             gbuffer0,
+            gbuffer0_tex,
             gbuffer1,
             gbuffer1_tex,
             gbuffer2,
+            gbuffer2_tex,
+            decal_copies,
             depth,
             depth_tex,
             ssao,
@@ -927,6 +999,8 @@ struct RtGroups {
     depth_pyramid_seed: BindGroup,
     /// Даунсемпл: [i] читает уровень i-1, пишет уровень i.
     depth_pyramid_down: Vec<BindGroup>,
+    /// Декали (50a): storage-массив + копии GBuffer0/1/2.
+    decal: BindGroup,
 }
 
 /// Лейауты для пересборки rt-групп.
@@ -962,6 +1036,7 @@ struct RtLayouts<'a> {
     flares: &'a BindGroupLayout,
     depth_pyramid_seed: &'a BindGroupLayout,
     depth_pyramid_down: &'a BindGroupLayout,
+    decal: &'a BindGroupLayout,
 }
 
 /// Скомпилированный surface-вариант шейдер-графа (SG2). Ошибка валидации
@@ -990,9 +1065,6 @@ pub(crate) struct GraphDraw {
     /// дефолтным PBR-пайплайном (41c).
     pub variant: usize,
     pub mesh: u32,
-    /// Поверхность меша (41c); [`WHOLE_MESH_SECTION`] — весь индексный
-    /// буфер (обычный SG-бакет).
-    pub section: u32,
     /// Байт-смещение слота списка — динамический offset биндинга cull.
     pub byte_offset: u32,
     /// Байт-смещение страницы параметров (SG8) — динамический offset
@@ -1121,9 +1193,7 @@ pub struct FrameResources {
     bgl_frame_compute: BindGroupLayout,
     bgl_sg_compute: BindGroupLayout,
     bgl_taa: BindGroupLayout,
-    #[allow(dead_code)]
-    #[allow(dead_code)]
-    bgl_decal: BindGroupLayout, // используется decal_pipeline
+    bgl_decal: BindGroupLayout, // используется decal_pipeline + группы декалей
     #[allow(dead_code)]
     bgl_fog_scatter: BindGroupLayout,
     bgl_fog_apply: BindGroupLayout,
@@ -1366,8 +1436,7 @@ pub struct FrameResources {
     glass_sg_group: BindGroup,
     cull_group: BindGroup,
     shadow_cull_group: BindGroup,
-    decal_buffers: Vec<Buffer>,
-    decal_groups: Vec<BindGroup>,
+    decal_storage: Buffer,
     shadow_vp_buffers: Vec<Buffer>,
     pub(crate) shadow_time_buffer: Buffer,
     shadow_mesh_ids: Buffer,
@@ -1600,8 +1669,7 @@ struct FrameBuffers {
     pub(crate) shadow_time_buffer: Buffer,
     shadow_mesh_ids: Buffer,
     shadow_vp_groups: Vec<BindGroup>,
-    decal_buffers: Vec<Buffer>,
-    decal_groups: Vec<BindGroup>,
+    decal_storage: Buffer,
 }
 
 /// Группы, зависящие от RT и теневого атласа (см. `FrameResources::build_groups`).
@@ -1836,8 +1904,7 @@ impl FrameResources {
             point_face_vp_buffers,
             point_face_ids,
             point_face_vp_groups,
-            decal_buffers,
-            decal_groups,
+            decal_storage,
         } = buffers;
         let FrameGroups {
             shadow_atlas,
@@ -2028,8 +2095,7 @@ impl FrameResources {
             glass_graph_draws: Vec::new(),
             bgl_shadow_vp,
             bgl_shadow_cull,
-            decal_buffers,
-            decal_groups,
+            decal_storage,
             shadow_vp_buffers,
             shadow_time_buffer,
             shadow_mesh_ids,
@@ -3452,19 +3518,8 @@ impl FrameResources {
             cache: None,
         });
 
-        // Декаль: blend по альфе в GBuffer0, остальные MRT не трогает.
-        let decal_alpha = BlendState {
-            color: BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
+        // Декали (50a): blend выключен — шейдер читает копии GBuffer и лерпит
+        // каналы сам, флаги DecalSnapshot.blend дают честное «канал не трогать».
         let decal_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("decals"),
             layout: Some(&pipeline_layout(
@@ -3490,19 +3545,20 @@ impl FrameResources {
                     }),
                     Some(ColorTargetState {
                         format: gbuffer_spec::GBUFFER_FORMATS[0],
-                        blend: Some(decal_alpha),
+                        blend: None,
                         write_mask: ColorWrites::ALL,
                     }),
-                    // gbuffer1: мокрые нормали (RG) + roughness (B), lerp по альфе.
+                    // gbuffer1: нормали (RG) + roughness (B), альфа не трогаем.
                     Some(ColorTargetState {
                         format: gbuffer_spec::GBUFFER_FORMATS[1],
-                        blend: Some(decal_alpha),
-                        write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
                     }),
+                    // gbuffer2: металличность (R) — флагом; остальное из копии.
                     Some(ColorTargetState {
                         format: gbuffer_spec::GBUFFER_FORMATS[2],
                         blend: None,
-                        write_mask: ColorWrites::empty(),
+                        write_mask: ColorWrites::ALL,
                     }),
                     Some(ColorTargetState {
                         format: gbuffer_spec::VELOCITY_FORMAT,
@@ -4120,7 +4176,8 @@ impl FrameResources {
             bgl_cull_compute,
             bgl_shadow_vp,
             bgl_shadow_cull,
-            bgl_decal,
+            // Декальная группа собирается в build_rt_groups (с копиями GBuffer).
+            bgl_decal: _,
             ..
         } = layouts.clone();
         // --- Uniform-буферы и группы --------------------------------------
@@ -4484,23 +4541,14 @@ impl FrameResources {
             })
             .collect();
 
-        let decal_buffers: Vec<Buffer> = (0..MAX_DECALS)
-            .map(|i| uniform_buffer(device, &format!("decal {i}"), DECAL_UNIFORM_SIZE))
-            .collect();
-        let decal_groups: Vec<BindGroup> = decal_buffers
-            .iter()
-            .enumerate()
-            .map(|(i, buffer)| {
-                device.create_bind_group(&BindGroupDescriptor {
-                    label: Some(&format!("decal group {i}")),
-                    layout: &bgl_decal,
-                    entries: &[BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
-                })
-            })
-            .collect();
+        // Декали (50a): один storage-массив на все записи (176 Б × MAX_DECALS),
+        // bind group собирается в build_rt_groups вместе с копиями GBuffer.
+        let decal_storage = device.create_buffer(&BufferDescriptor {
+            label: Some("decal storage"),
+            size: MAX_DECALS as u64 * DECAL_RECORD_SIZE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         FrameBuffers {
             frame_buffer,
             lights_buffer,
@@ -4546,8 +4594,7 @@ impl FrameResources {
             point_face_vp_buffers,
             point_face_ids,
             point_face_vp_groups,
-            decal_buffers,
-            decal_groups,
+            decal_storage,
         }
     }
 
@@ -4598,6 +4645,7 @@ impl FrameResources {
             bgl_glass,
             bgl_glass_sg,
             bgl_particles,
+            bgl_decal,
             ..
         } = layouts.clone();
         let FrameBuffers {
@@ -4699,6 +4747,7 @@ impl FrameResources {
             &particle_params_buffer,
             &exposure_buffer,
             &fog_volumes_buffer,
+            &buffers.decal_storage,
             sky_env,
             RtLayouts {
                 light: &bgl_light,
@@ -4732,6 +4781,7 @@ impl FrameResources {
                 flares: &bgl_flares,
                 depth_pyramid_seed: &bgl_depth_pyramid_seed,
                 depth_pyramid_down: &bgl_depth_pyramid_down,
+                decal: &bgl_decal,
             },
             (&linear_sampler, &comparison_sampler),
         );
@@ -4809,6 +4859,7 @@ impl FrameResources {
         particle_params: &Buffer,
         exposure_buffer: &Buffer,
         fog_volumes_buffer: &Buffer,
+        decal_storage: &Buffer,
         sky_env: &TextureView,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
@@ -4845,11 +4896,37 @@ impl FrameResources {
             flares,
             depth_pyramid_seed,
             depth_pyramid_down,
+            decal: decal_bgl,
         } = layouts;
         let (linear, comparison) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
             BindingResource::TextureView(view)
         }
+
+        // Декали (50a): storage-массив записей + копии GBuffer0/1/2 — декаль
+        // читает прежние каналы и лерпит сама (у пайплайна blend выключен).
+        let decal = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("decal group"),
+            layout: decal_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: decal_storage.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.decal_copies[0].1),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.decal_copies[1].1),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.decal_copies[2].1),
+                },
+            ],
+        });
 
         // Пирамида глубины (этап 34b): сид читает главную глубину и пишет
         // уровень 0; каждый down-уровень читает предыдущий мип, пишет свой.
@@ -5796,6 +5873,7 @@ impl FrameResources {
             flares: flares_groups,
             depth_pyramid_seed,
             depth_pyramid_down,
+            decal,
         }
     }
 
@@ -6824,6 +6902,7 @@ impl FrameResources {
                 &self.particle_params_buffer,
                 &self.exposure_buffer,
                 &self.fog_volumes_buffer,
+                &self.decal_storage,
                 &self.sky_env_view,
                 RtLayouts {
                     light: &self.bgl_light,
@@ -6857,6 +6936,7 @@ impl FrameResources {
                     flares: &self.bgl_flares,
                     depth_pyramid_seed: &self.bgl_depth_pyramid_seed,
                     depth_pyramid_down: &self.bgl_depth_pyramid_down,
+                    decal: &self.bgl_decal,
                 },
                 (&self.linear_sampler, &self.comparison_sampler),
             );
@@ -6875,9 +6955,11 @@ impl FrameResources {
     /// Геометрия кадра: storage-инстансы + cull-буфер (фаза 5).
     /// Второй элемент — динамический offset на список видимых этого меша.
     /// Группа одна на все меши (регион выбирает offset).
-    pub fn geometry(&self, mesh_index: usize) -> (&BindGroup, u32) {
-        let offset =
-            (cull_list_base(self.frame_mesh_count) + mesh_index as u64 * MAX_INSTANCES as u64) * 4;
+    /// Группа геометрии + динамический offset списка (меш, уровень) (49d).
+    pub fn geometry(&self, mesh_index: usize, lod: usize) -> (&BindGroup, u32) {
+        let offset = (cull_list_base(self.frame_mesh_count)
+            + cull_list_slot(mesh_index as u64, lod as u64))
+            * 4;
         (&self.geometry_group, offset as u32)
     }
 
@@ -8254,12 +8336,17 @@ impl FrameResources {
             }
             let gpu = match &asset.skin {
                 // Скин-меш (этап 13c): + вторая vertex-запись JOINTS/WEIGHTS.
+                // Уровни у скинов не собираются (49b) — только LOD0.
                 Some(skin) => {
                     asset
                         .cpu
                         .build_skinned(skin, device, &format!("mesh {}", asset.name))
                 }
-                None => asset.cpu.build(device, &format!("mesh {}", asset.name)),
+                None if asset.lods.is_empty() => {
+                    asset.cpu.build(device, &format!("mesh {}", asset.name))
+                }
+                // Многоуровневый (49d): уровни конкатенируются с ребейзом.
+                None => CpuMesh::build_with_lods(&asset.cpu, &asset.lods, device, &format!("mesh {}", asset.name)),
             };
             self.meshes.insert(id, gpu);
             self.mesh_gens.insert(id, asset.generation);
@@ -8592,17 +8679,19 @@ impl FrameResources {
     /// Indirect-аргументы меша: смещение в cull-буфере (байты).
     /// [`CullRegion::Transparent`] — аргументы forward-пасса (за
     /// opaque-регионом).
-    pub fn indirect_args_offset(&self, mesh_index: usize, region: CullRegion) -> u64 {
+    /// Слово-смещение indirect-аргумента (меш, уровень, половина) (49d).
+    pub fn indirect_args_offset(&self, mesh_index: usize, lod: usize, region: CullRegion) -> u64 {
         let base = match region {
             CullRegion::Opaque => CULL_ARGS_BASE,
             CullRegion::Transparent => cull_trans_args_base(self.frame_mesh_count),
         };
-        (base + mesh_index as u64 * CULL_ARGS_STRIDE) * 4
+        (base + cull_args_slot(mesh_index as u64, lod as u64)) * 4
     }
 
-    /// Список прозрачных меша: динамический offset биндинга (байты).
-    pub fn trans_geometry_offset(&self, mesh_index: usize) -> u32 {
-        ((cull_trans_list_base(self.frame_mesh_count) + mesh_index as u64 * MAX_INSTANCES as u64)
+    /// Список прозрачных (меш, уровень): динамический offset биндинга (байты).
+    pub fn trans_geometry_offset(&self, mesh_index: usize, lod: usize) -> u32 {
+        ((cull_trans_list_base(self.frame_mesh_count)
+            + cull_list_slot(mesh_index as u64, lod as u64))
             * 4) as u32
     }
 
@@ -8761,12 +8850,12 @@ impl FrameResources {
         &self.shadow_point_skinned_pipeline
     }
 
-    pub fn decal(&self, index: usize) -> &BindGroup {
-        &self.decal_groups[index]
+    pub fn decal_group(&self) -> &BindGroup {
+        &self.groups.decal
     }
 
-    pub fn decal_buffer(&self, index: usize) -> &Buffer {
-        &self.decal_buffers[index]
+    pub fn decal_storage(&self) -> &Buffer {
+        &self.decal_storage
     }
 
     pub fn fog_scatter_group(&self) -> &BindGroup {

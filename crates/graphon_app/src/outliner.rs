@@ -1083,6 +1083,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,

@@ -30,13 +30,185 @@ pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), S
         let lm = crate::gem_convert::load_gem_full(&resolved)?;
         return Ok((r#ref.to_string(), lm));
     }
-    if lower.ends_with(".blend") {
-        let glb = crate::blend::ensure_glb(&resolved)?;
-        return crate::gem_convert::load_via_gem(&resolved, &glb, name)
-            .map(|lm| (r#ref.to_string(), lm));
+    // Группировка авторских LOD (49b): субмеши источника с именами
+    // `<base>_LOD<k>` (>=2 уровней в группе) сливаются в один ассет с
+    // ключом `file:путь#base`. Ссылка `#base_LODk` возвращает тот же
+    // ассет — пин уровня ставится на инстанс отдельно (lod_pin_of_ref).
+    let glb = if lower.ends_with(".blend") {
+        Some(crate::blend::ensure_glb(&resolved)?)
+    } else {
+        None
+    };
+    let mesh_src = glb.clone().unwrap_or_else(|| resolved.clone());
+    if let Some(want) = name {
+        let names = crate::content_browser::read_mesh_names(&mesh_src);
+        if let Some((base, levels)) = lod_group_of(&names, want) {
+            if levels.len() >= 2 {
+                let lm = load_lod_group(path_str, &resolved, &mesh_src, &levels)?;
+                return Ok((format!("file:{path_str}#{base}"), lm));
+            }
+        }
     }
-    crate::gem_convert::load_via_gem(&resolved, &resolved, name)
-        .map(|lm| (r#ref.to_string(), lm))
+    match glb {
+        Some(glb) => crate::gem_convert::load_via_gem(&resolved, &glb, name)
+            .map(|lm| (r#ref.to_string(), lm)),
+        None => crate::gem_convert::load_via_gem(&resolved, &resolved, name)
+            .map(|lm| (r#ref.to_string(), lm)),
+    }
+}
+
+/// Разбор LOD-суффикса имени (49b): `Anomaly_tree_01_LOD0` ->
+/// («Anomaly_tree_01», 0). Суффикс — `_LOD<k>` без учёта регистра, k —
+/// непустой хвост цифр. Имя без суффикса — None.
+pub(crate) fn parse_lod_suffix(name: &str) -> Option<(String, u32)> {
+    let b = name.as_bytes();
+    let mut end = b.len();
+    while end > 0 && b[end - 1].is_ascii_digit() {
+        end -= 1;
+    }
+    if end == b.len() || end < 4 {
+        return None; // после суффикса нет цифр / суффикс не помещается
+    }
+    let sfx = end - 4;
+    if sfx == 0 {
+        return None; // base пустой — имя целиком суффикс
+    }
+    if !b[sfx..end].eq_ignore_ascii_case(b"_lod") {
+        return None;
+    }
+    let level: u32 = name[end..].parse().ok()?;
+    Some((name[..sfx].to_string(), level))
+}
+
+/// Уровень из суффикса ссылки (49b): `file:путь#base_LOD2` -> Some(2).
+/// Ссылки без `#имя` и процедурные имена — None. Пин ставится на инстанс
+/// при спавне/загрузке сцены независимо от того, слилась ли группа (у
+/// одноуровневого ассета выбор всё равно клампится к 0).
+pub(crate) fn lod_pin_of_ref(r#ref: &str) -> Option<u8> {
+    let name = r#ref.split_once('#')?.1;
+    parse_lod_suffix(name.split('@').next().unwrap_or(name)).map(|(_, k)| k as u8)
+}
+
+/// Группировка имён субмешей по LOD-суффиксам (49b): имена `<base>_LOD<k>`
+/// одного base собираются в группу. Возвращает (base, уровни (k, имя)) —
+/// отсортированы по уровню автора и ПЕРЕНУМЕРОВАНЫ плотно с 0 (дыры
+/// 0,2 -> 0,1; кап MAX_MESH_LODS). Запрос — либо сам base, либо суффиксный
+/// член группы; прочие имена — None.
+pub(crate) fn lod_group_of(
+    names: &[String],
+    requested: &str,
+) -> Option<(String, Vec<(u32, String)>)> {
+    use std::collections::BTreeMap;
+    let mut groups: BTreeMap<String, BTreeMap<u32, String>> = BTreeMap::new();
+    for n in names {
+        if let Some((base, level)) = parse_lod_suffix(n) {
+            groups.entry(base).or_default().insert(level, n.clone());
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let (base, group) = if let Some((b, l)) = parse_lod_suffix(requested) {
+        let g = groups.get(&b)?;
+        if !g.contains_key(&l) {
+            return None; // суффикс не из группы — обычное имя субмеша
+        }
+        (b, g)
+    } else {
+        let g = groups.get(requested)?;
+        (requested.to_string(), g)
+    };
+    if !group.contains_key(&0) {
+        log::warn!(
+            "lod: у «{base}» нет уровня 0 — нумерация начинается с {:?}, перенумеровано с 0",
+            group.keys().next()
+        );
+    }
+    let mut levels = Vec::with_capacity(group.len());
+    for (i, (_k, name)) in group.iter().enumerate() {
+        if i >= graphon_render::mesh::MAX_MESH_LODS {
+            log::warn!(
+                "lod: у «{base}» уровней больше капа {} — лишние отброшены",
+                graphon_render::mesh::MAX_MESH_LODS
+            );
+            break;
+        }
+        levels.push((i as u32, name.clone()));
+    }
+    Some((base, levels))
+}
+
+/// Загрузка LOD-группы (49b): уровень 0 — основной меш, уровни 1.. —
+/// дополнительные субмеши того же источника. Уровень отбрасывается с warn,
+/// если число секций не совпадает с LOD0 (материалы секций перестают
+/// соответствовать); скины/морфы группы не собирают (геометрия уровней
+/// без SKNJ/морфов). Мировая матрица узла каждого уровня запекается в его
+/// геометрию (BL2); у LOD0 матрицу компонует мир по ссылке сцены.
+fn load_lod_group(
+    path_str: &str,
+    resolved: &std::path::Path,
+    mesh_src: &std::path::Path,
+    levels: &[(u32, String)],
+) -> Result<LoadedMesh, String> {
+    let (k0, name0) = &levels[0];
+    debug_assert_eq!(*k0, 0, "первый уровень группы — LOD0");
+    let base = crate::gem_convert::load_via_gem(resolved, mesh_src, Some(name0))?;
+    if base.skin.is_some() || base.morphs.is_some() {
+        log::info!("lod: «{name0}» со скином/морфами — уровни не собираются (только LOD0)");
+        return Ok(LoadedMesh {
+            cpu: base.cpu,
+            skin: base.skin,
+            morphs: base.morphs,
+            bvh: base.bvh,
+            surfaces: base.surfaces,
+            lods: Vec::new(),
+        });
+    }
+    let surface_count = if base.surfaces.is_empty() { 1 } else { base.surfaces.len() };
+    let mut lods = Vec::new();
+    for (k, name) in &levels[1..] {
+        if lods.len() + 1 >= graphon_render::mesh::MAX_MESH_LODS {
+            log::warn!("lod: «{name0}» уровень {k} сверх капа — отброшен");
+            break;
+        }
+        match crate::gem_convert::load_via_gem(resolved, mesh_src, Some(name)) {
+            Ok(mut lm) => {
+                let sc = if lm.surfaces.is_empty() { 1 } else { lm.surfaces.len() };
+                if sc != surface_count {
+                    log::warn!(
+                        "lod: «{name0}» уровень {k} «{name}» — секций {sc} против {surface_count} у LOD0, отброшен"
+                    );
+                    continue;
+                }
+                // Мировая матрица узла уровня — в геометрию уровня.
+                if let Some(m) =
+                    crate::gltf::node_world_matrix_of_ref(&format!("file:{path_str}#{name}"))
+                {
+                    crate::gltf::bake_world_matrix(&mut lm.cpu, &m);
+                }
+                lods.push(graphon_render::mesh::MeshLod {
+                    cpu: lm.cpu,
+                    surfaces: lm.surfaces,
+                });
+            }
+            Err(e) => log::warn!("lod: «{name0}» уровень {k} «{name}»: {e} — отброшен"),
+        }
+    }
+    log::info!(
+        "lod: «{name0}» — уровней {}, индексов {:?}",
+        1 + lods.len(),
+        std::iter::once(base.cpu.indices.len())
+            .chain(lods.iter().map(|l| l.cpu.indices.len()))
+            .collect::<Vec<_>>()
+    );
+    Ok(LoadedMesh {
+        cpu: base.cpu,
+        skin: base.skin,
+        morphs: base.morphs,
+        bvh: base.bvh,
+        surfaces: base.surfaces,
+        lods,
+    })
 }
 
 /// GRAPHON_MORPH="индекс:вес,…" (этап 16g, диагностика): статически запечь
@@ -206,8 +378,14 @@ impl World {
             return Err(format!("реимпорт {rel}: мешей нет или файл не читается"));
         }
         let mut replaced = 0usize;
+        let mut replaced_ids = std::collections::HashSet::new();
         for key in &keys {
             let Some(id) = self.meshes.id_of(key) else { continue };
+            // Группа LOD (49b): ключи `#base_LODk` — алиасы одного ассета,
+            // замена один раз.
+            if !replaced_ids.insert(id) {
+                continue;
+            }
             match load_file_mesh_full(key) {
                 Ok((_, lm)) => {
                     if Arc::make_mut(&mut self.meshes).replace_full(
@@ -217,6 +395,7 @@ impl World {
                         lm.morphs,
                         lm.bvh,
                         lm.surfaces,
+                        lm.lods,
                     ) {
                         replaced += 1;
                     }
@@ -298,5 +477,65 @@ impl World {
         self.touch();
         log::info!("реимпорт {rel}: буфер обновлён");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod lod_tests {
+    use super::*;
+
+    /// Суффикс `_LOD<k>` без учёта регистра; без суффикса или без цифр — None.
+    #[test]
+    fn lod_suffix_parse() {
+        assert_eq!(
+            parse_lod_suffix("Anomaly_tree_01_LOD0"),
+            Some(("Anomaly_tree_01".into(), 0))
+        );
+        assert_eq!(parse_lod_suffix("tree_lod12"), Some(("tree".into(), 12)));
+        assert_eq!(parse_lod_suffix("дерево_LOD2"), Some(("дерево".into(), 2)));
+        assert_eq!(parse_lod_suffix("tree"), None, "без суффикса");
+        assert_eq!(parse_lod_suffix("tree_LOD"), None, "нет цифр");
+        assert_eq!(parse_lod_suffix("tree_lodX"), None, "не цифры");
+        assert_eq!(parse_lod_suffix("_LOD3"), None, "пустой base");
+    }
+
+    /// Группировка: суффиксные члены одного base, запрос по base и по члену;
+    /// плотная перенумерация дыр, кап уровней.
+    #[test]
+    fn lod_group_assembly() {
+        let names: Vec<String> = ["tree", "куст", "tree_LOD0", "tree_LOD1", "tree_LOD2", "rock_LOD0"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (base, levels) = lod_group_of(&names, "tree").expect("группа по base");
+        assert_eq!(base, "tree");
+        assert_eq!(
+            levels,
+            vec![(0, "tree_LOD0".to_string()), (1, "tree_LOD1".to_string()), (2, "tree_LOD2".to_string())]
+        );
+        // Запрос по суффиксному члену — та же группа.
+        let (base2, levels2) = lod_group_of(&names, "tree_LOD1").expect("группа по члену");
+        assert_eq!(base2, "tree");
+        assert_eq!(levels2, levels);
+        // Имя вне групп — None.
+        assert_eq!(lod_group_of(&names, "куст"), None);
+        // Группа из одного уровня возвращается, но вызывающий (загрузчик)
+        // группирует только при >=2 — см. load_file_mesh_full.
+        assert_eq!(
+            lod_group_of(&names, "rock_LOD0"),
+            Some(("rock".into(), vec![(0, "rock_LOD0".to_string())]))
+        );
+        // Дыры перенумеровываются: 0,2 → 0,1.
+        let holed: Vec<String> = ["t_LOD0", "t_LOD2"].iter().map(|s| s.to_string()).collect();
+        let (_, holed_levels) = lod_group_of(&holed, "t").expect("группа с дырой");
+        assert_eq!(holed_levels, vec![(0, "t_LOD0".to_string()), (1, "t_LOD2".to_string())]);
+    }
+
+    /// Пин уровня из ссылки: суффикс учитывается, остальное — None.
+    #[test]
+    fn lod_pin_from_ref() {
+        assert_eq!(lod_pin_of_ref("file:meshes/tree.blend#tree_LOD2"), Some(2));
+        assert_eq!(lod_pin_of_ref("file:meshes/tree.blend#tree"), None);
+        assert_eq!(lod_pin_of_ref("cube"), None);
     }
 }

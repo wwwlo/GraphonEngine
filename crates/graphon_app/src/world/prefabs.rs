@@ -184,6 +184,7 @@ impl World {
                 parent: o.parent.map(|p| id_map[&p]),
                 local: world_local,
                 instance: MeshInstance {
+                    lod_override: None,
                     sg_params: o.material.sg_params.clone(),
                     material_params: o.material.params.clone(),
                     material_asset,
@@ -268,6 +269,7 @@ impl World {
                 parent: None,
                 local: snapshot.model,
                 snapshot,
+                material: d.material.clone(),
             });
         }
         for a in &content.audio {
@@ -678,6 +680,7 @@ impl World {
                     color: [d.snapshot.color.x, d.snapshot.color.y, d.snapshot.color.z],
                     alpha: d.snapshot.alpha,
                     roughness: d.snapshot.roughness,
+                    material: d.material.clone(),
                 };
                 crate::scene::diff_decal(t, &a)
             }
@@ -741,6 +744,7 @@ impl World {
                 health: None,
                 local: world_local,
                 instance: MeshInstance {
+                    lod_override: None,
                     sg_params: t.material.sg_params.clone(),
                     material_params: t.material.params.clone(),
                     // 43: без прогрузки — только uid-lookup по пути шаблона.
@@ -808,6 +812,7 @@ impl World {
                 parent: None,
                 local: snapshot.model,
                 snapshot,
+                material: t.material.clone(),
             }));
         }
         if let Some(t) = inst.template.audio.iter().find(|a| a.id == link.template_id) {

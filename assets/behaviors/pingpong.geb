@@ -31,24 +31,24 @@ nodes:
   var: base
 - id: 3
   pos:
-  - 220.0
-  - 160.0
+  - 82.549225
+  - 104.72079
   kind: get-position
 - id: 4
   pos:
-  - 0.0
-  - 340.0
+  - 931.54
+  - 173.24426
   kind: on-update
 - id: 5
   pos:
-  - 220.0
-  - 340.0
+  - 1094.0083
+  - 296.67313
   kind: set-var
   var: phase
 - id: 6
   pos:
-  - 440.0
-  - 340.0
+  - 904.82007
+  - 295.96432
   kind: add
 - id: 7
   pos:
@@ -57,67 +57,67 @@ nodes:
   kind: multiply
 - id: 8
   pos:
-  - 840.0
-  - 480.0
+  - 423.1654
+  - 402.3105
   kind: delta-time
 - id: 9
   pos:
-  - 220.0
-  - 540.0
+  - 1435.869
+  - 292.91187
   kind: set-position
 - id: 10
   pos:
-  - 440.0
-  - 560.0
+  - 708.92566
+  - 504.72086
   kind: vec3-add
 - id: 11
   pos:
-  - 640.0
-  - 620.0
+  - 533.92365
+  - 645.3986
   kind: vec3-scale
 - id: 12
   pos:
-  - 640.0
-  - 780.0
+  - 345.676
+  - 720.23865
   kind: vec3-scale
 - id: 13
   pos:
-  - 840.0
-  - 840.0
+  - 145.2758
+  - 715.99536
   kind: normalize-vec3
 - id: 14
   pos:
-  - 840.0
-  - 700.0
+  - -22.055729
+  - 640.2388
   kind: sin
 - id: 15
   pos:
-  - 440.0
-  - 260.0
+  - -383.211
+  - 315.27914
   kind: get-var
   var: phase
 - id: 16
   pos:
-  - 1040.0
-  - 440.0
+  - 124.15923
+  - 437.0119
   kind: get-var
   var: speed
 - id: 17
   pos:
-  - 440.0
-  - 480.0
+  - 481.83276
+  - 497.9283
   kind: get-var-vec3
   var: base
 - id: 18
   pos:
-  - 1040.0
-  - 860.0
+  - -168.67087
+  - 782.3105
   kind: get-var-vec3
   var: axis
 - id: 19
   pos:
-  - 840.0
-  - 560.0
+  - 236.41158
+  - 636.1953
   kind: get-var
   var: distance
 edges:

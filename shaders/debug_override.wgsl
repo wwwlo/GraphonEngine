@@ -176,6 +176,24 @@ fn fs_override(in: OverrideVertex) -> OverrideOut {
         } else {
             color = vec3f(0.6 + 0.3 * fract(f32(in.obj) * 0.618));
         }
+    } else if (mode == 42) {
+        // сегментация: LOD-уровни (42), 49c — выбранный уровень детализации
+        // из params4.y: зелёный (0) → жёлтый → оранжевый → красный (3);
+        // пурпурный — принудительный уровень (пин `#base_LODk` / оверрайд,
+        // params4.z).
+        let object = instances[in.obj];
+        if (object.params4.z > 0.5) {
+            color = vec3f(1.0, 0.2, 1.0);
+        } else {
+            var palette = array<vec3f, 4>(
+                vec3f(0.2, 1.0, 0.3),
+                vec3f(0.95, 0.95, 0.2),
+                vec3f(1.0, 0.55, 0.15),
+                vec3f(1.0, 0.15, 0.15),
+            );
+            let lod = i32(object.params4.y + 0.5);
+            color = palette[clamp(lod, 0, 3)];
+        }
     } else if (mode == 38) {
         // tangent_basis (Пространства, 34f): полный котангент-базис SG7b.
         // Три оси-вектора в RGB не влезают, поэтому канал показывает

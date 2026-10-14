@@ -75,11 +75,19 @@ pub fn run(ctx: &mut FrameContext) {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
         pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.set_bind_group(1, ctx.resources.glass_group(), &[ctx.resources.trans_geometry_offset(m)]);
-        pass.draw_indexed_indirect(
-            ctx.resources.cull_buffer(),
-            ctx.resources.indirect_args_offset(m, CullRegion::Transparent),
-        );
+        // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые.
+        let lod_count = ctx.snapshot.meshes.asset(crate::mesh::MeshId(m as u32)).lod_count();
+        for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+            pass.set_bind_group(
+                1,
+                ctx.resources.glass_group(),
+                &[ctx.resources.trans_geometry_offset(m, l)],
+            );
+            pass.draw_indexed_indirect(
+                ctx.resources.cull_buffer(),
+                ctx.resources.indirect_args_offset(m, l, CullRegion::Transparent),
+            );
+        }
     }
 
     // Шейдер-графы стекла (SG3) и прозрачные секции (41c): инстансы,
@@ -118,11 +126,7 @@ pub fn run(ctx: &mut FrameContext) {
         } else {
             pass.set_bind_group(1, ctx.resources.glass_group(), &[gd.byte_offset]);
         }
-        let range = if gd.section == resources::WHOLE_MESH_SECTION {
-            0..gpu.index_count
-        } else {
-            gd.first_index..gd.first_index + gd.index_count
-        };
-        pass.draw_indexed(range, 0, 0..gd.count);
+        // Диапазон (секция, уровень) посчитан в GraphDraw (49e).
+        pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
     }
 }

@@ -112,20 +112,56 @@ pub struct InstanceSnapshot {
     /// cull исключает такой инстанс из indirect-списков (params2.z), тени
     /// несёт только section 0.
     pub sectioned: bool,
+    /// Стабильный id объекта (49c): ключ гистерезиса выбора LOD в рендере.
+    pub object_id: u64,
+    /// Принудительный уровень (49c): Some(k) — всегда уровень k (пин ссылки
+    /// `#base_LODk` или ручной оверрайд инспектора); None — авто-выбор.
+    pub lod_override: Option<u8>,
 }
 
 /// Deferred-декаль: проецируется вдоль локальной Y на геометрию (пятно).
+/// Текстурные каналы берутся из пулов кадра `material_tex`/`material_data_tex`
+/// по индексам слоёв (слой 0 = «нет», конвенция пула).
 #[derive(Clone, Copy, Debug)]
 pub struct DecalSnapshot {
-    /// Мировая трансформация объёма декали.
+    /// Мировая трансформация объёма декали (Y бокса — нормаль поверхности).
     pub model: Mat4,
     /// Обратная (для проецирования мировых точек в локаль декали).
     pub inv_model: Mat4,
+    /// Tint: с albedo-текстурой — множитель, без неё — сам цвет пятна.
     pub color: Vec3,
     /// Пиковая непрозрачность в центре пятна.
     pub alpha: f32,
-    /// Override шероховатости (blend в канал B GBuffer1).
+    /// Override шероховатости (множится на G-канал MR-карты).
     pub roughness: f32,
+    /// Металличность при отсутствии MR-карты (lerp в GBuffer2.r).
+    pub metal: f32,
+    /// Слой альбедо в `material_tex` (0 = нет).
+    pub albedo_layer: u32,
+    /// Слой normal-карты в `material_data_tex` (0 = нет).
+    pub normal_layer: u32,
+    /// Слой MR-карты в `material_data_tex` (0 = нет; G — множитель
+    /// шероховатости, B — металл, как у мешей 44b).
+    pub mr_layer: u32,
+    /// Что блендить: биты [`decal_blend`].
+    pub blend: u32,
+}
+
+/// Флаги каналов декали ([`DecalSnapshot::blend`]): что лерпится в GBuffer.
+/// Пасс читает копии GBuffer0/1/2 и смешивает сам — у пайплайна blend
+/// выключен, поэтому флаг честно «канал не трогаем», а не подменяет значение.
+pub mod decal_blend {
+    /// Альбедо (RGB GBuffer0).
+    pub const ALBEDO: u32 = 1 << 0;
+    /// Нормаль (RG GBuffer1); без normal-карты — «мокрое пятно» к вертикали.
+    pub const NORMAL: u32 = 1 << 1;
+    /// Шероховатость (B GBuffer1).
+    pub const ROUGH: u32 = 1 << 2;
+    /// Металличность (R GBuffer2).
+    pub const METAL: u32 = 1 << 3;
+    /// Поведение прежнего «пятна» без материала: цвет + мокрые нормали +
+    /// шероховатость.
+    pub const WET_STAIN: u32 = ALBEDO | NORMAL | ROUGH;
 }
 
 /// Направленный свет (солнце).
@@ -329,6 +365,10 @@ pub struct RenderSnapshot {
     pub shadow_debug_level: f32,
     /// Тени от солнца (фототест A/B: выкл = shadow-фактор 1, свет тот же).
     pub shadows_enabled: bool,
+    /// Выбор LOD включён (49c): false — все инстансы рисуются уровнем 0.
+    pub lod_enabled: bool,
+    /// Смещение порогов LOD (49c): положительное — детальнее (пороги /2^bias).
+    pub lod_bias: f32,
     /// TAA включён (первый кадр и диагностика выключают).
     pub taa_enabled: bool,
     /// Froxel-туман включён.
@@ -509,8 +549,9 @@ pub const MAX_POINT_LIGHTS: usize = 32;
 /// размер буфера — единственное ограничение).
 pub const MAX_INSTANCES: usize = 4096;
 
-/// Максимум декалей (тот же пул uniform-буферов).
-pub const MAX_DECALS: usize = 16;
+/// Максимум декалей (storage-буфер 50a; у лимита uniform 16 КБ при 176 Б на
+/// декаль потолок был бы ~93, поэтому массив живёт в storage).
+pub const MAX_DECALS: usize = 256;
 
 /// Локальный туманный объём (Beautify-каталога нет — дополнение к глобальному
 /// froxel-туману): сфера с локальной плотностью и цветным инскаттером.

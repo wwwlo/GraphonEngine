@@ -57,6 +57,7 @@ fn template_settings() -> GesSettings {
         audio: Default::default(),
         physics: Default::default(),
         fog: Default::default(),
+        fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),
         post_params: BTreeMap::new(),
@@ -250,6 +251,7 @@ impl Builder {
                         cast_shadows: true,
                         material,
                         surfaces: Vec::new(),
+                        lod_override: None,
                     }),
                     children: Vec::new(),
                     ..Default::default()

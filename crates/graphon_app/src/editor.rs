@@ -1815,6 +1815,7 @@ mod tests {
     /// Малый шаблон: корень-куб (101) + ребёнок-сфера (102) + свет (103).
     fn test_template() -> crate::scene::SceneData {
         let root = SceneObject {
+            lod_override: None,
             id: 101,
             name: "Корень".into(),
             mesh: "cube".into(),
@@ -1854,6 +1855,7 @@ mod tests {
             surfaces: Vec::new(),
         };
         let child = SceneObject {
+            lod_override: None,
             id: 102,
             name: "Голова".into(),
             mesh: "sphere".into(),
@@ -2000,6 +2002,7 @@ mod tests {
                 },
                 transparent: false,
                 cast_shadows: true,
+                lod_override: None,
                 material: crate::scene::GesMaterial {
                     albedo: [0.2, 0.4, 0.6],
                     ..Default::default()

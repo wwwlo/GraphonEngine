@@ -34,7 +34,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
 /// интерполированного вариинга (глубинная реконструкция давала швы),
 /// TBN и локальной позиции в композите нет.
 fn override_mode(mode: u32) -> bool {
-    matches!(mode, 22 | 27..=30 | 34..=38 | 39..=41)
+    matches!(mode, 22 | 27..=30 | 34..=38 | 39..=42)
 }
 
 /// Заполнение GBuffer списком `Opaque`.
@@ -102,7 +102,7 @@ pub fn run(ctx: &mut FrameContext) {
     // в MRT0), SG-варианты тоже рисуются им же (см. цикл ниже).
     for m in 0..ctx.snapshot.meshes.len() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
-        let (geometry, list_offset) = ctx.resources.geometry(m);
+        let (geometry, _) = ctx.resources.geometry(m, 0);
         // Скин-меши (этап 13c) — skinned-пайплайн + вторая vertex-запись
         // (JOINTS/WEIGHTS); палитра кадра в geometry-биндгруппе (b2).
         match &gpu.skin_buffer {
@@ -125,11 +125,16 @@ pub fn run(ctx: &mut FrameContext) {
             }
         }
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.set_bind_group(1, geometry, &[list_offset]);
-        pass.draw_indexed_indirect(
-            ctx.resources.cull_buffer(),
-            ctx.resources.indirect_args_offset(m, CullRegion::Opaque),
-        );
+        // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые
+        // (indexCount = 0) — диспетчим только существующие.
+        let lod_count = ctx.snapshot.meshes.asset(crate::mesh::MeshId(m as u32)).lod_count();
+        for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+            pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
+            pass.draw_indexed_indirect(
+                ctx.resources.cull_buffer(),
+                ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque),
+            );
+        }
     }
 
     // Шейдер-графы (SG2) и секции мешей (41c): инстансы, которые кулл
@@ -143,7 +148,7 @@ pub fn run(ctx: &mut FrameContext) {
     // страница sg_params override-шейдеру не нужна).
     for gd in ctx.resources.graph_draws() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
-        let (geometry, _) = ctx.resources.geometry(gd.mesh as usize);
+        let (geometry, _) = ctx.resources.geometry(0, 0);
         let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
         let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
         let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
@@ -203,12 +208,9 @@ pub fn run(ctx: &mut FrameContext) {
         } else {
             pass.set_bind_group(1, geometry, &[gd.byte_offset]);
         }
-        let range = if gd.section == resources::WHOLE_MESH_SECTION {
-            0..gpu.index_count
-        } else {
-            gd.first_index..gd.first_index + gd.index_count
-        };
-        pass.draw_indexed(range, 0, 0..gd.count);
+        // Диапазон (секция, уровень) посчитан в GraphDraw (49e) —
+        // абсолютный по объединённому буферу уровней.
+        pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
     }
 }
 

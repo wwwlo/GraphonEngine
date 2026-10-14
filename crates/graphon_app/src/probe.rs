@@ -51,6 +51,13 @@ impl World {
         (origin, dir)
     }
 
+    /// Ближайшее пересечение луча с геометрией: (точка, нормаль к лучу).
+    /// Спавн декалей по поверхности (50c); мимо — None.
+    pub fn pick_surface(&self, origin: Vec3, dir: Vec3) -> Option<(Vec3, Vec3)> {
+        let (t, _, normal) = self.pick(origin, dir)?;
+        Some((origin + dir * t, normal))
+    }
+
     /// Проба координат: луч из камеры через пиксель `pixel` (физические
     /// пиксели окна, Y вниз) → ближайшее пересечение с инстансами.
     /// Камера строится тем же кодом, что и в [`World::extract`].
@@ -76,7 +83,7 @@ impl World {
             screen: (pixel.0, pixel.1),
             clip: Vec3::ZERO,
         };
-        let Some((t, object_index)) = self.pick(origin, dir) else {
+        let Some((t, object_index, _normal)) = self.pick(origin, dir) else {
             return miss;
         };
 
@@ -146,9 +153,10 @@ impl World {
 
     /// Ближайшее пересечение луча с инстансами: bounding-сфера отсекает
     /// дальние объекты, треугольники (Мёллер–Трумбор) уточняют.
-    /// Возвращает (t вдоль луча, индекс инстанса).
-    fn pick(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
-        let mut best: Option<(f32, usize)> = None;
+    /// Возвращает (t вдоль луча, индекс инстанса, нормаль треугольника —
+    /// мировая, развернута к лучу).
+    fn pick(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize, Vec3)> {
+        let mut best: Option<(f32, usize, Vec3)> = None;
         for (index, obj) in self.instances.iter().enumerate() {
             // Границы меша — из библиотеки (этап 7): центр описывающей
             // сферы в локальных координатах + радиус.
@@ -174,8 +182,16 @@ impl World {
                 let v1 = position(&mesh.vertices[tri[1] as usize]);
                 let v2 = position(&mesh.vertices[tri[2] as usize]);
                 if let Some(t) = ray_triangle(local_o, local_d, a, v1, v2) {
-                    if best.is_none_or(|(best_t, _)| t < best_t) {
-                        best = Some((t, index));
+                    if best.is_none_or(|(best_t, ..)| t < best_t) {
+                        // Нормаль треугольника: локаль → мир (матрица
+                        // нормалей — транспонированная обратная), к лучу.
+                        let n_local = (v1 - a).cross(v2 - a);
+                        let mut n_world =
+                            (model.inverse().transpose() * n_local.extend(0.0)).truncate();
+                        if n_world.dot(dir) > 0.0 {
+                            n_world = -n_world;
+                        }
+                        best = Some((t, index, n_world.normalize_or_zero()));
                     }
                 }
             }

@@ -126,7 +126,7 @@ impl KindFilters {
             | AssetKind::ShaderCode
             | AssetKind::MaterialInstance
             | AssetKind::ShaderFunction => self.shader,
-            AssetKind::Material => self.material,
+            AssetKind::Material | AssetKind::DecalMaterial => self.material,
             AssetKind::BehaviorGraph => self.behavior,
         }
     }
@@ -208,6 +208,9 @@ pub enum AssetKind {
     /// Материал-ассет .gmat (этап 43): полный материал — шейдер+текстура+
     /// PBR+параметры; драг на объект/поверхность — назначить ссылкой.
     Material,
+    /// Материал декали .gdm (этап 50b): текстуры + параметры каналов;
+    /// драг на выделенную декаль — назначить ссылкой.
+    DecalMaterial,
     /// Визуальный скрипт .geb (этап 23b): двойной клик — редактор скрипта,
     /// драг на выделенный объект — назначить сущности.
     BehaviorGraph,
@@ -243,6 +246,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gsg" => Some(AssetKind::ShaderGraph),
         "gsm" => Some(AssetKind::MaterialInstance),
         "gmat" => Some(AssetKind::Material),
+        "gdm" => Some(AssetKind::DecalMaterial),
         "geb" => Some(AssetKind::BehaviorGraph),
         "wgsl" => Some(AssetKind::ShaderCode),
         "gsf" => Some(AssetKind::ShaderFunction),
@@ -260,6 +264,8 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::Sound => "sounds",
         // Материалы — своя папка (43): не шейдеры, ссылается на них.
         AssetKind::Material => "materials",
+        // Материалы декалей — тоже своя папка (50b).
+        AssetKind::DecalMaterial => "decals",
         AssetKind::ShaderGraph
         | AssetKind::ShaderCode
         | AssetKind::MaterialInstance
@@ -1289,7 +1295,27 @@ fn browser_body_ui(
                         .on_hover_text("Новая поверхность .gsg + материал .gmat над ней")
                         .clicked()
                     {
-                        new_material_pair(world, session, &cwd);
+                        new_material_pair(world, session, &cwd, false);
+                        ui.close();
+                    }
+                    // Пресет «Unlit»: тот же .gsg+.gmat, но граф сразу
+                    // unlit — текстура × Tint в emissive, без света и GI.
+                    if ui
+                        .button("Создать Unlit-материал")
+                        .on_hover_text("Unlit-материал: .gsg с пресетом + .gmat над ним")
+                        .clicked()
+                    {
+                        new_material_pair(world, session, &cwd, true);
+                        ui.close();
+                    }
+                    // Пустая сцена .ges (как Ctrl+N редактора): двойной
+                    // клик по тайлу сразу открывает её.
+                    if ui
+                        .button("Добавить сцену")
+                        .on_hover_text("Новая пустая сцена .ges в этой папке")
+                        .clicked()
+                    {
+                        new_scene_file(session, &cwd);
                         ui.close();
                     }
                 });
@@ -2075,6 +2101,36 @@ fn entry_tiles(
             }
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
+        // Материал декали .gdm (50b): превью нет (плоское пятно, не шар);
+        // двойной клик — в инспектор выделенной декали (50c), драг —
+        // назначить выделенной декали.
+        AssetKind::DecalMaterial => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+                paint_graph_big(p, r);
+            });
+            if resp.double_clicked() {
+                if session.selected_decal.is_none() {
+                    log::info!("материал декали «{rel}»: выделите декаль — материал назначится драгом");
+                }
+            }
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset {
+                        key: rel.clone(),
+                        label: e.name.clone(),
+                        kind: AssetKind::DecalMaterial,
+                        rel: rel.clone(),
+                    },
+                );
+            }
+            if resp.drag_stopped() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                drop_payload(ui, world, session, pos);
+            }
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
         AssetKind::BehaviorGraph => {
             let rel = e.rel.clone();
             let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
@@ -2490,8 +2546,149 @@ fn drop_payload(
                 drag.label
             );
         }
+        // Текстура на выделенную декаль (50c): слот её .gdm (свободный:
+        // albedo → normal → mr), без материала — новый .gdm в assets/decals/.
+        // Без выделенной декали — прежний спавн меша с текстурой.
+        AssetKind::Texture => {
+            if let Some(di) = session.selected_decal {
+                if world.decals.get(di).is_some() {
+                    assign_texture_to_decal(world, session, di, &drag.key);
+                    return;
+                }
+            }
+            session.spawn_mesh_at(world, screen, viewport, &drag.key);
+        }
+        // Материал декали (50b): назначить выделенной декали — ссылка +
+        // резолв в слои пулов; undo — обычная entity-правка DecalNode.
+        AssetKind::DecalMaterial => {
+            let Some(di) = session.selected_decal else {
+                log::info!(
+                    "материал декали «{}» назначается выделенной декали — декаль не выделена",
+                    drag.label
+                );
+                return;
+            };
+            if world.decals.get(di).is_none() {
+                return;
+            }
+            let gesref = crate::scene::GesRef {
+                uid: world.assets.uid_of(&drag.key).unwrap_or(0),
+                path: drag.key.clone(),
+            };
+            let slot = crate::world::EntitySlot::Decal(di);
+            let before_v = world.get_entity(slot);
+            let mut after = world.decals[di].clone();
+            after.material = Some(gesref.clone());
+            if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
+                log::warn!("материал декали «{}»: {e}", drag.label);
+            }
+            world.decals[di] = after;
+            world.touch();
+            if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                session.push_entity_edit(world, slot, b, a);
+            }
+            log::info!("материал «{}» назначен декали", drag.label);
+        }
         _ => session.spawn_mesh_at(world, screen, viewport, &drag.key),
     }
+}
+
+/// Новый .gdm для текстуры, дропнутой на декаль без материала (50c):
+/// assets/decals/<stem текстуры>.gdm, альбедо-слот заполнен. rel ассета.
+fn create_decal_material_asset(texture_rel: &str) -> Result<String, String> {
+    let stem = std::path::Path::new(texture_rel)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("decal")
+        .to_string();
+    std::fs::create_dir_all(std::path::Path::new(ROOT).join("decals"))
+        .map_err(|e| format!("assets/decals: {e}"))?;
+    let mut rel = format!("decals/{stem}.gdm");
+    let mut i = 1;
+    while std::path::Path::new(ROOT).join(&rel).exists() {
+        rel = format!("decals/{stem}_{i}.gdm");
+        i += 1;
+    }
+    let mut mat = crate::graphon_material::DecalMaterial::new(&stem);
+    mat.albedo = Some(crate::scene::GesRef { uid: 0, path: texture_rel.to_string() });
+    std::fs::write(std::path::Path::new(ROOT).join(&rel), mat.to_gdm_string().unwrap())
+        .map_err(|e| format!("{rel}: запись: {e}"))?;
+    log::info!("материал декали создан: {rel}");
+    Ok(rel)
+}
+
+/// Текстура, дропнутая на декаль (50c): свободный слот .gdm ассета
+/// (правка на диске, как у .gmat — 43), декали без материала — новый ассет.
+/// Undo — entity-правка декали (ссылка+снапшот).
+fn assign_texture_to_decal(
+    world: &mut World,
+    session: &mut EditorSession,
+    di: usize,
+    tex_key: &str,
+) {
+    let tex_rel = crate::world::graph_rel_key(tex_key);
+    let mat_rel = match world.decals[di].material.clone() {
+        Some(g) => g.path,
+        None => match create_decal_material_asset(&tex_rel) {
+            Ok(rel) => rel,
+            Err(e) => {
+                log::warn!("{e}");
+                return;
+            }
+        },
+    };
+    let path = std::path::Path::new(ROOT).join(&mat_rel);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        log::warn!("материал декали «{mat_rel}»: не читается");
+        return;
+    };
+    let Ok(mut mat) = crate::graphon_material::DecalMaterial::from_gdm_str(&text) else {
+        log::warn!("материал декали «{mat_rel}»: не разбирается");
+        return;
+    };
+    let gdm_slot = if mat.albedo.is_none() {
+        "albedo"
+    } else if mat.normal.is_none() {
+        "normal"
+    } else if mat.mr.is_none() {
+        "mr"
+    } else {
+        log::info!("материал «{mat_rel}»: все слоты заняты — назначьте вручную");
+        return;
+    };
+    let tex_ref = crate::scene::GesRef { uid: 0, path: tex_rel.clone() };
+    match gdm_slot {
+        "albedo" => mat.albedo = Some(tex_ref),
+        "normal" => mat.normal = Some(tex_ref),
+        _ => mat.mr = Some(tex_ref),
+    }
+    if let Err(e) = std::fs::write(&path, mat.to_gdm_string().unwrap()) {
+        log::warn!("материал декали «{mat_rel}»: запись: {e}");
+        return;
+    }
+    // Перезагрузка ассета (лоадер перечитывает файл) и резолв в снапшот.
+    let gesref = crate::scene::GesRef {
+        uid: world.assets.uid_of(&mat_rel).unwrap_or(0),
+        path: mat_rel.clone(),
+    };
+    let slot = crate::world::EntitySlot::Decal(di);
+    let before_v = world.get_entity(slot);
+    let mut after = world.decals[di].clone();
+    after.material = Some(gesref.clone());
+    if let Err(e) = world.load_decal_material(&mat_rel) {
+        log::warn!("материал декали «{mat_rel}»: {e}");
+        return;
+    }
+    if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
+        log::warn!("материал декали «{mat_rel}»: {e}");
+        return;
+    }
+    world.decals[di] = after;
+    world.touch();
+    if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+        session.push_entity_edit(world, slot, b, a);
+    }
+    log::info!("текстура «{tex_rel}» → слот {gdm_slot} материала «{mat_rel}»");
 }
 
 /// Миниатюра PNG (ленивый decode + GPU-текстура, оба кэшируются по rel).
@@ -2663,6 +2860,8 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         AssetKind::MaterialInstance => {}
         // Материал-ассет (43): данные без загрузки — при назначении.
         AssetKind::Material => {}
+        // Материал декали (50b): данные без загрузки — при назначении.
+        AssetKind::DecalMaterial => {}
         // Исходник шейдера (SG14b): данные без загрузки — «Импорт как граф».
         AssetKind::ShaderCode => {}
         // Функция (SG19): данные без загрузки — загрузит потребитель.
@@ -2707,8 +2906,17 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
             for n in &names {
                 let key = format!("file:{rel}#{n}");
                 match crate::world::load_file_mesh_full(&key) {
-                    Ok((_, lm)) => {
-                        meshes.push_full(key, lm);
+                    // Группа LOD (49b): диспетчер возвращает base-имя — пуш
+                    // один раз, ссылки с суффиксами регистрируются алиасами.
+                    Ok((name, lm)) => {
+                        if meshes.id_of(&name).is_none() {
+                            meshes.push_full(name.clone(), lm);
+                        }
+                        if name != key {
+                            if let Some(id) = meshes.id_of(&name) {
+                                meshes.add_alias(key, id);
+                            }
+                        }
                     }
                     Err(e) => log::warn!("импорт {rel}#{n}: {e}"),
                 }
@@ -3066,6 +3274,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::ShaderGraph => "Шейдер-граф",
         AssetKind::MaterialInstance => "Материал-инстанс",
         AssetKind::Material => "Материал",
+        AssetKind::DecalMaterial => "Материал декали",
         AssetKind::BehaviorGraph => "Визуальный скрипт",
         AssetKind::ShaderCode => "Шейдер (wgsl)",
         AssetKind::ShaderFunction => "Шейдер-функция",
@@ -3186,6 +3395,7 @@ fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
                     morphs: it.morphs.clone(),
                     bvh: None,
                     surfaces: it.surfaces.clone(),
+                    lods: Vec::new(),
                 },
             );
         }
@@ -3575,16 +3785,22 @@ fn duplicate_material(world: &mut World, session: &mut EditorSession, rel: &str)
     new_rel
 }
 
-/// Создать материал «с нуля» (SG22i) в папке: дефолтный .gsg (новая
-/// поверхность) + .gmat над ним — пара файлов, как новый Material в UE.
-fn new_material_pair(world: &mut World, session: &mut EditorSession, dir: &str) {
+/// Создать материал «с нуля» (SG22i) в папке: .gsg по пресету + .gmat над
+/// ним — пара файлов, как новый Material в UE. `unlit` — пресет «Unlit»:
+/// текстура × Tint в emissive, без света и GI.
+fn new_material_pair(world: &mut World, session: &mut EditorSession, dir: &str, unlit: bool) {
     let root = PathBuf::from(ROOT);
+    let base_name = if unlit {
+        "Новый unlit материал"
+    } else {
+        "Новый материал"
+    };
     let mut gsg_rel = String::new();
     for i in 0..1000 {
         let name = if i == 0 {
-            "Новый материал.gsg".to_string()
+            format!("{base_name}.gsg")
         } else {
-            format!("Новый материал ({}).gsg", i + 1)
+            format!("{base_name} ({}).gsg", i + 1)
         };
         let candidate = if dir.is_empty() {
             name
@@ -3601,9 +3817,13 @@ fn new_material_pair(world: &mut World, session: &mut EditorSession, dir: &str) 
     }
     let stem = last_seg(&gsg_rel)
         .strip_suffix(".gsg")
-        .unwrap_or("Новый материал")
+        .unwrap_or(base_name)
         .to_string();
-    let g = graphon_render::ShaderGraph::new_surface(&stem);
+    let g = if unlit {
+        graphon_render::ShaderGraph::new_unlit(&stem)
+    } else {
+        graphon_render::ShaderGraph::new_surface(&stem)
+    };
     if let Err(e) = std::fs::write(root.join(&gsg_rel), g.to_gsg_string().unwrap_or_default()) {
         log::warn!("создание {gsg_rel}: {e}");
         return;
@@ -3613,6 +3833,42 @@ fn new_material_pair(world: &mut World, session: &mut EditorSession, dir: &str) 
         Err(e) => log::warn!("{gsg_rel}: загрузка: {e}"),
     }
     new_material_asset(world, session, &gsg_rel);
+}
+
+/// «Добавить сцену» (ПКМ по пустому месту браузера): пустая .ges-сцена
+/// в показанной папке — тот же [`crate::scene::SceneData::empty`], что у
+/// «Новой сцены» редактора, плюс sidecar .meta с uid (реестр ссылок).
+/// Двойной клик по тайлу открывает её.
+fn new_scene_file(session: &mut EditorSession, dir: &str) {
+    let root = PathBuf::from(ROOT);
+    let mut rel = String::new();
+    for i in 0..1000 {
+        let name = if i == 0 {
+            "Новая сцена.ges".to_string()
+        } else {
+            format!("Новая сцена ({}).ges", i + 1)
+        };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
+        if !root.join(&candidate).exists() {
+            rel = candidate;
+            break;
+        }
+    }
+    if rel.is_empty() {
+        return;
+    }
+    let path = root.join(&rel);
+    if let Err(e) = crate::scene::SceneData::empty().save_ges(&path.to_string_lossy(), None) {
+        log::warn!("создание {rel}: {e}");
+        return;
+    }
+    crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Scene);
+    session.browser.listing = None;
+    log::info!("создана сцена: {rel}");
 }
 
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
@@ -4700,7 +4956,7 @@ pub(crate) mod sg22i_material_files {
         with_cwd(&root, || {
             let mut world = crate::world::World::new();
             let mut session = crate::editor::test_session();
-            new_material_pair(&mut world, &mut session, "materials");
+            new_material_pair(&mut world, &mut session, "materials", false);
             let gsg = PathBuf::from(ROOT).join("materials/Новый материал.gsg");
             let gmat = PathBuf::from(ROOT).join("materials/Новый материал.gmat");
             assert!(gsg.exists(), "нет .gsg пары");
@@ -4715,7 +4971,7 @@ pub(crate) mod sg22i_material_files {
                 .material_asset_uid_of("materials/Новый материал.gmat")
                 .is_some());
             // Второй вызов — имя (2), без перезаписи.
-            new_material_pair(&mut world, &mut session, "materials");
+            new_material_pair(&mut world, &mut session, "materials", false);
             assert!(PathBuf::from(ROOT)
                 .join("materials/Новый материал (2).gsg")
                 .exists());

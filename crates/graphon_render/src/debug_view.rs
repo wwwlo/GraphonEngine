@@ -151,6 +151,7 @@ impl DebugCategory {
                 DebugView::SegObjects,
                 DebugView::SegClasses,
                 DebugView::SegMaterials,
+                DebugView::SegLods,
             ],
         }
     }
@@ -260,11 +261,14 @@ pub enum DebugView {
     /// Материал: палитра по (слой текстуры, SG-флаг, шероховатость) —
     /// разные материалы различимы даже с равным альбедо.
     SegMaterials,
+    /// Выбранный LOD-уровень инстанса (49c): зелёный → красный по уровню,
+    /// пурпурный — принудительный (пин ссылки `#base_LODk` / оверрайд).
+    SegLods,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 42] = [
+    pub const ALL: [DebugView; 43] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -317,6 +321,7 @@ impl DebugView {
         DebugView::SegObjects,
         DebugView::SegClasses,
         DebugView::SegMaterials,
+        DebugView::SegLods,
     ];
 
     /// Группа режима.
@@ -358,9 +363,10 @@ impl DebugView {
             | DebugView::PosView
             | DebugView::PosAbsWorld
             | DebugView::TangentBasis => DebugCategory::Spaces,
-            DebugView::SegObjects | DebugView::SegClasses | DebugView::SegMaterials => {
-                DebugCategory::Segmentation
-            }
+            DebugView::SegObjects
+            | DebugView::SegClasses
+            | DebugView::SegMaterials
+            | DebugView::SegLods => DebugCategory::Segmentation,
         }
     }
 
@@ -410,6 +416,7 @@ impl DebugView {
             DebugView::SegObjects => 39,
             DebugView::SegClasses => 40,
             DebugView::SegMaterials => 41,
+            DebugView::SegLods => 42,
         }
     }
 
@@ -458,6 +465,7 @@ impl DebugView {
             DebugView::SegObjects => "сегментация: объекты",
             DebugView::SegClasses => "сегментация: классы",
             DebugView::SegMaterials => "сегментация: материалы",
+            DebugView::SegLods => "сегментация: LOD-уровни",
         }
     }
 
@@ -558,6 +566,7 @@ impl DebugView {
             DebugView::SegObjects => "seg_objects",
             DebugView::SegClasses => "seg_classes",
             DebugView::SegMaterials => "seg_materials",
+            DebugView::SegLods => "seg_lods",
         }
     }
 }
@@ -579,7 +588,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 42);
+        assert_eq!(DebugView::ALL.len(), 43);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

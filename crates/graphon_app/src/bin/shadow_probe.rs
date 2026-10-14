@@ -121,6 +121,7 @@ fn main() {
                     behavior_graph: None,
                     enabled: true,
                     instance: graphon_app::world::MeshInstance {
+                        lod_override: None,
                         mesh: MeshId::CUBE,
                         transform: m,
                         prev_transform: m,

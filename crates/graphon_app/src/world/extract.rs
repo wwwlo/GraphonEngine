@@ -328,6 +328,8 @@ impl World {
                     skin_base: skin_bases[i],
                     section,
                     sectioned,
+                    object_id: o.id,
+                    lod_override: o.instance.lod_override,
                 });
                 let overrides = o.instance.surface_params.get(&section);
                 for (w, p) in custom_frame.layout.surface.iter().enumerate() {
@@ -444,7 +446,51 @@ impl World {
             skin_palette,
             particles_enabled: self.particles_enabled,
             particles: self.particle_frame.clone(),
-            decals: self.decals.iter().map(|d| d.snapshot.clone()).collect(),
+            decals: {
+                // Кулл + порядок декалей (50d): фрустум по view_proj —
+                // плоскости Gribb–Hartmann, те же, что в cs_cull (без
+                // нормализации, консервативно); сортировка от дальних к
+                // ближним — ближняя декаль рисуется последней и выигрывает
+                // лерп на общих пикселях (копии GBuffer сняты до пасса).
+                let vp = proj * view;
+                let cam = position;
+                let row = |m: Mat4, i: usize| {
+                    glam::vec4(m.x_axis[i], m.y_axis[i], m.z_axis[i], m.w_axis[i])
+                };
+                let planes = [
+                    row(vp, 3) + row(vp, 0),
+                    row(vp, 3) - row(vp, 0),
+                    row(vp, 3) + row(vp, 1),
+                    row(vp, 3) - row(vp, 1),
+                    row(vp, 3) + row(vp, 2),
+                    row(vp, 3) - row(vp, 2),
+                ];
+                let mut decals: Vec<graphon_render::snapshot::DecalSnapshot> = self
+                    .decals
+                    .iter()
+                    .filter(|d| {
+                        let m = d.snapshot.model;
+                        let c = m.w_axis;
+                        let r = 0.5
+                            * Vec3::new(
+                                m.x_axis.length(),
+                                m.y_axis.length(),
+                                m.z_axis.length(),
+                            )
+                            .length();
+                        planes.iter().all(|p| p.dot(c) + p.w >= -r)
+                    })
+                    .map(|d| d.snapshot.clone())
+                    .collect();
+                decals.sort_by(|a, b| {
+                    let da =
+                        (a.model.w_axis.truncate() - cam).length_squared();
+                    let db =
+                        (b.model.w_axis.truncate() - cam).length_squared();
+                    db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                decals
+            },
             sun: Some(self.sun),
             ambient_sky: self.ambient_sky,
             ambient_ground: self.ambient_ground,
@@ -474,6 +520,8 @@ impl World {
             shadow_debug: self.shadow_debug,
             shadow_debug_level: self.shadow_debug_level,
             shadows_enabled: self.shadows_enabled,
+            lod_enabled: self.lod_enabled,
+            lod_bias: self.lod_bias,
             taa_enabled: self.taa_enabled,
             fog_enabled: self.fog_enabled,
             ssr_enabled: self.ssr_enabled,

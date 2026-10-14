@@ -1,0 +1,5 @@
+version: 1
+name: UV-сетка
+albedo:
+  path: textures/grid.png
+roughness: 0.15

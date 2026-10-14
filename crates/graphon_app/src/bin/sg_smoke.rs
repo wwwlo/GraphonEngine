@@ -57,6 +57,33 @@ fn render_frames(
     }
 }
 
+/// Прогрев + кадр + readback в байты (тем же маршем, что render_frames —
+/// для фаз, сравнивающих два состояния освещения).
+fn render_frame_bytes(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+    target: &wgpu::Texture,
+    readback: &wgpu::Buffer,
+) -> Vec<u8> {
+    render_frames(world, device, queue, renderer, target_view, target, readback);
+    let (tx, rx) = mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            tx.send(result).expect("приёмник жив");
+        });
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    rx.recv().expect("map callback").expect("map failed");
+    let data = readback.slice(..).get_mapped_range().expect("map failed");
+    let bytes = data.to_vec();
+    drop(data);
+    readback.unmap();
+    bytes
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
@@ -190,7 +217,7 @@ fn main() {
         }
         let mesh_id = std::sync::Arc::make_mut(&mut world.meshes).push_full(
             "smoke_sections".into(),
-            LoadedMesh { cpu, skin: None, morphs: None, bvh: None, surfaces },
+            LoadedMesh { cpu, skin: None, morphs: None, bvh: None, surfaces, lods: Vec::new() },
         );
         let mut red = graphon_render::snapshot::MaterialSnapshot {
             albedo: glam::Vec3::new(0.9, 0.1, 0.1),
@@ -227,6 +254,7 @@ fn main() {
             health: None,
             local: glam::Mat4::IDENTITY,
             instance: graphon_app::world::MeshInstance {
+                lod_override: None,
                 mesh: mesh_id,
                 transform: glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.02, 0.0)),
                 prev_transform: glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.02, 0.0)),
@@ -840,6 +868,96 @@ fn main() {
         );
         drop(data);
         readback.unmap();
+    }
+
+    // ── Unlit-пресет (SG12): материал new_unlit не зависит от света.
+    // A/B: кадр A с светом сцены, кадр B с загашенным солнцем/ambient/огнями
+    // — яркость unlit-пикселей обязана стоять на месте, а кадр в целом
+    // потемнеть (иначе смена света не состоялась и тест ничего не мерит).
+    // Автоэкспозиция уже погашена фазой SG21d. Магнита Tint — цвет, которого
+    // нет в демо-сцене (красное демо SG21e и трава земли магниту не дают).
+    {
+        world.post.auto_exposure = 0.0;
+        let uid = world.register_unlit_demo().expect("unlit-материал");
+        let assigned = world.instances.len().min(2);
+        let shaders_was: Vec<_> = world.instances[..assigned]
+            .iter()
+            .map(|i| i.instance.material.shader)
+            .collect();
+        for inst in &mut world.instances[..assigned] {
+            inst.instance.material.shader = uid;
+        }
+        let sun_now = world.sun.intensity;
+        let sky_now = world.ambient_sky;
+        let ground_now = world.ambient_ground;
+        let lights_was = world.lights.clone();
+
+        let lit = render_frame_bytes(
+            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+        );
+        world.sun.intensity = 0.0;
+        world.ambient_sky = glam::Vec3::ZERO;
+        world.ambient_ground = glam::Vec3::ZERO;
+        world.lights.clear();
+        let dark = render_frame_bytes(
+            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+        );
+        write_png(
+            &out_dir.join(format!("sg_unlit_{tag}.png")),
+            &dark,
+            WIDTH,
+            HEIGHT,
+            true,
+        );
+
+        // Магнитные пиксели (BGRA): R и B доминируют над G — в демо-сцене
+        // такой оттенок даёт только unlit-material.
+        let magenta = |data: &[u8]| -> (usize, f64, f64) {
+            let mut count = 0usize;
+            let mut unlit_sum = 0f64;
+            let mut rest_sum = 0f64;
+            for px in data.chunks_exact(4) {
+                let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+                let lum = (r + g + b) as f64;
+                if r > 90 && b > 90 && r - g > 60 && b - g > 60 {
+                    count += 1;
+                    unlit_sum += lum;
+                } else {
+                    rest_sum += lum;
+                }
+            }
+            let n = data.len() as f64 / 4.0;
+            (
+                count,
+                if count > 0 { unlit_sum / (count as f64 * 3.0) } else { 0.0 },
+                rest_sum / n.max(1.0) / 3.0,
+            )
+        };
+        let (count_lit, lum_lit, rest_lit) = magenta(&lit);
+        let (count_dark, lum_dark, rest_dark) = magenta(&dark);
+        log::info!(
+            "Unlit: пикселей {count_lit}/{count_dark}, яркость unlit {lum_lit:.1}/{lum_dark:.1}, фон {rest_lit:.1}/{rest_dark:.1}"
+        );
+        assert!(
+            count_lit > 200,
+            "unlit-материал не покрасил объекты (магнитных {count_lit}) — вариант не собрался/не применился"
+        );
+        assert!(
+            (lum_lit - lum_dark).abs() <= 0.1 * lum_lit,
+            "unlit реагирует на свет: яркость {lum_lit:.1} → {lum_dark:.1} — режим custom_lighting=2 не дошёл до light-пасса"
+        );
+        assert!(
+            rest_dark < rest_lit,
+            "гашение света не изменило кадр (фон {rest_lit:.1} → {rest_dark:.1}) — тест ничего не мерит"
+        );
+
+        for (inst, shader) in world.instances[..assigned].iter_mut().zip(shaders_was) {
+            inst.instance.material.shader = shader;
+        }
+        world.sun.intensity = sun_now;
+        world.ambient_sky = sky_now;
+        world.ambient_ground = ground_now;
+        world.lights = lights_was;
     }
 
     // Превью материал-шара (SG7d): тот же Renderer, мини-конвейер 128².

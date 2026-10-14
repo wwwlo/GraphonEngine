@@ -340,6 +340,56 @@ pub(crate) fn inspect_decal(
     type_id_rows_ui(ui, type_label_of(EntitySlot::Decal(di)), before.id);
     ui.add_space(4.0);
 
+    // Материал декали (.gdm, 50b): назначение резолвит слои в снапшот;
+    // цвет декали при назначении сбрасывается в белый (материал задаёт
+    // базу, «Цвет» ниже — множитель-тинт).
+    let mut mat_pick: Option<Option<crate::scene::GesRef>> = None;
+    // Правка параметров .gdm (50c): поля ассета через файл (паттерн .gmat —
+    // правка из UI пишет ассет); перезолв снапшота — в хвосте.
+    let mut gdm_edit: Option<crate::graphon_material::DecalMaterial> = None;
+    section_ui(ui, "decal_material", "Материал", |ui| {
+        let current = before.material.as_ref().map(|g| g.path.clone());
+        let change = asset_pick_ui(
+            ui,
+            egui::Id::new(("decal_material", before.id)),
+            &[crate::content_browser::AssetKind::DecalMaterial],
+            current.as_deref(),
+        );
+        match change {
+            PickChange::None => {}
+            PickChange::Clear => mat_pick = Some(None),
+            PickChange::Assign(rel) => {
+                mat_pick = Some(Some(crate::scene::GesRef {
+                    uid: world.assets.uid_of(&rel).unwrap_or(0),
+                    path: rel,
+                }));
+            }
+        }
+        // Параметры назначенного .gdm: файл читается на показ, правка
+        // пишется в хвосте (undo на ассет не заводим — как у .gmat).
+        if let Some(gesref) = &before.material {
+            let path = std::path::Path::new(crate::content_browser::ROOT).join(&gesref.path);
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(mut mat) = crate::graphon_material::DecalMaterial::from_gdm_str(&text) {
+                    let mut edited = false;
+                    edited |= drag_f32(ui, "Шероховатость ассета", &mut mat.roughness, 0.02);
+                    edited |= drag_f32(ui, "Металл ассета", &mut mat.metal, 0.02);
+                    ui.horizontal(|ui| {
+                        edited |= ui.checkbox(&mut mat.blend_albedo, "альбедо").changed();
+                        edited |= ui.checkbox(&mut mat.blend_normal, "нормали").changed();
+                    });
+                    ui.horizontal(|ui| {
+                        edited |= ui.checkbox(&mut mat.blend_roughness, "шершавость").changed();
+                        edited |= ui.checkbox(&mut mat.blend_metal, "металл").changed();
+                    });
+                    if edited {
+                        gdm_edit = Some(mat);
+                    }
+                }
+            }
+        }
+    });
+
     let mut dirty = false;
     section_ui(ui, "decal_spot", "Пятно", |ui| {
         dirty |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
@@ -353,7 +403,7 @@ pub(crate) fn inspect_decal(
         dirty |= drag_f32(ui, "Шероховатость", &mut roughness, 0.02);
     });
 
-    if !dirty {
+    if !dirty && mat_pick.is_none() && gdm_edit.is_none() {
         return;
     }
     let mut after = before;
@@ -363,9 +413,35 @@ pub(crate) fn inspect_decal(
         rot_deg.z.to_radians(),
     );
     after.local = trs(pos, rot_rad, scale);
-    after.snapshot.color = lin_of(color);
-    after.snapshot.alpha = alpha;
-    after.snapshot.roughness = roughness;
+    if mat_pick.is_some() {
+        // Смена материала: цвет → белый множитель, слои/флаги — из .gdm;
+        // ошибка резолва — пятно остаётся прежним, ссылка сохраняется.
+        after.material = mat_pick.unwrap();
+        if let Some(gesref) = after.material.clone() {
+            after.snapshot.color = Vec3::ONE;
+            if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
+                log::warn!("декаль {}: материал «{}»: {e}", after.id, gesref.path);
+            }
+        }
+    } else if let Some(mat) = gdm_edit {
+        // Правка .gdm: файл + перезагрузка ассета + перезолв снапшота.
+        if let Some(gesref) = after.material.clone() {
+            let path = std::path::Path::new(crate::content_browser::ROOT).join(&gesref.path);
+            if let Err(e) = std::fs::write(&path, mat.to_gdm_string().unwrap()) {
+                log::warn!("материал «{}»: запись: {e}", gesref.path);
+            }
+            if let Err(e) = world.load_decal_material(&gesref.path) {
+                log::warn!("материал «{}»: {e}", gesref.path);
+            }
+            if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
+                log::warn!("материал «{}»: {e}", gesref.path);
+            }
+        }
+    } else {
+        after.snapshot.color = lin_of(color);
+        after.snapshot.alpha = alpha;
+        after.snapshot.roughness = roughness;
+    }
     let slot = EntitySlot::Decal(di);
     let Some(before_v) = world.get_entity(slot) else {
         return;
@@ -1303,6 +1379,9 @@ struct ObjectEdits {
     dirty_tags: bool,
     health: Option<f32>,
     dirty_health: bool,
+    /// Принудительный LOD-уровень (49c): None — авто.
+    lod_override: Option<u8>,
+    dirty_lod: bool,
 }
 
 impl ObjectEdits {
@@ -1338,6 +1417,8 @@ impl ObjectEdits {
             dirty_tags: false,
             health: obj.health,
             dirty_health: false,
+            lod_override: obj.instance.lod_override,
+            dirty_lod: false,
         }
     }
 
@@ -1354,7 +1435,8 @@ impl ObjectEdits {
             || self.dirty_health
             || self.dirty_surface
             || self.dirty_surface_params
-            || self.dirty_material_params)
+            || self.dirty_material_params
+            || self.dirty_lod)
         {
             return;
         }
@@ -1398,6 +1480,9 @@ impl ObjectEdits {
             }
             if self.dirty_material_params {
                 obj.instance.material_params = self.material_params.clone();
+            }
+            if self.dirty_lod {
+                obj.instance.lod_override = self.lod_override;
             }
             if self.dirty_physics {
                 obj.physics = self.physics;
@@ -1463,6 +1548,10 @@ pub(crate) fn inspect_object(
             edits.dirty_transform = true;
         }
     }
+    // LOD (49c): принудительный уровень детализации (Авто/0..3).
+    section_ui(ui, "obj_lod", "LOD", |ui| {
+        lod_rows_ui(ui, world, idx, &mut edits);
+    });
     // Поверхности (41d): список слотов меша — у многосекционных мешей.
     if surface_count > 1 {
         surfaces_section(ui, world, session, idx);
@@ -1686,6 +1775,40 @@ fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
     edits.dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut edits.pos, 0.05, Vec3::ZERO);
     edits.dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut edits.rot_deg, 1.0, Vec3::ZERO);
     edits.dirty_transform |= drag_vec3_reset(ui, "Масштаб", &mut edits.scale, 0.05, Vec3::ONE);
+}
+
+/// LOD-уровень (49c): «Авто» — выбор по экранному размеру; фиксация — для
+/// проверки переходов и «вечных» объектов. Пин ссылки `#base_LODk` ставит
+/// то же поле при спавне/загрузке; комбо его показывает.
+fn lod_rows_ui(ui: &mut egui::Ui, world: &World, idx: usize, edits: &mut ObjectEdits) {
+    let count = world
+        .meshes
+        .asset(world.instances[idx].instance.mesh)
+        .lod_count();
+    ui.horizontal(|ui| {
+        ui.label("Уровень");
+        let labels = ["Авто", "0 (детально)", "1", "2", "3 (грубо)"];
+        let current = edits.lod_override.map_or(0, |k| (k as usize + 1).min(4));
+        egui::ComboBox::from_id_salt("obj_lod_override")
+            .selected_text(labels[current])
+            .show_ui(ui, |ui| {
+                let mut chosen = current;
+                for (i, l) in labels.iter().enumerate().take(1 + count.min(4)) {
+                    ui.selectable_value(&mut chosen, i, *l);
+                }
+                if chosen != current {
+                    edits.lod_override = if chosen == 0 {
+                        None
+                    } else {
+                        Some((chosen - 1) as u8)
+                    };
+                    edits.dirty_lod = true;
+                }
+            });
+    });
+    if count <= 1 {
+        ui.label(egui::RichText::new("у ассета нет уровней детализации").weak());
+    }
 }
 
 /// DragValue одного кастомного параметра по типу слова (42a): f32 —

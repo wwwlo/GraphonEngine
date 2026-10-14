@@ -1462,6 +1462,37 @@ impl ShaderGraph {
         }
     }
 
+    /// Пресет «Unlit» (аналог Unlit Shader Graph в Unity): цвет слота
+    /// материала × Tint напрямую в свет, без освещения. Режим 2
+    /// (custom_lighting) гасит движку и прямой свет, и GI; туман и пост-стек
+    /// остаются общими. Emissive обязан быть подключён — в deferred финальный
+    /// цвет пикселя это light-буфер, без него поверхность чёрная.
+    pub fn new_unlit(name: &str) -> Self {
+        let mut g = Self::new_surface(name);
+        g.nodes = vec![
+            SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput),
+            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture),
+            SgNode::new(3, [190.0, 100.0], SgNodeKind::Multiply),
+            SgNode::new(4, [20.0, 260.0], SgNodeKind::ParamColor { name: "Tint".into() }),
+        ];
+        g.edges = vec![
+            SgEdge { from_node: 2, from_port: 0, to_node: 3, to_port: 0 },
+            SgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 1 },
+            SgEdge { from_node: 3, from_port: 0, to_node: 1, to_port: 0 },
+            SgEdge { from_node: 3, from_port: 0, to_node: 1, to_port: 3 },
+        ];
+        g.nodes[0]
+            .defaults
+            .insert("custom_lighting".into(), "2.0".into());
+        g.params = vec![SgParam {
+            name: "Tint".into(),
+            default: SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
+            is_static: false,
+            range: None,
+        }];
+        g
+    }
+
     /// Каркас под рукописный код (SG16): класс важен, узлов нет — вариант
     /// компилируется из текста файла целиком, кодоген не вызывается.
     /// Снапшот-записи raw носят его вместо запечённого графа.

@@ -375,6 +375,34 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 world.pt_outlier_sigmas = sigmas;
             }
         });
+    // LOD (49g): глобальные настройки выбора уровня детализации.
+    egui::CollapsingHeader::new("LOD")
+        .id_salt("lod_settings")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.checkbox(&mut world.lod_enabled, "Выбор уровня включён")
+                .on_hover_text(
+                    "Выключение рисует все объекты детальным уровнем 0                      (A/B-фототест стоимости)",
+                );
+            let mut bias = world.lod_bias;
+            let bias_resp = ui.add(
+                egui::Slider::new(&mut bias, -2.0..=2.0).text("Смещение порогов"),
+            );
+            if bias_resp
+                .on_hover_text(
+                    "Положительное — детальнее (пороги /2^bias),                      отрицательное — грубее и быстрее",
+                )
+                .changed()
+            {
+                world.lod_bias = bias;
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Уровни приходят из исходника (субмеши «имя_LODk»);                      просмотр выбора — debug-вью «Сегментация: LOD-уровни»",
+                )
+                .weak(),
+            );
+        });
     // Физика (этап 22): гравитация Play — правки напрямую
     // + touch (как огни, этап 6); тела считаются в Play.
     ui.separator();

@@ -35,6 +35,9 @@ impl RefsIndex {
         // Материалы-ассеты (43): тот же приём — shader/texture ссылки.
         let mut mats = Vec::new();
         walk_material_assets(root, "", &mut mats);
+        // Материалы декалей (50b): albedo/normal/mr ссылки.
+        let mut decal_mats = Vec::new();
+        walk_decal_materials(root, "", &mut decal_mats);
         // Пустой реестр: резолв ссылок парсеру не нужен — берём сырые пути.
         let empty = AssetRegistry::empty();
         // .gsm: ссылка на родителя + текстурные значения params.
@@ -95,6 +98,36 @@ impl RefsIndex {
             }
             // Карты материала (44b) — тоже ссылки на PNG-ассеты.
             for slot in [&mat.texture_normal, &mat.texture_mr, &mat.texture_emissive] {
+                if let Some(t) = slot {
+                    if let Some(asset) = asset_rel_from_key(&t.path) {
+                        uses.push(asset);
+                    }
+                }
+            }
+            uses.sort();
+            uses.dedup();
+            uses.retain(|a| a != &rel);
+            index.uses_of.insert(rel.clone(), uses.clone());
+            for asset in uses {
+                let users = index.users_of.entry(asset).or_default();
+                if !users.contains(&rel) {
+                    users.push(rel.clone());
+                }
+            }
+        }
+        // .gdm (50b): ссылки на текстуры альбедо/normal/MR.
+        for rel in decal_mats {
+            let path = root.join(&rel);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                log::warn!("индекс ссылок: {rel} не читается");
+                continue;
+            };
+            let Ok(mat) = crate::graphon_material::DecalMaterial::from_gdm_str(&text) else {
+                log::warn!("индекс ссылок: {rel} не разбирается как .gdm");
+                continue;
+            };
+            let mut uses: Vec<String> = Vec::new();
+            for slot in [&mat.albedo, &mat.normal, &mat.mr] {
                 if let Some(t) = slot {
                     if let Some(asset) = asset_rel_from_key(&t.path) {
                         uses.push(asset);
@@ -261,6 +294,25 @@ fn walk_material_assets(root: &Path, rel: &str, out: &mut Vec<String>) {
         if ft.is_dir() {
             walk_material_assets(root, &child, out);
         } else if name.ends_with(".gmat") {
+            out.push(child);
+        }
+    }
+}
+
+/// Обход дерева: только .gdm (50b) — материалы декалей.
+fn walk_decal_materials(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
+    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    for e in read.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if ft.is_dir() {
+            walk_decal_materials(root, &child, out);
+        } else if name.ends_with(".gdm") {
             out.push(child);
         }
     }

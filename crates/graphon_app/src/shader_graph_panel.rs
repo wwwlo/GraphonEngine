@@ -177,6 +177,19 @@ impl PanelState {
         self.instance = None;
     }
 
+    /// Заменить граф пресетом «Unlit» (кнопка в «Деталях»): правка, а не
+    /// загрузка — ассет/mtime/base остаются, dirty поднимается здесь.
+    pub(crate) fn apply_unlit_preset(&mut self) {
+        let g = ShaderGraph::new_unlit(&self.name);
+        self.load_snarl_from(&g.nodes, &g.edges);
+        self.open_subgraph = None;
+        self.params = g.params.clone();
+        self.consts = g.consts.clone();
+        self.selected.clear();
+        self.defaults_edit = None;
+        self.dirty = true;
+    }
+
     /// Залить snarl списком нод/рёбер (основной вид или внутренности
     /// подграфа — SG10c).
     fn load_snarl_from(&mut self, nodes: &[SgNode], edges: &[shader_graph::SgEdge]) {

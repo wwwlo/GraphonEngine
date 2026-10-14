@@ -281,6 +281,20 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         Ok(uid)
     }
 
+    /// Демо-материал unlit-пресета: тот же [`ShaderGraph::new_unlit`], что у
+    /// «Создать Unlit-материал», с Tint перезаписан на отличимую магниту —
+    /// пиксельный ассерт смока (A/B по свету, яркость обязана не меняться).
+    pub fn register_unlit_demo(&mut self) -> Result<u64, String> {
+        use graphon_render::shader_graph::SgParamValue;
+        let mut graph = graphon_render::ShaderGraph::new_unlit("unlit-demo");
+        if let Some(p) = graph.params.iter_mut().find(|p| p.name == "Tint") {
+            p.default = SgParamValue::Color([0.9, 0.1, 0.9, 1.0]);
+        }
+        let uid = 0xF21E_0000_0000_0002;
+        self.shader_graphs.insert(uid, graph);
+        Ok(uid)
+    }
+
     /// Смоук-хук шейдер-графов (SG2): GRAPHON_SHADER_GRAPH=путь.gsg —
     /// загрузить граф и назначить всем меш-инстансам (A/B-фототесты).
     /// SG16: путь .wgsl — то же с рукописным шейдером.
@@ -557,6 +571,91 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .iter()
             .find(|(_, p)| **p == key)
             .map(|(uid, _)| *uid)
+    }
+
+    /// Загрузка материала декали (.gdm, 50b): .meta по надобности, разбор
+    /// YAML, долив текстур в пулы (альбедо — цветной sRGB, normal/MR —
+    /// линейный data). uid по rel-пути для обратного поиска.
+    pub fn load_decal_material(&mut self, path: &str) -> Result<u64, String> {
+        use crate::asset_ids::{ensure_uid, MetaKind};
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let uid = ensure_uid(&resolved, MetaKind::DecalMaterial)
+            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
+        let text =
+            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+        let mat = crate::graphon_material::DecalMaterial::from_gdm_str(&text)
+            .map_err(|e| format!("{path}: {e}"))?;
+        // Текстуры в пулы: слой 0 = «нет», реальные слои считает resolve.
+        for (tex, data) in [
+            (mat.albedo.as_ref(), false),
+            (mat.normal.as_ref(), true),
+            (mat.mr.as_ref(), true),
+        ]
+        .into_iter()
+        .filter_map(|(t, d)| t.map(|t| (t, d)))
+        {
+            let key = crate::scene::asset_key(&self.assets, tex);
+            self.ensure_texture_loaded(&key, data);
+        }
+        self.decal_materials.insert(uid, mat);
+        self.decal_material_paths
+            .insert(uid, graph_rel_key(path));
+        self.touch();
+        Ok(uid)
+    }
+
+    /// Резолв материала декали в снапшот (50b): слои пулов, tint/параметры,
+    /// флаги каналов. Декальные color/alpha остаются множителями поверх
+    /// материала; roughness/metal декали при материале не используются.
+    /// Ошибка — пятно без материала (снапшот не тронут).
+    pub fn resolve_decal_material(
+        &mut self,
+        snapshot: &mut crate::world::DecalSnapshot,
+        gesref: &crate::scene::GesRef,
+    ) -> Result<(), String> {
+        use graphon_render::snapshot::decal_blend;
+        let key = crate::scene::asset_key(&self.assets, gesref);
+        let uid = self.load_decal_material(&key)?;
+        let mat = self
+            .decal_materials
+            .get(&uid)
+            .cloned()
+            .ok_or_else(|| format!("{key}: ассет не прогрузился"))?;
+        let layer_of = |world: &Self, tex: &Option<crate::scene::GesRef>, data: bool| {
+            tex.as_ref()
+                .map(|t| {
+                    let k = crate::scene::asset_key(&world.assets, t);
+                    if data {
+                        world.textures_data.id_of(&k)
+                    } else {
+                        world.textures.id_of(&k)
+                    }
+                    .unwrap_or(0)
+                })
+                .unwrap_or(0)
+        };
+        snapshot.albedo_layer = layer_of(self, &mat.albedo, false);
+        snapshot.normal_layer = layer_of(self, &mat.normal, true);
+        snapshot.mr_layer = layer_of(self, &mat.mr, true);
+        snapshot.color = glam::vec3(mat.tint[0], mat.tint[1], mat.tint[2]) * snapshot.color;
+        snapshot.alpha *= mat.alpha;
+        snapshot.roughness = mat.roughness;
+        snapshot.metal = mat.metal;
+        let mut flags = 0;
+        if mat.blend_albedo {
+            flags |= decal_blend::ALBEDO;
+        }
+        if mat.blend_normal {
+            flags |= decal_blend::NORMAL;
+        }
+        if mat.blend_roughness {
+            flags |= decal_blend::ROUGH;
+        }
+        if mat.blend_metal {
+            flags |= decal_blend::METAL;
+        }
+        snapshot.blend = flags;
+        Ok(())
     }
 
     /// Загрузка шейдера любого типа по расширению (41b, сборщик мира):
@@ -2139,6 +2238,7 @@ mod sg16_tests {
             health: None,
             local: glam::Mat4::IDENTITY,
             instance: crate::world::MeshInstance {
+                lod_override: None,
                 mesh: MeshId::CUBE,
                 transform: glam::Mat4::IDENTITY,
                 prev_transform: glam::Mat4::IDENTITY,
@@ -2226,6 +2326,7 @@ mod sg16_tests {
                 health: None,
                 local: glam::Mat4::IDENTITY,
                 instance: crate::world::MeshInstance {
+                    lod_override: None,
                     mesh,
                     transform: glam::Mat4::IDENTITY,
                     prev_transform: glam::Mat4::IDENTITY,
@@ -2273,6 +2374,7 @@ mod sg16_tests {
                 morphs: None,
                 bvh: None,
                 surfaces,
+                lods: Vec::new(),
             },
         );
         // 1: цепочка .gsm без оверрайда → 0.4; 2: оверрайд объекта → 0.9;
@@ -2383,6 +2485,7 @@ mod sg16_tests {
                 health: None,
                 local: glam::Mat4::IDENTITY,
                 instance: crate::world::MeshInstance {
+                    lod_override: None,
                     mesh: MeshId::CUBE,
                     transform: glam::Mat4::IDENTITY,
                     prev_transform: glam::Mat4::IDENTITY,

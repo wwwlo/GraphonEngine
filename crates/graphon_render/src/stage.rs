@@ -14,8 +14,8 @@ use crate::bvh::{self, Aabb};
 use crate::csm::{fit_cascades, point_face_vp, POINT_FACE_FACES};
 use crate::mesh::{MeshId, MeshLibrary};
 use crate::resources::{
-    self, cull_header_args_words, CLUSTER_LIST_CAP, CLUSTER_SLICES, CLUSTER_STRIDE, CLUSTER_TILES,
-    CULL_ARGS_BASE, CULL_ARGS_STRIDE, FrameResources,
+    self, cull_header_args_words, cull_trans_args_base, CLUSTER_LIST_CAP, CLUSTER_SLICES,
+    CLUSTER_STRIDE, CLUSTER_TILES, CULL_ARGS_BASE, FrameResources,
 };
 use crate::debug_view::DebugView;
 use crate::snapshot::{MAX_INSTANCES, MAX_POINT_LIGHTS, InstanceSnapshot, RenderSnapshot};
@@ -416,12 +416,88 @@ fn pbr_bucket_key(m: &crate::snapshot::MaterialSnapshot) -> u64 {
     h
 }
 
-/// Запись инстанса в storage-буфер (288 байт, зеркалит Object в cull/mesh
+/// Выбор уровней всех инстансов кадра (49e): параллель snapshot.instances.
+/// Пин инстанса сильнее авто-выбора; скины/морфы — только LOD0 (геометрия
+/// уровней без SKNJ/морфов); выключенные LOD и одноуровневые ассеты — 0.
+fn select_frame_lods(
+    snapshot: &RenderSnapshot,
+    lod_state: &mut std::collections::HashMap<u64, u8>,
+) -> Vec<(u8, bool)> {
+    let tan_half_fov = 1.0 / snapshot.camera.proj.to_cols_array()[5];
+    snapshot
+        .instances
+        .iter()
+        .map(|instance| {
+            let asset = snapshot.meshes.asset(instance.mesh);
+            let count = asset.lod_count();
+            if let Some(k) = instance.lod_override {
+                (k.min(count.saturating_sub(1) as u8), true)
+            } else if !snapshot.lod_enabled
+                || count <= 1
+                || asset.skin.is_some()
+                || asset.morphs.is_some()
+            {
+                (0, false)
+            } else {
+                // Центр/радиус — те же границы, что в записи инстанса.
+                let m = &instance.model;
+                let scale =
+                    m.x_axis.length().max(m.y_axis.length()).max(m.z_axis.length());
+                let center = (*m * Vec3::from(asset.bounds_center).extend(1.0)).truncate();
+                let radius = asset.bounds_radius * scale * 1.05;
+                let dist = (center - snapshot.camera.position).length();
+                let r_screen = radius / (dist * tan_half_fov + 1e-6);
+                let prev = lod_state.get(&instance.object_id).copied().unwrap_or(0);
+                let level = select_lod_level(r_screen, count, snapshot.lod_bias, prev as usize);
+                lod_state.insert(instance.object_id, level as u8);
+                (level as u8, false)
+            }
+        })
+        .collect()
+}
+
+/// Гистерезис выбора LOD (49c): возврат к более детальному уровню требует
+/// выхода за порог на 15% — против мигания уровня на границе перехода.
+pub(crate) const LOD_HYSTERESIS: f32 = 1.15;
+
+/// Выбор уровня детализации (49c): экранный радиус сферы границ (радиус /
+/// (дистанция · tan_half_fov) — доля высоты экрана) против порогов
+/// LOD_SCREEN_THRESHOLDS: уровень k активен при r_screen < t[k].
+/// bias — экспонента порогов: положительный = детальнее. Гистерезис:
+/// возврат наверх только за пределами порога ×LOD_HYSTERESIS.
+pub(crate) fn select_lod_level(r_screen: f32, count: usize, bias: f32, prev: usize) -> usize {
+    let scale = (-bias).exp2();
+    let mut level = 0usize;
+    for k in 1..count {
+        let t =
+            crate::mesh::LOD_SCREEN_THRESHOLDS[k.min(crate::mesh::MAX_MESH_LODS - 1)] * scale;
+        if r_screen < t {
+            level = k;
+        } else {
+            break;
+        }
+    }
+    if level < prev && prev < count {
+        let t = crate::mesh::LOD_SCREEN_THRESHOLDS[prev.min(crate::mesh::MAX_MESH_LODS - 1)]
+            * scale;
+        if r_screen < t * LOD_HYSTERESIS {
+            return prev;
+        }
+    }
+    level
+}
+
+/// Запись инстанса в storage-буфер (304 байта, зеркалит Object в cull/mesh
 /// шейдерах): model, normal_mat, prev_model, albedo, params, params2,
-/// bounds, info, params3. Границы — из библиотеки мешей (этап 7): сфера
-/// границ вокруг ЛОКАЛЬНОГО центра описывающей сферы меша, радиус ×
+/// bounds, info, params3, params4. Границы — из библиотеки мешей (этап 7):
+/// сфера границ вокруг ЛОКАЛЬНОГО центра описывающей сферы меша, радиус ×
 /// максимальный масштаб модели.
-fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> Vec<f32> {
+fn build_instance_record(
+    instance: &InstanceSnapshot,
+    library: &MeshLibrary,
+    lod: u8,
+    forced: bool,
+) -> Vec<f32> {
     let mut normal = instance.model.inverse().transpose();
     if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
         normal = Mat4::IDENTITY;
@@ -482,8 +558,15 @@ fn build_instance_record(instance: &InstanceSnapshot, library: &MeshLibrary) -> 
         instance.material.alpha_cutoff,
     ]);
     // params4: секция меша (41c) — теневой куллер слотит по
-    // (объём, меш, секция), каждая секция рисует свой диапазон.
-    u.extend_from_slice(&[instance.section as f32, 0.0, 0.0, 0.0]);
+    // (объём, меш, секция), каждая секция рисует свой диапазон; y — выбранный
+    // LOD-уровень (49c, выбор кадра — select_frame_lods), z — флаг
+    // принудительного уровня (debug-вью).
+    u.extend_from_slice(&[
+        instance.section as f32,
+        lod as f32,
+        if forced { 1.0 } else { 0.0 },
+        0.0,
+    ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
 }
@@ -791,6 +874,12 @@ pub struct Renderer {
     render_scale: f32,
     /// Время прошлого кадра (dt для адаптации автоэкспозиции).
     prev_time_s: f32,
+    /// Гистерезис выбора LOD (49c): стабильный id объекта → уровень
+    /// прошлого кадра. Чистится при разрастании (объекты удалены).
+    lod_state: std::collections::HashMap<u64, u8>,
+    /// Выбор уровня кадра (49e): параллель snapshot.instances — (уровень,
+    /// принудительный). Один расчёт на кадр, до записей и бакетов.
+    frame_lods: Vec<(u8, bool)>,
     /// Оффскрин-превью мешей для Content Browser (этап 9c), лениво.
     preview: Option<crate::preview::Preview>,
     /// Мини-Renderer превью материал-шаров (SG7d): полный конвейер на 128²,
@@ -826,6 +915,8 @@ impl Renderer {
             ),
             frame_index: 0,
             warned_instances: false,
+            lod_state: std::collections::HashMap::new(),
+            frame_lods: Vec::new(),
             shadow_point_faces: 0,
             shadow_ids_written: 0,
             prev_view_proj: None,
@@ -1006,7 +1097,8 @@ impl Renderer {
                 skin_base: 0,
                 section: 0,
                 sectioned: false,
-            }],
+            object_id: 0,
+            lod_override: None,}],
             skin_palette: vec![],
             particles: Default::default(),
             particles_enabled: false,
@@ -1023,6 +1115,8 @@ impl Renderer {
             shadow_debug: false,
             shadow_debug_level: 0.0,
             shadows_enabled: false,
+            lod_enabled: true,
+            lod_bias: 0.0,
             taa_enabled: false,
             fog_enabled: false,
             ssr_enabled: false,
@@ -1221,17 +1315,31 @@ impl Renderer {
             num_lights,
             csm,
         );
+        // Выбор LOD кадра (49e): один расчёт до записей инстансов и
+        // бакетов — оба пути согласованы; гистерезис по стабильным id.
+        if self.lod_state.len() > 4 * MAX_INSTANCES as usize {
+            self.lod_state.clear();
+        }
+        self.frame_lods = select_frame_lods(snapshot, &mut self.lod_state);
         self.upload_scene_assets(device, queue, snapshot, aspect);
         self.write_cull_and_graph_data(device, queue, snapshot, csm);
 
-        // Декали и матрицы каскадов — финальные uniform'ы кадра.
-        for (i, decal) in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS).enumerate() {
-            let mut data = Vec::with_capacity(40);
-            data.extend_from_slice(&decal.model.to_cols_array());
-            data.extend_from_slice(&decal.inv_model.to_cols_array());
-            data.extend_from_slice(&[decal.color.x, decal.color.y, decal.color.z, decal.alpha]);
-            data.extend_from_slice(&[decal.roughness, 0.0, 0.0, 0.0]);
-            queue.write_buffer(self.resources.decal_buffer(i), 0, frame_uniform_as_bytes(&data));
+        // Декали (50a): один storage-буфер на весь массив (44 слова = 176 Б
+        // на запись; зеркалит struct Decal в shaders/decal.wgsl). Слои/флаги
+        // — u32, пишутся битовым представлением в f32-слот (байты те же).
+        if !snapshot.decals.is_empty() {
+            let mut data = Vec::with_capacity(crate::snapshot::MAX_DECALS * 44);
+            for decal in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS) {
+                data.extend_from_slice(&decal.model.to_cols_array());
+                data.extend_from_slice(&decal.inv_model.to_cols_array());
+                data.extend_from_slice(&[decal.color.x, decal.color.y, decal.color.z, decal.alpha]);
+                data.extend_from_slice(&[decal.roughness, decal.metal, 0.0, 0.0]);
+                data.push(f32::from_bits(decal.albedo_layer));
+                data.push(f32::from_bits(decal.normal_layer));
+                data.push(f32::from_bits(decal.mr_layer));
+                data.push(f32::from_bits(decal.blend));
+            }
+            queue.write_buffer(self.resources.decal_storage(), 0, frame_uniform_as_bytes(&data));
         }
 
         for cascade in 0..crate::draw_list::SHADOW_CASCADES {
@@ -1428,9 +1536,11 @@ impl Renderer {
         queue.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
 
         // Инстансы (фаза 5): одна запись на объект в общий storage-буфер.
+        // Уровень LOD (49c) уже выбран кадром (select_frame_lods).
         let mut instance_data = Vec::with_capacity(instance_count * 64);
-        for instance in snapshot.instances.iter().take(instance_count) {
-            let record = build_instance_record(instance, &snapshot.meshes);
+        for (i, instance) in snapshot.instances.iter().enumerate().take(instance_count) {
+            let (lod, forced) = self.frame_lods.get(i).copied().unwrap_or((0, false));
+            let record = build_instance_record(instance, &snapshot.meshes, lod, forced);
             instance_data.extend_from_slice(&record);
         }
         if !instance_data.is_empty() {
@@ -1564,10 +1674,17 @@ impl Renderer {
         // Слово 1 — живое число инстансов: cs_cull охраняется им, а не
         // arrayLength (буфер всегда на полный пул, хвост — протухшие записи).
         args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
+        // Слоты (меш, уровень) (49d): indexCount уровня из геометрии;
+        // уровни сверх lod_count — 0 (пассы не диспетчат, кулл не пишет).
+        let lod_max = resources::CULL_LOD_MAX as usize;
         for m in 0..mesh_count {
-            let count = snapshot.meshes.asset(MeshId(m as u32)).index_count();
-            args[CULL_ARGS_BASE as usize + m * CULL_ARGS_STRIDE as usize] = count;
-            args[CULL_ARGS_BASE as usize + (mesh_count + m) * CULL_ARGS_STRIDE as usize] = count;
+            let asset = snapshot.meshes.asset(MeshId(m as u32));
+            for l in 0..lod_max {
+                let count = asset.lod_index_count(l);
+                let slot = resources::cull_args_slot(m as u64, l as u64) as usize;
+                args[CULL_ARGS_BASE as usize + slot] = count;
+                args[cull_trans_args_base(mesh_count as u64) as usize + slot] = count;
+            }
         }
         queue.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
 
@@ -1640,11 +1757,14 @@ impl Renderer {
         // Секции (41c): секционные инстансы (в т.ч. с дефолтным PBR —
         // вариант-сентинел) попадают в бакеты по (вариант, меш, секция,
         // ключ значений материала); обычные PBR-инстансы рисует cull.
-        let mut buckets: Vec<(usize, u32, u32, u64, Vec<u32>)> = Vec::new();
-        let mut glass_buckets: Vec<(usize, u32, u32, u64, Vec<u32>)> = Vec::new();
-        let mut bucket_of: HashMap<(usize, u32, u32, u64), usize> = HashMap::new();
-        let mut glass_bucket_of: HashMap<(usize, u32, u32, u64), usize> = HashMap::new();
+        let mut buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
+        let mut glass_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
+        let mut bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
+        let mut glass_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
+            // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
+            // диапазон (секция, уровень).
+            let (lod, _) = self.frame_lods.get(i).copied().unwrap_or((0, false));
             let is_sg = inst.material.shader != 0;
             if !is_sg && !inst.sectioned {
                 continue; // обычные PBR — indirect-путь cull'а
@@ -1671,24 +1791,24 @@ impl Renderer {
                 (
                     &mut glass_buckets,
                     &mut glass_bucket_of,
-                    (vi, inst.mesh.0, inst.section, params_key),
+                    (vi, inst.mesh.0, inst.section, params_key, lod),
                 )
             } else {
                 (
                     &mut buckets,
                     &mut bucket_of,
-                    (vi, inst.mesh.0, inst.section, params_key),
+                    (vi, inst.mesh.0, inst.section, params_key, lod),
                 )
             };
             let idx = match index_of.get(&key) {
                 Some(&idx) => idx,
                 None => {
-                    list.push((vi, inst.mesh.0, inst.section, key.3, Vec::new()));
+                    list.push((vi, inst.mesh.0, inst.section, key.3, lod, Vec::new()));
                     index_of.insert(key, list.len() - 1);
                     list.len() - 1
                 }
             };
-            list[idx].4.push(i as u32);
+            list[idx].5.push(i as u32);
         }
         if buckets.len() + glass_buckets.len() > resources::MAX_GRAPH_DRAWS {
             log::warn!(
@@ -1715,23 +1835,28 @@ impl Renderer {
             (&mut self.resources.graph_draws, &buckets),
             (&mut self.resources.glass_graph_draws, &glass_buckets),
         ] {
-            for (vi, mesh, section, key, indices) in list.iter().take(resources::MAX_GRAPH_DRAWS - slot) {
+            for (vi, mesh, section, key, lod, indices) in
+                list.iter().take(resources::MAX_GRAPH_DRAWS - slot)
+            {
                 let n = indices.len().min(resources::GRAPH_SLOT_ENTRIES as usize);
                 region[slot * resources::GRAPH_SLOT_ENTRIES as usize
                     ..slot * resources::GRAPH_SLOT_ENTRIES as usize + n]
                     .copy_from_slice(&indices[..n]);
-                // Диапазон индексов (41c): секция из ассета; WHOLE_MESH —
-                // весь буфер (обычный SG-бакет).
+                // Диапазон индексов (41c + 49e): (секция, уровень) из ассета,
+                // АБСОЛЮТНЫЙ (объединённый буфер уровней); WHOLE_MESH — весь
+                // буфер уровня (обычный SG-бакет).
                 let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
-                let (first_index, index_count) = if *section == resources::WHOLE_MESH_SECTION {
-                    (0, asset.index_count())
-                } else {
-                    asset.surface_range(*section as usize).unwrap_or((0, 0))
-                };
+                let (first_index, index_count) =
+                    if *section == resources::WHOLE_MESH_SECTION {
+                        asset.lod_absolute_range(*lod as usize).unwrap_or((0, 0))
+                    } else {
+                        asset
+                            .lod_absolute_surface_range(*lod as usize, *section as usize)
+                            .unwrap_or((0, 0))
+                    };
                 draws.push(resources::GraphDraw {
                     variant: *vi,
                     mesh: *mesh,
-                    section: *section,
                     byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot),
                     params_offset: resources::sg_params_page_offset(slot),
                     count: n as u32,
@@ -1846,12 +1971,30 @@ impl Renderer {
         shadow_args[0] = volumes as u32;
         shadow_args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
         shadow_args[2] = mesh_count as u32;
-        // Аргументы per (объём, меш, секция): диапазон индексов секции
-        // (41c, SURF-блоки). Секции без диапазона — indexCount 0 (дро
-        // no-op); не-секционный меш — одна секция на весь меш.
+        // Аргументы per (объём, меш, секция): АБСОЛЮТНЫЙ диапазон
+        // (секция, уровень) (41c + 49f). Уровень per (объём, меш): каскад
+        // CSM — по дальней границе (тени низкочастотны, коарс допустим),
+        // грани точечных — LOD0 (объекты у огня близкие). Один диапазон на
+        // слот — все инстансы слота рисуются одним уровнем; раскладка и
+        // cs_shadow_cull не меняются. Секции без диапазона — indexCount 0
+        // (дро no-op); не-секционный меш — одна секция на уровень.
+        let tan_half_fov = 1.0 / snapshot.camera.proj.to_cols_array()[5];
         for v in 0..volumes {
+            let split_far = csm.get(v).map(|c| c.split_far);
             for m in 0..mesh_count {
                 let asset = snapshot.meshes.asset(MeshId(m as u32));
+                let count = asset.lod_count();
+                let lod = if !snapshot.lod_enabled || count <= 1 {
+                    0
+                } else if let Some(far) = split_far {
+                    // Оценка экранного радиуса по радиусу сферы ассета
+                    // (масштаб инстансов неизвестен на CPU — берём радиус
+                    // как есть; коарс тени на дальних каскадах приемлем).
+                    let r_screen = asset.bounds_radius / (far * tan_half_fov + 1e-6);
+                    select_lod_level(r_screen, count, snapshot.lod_bias, 0)
+                } else {
+                    0
+                };
                 let sections = asset.surface_count().min(resources::SHADOW_SECTIONS as usize);
                 for s in 0..sections {
                     let slot = (resources::SHADOW_CULL_ARGS_BASE
@@ -1859,7 +2002,7 @@ impl Renderer {
                             * resources::SHADOW_SECTIONS
                             + s as u64)
                             * resources::CULL_ARGS_STRIDE) as usize;
-                    if let Some((first, count)) = asset.surface_range(s) {
+                    if let Some((first, count)) = asset.lod_absolute_surface_range(lod, s) {
                         shadow_args[slot] = count;
                         shadow_args[slot + 2] = first;
                     }
@@ -2107,7 +2250,7 @@ mod pt_scene_tests {
                 near: 0.1,
                 far: 100.0,
             },
-            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false, cast_shadows: true, skin_base: 0, section: 0, sectioned: false }],
+            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false, cast_shadows: true, skin_base: 0, section: 0, sectioned: false, object_id: 0, lod_override: None }],
             skin_palette: vec![],
             particles: Default::default(),
             particles_enabled: true,
@@ -2120,6 +2263,8 @@ mod pt_scene_tests {
             shadow_debug: false,
             shadow_debug_level: 0.0,
             shadows_enabled: true,
+            lod_enabled: true,
+            lod_bias: 0.0,
             taa_enabled: true,
             fog_enabled: false,
             ssr_enabled: true,
@@ -2462,7 +2607,8 @@ mod tests_41c {
             skin_base: 0,
             section: 0,
             sectioned: false,
-        };
+        object_id: 0,
+        lod_override: None,};
         let mut second = plain();
         second.section = 2;
         let instances = vec![second, plain()];
@@ -2525,11 +2671,37 @@ mod tests_41c {
             skin_base: 0,
             section: 0,
             sectioned,
+            object_id: 0,
+            lod_override: None,
         };
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
-        assert_eq!(read_params2_z(&build_instance_record(&inst(0, false), &library)), 0.0);
-        assert_eq!(read_params2_z(&build_instance_record(&inst(7, false), &library)), 1.0);
-        assert_eq!(read_params2_z(&build_instance_record(&inst(0, true), &library)), 1.0);
+        let build = |i: crate::snapshot::InstanceSnapshot| {
+            build_instance_record(&i, &library, 0, false)
+        };
+        assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
+        assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
+        assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);
+    }
+
+    /// 49c: выбор уровня по экранному радиусу — пороги, гистерезис, bias,
+    /// одноуровневые ассеты; prev сверх числа уровней игнорируется.
+    #[test]
+    fn lod_selection_thresholds_and_hysteresis() {
+        // count = 4: пороги 0.35 / 0.15 / 0.06.
+        assert_eq!(select_lod_level(1.0, 4, 0.0, 0), 0);
+        assert_eq!(select_lod_level(0.4, 4, 0.0, 0), 0);
+        assert_eq!(select_lod_level(0.3, 4, 0.0, 0), 1);
+        assert_eq!(select_lod_level(0.1, 4, 0.0, 0), 2);
+        assert_eq!(select_lod_level(0.05, 4, 0.0, 0), 3);
+        // Гистерезис: возврат наверх только за порогом ×1.15 (0.15 → 0.1725).
+        assert_eq!(select_lod_level(0.16, 4, 0.0, 2), 2);
+        assert_eq!(select_lod_level(0.18, 4, 0.0, 2), 1);
+        // Одноуровневый ассет — всегда 0; bias +1 — детальнее (порог 0.175).
+        assert_eq!(select_lod_level(0.1, 1, 0.0, 0), 0);
+        assert_eq!(select_lod_level(0.3, 4, 1.0, 0), 0);
+        assert_eq!(select_lod_level(0.17, 4, 1.0, 0), 1);
+        // prev сверх числа уровней (ассет подменён) — не мешает выбору.
+        assert_eq!(select_lod_level(0.01, 2, 0.0, 5), 1);
     }
 
     /// Ключ значений PBR-материала (41c): одинаковые материалы — один ключ

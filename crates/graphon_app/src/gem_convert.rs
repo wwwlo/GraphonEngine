@@ -102,6 +102,14 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
         morphs: mesh.morphs.map(std::sync::Arc::new),
         bvh: mesh.bvh,
         surfaces: mesh.surfaces,
+        lods: mesh
+            .lods
+            .into_iter()
+            .map(|l| graphon_render::mesh::MeshLod {
+                cpu: CpuMesh { vertices: l.vertices, indices: l.indices },
+                surfaces: l.surfaces,
+            })
+            .collect(),
     })
 }
 
@@ -541,6 +549,7 @@ fn convert_all(
                 morphs: morphs.map(std::sync::Arc::new),
                 bvh: None, // BVH зашит в записанный .gem; читается при загрузке
                 surfaces,
+                lods: Vec::new(), // уровни приходят при чтении .gem (49b)
             });
         }
     }

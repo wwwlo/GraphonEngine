@@ -57,6 +57,9 @@ pub enum MetaKind {
     /// (опционален) + текстура + PBR + параметры; назначается объекту
     /// ссылкой и обновляет всех пользователей.
     Material,
+    /// Материал декали (.gdm, этап 50b): текстуры (альбедо/normal/MR) +
+    /// параметры блендинга каналов; назначается декали ссылкой.
+    DecalMaterial,
     /// Визуальный скрипт (.geb, этап 23b): узловой граф поведения.
     BehaviorGraph,
     /// Исходник шейдера (.wgsl, SG14b): источник «Импорта как граф»;
@@ -85,6 +88,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gsg" => Some(MetaKind::ShaderGraph),
         "gsm" => Some(MetaKind::MaterialInstance),
         "gmat" => Some(MetaKind::Material),
+        "gdm" => Some(MetaKind::DecalMaterial),
         "geb" => Some(MetaKind::BehaviorGraph),
         "wgsl" => Some(MetaKind::ShaderCode),
         "gsf" => Some(MetaKind::ShaderFunction),

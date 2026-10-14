@@ -6,7 +6,7 @@
 
 use super::gbuffer_spec;
 use super::{
-    DECAL_UNIFORM_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE, INSTANCE_RECORD_SIZE,
+    DECAL_RECORD_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE, INSTANCE_RECORD_SIZE,
     LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_LIST_CAP, SHADOW_VP_SIZE,
 };
 use wgpu::{
@@ -830,17 +830,51 @@ pub(super) fn bgl_flares_entries() -> Vec<BindGroupLayoutEntry> {
     ]
 }
 /// `bgl decal` — входы лейаута (владелец: FrameResources::create_layouts).
+/// 50a: storage-массив записей декалей + копии GBuffer0/1/2 (текстуры
+/// читаются textureLoad'ом, сэмплер не нужен).
 pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
-    vec![BindGroupLayoutEntry {
-        binding: 0,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-        ty: BindingType::Buffer {
-            ty: BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: BufferSize::new(DECAL_UNIFORM_SIZE),
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(DECAL_RECORD_SIZE),
+            },
+            count: None,
         },
-        count: None,
-    }]
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+    ]
 }
 /// `bgl fog scatter` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
@@ -1468,7 +1502,7 @@ mod tests {
         ("bgl_exposure", 3),
         ("bgl_dof", 3),
         ("bgl_flares", 3),
-        ("bgl_decal", 1),
+        ("bgl_decal", 4),
         ("bgl_fog_scatter", 5),
         ("bgl_fog_apply", 4),
         ("bgl_ssr", 5),

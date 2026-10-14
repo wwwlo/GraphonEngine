@@ -11,12 +11,12 @@
 //   [0..2]   заголовок: [0] mesh_count, [1] живое число инстансов кадра
 //            (шейдер считает базы отсюда; инстансы сверх счётчика — протухшие
 //            записи прошлого кадра, их пропускать)
-//   [4..4+2*n*8]  indirect-аргументы: opaque, затем прозрачные, по 8 слов
-//            на меш: {indexCount, instanceCount, firstIndex, baseVertex,
-//            firstInstance, паддинг×3}
+//   [4..4+2*n*LOD_MAX*8]  indirect-аргументы: opaque, затем прозрачные,
+//            по 8 слов на слот (меш, уровень): {indexCount, instanceCount,
+//            firstIndex, baseVertex, firstInstance, паддинг×3}
 //   [далее]  списки видимых с базы list_base (конец аргументов, поднят до
-//            кратного 64 слов — 256 Б, динамические offset'ы), меш m с базы
-//            list_base + m*MAX_INSTANCES
+//            кратного 64 слов — 256 Б, динамические offset'ы), слот (меш m,
+//            уровень l) с базы list_base + (m*LOD_MAX+l)*MAX_INSTANCES
 //   [trans_list_base]  списки прозрачных — те же формулы от тех же n
 
 #import "common.wgsl"
@@ -29,6 +29,8 @@ const MAX_INSTANCES: u32 = 4096u;
 const ARGS_BASE: u32 = 4u;
 const ARGS_STRIDE: u32 = 8u;
 const LIST_ALIGN: u32 = 64u; // 256 Б — шаг динамических offset'ов
+// Слотов LOD-уровней на меш (49d) — зеркалит CULL_LOD_MAX в resources.rs.
+const LOD_MAX: u32 = 4u;
 
 // Строки матрицы (WGSL-матрицы колоночно-мажорные) для Gribb-Hartmann.
 fn row(m: mat4x4f, r: i32) -> vec4f {
@@ -78,14 +80,18 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
     if (instances[i].params2.z > 0.5) {
         return;
     }
-    let trans_args = ARGS_BASE + mesh_count * ARGS_STRIDE;
-    let list_base = (trans_args + mesh_count * ARGS_STRIDE + LIST_ALIGN - 1u)
+    let trans_args = ARGS_BASE + mesh_count * LOD_MAX * ARGS_STRIDE;
+    let list_base = (trans_args + mesh_count * LOD_MAX * ARGS_STRIDE + LIST_ALIGN - 1u)
         & ~(LIST_ALIGN - 1u);
-    let trans_list = list_base + mesh_count * MAX_INSTANCES;
+    let trans_list = list_base + mesh_count * LOD_MAX * MAX_INSTANCES;
+    // Уровень детализации инстанса (49d): CPU посчитал по экранному размеру
+    // и положил в params4.y; кламп к капу — защита от мусора записи.
+    let lod = min(u32(instances[i].params4.y + 0.5), LOD_MAX - 1u);
+    let slot_idx = mesh * LOD_MAX + lod;
     // Сам instanceCount indirect-аргумента — счётчик компакции: атомарное
     // добавление даёт и слот в списке, и финальное число инстансов.
     let args_base = select(ARGS_BASE, trans_args, transparent);
     let list = select(list_base, trans_list, transparent);
-    let slot = atomicAdd(&cull[args_base + mesh * ARGS_STRIDE + 1u], 1u);
-    atomicStore(&cull[list + mesh * MAX_INSTANCES + slot], i);
+    let slot = atomicAdd(&cull[args_base + slot_idx * ARGS_STRIDE + 1u], 1u);
+    atomicStore(&cull[list + slot_idx * MAX_INSTANCES + slot], i);
 }

@@ -153,18 +153,28 @@ impl EditorSession {
         );
     }
 
-    /// Создать декаль (этап 24c) в точке прицела (пятно 2 м).
-    /// Одна undo-команда ([`Command::DecalAdd`]).
+    /// Создать декаль (этап 24c) в точке прицела (пятно 2 м). 50c: спавн
+    /// на поверхность — пик по треугольникам даёт нормаль; мимо геометрии —
+    /// плоскость земли. Одна undo-команда ([`Command::DecalAdd`]).
     pub fn add_decal(&mut self, world: &mut World, at_px: (f32, f32)) {
-        let pos = Self::ground_target(world, at_px, self.browser.win_px);
-        // Пятно на земле: плоский объём декали чуть над плоскостью.
-        let snapshot =
-            crate::world::stain(pos + Vec3::Y * 0.02, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
+        let win = (
+            self.browser.win_px.0.max(1.0) as u32,
+            self.browser.win_px.1.max(1.0) as u32,
+        );
+        let (ro, rd) = world.screen_ray(at_px, win, FOV_DEG, NEAR, FAR);
+        let (pos, normal) = world
+            .pick_surface(ro, rd)
+            .or_else(|| {
+                plane_xz_delta(ro, rd, Vec3::ZERO).map(|(dx, dz)| (vec3(dx, 0.0, dz), Vec3::Y))
+            })
+            .unwrap_or((world.camera_target, Vec3::Y));
+        let snapshot = crate::world::stain_on_surface(pos, normal, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
         let node = crate::world::DecalNode {
             id: crate::scene::new_scene_id(),
             parent: None,
             local: snapshot.model,
             snapshot,
+            material: None,
         };
         let idx = world.decals.len();
         world.decals.push(node.clone());
@@ -320,6 +330,7 @@ impl EditorSession {
             health: None,
             local: transform,
             instance: MeshInstance {
+                lod_override: crate::world::lod_pin_of_ref(mesh),
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,

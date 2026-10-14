@@ -274,6 +274,7 @@ impl World {
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -441,22 +442,13 @@ impl World {
     /// базиса — по нормали. Оживают только последние 64 — декали не
     /// должны копиться бесконечно (снимок Play откатит и их).
     pub fn spawn_hit_decal(&mut self, point: Vec3, normal: Vec3) {
-        const MAX_DECALS: usize = 64;
-        let n = normal.normalize_or_zero();
-        let hint = if n.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
-        let x = hint.cross(n).normalize_or_zero();
-        let z = n.cross(x);
-        let basis = Mat4::from_cols(x.extend(0.0), n.extend(0.0), z.extend(0.0), point.extend(1.0));
-        let model = basis * Mat4::from_scale(Vec3::splat(0.12));
-        let snapshot = crate::world::DecalSnapshot {
-            model,
-            inv_model: model.inverse(),
-            color: Vec3::splat(0.05),
-            alpha: 0.85,
-            roughness: 0.9,
-        };
+        // Кап пула игровых декалей = капу рендера (50a): storage-буфер
+        // снимает смысл малого лимита, снимок Play всё равно откатит.
+        const MAX_DECALS: usize = graphon_render::snapshot::MAX_DECALS;
+        let snapshot = crate::world::stain_on_surface(point, normal, 0.12, Vec3::splat(0.05), 0.85, 0.9);
+        let model = snapshot.model;
         let id = crate::scene::new_scene_id();
-        self.decals.push(DecalNode { id, parent: None, local: model, snapshot });
+        self.decals.push(DecalNode { id, parent: None, local: model, snapshot, material: None });
         while self.decals.len() > MAX_DECALS {
             self.decals.remove(0);
         }

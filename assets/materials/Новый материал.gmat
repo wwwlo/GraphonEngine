@@ -1,0 +1,7 @@
+version: 1
+name: Новый материал
+shader:
+  path: materials/Новый материал.gsg
+texture:
+  uid: 17439289157352809378
+  path: test_opasity/tree_lvl_03_bark_tile_AlbedoTransparency2.png

@@ -49,7 +49,7 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_scissor_rect(x as u32, y as u32, SHADOW_TILE_SIZE, SHADOW_TILE_SIZE);
 
         pass.set_pipeline(&ctx.resources.shadow_pipeline);
-        let (geometry, list_offset) = ctx.resources.geometry(0);
+        let (geometry, list_offset) = ctx.resources.geometry(0, 0);
         pass.set_bind_group(1, geometry, &[list_offset]);
 
         // Кастеры каскада (38c): indirect по спискам cs_shadow_cull вместо

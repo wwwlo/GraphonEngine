@@ -63,6 +63,28 @@ impl MeshSurface {
     }
 }
 
+/// Кап уровней детализации меша (49a): уровень 0 + до трёх дополнительных.
+/// Применяется на импорте (лишние отбрасываются) и в раскладке indirect-
+/// аргументов (49d).
+pub const MAX_MESH_LODS: usize = 4;
+
+/// Пороги переключения уровней по экранному радиусу сферы границ (49c):
+/// уровень k активен, когда r_screen < порога[k] (r_screen = радиус сферы /
+/// (дистанция · tan_half_fov) — доля высоты экрана, формула кластеров света).
+/// Уровень 0 — всегда кандидат (порог ∞). Значения — дефолты для авторских
+/// LOD без данных об ошибке упрощения (по сфере ЦЕЛИКОМ, листва грубее).
+pub const LOD_SCREEN_THRESHOLDS: [f32; MAX_MESH_LODS] =
+    [f32::INFINITY, 0.35, 0.15, 0.06];
+
+/// Один LOD-уровень меша (49a): полная геометрия в тех же единицах, что
+/// [`CpuMesh`], + поверхности уровня (диапазоны уровня локальны). Уровень 0 —
+/// само поле `cpu` ассета; в `MeshAsset::lods` лежат только уровни 1..n.
+#[derive(Clone, Debug)]
+pub struct MeshLod {
+    pub cpu: CpuMesh,
+    pub surfaces: Vec<MeshSurface>,
+}
+
 /// Скин-данные меша (этап 13a): индексы/веса джойнтов по вершинам
 /// (JOINTS_0/WEIGHTS_0, выровнены с vertices) + скелет и клипы glTF-файла.
 /// Arc у скелета/клипов: клоны библиотеки (импорт, Arc::make_mut) не
@@ -123,6 +145,8 @@ pub struct LoadedMesh {
     pub morphs: Option<Arc<MorphTargets>>,
     pub bvh: Option<TriBvh>,
     pub surfaces: Vec<MeshSurface>,
+    /// LOD-уровни 1..n (49a): пусто — меш одноуровневый.
+    pub lods: Vec<MeshLod>,
 }
 
 /// Один меш библиотеки: геометрия + предвычисленные границы.
@@ -148,6 +172,9 @@ pub struct MeshAsset {
     /// Поверхности (41a): диапазоны индексов — слоты материалов; пусто =
     /// весь меш одна поверхность.
     pub surfaces: Vec<MeshSurface>,
+    /// LOD-уровни 1..n (49a): уровни 1 и дальше; уровень 0 — `cpu`. Пусто —
+    /// меш одноуровневый (процедурные примитивы, старые .gem).
+    pub lods: Vec<MeshLod>,
     /// Поколение контента (этап 15c): растёт при replace — рендер по нему
     /// перезаливает GPU-буферы (реимпорт ассета на месте, MeshId стабилен).
     pub generation: u64,
@@ -157,6 +184,31 @@ impl MeshAsset {
     /// Число индексов — статическая часть indirect-аргументов.
     pub fn index_count(&self) -> u32 {
         self.cpu.indices.len() as u32
+    }
+
+    /// Число индексов уровня k (49d): 0 у отсутствующего уровня — слот
+    /// indirect-аргумента пуст, пассы его пропускают.
+    pub fn lod_index_count(&self, k: usize) -> u32 {
+        self.lod_cpu(k).map(|c| c.indices.len() as u32).unwrap_or(0)
+    }
+
+    /// Абсолютный диапазон уровня k в объединённом индексном буфере (49e):
+    /// first_index = сумма длин предыдущих уровней (зеркало конкатенации
+    /// build_with_lods).
+    pub fn lod_absolute_range(&self, k: usize) -> Option<(u32, u32)> {
+        let count = self.lod_index_count(k);
+        (count > 0).then(|| {
+            let first: u32 = (0..k).map(|j| self.lod_index_count(j)).sum();
+            (first, count)
+        })
+    }
+
+    /// Абсолютный диапазон поверхности s уровня k (49e): база уровня +
+    /// локальный диапазон поверхности.
+    pub fn lod_absolute_surface_range(&self, k: usize, s: usize) -> Option<(u32, u32)> {
+        let (local_first, count) = self.lod_surface_range(k, s)?;
+        let base: u32 = (0..k).map(|j| self.lod_index_count(j)).sum();
+        Some((base + local_first, count))
     }
 
     /// Число поверхностей (41a): пустой список = одна на весь меш.
@@ -173,6 +225,39 @@ impl MeshAsset {
             None => None,
         }
     }
+
+    /// Число уровней детализации (49a): 1 + len(lods).
+    pub fn lod_count(&self) -> usize {
+        1 + self.lods.len()
+    }
+
+    /// Геометрия уровня k (49a); уровень 0 — основная (`cpu`). k сверх
+    /// числа уровней — None.
+    pub fn lod_cpu(&self, k: usize) -> Option<&CpuMesh> {
+        match k {
+            0 => Some(&self.cpu),
+            k => self.lods.get(k - 1).map(|l| &l.cpu),
+        }
+    }
+
+    /// Диапазон (first_index, index_count) поверхности s уровня k (49a):
+    /// диапазоны уровня локальны относительно его собственного индексного
+    /// буфера. Пустой список поверхностей уровня = одна поверхность на весь
+    /// буфер уровня — та же конвенция, что у `surface_range`.
+    pub fn lod_surface_range(&self, k: usize, s: usize) -> Option<(u32, u32)> {
+        let cpu = self.lod_cpu(k)?;
+        let surfaces = match k {
+            0 => &self.surfaces,
+            k => &self.lods[k - 1].surfaces,
+        };
+        match surfaces.get(s) {
+            Some(s) => Some((s.first_index, s.index_count)),
+            None if s == 0 => {
+                MeshSurface::single(cpu.index_count() as u32).map(|x| (x.first_index, x.index_count))
+            }
+            None => None,
+        }
+    }
 }
 
 /// Библиотека мешей: упорядоченный список, [`MeshId`] = индекс.
@@ -182,6 +267,10 @@ impl MeshAsset {
 #[derive(Clone, Default)]
 pub struct MeshLibrary {
     assets: Vec<MeshAsset>,
+    /// Алиасы имён (49b): ссылка `file:путь#base_LODk` → ассет группы
+    /// `file:путь#base`. Содержимое одно, ключей много — id_of смотрит
+    /// сюда, когда точного совпадения нет.
+    aliases: std::collections::HashMap<String, MeshId>,
 }
 
 impl MeshLibrary {
@@ -213,6 +302,7 @@ impl MeshLibrary {
             morphs: None,
             bvh: None,
             surfaces: Vec::new(),
+            lods: Vec::new(),
             generation: 0,
         });
         MeshId(self.assets.len() as u32 - 1)
@@ -223,11 +313,12 @@ impl MeshLibrary {
     /// перезаливает буферы по выросшему поколению. false — id вне библиотеки.
     /// Морфы/BVH сбрасываются — полная версия ниже.
     pub fn replace(&mut self, id: MeshId, cpu: CpuMesh, skin: Option<SkinAsset>) -> bool {
-        self.replace_full(id, cpu, skin, None, None, Vec::new())
+        self.replace_full(id, cpu, skin, None, None, Vec::new(), Vec::new())
     }
 
     /// Полная замена (этап 16g): реимпорт несёт морфы и BVH из .gem;
-    /// поверхности (41a) — тоже (пустой список = одна поверхность).
+    /// поверхности (41a) — тоже (пустой список = одна поверхность);
+    /// LOD-уровни (49a) — тоже (пустой список = одноуровневый).
     pub fn replace_full(
         &mut self,
         id: MeshId,
@@ -236,6 +327,7 @@ impl MeshLibrary {
         morphs: Option<Arc<MorphTargets>>,
         bvh: Option<TriBvh>,
         surfaces: Vec<MeshSurface>,
+        lods: Vec<MeshLod>,
     ) -> bool {
         let Some(asset) = self.assets.get_mut(id.0 as usize) else { return false };
         let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
@@ -244,6 +336,7 @@ impl MeshLibrary {
         asset.morphs = morphs;
         asset.bvh = bvh;
         asset.surfaces = surfaces;
+        asset.lods = lods;
         asset.bounds_center = center;
         asset.bounds_radius = radius;
         asset.aabb_min = aabb_min;
@@ -273,6 +366,7 @@ impl MeshLibrary {
             asset.morphs = loaded.morphs;
             asset.bvh = loaded.bvh;
             asset.surfaces = loaded.surfaces;
+            asset.lods = loaded.lods;
         }
         id
     }
@@ -316,9 +410,19 @@ impl MeshLibrary {
         &self.asset(id).name
     }
 
-    /// Хэндл по имени сцены.
+    /// Хэндл по имени сцены (алиасы 49b смотрятся, если точного совпадения нет).
     pub fn id_of(&self, name: &str) -> Option<MeshId> {
-        self.assets.iter().position(|a| a.name == name).map(|i| MeshId(i as u32))
+        self.assets
+            .iter()
+            .position(|a| a.name == name)
+            .map(|i| MeshId(i as u32))
+            .or_else(|| self.aliases.get(name).copied())
+    }
+
+    /// Алиас имени (49b): `file:путь#base_LODk` → хэндл группового ассета
+    /// `file:путь#base`. Повторная регистрация перезаписывает.
+    pub fn add_alias(&mut self, alias: String, id: MeshId) {
+        self.aliases.insert(alias, id);
     }
 }
 
@@ -369,7 +473,46 @@ impl CpuMesh {
                 usage: BufferUsages::INDEX,
             }),
             skin_buffer: None,
+            lod_ranges: Vec::new(),
         }
+    }
+
+    /// Сборка GPU-меша с LOD-уровнями (49d): вершины и индексы уровней
+    /// конкатенируются, индексы уровня k ребейзятся на его вершинную базу —
+    /// дро не нуждается в baseVertex. Диапазоны уровней (абсолютный
+    /// first_index в объединённом буфере) — в `GpuMesh::lod_ranges`.
+    /// Edge-буфер (wireframe) — только уровень 0: отладочный пасс рисует
+    /// LOD0-слоты; диапазоны уровней в edge-пространстве не совпадают с
+    /// индексным.
+    pub fn build_with_lods(lod0: &CpuMesh, lods: &[MeshLod], device: &Device, label: &str) -> GpuMesh {
+        use wgpu::util::DeviceExt;
+        let mut vertices = Vec::with_capacity(
+            lod0.vertices.len() + lods.iter().map(|l| l.cpu.vertices.len()).sum::<usize>(),
+        );
+        let mut indices = Vec::with_capacity(
+            lod0.indices.len() + lods.iter().map(|l| l.cpu.indices.len()).sum::<usize>(),
+        );
+        vertices.extend_from_slice(&lod0.vertices);
+        indices.extend_from_slice(&lod0.indices);
+        let mut ranges = Vec::with_capacity(1 + lods.len());
+        ranges.push((0u32, lod0.indices.len() as u32));
+        for l in lods {
+            let base = vertices.len() as u32;
+            let first = indices.len() as u32;
+            indices.extend(l.cpu.indices.iter().map(|&i| i + base));
+            vertices.extend_from_slice(&l.cpu.vertices);
+            ranges.push((first, indices.len() as u32 - first));
+        }
+        let combined = CpuMesh { vertices, indices };
+        let mut gpu = combined.build(device, label);
+        // Edge-буфер — уровень 0: индексы рёбер из LOD0-диапазона.
+        gpu.edge_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(&format!("{label} edges")),
+            contents: bytemuck_view(&edge_indices(&lod0.indices)),
+            usage: BufferUsages::INDEX,
+        });
+        gpu.lod_ranges = ranges;
+        gpu
     }
 
     /// Скин-вариант: вторая vertex-запись (JOINTS u32x4 | WEIGHTS f32x4,
@@ -412,9 +555,23 @@ pub struct GpuMesh {
     /// Уникальные рёбра для wireframe (этап 34d): пары индексов, паддинг
     /// нулями до длины index_buffer — indirect-args ссылаются на
     /// треугольный indexCount, лишние пары (0,0) дают вырожденные линии.
+    /// У многоуровневых мешей (49d) — рёбра уровня 0 (wireframe рисует
+    /// LOD0-слоты; edge-пространство уровней не совпадает с индексным).
     pub edge_buffer: Buffer,
     /// Вторая vertex-запись со скин-данными (skinned-пайплайны, этап 13c).
     pub skin_buffer: Option<Buffer>,
+    /// Диапазоны LOD-уровней (49d): (абсолютный first_index, index_count)
+    /// в объединённом индексном буфере; пусто — один уровень.
+    pub lod_ranges: Vec<(u32, u32)>,
+}
+
+impl GpuMesh {
+    /// Число индексов уровня 0 (49d): у одноуровневых = index_count; у
+    /// многоуровневых — длина LOD0-диапазона (бакеты WHOLE_MESH, wireframe
+    /// и outline рисуют уровень 0, а не весь объединённый буфер).
+    pub fn lod0_index_count(&self) -> u32 {
+        self.lod_ranges.first().map(|r| r.1).unwrap_or(self.index_count)
+    }
 }
 
 /// Уникальные рёбра треугольного списка (пары индексов LineList, ключ
@@ -931,5 +1088,53 @@ mod tests {
             let len = (v[8] * v[8] + v[9] * v[9] + v[10] * v[10]).sqrt();
             assert!((len - 1.0).abs() < 1e-5, "фолбэк-тангент единичный");
         }
+    }
+
+    /// 49a: хелперы уровней ассета — lod_cpu/lod_surface_range с конвенцией
+    /// «пустой список поверхностей = одна поверхность на буфер уровня».
+    #[test]
+    fn asset_lod_helpers() {
+        let base = CpuMesh { vertices: vec![[0.0; 11]; 4], indices: vec![0, 1, 2, 2, 1, 3] };
+        let lod1 = CpuMesh { vertices: vec![[0.0; 11]; 3], indices: vec![0, 1, 2, 2, 1, 0] };
+        let lod2 = CpuMesh { vertices: vec![[0.0; 11]; 3], indices: vec![0, 1, 2] };
+        let mut asset = MeshAsset {
+            name: "тест".into(),
+            cpu: base,
+            bounds_center: [0.0; 3],
+            bounds_radius: 1.0,
+            aabb_min: [0.0; 3],
+            aabb_max: [0.0; 3],
+            skin: None,
+            morphs: None,
+            bvh: None,
+            surfaces: vec![MeshSurface { name: "а".into(), first_index: 0, index_count: 3 }],
+            lods: vec![
+                MeshLod {
+                    cpu: lod1,
+                    surfaces: vec![
+                        MeshSurface { name: "а".into(), first_index: 0, index_count: 3 },
+                        MeshSurface { name: "б".into(), first_index: 3, index_count: 3 },
+                    ],
+                },
+                MeshLod { cpu: lod2, surfaces: Vec::new() },
+            ],
+            generation: 0,
+        };
+        assert_eq!(asset.lod_count(), 3);
+        assert_eq!(asset.lod_cpu(0).unwrap().indices.len(), 6);
+        assert_eq!(asset.lod_cpu(1).unwrap().indices.len(), 6);
+        assert_eq!(asset.lod_cpu(2).unwrap().indices.len(), 3);
+        assert!(asset.lod_cpu(3).is_none(), "уровня 3 нет");
+        // Уровень 0: одна поверхность из списка.
+        assert_eq!(asset.lod_surface_range(0, 0), Some((0, 3)));
+        assert_eq!(asset.lod_surface_range(0, 1), None);
+        // Уровень 1: две поверхности, локальные диапазоны.
+        assert_eq!(asset.lod_surface_range(1, 0), Some((0, 3)));
+        assert_eq!(asset.lod_surface_range(1, 1), Some((3, 3)));
+        assert_eq!(asset.lod_surface_range(1, 2), None);
+        // Уровень 2: пустой список поверхностей = одна на весь буфер.
+        assert_eq!(asset.lod_surface_range(2, 0), Some((0, 3)));
+        assert_eq!(asset.lod_surface_range(2, 1), None);
+        let _ = &mut asset; // мутабельность не ломает хелперы
     }
 }

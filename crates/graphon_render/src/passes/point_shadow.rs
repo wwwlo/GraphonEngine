@@ -58,7 +58,7 @@ pub fn run(ctx: &mut FrameContext) {
         );
 
         pass.set_pipeline(&ctx.resources.shadow_point_pipeline);
-        let (geometry, list_offset) = ctx.resources.geometry(0);
+        let (geometry, list_offset) = ctx.resources.geometry(0, 0);
         pass.set_bind_group(1, geometry, &[list_offset]);
 
         let volume = cascade_count + face;

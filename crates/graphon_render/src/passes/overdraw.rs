@@ -52,7 +52,7 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     for m in 0..ctx.snapshot.meshes.len() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
-        let (geometry, list_offset) = ctx.resources.geometry(m);
+        let (geometry, _) = ctx.resources.geometry(m, 0);
         match &gpu.skin_buffer {
             Some(skin) => {
                 pass.set_pipeline(skinned_pipeline);
@@ -65,10 +65,14 @@ pub fn run(ctx: &mut FrameContext) {
             }
         }
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.set_bind_group(1, geometry, &[list_offset]);
-        pass.draw_indexed_indirect(
-            ctx.resources.cull_buffer(),
-            ctx.resources.indirect_args_offset(m, region),
-        );
+        // Слоты (меш, уровень) (49d) — те же списки, что у gbuffer/forward.
+        let lod_count = ctx.snapshot.meshes.asset(crate::mesh::MeshId(m as u32)).lod_count();
+        for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+            pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
+            pass.draw_indexed_indirect(
+                ctx.resources.cull_buffer(),
+                ctx.resources.indirect_args_offset(m, l, region),
+            );
+        }
     }
 }

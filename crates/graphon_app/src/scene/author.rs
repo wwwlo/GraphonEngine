@@ -41,6 +41,11 @@ impl SceneData {
                     o.name.clone(),
                     o.parent,
                     MeshInstance {
+                        // LOD (49b/49g): явный оверрайд сцены сильнее пина
+                        // из суффикса ссылки `#base_LODk`.
+                        lod_override: o
+                            .lod_override
+                            .or_else(|| crate::world::lod_pin_of_ref(&o.mesh)),
                         sg_params: o.material.sg_params.clone(),
                         material_params: o.material.params.clone(),
                         // Материал-ассет (43): в файле путь, uid ставит
@@ -400,8 +405,13 @@ impl SceneData {
                     color: vec3(d.color[0], d.color[1], d.color[2]),
                     alpha: d.alpha,
                     roughness: d.roughness,
+                    metal: 0.0,
+                    albedo_layer: 0,
+                    normal_layer: 0,
+                    mr_layer: 0,
+                    blend: graphon_render::snapshot::decal_blend::WET_STAIN,
                 };
-                DecalNode { id: d.id, parent: d.parent, local, snapshot }
+                DecalNode { id: d.id, parent: d.parent, local, snapshot, material: d.material.clone() }
             })
             .collect()
     }
@@ -484,6 +494,16 @@ impl SceneData {
             ] },
             // Туман и экспозиция (этап 24d): настройки сцены.
             fog_density: world.fog_density,
+            fog_volumes: world
+                .fog_volumes
+                .iter()
+                .map(|v| SceneFogVolume {
+                    center: v.center.to_array(),
+                    radius: v.radius,
+                    tint: v.tint.to_array(),
+                    density: v.density,
+                })
+                .collect(),
             exposure: world.exposure,
             // Пост-цепочка (SG7c): uid → rel-ключ → «assets/…» (форма
             // asset_key); SG16 — ключ может быть и рукописным .wgsl.
@@ -593,6 +613,7 @@ pub(crate) fn content_scene(
         instances: Vec::new(),
         physics: ScenePhysicsSettings::default(),
         fog_density: SceneFogSettings::default().density,
+        fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),
         post_params: BTreeMap::new(),
@@ -816,6 +837,10 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         },
         transparent: o.instance.transparent,
         cast_shadows: o.instance.cast_shadows,
+        // LOD (49g): фиксированный уровень — как есть; None не пишется.
+        // Пин ссылки `#base_LODk` нормализуется при сохранении: библиотека
+        // хранит base-ключ группы, поэтому уровень уходит сюда явно.
+        lod_override: o.instance.lod_override,
         script_params: o.script_params.clone(),
         physics: o.physics.map(body_to_physics),
         // 35b: живые назначения .geb сохраняются (uid → rel-путь) — раньше
@@ -890,6 +915,7 @@ pub(crate) fn author_decal(world: &World, i: usize) -> Option<SceneDecal> {
         color: trim_zero3([d.snapshot.color.x, d.snapshot.color.y, d.snapshot.color.z]),
         alpha: trim_zero(d.snapshot.alpha),
         roughness: trim_zero(d.snapshot.roughness),
+        material: d.material.clone(),
     })
 }
 

@@ -25,14 +25,23 @@ impl World {
             match load_file_mesh_full(mesh_ref) {
                 Ok((name, mut loaded)) => {
                     bake_env_morphs(&mut loaded);
-                    log::info!(
-                        "меш «{name}»: {} вершин, {} индексов{}{}",
-                        loaded.cpu.vertices.len(),
-                        loaded.cpu.indices.len(),
-                        if loaded.skin.is_some() { ", скин" } else { "" },
-                        if loaded.morphs.is_some() { ", морфы" } else { "" }
-                    );
-                    library.push_full(name, loaded);
+                    // Группа LOD (49b): ключ — base-ссылка; пушится один раз,
+                    // ссылки с суффиксами `_LODk` регистрируются алиасами.
+                    if library.id_of(&name).is_none() {
+                        log::info!(
+                            "меш «{name}»: {} вершин, {} индексов{}{}",
+                            loaded.cpu.vertices.len(),
+                            loaded.cpu.indices.len(),
+                            if loaded.skin.is_some() { ", скин" } else { "" },
+                            if loaded.morphs.is_some() { ", морфы" } else { "" }
+                        );
+                        library.push_full(name.clone(), loaded);
+                    }
+                    if name != mesh_ref {
+                        if let Some(id) = library.id_of(&name) {
+                            library.add_alias(mesh_ref.to_string(), id);
+                        }
+                    }
                 }
                 Err(e) => log::warn!("{e} — объект получит куб-заглушку"),
             }
@@ -226,28 +235,19 @@ impl World {
             fog_density: scene.fog_density,
             exposure: scene.exposure,
             post: PostSettingsSnapshot::default(),
-            // Аномальные объёмы на координатах одноимённых огней demo-сцены:
-            // цветное свечение в тумане + шахты огней внутри плотности.
-            fog_volumes: vec![
-                FogVolumeSnapshot {
-                    center: vec3(3.4, 0.6, 2.6),
-                    radius: 2.2,
-                    tint: vec3(0.05, 0.75, 0.62),
-                    density: 0.10,
-                },
-                FogVolumeSnapshot {
-                    center: vec3(-3.8, 0.6, 3.1),
-                    radius: 2.4,
-                    tint: vec3(0.75, 0.28, 0.06),
-                    density: 0.10,
-                },
-                FogVolumeSnapshot {
-                    center: vec3(0.2, 0.6, -4.4),
-                    radius: 2.2,
-                    tint: vec3(0.45, 0.12, 0.65),
-                    density: 0.10,
-                },
-            ],
+            // Локальные туманные объёмы — данные сцены (settings.fog_volumes
+            // в .ges). Рендер вмещает MAX_FOG_VOLUMES = 16 — лишние режем.
+            fog_volumes: scene
+                .fog_volumes
+                .iter()
+                .take(graphon_render::snapshot::MAX_FOG_VOLUMES)
+                .map(|v| FogVolumeSnapshot {
+                    center: vec3(v.center[0], v.center[1], v.center[2]),
+                    radius: v.radius,
+                    tint: vec3(v.tint[0], v.tint[1], v.tint[2]),
+                    density: v.density,
+                })
+                .collect(),
             play_physics: None,
             physics_accum: 0.0,
             play_input_state: crate::input::InputState::default(),
@@ -273,6 +273,8 @@ impl World {
             material_instance_paths: HashMap::new(),
             materials: HashMap::new(),
             material_paths: HashMap::new(),
+            decal_materials: HashMap::new(),
+            decal_material_paths: HashMap::new(),
             material_asset_cache: std::cell::RefCell::new(HashMap::new()),
             shader_functions: HashMap::new(),
             shader_function_paths: HashMap::new(),
@@ -319,6 +321,8 @@ impl World {
             shadow_debug: false,
             shadow_debug_level: 1.0,
             shadows_enabled: true,
+            lod_enabled: true,
+            lod_bias: 0.0,
             paused: false,
             taa_enabled: true,
             fog_enabled: true,
@@ -405,6 +409,17 @@ impl World {
                     sm.material_asset = uid;
                 }
             }
+        }
+        // Материалы декалей (50b): ссылки .gdm → слои пулов + флаги каналов;
+        // ошибка резолва — пятно без материала (прежний вид).
+        for i in 0..world.decals.len() {
+            let mut node = world.decals[i].clone();
+            if let Some(gesref) = node.material.clone() {
+                if let Err(e) = world.resolve_decal_material(&mut node.snapshot, &gesref) {
+                    log::warn!("декаль {}: материал «{}»: {e}", node.id, gesref.path);
+                }
+            }
+            world.decals[i] = node;
         }
         // Инстансы префабов (14b): спавн после основного контента.
         for inst in &scene.instances {

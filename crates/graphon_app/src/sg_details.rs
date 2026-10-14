@@ -13,6 +13,14 @@ use crate::world::World;
 /// Ширина колонки «Детали» (как Details в UE — слева, фиксированная).
 pub const DETAILS_WIDTH: f32 = 280.0;
 
+/// Режимы кастомного освещения (SG12) — пин custom_lighting выходной ноды.
+/// Коды едут в gbuffer2.b (×0.5), расшифровка — light.wgsl/gi_apply.wgsl.
+const SHADING_MODEL_CHOICES: &[(&str, f32)] = &[
+    ("Стандартный свет", 0.0),
+    ("Unlit — свет в графе", 1.0),
+    ("Unlit без GI", 2.0),
+];
+
 pub fn details_ui(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -235,6 +243,21 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
         }
     }
     ui.add_space(6.0);
+    // Пресет «Unlit» (аналог Unlit Shader Graph в Unity): заменяет ноды,
+    // рёбра и параметры текущего surface-графа. Как и смена класса, правка
+    // откатывается общим снимком YAML при сохранении.
+    if panel.kind == SgKind::Surface
+        && ui
+            .button("Пресет Unlit")
+            .on_hover_text(
+                "Заменить граф на unlit-пресет: текстура × Tint в emissive, \
+                 без света и GI. Текущие ноды будут потеряны",
+            )
+            .clicked()
+    {
+        panel.apply_unlit_preset();
+        *changed = true;
+    }
     ui.weak("Выделите ноду — здесь появятся её свойства.");
     ui.weak("Параметры графа — колонка «Параметры» (Blackboard) справа.");
 }
@@ -750,6 +773,13 @@ fn details_node_ui(
                             ui.weak(type_label(port.ty));
                             ui.weak("подключено");
                         } else if let Some(n) = node.as_deref_mut() {
+                            let enum_choices = if matches!(n.kind, SgNodeKind::SurfaceOutput)
+                                && port.name == "custom_lighting"
+                            {
+                                Some(SHADING_MODEL_CHOICES)
+                            } else {
+                                None
+                            };
                             pin_default_ui(
                                 ui,
                                 &mut n.defaults,
@@ -757,6 +787,7 @@ fn details_node_ui(
                                 port,
                                 node_id,
                                 changed,
+                                enum_choices,
                             );
                         }
                     });
@@ -885,6 +916,8 @@ impl Lit {
 /// поля, семантика («in.uv») — «✎» и текстовый буфер; «•» — переопределён,
 /// «⟳» возвращает статический дефолт портовой таблицы. `defaults` и `edit`
 /// — раздельные поля панели/ноды: вызов идёт под живым заимствованием ноды.
+/// `enum_choices` — перечислимый скаляр (shading model): дропдаун вместо
+/// числа — коды 0/1/2 суть контракт light-пасса (SG12), не величины.
 fn pin_default_ui(
     ui: &mut egui::Ui,
     defaults: &mut std::collections::BTreeMap<String, String>,
@@ -892,6 +925,7 @@ fn pin_default_ui(
     port: &SgPortVal,
     node_id: u64,
     changed: &mut bool,
+    enum_choices: Option<&'static [(&'static str, f32)]>,
 ) {
     ui.label(&port.name);
     ui.weak(type_label(port.ty));
@@ -920,10 +954,29 @@ fn pin_default_ui(
     } else {
         match (port.ty, parse_literal(&effective)) {
             (SgType::Scalar, Some(Lit::Scalar(v))) => {
-                let mut v = v;
-                if ui.add(egui::DragValue::new(&mut v).speed(0.05)).changed() {
-                    defaults.insert(port.name.to_string(), Lit::Scalar(v).to_wgsl());
-                    *changed = true;
+                if let Some(choices) = enum_choices {
+                    let selected = choices
+                        .iter()
+                        .position(|(_, code)| (*code - v).abs() < 0.25);
+                    egui::ComboBox::from_id_salt(("sg_details_enum", node_id, port.name.as_str()))
+                        .selected_text(
+                            selected.map(|i| choices[i].0).unwrap_or("выражение"),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (i, (label, code)) in choices.iter().enumerate() {
+                                if ui.selectable_label(selected == Some(i), *label).clicked() {
+                                    defaults
+                                        .insert(port.name.to_string(), Lit::Scalar(*code).to_wgsl());
+                                    *changed = true;
+                                }
+                            }
+                        });
+                } else {
+                    let mut v = v;
+                    if ui.add(egui::DragValue::new(&mut v).speed(0.05)).changed() {
+                        defaults.insert(port.name.to_string(), Lit::Scalar(v).to_wgsl());
+                        *changed = true;
+                    }
                 }
             }
             (SgType::Vec2, Some(Lit::Vec2(mut v))) => {

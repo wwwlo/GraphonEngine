@@ -44,6 +44,15 @@
 //!          u32 index_count) — непрерывные диапазоны индексов, один glTF-
 //!          примитив. Опционален: 0/1 поверхность — блок не пишется, читается
 //!          как одна поверхность на весь буфер (старые файлы).
+//!   LODS — таблица LOD-уровней 1..n (49a): u32 extra_count; × (u32
+//!          vertex_count, u32 index_count, u32 surface_count, × (str name,
+//!          u32 first_index, u32 index_count)). Геометрия уровня 0 — header
+//!          + VERT/NRM1/TANG/IDXC. Опционален: отсутствие — меш
+//!          одноуровневый (старые файлы).
+//!   LODV — вершины уровней 1..n подряд: [f32;11]×Σvertex_count — полная
+//!          интерливнутая раскладка рантайма (pos, normal, uv, tangent),
+//!          без квантования (уровни маленькие, LZ4 досжимает).
+//!   LODI — индексы уровней 1..n подряд: u32×Σindex_count.
 //! ```
 //! Писатель (16e) всегда квантует нормали, выбирает минимальную ширину
 //! индексов и запекает BVH; читатель понимает и legacy-раскладку (без
@@ -139,6 +148,18 @@ const BLOCK_MODS: u32 = fourcc(b"MODS");
 /// u32 index_count). Опциональный блок: до одной поверхности не пишется —
 /// старые файлы читаются как одноцелевые.
 const BLOCK_SURF: u32 = fourcc(b"SURF");
+/// LOD-таблица (49a): u32 extra_count; × (u32 vertex_count, u32
+/// index_count, u32 surface_count, × (str name, u32 first_index,
+/// u32 index_count)). Уровни 1..n; геометрия уровня 0 — header +
+/// VERT/NRM1/TANG/IDXC. Опциональный блок: отсутствие — меш одноуровневый.
+const BLOCK_LODS: u32 = fourcc(b"LODS");
+/// Вершины LOD-уровней 1..n подряд (49a): [f32;11]×Σvertex_count, полная
+/// интерливнутая раскладка рантайма без квантования. Опциональный блок —
+/// обязателен при наличии LODS.
+const BLOCK_LODV: u32 = fourcc(b"LODV");
+/// Индексы LOD-уровней 1..n подряд (49a): u32×Σindex_count. Опциональный
+/// блок — обязателен при наличии LODS.
+const BLOCK_LODI: u32 = fourcc(b"LODI");
 
 const ALGO_RAW: u8 = 0;
 const ALGO_LZ4: u8 = 1;
@@ -194,6 +215,23 @@ pub struct GemMesh {
     pub bvh: Option<TriBvh>,
     /// Поверхности (этап 41a), если есть блок SURF; пусто = одна поверхность.
     pub surfaces: Vec<crate::mesh::MeshSurface>,
+    /// LOD-уровни 1..n (49a), если есть блок LODS; уровень 0 — `cpu`.
+    pub lods: Vec<GemLodParts>,
+}
+
+/// Один LOD-уровень из блоков LODS/LODV/LODI (49a): геометрия уровня +
+/// его поверхности (диапазоны локальны относительно буфера уровня).
+#[derive(Debug)]
+pub struct GemLodParts {
+    pub vertices: Vec<[f32; 11]>,
+    pub indices: Vec<u32>,
+    pub surfaces: Vec<crate::mesh::MeshSurface>,
+}
+
+/// Исходник LOD-уровня для записи (49a): геометрия + поверхности уровня.
+pub struct GemLodSource<'a> {
+    pub cpu: &'a CpuMesh,
+    pub surfaces: &'a [crate::mesh::MeshSurface],
 }
 
 /// Октэдральное кодирование единичной нормали в SNORM16×2 (этап 16e):
@@ -401,6 +439,58 @@ fn surfaces_payload(surfaces: &[crate::mesh::MeshSurface]) -> Vec<u8> {
     w.out
 }
 
+/// Payload блока LODS (49a): u32 extra_count; × (u32 vertex_count,
+/// u32 index_count, u32 surface_count, × (str name, u32 first, u32 count)).
+fn lods_table_payload(entries: &[LodTableEntry]) -> Vec<u8> {
+    let mut w = BinWriter::new();
+    w.u32(entries.len() as u32);
+    for e in entries {
+        w.u32(e.vertex_count);
+        w.u32(e.index_count);
+        w.u32(e.surfaces.len() as u32);
+        for s in &e.surfaces {
+            w.str(&s.name);
+            w.u32(s.first_index);
+            w.u32(s.index_count);
+        }
+    }
+    w.out
+}
+
+struct LodTableEntry {
+    vertex_count: u32,
+    index_count: u32,
+    surfaces: Vec<crate::mesh::MeshSurface>,
+}
+
+/// Валидация LOD-уровня перед записью (49a): уровень непустой, поверхности
+/// подряд и в границах буфера уровня, индексы в границах вершин уровня.
+fn validate_lod_level(k: usize, src: &GemLodSource) -> Result<(), String> {
+    if src.cpu.vertices.is_empty() || src.cpu.indices.is_empty() {
+        return Err(format!("gem: LOD-уровень {k} пустой"));
+    }
+    if k + 1 > crate::mesh::MAX_MESH_LODS {
+        return Err(format!(
+            "gem: LOD-уровней больше капа {} (уровень {k})",
+            crate::mesh::MAX_MESH_LODS
+        ));
+    }
+    let vertex_count = u32::try_from(src.cpu.vertices.len())
+        .map_err(|_| format!("gem: LOD-уровень {k}: слишком много вершин"))?;
+    let index_count = u32::try_from(src.cpu.indices.len())
+        .map_err(|_| format!("gem: LOD-уровень {k}: слишком много индексов"))?;
+    validate_surfaces(src.surfaces, index_count)?;
+    if let Some(&max_idx) = src.cpu.indices.iter().max() {
+        if max_idx >= vertex_count {
+            return Err(format!(
+                "gem: LOD-уровень {k} — индекс {max_idx} вне {} вершин",
+                vertex_count
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Проверка поверхностей перед записью: диапазоны непустые, в границах
 /// индексного буфера, строго подряд без наложений (порядок примитивов).
 fn validate_surfaces(
@@ -431,15 +521,29 @@ fn validate_surfaces(
     Ok(())
 }
 
-/// Пишет `.gem` в байты. `skin = None` — статичный меш; `morphs` — морф-
-/// таргеты (этап 16g); `surfaces` — поверхности (41a), блок пишется только
-/// для двух и больше. Писатель всегда: квантует нормали (октэдр SNORM16),
-/// выбирает минимальную ширину индексов, запекает треугольный BVH —
-/// читатель понимает и эту раскладку, и legacy без флагов (16a).
+/// Пишет `.gem` в байты (без LOD-уровней — обёртка [`write_mesh_bytes_full`]).
 pub fn write_mesh_bytes(
     name: &str,
     cpu: &CpuMesh,
     surfaces: &[crate::mesh::MeshSurface],
+    skin: Option<&GemSkinSource>,
+    morphs: Option<&MorphTargets>,
+) -> Result<Vec<u8>, String> {
+    write_mesh_bytes_full(name, cpu, surfaces, &[], skin, morphs)
+}
+
+/// Пишет `.gem` в байты. `skin = None` — статичный меш; `morphs` — морф-
+/// таргеты (этап 16g); `surfaces` — поверхности (41a), блок пишется только
+/// для двух и больше; `lods` — LOD-уровни 1..n (49a), блоки LODS/LODV/LODI
+/// пишутся только для непустого списка. Писатель всегда: квантует нормали
+/// (октэдр SNORM16), выбирает минимальную ширину индексов, запекает
+/// треугольный BVH — читатель понимает и эту раскладку, и legacy без
+/// флагов (16a).
+pub fn write_mesh_bytes_full(
+    name: &str,
+    cpu: &CpuMesh,
+    surfaces: &[crate::mesh::MeshSurface],
+    lods: &[GemLodSource],
     skin: Option<&GemSkinSource>,
     morphs: Option<&MorphTargets>,
 ) -> Result<Vec<u8>, String> {
@@ -532,6 +636,28 @@ pub fn write_mesh_bytes(
     if !surfaces.is_empty() {
         blocks.push(prepare_block(BLOCK_SURF, &surfaces_payload(&surfaces)));
     }
+    // LODS/LODV/LODI (49a): уровни 1..n. Валидация каждого уровня — до
+    // сборки payloads, ошибки записи не оставляют битых файлов.
+    if !lods.is_empty() {
+        let mut entries = Vec::with_capacity(lods.len());
+        for (k, l) in lods.iter().enumerate() {
+            validate_lod_level(k + 1, l)?;
+            entries.push(LodTableEntry {
+                vertex_count: l.cpu.vertices.len() as u32,
+                index_count: l.cpu.indices.len() as u32,
+                surfaces: l.surfaces.to_vec(),
+            });
+        }
+        let mut lodv: Vec<[f32; 11]> = Vec::new();
+        let mut lodi: Vec<u32> = Vec::new();
+        for l in lods {
+            lodv.extend_from_slice(&l.cpu.vertices);
+            lodi.extend_from_slice(&l.cpu.indices);
+        }
+        blocks.push(prepare_block(BLOCK_LODS, &lods_table_payload(&entries)));
+        blocks.push(prepare_block(BLOCK_LODV, pod_bytes(&lodv)));
+        blocks.push(prepare_block(BLOCK_LODI, pod_bytes(&lodi)));
+    }
 
     let mut w = BinWriter::new();
     w.u32(GEM_MAGIC);
@@ -553,7 +679,7 @@ pub fn write_mesh_bytes(
     Ok(w.out)
 }
 
-/// Пишет `.gem` на диск.
+/// Пишет `.gem` на диск (без LOD-уровней — обёртка [`write_mesh_full`]).
 pub fn write_mesh(
     path: &Path,
     name: &str,
@@ -562,7 +688,20 @@ pub fn write_mesh(
     skin: Option<&GemSkinSource>,
     morphs: Option<&MorphTargets>,
 ) -> Result<(), String> {
-    let bytes = write_mesh_bytes(name, cpu, surfaces, skin, morphs)?;
+    write_mesh_full(path, name, cpu, surfaces, &[], skin, morphs)
+}
+
+/// Пишет `.gem` на диск с LOD-уровнями 1..n (49a).
+pub fn write_mesh_full(
+    path: &Path,
+    name: &str,
+    cpu: &CpuMesh,
+    surfaces: &[crate::mesh::MeshSurface],
+    lods: &[GemLodSource],
+    skin: Option<&GemSkinSource>,
+    morphs: Option<&MorphTargets>,
+) -> Result<(), String> {
+    let bytes = write_mesh_bytes_full(name, cpu, surfaces, lods, skin, morphs)?;
     std::fs::write(path, bytes)
         .map_err(|e| format!("gem: не удалось записать {}: {e}", path.display()))
 }
@@ -1119,6 +1258,20 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
         n => return Err(format!("gem: блоков SURF {n} — допустим один")),
     };
 
+    // --- LOD-уровни (49a): опциональный блок LODS + обязательные при нём
+    // LODV/LODI; без LODS — меш одноуровневый (старые файлы).
+    let lods = match table.iter().filter(|e| e.fourcc == BLOCK_LODS).count() {
+        0 => Vec::new(),
+        1 => {
+            let table_payload = block_bytes(data, unique_block(&table, BLOCK_LODS)?)?;
+            let entries = parse_lods_table(&table_payload)?;
+            let lodv = block_bytes(data, unique_block(&table, BLOCK_LODV)?)?;
+            let lodi = block_bytes(data, unique_block(&table, BLOCK_LODI)?)?;
+            build_lod_parts(&entries, &lodv, &lodi)?
+        }
+        n => return Err(format!("gem: блоков LODS {n} — допустим один")),
+    };
+
     Ok(GemMesh {
         name,
         cpu: CpuMesh { vertices, indices },
@@ -1126,7 +1279,119 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
         morphs,
         bvh,
         surfaces,
+        lods,
     })
+}
+
+/// Разбор блока LODS (49a): уровни непустые (кап MAX_MESH_LODS), поверхности
+/// каждого уровня непустые, подряд и в границах индексного буфера уровня.
+fn parse_lods_table(payload: &[u8]) -> Result<Vec<LodTableEntry>, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    if count == 0 {
+        return Err("gem: блок LODS без уровней".to_string());
+    }
+    if count as usize + 1 > crate::mesh::MAX_MESH_LODS {
+        return Err(format!(
+            "gem: LOD-уровней {} — больше капа {}",
+            count + 1,
+            crate::mesh::MAX_MESH_LODS
+        ));
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let vertex_count = r.u32()?;
+        let index_count = r.u32()?;
+        if vertex_count == 0 || index_count == 0 {
+            return Err("gem: LOD-уровень пустой".to_string());
+        }
+        let surface_count = r.u32()?;
+        if surface_count > MAX_BLOCKS {
+            return Err(format!(
+                "gem: поверхностей LOD-уровня {surface_count} — слишком много"
+            ));
+        }
+        let mut surfaces = Vec::with_capacity(surface_count as usize);
+        let mut cursor = 0u32;
+        for i in 0..surface_count {
+            let name = r.str()?;
+            let first = r.u32()?;
+            let len = r.u32()?;
+            if len == 0 {
+                return Err(format!("gem: поверхность {i} LOD-уровня «{name}» пустая"));
+            }
+            if first != cursor {
+                return Err(format!(
+                    "gem: поверхность {i} LOD-уровня начинается с {first}, а ожидался {cursor} (диапазоны должны идти подряд)"
+                ));
+            }
+            cursor = cursor
+                .checked_add(len)
+                .ok_or_else(|| "gem: переполнение диапазонов поверхностей LOD-уровня".to_string())?;
+            if cursor > index_count {
+                return Err(format!(
+                    "gem: поверхность {i} LOD-уровня «{name}» вылезает за индексный буфер уровня ({cursor}/{index_count})"
+                ));
+            }
+            surfaces.push(crate::mesh::MeshSurface { name, first_index: first, index_count: len });
+        }
+        out.push(LodTableEntry { vertex_count, index_count, surfaces });
+    }
+    Ok(out)
+}
+
+/// Разрезает payload'ы LODV/LODI на уровни по таблице (49a): смещения
+/// накапливаются, размеры блоков сверяются с суммой таблицы, индексы
+/// уровня — в границах вершин своего уровня.
+fn build_lod_parts(
+    entries: &[LodTableEntry],
+    lodv: &[u8],
+    lodi: &[u8],
+) -> Result<Vec<GemLodParts>, String> {
+    const VERT_STRIDE: usize = std::mem::size_of::<[f32; 11]>();
+    let total_vertices: u64 = entries.iter().map(|e| e.vertex_count as u64).sum();
+    let total_indices: u64 = entries.iter().map(|e| e.index_count as u64).sum();
+    expect_len(BLOCK_LODV, lodv.len(), total_vertices * VERT_STRIDE as u64)?;
+    expect_len(BLOCK_LODI, lodi.len(), total_indices * 4)?;
+    let read_f32 = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
+    let mut out = Vec::with_capacity(entries.len());
+    let (mut v_cursor, mut i_cursor) = (0usize, 0usize);
+    for (k, e) in entries.iter().enumerate() {
+        let v_end = v_cursor + e.vertex_count as usize;
+        let i_end = i_cursor + e.index_count as usize;
+        let mut vertices = Vec::with_capacity(e.vertex_count as usize);
+        for chunk in lodv[v_cursor * VERT_STRIDE..v_end * VERT_STRIDE].chunks_exact(VERT_STRIDE) {
+            vertices.push([
+                read_f32(&chunk[0..4]),
+                read_f32(&chunk[4..8]),
+                read_f32(&chunk[8..12]),
+                read_f32(&chunk[12..16]),
+                read_f32(&chunk[16..20]),
+                read_f32(&chunk[20..24]),
+                read_f32(&chunk[24..28]),
+                read_f32(&chunk[28..32]),
+                read_f32(&chunk[32..36]),
+                read_f32(&chunk[36..40]),
+                read_f32(&chunk[40..44]),
+            ]);
+        }
+        let indices: Vec<u32> = lodi[i_cursor * 4..i_end * 4]
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        if let Some(&max_idx) = indices.iter().max() {
+            if max_idx >= e.vertex_count {
+                return Err(format!(
+                    "gem: LOD-уровень {k} — индекс {max_idx} вне {} вершин",
+                    e.vertex_count
+                ));
+            }
+        }
+        out.push(GemLodParts { vertices, indices, surfaces: e.surfaces.clone() });
+        v_cursor = v_end;
+        i_cursor = i_end;
+    }
+    Ok(out)
 }
 
 /// Разбор блока SURF: диапазоны непустые, в границах буфера, строго подряд.
@@ -1765,6 +2030,7 @@ mod tests {
         assert!(read.skin.is_none());
         assert!(read.morphs.is_none());
         assert!(read.bvh.is_some(), "писатель запекает BVH");
+        assert!(read.lods.is_empty(), "файл без LODS — одноуровневый (49a)");
         assert_vertices_round_trip(&read.cpu.vertices, &cpu.vertices);
         assert_indices_bit_exact(&read.cpu.indices, &cpu.indices);
         // Рейкаст по прочитанному BVH бьёт в грань куба (как в tri_bvh).
@@ -1839,6 +2105,63 @@ mod tests {
             index_count: 0,
         }];
         assert!(write_mesh_bytes("m", &cpu, &empty, None, None).is_err(), "пустая поверхность");
+    }
+
+    /// 49a: LOD-уровни 1..n проходят .gem бит-в-бит (LODV — полная
+    /// интерливнутая раскладка без квантования), поверхности уровней —
+    /// поимённо и по диапазонам; уровень 0 не задет.
+    #[test]
+    fn lods_round_trip() {
+        let cpu = test_mesh();
+        let lod1_cpu = plane();
+        let n = lod1_cpu.indices.len() as u32;
+        assert_eq!(n % 2, 0, "индексы плоскости кратны двум треугольникам");
+        let lod_surfaces = vec![
+            crate::mesh::MeshSurface { name: "а".into(), first_index: 0, index_count: n / 2 },
+            crate::mesh::MeshSurface { name: "б".into(), first_index: n / 2, index_count: n / 2 },
+        ];
+        let lods = [GemLodSource { cpu: &lod1_cpu, surfaces: &lod_surfaces }];
+        let bytes = write_mesh_bytes_full("тест-lod", &cpu, &[], &lods, None, None).unwrap();
+        let read = read_mesh_bytes(&bytes).unwrap();
+        assert_eq!(read.lods.len(), 1, "один дополнительный уровень");
+        let l = &read.lods[0];
+        assert_indices_bit_exact(&l.indices, &lod1_cpu.indices);
+        assert_vertices_round_trip(&l.vertices, &lod1_cpu.vertices);
+        assert_eq!(l.surfaces, lod_surfaces, "поверхности уровня");
+        assert_vertices_round_trip(&read.cpu.vertices, &cpu.vertices);
+        assert_indices_bit_exact(&read.cpu.indices, &cpu.indices);
+    }
+
+    /// 49a: валидация LOD-уровней на записи: пустой уровень, число уровней
+    /// сверх капа, индекс вне вершин уровня — Err, а не битый файл.
+    #[test]
+    fn lods_are_validated_on_write() {
+        let cpu = test_mesh();
+        let p = plane();
+        let empty = CpuMesh { vertices: Vec::new(), indices: Vec::new() };
+        let bad = [GemLodSource { cpu: &empty, surfaces: &[] }];
+        assert!(write_mesh_bytes_full("m", &cpu, &[], &bad, None, None).is_err(), "пустой уровень");
+
+        let ok = [GemLodSource { cpu: &p, surfaces: &[] }];
+        assert!(write_mesh_bytes_full("m", &cpu, &[], &ok, None, None).is_ok(), "один уровень валиден");
+        let too_many: Vec<GemLodSource> = (0..crate::mesh::MAX_MESH_LODS)
+            .map(|_| GemLodSource { cpu: &p, surfaces: &[] })
+            .collect();
+        assert!(
+            write_mesh_bytes_full("m", &cpu, &[], &too_many, None, None).is_err(),
+            "уровней больше капа {}",
+            crate::mesh::MAX_MESH_LODS
+        );
+
+        let bad_idx = CpuMesh {
+            vertices: p.vertices.clone(),
+            indices: vec![u32::MAX - 1, 1, 2],
+        };
+        let bad2 = [GemLodSource { cpu: &bad_idx, surfaces: &[] }];
+        assert!(
+            write_mesh_bytes_full("m", &cpu, &[], &bad2, None, None).is_err(),
+            "индекс вне вершин уровня"
+        );
     }
 
     #[test]

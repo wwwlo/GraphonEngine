@@ -47,7 +47,9 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     for m in 0..ctx.snapshot.meshes.len() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
-        let (geometry, list_offset) = ctx.resources.geometry(m);
+        // Wireframe — уровень 0 (49d): edge-буфер содержит рёбра LOD0,
+        // edge-пространство остальных уровней не совпадает с индексным.
+        let (geometry, list_offset) = ctx.resources.geometry(m, 0);
         match &gpu.skin_buffer {
             Some(skin) => {
                 pass.set_pipeline(&ctx.resources.debug_wireframe_skinned_pipeline);
@@ -63,7 +65,7 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_bind_group(1, geometry, &[list_offset]);
         pass.draw_indexed_indirect(
             ctx.resources.cull_buffer(),
-            ctx.resources.indirect_args_offset(m, crate::resources::CullRegion::Opaque),
+            ctx.resources.indirect_args_offset(m, 0, crate::resources::CullRegion::Opaque),
         );
     }
 
@@ -71,7 +73,7 @@ pub fn run(ctx: &mut FrameContext) {
     // дефолтная geometry-группа (лейаут wireframe-пайплайна — дефолтный).
     for gd in ctx.resources.graph_draws() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
-        let (geometry, _) = ctx.resources.geometry(gd.mesh as usize);
+        let (geometry, _) = ctx.resources.geometry(0, 0);
         match &gpu.skin_buffer {
             Some(skin) => {
                 pass.set_pipeline(&ctx.resources.debug_wireframe_skinned_pipeline);
@@ -85,6 +87,6 @@ pub fn run(ctx: &mut FrameContext) {
         }
         pass.set_index_buffer(gpu.edge_buffer.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_bind_group(1, geometry, &[gd.byte_offset]);
-        pass.draw_indexed(0..gpu.index_count, 0, 0..gd.count);
+        pass.draw_indexed(0..gpu.lod0_index_count(), 0, 0..gd.count);
     }
 }

@@ -157,6 +157,108 @@ impl GraphonMaterial {
     }
 }
 
+pub const GDM_VERSION: u32 = 1;
+
+/// Материал декали (.gdm, этап 50b): текстуры из пулов кадра + параметры
+/// каналов. Не участвует в шейдер-графах — декаль рисует фиксированный
+/// shaders/decal.wgsl. Флаги blend_* соответствуют битам
+/// graphon_render::snapshot::decal_blend.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DecalMaterial {
+    pub version: u32,
+    #[serde(default)]
+    pub name: String,
+    /// Альбедо с альфа-маской (sRGB-пул); None — цветное пятно с радиальным
+    /// фейдом.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub albedo: Option<GesRef>,
+    /// Normal-карта (тангент-пространство бокса декали) — data-пул.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<GesRef>,
+    /// MR-карта: G — множитель шероховатости, B — металличность — data-пул.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mr: Option<GesRef>,
+    /// Tint альбедо (множится на цвет декали).
+    #[serde(default = "default_white3", skip_serializing_if = "is_white3")]
+    pub tint: [f32; 3],
+    /// Базовая непрозрачность (множится на «Плотность» декали).
+    #[serde(default = "default_one", skip_serializing_if = "is_one")]
+    pub alpha: f32,
+    /// Базовая шероховатость (множится на G-канал MR-карты).
+    #[serde(default = "default_half", skip_serializing_if = "is_half")]
+    pub roughness: f32,
+    /// Металличность без MR-карты.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub metal: f32,
+    /// Блендить альбедо (RGB GBuffer0).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub blend_albedo: bool,
+    /// Блендить нормали (без normal-карты — «мокрое пятно»).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub blend_normal: bool,
+    /// Блендить шероховатость.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub blend_roughness: bool,
+    /// Блендить металличность (по умолчанию выключен: металл 0 —
+    /// «не трогать», включение — осознанное действие).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blend_metal: bool,
+}
+
+fn default_half() -> f32 {
+    0.5
+}
+
+fn is_half(v: &f32) -> bool {
+    *v == 0.5
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+impl Default for DecalMaterial {
+    fn default() -> Self {
+        Self {
+            version: GDM_VERSION,
+            name: String::new(),
+            albedo: None,
+            normal: None,
+            mr: None,
+            tint: [1.0; 3],
+            alpha: 1.0,
+            roughness: 0.5,
+            metal: 0.0,
+            blend_albedo: true,
+            blend_normal: true,
+            blend_roughness: true,
+            blend_metal: false,
+        }
+    }
+}
+
+impl DecalMaterial {
+    pub fn new(name: &str) -> Self {
+        DecalMaterial {
+            version: GDM_VERSION,
+            name: name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    pub fn to_gdm_string(&self) -> Result<String, serde_yaml_ng::Error> {
+        serde_yaml_ng::to_string(self)
+    }
+
+    pub fn from_gdm_str(s: &str) -> Result<Self, serde_yaml_ng::Error> {
+        serde_yaml_ng::from_str(s)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +311,40 @@ mod tests {
         assert!(!plain.contains("shader:") && !plain.contains("albedo:"));
         let plain_back = GraphonMaterial::from_gmat_str(&plain).unwrap();
         assert_eq!(plain_back, GraphonMaterial::new("пустой"));
+    }
+
+    /// .gdm (50b): round-trip, дефолты не пишутся, флаги каналов едут.
+    #[test]
+    fn gdm_round_trip_is_canonical() {
+        let mut mat = DecalMaterial::new("Кровь");
+        mat.albedo = Some(GesRef {
+            uid: 0,
+            path: "textures/decal_blood.png".into(),
+        });
+        mat.normal = Some(GesRef {
+            uid: 0,
+            path: "textures/decal_blood_n.png".into(),
+        });
+        mat.tint = [0.7, 0.05, 0.05];
+        mat.alpha = 0.9;
+        mat.roughness = 0.35;
+        mat.blend_normal = false;
+
+        let text = mat.to_gdm_string().unwrap();
+        assert!(text.contains("decal_blood.png") && text.contains("tint:"));
+        assert!(!text.contains("mr:"), "пустой MR не пишется");
+        assert!(!text.contains("metal"), "дефолтный металл не пишется");
+        assert!(!text.contains("blend_metal"), "дефолтный флаг не пишется");
+        assert!(!text.contains("blend_albedo"), "дефолтный true не пишется");
+        assert!(text.contains("blend_normal: false"));
+        let back = DecalMaterial::from_gdm_str(&text).unwrap();
+        assert_eq!(back, mat);
+        assert_eq!(back.to_gdm_string().unwrap(), text, "байт-стабильность");
+
+        // Голый .gdm — только версия/имя, все флаги по дефолту.
+        let plain = DecalMaterial::new("пустой").to_gdm_string().unwrap();
+        let plain_back = DecalMaterial::from_gdm_str(&plain).unwrap();
+        assert_eq!(plain_back, DecalMaterial::new("пустой"));
+        assert!(plain_back.blend_albedo && plain_back.blend_roughness);
     }
 }

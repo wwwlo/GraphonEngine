@@ -225,6 +225,27 @@ nodes:
     kind: decal
     transform: { pos: [6.0, 0.03, -6.0] }
     decal: { diameter: 2.8, color: [0.1, 0.08, 0.08], alpha: 0.9, roughness: 0.9 }
+  # Материал декали .gdm (50b): листва с альфа-маской + UV-сетка.
+  - id: 15
+    name: "Декаль листва"
+    kind: decal
+    transform: { pos: [-1.5, 0.03, 3.5] }
+    decal:
+      diameter: 2.5
+      color: [1, 1, 1]
+      alpha: 1.0
+      roughness: 0.5
+      material: { path: "decals/leaves_stain.gdm" }
+  - id: 16
+    name: "Декаль UV"
+    kind: decal
+    transform: { pos: [4.5, 0.03, 4.5] }
+    decal:
+      diameter: 2.0
+      color: [1, 1, 1]
+      alpha: 1.0
+      roughness: 0.5
+      material: { path: "decals/uv_check.gdm" }
   # Аудио: ping на движущемся кубе (attach), hum свободный, ping за стеной.
   - id: 20
     name: "Радар-кузнечик"

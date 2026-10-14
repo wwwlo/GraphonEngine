@@ -491,6 +491,7 @@ impl SceneData {
                     color: d.color,
                     alpha: d.alpha,
                     roughness: d.roughness,
+                    material: d.material.clone(),
                 });
                 let mut node = Some(node);
                 if let Some(pid) = d.parent {
@@ -632,6 +633,7 @@ impl SceneData {
                         (k.strip_prefix("assets/").unwrap_or(k).to_string(), v.clone())
                     })
                     .collect(),
+                fog_volumes: self.fog_volumes.clone(),
             },
             nodes,
         }
@@ -669,6 +671,7 @@ impl SceneData {
             instances: Vec::new(),
             physics: doc.settings.physics,
             fog_density: doc.settings.fog.density,
+            fog_volumes: doc.settings.fog_volumes,
             exposure: doc.settings.exposure,
             // uid-фолбэки пост-графов — тоже в сводку загрузки (заполнение
             // после литерала: out.warnings ещё не существует).
@@ -796,6 +799,7 @@ pub(crate) fn tree_node(
                             params: s.params.clone(),
                         })
                         .collect(),
+                    lod_override: o.lod_override,
                 }),
                 light: None,
                 decal: None,
@@ -1009,6 +1013,7 @@ pub(crate) fn walk_nodes(
                         .collect(),
                     transparent: mesh.transparent,
                     cast_shadows: mesh.cast_shadows,
+                    lod_override: mesh.lod_override,
                     physics: n.physics,
                     script_params: n.script_params.clone(),
                     behavior_graph: n
@@ -1078,6 +1083,7 @@ pub(crate) fn walk_nodes(
                     color: d.color,
                     alpha: d.alpha,
                     roughness: d.roughness,
+                    material: d.material.clone(),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
             }
@@ -1203,6 +1209,11 @@ pub(crate) fn as_f32(v: &Value) -> Option<f32> {
     v.as_f64().map(|x| x as f32)
 }
 
+/// Целое u8 (49g): уровень LOD-оверврайда.
+fn as_u8(v: &Value) -> Option<u8> {
+    v.as_i64().and_then(|x| u8::try_from(x).ok())
+}
+
 pub(crate) fn as_f3(v: &Value) -> Option<[f32; 3]> {
     let s = v.as_sequence()?;
     if s.len() != 3 {
@@ -1260,6 +1271,14 @@ impl SceneData {
                 },
                 "transparent" => if let Some(v) = value.as_bool() { o.transparent = v },
                 "cast_shadows" => if let Some(v) = value.as_bool() { o.cast_shadows = v },
+                // LOD (49g): 0..3 фиксация, Null — сброс оверрайда
+                // (пин из суффикса ссылки, иначе авто).
+                "mesh.lod_override" => {
+                    o.lod_override = match value {
+                        Value::Null => None,
+                        v => as_u8(v),
+                    };
+                }
                 "enabled" => if let Some(v) = value.as_bool() { o.enabled = v },
                 "material.albedo" => if let Some(v) = as_f3(value) { o.material.albedo = v },
                 "material.roughness" => if let Some(v) = as_f32(value) { o.material.roughness = v },
@@ -1459,6 +1478,7 @@ impl SceneData {
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
+            fog_volumes: Vec::new(),
             exposure: 1.0,
             post_graphs: Vec::new(),
             post_params: BTreeMap::new(),

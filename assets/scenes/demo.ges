@@ -40,6 +40,37 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
+  fog_volumes:
+  - center:
+    - 3.4
+    - 0.6
+    - 2.6
+    radius: 2.2
+    tint:
+    - 0.05
+    - 0.75
+    - 0.62
+    density: 0.1
+  - center:
+    - -3.8
+    - 0.6
+    - 3.1
+    radius: 2.4
+    tint:
+    - 0.75
+    - 0.28
+    - 0.06
+    density: 0.1
+  - center:
+    - 0.2
+    - 0.6
+    - -4.4
+    radius: 2.2
+    tint:
+    - 0.45
+    - 0.12
+    - 0.65
+    density: 0.1
 nodes:
 - id: 1
   name: Пол
@@ -485,6 +516,24 @@ nodes:
     - 0.55
     alpha: 0.8
     roughness: 0.4
+- id: 26
+  name: Декаль 26
+  kind: decal
+  transform:
+    pos:
+    - -2.6
+    - 0.03
+    - -2.4
+  decal:
+    diameter: 3.0
+    color:
+    - 1.0
+    - 1.0
+    - 1.0
+    alpha: 1.0
+    roughness: 0.5
+    material:
+      path: decals/leaves_stain.gdm
 - id: 24
   name: Гул запада
   kind: audio

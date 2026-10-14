@@ -41,7 +41,7 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     // Группа геометрии без динамического offset: шейдер читает instances
     // напрямую по instance_index, cull-биндинг (g1b1) не используется.
-    let (geometry, _) = ctx.resources.geometry(0);
+    let (geometry, _) = ctx.resources.geometry(0, 0);
     pass.set_bind_group(1, geometry, &[0]);
 
     // Группировка выделения по мешу: (меш → индексы инстансов) — бинд и
@@ -67,7 +67,10 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
         pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         for (first, last) in runs {
-            pass.draw_indexed(0..gpu.index_count, 0, first..last);
+            // Уровень 0 (49d): контур выделения по полной геометрии LOD0;
+            // уровень выбранного инстанса контуру недоступен (выбор в
+            // build_instance_record, в снапшот не пишется).
+            pass.draw_indexed(0..gpu.lod0_index_count(), 0, first..last);
         }
     }
 }

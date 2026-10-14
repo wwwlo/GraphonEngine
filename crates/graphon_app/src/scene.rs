@@ -80,6 +80,7 @@ impl SceneData {
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
+            fog_volumes: Vec::new(),
             exposure: 1.0,
             post_graphs: Vec::new(),
             post_params: BTreeMap::new(),
@@ -220,6 +221,7 @@ impl SceneData {
                 material: material.clone(),
                 transparent,
                 cast_shadows: true,
+                lod_override: None,
                 physics: None,
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
@@ -302,10 +304,22 @@ impl SceneData {
                 ground_gain: 0.08,
             },
             decals: vec![
-                // Аномальные пятна на земле: бирюзовая, ржавая, лиловая.
-                SceneDecal { id: 20, parent: None, center: [3.4, 0.03, 2.6], rot: [0.0; 3], diameter: 3.2, color: [0.05, 0.65, 0.55], alpha: 0.85, roughness: 0.15 },
-                SceneDecal { id: 21, parent: None, center: [-3.8, 0.03, 3.1], rot: [0.0; 3], diameter: 4.0, color: [0.60, 0.22, 0.05], alpha: 0.9, roughness: 0.85 },
-                SceneDecal { id: 22, parent: None, center: [0.2, 0.03, -4.4], rot: [0.0; 3], diameter: 3.6, color: [0.38, 0.10, 0.55], alpha: 0.8, roughness: 0.40 },
+                // Аномальные пятна на земле: бирюзовая, ржавая, лиловая +
+                // листва с материалом .gdm (50b: альфа-маска альбедо).
+                SceneDecal { id: 20, parent: None, center: [3.4, 0.03, 2.6], rot: [0.0; 3], diameter: 3.2, color: [0.05, 0.65, 0.55], alpha: 0.85, roughness: 0.15, material: None },
+                SceneDecal { id: 21, parent: None, center: [-3.8, 0.03, 3.1], rot: [0.0; 3], diameter: 4.0, color: [0.60, 0.22, 0.05], alpha: 0.9, roughness: 0.85, material: None },
+                SceneDecal { id: 22, parent: None, center: [0.2, 0.03, -4.4], rot: [0.0; 3], diameter: 3.6, color: [0.38, 0.10, 0.55], alpha: 0.8, roughness: 0.40, material: None },
+                SceneDecal {
+                    id: 26,
+                    parent: None,
+                    center: [-2.6, 0.03, -2.4],
+                    rot: [0.0; 3],
+                    diameter: 3.0,
+                    color: [1.0, 1.0, 1.0],
+                    alpha: 1.0,
+                    roughness: 0.5,
+                    material: Some(GesRef { uid: 0, path: "decals/leaves_stain.gdm".into() }),
+                },
             ],
             // Звук демо-сцены (этап 11b): «радар» прыгуна слышен как источник
             // 3D (бегает с кубом), гул — стационарный на западе. Оба буфера —
@@ -391,6 +405,28 @@ impl SceneData {
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
+            // Аномальные объёмы на координатах одноимённых огней демо-сцены:
+            // цветное свечение в тумане + шахты огней внутри плотности.
+            fog_volumes: vec![
+                SceneFogVolume {
+                    center: [3.4, 0.6, 2.6],
+                    radius: 2.2,
+                    tint: [0.05, 0.75, 0.62],
+                    density: 0.10,
+                },
+                SceneFogVolume {
+                    center: [-3.8, 0.6, 3.1],
+                    radius: 2.4,
+                    tint: [0.75, 0.28, 0.06],
+                    density: 0.10,
+                },
+                SceneFogVolume {
+                    center: [0.2, 0.6, -4.4],
+                    radius: 2.2,
+                    tint: [0.45, 0.12, 0.65],
+                    density: 0.10,
+                },
+            ],
             exposure: 1.0,
             post_graphs: Vec::new(),
             post_params: BTreeMap::new(),
@@ -511,6 +547,22 @@ mod tests {
         );
     }
 
+    /// 49g: LOD-оверврайд в .ges — round-trip; не заданный не пишется.
+    #[test]
+    fn lod_override_round_trip_and_skip() {
+        let mut scene = scene_with_camera();
+        scene.objects[0].lod_override = Some(2);
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("lod_override: 2"), "ключ записан: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].lod_override, Some(2), "доехал и обратно");
+        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+
+        // Не заданный — ключа нет.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("lod_override"), "None не пишется: {plain}");
+    }
+
     /// 43: ссылка на материал-ассет в .ges — round-trip бит-в-бит (ключ —
     /// «assets/…», как у texture/shader); у объектов без материала
     /// вложенного ключа material в файле нет.
@@ -563,6 +615,7 @@ mod tests {
             color: [0.2, 0.2, 0.25],
             alpha: 0.8,
             roughness: 0.6,
+            material: None,
         });
         s.audio.push(SceneAudioEmitter {
             id: 500,
@@ -800,6 +853,7 @@ mod tests {
             material: SceneMaterial::default(),
             transparent: false,
             cast_shadows: true,
+            lod_override: None,
             physics: None,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
@@ -845,6 +899,7 @@ mod tests {
             material: SceneMaterial::default(),
             transparent: false,
             cast_shadows: false,
+            lod_override: None,
             physics: None,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
@@ -1552,6 +1607,7 @@ nodes:
         let mut scene = SceneData::demo();
         scene.objects = (0..=MAX_INSTANCES)
             .map(|i| SceneObject {
+                lod_override: None,
                 id: 1000 + i as u64,
                 name: format!("Камень {i}"),
                 mesh: "cube".to_string(),
@@ -1620,6 +1676,7 @@ nodes:
                 color: [1.0; 3],
                 alpha: 1.0,
                 roughness: 0.5,
+                material: None,
             })
             .collect();
         assert!(scene.validate().is_err(), "перебор декалей ловится");
@@ -1974,6 +2031,7 @@ nodes:
         let mut template = crate::scene::content_scene(
             "с частицами".into(),
             vec![crate::scene::SceneObject {
+                lod_override: None,
                 id: 1,
                 name: "Столб".into(),
                 mesh: "cube".into(),

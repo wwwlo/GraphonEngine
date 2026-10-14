@@ -3228,6 +3228,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -3657,6 +3658,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -3684,6 +3686,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -4272,6 +4275,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -4591,6 +4595,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -4813,6 +4818,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -4842,6 +4848,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -4922,6 +4929,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -5382,6 +5390,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -5438,6 +5447,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -5500,6 +5510,7 @@ mod tests {
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {
+                lod_override: None,
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
@@ -5523,10 +5534,14 @@ mod tests {
         // 0.12 сидит в длине — сравниваем направление).
         let axis = d.snapshot.model.y_axis.truncate().normalize_or_zero();
         assert!(axis.y > 0.99, "декаль смотрит по нормали: {axis:?}");
-        // Лимит: расстрелять 100 раз — не больше 64.
-        for i in 0..100 {
+        // Лимит: расстрелять 300 раз — не больше капа рендера (50a, 256).
+        for i in 0..300 {
             world.spawn_hit_decal(glam::vec3(i as f32 * 0.1, 0.5, 0.0), glam::Vec3::Y);
         }
-        assert_eq!(world.decals.len(), 64, "старые декали вытесняются");
+        assert_eq!(
+            world.decals.len(),
+            graphon_render::snapshot::MAX_DECALS,
+            "старые декали вытесняются"
+        );
     }
 }

@@ -114,6 +114,21 @@ fn main() {
             input.move_forward = 0.5;
             world.play_update(&input, 1.0 / 60.0);
         }
+        // GRAPHON_EYE=x,y,z (+ GRAPHON_LOOK=x,y,z, дефолт 0,0,0) —
+        // произвольная камера для диагностических ракурсов.
+        if let Ok(eye) = std::env::var("GRAPHON_EYE") {
+            let parse = |s: &str| -> Option<[f32; 3]> {
+                let mut it = s.split(',').filter_map(|v| v.trim().parse::<f32>().ok());
+                Some([it.next()?, it.next()?, it.next()?])
+            };
+            let look = std::env::var("GRAPHON_LOOK").unwrap_or_else(|_| "0,0,0".into());
+            match (parse(&eye), parse(&look)) {
+                (Some(p), Some(t)) => {
+                    world.set_free_camera(p.into(), t.into());
+                }
+                _ => log::warn!("GRAPHON_EYE/GRAPHON_LOOK: ожидался формат x,y,z"),
+            }
+        }
         // GRAPHON_SETTLE=N — N дополнительных тиков мира перед накоплением:
         // камера от времени отвязана (set_demo_time), а огни/прыгун — нет.
         // Так эталон «сошедшийся кадр финального состояния свипа» снимается
@@ -141,6 +156,16 @@ fn main() {
         // Диагностический режим: GRAPHON_TAA=0 — отключить TAA (A/B-сравнение).
         if std::env::var("GRAPHON_TAA").as_deref() == Ok("0") {
             world.taa_enabled = false;
+        }
+        // Диагностика LOD (49c): GRAPHON_LOD=0 — выключить выбор уровня;
+        // GRAPHON_LOD_BIAS=N — смещение порогов (отрицательное — грубее).
+        if std::env::var("GRAPHON_LOD").as_deref() == Ok("0") {
+            world.lod_enabled = false;
+        }
+        if let Ok(b) = std::env::var("GRAPHON_LOD_BIAS") {
+            if let Ok(b) = b.parse::<f32>() {
+                world.lod_bias = b;
+            }
         }
         // HDRI-небо: GRAPHON_SKY=textures/...exr — equirect в sky-пасс
         // (A/B с процедурным градиентом; GRAPHON_SKY_INTENSITY — яркость).

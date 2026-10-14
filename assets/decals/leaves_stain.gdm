@@ -1,0 +1,4 @@
+version: 1
+name: Листва-пятно
+albedo:
+  path: textures/tree/tree_leaves.png

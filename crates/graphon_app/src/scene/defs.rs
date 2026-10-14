@@ -46,6 +46,8 @@ pub struct SceneData {
     /// Плотность тумана у земли (этап 24d): дефолт 0.004 (константа
     /// рендера) — settings.fog не пишется.
     pub fog_density: f32,
+    /// Локальные туманные объёмы сцены (цветное свечение внутри тумана).
+    pub fog_volumes: Vec<SceneFogVolume>,
     /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
     /// не пишется.
     pub exposure: f32,
@@ -121,6 +123,9 @@ pub struct SceneObject {
     pub enabled: bool,
     /// Отбрасывает тени (этап 38a): false — объект исключён из теневых пассов.
     pub cast_shadows: bool,
+    /// Принудительный LOD-уровень (49g): Some(0..3) фиксация; None — пин
+    /// из суффикса ссылки (49b), иначе авто.
+    pub lod_override: Option<u8>,
     /// Стартовые слои анимации (этап 31c); None — автоплей первого клипа.
     pub animation: Option<GesAnim>,
     /// Поверхности (41b): оверрайды материалов по индексам поверхностей
@@ -330,6 +335,8 @@ pub struct SceneDecal {
     pub color: [f32; 3],
     pub alpha: f32,
     pub roughness: f32,
+    /// Материал декали (.gdm, 50b): None — цветное пятно (прежний вид).
+    pub material: Option<GesRef>,
 }
 
 /// Частицы (этап 17, зеркало [`ParticlesNode`]): поведение —
@@ -506,6 +513,10 @@ pub struct GesSettings {
     /// Оверрайды параметров compute-графов (SG9): rel-путь → карта значений.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub compute_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
+    /// Локальные туманные объёмы (цветное свечение внутри глобального
+    /// froxel-тумана). Пустой список не пишется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fog_volumes: Vec<SceneFogVolume>,
 }
 
 /// Туман сцены: плотность у земли (высотный спад — константа рендера).
@@ -518,6 +529,18 @@ impl Default for SceneFogSettings {
     fn default() -> Self {
         Self { density: 0.004 }
     }
+}
+
+/// Локальный туманный объём сцены: сфера с локальной плотностью и цветным
+/// инскаттером (эмиссивное свечение, от света не зависит).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneFogVolume {
+    pub center: [f32; 3],
+    pub radius: f32,
+    /// Цвет инскаттера (линейный, альбедо тумана).
+    pub tint: [f32; 3],
+    /// Пиковая плотность в центре (1/м).
+    pub density: f32,
 }
 
 pub(crate) fn is_default_fog(f: &SceneFogSettings) -> bool {
@@ -718,6 +741,11 @@ pub struct GesMesh {
     /// объекта на всех поверхностях (быстрый путь отрисовки).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surfaces: Vec<GesSurface>,
+    /// Принудительный LOD-уровень (49g): 0..3 — фиксация; None — авто.
+    /// Ссылка на группу нормализуется при сохранении (base-ключ библиотеки),
+    /// поэтому пин ссылки после первого сохранения живёт здесь явно.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lod_override: Option<u8>,
 }
 
 /// Оверрайд материала поверхности в файле (41b). Прозрачность PBR-импорта
@@ -867,6 +895,10 @@ pub struct GesDecal {
     pub alpha: f32,
     #[serde(default = "default_half")]
     pub roughness: f32,
+    /// Материал декали (.gdm, 50b): None — цветное пятно (прежний вид);
+    /// color/alpha остаются множителями поверх материала.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<GesRef>,
 }
 
 /// Эмиттер в файле: буфер — uid-ссылка; хозяин выражен вложенностью в
@@ -1196,6 +1228,7 @@ impl Default for GesMesh {
             cast_shadows: true,
             material: GesMaterial::default(),
             surfaces: Vec::new(),
+            lod_override: None,
         }
     }
 }
@@ -1208,7 +1241,7 @@ impl Default for GesLight {
 
 impl Default for GesDecal {
     fn default() -> Self {
-        Self { diameter: 1.0, color: [1.0; 3], alpha: 1.0, roughness: 0.5 }
+        Self { diameter: 1.0, color: [1.0; 3], alpha: 1.0, roughness: 0.5, material: None }
     }
 }
 

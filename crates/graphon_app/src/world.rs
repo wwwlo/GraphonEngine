@@ -260,6 +260,11 @@ pub struct MeshInstance {
     /// Отбрасывает тени (этап 38a): false — объект исключён из теневых
     /// пассов; чекбокс «Отбрасывает тени» в инспекторе.
     pub cast_shadows: bool,
+    /// Принудительный LOD-уровень (49b/49c): None — авто (выбор по экранному
+    /// размеру); Some(k) — всегда уровень k. Значение с суффикса ссылки
+    /// `#base_LODk` ставится при спавне/загрузке сцены; инспектор может
+    /// поменять.
+    pub lod_override: Option<u8>,
     /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
     /// ассета .gsg (Unigine .mat / UE MaterialInstance). extract мержит их
     /// с дефолтами в uniform-страницу кадра.
@@ -645,6 +650,9 @@ pub struct DecalNode {
     /// Локальный трансформ (относительно родителя; у корней = мировой).
     pub local: Mat4,
     pub snapshot: DecalSnapshot,
+    /// Материал декали (.gdm, 50b): ссылка на ассет; слои/флаги уже
+    /// резолвлены в snapshot при загрузке/назначении. None — цветное пятно.
+    pub material: Option<crate::scene::GesRef>,
 }
 
 /// Одноразовый звук поведений (37b): запрос в очередь мира; главный
@@ -821,6 +829,10 @@ pub struct World {
     pub materials: HashMap<u64, crate::graphon_material::GraphonMaterial>,
     /// Пути .gmat по uid: rel-ключ для обратного поиска и вотчера.
     pub material_paths: HashMap<u64, String>,
+    /// Материалы декалей (.gdm, 50b): uid → разобранный ассет.
+    pub decal_materials: HashMap<u64, crate::graphon_material::DecalMaterial>,
+    /// Пути .gdm по uid: rel-ключ для обратного поиска и вотчера.
+    pub decal_material_paths: HashMap<u64, String>,
     /// Кэш резолва материалов-ассетов (43): uid → снапшот поверхности;
     /// сбрасывается загрузкой/правкой .gmat и шейдеров.
     material_asset_cache:
@@ -914,6 +926,10 @@ pub struct World {
     pub shadow_debug_level: f32,
     /// Тени от солнца (фототест: N — вкл/выкл; свет солнца не трогается).
     pub shadows_enabled: bool,
+    /// Выбор LOD включён (49c): false — все инстансы рисуются уровнем 0.
+    pub lod_enabled: bool,
+    /// Смещение порогов LOD (49c): положительное — детальнее.
+    pub lod_bias: f32,
     /// Пауза анимаций (Space): прыгающий куб и огни замерзают — фото A/B
     /// сравнимы между собой.
     pub paused: bool,
@@ -1004,6 +1020,7 @@ pub fn moving_cube_transform(t: f32) -> Mat4 {
 }
 
 /// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).
+/// Без материала: WET_STAIN — цветное пятно с мокрыми нормалями, как до 50a.
 pub(crate) fn stain(
     center: Vec3,
     diameter: f32,
@@ -1011,8 +1028,39 @@ pub(crate) fn stain(
     alpha: f32,
     roughness: f32,
 ) -> DecalSnapshot {
-    let model = Mat4::from_translation(center) * Mat4::from_scale(vec3(diameter, 0.08, diameter));
-    DecalSnapshot { model, inv_model: model.inverse(), color, alpha, roughness }
+    stain_on_surface(center, Vec3::Y, diameter, color, alpha, roughness)
+}
+
+/// Пятно-декаль на поверхности (50c): бокс ориентируется нормалью (локальная
+/// Y — нормаль поверхности), лёгкое смещение вдоль неё против z-fighting.
+/// Нормаль нулевая/вырожденная — ляжет плашмя (Y).
+pub(crate) fn stain_on_surface(
+    point: Vec3,
+    normal: Vec3,
+    diameter: f32,
+    color: Vec3,
+    alpha: f32,
+    roughness: f32,
+) -> DecalSnapshot {
+    let n = normal.normalize_or_zero();
+    let n = if n.length_squared() < 0.5 { Vec3::Y } else { n };
+    let hint = if n.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
+    let x = hint.cross(n).normalize_or_zero();
+    let z = n.cross(x);
+    let basis = Mat4::from_cols(x.extend(0.0), n.extend(0.0), z.extend(0.0), point.extend(1.0));
+    let model = basis * Mat4::from_scale(vec3(diameter, 0.08, diameter)) * Mat4::from_translation(Vec3::Y * 0.02);
+    DecalSnapshot {
+        model,
+        inv_model: model.inverse(),
+        color,
+        alpha,
+        roughness,
+        metal: 0.0,
+        albedo_layer: 0,
+        normal_layer: 0,
+        mr_layer: 0,
+        blend: graphon_render::snapshot::decal_blend::WET_STAIN,
+    }
 }
 
 /// Направление с конусным разбросом (этап 46): отклонение от `dir` на угол
@@ -1161,7 +1209,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{DebugView, GiMode, SurfaceMat, World, WorldObject, camera_dir,
-        load_file_mesh, sun_angles, sun_dir_from_angles, trs,
+        load_file_mesh, stain_on_surface, sun_angles, sun_dir_from_angles, trs,
         MeshInstance};
     use glam::{Mat4, Vec3, vec3};
 
@@ -1325,6 +1373,7 @@ mod tests {
         // Куб над полом: динамический (масштаб демо-объекта 1 — полуразмеры
         // 0.5; высота старта 3.0).
         s.objects.push(crate::scene::SceneObject {
+            lod_override: None,
             id: 200,
             name: "Падающий".into(),
             mesh: "cube".into(),
@@ -1455,6 +1504,7 @@ mod tests {
         s.objects[0].scale = [20.0, 1.0, 20.0];
         // «Ходок» — kinematic-капсула, как игрок fps_controller.
         s.objects.push(crate::scene::SceneObject {
+            lod_override: None,
             id: 300,
             name: "Ходок".into(),
             mesh: "cube".into(),
@@ -1549,6 +1599,7 @@ mod tests {
         use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
         let mut s = scene_with_floor();
         s.objects.push(crate::scene::SceneObject {
+            lod_override: None,
             id: 300,
             name: "Ходок".into(),
             mesh: "cube".into(),
@@ -1628,6 +1679,7 @@ mod tests {
     fn walker_object(id: u64, pos: [f32; 3]) -> crate::scene::SceneObject {
         use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
         crate::scene::SceneObject {
+            lod_override: None,
             id,
             name: "Ходок".into(),
             mesh: "cube".into(),
@@ -2881,7 +2933,8 @@ mod tests {
         assert!(snap.instances[5].transparent, "стекло — 5-й инстанс");
         assert!(snap.instances[5].material.transmission > 0.5);
         assert_eq!(snap.lights.len(), 10);
-        assert_eq!(snap.decals.len(), 3);
+        // 3 цветных пятна + листва с материалом .gdm (50b).
+        assert_eq!(snap.decals.len(), 4);
         assert!(snap.sun.is_some());
         assert!(snap.camera.view_proj.to_cols_array().iter().all(|v| v.is_finite()));
     }
@@ -3146,6 +3199,52 @@ mod tests {
         }
     }
 
+    /// Спавн на поверхности (50c): ось Y бокса — нормаль, матрица обратима,
+    /// пятно приподнято вдоль нормали; вырожденная нормаль ляжет плашмя.
+    #[test]
+    fn stain_on_surface_aligns_to_normal() {
+        let n = vec3(1.0, 1.0, 0.0).normalize_or_zero();
+        let point = vec3(2.0, 3.0, 4.0);
+        let s = stain_on_surface(point, n, 2.0, Vec3::ONE, 0.8, 0.5);
+        let axis_y = s.model.y_axis.truncate().normalize_or_zero();
+        assert!(axis_y.dot(n) > 0.999, "локальная Y = нормаль: {axis_y:?}");
+        assert!(s.inv_model.to_cols_array().iter().all(|v| v.is_finite()));
+        let center = s.model.w_axis.truncate();
+        assert!(center.dot(n) > point.dot(n), "пятно приподнято вдоль нормали");
+        // Нулевая нормаль — пятно на земле (Y), не мусорный базис.
+        let flat = stain_on_surface(point, Vec3::ZERO, 2.0, Vec3::ONE, 0.8, 0.5);
+        let up = flat.model.y_axis.truncate().normalize_or_zero();
+        assert!(up.dot(Vec3::Y) > 0.999, "вырожденная нормаль → Y: {up:?}");
+    }
+
+    /// Кулл и порядок декалей (50d): за камерой — мимо; видимые — от
+    /// дальних к ближним (ближняя рисуется последней и выигрывает лерп).
+    #[test]
+    fn extract_decals_culled_and_sorted() {
+        let mut world = World::new();
+        world.decals.clear();
+        world.set_free_camera(vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 10.0));
+        let node = |id: u64, z: f32| crate::world::DecalNode {
+            id,
+            parent: None,
+            local: Mat4::IDENTITY,
+            snapshot: stain_on_surface(vec3(0.0, 0.03, z), Vec3::Y, 2.0, Vec3::ONE, 0.8, 0.5),
+            material: None,
+        };
+        world.decals.push(node(1, 5.0));
+        world.decals.push(node(2, 10.0));
+        world.decals.push(node(3, -5.0));
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert_eq!(snap.decals.len(), 2, "декаль за камерой куллится");
+        let z = |d: &graphon_render::snapshot::DecalSnapshot| d.model.w_axis.z;
+        assert!(
+            z(&snap.decals[0]) > z(&snap.decals[1]),
+            "дальняя рисуется первой: {} против {}",
+            z(&snap.decals[0]),
+            z(&snap.decals[1])
+        );
+    }
+
     /// Все матрицы инстансов обратимы (нормальные матрицы конечны).
     #[test]
     fn instance_matrices_are_invertible() {
@@ -3290,6 +3389,7 @@ mod tests {
         let template = content_scene(
             "группа".into(),
             vec![crate::scene::SceneObject {
+                lod_override: None,
                 id: 2,
                 name: "Груз".into(),
                 mesh: "cube".into(),
@@ -3523,6 +3623,7 @@ edges:
                 morphs: None,
                 bvh: None,
                 surfaces,
+                lods: Vec::new(),
             },
         );
         let base = world.instances.len();
@@ -3534,6 +3635,7 @@ edges:
             health: None,
             local: Mat4::IDENTITY,
             instance: MeshInstance {
+                lod_override: None,
                 mesh: mesh_id,
                 transform: Mat4::IDENTITY,
                 prev_transform: Mat4::IDENTITY,
@@ -3619,6 +3721,7 @@ edges:
                 morphs: None,
                 bvh: None,
                 surfaces,
+                lods: Vec::new(),
             },
         );
         let base = world.instances.len();
@@ -3630,6 +3733,7 @@ edges:
             health: None,
             local: Mat4::IDENTITY,
             instance: MeshInstance {
+                lod_override: None,
                 mesh: mesh_id,
                 transform: Mat4::IDENTITY,
                 prev_transform: Mat4::IDENTITY,

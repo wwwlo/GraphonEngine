@@ -36,6 +36,37 @@ use std::collections::{BTreeMap, HashMap};
         assert!(!src.contains(SG_BEGIN) && !src.contains(SG_END));
     }
 
+    /// Пресет «Unlit» (SG12): цвет слота × Tint идёт и в albedo, и в
+    /// emissive; shading model = 2 — light-пасс пропускает и прямой свет,
+    /// и GI. Полный модуль парсится и валидируется.
+    #[test]
+    fn unlit_preset_generates_valid_surface() {
+        let g = ShaderGraph::new_unlit("unlit");
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg_shading_model = 2.0;"));
+        assert!(src.contains("let sg_albedo = sg3_0;"));
+        assert!(src.contains("let sg_emissive = sg3_0;"));
+    }
+
+    /// Пресет «Unlit» переживает запись .gsg без потерь: каноническая
+    /// сериализация идентична после кругового преобразования, параметр
+    /// Tint на месте.
+    #[test]
+    fn unlit_preset_roundtrip_gsg() {
+        let g = ShaderGraph::new_unlit("unlit");
+        let s = g.to_gsg_string().unwrap();
+        let g2 = ShaderGraph::from_gsg_str(&s).unwrap();
+        assert_eq!(g2.to_gsg_string().unwrap(), s);
+        assert_eq!(g2.params.len(), 1);
+        assert_eq!(g2.params[0].name, "Tint");
+        assert_eq!(g2.params[0].default, SgParamValue::Color([1.0, 1.0, 1.0, 1.0]));
+        assert_eq!(
+            g2.nodes[0].defaults.get("custom_lighting").map(String::as_str),
+            Some("2.0")
+        );
+    }
+
     /// Демо-граф: альбедо = цвет × текстура, roughness = полосы по uv.x,
     /// emissive = пульс времени. Полный модуль парсится и валидируется.
     #[test]
@@ -1160,6 +1191,29 @@ use std::collections::{BTreeMap, HashMap};
             norm(&fragment_source(COMPUTE_WGSL, Some(&gc)).unwrap()),
             norm(include_str!("../../tests/golden/compute_min.wgsl"))
         );
+    }
+
+    /// Golden пресета «Unlit»: полный WGSL-текст кодогена new_unlit —
+    /// эталон сгенерирован, руками не правится (см. codegen_wgsl_golden).
+    #[test]
+    fn codegen_wgsl_golden_unlit() {
+        let g = ShaderGraph::new_unlit("unlit");
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        let norm = |s: &str| s.replace('\u{0d}', "\n");
+        assert_eq!(
+            norm(&src),
+            norm(include_str!("../../tests/golden/surface_unlit.wgsl"))
+        );
+    }
+
+    /// Разовый bless эталона unlit-пресета: cargo test -p graphon_render
+    /// zz_bless -- --ignored --nocapture (CWD = корень крейта).
+    #[test]
+    #[ignore]
+    fn zz_bless_unlit_golden() {
+        let g = ShaderGraph::new_unlit("unlit");
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        std::fs::write("tests/golden/surface_unlit.wgsl", src).unwrap();
     }
 
     /// SG15a: пустой compute-граф валиден на шаблоне compute_graph.wgsl,

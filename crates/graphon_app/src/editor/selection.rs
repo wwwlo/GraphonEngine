@@ -346,6 +346,7 @@ impl EditorSession {
                         script_params: obj.script_params.clone(),
                         enabled: obj.enabled,
                         instance: MeshInstance {
+                            lod_override: None,
                             sg_params: BTreeMap::new(),
                             material_params: BTreeMap::new(),
                             material_asset: 0,
