@@ -1,0 +1,10 @@
+version: 1
+name: Unlit текстура (grid)
+shader:
+  uid: 0
+  path: shader_graphs/unlit_texture.gsg
+texture:
+  uid: 0
+  path: textures/grid.png
+params:
+  Tint: [1.0, 1.0, 1.0, 1.0]

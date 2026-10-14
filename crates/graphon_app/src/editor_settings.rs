@@ -236,6 +236,16 @@ pub struct RenderPrefs {
     #[serde(default = "default_true")]
     pub cas_enabled: bool,
     #[serde(default = "default_true")]
+    pub shadow_taa_enabled: bool,
+    #[serde(default = "default_true")]
+    pub bloom_enabled: bool,
+    #[serde(default = "default_true")]
+    pub dof_enabled: bool,
+    #[serde(default = "default_true")]
+    pub flares_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_exposure_enabled: bool,
+    #[serde(default = "default_true")]
     pub fog_enabled: bool,
     #[serde(default = "default_true")]
     pub taa_enabled: bool,
@@ -243,6 +253,15 @@ pub struct RenderPrefs {
     pub taa_history_alpha: f32,
     #[serde(default = "default_true")]
     pub pt_denoise_enabled: bool,
+    #[serde(default = "default_true")]
+    pub pt_accum_enabled: bool,
+    /// Дефолт = load.rs: сброс при смене GI включён, свет/камера — нет.
+    #[serde(default = "default_true")]
+    pub pt_reset_gi_switch: bool,
+    #[serde(default)]
+    pub pt_reset_lights: bool,
+    #[serde(default)]
+    pub pt_reset_camera: bool,
     #[serde(default = "default_true")]
     pub pt_temporal_enabled: bool,
     #[serde(default)]
@@ -279,10 +298,19 @@ impl Default for RenderPrefs {
             glass_enabled: true,
             ssr_enabled: true,
             cas_enabled: true,
+            shadow_taa_enabled: true,
+            bloom_enabled: true,
+            dof_enabled: true,
+            flares_enabled: true,
+            auto_exposure_enabled: true,
             fog_enabled: true,
             taa_enabled: true,
             taa_history_alpha: graphon_render::stage::TAA_HISTORY_ALPHA,
             pt_denoise_enabled: true,
+            pt_accum_enabled: true,
+            pt_reset_gi_switch: true,
+            pt_reset_lights: false,
+            pt_reset_camera: false,
             pt_temporal_enabled: true,
             pt_temporal_max_frames: graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: graphon_render::stage::PT_TEMPORAL_OUTLIER_K,

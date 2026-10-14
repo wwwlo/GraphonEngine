@@ -190,6 +190,20 @@ impl PanelState {
         self.dirty = true;
     }
 
+    /// Заменить граф пресетом «Custom Lighting» (аналог Unity Shader Graph
+    /// Custom Lighting): ламберт от солнца × тень + ambient + цикл точечных
+    /// огней в emissive. Правка, а не загрузка — как unlit-пресет.
+    pub(crate) fn apply_custom_lighting_preset(&mut self) {
+        let g = ShaderGraph::new_custom_lighting(&self.name);
+        self.load_snarl_from(&g.nodes, &g.edges);
+        self.open_subgraph = None;
+        self.params = g.params.clone();
+        self.consts = g.consts.clone();
+        self.selected.clear();
+        self.defaults_edit = None;
+        self.dirty = true;
+    }
+
     /// Залить snarl списком нод/рёбер (основной вид или внутренности
     /// подграфа — SG10c).
     fn load_snarl_from(&mut self, nodes: &[SgNode], edges: &[shader_graph::SgEdge]) {

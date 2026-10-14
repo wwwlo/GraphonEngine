@@ -49,6 +49,44 @@ use std::collections::{BTreeMap, HashMap};
         assert!(src.contains("let sg_emissive = sg3_0;"));
     }
 
+    /// Пресет «Custom Lighting» (аналог Unity Shader Graph Custom Lighting):
+    /// ламберт от солнца × тень атласа + ambient + цикл точечных огней
+    /// считаются в графе, итог идёт в emissive при shading model = 2.
+    /// Полный модуль парсится и валидируется.
+    #[test]
+    fn custom_lighting_preset_generates_valid_surface() {
+        let g = ShaderGraph::new_custom_lighting("custom lighting");
+        let src = fragment_source(MESH_WGSL, Some(&g))
+            .unwrap_or_else(|e| panic!("кодоген отверг пресет: {e}"));
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains("let sg_shading_model = 2.0;"));
+        assert!(src.contains("let sg_albedo = sg4_0;"));
+        assert!(src.contains("let sg_emissive = sg36_0;"));
+        // Свет считается в графе: тень атласа и цикл точечных присутствуют.
+        assert!(src.contains("sg_custom_shadow"));
+        assert!(src.contains("for ("));
+    }
+
+    /// Пресет «Custom Lighting» переживает запись .gsg без потерь.
+    #[test]
+    fn custom_lighting_preset_roundtrip_gsg() {
+        let g = ShaderGraph::new_custom_lighting("custom lighting");
+        let s = g.to_gsg_string().unwrap();
+        let g2 = ShaderGraph::from_gsg_str(&s).unwrap();
+        assert_eq!(g2.to_gsg_string().unwrap(), s);
+        assert_eq!(g2.params.len(), 1);
+        assert_eq!(g2.params[0].name, "Tint");
+        assert_eq!(
+            g2.nodes[0].defaults.get("custom_lighting").map(String::as_str),
+            Some("2.0")
+        );
+        // Цикл точечных: fold add, единственный аккумулятор.
+        assert!(matches!(
+            g2.nodes.iter().find(|n| matches!(n.kind, SgNodeKind::Loop { .. })).map(|n| &n.kind),
+            Some(SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false })
+        ));
+    }
+
     /// Пресет «Unlit» переживает запись .gsg без потерь: каноническая
     /// сериализация идентична после кругового преобразования, параметр
     /// Tint на месте.
@@ -1204,6 +1242,29 @@ use std::collections::{BTreeMap, HashMap};
             norm(&src),
             norm(include_str!("../../tests/golden/surface_unlit.wgsl"))
         );
+    }
+
+    /// Golden пресета «Custom Lighting»: полный WGSL-текст кодогена
+    /// new_custom_lighting — эталон сгенерирован, руками не правится.
+    #[test]
+    fn codegen_wgsl_golden_custom_lighting() {
+        let g = ShaderGraph::new_custom_lighting("custom lighting");
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        let norm = |s: &str| s.replace('\u{0d}', "\n");
+        assert_eq!(
+            norm(&src),
+            norm(include_str!("../../tests/golden/surface_custom_lighting.wgsl"))
+        );
+    }
+
+    /// Разовый bless эталона custom-lighting-пресета: cargo test -p
+    /// graphon_render zz_bless -- --ignored --nocapture (CWD = корень крейта).
+    #[test]
+    #[ignore]
+    fn zz_bless_custom_lighting_golden() {
+        let g = ShaderGraph::new_custom_lighting("custom lighting");
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        std::fs::write("tests/golden/surface_custom_lighting.wgsl", src).unwrap();
     }
 
     /// Разовый bless эталона unlit-пресета: cargo test -p graphon_render

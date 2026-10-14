@@ -1,0 +1,197 @@
+scene:
+  version: 1
+  name: 'Тест: custom lighting'
+settings:
+  camera:
+    orbit_radius: 16.0
+    height: 6.5
+    target:
+    - 0.0
+    - 1.0
+    - 0.0
+  sun:
+    dir:
+    - 0.50004375
+    - 0.4870426
+    - 0.71606266
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.040799998
+    - 0.0552
+    - 0.0792
+    sky_gain: 1.0
+    ground:
+    - 0.0256
+    - 0.020799998
+    - 0.016
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
+nodes:
+- id: 1
+  name: Пол
+  kind: mesh
+  transform:
+    scale:
+    - 30.0
+    - 1.0
+    - 30.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.75
+      - 0.75
+      - 0.78
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      texture:
+        uid: 16800717496128554946
+        path: textures/grid.png
+- id: 2
+  name: Lit-сфера (контроль)
+  kind: mesh
+  transform:
+    pos:
+    - -9.0
+    - 1.0
+    - 2.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.85
+      - 0.85
+      - 0.85
+      roughness: 0.45
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 3
+  name: Custom Lambert (ассет)
+  kind: mesh
+  transform:
+    pos:
+    - -6.0
+    - 1.0
+    - 2.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 1751000000000000020
+        path: materials/custom_lambert.gmat
+- id: 4
+  name: Custom Lambert зелёная (солнце)
+  kind: mesh
+  transform:
+    pos:
+    - -3.0
+    - 1.0
+    - 2.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.9
+      - 0.9
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        uid: 1751000000000000019
+        path: shader_graphs/custom_lambert.gsg
+      params:
+        Tint:
+        - 0.1
+        - 1.0
+        - 0.15
+        - 1.0
+- id: 5
+  name: Custom Lambert магентная (огонь)
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - 2.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.9
+      - 0.9
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        uid: 1751000000000000019
+        path: shader_graphs/custom_lambert.gsg
+      params:
+        Tint:
+        - 1.0
+        - 0.2
+        - 0.95
+        - 1.0
+- id: 6
+  name: Огонь (точечный)
+  kind: light
+  transform:
+    pos:
+    - 0.5
+    - 2.5
+    - 5.0
+  light:
+    color:
+    - 1.0
+    - 0.75
+    - 0.45
+    intensity: 10.0
+    radius: 4.5

@@ -1,0 +1,379 @@
+version: 2
+kind: surface
+name: custom_lambert
+params:
+- name: Tint
+  default:
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+nodes:
+- id: 1
+  pos:
+  - 2260.0
+  - 160.0
+  kind: surface-output
+  defaults:
+    custom_lighting: '2.0'
+- id: 2
+  pos:
+  - 20.0
+  - 40.0
+  kind: sample-texture
+- id: 3
+  pos:
+  - 20.0
+  - 160.0
+  kind: param-color
+  name: Tint
+- id: 4
+  pos:
+  - 190.0
+  - 100.0
+  kind: multiply
+- id: 5
+  pos:
+  - 20.0
+  - 300.0
+  kind: normal
+- id: 6
+  pos:
+  - 20.0
+  - 400.0
+  kind: sun-direction
+- id: 7
+  pos:
+  - 360.0
+  - 340.0
+  kind: dot
+- id: 8
+  pos:
+  - 480.0
+  - 340.0
+  kind: saturate
+- id: 9
+  pos:
+  - 20.0
+  - 500.0
+  kind: shadow-atten
+- id: 10
+  pos:
+  - 620.0
+  - 400.0
+  kind: multiply
+- id: 11
+  pos:
+  - 620.0
+  - 520.0
+  kind: sun-color
+- id: 12
+  pos:
+  - 770.0
+  - 450.0
+  kind: multiply
+- id: 13
+  pos:
+  - 20.0
+  - 620.0
+  kind: ambient-sky
+- id: 14
+  pos:
+  - 20.0
+  - 720.0
+  kind: constant-scalar
+  value: 0.35
+- id: 15
+  pos:
+  - 190.0
+  - 660.0
+  kind: multiply
+- id: 16
+  pos:
+  - 930.0
+  - 500.0
+  kind: add
+- id: 17
+  pos:
+  - 20.0
+  - 860.0
+  kind: num-point-lights
+- id: 18
+  pos:
+  - 1090.0
+  - 780.0
+  kind: loop
+  fold: add
+- id: 19
+  pos:
+  - 900.0
+  - 920.0
+  kind: constant-color
+  value:
+  - 0.0
+  - 0.0
+  - 0.0
+- id: 20
+  pos:
+  - 1260.0
+  - 920.0
+  kind: point-light-by-index
+- id: 21
+  pos:
+  - 900.0
+  - 1060.0
+  kind: world-pos
+- id: 22
+  pos:
+  - 1430.0
+  - 960.0
+  kind: subtract
+- id: 23
+  pos:
+  - 1570.0
+  - 960.0
+  kind: normalize
+- id: 24
+  pos:
+  - 1700.0
+  - 900.0
+  kind: dot
+- id: 25
+  pos:
+  - 1820.0
+  - 900.0
+  kind: saturate
+- id: 26
+  pos:
+  - 1570.0
+  - 1120.0
+  kind: dot
+- id: 27
+  pos:
+  - 1700.0
+  - 1240.0
+  kind: multiply
+- id: 28
+  pos:
+  - 1840.0
+  - 1120.0
+  kind: divide
+- id: 29
+  pos:
+  - 1970.0
+  - 1120.0
+  kind: one-minus
+- id: 30
+  pos:
+  - 2090.0
+  - 1120.0
+  kind: saturate
+- id: 31
+  pos:
+  - 2220.0
+  - 960.0
+  kind: multiply
+- id: 32
+  pos:
+  - 2360.0
+  - 880.0
+  kind: multiply
+- id: 33
+  pos:
+  - 1250.0
+  - 560.0
+  kind: add
+- id: 34
+  pos:
+  - 1420.0
+  - 220.0
+  kind: multiply
+- id: 35
+  pos:
+  - 1420.0
+  - 340.0
+  kind: constant-scalar
+  value: 0.35
+- id: 36
+  pos:
+  - 1590.0
+  - 270.0
+  kind: multiply
+- id: 37
+  pos:
+  - 1430.0
+  - 840.0
+  kind: normal
+edges:
+- from_node: 4
+  from_port: 0
+  to_node: 1
+  to_port: 0
+- from_node: 36
+  from_port: 0
+  to_node: 1
+  to_port: 3
+- from_node: 2
+  from_port: 0
+  to_node: 4
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 4
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 7
+  from_port: 0
+  to_node: 8
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 10
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 13
+  from_port: 0
+  to_node: 15
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 15
+  to_port: 1
+- from_node: 12
+  from_port: 0
+  to_node: 16
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 16
+  to_port: 1
+- from_node: 17
+  from_port: 0
+  to_node: 18
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 18
+  to_port: 1
+- from_node: 32
+  from_port: 0
+  to_node: 18
+  to_port: 2
+- from_node: 18
+  from_port: 1
+  to_node: 20
+  to_port: 0
+- from_node: 20
+  from_port: 0
+  to_node: 22
+  to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 22
+  to_port: 1
+- from_node: 22
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 37
+  from_port: 0
+  to_node: 24
+  to_port: 0
+- from_node: 23
+  from_port: 0
+  to_node: 24
+  to_port: 1
+- from_node: 24
+  from_port: 0
+  to_node: 25
+  to_port: 0
+- from_node: 22
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 22
+  from_port: 0
+  to_node: 26
+  to_port: 1
+- from_node: 20
+  from_port: 1
+  to_node: 27
+  to_port: 0
+- from_node: 20
+  from_port: 1
+  to_node: 27
+  to_port: 1
+- from_node: 26
+  from_port: 0
+  to_node: 28
+  to_port: 0
+- from_node: 27
+  from_port: 0
+  to_node: 28
+  to_port: 1
+- from_node: 28
+  from_port: 0
+  to_node: 29
+  to_port: 0
+- from_node: 29
+  from_port: 0
+  to_node: 30
+  to_port: 0
+- from_node: 25
+  from_port: 0
+  to_node: 31
+  to_port: 0
+- from_node: 30
+  from_port: 0
+  to_node: 31
+  to_port: 1
+- from_node: 31
+  from_port: 0
+  to_node: 32
+  to_port: 0
+- from_node: 20
+  from_port: 2
+  to_node: 32
+  to_port: 1
+- from_node: 16
+  from_port: 0
+  to_node: 33
+  to_port: 0
+- from_node: 18
+  from_port: 0
+  to_node: 33
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 34
+  to_port: 0
+- from_node: 33
+  from_port: 0
+  to_node: 34
+  to_port: 1
+- from_node: 34
+  from_port: 0
+  to_node: 36
+  to_port: 0
+- from_node: 35
+  from_port: 0
+  to_node: 36
+  to_port: 1

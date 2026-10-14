@@ -92,6 +92,13 @@
 // проходит всегда) — верификация фазы 5g показала шлейф-призрак за
 // прыгающим кубом.
 @group(1) @binding(11) var pt_depth_hist: texture_depth_2d;
+// Материальная маска (R32U: бит 0 — декаль, биты 1..31 — хэш id объекта,
+// mesh.wgsl). Текущий кадр — принимающий пиксель; прошлый (снимок rt.mask —
+// passes/pathtrace.rs) — источник истории в репроецированном пикселе.
+// Несовпадение id = чужая история: глубина+нормаль у силуэтов проходят
+// (контакт «сфера-пол», скользящие грани), а объект — нет (silhouette-ghost).
+@group(1) @binding(29) var g_mask: texture_2d<u32>;
+@group(1) @binding(30) var pt_id_hist: texture_2d<u32>;
 // Вторые моменты сэмплов (суммы квадратов; ping-pong синхронно с accum 0/10,
 // тот же EMA-вес): var = E[X²] − E[X]² даёт σ распределения пикселя для
 // статистического теста несовместимости истории (SVGF-style,
@@ -100,6 +107,9 @@
 @group(1) @binding(13) var<storage, read_write> sq_out: array<vec4f>;
 
 const PT_WORKGROUP: u32 = 8u;
+// Минимальный cos угла между нормалями принимающего пикселя и источника
+// истории (см. проверку в cs_resolve): cos 36° ≈ 0.8.
+const PT_TEMPORAL_NORMAL_MIN: f32 = 0.8;
 // Первичный луч + бонсы (стекло съедает 2 на вход/выход + Шлик-отражения).
 const MAX_BOUNCES: u32 = 4u;
 const PI: f32 = 3.14159265;
@@ -361,10 +371,20 @@ fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
 // промах — небо (часть небесного света приходит косвенно).
 // Результат = albedo × радианс (cosθ/π · PDF cosθ/π = 1). 1 сэмпл/кадр,
 // накопление — в cs_main.
+// Первый отскок — PT_INDIRECT_RAYS независимых косинус-лучей: при 1 луче
+// пиксель ловит «небо vs прокси» размахом ±100% (искры в Indirect-виде),
+// N независимых лучей режут σ в √N ценой N трассировок. Дорога только
+// indirect-ветке; камерная ветка PathTrace не трогается (там копит сам
+// накопитель).
+const PT_INDIRECT_RAYS: u32 = 4u;
 fn indirect_term(pos: vec3f, n: vec3f, albedo: vec3f, state: ptr<function, u32>) -> vec3f {
-    let dir = cosine_hemisphere(n, state);
     let bounce = max(MAX_BOUNCES, 1u) - 1u;
-    return albedo * trace_path_budget(pos + n * 0.01, dir, state, bounce);
+    var sum = vec3f(0.0);
+    for (var i = 0u; i < PT_INDIRECT_RAYS; i++) {
+        let dir = cosine_hemisphere(n, state);
+        sum += trace_path_budget(pos + n * 0.01, dir, state, bounce);
+    }
+    return albedo * (sum / f32(PT_INDIRECT_RAYS));
 }
 
 // Трасса с ограниченным бюджетом бонсов (indirect-ветка не должна сходить
@@ -378,7 +398,12 @@ fn trace_path_budget(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>, budget: 
     for (var bounce = 0u; bounce <= budget; bounce++) {
         let hit = hit_scene(ro, rd);
         if (hit.t < 0.0) {
-            radiance += throughput * sky_radiance(rd, frame.sun_dir.w * 0.2);
+            // Без солнечного диска (sun_scale = 0): прямое солнце уже
+            // добавлено NEE на каждом отскоке — диск в промахе это двойной
+            // учёт И главный файрфлай indirect-терма (редкий луч в диск
+            // pow(ca,420)*24 = белая искра). Небесный градиент и гало
+            // остаются — это корректный небесный свет.
+            radiance += throughput * sky_radiance(rd, 0.0);
             break;
         }
         let surface = ro + rd * hit.t;
@@ -488,6 +513,10 @@ fn cs_filter_atrous(px: vec2i, idx: u32, dims: vec2u) {
     let alb_c = max(textureLoad(f_albedo_ao, px, 0).rgb, vec3f(0.02));
     let n_c = oct_normal_world(textureLoad(f_normal_rough, px, 0).xy);
     let term_c = clamp(filter_in[idx].rgb / alb_c, vec3f(0.0), vec3f(6.0));
+    // Id-хэш центрального пикселя (биты 1..31 маски): тап по другому объекту
+    // не примешиваем — усреднение радианса чужой поверхности размазывает
+    // силуэт (классический edge-stop SVGF по сегментации).
+    let id_c = textureLoad(g_mask, px, 0).x >> 1u;
 
     // Дисперсия терма из истории того же паритета (SVGF): E[X²]−μ², в
     // единицах терма (цвет / albedo²≈). Широта цветового веса = 1/(σ²+ε):
@@ -519,11 +548,12 @@ fn cs_filter_atrous(px: vec2i, idx: u32, dims: vec2u) {
             let w_depth = 1.0 - clamp(abs(linear_depth(d_t) - z_c) / (0.15 * z_c), 0.0, 1.0);
             let n_t = oct_normal_world(textureLoad(f_normal_rough, q, 0).xy);
             let w_norm = pow(max(dot(n_c, n_t), 0.0), 2.0);
+            let w_id = select(0.0, 1.0, (textureLoad(g_mask, q, 0).x >> 1u) == id_c);
             let qidx = u32(q.y) * dims.x + u32(q.x);
             let alb_t = max(textureLoad(f_albedo_ao, q, 0).rgb, vec3f(0.02));
             let term_t = clamp(filter_in[qidx].rgb / alb_t, vec3f(0.0), vec3f(6.0));
             let w_color = exp(-length(term_t - term_c) * inv_sigma2);
-            let w = g[u32(dx + 2)] * g[u32(dy + 2)] * w_depth * w_norm * w_color;
+            let w = g[u32(dx + 2)] * g[u32(dy + 2)] * w_depth * w_norm * w_id * w_color;
             if (w > 1e-5) {
                 acc += term_t * w;
                 wsum += w;
@@ -712,6 +742,30 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
                 let vel = min(velocity_px(px), 32.0);
                 let tol = depth_thr * z_here * (1.0 + vel);
                 if (abs(z_prev - z_here) > tol) {
+                    history_valid = false;
+                }
+                // Нормаль источника истории против принимающего пикселя
+                // (обе — текущего кадра, прокси прошлой рамки): у контуров
+                // «сфера на полу» глубины у контакта близки, и допуск
+                // (1+vel) пропускал ЧУЖУЮ историю — цветной ореол вокруг
+                // силуэтов при орбите. Большой угол между нормалями =
+                // другая поверхность, истории там быть не может. Мелкие
+                // объекты (нормаль меняется > порога на пиксель) теряют
+                // историю — цена: чуть больше шума, призрака нет.
+                let n_here = oct_normal_world(textureLoad(g_normal_rough, px, 0).xy);
+                let n_prev = oct_normal_world(textureLoad(g_normal_rough, prev_px, 0).xy);
+                if (dot(n_here, n_prev) < PT_TEMPORAL_NORMAL_MIN) {
+                    history_valid = false;
+                }
+                // Хэш объекта источника истории против принимающего пикселя
+                // (маска текущего кадра, биты 1..31): последний рубеж против
+                // silhouette-ghost — пара «глубина+нормаль» у контактов и
+                // скользящих граней проходит, а смена объекта — нет. Под
+                // декалью (бит 0) id-часть 0 у обоих кадров — консистентно,
+                // история живёт, пока декаль стоит на месте.
+                let id_here = textureLoad(g_mask, px, 0).x >> 1u;
+                let id_prev = textureLoad(pt_id_hist, prev_px, 0).x >> 1u;
+                if (id_here != id_prev) {
                     history_valid = false;
                 }
             }

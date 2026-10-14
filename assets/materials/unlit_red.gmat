@@ -1,0 +1,7 @@
+version: 1
+name: Unlit красный
+shader:
+  uid: 0
+  path: shader_graphs/unlit_solid.gsg
+params:
+  Tint: [1.0, 0.1, 0.08, 1.0]

@@ -62,6 +62,18 @@ fn compute_tex_entry(binding: u32, filterable: bool) -> BindGroupLayoutEntry {
         count: None,
     }
 }
+fn uint_tex_compute_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Uint,
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
 
 /// `bgl frame` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
@@ -1203,6 +1215,12 @@ pub(super) fn bgl_pt_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Material-маска текущего кадра (R32U: бит 0 — декаль, биты 1..31 —
+        // хэш id объекта): валидация истории cs_resolve и edge-stop денойза.
+        uint_tex_compute_entry(29),
+        // Маска ПРОШЛОГО кадра (снимок rt.mask — passes/pathtrace.rs):
+        // несовпадение id в репроецированном пикселе — чужая история.
+        uint_tex_compute_entry(30),
     ]
 }
 /// `bgl pathtrace filter` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1263,6 +1281,8 @@ pub(super) fn bgl_pt_filter_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Material-маска (id-хэши объектов): id edge-stop денойза.
+        uint_tex_compute_entry(29),
     ]
 }
 /// `bgl pathtrace post` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1514,8 +1534,8 @@ mod tests {
         ("bgl_gi_trace", 5),
         ("bgl_ssr_fallback", 9),
         ("bgl_gi_apply", 8),
-        ("bgl_pt", 13),
-        ("bgl_pt_filter", 8),
+        ("bgl_pt", 15),
+        ("bgl_pt_filter", 9),
         ("bgl_pt_post", 6),
         ("bgl_indirect_apply", 5),
         ("bgl_glass", 5),

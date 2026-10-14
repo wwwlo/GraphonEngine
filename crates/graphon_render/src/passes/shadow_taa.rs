@@ -11,6 +11,10 @@
 use crate::stage::{fullscreen_draw, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
+    // Стадия не гейтится тоглом shadow_taa_enabled: лайт-пасс читает историю
+    // (shadow_hist), без марча и записи она замерла бы. Выключение тогла
+    // поднимает вес истории frame.taa.w до 1.0 (stage.rs) — resolve пишет
+    // сырой марч без смешивания.
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
     if !has_sun {
         ctx.note_skip("нет солнца");

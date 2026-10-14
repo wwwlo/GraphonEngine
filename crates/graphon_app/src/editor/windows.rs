@@ -310,6 +310,15 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
     ui.checkbox(&mut world.paused, "Пауза анимаций (Space)");
     ui.checkbox(&mut world.glass_enabled, "Стекло");
     ui.checkbox(&mut world.ssr_enabled, "SSR");
+    ui.checkbox(&mut world.fog_enabled, "Туман");
+    ui.checkbox(&mut world.cas_enabled, "CAS-шарпенинг");
+    ui.checkbox(&mut world.shadow_taa_enabled, "Теневой TAA")
+        .on_hover_text(
+            "Накопление истории мягких теней; выключено — только свежий \
+             марш (тени шумнее, но обновляются каждый кадр)",
+        );
+    ui.checkbox(&mut world.particles_enabled, "Симуляция частиц")
+        .on_hover_text("Глобальный тогл рендера частиц (окно «Частицы» — редактор систем)");
     ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
     ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
     ui.checkbox(&mut session.details.open, "Параметры (Ctrl+I)");
@@ -343,13 +352,63 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             }
             ui.checkbox(&mut world.pt_denoise_enabled, "Денойз трассировщика (R)")
                 .on_hover_text("Пространственный à-trous фильтр свежего сэмпла path tracer'а");
-            ui.checkbox(&mut world.pt_temporal_enabled, "Temporal-накопление (Y)")
+            // Тоглы накопления сбрасывают семантику истории, поэтому
+            // переключение само инвалидирует накопитель (touch →
+            // scene_version → ключ PT): иначе сброс случился бы только на
+            // следующем событии, а уже видимый остаток висел бы до него —
+            // «галочки не влияют».
+            ui.checkbox(&mut world.pt_accum_enabled, "Накопление кадров")
+                .on_hover_text(
+                    "Сведéние статики MC-сэмплами; выключено — каждый кадр \
+                     свежий 1-spp, без накопления (A/B шума и стоимости)",
+                )
+                .changed()
+                .then(|| world.touch());
+            if ui
+                .checkbox(&mut world.pt_reset_gi_switch, "Сброс при смене GI")
+                .on_hover_text(
+                    "Полный сброс накопителя на KeyG/переключении GI. Без него \
+                     старый webray-радианс тает через EMA сотни кадров \
+                     (остаточное изображение)",
+                )
+                .changed()
+            {
+                world.touch();
+            }
+            if ui
+                .checkbox(&mut world.pt_reset_lights, "Сброс при движении света")
+                .on_hover_text(
+                    "Хэш солнца и огней в ключе сброса: убирает шлейфы за \
+                     анимированным светом, ценой — 1-spp шум при каждом кадре \
+                     анимации",
+                )
+                .changed()
+            {
+                world.touch();
+            }
+            if ui
+                .checkbox(&mut world.pt_reset_camera, "Сброс при движении камеры")
+                .on_hover_text(
+                    "Камера в ключе сброса и в Final/Indirect (как в режиме \
+                     PathTrace): без шлейфов, но каждый сдвиг камеры — свежий \
+                     1-spp кадр",
+                )
+                .changed()
+            {
+                world.touch();
+            }
+            if ui
+                .checkbox(&mut world.pt_temporal_enabled, "Temporal-накопление (Y)")
                 .on_hover_text(
                     "Репроекция истории трассировщика вместо сброса при движении камеры",
-                );
+                )
+                .changed()
+            {
+                world.touch();
+            }
             let mut frames = world.pt_temporal_max_frames;
             let frames_resp = ui.add_enabled(
-                world.pt_temporal_enabled,
+                world.pt_temporal_enabled && world.pt_accum_enabled,
                 egui::Slider::new(&mut frames, 1.0..=1000.0)
                     .logarithmic(true)
                     .text("Кадры накопления"),
@@ -374,6 +433,19 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             {
                 world.pt_outlier_sigmas = sigmas;
             }
+        });
+    // Пост-эффекты (Beautify): тоглы гейтятся в extract обнулением
+    // интенсивностей — гейты проходов «по значению» не меняются.
+    egui::CollapsingHeader::new("Пост-обработка")
+        .id_salt("post_effects")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.checkbox(&mut world.bloom_enabled, "Bloom");
+            ui.checkbox(&mut world.dof_enabled, "DoF (размытие глубиной)");
+            ui.checkbox(&mut world.flares_enabled, "Lens flares")
+                .on_hover_text("Anamorphic-блики и ghost'ы солнца");
+            ui.checkbox(&mut world.auto_exposure_enabled, "Автоэкспозиция")
+                .on_hover_text("Eye adaptation; выключено — ручная экспозиция сцены");
         });
     // LOD (49g): глобальные настройки выбора уровня детализации.
     egui::CollapsingHeader::new("LOD")

@@ -1,0 +1,7 @@
+version: 1
+name: Unlit синий
+shader:
+  uid: 0
+  path: shader_graphs/unlit_solid.gsg
+params:
+  Tint: [0.05, 0.15, 1.0, 1.0]

@@ -1493,6 +1493,122 @@ impl ShaderGraph {
         g
     }
 
+    /// Пресет «Custom Lighting» (аналог Unity Shader Graph Custom Lighting,
+    /// Cyanilux Simple Lambert): освещение считается прямо в графе из нод
+    /// кадра — ламберт от солнца × тень атласа + ambient + цикл точечных
+    /// огней (затухание по dist²/r²), итог × albedo идёт в emissive. Режим 2
+    /// гасит движковый свет, чтобы не суммировался с кастомным. Калибровка
+    /// ×0.35 — та же, что у demo_toon (SG12): радианс без /π при ярком
+    /// ambient уезжает в белый.
+    pub fn new_custom_lighting(name: &str) -> Self {
+        let mut g = Self::new_surface(name);
+        g.nodes = vec![
+            SgNode::new(1, [2260.0, 160.0], SgNodeKind::SurfaceOutput),
+            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture),
+            SgNode::new(3, [20.0, 160.0], SgNodeKind::ParamColor { name: "Tint".into() }),
+            SgNode::new(4, [190.0, 100.0], SgNodeKind::Multiply),
+            SgNode::new(5, [20.0, 300.0], SgNodeKind::Normal),
+            SgNode::new(6, [20.0, 400.0], SgNodeKind::SunDirection),
+            SgNode::new(7, [360.0, 340.0], SgNodeKind::Dot),
+            SgNode::new(8, [480.0, 340.0], SgNodeKind::Saturate),
+            SgNode::new(9, [20.0, 500.0], SgNodeKind::ShadowAtten),
+            SgNode::new(10, [620.0, 400.0], SgNodeKind::Multiply),
+            SgNode::new(11, [620.0, 520.0], SgNodeKind::SunColor),
+            SgNode::new(12, [770.0, 450.0], SgNodeKind::Multiply),
+            SgNode::new(13, [20.0, 620.0], SgNodeKind::AmbientSky),
+            SgNode::new(14, [20.0, 720.0], SgNodeKind::ConstantScalar { value: 0.35 }),
+            SgNode::new(15, [190.0, 660.0], SgNodeKind::Multiply),
+            SgNode::new(16, [930.0, 500.0], SgNodeKind::Add),
+            SgNode::new(17, [20.0, 860.0], SgNodeKind::NumPointLights),
+            SgNode::new(
+                18,
+                [1090.0, 780.0],
+                SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false },
+            ),
+            SgNode::new(19, [900.0, 920.0], SgNodeKind::ConstantColor { value: [0.0; 3] }),
+            SgNode::new(20, [1260.0, 920.0], SgNodeKind::PointLightByIndex),
+            SgNode::new(21, [900.0, 1060.0], SgNodeKind::WorldPos),
+            SgNode::new(22, [1430.0, 960.0], SgNodeKind::Subtract),
+            SgNode::new(23, [1570.0, 960.0], SgNodeKind::Normalize),
+            SgNode::new(24, [1700.0, 900.0], SgNodeKind::Dot),
+            SgNode::new(25, [1820.0, 900.0], SgNodeKind::Saturate),
+            SgNode::new(26, [1570.0, 1120.0], SgNodeKind::Dot),
+            SgNode::new(27, [1700.0, 1240.0], SgNodeKind::Multiply),
+            SgNode::new(28, [1840.0, 1120.0], SgNodeKind::Divide),
+            SgNode::new(29, [1970.0, 1120.0], SgNodeKind::OneMinus),
+            SgNode::new(30, [2090.0, 1120.0], SgNodeKind::Saturate),
+            SgNode::new(31, [2220.0, 960.0], SgNodeKind::Multiply),
+            SgNode::new(32, [2360.0, 880.0], SgNodeKind::Multiply),
+            SgNode::new(33, [1250.0, 560.0], SgNodeKind::Add),
+            SgNode::new(34, [1420.0, 220.0], SgNodeKind::Multiply),
+            SgNode::new(35, [1420.0, 340.0], SgNodeKind::ConstantScalar { value: 0.35 }),
+            SgNode::new(36, [1590.0, 270.0], SgNodeKind::Multiply),
+            // Дубль Normal для тела цикла: ноды тела не делятся с внешним
+            // графом (LoopBodyLeak, SG12) — как в demo_toon.
+            SgNode::new(37, [1430.0, 840.0], SgNodeKind::Normal),
+        ];
+        g.edges = vec![
+            // Albedo: текстура × Tint (vec3) — и в GBuffer, и в кастомный свет.
+            SgEdge { from_node: 2, from_port: 0, to_node: 4, to_port: 0 },
+            SgEdge { from_node: 3, from_port: 0, to_node: 4, to_port: 1 },
+            SgEdge { from_node: 4, from_port: 0, to_node: 1, to_port: 0 },
+            // Прямой свет: saturate(dot(N, L)) × тень атласа × цвет солнца.
+            SgEdge { from_node: 5, from_port: 0, to_node: 7, to_port: 0 },
+            SgEdge { from_node: 6, from_port: 0, to_node: 7, to_port: 1 },
+            SgEdge { from_node: 7, from_port: 0, to_node: 8, to_port: 0 },
+            SgEdge { from_node: 8, from_port: 0, to_node: 10, to_port: 0 },
+            SgEdge { from_node: 9, from_port: 0, to_node: 10, to_port: 1 },
+            SgEdge { from_node: 10, from_port: 0, to_node: 12, to_port: 0 },
+            SgEdge { from_node: 11, from_port: 0, to_node: 12, to_port: 1 },
+            // Ambient.
+            SgEdge { from_node: 13, from_port: 0, to_node: 15, to_port: 0 },
+            SgEdge { from_node: 14, from_port: 0, to_node: 15, to_port: 1 },
+            SgEdge { from_node: 12, from_port: 0, to_node: 16, to_port: 0 },
+            SgEdge { from_node: 15, from_port: 0, to_node: 16, to_port: 1 },
+            // Цикл точечных огней: saturate(dot(N, L_i)) × falloff × цвет.
+            SgEdge { from_node: 17, from_port: 0, to_node: 18, to_port: 0 },
+            SgEdge { from_node: 19, from_port: 0, to_node: 18, to_port: 1 },
+            SgEdge { from_node: 32, from_port: 0, to_node: 18, to_port: 2 },
+            SgEdge { from_node: 18, from_port: 1, to_node: 20, to_port: 0 },
+            SgEdge { from_node: 20, from_port: 0, to_node: 22, to_port: 0 },
+            SgEdge { from_node: 21, from_port: 0, to_node: 22, to_port: 1 },
+            SgEdge { from_node: 22, from_port: 0, to_node: 23, to_port: 0 },
+            SgEdge { from_node: 37, from_port: 0, to_node: 24, to_port: 0 },
+            SgEdge { from_node: 23, from_port: 0, to_node: 24, to_port: 1 },
+            SgEdge { from_node: 24, from_port: 0, to_node: 25, to_port: 0 },
+            SgEdge { from_node: 22, from_port: 0, to_node: 26, to_port: 0 },
+            SgEdge { from_node: 22, from_port: 0, to_node: 26, to_port: 1 },
+            SgEdge { from_node: 20, from_port: 1, to_node: 27, to_port: 0 },
+            SgEdge { from_node: 20, from_port: 1, to_node: 27, to_port: 1 },
+            SgEdge { from_node: 26, from_port: 0, to_node: 28, to_port: 0 },
+            SgEdge { from_node: 27, from_port: 0, to_node: 28, to_port: 1 },
+            SgEdge { from_node: 28, from_port: 0, to_node: 29, to_port: 0 },
+            SgEdge { from_node: 29, from_port: 0, to_node: 30, to_port: 0 },
+            SgEdge { from_node: 25, from_port: 0, to_node: 31, to_port: 0 },
+            SgEdge { from_node: 30, from_port: 0, to_node: 31, to_port: 1 },
+            SgEdge { from_node: 31, from_port: 0, to_node: 32, to_port: 0 },
+            SgEdge { from_node: 20, from_port: 2, to_node: 32, to_port: 1 },
+            // Итог: (direct + ambient + Σ огней) × albedo × 0.35 → emissive.
+            SgEdge { from_node: 16, from_port: 0, to_node: 33, to_port: 0 },
+            SgEdge { from_node: 18, from_port: 0, to_node: 33, to_port: 1 },
+            SgEdge { from_node: 4, from_port: 0, to_node: 34, to_port: 0 },
+            SgEdge { from_node: 33, from_port: 0, to_node: 34, to_port: 1 },
+            SgEdge { from_node: 34, from_port: 0, to_node: 36, to_port: 0 },
+            SgEdge { from_node: 35, from_port: 0, to_node: 36, to_port: 1 },
+            SgEdge { from_node: 36, from_port: 0, to_node: 1, to_port: 3 },
+        ];
+        g.nodes[0]
+            .defaults
+            .insert("custom_lighting".into(), "2.0".into());
+        g.params = vec![SgParam {
+            name: "Tint".into(),
+            default: SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
+            is_static: false,
+            range: None,
+        }];
+        g
+    }
+
     /// Каркас под рукописный код (SG16): класс важен, узлов нет — вариант
     /// компилируется из текста файла целиком, кодоген не вызывается.
     /// Снапшот-записи raw носят его вместо запечённого графа.

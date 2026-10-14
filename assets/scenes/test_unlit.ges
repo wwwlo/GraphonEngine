@@ -1,0 +1,84 @@
+# Тестовая карта «Unlit-материалы»: шейдер-графы с custom_lighting=2 —
+# цвет объектов не зависит от света сцены. Ряд: lit-сфера (контроль),
+# unlit красная/зелёная/синяя (.gmat), циановая (прямой .gsg + params),
+# куб unlit-текстуры, куб пульса.
+# Смок: cargo run --bin unlit_scene_smoke (A/B: свет сцены вкл/выкл).
+# Комментарии при Ctrl+S не сохраняются (писатель их не хранит).
+# Запуск: GRAPHON_SCENE=assets/scenes/test_unlit.ges
+scene:
+  version: 1
+  name: "Тест: unlit-материалы"
+settings:
+  camera: { orbit_radius: 16.0, height: 6.5, target: [0.0, 1.0, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: "Пол"
+    kind: mesh
+    transform: { scale: [30.0, 1.0, 30.0] }
+    mesh:
+      source: { path: "procedural:plane" }
+      material:
+        albedo: [0.75, 0.75, 0.78]
+        roughness: 0.85
+        texture: { uid: 0, path: "textures/grid.png" }
+  - id: 2
+    name: "Lit-сфера (контроль)"
+    kind: mesh
+    transform: { pos: [-9.0, 1.0, 2.0] }
+    mesh:
+      source: { path: "procedural:sphere" }
+      material: { albedo: [0.85, 0.85, 0.85], roughness: 0.45 }
+  - id: 3
+    name: "Unlit красная"
+    kind: mesh
+    transform: { pos: [-6.0, 1.0, 2.0] }
+    mesh:
+      source: { path: "procedural:sphere" }
+      material:
+        material: { uid: 0, path: materials/unlit_red.gmat }
+  - id: 4
+    name: "Unlit зелёная"
+    kind: mesh
+    transform: { pos: [-3.0, 1.0, 2.0] }
+    mesh:
+      source: { path: "procedural:sphere" }
+      material:
+        material: { uid: 0, path: materials/unlit_green.gmat }
+  - id: 5
+    name: "Unlit синяя"
+    kind: mesh
+    transform: { pos: [0.0, 1.0, 2.0] }
+    mesh:
+      source: { path: "procedural:sphere" }
+      material:
+        material: { uid: 0, path: materials/unlit_blue.gmat }
+  # Прямая ссылка на .gsg + объектный оверрайд параметра Tint.
+  - id: 6
+    name: "Unlit циановая (прямой граф)"
+    kind: mesh
+    transform: { pos: [3.0, 1.0, 2.0] }
+    mesh:
+      source: { path: "procedural:sphere" }
+      material:
+        albedo: [0.9, 0.9, 0.9]
+        roughness: 0.6
+        shader: { uid: 1751000000000000011, path: "shader_graphs/unlit_solid.gsg" }
+        params: { Tint: [0.05, 0.85, 1.0, 1.0] }
+  - id: 7
+    name: "Куб unlit-текстуры"
+    kind: mesh
+    transform: { pos: [6.0, 1.0, 2.0], scale: [1.6, 1.6, 1.6] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material:
+        material: { uid: 0, path: materials/unlit_grid.gmat }
+  - id: 8
+    name: "Куб unlit-пульса"
+    kind: mesh
+    transform: { pos: [9.0, 1.0, 2.0], scale: [1.6, 1.6, 1.6] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material:
+        material: { uid: 0, path: materials/unlit_pulse.gmat }

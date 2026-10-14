@@ -1499,6 +1499,27 @@ nodes:
             .join("assets/scenes")
     }
 
+    /// .gsg-ассет custom_lambert — это пресет new_custom_lighting:
+    /// рукописный YAML канонизируется в ту же сериализацию, расхождение
+    /// графа ассета с кодом пресета ловится здесь.
+    #[test]
+    fn custom_lambert_asset_matches_preset() {
+        let path = repo_scenes_dir()
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("assets/shader_graphs/custom_lambert.gsg");
+        let text = fs::read_to_string(path).unwrap();
+        let from_file = graphon_render::ShaderGraph::from_gsg_str(&text).unwrap();
+        assert_eq!(
+            from_file.to_gsg_string().unwrap(),
+            graphon_render::ShaderGraph::new_custom_lighting("custom_lambert")
+                .to_gsg_string()
+                .unwrap(),
+            "assets/shader_graphs/custom_lambert.gsg разошёлся с пресетом new_custom_lighting"
+        );
+    }
+
     /// Каждая .ges в assets/scenes (смоуки + тестовые карты) парсится,
     /// проходит валидацию капов и дедуп id. Битая сцена при старте движка
     /// молча заменяется демо — тест ловит это до запуска.

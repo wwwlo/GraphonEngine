@@ -16,5 +16,8 @@ struct Object {
     params3: vec4f,     // x = слой normal-карты (data-массив), y = слой MR-карты
                         // (G=roughness, B=metalness, glTF), z = слой emissive-карты
                         // (material-массив), w = порог среза альфы (листва)
-    params4: vec4f,     // x = индекс секции меша (41c; тени — per-section)
+    params4: vec4f,     // x = индекс секции меша (41c; тени — per-section),
+                        // y = LOD-уровень (49c), z = принудительный уровень,
+                        // w = хэш id объекта (битовый паттерн f32, stage.rs)
+                        // — маска G-буфера / валидация истории pathtracer'а
 };

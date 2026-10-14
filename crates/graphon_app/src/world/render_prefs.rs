@@ -18,10 +18,19 @@ impl World {
             glass_enabled: self.glass_enabled,
             ssr_enabled: self.ssr_enabled,
             cas_enabled: self.cas_enabled,
+            shadow_taa_enabled: self.shadow_taa_enabled,
+            bloom_enabled: self.bloom_enabled,
+            dof_enabled: self.dof_enabled,
+            flares_enabled: self.flares_enabled,
+            auto_exposure_enabled: self.auto_exposure_enabled,
             fog_enabled: self.fog_enabled,
             taa_enabled: self.taa_enabled,
             taa_history_alpha: self.taa_history_alpha,
             pt_denoise_enabled: self.pt_denoise_enabled,
+            pt_accum_enabled: self.pt_accum_enabled,
+            pt_reset_gi_switch: self.pt_reset_gi_switch,
+            pt_reset_lights: self.pt_reset_lights,
+            pt_reset_camera: self.pt_reset_camera,
             pt_temporal_enabled: self.pt_temporal_enabled,
             pt_temporal_max_frames: self.pt_temporal_max_frames,
             pt_outlier_sigmas: self.pt_outlier_sigmas,
@@ -39,10 +48,19 @@ impl World {
         self.glass_enabled = prefs.glass_enabled;
         self.ssr_enabled = prefs.ssr_enabled;
         self.cas_enabled = prefs.cas_enabled;
+        self.shadow_taa_enabled = prefs.shadow_taa_enabled;
+        self.bloom_enabled = prefs.bloom_enabled;
+        self.dof_enabled = prefs.dof_enabled;
+        self.flares_enabled = prefs.flares_enabled;
+        self.auto_exposure_enabled = prefs.auto_exposure_enabled;
         self.fog_enabled = prefs.fog_enabled;
         self.taa_enabled = prefs.taa_enabled;
         self.taa_history_alpha = prefs.taa_history_alpha;
         self.pt_denoise_enabled = prefs.pt_denoise_enabled;
+        self.pt_accum_enabled = prefs.pt_accum_enabled;
+        self.pt_reset_gi_switch = prefs.pt_reset_gi_switch;
+        self.pt_reset_lights = prefs.pt_reset_lights;
+        self.pt_reset_camera = prefs.pt_reset_camera;
         self.pt_temporal_enabled = prefs.pt_temporal_enabled;
         self.pt_temporal_max_frames = prefs.pt_temporal_max_frames;
         self.pt_outlier_sigmas = prefs.pt_outlier_sigmas;

@@ -526,6 +526,7 @@ impl World {
             fog_enabled: self.fog_enabled,
             ssr_enabled: self.ssr_enabled,
             cas_enabled: self.cas_enabled,
+            shadow_taa_enabled: self.shadow_taa_enabled,
             // Webray-непрямое подавляет вклад SSRTGI (frame.post.z = 0),
             // сами стадии gi_trace/gi_apply идут: вторая — ещё и проход
             // сцены в gi_applied, её пропуск ломал туман (тёмный «мрак»).
@@ -534,6 +535,10 @@ impl World {
             glass_enabled: self.glass_enabled,
             pt_temporal_enabled: self.pt_temporal_enabled,
             pt_denoise_enabled: self.pt_denoise_enabled,
+            pt_accum_enabled: self.pt_accum_enabled,
+            pt_reset_gi_switch: self.pt_reset_gi_switch,
+            pt_reset_lights: self.pt_reset_lights,
+            pt_reset_camera: self.pt_reset_camera,
             taa_history_alpha: self.taa_history_alpha,
             pt_temporal_max_frames: self.pt_temporal_max_frames,
             pt_outlier_sigmas: self.pt_outlier_sigmas,
@@ -551,7 +556,25 @@ impl World {
             // Сетка редактора (24a) — инжектирует App, extract всегда None.
             editor_grid: None,
             exposure: self.exposure,
-            post: self.post,
+            // Тоглы пост-эффектов гейтятся значениями (гейты проходов не
+            // меняются): выключенный эффект = его интенсивность 0.
+            post: {
+                let mut post = self.post;
+                if !self.bloom_enabled {
+                    post.bloom_intensity = 0.0;
+                }
+                if !self.dof_enabled {
+                    post.dof_max_coc = 0.0;
+                }
+                if !self.flares_enabled {
+                    post.flare_intensity = 0.0;
+                    post.anamorphic_intensity = 0.0;
+                }
+                if !self.auto_exposure_enabled {
+                    post.auto_exposure = 0.0;
+                }
+                post
+            },
             fog_volumes: self.fog_volumes.clone(),
             fog_density: self.fog_density,
             // Шейдер-графы кадра (SG2/SG8): записи со страницами параметров.

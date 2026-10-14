@@ -253,9 +253,15 @@ fn build_frame_uniform(
     }
     mat(&mut u, prev_view_proj);
     // taa: x = alpha; yz = масштаб EASU (фаза 5); w = вес истории теней.
+    // Теневой тогл не пропускает стадию (лайт читает её историю): выключение
+    // = вес 1.0 — resolve пишет сырой марч без смешивания, тени обновляются.
     let scale_x = internal_size.0 as f32 / output_size.0.max(1) as f32;
     let scale_y = internal_size.1 as f32 / output_size.1.max(1) as f32;
-    let shadow_alpha = if snapshot.taa_enabled && shadow_history { 0.15 } else { 1.0 };
+    let shadow_alpha = if snapshot.taa_enabled && shadow_history && snapshot.shadow_taa_enabled {
+        0.15
+    } else {
+        1.0
+    };
     v4(&mut u, taa_alpha, scale_x, scale_y, shadow_alpha);
     // fog: плотность, высотный спад, tan(fov/2), render_scale.
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
@@ -275,11 +281,14 @@ fn build_frame_uniform(
     // w = флаг пространственного денойза (читают cs_filter — identity при 0 —
     // и ветки композита/indirect_apply в этапе B).
     let shadow_strength = if snapshot.shadows_enabled { 1.0 } else { 0.0 };
+    // Выключенное накопление кадров (pt_accum_enabled) форсит reset каждый
+    // кадр: обе ветки resolve (pathtrace.wgsl 645/795) дают sum = cur, count
+    // = 1 — pt_display всегда свежий 1-spp.
     v4(
         &mut u,
         shadow_strength,
         frame_index as f32,
-        if pt_reset { 1.0 } else { 0.0 },
+        if pt_reset || !snapshot.pt_accum_enabled { 1.0 } else { 0.0 },
         if pt_denoise { 1.0 } else { 0.0 },
     );
     // pt_temporal: временной накопитель webray. x <= 0 выключает temporal
@@ -560,15 +569,28 @@ fn build_instance_record(
     // params4: секция меша (41c) — теневой куллер слотит по
     // (объём, меш, секция), каждая секция рисует свой диапазон; y — выбранный
     // LOD-уровень (49c, выбор кадра — select_frame_lods), z — флаг
-    // принудительного уровня (debug-вью).
+    // принудительного уровня (debug-вью); w — хэш стабильного id объекта
+    // (битовый паттерн f32): pathtracer валидирует историю накопителя по
+    // нему (silhouette-ghost — глубина/нормаль у контуров проходят, id нет).
     u.extend_from_slice(&[
         instance.section as f32,
         lod as f32,
         if forced { 1.0 } else { 0.0 },
-        0.0,
+        f32::from_bits(object_id_hash(instance.object_id)),
     ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
+}
+
+/// u32-хэш стабильного id объекта (splitmix64-финализация): ужимает u64 в
+/// слово маски G-буфера. Нулевой результат запрещён (0/1 в mask — «нет
+/// объекта/декаль», биты 1..31 — id, см. mesh.wgsl), поэтому 0 → 1.
+fn object_id_hash(id: u64) -> u32 {
+    let mut z = id.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let h = (z ^ (z >> 31)) as u32;
+    if h == 0 { 1 } else { h }
 }
 
 /// Блоки кастомных параметров (42a поверхностного набора, 42b
@@ -1121,11 +1143,16 @@ impl Renderer {
             fog_enabled: false,
             ssr_enabled: false,
             cas_enabled: false,
+            shadow_taa_enabled: false,
             gi_enabled: false,
             indirect_enabled: false,
             glass_enabled: false,
             pt_temporal_enabled: false,
             pt_denoise_enabled: false,
+            pt_accum_enabled: false,
+            pt_reset_gi_switch: false,
+            pt_reset_lights: false,
+            pt_reset_camera: false,
             taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
@@ -2201,12 +2228,42 @@ fn pt_scene_key(snapshot: &RenderSnapshot, temporal: bool) -> u64 {
         *h ^= v;
         *h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
+    fn mix3(h: &mut u64, v: Vec3) {
+        for c in v.to_array() {
+            mix(h, c.to_bits() as u64);
+        }
+    }
     mix(&mut h, snapshot.debug_view.mode() as u64);
     // Мутация контента (редактор, этап 3): правка трансформа/материала
     // инстанса инвалидирует накопитель во всех режимах — старая история
     // описывает другую геометрию/радианс.
     mix(&mut h, snapshot.scene_version);
-    if !temporal || snapshot.debug_view == DebugView::PathTrace {
+    // Радиансные источники без scene_version: переключатели диагностики
+    // остаточного изображения (см. поля pt_reset_* в snapshot.rs).
+    if snapshot.pt_reset_gi_switch {
+        mix(&mut h, snapshot.indirect_enabled as u64);
+    }
+    if snapshot.pt_reset_lights {
+        // Солнце + точечные огни: позиция/цвет/интенсивность. Анимация огней
+        // меняет ключ каждый кадр — накопление живёт 1 кадр (шум вместо шлейфа).
+        mix(&mut h, snapshot.sun.is_some() as u64);
+        if let Some(sun) = snapshot.sun {
+            mix3(&mut h, sun.dir_to_light);
+            mix3(&mut h, sun.color);
+            mix(&mut h, sun.intensity.to_bits() as u64);
+        }
+        for l in &snapshot.lights {
+            mix3(&mut h, l.position);
+            mix3(&mut h, l.color);
+            mix(&mut h, l.radius.to_bits() as u64);
+            if let Some(spot) = &l.spot {
+                mix3(&mut h, spot.dir);
+                mix(&mut h, spot.angle_deg.to_bits() as u64);
+                mix(&mut h, spot.softness.to_bits() as u64);
+            }
+        }
+    }
+    if !temporal || snapshot.pt_reset_camera || snapshot.debug_view == DebugView::PathTrace {
         for col in snapshot.camera.view.to_cols_array() {
             mix(&mut h, col.to_bits() as u64);
         }
@@ -2269,11 +2326,16 @@ mod pt_scene_tests {
             fog_enabled: false,
             ssr_enabled: true,
             cas_enabled: true,
+            shadow_taa_enabled: true,
             gi_enabled: true,
             indirect_enabled: true,
             glass_enabled: true,
             pt_temporal_enabled: true,
             pt_denoise_enabled: true,
+            pt_accum_enabled: true,
+            pt_reset_gi_switch: false,
+            pt_reset_lights: false,
+            pt_reset_camera: false,
             taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
@@ -2342,6 +2404,94 @@ mod pt_scene_tests {
             super::pt_scene_key(&e, true),
             super::pt_scene_key(&f, true),
             "в режиме Indirect ракурс историю не рвёт"
+        );
+    }
+
+    /// Переключатели инвалидации радианса (pt_reset_*): смена GI, движение
+    /// света и камеры меняют ключ только при включённом флаге.
+    #[test]
+    fn pt_scene_key_radiance_reset_switches() {
+        use crate::snapshot::{DirectionalSnapshot, LightSnapshot};
+        // Смена GI: флаг выкл (текущее поведение) — ключ тот же, остаточное
+        // изображение тает через EMA; флаг вкл (дефолт редактора) — сброс.
+        let mut a = snap_with_cube(Mat4::IDENTITY);
+        let mut b = snap_with_cube(Mat4::IDENTITY);
+        b.indirect_enabled = false;
+        assert_eq!(
+            super::pt_scene_key(&a, true),
+            super::pt_scene_key(&b, true),
+            "без флага смена GI ключ не меняет (прежнее поведение)"
+        );
+        a.pt_reset_gi_switch = true;
+        b.pt_reset_gi_switch = true;
+        assert_ne!(
+            super::pt_scene_key(&a, true),
+            super::pt_scene_key(&b, true),
+            "с флагом смена GI обязана сбрасывать накопитель"
+        );
+
+        // Движение света: флаг выкл — ключ (и сходимость) не трогается.
+        let sun = DirectionalSnapshot {
+            dir_to_light: Vec3::new(0.4, 0.8, 0.3).normalize(),
+            color: Vec3::ONE,
+            intensity: 1.4,
+        };
+        let mut c = snap_with_cube(Mat4::IDENTITY);
+        c.sun = Some(sun);
+        let mut d = snap_with_cube(Mat4::IDENTITY);
+        d.sun = Some(DirectionalSnapshot {
+            dir_to_light: Vec3::new(-0.5, 0.7, 0.4).normalize(),
+            ..sun
+        });
+        assert_eq!(
+            super::pt_scene_key(&c, true),
+            super::pt_scene_key(&d, true),
+            "без флага движение солнца ключ не меняет"
+        );
+        c.pt_reset_lights = true;
+        d.pt_reset_lights = true;
+        assert_ne!(
+            super::pt_scene_key(&c, true),
+            super::pt_scene_key(&d, true),
+            "с флагом движение солнца обязано сбрасывать"
+        );
+        // Точечный огонь — тоже свет.
+        let mut e = snap_with_cube(Mat4::IDENTITY);
+        e.lights = vec![LightSnapshot {
+            position: Vec3::ONE,
+            color: Vec3::splat(2.0),
+            radius: 0.3,
+            spot: None,
+            cast_shadows: true,
+        }];
+        let mut f = snap_with_cube(Mat4::IDENTITY);
+        f.lights = vec![LightSnapshot {
+            position: Vec3::new(2.0, 1.0, 3.0),
+            ..e.lights[0].clone()
+        }];
+        e.pt_reset_lights = true;
+        f.pt_reset_lights = true;
+        assert_ne!(
+            super::pt_scene_key(&e, true),
+            super::pt_scene_key(&f, true),
+            "с флагом движение точечного огня обязано сбрасывать"
+        );
+
+        // Движение камеры в Final: флаг вкл делает поведение как в PathTrace.
+        let mut g = snap_with_cube(Mat4::IDENTITY);
+        let mut h = snap_with_cube(Mat4::IDENTITY);
+        h.camera.view = Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0));
+        assert_eq!(
+            super::pt_scene_key(&g, true),
+            super::pt_scene_key(&h, true),
+            "без флага камера в Final ключ не меняет"
+        );
+        g.pt_reset_camera = true;
+        h.pt_reset_camera = true;
+        assert_ne!(
+            super::pt_scene_key(&g, true),
+            super::pt_scene_key(&h, true),
+            "с флагом движение камеры обязано сбрасывать"
         );
     }
 

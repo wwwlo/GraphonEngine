@@ -1,0 +1,8 @@
+version: 1
+name: Unlit пульс
+shader:
+  uid: 0
+  path: shader_graphs/unlit_pulse.gsg
+params:
+  Tint: [1.0, 0.2, 0.95, 1.0]
+  pulse: 1.5

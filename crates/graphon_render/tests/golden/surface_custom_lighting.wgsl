@@ -1,0 +1,262 @@
+// Параметры и константы шейдер-графа (SG8/SG17a): страница uniform кадра; строки 0..16 — параметры (позиция в таблице params), 16..32 — константы (позиция по возрастанию id ноды).
+struct SgParams {
+    data: array<vec4f, 32>,
+}
+@group(1) @binding(3) var<uniform> sg_params: SgParams;
+
+// GBuffer-пасс: геометрия → MRT { LightBuffer(emissive), GBuffer0..2 }.
+// Раскладка — docs/RENDER_PIPELINE.md §5.
+
+#import "common.wgsl"
+
+// Теневой атлас (SG12): только для графов с shadow-atten.
+@group(1) @binding(6) var sg_shadow_atlas: texture_depth_2d;
+@group(1) @binding(7) var sg_shadow_sampler: sampler;
+
+fn sg_custom_shadow(world: vec3f) -> f32 {
+    let view_dist = -(frame.view * vec4f(world, 1.0)).z;
+    let k = cascade_index(view_dist);
+    if (view_dist > cascade_split_far(k) || view_dist < cascade_split_near(k)) {
+        return 1.0;
+    }
+    let pos = frame.csm[k] * vec4f(world, 1.0);
+    let ndc = pos.xyz / pos.w;
+    let tile = cascade_tile(k);
+    let tuv = tile + vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * 0.5;
+    return select(0.0, 1.0, textureSampleLevel(sg_shadow_atlas, sg_shadow_sampler, tuv, 0) >= ndc.z - 0.002);
+}
+
+#import "objects.wgsl"
+
+@group(1) @binding(0) var<storage, read> instances: array<Object>;
+@group(1) @binding(1) var<storage, read> cull: array<u32>;
+// Палитра скиннинга (этап 13c): base блока инстанса — в Object.info.y.
+// Статичный vs_mesh биндинг не объявляет — лейаут допускает неиспользуемые.
+@group(1) @binding(2) var<storage, read> skin_mats: array<mat4x4f>;
+
+// Альбедо-текстуры материалов (этап 7b): массив слоёв, слой в info.w.
+// Карты данных (44b): normal/MR — ЛИНЕЙНЫЙ массив (rgba8unorm, без sRGB-
+// декода), слои в params3.x/.y; emissive-карта — в material_tex (sRGB),
+// слой params3.z. Сэмплер общий.
+@group(0) @binding(3) var material_tex: texture_2d_array<f32>;
+@group(0) @binding(4) var material_sampler: sampler;
+@group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
+
+// Точечные огни кадра (SG12): нодам освещения шейдер-графа — те же данные,
+// что и deferred-пассу. Биндинг уже был в bgl_frame (b1), объявляем
+// (uniform — лимита сэмпл-текстур не касается). Теневой атлас сюда НЕ
+// входит: лимит max_sampled_textures_per_shader_stage (16) считается по
+// ЛЕЙАУТУ — декларация b6/b7 (группа 1 bgl_geometry_sg) и хелпер тени
+// инжектятся кодогеном только графам с нодой shadow-atten
+// (shader_graph::SG_SHADOW_DECLS).
+@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
+
+// Смещение на регион меша своего дро задаёт динамический offset биндинга.
+
+struct VsIn {
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    // Тангент (SG18a): вершинная стадия шейдер-графа деформирует его,
+    // фрагмент получает через varying (нормал-карты — по-прежнему
+    // screen-space TBN).
+    @location(3) tangent: vec3f,
+};
+
+// Скин-вход (этап 13c): JOINTS (loc4) + WEIGHTS (loc5) — loc3 занят
+// тангентом главного буфера (SG18a).
+struct VsInSkin {
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) tangent: vec3f,
+    @location(4) joints: vec4u,
+    @location(5) weights: vec4f,
+};
+
+// Палитра скиннинга: Σ wᵢ · M[jointᵢ] (CPU нормировал веса при загрузке).
+fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
+    return skin_mats[base + joints.x] * weights.x
+         + skin_mats[base + joints.y] * weights.y
+         + skin_mats[base + joints.z] * weights.z
+         + skin_mats[base + joints.w] * weights.w;
+}
+
+struct VsOutGBuffer {
+    @builtin(position) pos: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) clip_now: vec4f,
+    @location(3) clip_prev: vec4f,
+    @location(4) @interpolate(flat) obj: u32, // индекс инстанса (материал в FS)
+    @location(5) uv: vec2f,
+    @location(6) tangent: vec3f, // мир (SG18a)
+};
+
+@vertex
+fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
+    let oi = cull[ii];
+    let object = instances[oi];
+    // Vertex-стадия шейдер-графа (SG18b): кодоген вставляет между
+    // маркерами %SG_VS_BEGIN%/%SG_VS_END% смещения позиции/нормали/тангента
+    // (объектное пространство, после скина, до model-трансформа). Пустые
+    // маркеры = бит-в-бит прежняя геометрия.
+    var vs_pos = in.pos;
+    var vs_nrm = in.normal;
+    var vs_tan = in.tangent;
+    
+    let world = object.model * vec4f(vs_pos, 1.0);
+    var out: VsOutGBuffer;
+    out.pos = frame.view_proj * world;
+    out.world = world.xyz;
+    out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
+    out.tangent = normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz);
+    out.clip_now = out.pos;
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
+    out.obj = oi;
+    out.uv = in.uv;
+    return out;
+}
+
+// Скин-вариант (этап 13c): позиция/нормаль/тангент сначала прогоняются
+// через палитру джойнтов, затем — vertex-стадия графа (SG18b); скорость —
+// prev_model БЕЗ скина и без деформации (root motion сцены честен,
+// скелетное движение в velocity не входит).
+@vertex
+fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
+    let oi = cull[ii];
+    let object = instances[oi];
+    // Палитра кадра: база инстанса в info.y (этап 13c).
+    let base = u32(object.info.y);
+    let skin = skin_matrix(base, in.joints, in.weights);
+    var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;
+    var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
+    var vs_tan = (skin * vec4f(in.tangent, 0.0)).xyz;
+    
+    let world = object.model * vec4f(vs_pos, 1.0);
+    var out: VsOutGBuffer;
+    out.pos = frame.view_proj * world;
+    out.world = world.xyz;
+    out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
+    out.tangent = normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz);
+    out.clip_now = out.pos;
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
+    out.obj = oi;
+    out.uv = in.uv;
+    return out;
+}
+
+struct GBufferOut {
+    @location(0) light: vec4f,      // HDR: emissive (Flax LightBuffer)
+    @location(1) gbuffer0: vec4f,   // albedo + AO
+    @location(2) gbuffer1: vec4f,   // octa-нормаль(view) + roughness
+    @location(3) gbuffer2: vec4f,   // metalness, f0, shading model
+    @location(4) velocity: vec4f,   // NDC-дельта для TAA (RG16F)
+    @location(5) mask: vec4u,       // Material Mask R32U: биты пост-эффектов
+};
+
+@fragment
+fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
+    let object = instances[in.obj];
+    // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
+    // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
+    // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive/sg_normal
+    // и n_view (эпилог TBN, SG7b — shader_graph::SURFACE_EPILOGUE), с SG12
+    // ещё sg_shading_model (0/1/2 — канал кастомного освещения gbuffer2.b),
+    // с SG-T1/T2 — sg_alpha (срез по params3.w) и sg_translucency
+    // (gbuffer2.a). Дефолтное тело ниже определяет всё то же самое.
+        // Шейдер-граф «custom lighting»: 37 нод, 43 связей (сгенерировано, не правится руками).
+    // graphon-default: 1 custom_lighting = 2.0
+    let sg2_0 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).rgb;
+    let sg2_1 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).a;
+    let sg3_0 = sg_params.data[0].rgb;
+    let sg4_0 = (sg2_0 * sg3_0);
+    let sg5_0 = in.normal;
+    let sg6_0 = frame.sun_dir.xyz;
+    let sg7_0 = dot(sg5_0, sg6_0);
+    let sg8_0 = saturate(sg7_0);
+    let sg9_0 = sg_custom_shadow(in.world);
+    let sg10_0 = (sg8_0 * sg9_0);
+    let sg11_0 = (frame.sun_color.rgb * frame.sun_dir.w);
+    let sg12_0 = (vec3f(sg10_0) * sg11_0);
+    let sg13_0 = frame.ambient_sky.rgb;
+    let sg15_0 = (sg13_0 * vec3f(sg_params.data[16].x));
+    let sg16_0 = (sg12_0 + sg15_0);
+    let sg17_0 = frame.params.w;
+    var sg18_acc = sg_params.data[17].rgb;
+    for (var sg18_i = 0u; sg18_i < u32(max(sg17_0, 0.0)); sg18_i++) {
+        let sg20_0 = point_lights[u32(max(f32(sg18_i), 0.0))].pos_radius.xyz;
+        let sg20_1 = point_lights[u32(max(f32(sg18_i), 0.0))].pos_radius.w;
+        let sg20_2 = point_lights[u32(max(f32(sg18_i), 0.0))].color.rgb;
+        let sg21_0 = in.world;
+        let sg22_0 = (sg20_0 - sg21_0);
+        let sg23_0 = normalize(sg22_0);
+        let sg26_0 = dot(sg22_0, sg22_0);
+        let sg27_0 = (sg20_1 * sg20_1);
+        let sg28_0 = (sg26_0 / sg27_0);
+        let sg29_0 = (1.0 - sg28_0);
+        let sg30_0 = saturate(sg29_0);
+        let sg37_0 = in.normal;
+        let sg24_0 = dot(sg37_0, sg23_0);
+        let sg25_0 = saturate(sg24_0);
+        let sg31_0 = (sg25_0 * sg30_0);
+        let sg32_0 = (vec3f(sg31_0) * sg20_2);
+        sg18_acc = (sg18_acc + sg32_0);
+    }
+    let sg18_0 = sg18_acc;
+    let sg33_0 = (sg16_0 + sg18_0);
+    let sg34_0 = (sg4_0 * sg33_0);
+    let sg36_0 = (sg34_0 * vec3f(sg_params.data[18].x));
+    let sg_albedo = sg4_0;
+    let sg_rough = object.params.x;
+    let sg_metal = object.params.y;
+    let sg_emissive = sg36_0;
+    let sg_normal = vec3f(0.0, 0.0, 1.0);
+    let sg_shading_model = 2.0;
+    let sg_alpha = 1.0;
+    let sg_translucency = 0.0;
+    // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.
+    let sg_t1 = dpdx(in.world);
+    let sg_t2 = dpdy(in.world);
+    let sg_u1 = dpdx(in.uv);
+    let sg_u2 = dpdy(in.uv);
+    let sg_tan = normalize(sg_t1 * sg_u2.y - sg_t2 * sg_u1.y);
+    let sg_bit = normalize(sg_t2 * sg_u1.x - sg_t1 * sg_u2.x);
+    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);
+    let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
+    let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
+
+
+    // Срез альфы (листва): ниже порога фрагмент выбрасывается ДО записи
+    // GBuffer — глубина/velocity/GTAO наследуют контур автоматически. После
+    // эпилога: dpdx обязаны быть в uniform control flow (до discard).
+    if (object.params3.w > 0.0 && sg_alpha < object.params3.w) {
+        discard;
+    }
+
+    // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).
+    let ndc_now = in.clip_now.xy / in.clip_now.w;
+    let ndc_prev = in.clip_prev.xy / in.clip_prev.w;
+
+    var out: GBufferOut;
+    out.light = vec4f(sg_emissive, 1.0);
+    out.gbuffer0 = vec4f(sg_albedo, 1.0);
+    out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);
+    // Канал b — shading model (SG12): 0 стандарт / 1 кастомный прямой /
+    // 2 кастомный без GI. RGBA8 unorm хранит [0,1] — код ×0.5 (0/0.5/1.0).
+    // Канал a — просвечивание (листва): маска SSS для backlight-термина
+    // light.wgsl.
+    out.gbuffer2 = vec4f(
+        clamp(sg_metal, 0.0, 1.0),
+        0.04,
+        clamp(sg_shading_model * 0.5, 0.0, 1.0),
+        clamp(sg_translucency, 0.0, 1.0),
+    );
+    out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
+    // Material Mask (R32U): бит 0 — пост-эффекты (декали), биты 1..31 —
+    // хэш стабильного id объекта (stage.rs params4.w). Потребители: composite/
+    // ssr_fallback (бит 0), pathtracer — валидация истории и edge-stop денойза
+    // по id (чужая поверхность = разрыв, silhouette-ghost).
+    out.mask = vec4u(bitcast<u32>(object.params4.w) << 1u);
+    return out;
+}

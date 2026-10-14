@@ -422,8 +422,11 @@ pub struct RenderTargets {
     pub sg_chain: [TextureView; 2],
     /// Velocity (RG16F): NDC-дельта кадра, вход TAA.
     pub velocity: TextureView,
-    /// Material Mask (R32U): биты юзерских пост-эффектов (Unigine).
+    /// Material Mask (R32U): бит 0 — биты юзерских пост-эффектов (Unigine),
+    /// биты 1..31 — хэш id объекта (mesh.wgsl).
     pub mask: TextureView,
+    /// Текстура маски (источник копии истории id — passes/pathtrace.rs).
+    pub mask_tex: Texture,
     /// Сцена с SSR (вход тумана).
     pub reflect: TextureView,
     /// Копия LightBuffer до стекла (сэмпл forward-пасса прозрачных —
@@ -456,6 +459,12 @@ pub struct RenderTargets {
     pub pt_depth_hist: TextureView,
     /// Текстура истории глубины (ручка для копии g_depth).
     pub pt_depth_hist_tex: Texture,
+    /// История маски (id-хэши объектов): снимок rt.mask в конце кадра —
+    /// passes/pathtrace.rs. Несовпадение id в репроецированном пикселе —
+    /// чужая история (silhouette-ghost: глубина+нормаль у контуров проходят).
+    pub pt_id_hist: TextureView,
+    /// Текстура истории маски (ручка для копии rt.mask).
+    pub pt_id_hist_tex: Texture,
     /// Сырой сэмпл текущего кадра — не текстура, а storage-буфер в
     /// FrameResources (`pt_sample`): текстуру нельзя записать и прочитать
     /// в одном кадре (wgpu STORAGE_WRITE_ONLY эксклюзивен).
@@ -692,7 +701,15 @@ impl RenderTargets {
         defer_keep.extend(sg_chain_tex.iter().cloned());
         let sg_chain = std::array::from_fn(|i| sg_chain_tex[i].create_view(&Default::default()));
         let velocity = make("velocity", gbuffer_spec::VELOCITY_FORMAT);
-        let mask = make("material mask", TextureFormat::R32Uint);
+        // Material-маска напрямую: ручка текстуры — источник копии истории id
+        // (pt_id_hist, passes/pathtrace.rs).
+        let (mask_tex, mask) = rt_texture(
+            device,
+            "material mask",
+            TextureFormat::R32Uint,
+            internal,
+            TextureUsages::COPY_SRC,
+        );
         let fogged = make("fogged", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let taa_a = make("taa a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let taa_b = make("taa b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
@@ -756,6 +773,16 @@ impl RenderTargets {
             device,
             "pt depth history",
             gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+        );
+        // История маски (id-хэши объектов): нулевой init — id=0 ни с чем не
+        // совпадёт, на первом кадре (и после ресайза) пиксель начнёт с чистого
+        // сэмпла. Копия rt.mask в конце кадра — passes/pathtrace.rs.
+        let (pt_id_hist_tex, pt_id_hist) = rt_texture(
+            device,
+            "pt id history",
+            TextureFormat::R32Uint,
             internal,
             TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
         );
@@ -886,6 +913,7 @@ impl RenderTargets {
             sg_chain,
             velocity,
             mask,
+            mask_tex,
             reflect,
             scene_color,
             gi,
@@ -921,6 +949,8 @@ impl RenderTargets {
             pt_display_pol_b,
             pt_depth_hist,
             pt_depth_hist_tex,
+            pt_id_hist,
+            pt_id_hist_tex,
             keep_alive,
             readback: readback_cell.into_inner(),
         }
@@ -6685,6 +6715,11 @@ impl FrameResources {
                         binding: 22,
                         resource: hist_mean.as_entire_binding(),
                     },
+                    // Material-маска (id-хэши объектов): id edge-stop денойза.
+                    BindGroupEntry {
+                        binding: 29,
+                        resource: BindingResource::TextureView(&rt.mask),
+                    },
                 ],
             })
         };
@@ -6830,6 +6865,16 @@ impl FrameResources {
                     BindGroupEntry {
                         binding: 14,
                         resource: pt_filter_b.as_entire_binding(),
+                    },
+                    // Материальная маска: id-хэш текущего пикселя (валидация
+                    // cs_resolve) и прошлого (pt_id_hist).
+                    BindGroupEntry {
+                        binding: 29,
+                        resource: BindingResource::TextureView(&rt.mask),
+                    },
+                    BindGroupEntry {
+                        binding: 30,
+                        resource: BindingResource::TextureView(&rt.pt_id_hist),
                     },
                 ],
             })

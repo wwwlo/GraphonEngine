@@ -1,0 +1,7 @@
+version: 1
+name: Custom Lambert (свет в графе)
+shader:
+  uid: 0
+  path: shader_graphs/custom_lambert.gsg
+params:
+  Tint: [0.85, 0.9, 1.0, 1.0]

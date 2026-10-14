@@ -1295,7 +1295,7 @@ fn browser_body_ui(
                         .on_hover_text("Новая поверхность .gsg + материал .gmat над ней")
                         .clicked()
                     {
-                        new_material_pair(world, session, &cwd, false);
+                        new_material_pair(world, session, &cwd, MaterialPreset::Surface);
                         ui.close();
                     }
                     // Пресет «Unlit»: тот же .gsg+.gmat, но граф сразу
@@ -1305,7 +1305,18 @@ fn browser_body_ui(
                         .on_hover_text("Unlit-материал: .gsg с пресетом + .gmat над ним")
                         .clicked()
                     {
-                        new_material_pair(world, session, &cwd, true);
+                        new_material_pair(world, session, &cwd, MaterialPreset::Unlit);
+                        ui.close();
+                    }
+                    // Пресет «Custom Lighting» (аналог Unity Shader Graph
+                    // Custom Lighting): ламберт с тенью, ambient и циклом
+                    // точечных огней — свет считается нодами графа.
+                    if ui
+                        .button("Создать Custom Lighting-материал")
+                        .on_hover_text("Custom-lighting-материал: .gsg с пресетом + .gmat над ним")
+                        .clicked()
+                    {
+                        new_material_pair(world, session, &cwd, MaterialPreset::CustomLighting);
                         ui.close();
                     }
                     // Пустая сцена .ges (как Ctrl+N редактора): двойной
@@ -3785,15 +3796,29 @@ fn duplicate_material(world: &mut World, session: &mut EditorSession, rel: &str)
     new_rel
 }
 
+/// Пресет .gsg для «создать материал»: пустая поверхность, Unlit или
+/// Custom Lighting (свет нодами графа — как Unity Shader Graph Custom
+/// Lighting).
+#[derive(Clone, Copy)]
+enum MaterialPreset {
+    Surface,
+    Unlit,
+    CustomLighting,
+}
+
 /// Создать материал «с нуля» (SG22i) в папке: .gsg по пресету + .gmat над
-/// ним — пара файлов, как новый Material в UE. `unlit` — пресет «Unlit»:
-/// текстура × Tint в emissive, без света и GI.
-fn new_material_pair(world: &mut World, session: &mut EditorSession, dir: &str, unlit: bool) {
+/// ним — пара файлов, как новый Material в UE.
+fn new_material_pair(
+    world: &mut World,
+    session: &mut EditorSession,
+    dir: &str,
+    preset: MaterialPreset,
+) {
     let root = PathBuf::from(ROOT);
-    let base_name = if unlit {
-        "Новый unlit материал"
-    } else {
-        "Новый материал"
+    let base_name = match preset {
+        MaterialPreset::Surface => "Новый материал",
+        MaterialPreset::Unlit => "Новый unlit материал",
+        MaterialPreset::CustomLighting => "Новый custom lighting материал",
     };
     let mut gsg_rel = String::new();
     for i in 0..1000 {
@@ -3819,10 +3844,12 @@ fn new_material_pair(world: &mut World, session: &mut EditorSession, dir: &str, 
         .strip_suffix(".gsg")
         .unwrap_or(base_name)
         .to_string();
-    let g = if unlit {
-        graphon_render::ShaderGraph::new_unlit(&stem)
-    } else {
-        graphon_render::ShaderGraph::new_surface(&stem)
+    let g = match preset {
+        MaterialPreset::Surface => graphon_render::ShaderGraph::new_surface(&stem),
+        MaterialPreset::Unlit => graphon_render::ShaderGraph::new_unlit(&stem),
+        MaterialPreset::CustomLighting => {
+            graphon_render::ShaderGraph::new_custom_lighting(&stem)
+        }
     };
     if let Err(e) = std::fs::write(root.join(&gsg_rel), g.to_gsg_string().unwrap_or_default()) {
         log::warn!("создание {gsg_rel}: {e}");
@@ -4956,7 +4983,7 @@ pub(crate) mod sg22i_material_files {
         with_cwd(&root, || {
             let mut world = crate::world::World::new();
             let mut session = crate::editor::test_session();
-            new_material_pair(&mut world, &mut session, "materials", false);
+            new_material_pair(&mut world, &mut session, "materials", MaterialPreset::Surface);
             let gsg = PathBuf::from(ROOT).join("materials/Новый материал.gsg");
             let gmat = PathBuf::from(ROOT).join("materials/Новый материал.gmat");
             assert!(gsg.exists(), "нет .gsg пары");
@@ -4971,7 +4998,7 @@ pub(crate) mod sg22i_material_files {
                 .material_asset_uid_of("materials/Новый материал.gmat")
                 .is_some());
             // Второй вызов — имя (2), без перезаписи.
-            new_material_pair(&mut world, &mut session, "materials", false);
+            new_material_pair(&mut world, &mut session, "materials", MaterialPreset::Surface);
             assert!(PathBuf::from(ROOT)
                 .join("materials/Новый материал (2).gsg")
                 .exists());

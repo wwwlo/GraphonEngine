@@ -258,6 +258,21 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
         panel.apply_unlit_preset();
         *changed = true;
     }
+    // Пресет «Custom Lighting» (аналог Unity Shader Graph Custom Lighting):
+    // свет считается нодами графа (ламберт × тень атласа + ambient + цикл
+    // точечных), движковый гасится через custom_lighting = 2.
+    if panel.kind == SgKind::Surface
+        && ui
+            .button("Пресет Custom Lighting")
+            .on_hover_text(
+                "Заменить граф на custom-lighting-пресет: ламберт с тенью, \
+                 ambient и циклом точечных огней. Текущие ноды будут потеряны",
+            )
+            .clicked()
+    {
+        panel.apply_custom_lighting_preset();
+        *changed = true;
+    }
     ui.weak("Выделите ноду — здесь появятся её свойства.");
     ui.weak("Параметры графа — колонка «Параметры» (Blackboard) справа.");
 }

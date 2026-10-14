@@ -129,4 +129,28 @@ pub fn run(ctx: &mut FrameContext) {
             depth_or_array_layers: 1,
         },
     );
+    // Снимок материальной маски ДЛЯ СЛЕДУЮЩЕГО кадра: cs_resolve сверяет
+    // id-хэш объекта принимающего пикселя с источником истории (чужой объект
+    // = сброс — silhouette-ghost, который глубина+нормаль у контуров
+    // пропускают). Копия безусловная — как глубина выше: история id не
+    // застаивается при выключенном трейсере.
+    ctx.encoder.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &ctx.resources.rt.mask_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyTextureInfo {
+            texture: &ctx.resources.rt.pt_id_hist_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::Extent3d {
+            width: ctx.resources.rt.size.0,
+            height: ctx.resources.rt.size.1,
+            depth_or_array_layers: 1,
+        },
+    );
 }
