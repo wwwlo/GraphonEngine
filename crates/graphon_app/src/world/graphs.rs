@@ -2101,6 +2101,16 @@ mod sg16_tests {
             .instance
             .sg_params
             .insert("tint".into(), SgParamValue::Scalar(0.3));
+        // Поверхностный слот (41b): оверрайд поверхности главенствует —
+        // назначение едет ему (тем же значением).
+        let sm = world.instances[0]
+            .instance
+            .surface_mats
+            .get_mut(&0)
+            .expect("поверхность материализована при загрузке сцены");
+        sm.material.shader = iu;
+        sm.sg_params
+            .insert("tint".into(), SgParamValue::Scalar(0.3));
 
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
         let m = &snap.instances[0].material;

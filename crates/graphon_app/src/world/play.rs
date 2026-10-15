@@ -292,6 +292,7 @@ impl World {
             phys.add_body(id, &params, transform);
         }
         self.instances.push(obj);
+        self.materialize_surface_materials();
         self.recompute_hierarchy();
         self.touch();
         id

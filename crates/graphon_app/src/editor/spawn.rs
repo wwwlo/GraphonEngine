@@ -283,43 +283,52 @@ impl EditorSession {
                 material.texture_emissive = texture_layer_of(world, key, false);
             }
         }
-        // Поверхности (41b): материалы всех примитивов источника — спавн
-        // мульти-материального glTF сразу выглядит правильно (как в Unigine).
-        // Однопримитивный меш оверрайдов не получает — быстрый путь отрисовки.
+        // Поверхности (41b): материал каждой секции — полный слот SurfaceMat,
+        // все значения хранятся в нём (и у одиночного примитива тоже —
+        // inline-материал объекта остаётся сидировкой/фолбэком).
+        let mesh_id = crate::scene::resolve_mesh(&world.meshes, mesh);
+        let surface_count = world.meshes.asset(mesh_id).surface_count();
+        let src_transparent = source_material.as_ref().is_some_and(|mi| mi.transparent);
         let mut surface_mats = std::collections::BTreeMap::new();
-        if let Some(mi) = &source_material {
-            if mi.surfaces.len() > 1 {
-                for (i, s) in mi.surfaces.iter().enumerate() {
-                    let mut sm = MaterialSnapshot::default();
-                    sm.albedo = vec3(s.albedo[0], s.albedo[1], s.albedo[2]);
-                    sm.roughness = s.roughness;
-                    sm.metalness = s.metalness;
-                    sm.emissive_intensity = s.emissive;
-                    sm.alpha_cutoff = s.alpha_cutoff;
+        for i in 0..surface_count {
+            let info = source_material.as_ref().and_then(|mi| mi.surfaces.get(i));
+            let sm = match info {
+                Some(s) => {
+                    let mut sm_material = MaterialSnapshot::default();
+                    sm_material.albedo = vec3(s.albedo[0], s.albedo[1], s.albedo[2]);
+                    sm_material.roughness = s.roughness;
+                    sm_material.metalness = s.metalness;
+                    sm_material.emissive_intensity = s.emissive;
+                    sm_material.alpha_cutoff = s.alpha_cutoff;
                     if let Some((key, _)) = &s.texture {
-                        sm.texture = texture_layer_of(world, key, false);
+                        sm_material.texture = texture_layer_of(world, key, false);
                     }
                     if let Some((key, _)) = &s.texture_normal {
-                        sm.texture_normal = texture_layer_of(world, key, true);
+                        sm_material.texture_normal = texture_layer_of(world, key, true);
                     }
                     if let Some((key, _)) = &s.texture_mr {
-                        sm.texture_mr = texture_layer_of(world, key, true);
+                        sm_material.texture_mr = texture_layer_of(world, key, true);
                     }
                     if let Some((key, _)) = &s.texture_emissive {
-                        sm.texture_emissive = texture_layer_of(world, key, false);
+                        sm_material.texture_emissive = texture_layer_of(world, key, false);
                     }
-                    surface_mats.insert(
-                        i as u32,
-                        crate::world::SurfaceMat {
-                            material: sm,
-                            sg_params: std::collections::BTreeMap::new(),
-                            material_asset: 0,
-                            material_params: std::collections::BTreeMap::new(),
-                            transparent: s.transparent,
-                        },
-                    );
+                    crate::world::SurfaceMat {
+                        material: sm_material,
+                        sg_params: std::collections::BTreeMap::new(),
+                        material_asset: 0,
+                        material_params: std::collections::BTreeMap::new(),
+                        transparent: s.transparent,
+                    }
                 }
-            }
+                None => crate::world::SurfaceMat {
+                    material,
+                    sg_params: std::collections::BTreeMap::new(),
+                    material_asset: 0,
+                    material_params: std::collections::BTreeMap::new(),
+                    transparent: src_transparent,
+                },
+            };
+            surface_mats.insert(i as u32, sm);
         }
         let obj = WorldObject {
             id: crate::scene::new_scene_id(),
@@ -334,7 +343,7 @@ impl EditorSession {
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
                 material_asset: 0,
-                mesh: crate::scene::resolve_mesh(&world.meshes, mesh),
+                mesh: mesh_id,
                 transform,
                 prev_transform: transform,
                 material,

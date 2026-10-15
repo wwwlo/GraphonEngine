@@ -334,6 +334,9 @@ impl World {
             entity_ids,
         });
         self.recompute_hierarchy();
+        // Материализация поверхностей (41b): у объектов шаблонов старых
+        // .gesp слотов SurfaceMat нет — добираются из материала объекта.
+        self.materialize_surface_materials();
         self.touch();
         log::info!(
             "инстанс «{name}» (id {instance_id}): {} объектов, {} огней, {} декалей, {} эмиттеров, {} частиц",

@@ -15,6 +15,11 @@ pub fn run(ctx: &mut FrameContext) {
     // (shadow_hist), без марча и записи она замерла бы. Выключение тогла
     // поднимает вес истории frame.taa.w до 1.0 (stage.rs) — resolve пишет
     // сырой марч без смешивания.
+    // Смена мира (загрузка сцены) тоже сбрасывает: render() гасит prev_csm
+    // по scene_serial → build_frame_uniform получает shadow_history=false →
+    // вес истории 1.0 → этот кадр перезаписывает историю свежим марчем.
+    // Крайний случай «на кадре смены нет солнца» здесь пропускается — тогда
+    // история сойдётся сама за десятки кадров (вес 0.15/кадр).
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
     if !has_sun {
         ctx.note_skip("нет солнца");

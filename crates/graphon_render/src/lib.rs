@@ -68,6 +68,25 @@ pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
 pub use snapshot::{EditorGrid, RenderSnapshot, SgFrameGraph};
 pub use stage::{FrameContext, Renderer, Stage, default_stages};
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Глобальный счётчик поколений контента ассетов: меши
+/// ([`mesh::MeshAsset::generation`]) и слои текстур
+/// ([`textures::TextureLibrary`]). Каждое новое содержимое — push в свежую
+/// библиотеку (новая сцена строит новые библиотеки) или реимпорт на месте —
+/// получает ещё никогда не выдававшееся значение. Кэши рендера
+/// (`mesh_gens`, `texture_gens`) сравнивают поколения на равенство:
+/// уникальность гарантирует, что библиотека новой сцены не совпадёт с кэшем
+/// прошлой — иначе под тем же MeshId/слоем остались бы меши и пиксели
+/// прошлой сцены, а cull писал бы новые indexCount поверх старых буферов.
+static NEXT_ASSET_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Очередное уникальное поколение контента ассета: больше всех выданных
+/// раньше (значение 0 никогда не выдаётся — зарезервировано как «нет данных»).
+pub(crate) fn next_asset_generation() -> u64 {
+    NEXT_ASSET_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

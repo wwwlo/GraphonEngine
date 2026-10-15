@@ -175,8 +175,12 @@ pub struct MeshAsset {
     /// LOD-уровни 1..n (49a): уровни 1 и дальше; уровень 0 — `cpu`. Пусто —
     /// меш одноуровневый (процедурные примитивы, старые .gem).
     pub lods: Vec<MeshLod>,
-    /// Поколение контента (этап 15c): растёт при replace — рендер по нему
-    /// перезаливает GPU-буферы (реимпорт ассета на месте, MeshId стабилен).
+    /// Поколение контента (этап 15c): глобально-уникальное значение на
+    /// каждое новое содержимое — растёт при replace, а новая библиотека
+    /// (другая сцена) получает значения, заранее не совпадающие с кэшем
+    /// прошлой. Рендер сравнивает с `mesh_gens` на равенство и перезаливает
+    /// GPU-буферы при несовпадении (реимпорт ассета на месте, MeshId
+    /// стабилен).
     pub generation: u64,
 }
 
@@ -303,7 +307,7 @@ impl MeshLibrary {
             bvh: None,
             surfaces: Vec::new(),
             lods: Vec::new(),
-            generation: 0,
+            generation: crate::next_asset_generation(),
         });
         MeshId(self.assets.len() as u32 - 1)
     }
@@ -341,7 +345,7 @@ impl MeshLibrary {
         asset.bounds_radius = radius;
         asset.aabb_min = aabb_min;
         asset.aabb_max = aabb_max;
-        asset.generation = asset.generation.wrapping_add(1);
+        asset.generation = crate::next_asset_generation();
         true
     }
 
@@ -995,7 +999,7 @@ mod tests {
         }
         assert!(lib.replace(id, flat, None), "замена состоялась");
         assert_eq!(lib.name_of(id), "файл:x.glb#Куб", "имя не тронуто");
-        assert_eq!(lib.asset(id).generation, gen0 + 1, "поколение выросло");
+        assert!(lib.asset(id).generation > gen0, "поколение выросло");
         // Радиус — от центра AABB (5, 0.5) до дальнего угла (0, 0): √25.25.
         assert!((lib.asset(id).bounds_radius - (25.25f32).sqrt()).abs() < 1e-4, "границы пересчитаны");
         assert!((lib.asset(id).aabb_max[0] - 10.0).abs() < 1e-5);

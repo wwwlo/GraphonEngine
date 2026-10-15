@@ -263,10 +263,10 @@ impl World {
             }
         };
 
-        // Снапшоты инстансов (41c): объект с оверрайдами поверхностей у меша
-        // из N>1 поверхностей даёт N снапшотов — по одному на секцию, каждый
-        // со своим материалом (без оверрайда — материал объекта). Тени —
-        // per-section: секция кастует свой диапазон (пер-section тени листвы).
+        // Снапшоты инстансов (41c): объект с оверрайдами поверхностей даёт
+        // снапшот на секцию, каждый со своим материалом (без оверрайда —
+        // материал объекта). Тени — per-section: секция кастует свой
+        // диапазон (пер-section тени листвы).
         // Видимость (этап 24c): выключенные не попадают в кадр вовсе.
         // skin_bases параллелен исходному instances — индекс i честный до
         // фильтра.
@@ -311,7 +311,10 @@ impl World {
             let object_transparent = o.instance.transparent || asset_transparent;
             resolve_shader(&mut object_material, &object_sg, object_transparent);
             let surface_count = self.meshes.asset(o.instance.mesh).surface_count();
-            let sectioned = !o.instance.surface_mats.is_empty() && surface_count > 1;
+            // Оверрайды поверхностей главенствуют при любом числе секций —
+            // у одно-секционного меша правка «Материала» инспектора
+            // материализует оверрайд, и секция обязана его прочитать.
+            let sectioned = !o.instance.surface_mats.is_empty();
             let mut push = |material,
                             transparent,
                             cast_shadows,
@@ -550,8 +553,11 @@ impl World {
             }),
             sky_env_intensity: self.sky_env_intensity,
             // Редактор (этап 3): версия сцены — в ключ сброса PT/GI,
-            // выделение подставляет App (живёт в EditorUi).
+            // выделение подставляет App (живёт в EditorUi). Серийник —
+            // в сброс TAA/CSM при замене мира: last_view_source умирает
+            // вместе с миром и загрузку сцены не видит.
             scene_version: self.scene_version,
+            scene_serial: self.scene_serial,
             selected: Vec::new(),
             // Сетка редактора (24a) — инжектирует App, extract всегда None.
             editor_grid: None,

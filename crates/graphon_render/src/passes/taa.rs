@@ -17,4 +17,42 @@ pub fn run(ctx: &mut FrameContext) {
         out,
         CLEAR_BLACK,
     );
+    // Прошлокадровые снимки для дисокклюзионной валидации fs_taa (глубина и
+    // id-маска). Копия ПОСЛЕ draw: валидация этого кадра уже отработала по
+    // истории позапрошлого. Свои текстуры (не pt_*_hist): pathtrace-стадия
+    // идёт раньше TAA, и её истории к этому моменту уже содержат текущий
+    // кадр. Безусловные: при выключенном TAA истории не застаиваются.
+    ctx.note_pass("taa history copy");
+    for (src, dst, aspect) in [
+        (
+            &ctx.resources.rt.depth_tex,
+            &ctx.resources.rt.taa_depth_hist_tex,
+            wgpu::TextureAspect::DepthOnly,
+        ),
+        (
+            &ctx.resources.rt.mask_tex,
+            &ctx.resources.rt.taa_id_hist_tex,
+            wgpu::TextureAspect::All,
+        ),
+    ] {
+        ctx.encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: src,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: dst,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect,
+            },
+            wgpu::Extent3d {
+                width: ctx.resources.rt.size.0,
+                height: ctx.resources.rt.size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
 }

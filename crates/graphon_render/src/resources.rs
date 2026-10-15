@@ -465,6 +465,13 @@ pub struct RenderTargets {
     pub pt_id_hist: TextureView,
     /// Текстура истории маски (ручка для копии rt.mask).
     pub pt_id_hist_tex: Texture,
+    /// Прошлокадровые снимки глубины и маски для дисокклюзионной валидации
+    /// TAA (свои, не pt_*_hist: те к моменту TAA-стадии уже перезаписаны
+    /// текущим кадром). Копии в конце TAA-стадии — passes/taa.rs.
+    pub taa_depth_hist: TextureView,
+    pub taa_depth_hist_tex: Texture,
+    pub taa_id_hist: TextureView,
+    pub taa_id_hist_tex: Texture,
     /// Сырой сэмпл текущего кадра — не текстура, а storage-буфер в
     /// FrameResources (`pt_sample`): текстуру нельзя записать и прочитать
     /// в одном кадре (wgpu STORAGE_WRITE_ONLY эксклюзивен).
@@ -786,6 +793,23 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
         );
+        // Прошлокадровые снимки для валидации TAA (копии в конце TAA-стадии —
+        // passes/taa.rs). Нулевой init: id=0/небо-глубина — первый кадр и
+        // ресайз дают честный сброс истории.
+        let (taa_depth_hist_tex, taa_depth_hist) = rt_texture(
+            device,
+            "taa depth history",
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+        );
+        let (taa_id_hist_tex, taa_id_hist) = rt_texture(
+            device,
+            "taa id history",
+            TextureFormat::R32Uint,
+            internal,
+            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+        );
         // (сырой сэмпл кадра живёт буфером pt_sample в FrameResources)
         // reflect: рендер-таргет SSR и storage-запись BVH-фолбэка (фаза 5c).
         let (reflect_tex, reflect) = rt_texture(
@@ -951,6 +975,10 @@ impl RenderTargets {
             pt_depth_hist_tex,
             pt_id_hist,
             pt_id_hist_tex,
+            taa_depth_hist,
+            taa_depth_hist_tex,
+            taa_id_hist,
+            taa_id_hist_tex,
             keep_alive,
             readback: readback_cell.into_inner(),
         }
@@ -4417,6 +4445,8 @@ impl FrameResources {
         });
         let material_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("material sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
@@ -4723,6 +4753,8 @@ impl FrameResources {
 
         let linear_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("linear"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
@@ -5396,6 +5428,22 @@ impl FrameResources {
                     binding: 4,
                     resource: tex(&rt.velocity),
                 },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.taa_depth_hist),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(&rt.taa_id_hist),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: tex(&rt.mask),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(&rt.gbuffer1),
+                },
             ],
         });
         let taa_b = device.create_bind_group(&BindGroupDescriptor {
@@ -5421,6 +5469,22 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 4,
                     resource: tex(&rt.velocity),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.taa_depth_hist),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(&rt.taa_id_hist),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: tex(&rt.mask),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(&rt.gbuffer1),
                 },
             ],
         });

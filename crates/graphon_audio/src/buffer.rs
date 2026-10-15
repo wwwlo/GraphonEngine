@@ -30,13 +30,31 @@ impl AudioAsset {
     }
 }
 
-/// Библиотека аудио-ассетов. `version` растёт при каждом `push` — кэш
-/// AL-буферов аудиосистемы инвалидируется по нему (пере-импорт файла
-/// с тем же именем обязан подменить звук, см. [`crate::system`]).
-#[derive(Clone, Debug, Default)]
+/// Глобальная база поколений библиотек: каждый экземпляр (== каждая
+/// загрузка сцены) стартует со своего значения, поэтому версии двух
+/// библиотек не совпадают даже при равном числе пушей (аудит смены сцен
+/// №5: раньше version 3 ≡ version 3, и кэш AL-буферов оставлял PCM
+/// прежней сцены).
+static NEXT_LIBRARY_VERSION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+/// Библиотека аудио-ассетов. `version` стартует с глобального серийника и
+/// растёт при каждом `push`/`replace` — кэш AL-буферов аудиосистемы
+/// инвалидируется по нему (пере-импорт файла с тем же именем обязан
+/// подменить звук, см. [`crate::system`]).
+#[derive(Clone, Debug)]
 pub struct AudioLibrary {
     assets: Vec<AudioAsset>,
     version: u64,
+}
+
+impl Default for AudioLibrary {
+    fn default() -> Self {
+        Self {
+            assets: Vec::new(),
+            version: NEXT_LIBRARY_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
 }
 
 impl AudioLibrary {
@@ -238,16 +256,34 @@ mod tests {
     fn library_keys_and_version() {
         let mut lib = AudioLibrary::default();
         assert!(lib.is_empty());
+        let base = lib.version();
         lib.push("procedural:ping".into(), vec![0.0; 8], 44100, 1);
-        assert_eq!(lib.version(), 1);
+        assert_eq!(lib.version(), base + 1);
         lib.push("assets/sounds/x.wav".into(), vec![0.0; 16], 44100, 2);
-        assert_eq!(lib.version(), 2);
+        assert_eq!(lib.version(), base + 2);
         assert_eq!(lib.len(), 2);
         assert_eq!(lib.id_of("procedural:ping"), Some(0));
         assert_eq!(lib.id_of("assets/sounds/x.wav"), Some(1));
         assert_eq!(lib.id_of("нет"), None);
         // Стерео: длительность = кадры (16 сэмплов / 2 канала), не сэмплы.
         assert_eq!(lib.asset(1).duration_secs(), 8.0 / 44100.0);
+    }
+
+    /// Два экземпляра библиотеки (две загрузки сцены) никогда не делят
+    /// версию: раньше version был счётчиком пушей с нуля, и две сцены
+    /// с равным числом звуков давали «3 ≡ 3» — кэш AL-буферов оставался
+    /// с PCM прежней сцены (аудит смены сцен №5).
+    #[test]
+    fn distinct_libraries_never_share_version() {
+        let a = AudioLibrary::default();
+        let b = AudioLibrary::default();
+        assert_ne!(a.version(), b.version());
+        let mut c = AudioLibrary::default();
+        let mut d = AudioLibrary::default();
+        c.push("x".into(), vec![0.0; 8], 44100, 1);
+        d.push("x".into(), vec![0.0; 8], 44100, 1);
+        assert_ne!(c.version(), d.version(), "равное число пушей не уравнивает");
+        assert_ne!(c.version(), a.version());
     }
 
     /// replace (этап 15c): ключ стабилен, контент подменён, поколение

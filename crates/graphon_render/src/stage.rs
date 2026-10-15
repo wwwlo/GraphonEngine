@@ -40,6 +40,10 @@ pub struct FrameContext<'a> {
     /// Активные грани точечных теней (38d): selection × 6, считают CPU-записи
     /// кадра; пасс point_shadow пропускается при нуле.
     pub shadow_point_faces: usize,
+    /// Мир заменён с прошлого кадра (загрузка/новая сцена — серийник в
+    /// scene_serial): стадии гасят состояние прежнего мира (point_shadow —
+    /// атлас точечных теней).
+    pub scene_changed: bool,
     /// Отчёт исполнения кадра (RG-a): стадии отмечают GPU-пассы и ранние
     /// выходы — панель «Конвейер» показывает реальный кадр.
     pub report: crate::render_graph::FrameReport,
@@ -892,6 +896,9 @@ pub struct Renderer {
     prev_csm: Option<[Mat4; 4]>,
     /// Ключ кадра для reset накопления path tracer'а: камера + режим.
     pt_prev_key: Option<u64>,
+    /// Серийник мира прошлого кадра: смена — мир заменён целиком (загрузка
+    /// сцены), история TAA/CSM невалидна независимо от источника вида.
+    prev_scene_serial: u64,
     /// Масштаб внутреннего рендера (фаза 3: апскейл; 1.0 = натив).
     render_scale: f32,
     /// Время прошлого кадра (dt для адаптации автоэкспозиции).
@@ -944,6 +951,7 @@ impl Renderer {
             prev_view_proj: None,
             prev_csm: None,
             pt_prev_key: None,
+            prev_scene_serial: 0,
             render_scale: scale,
             prev_time_s: 0.0,
             preview: None,
@@ -1159,6 +1167,7 @@ impl Renderer {
             sky_env: None,
             sky_env_intensity: 1.0,
             scene_version: 0,
+            scene_serial: 0,
             selected: Vec::new(),
             editor_grid: None,
             exposure: 1.0,
@@ -1252,13 +1261,19 @@ impl Renderer {
             self.warned_instances = true;
         }
 
-        // Смена источника вида (35c): история TAA/CSM прошлого ракурса
-        // невалидна — кадр начинается как первый (PT сбросит свой ключ сам
-        // по camera.view в PathTrace-режиме).
-        if snapshot.reset_history {
+        // Смена источника вида (35c) или мира целиком (загрузка/новая сцена —
+        // серийник в scene_serial; last_view_source умирает вместе с миром и
+        // смену не видит): история TAA/CSM прошлого ракурса/сцены невалидна —
+        // кадр начинается как первый (PT сбросит свой ключ сам по
+        // scene_version, её база — тот же серийник мира). Флаг едет в кадр:
+        // shadow_taa за счёт prev_csm=None пишет историю весом 1.0, а
+        // point_shadow гасит атлас огней прежней сцены (№6 аудита смены сцен).
+        let scene_changed = snapshot.scene_serial != self.prev_scene_serial;
+        if snapshot.reset_history || scene_changed {
             self.prev_view_proj = None;
             self.prev_csm = None;
         }
+        self.prev_scene_serial = snapshot.scene_serial;
 
         // --- CPU-подготовка uniform'ов -----------------------------------
         let t_frame = Instant::now();
@@ -1271,7 +1286,7 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("graphon frame"),
         });
-        self.encode_stages(snapshot, target, internal_size, &mut encoder);
+        self.encode_stages(snapshot, target, internal_size, &mut encoder, scene_changed);
         // Периодический расклад кадра: CPU-подготовка (там write_buffer,
         // который может блокироваться на занятой очереди) против стадий.
         if self.frame_index % 120 == 0 {
@@ -1396,9 +1411,17 @@ impl Renderer {
     ) -> Mat4 {
         let cam = &snapshot.camera;
         // --- Джиттер TAA (Гальтон 2/3, 8 фаз) -----------------------------
-        let jitter_index = (self.frame_index % TAA_JITTER_PHASES) as u32 + 1;
-        let jx = (halton(jitter_index, 2) - 0.5) * 2.0 / internal_size.0.max(1) as f32;
-        let jy = (halton(jitter_index, 3) - 0.5) * 2.0 / internal_size.1.max(1) as f32;
+        // Только при включённом TAA: без накопления дрожание некому
+        // сглаживать — сырой кадр микроплавает по 8-фазному циклу.
+        let (jx, jy) = if snapshot.taa_enabled {
+            let jitter_index = (self.frame_index % TAA_JITTER_PHASES) as u32 + 1;
+            (
+                (halton(jitter_index, 2) - 0.5) * 2.0 / internal_size.0.max(1) as f32,
+                (halton(jitter_index, 3) - 0.5) * 2.0 / internal_size.1.max(1) as f32,
+            )
+        } else {
+            (0.0, 0.0)
+        };
         // Сдвиг NDC после перспективного деления: c3.x += jx * c3.w.
         let mut proj_cols = cam.proj.to_cols_array();
         proj_cols[12] += jx * proj_cols[15];
@@ -2046,6 +2069,7 @@ impl Renderer {
         target: &TextureView,
         internal_size: (u32, u32),
         encoder: &mut CommandEncoder,
+        scene_changed: bool,
     ) {
         // Число граней считает та же чистая функция, что и CPU-запись кадра.
         self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
@@ -2058,6 +2082,7 @@ impl Renderer {
             render_scale: self.render_scale,
             frame_index: self.frame_index,
             shadow_point_faces: self.shadow_point_faces,
+            scene_changed,
             report: crate::render_graph::FrameReport::new(
                 self.frame_index,
                 self.render_scale,
@@ -2236,7 +2261,9 @@ fn pt_scene_key(snapshot: &RenderSnapshot, temporal: bool) -> u64 {
     mix(&mut h, snapshot.debug_view.mode() as u64);
     // Мутация контента (редактор, этап 3): правка трансформа/материала
     // инстанса инвалидирует накопитель во всех режимах — старая история
-    // описывает другую геометрию/радианс.
+    // описывает другую геометрию/радианс. База счётчика — серийник мира
+    // (from_scene_in): загрузка другой сцены меняет ключ даже без правок
+    // (аудит смены сцен №3 — раньше version 0 ≡ version 0).
     mix(&mut h, snapshot.scene_version);
     // Радиансные источники без scene_version: переключатели диагностики
     // остаточного изображения (см. поля pt_reset_* в snapshot.rs).
@@ -2342,6 +2369,7 @@ mod pt_scene_tests {
             sky_env: None,
             sky_env_intensity: 1.0,
             scene_version: 0,
+            scene_serial: 0,
             selected: Vec::new(),
             editor_grid: None,
             exposure: 1.0,

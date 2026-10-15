@@ -38,6 +38,18 @@ fn depth_tex_entry(binding: u32) -> BindGroupLayoutEntry {
         count: None,
     }
 }
+fn uint_tex_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Uint,
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
 fn depth_tex_compute_entry(binding: u32) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
         binding,
@@ -769,6 +781,14 @@ pub(super) fn bgl_taa_entries() -> Vec<BindGroupLayoutEntry> {
         },
         depth_tex_entry(3),
         color_tex_entry(4, true), // velocity
+        // Дисокклюзионная валидация истории (silhouette-ghost при орбите —
+        // кламп 3×3 чужую историю не сбрасывает): глубина и id-маска ПРОШЛОГО
+        // кадра (снимки конца TAA-стадии — passes/taa.rs), маска текущего
+        // кадра и нормаль (обе точки — текущий кадр, прокси прошлой геометрии).
+        depth_tex_entry(5),
+        uint_tex_entry(6),
+        uint_tex_entry(7),
+        color_tex_entry(8, false),
     ]
 }
 /// `bgl bloom` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1517,7 +1537,7 @@ mod tests {
         ("bgl_gtao_main", 4),
         ("bgl_gtao_denoise", 3),
         ("bgl_sg_compute", 6),
-        ("bgl_taa", 5),
+        ("bgl_taa", 9),
         ("bgl_bloom", 3),
         ("bgl_exposure", 3),
         ("bgl_dof", 3),

@@ -159,6 +159,11 @@ struct SourceState {
     reverb_filter: Option<ffi::ALuint>,
     echo_filter: Option<ffi::ALuint>,
     direct_filter: Option<ffi::ALuint>,
+    /// Какой PCM сейчас привязан: ключ библиотеки + поколение на момент
+    /// привязки. Смена любого — ребайнд: тёзка из другой сцены и пере-импорт
+    /// файла под тем же именем обязаны подменить звук у живого источника.
+    buffer_key: String,
+    buffer_gen: u64,
 }
 
 /// Аудиосистема: устройство + исполнитель кадра.
@@ -170,6 +175,9 @@ pub struct AudioSystem {
     buffers: HashMap<String, (u64, ffi::ALuint)>,
     /// AL-объекты по имени эмиттера.
     sources: HashMap<String, SourceState>,
+    /// Поколение библиотеки, после которого кэш буферов уже вычищался:
+    /// смена — удалить записи прежней библиотеки (раньше висели до Drop).
+    swept_gen: u64,
     /// Ключи с ненайденным буфером — warn один раз на ключ, не на кадр.
     missing_warned: HashSet<String>,
     /// Слоты EFX (None — нет расширения/символов).
@@ -228,6 +236,7 @@ impl AudioSystem {
             library: Arc::new(AudioLibrary::default()),
             buffers: HashMap::new(),
             sources: HashMap::new(),
+            swept_gen: 0,
             missing_warned: HashSet::new(),
             fx,
             applied: None,
@@ -253,7 +262,8 @@ impl AudioSystem {
             return;
         }
         // Библиотека мира поменялась (загрузка сцены, импорт) — подменяем;
-        // буферы пересоздадутся лениво по поколению (см. buffer_for).
+        // буферы пересоздаются по поколению (buffer_for), а играющие
+        // источники перепривязываются в sync_emitters (buffer_gen).
         if !Arc::ptr_eq(&frame.library, &self.library) {
             self.library = Arc::clone(&frame.library);
         }
@@ -485,7 +495,12 @@ impl AudioSystem {
                 }
             }
         }
-        // Живые и новые.
+        // Живые и новые. Буфер перепривязывается при смене ключа ИЛИ
+        // поколения библиотеки: тёзка из другой сцены (имя то же, файл
+        // другой) и пере-импорт под тем же именем обязаны подменить PCM
+        // у живого источника — раньше буфер цеплялся один раз при создании
+        // и старая сцена звучала вечно (аудит смены сцен №5).
+        let version = self.library.version();
         for e in &frame.emitters {
             if !self.sources.contains_key(&e.name) {
                 let Some(buf) = self.buffer_for(&e.buffer) else { continue };
@@ -502,8 +517,31 @@ impl AudioSystem {
                         reverb_filter: None,
                         echo_filter: None,
                         direct_filter: None,
+                        buffer_key: e.buffer.clone(),
+                        buffer_gen: version,
                     },
                 );
+            } else {
+                let stale = self
+                    .sources
+                    .get(&e.name)
+                    .is_some_and(|st| st.buffer_key != e.buffer || st.buffer_gen != version);
+                if stale {
+                    if let Some(buf) = self.buffer_for(&e.buffer) {
+                        // На играющий источник буфер не заменить — стоп,
+                        // перепривязка, перезапуск (для луперов это штатный
+                        // «звук новой сцены начался»).
+                        let st =
+                            self.sources.get_mut(&e.name).expect("ключ только что проверен");
+                        unsafe {
+                            (api.alSourceStop)(st.al);
+                            (api.alSourcei)(st.al, consts::AL_BUFFER, buf as ffi::ALint);
+                            (api.alSourcePlay)(st.al);
+                        }
+                        st.buffer_key.clone_from(&e.buffer);
+                        st.buffer_gen = version;
+                    }
+                }
             }
             let st = self.sources.get_mut(&e.name).expect("источник только что создан");
             unsafe {
@@ -568,6 +606,22 @@ impl AudioSystem {
                     (api.alSourcei)(st.al, consts::AL_DIRECT_FILTER, consts::AL_FILTER_NULL);
                 }
             }
+        }
+        // Смена поколения библиотеки — записи прежней больше не нужны:
+        // играющим источникам буфер отвязал ребайнд, запись с тем же ключом
+        // пересоздаст buffer_for. Вычищаем сразу (раньше висели до Drop).
+        if version != self.swept_gen {
+            let dead: Vec<ffi::ALuint> = self
+                .buffers
+                .values()
+                .filter(|(gen, _)| *gen != version)
+                .map(|(_, buf)| *buf)
+                .collect();
+            for buf in dead {
+                unsafe { (api.alDeleteBuffers)(1, &buf) };
+            }
+            self.buffers.retain(|_, (gen, _)| *gen == version);
+            self.swept_gen = version;
         }
     }
 
@@ -910,6 +964,30 @@ mod tests {
         let mut state: i32 = 0;
         unsafe { (api.alGetSourcei)(src, consts::AL_SOURCE_STATE, &mut state) };
         assert_eq!(state, consts::AL_PLAYING, "эмиттер играет после первого кадра");
+
+        // Тёзка из другой сцены (аудит смены сцен №5): библиотека сменилась
+        // на новую с тем же составом (раньше совпадала и числовая версия),
+        // эмиттер тот же — живой источник обязан перепривязаться к свежему
+        // буферу, перезапуститься; прежнее поколение — вычищено из кэша.
+        let mut buf_a: i32 = 0;
+        unsafe { (api.alGetSourcei)(src, consts::AL_BUFFER, &mut buf_a) };
+        assert_ne!(buf_a, 0, "буфер привязан");
+        let mut frame = AudioFrame {
+            library: Arc::new(tone::procedural_library()),
+            ..Default::default()
+        };
+        frame.emitters.push(EmitterFrame::neutral("тест".into(), "procedural:ping".into(), Vec3::ONE));
+        sys.update(&frame);
+        let mut buf_b: i32 = 0;
+        unsafe { (api.alGetSourcei)(src, consts::AL_BUFFER, &mut buf_b) };
+        assert_ne!(buf_b, buf_a, "тёзка перепривязана к буферу новой библиотеки");
+        let mut state_rb: i32 = 0;
+        unsafe { (api.alGetSourcei)(src, consts::AL_SOURCE_STATE, &mut state_rb) };
+        assert_eq!(state_rb, consts::AL_PLAYING, "после ребайнда источник играет");
+        assert!(
+            sys.buffers.values().all(|(gen, _)| *gen == sys.library.version()),
+            "буферы прежней библиотеки вычищены"
+        );
 
         // Эмиттер исчез — источник удалён тем же кадром.
         frame.emitters.clear();

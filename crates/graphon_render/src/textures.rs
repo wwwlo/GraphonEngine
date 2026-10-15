@@ -25,8 +25,11 @@ pub struct TextureAsset {
 
 /// Библиотека текстур: слой текстурного массива = индекс + 1 (0 — белый).
 /// Clone — для правки из редактора (импорт: `Arc::make_mut` в мире).
-/// Поколения слоёв (этап 15c): replace_layer растит поколение слоя — рендер
-/// перезаливает только изменившиеся слои (реимпорт ассета на месте).
+/// Поколения слоёв (этап 15c): каждое новое содержимое слоя — push в свежую
+/// библиотеку (новая сцена) или replace_layer (реимпорт) — получает
+/// глобально-уникальное значение ([`crate::next_asset_generation`]); рендер
+/// перезаливает слой при несовпадении с кэшем, и библиотека новой сцены
+/// никогда не маскируется под кэш прошлой.
 #[derive(Clone, Default)]
 pub struct TextureLibrary {
     assets: Vec<TextureAsset>,
@@ -41,7 +44,7 @@ impl TextureLibrary {
                 name: "white".into(),
                 rgba: vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize],
             }],
-            generations: vec![0],
+            generations: vec![crate::next_asset_generation()],
         }
     }
 
@@ -50,18 +53,18 @@ impl TextureLibrary {
     pub fn push(&mut self, name: String, rgba: &[u8], w: u32, h: u32) -> u32 {
         let resized = Self::resized(rgba, w, h);
         self.assets.push(TextureAsset { name, rgba: resized });
-        self.generations.push(0);
+        self.generations.push(crate::next_asset_generation());
         self.assets.len() as u32 - 1
     }
 
     /// Замена содержимого слоя на месте (этап 15c, реимпорт): слой и имя
     /// стабильны — материалы не ремапятся, рендер перезаливает слой по
-    /// выросшему поколению. false — индекс вне библиотеки.
+    /// новому поколению. false — индекс вне библиотеки.
     pub fn replace_layer(&mut self, index: usize, rgba: &[u8], w: u32, h: u32) -> bool {
         let Some(asset) = self.assets.get_mut(index) else { return false };
         asset.rgba = Self::resized(rgba, w, h);
         if let Some(g) = self.generations.get_mut(index) {
-            *g = g.wrapping_add(1);
+            *g = crate::next_asset_generation();
         }
         true
     }
@@ -162,12 +165,12 @@ mod tests {
         let mut lib = TextureLibrary::with_white_layer();
         let red = [255u8, 0, 0, 255];
         let layer = lib.push("red".into(), &red, 1, 1);
-        assert_eq!(lib.generation(layer as usize), 0);
+        let gen0 = lib.generation(layer as usize);
 
         let green = [0u8, 255, 0, 255];
         assert!(lib.replace_layer(layer as usize, &green, 1, 1), "замена");
         assert_eq!(lib.name_of(layer), "red", "имя не тронуто");
-        assert_eq!(lib.generation(layer as usize), 1, "поколение выросло");
+        assert!(lib.generation(layer as usize) > gen0, "поколение выросло");
         assert_eq!(&lib.asset(layer as usize).rgba[..4], &[0, 255, 0, 255]);
         assert!(!lib.replace_layer(999, &green, 1, 1), "вне библиотеки");
     }

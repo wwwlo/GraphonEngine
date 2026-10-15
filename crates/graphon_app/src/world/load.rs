@@ -5,6 +5,12 @@
 
 use super::*;
 
+/// Серийник миров ([`World::scene_serial`]): каждый from_scene_in выдаёт
+/// следующий номер. Загрузка/создание сцены всегда меняет pt_scene_key
+/// (база scene_version) и scene_serial снапшота — история рендера не
+/// переживает смену мира, даже когда обе сцены не правились.
+static NEXT_SCENE_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl World {
     /// Мир из данных сцены: контент (объекты/свет/солнце/окружение/камера)
     /// — из сцены, режимы рендера — дефолты. Анимации (прыгун, орбиты
@@ -17,6 +23,8 @@ impl World {
     /// инстансы из сцены резолвят свои uid-ссылки при спавне, а пустой
     /// реестр молча ронял их на путь-фолбэк (и терялся после Ctrl+O).
     pub fn from_scene_in(scene: &SceneData, assets: &crate::asset_ids::AssetRegistry) -> Self {
+        let scene_serial =
+            NEXT_SCENE_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Библиотека мешей (этап 7): процедурные слоты 0..3 + файловые из
         // сцены. Неудачная загрузка — куб-заглушка с warn, мир живёт.
         // Капа числа мешей нет — раскладка рендера растёт с библиотекой.
@@ -306,7 +314,8 @@ impl World {
             hopper_index,
             // Кастомные параметры проекта (42a): layout из .ges.
             custom_params: crate::scene::custom_params_of(&scene.custom_params).0,
-            scene_version: 0,
+            scene_serial,
+            scene_version: scene_serial,
             instances,
             animators: Vec::new(),
             anim_events: Vec::new(),
@@ -442,6 +451,10 @@ impl World {
                 log::warn!("инстанс «{}»: {e}", inst.name);
             }
         }
+        // Материализация поверхностей (41b): у объектов старых сцен нет
+        // слотов SurfaceMat — добираются из материала объекта (после резолва
+        // шейдеров/ассетов выше, чтобы не потерять uid'ы).
+        world.materialize_surface_materials();
         // Аниматоры скин-объектов (этап 13d, слои — этап 31a): после спавна
         // префабов, чтобы инстансы из префабов тоже попали. Старт — первый
         // клип базового слоя с мягким входом; GRAPHON_ANIM_CLIP /

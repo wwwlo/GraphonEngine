@@ -19,7 +19,9 @@ nodes:
   - id: 2
     name: "Морф-квад"
     kind: mesh
-    transform: { scale: [2.0, 2.0, 2.0] }
+    # Позиция 0.01 по Y: плоскость квада лежит в y=0 (гльтф min=max=0) —
+    # копланарно полу, z-файтинг делает квад невидимым с части ракурсов.
+    transform: { pos: [0.0, 0.01, 0.0], scale: [2.0, 2.0, 2.0] }
     mesh:
       source: { path: "meshes/morph_quad.gltf" }
       material: { albedo: [0.4, 0.65, 0.9], roughness: 0.7 }

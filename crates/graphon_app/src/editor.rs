@@ -76,7 +76,7 @@ pub(crate) fn test_session() -> EditorSession {
     EditorSession {
         visible: true,
         selected: None,
-        selected_surface: None,
+        selected_surface: Some(0),
         selected_group: None,
         selected_camera: None,
         selected_light: None,
@@ -1402,10 +1402,20 @@ mod tests {
             78
         );
 
-        // Второй undo снимает оверрайд (до назначения его не было); redo
-        // возвращает.
+        // Второй undo возвращает сидировку материалом объекта (до назначения
+        // отдельного оверрайда не было, поверхность хранит его материал);
+        // redo возвращает назначение.
         session.undo(&mut world);
-        assert!(world.instances[idx].instance.surface_mats.is_empty());
+        assert!(
+            !world.instances[idx].instance.surface_mats.is_empty(),
+            "материализованные поверхности на месте"
+        );
+        assert_eq!(
+            world.instances[idx].instance.surface_mats[&0]
+                .material
+                .shader,
+            object_shader_before
+        );
         session.redo(&mut world);
         assert_eq!(
             world.instances[idx].instance.surface_mats[&0]
@@ -1787,6 +1797,51 @@ mod tests {
             [session.scene_path.clone()],
             "успешная загрузка запомнена в недавних"
         );
+    }
+
+    /// Неудачная загрузка по явному пути не перенаправляет путь сессии:
+    /// прежний мир остаётся нацеленным на свой файл (иначе следующий
+    /// Ctrl+S молча записал бы его в чужой). Старые предупреждения гасятся;
+    /// успешная загрузка путь коммитит.
+    #[test]
+    fn failed_load_scene_from_keeps_session_path() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        session.scene_path = "old-scene.ges".into();
+        session.load_warnings = vec!["предупреждение прежней загрузки".into()];
+        let world_path_before = world.scene_path.clone();
+
+        session.load_scene_from(&mut world, "nonexistent-scene.ges");
+        assert_eq!(
+            session.scene_path, "old-scene.ges",
+            "фейл не трогает путь сессии"
+        );
+        assert_eq!(
+            world.scene_path, world_path_before,
+            "фейл не трогает путь мира"
+        );
+        assert!(session.load_error.is_some());
+        assert!(
+            session.load_warnings.is_empty(),
+            "чужие предупреждения погашены"
+        );
+        assert!(
+            !session.recent_scenes.iter().any(|p| p == "nonexistent-scene.ges"),
+            "фейл не попадает в недавние"
+        );
+
+        // Успешная загрузка коммитит путь в сессию и мир.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join(crate::scene::DEFAULT_SCENE_PATH)
+            .to_string_lossy()
+            .into_owned();
+        session.load_scene_from(&mut world, &path);
+        assert_eq!(session.scene_path, path, "успех коммитит путь сессии");
+        assert_eq!(world.scene_path, path, "успех коммитит путь мира");
+        assert_eq!(session.load_error, None);
     }
 
     /// Недавние сцены: пустой путь игнор, свежая наверх, дубли не

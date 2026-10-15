@@ -374,5 +374,13 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         return vec4f(raw_radiance / (vec3f(1.0) + raw_radiance), 1.0); // Рейнхард-превью
     }
 
-    return vec4f(knee(raw_radiance), 1.0);
+    // Ограждение от битых лучей (экранный марш за камерой даёт вырожденные
+    // uv; случайные лучи в точной плоскости w=0 — NaN при проекции):
+    // NaN/Inf в ¼-буфере протекает через gi_apply → туман → TAA (история
+    // хранит их вечно), а блум раздувает пиксель в чёрный блок.
+    var out = knee(raw_radiance);
+    if (any(!(abs(out) < vec3f(1.0e30)))) {
+        out = vec3f(0.0);
+    }
+    return vec4f(out, 1.0);
 }

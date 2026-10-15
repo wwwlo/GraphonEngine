@@ -253,8 +253,7 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 }
             });
             if let Some(path) = picked {
-                session.scene_path = path;
-                session.load_scene(world);
+                session.load_scene_from(world, &path);
             }
         }
     });

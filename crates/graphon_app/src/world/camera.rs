@@ -212,6 +212,7 @@ impl World {
             });
             placed += 1;
         }
+        self.materialize_surface_materials();
         self.touch();
     }
 

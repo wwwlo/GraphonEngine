@@ -17,6 +17,28 @@ pub fn run(ctx: &mut FrameContext) {
     // раскладки: face_count передаётся через FrameContext (см. stage.rs).
     let face_count = ctx.shadow_point_faces;
     if face_count == 0 {
+        // Мир заменён (№6 аудита смены сцен): атлас может хранить тайлы огней
+        // прежней сцены. Сэмплинга сейчас нет (cone.z = 0 у всех огней), но
+        // атлас живёт в диагностике «Конвейера» — гасим одним пустым пассом
+        // (Clear игнорирует вьюпорт, как в первом пассе ниже).
+        if ctx.scene_changed {
+            ctx.note_pass("point shadow clear");
+            let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("point shadow atlas clear"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &ctx.resources.point_shadow_atlas_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
         ctx.note_skip("нет теневых огней");
         return;
     }

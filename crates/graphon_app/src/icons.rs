@@ -553,7 +553,8 @@ fn wire_circle(
 /// точечных два кольца радиуса, у прожекторов конус (основание на
 /// дистанции радиуса + рёбра), у солнца луч направления от цели камеры.
 /// Слой сквозной (interactable=false): клики не глотает, выделение —
-/// строкой «Иерархии»/значком; выделенный источник — белый и толще.
+/// строкой «Иерархии»/значком. Рисуется только у выбранного источника
+/// (белый и толстый), у остальных — только значки.
 pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
     if world.playing || world.lights.is_empty() {
         return;
@@ -571,17 +572,16 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
         .interactable(false)
         .show(ctx, |ui| {
             let painter = ui.painter_at(screen);
-            for (i, l) in world.lights.iter().enumerate() {
-                let selected = session.selected_light == Some(i);
-                let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
-                let alpha = if selected { 230 } else { 120 };
-                let color = if selected {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
-                } else {
-                    // Фирменный жёлтый значка света.
-                    Color32::from_rgba_unmultiplied(0xff, 0xd5, 0x4d, alpha)
-                };
-                let stroke = Stroke::new(stroke_w, color);
+            // Гизмо только у выбранного источника.
+            if let Some(l) = session
+                .selected_light
+                .filter(|i| *i < world.lights.len())
+                .map(|i| &world.lights[i])
+            {
+                let stroke = Stroke::new(
+                    2.0 * ppp,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 230),
+                );
                 match l.spot {
                     Some(spot) => {
                         // Конус: основание на дистанции радиуса вдоль оси,

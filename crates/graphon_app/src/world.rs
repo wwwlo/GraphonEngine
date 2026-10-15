@@ -912,8 +912,15 @@ pub struct World {
     /// Индекс прыгающего куба — по имени из сцены ([`HOPPER_NAME`]); None,
     /// если сцена без прыгуна: анимации нет, update не паникует.
     pub(crate) hopper_index: Option<usize>,
-    /// Счётчик мутаций контента (двигание/добавление/удаление). Этап 3
-    /// редактора подключит его к сбросу PT/GI-накопления (pt_scene_key).
+    /// Серийник мира: уникален у каждого рождённого (from_scene_in), при
+    /// правках не меняется. Смена серийника — мир заменён целиком: TAA/CSM
+    /// сбрасываются по scene_serial снапшота, PT/GI — через scene_version
+    /// (серийник — её база: загрузка другой сцены меняет ключ сброса даже
+    /// когда обе сцены не правились, аудит смены сцен №3).
+    pub scene_serial: u64,
+    /// Счётчик мутаций контента (двигание/добавление/удаление). Входит в
+    /// ключ сброса PT/GI-накопления (pt_scene_key); стартует с серийника
+    /// мира — смена сцены меняет ключ и без правок.
     pub scene_version: u64,
     pub lights: Vec<PointLight>,
     pub sun: DirectionalSnapshot,
@@ -1223,6 +1230,32 @@ impl World {
     /// редактора подключит счётчик к сбросу PT/GI-накопления.
     pub fn touch(&mut self) {
         self.scene_version = self.scene_version.wrapping_add(1);
+    }
+
+    /// Материализация поверхностных материалов (41b): у каждой поверхности
+    /// объекта — свой слот SurfaceMat со всеми значениями; отсутствующие
+    /// добираются из материала объекта (рендер-идентично прежнему фолбэку).
+    /// Идемпотентно: существующие оверрайды не трогаются. Вызывается после
+    /// создания объектов из любых источников — сцены, префабы, спавн, вставка.
+    pub fn materialize_surface_materials(&mut self) {
+        for obj in &mut self.instances {
+            let count = self.meshes.asset(obj.instance.mesh).surface_count();
+            for si in 0..count as u32 {
+                if obj.instance.surface_mats.contains_key(&si) {
+                    continue;
+                }
+                obj.instance.surface_mats.insert(
+                    si,
+                    SurfaceMat {
+                        material: obj.instance.material,
+                        sg_params: obj.instance.sg_params.clone(),
+                        material_asset: obj.instance.material_asset,
+                        material_params: obj.instance.material_params.clone(),
+                        transparent: obj.instance.transparent,
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -2383,6 +2416,27 @@ mod tests {
         world.view_camera = None;
         let s3 = world.extract(1.6, FOV_DEG, NEAR, FAR);
         assert!(s3.reset_history, "возврат к редакторской — reset");
+    }
+
+    /// Замена мира (аудит смены сцен №3): у нового мира свой серийник и
+    /// база scene_version — PT-ключ меняется даже когда старую сцену не
+    /// правили (раньше version 0 ≡ version 0), а scene_serial снапшота
+    /// сбрасывает TAA/CSM. В пределах мира серийник стабилен: правки
+    /// (touch) двигают только scene_version.
+    #[test]
+    fn fresh_world_busts_render_history() {
+        let a = World::from_scene(&crate::scene::SceneData::demo());
+        let b = World::from_scene(&crate::scene::SceneData::demo());
+        assert_ne!(a.scene_serial, b.scene_serial, "серийник уникален у мира");
+        assert_eq!(a.scene_serial, a.scene_version, "без правок version = серийнику");
+        assert_ne!(a.scene_version, b.scene_version, "смена мира меняет PT-ключ");
+
+        let mut c = World::from_scene(&crate::scene::SceneData::demo());
+        let s1 = c.extract(1.6, 60.0, 0.2, 100.0);
+        c.touch();
+        let s2 = c.extract(1.6, 60.0, 0.2, 100.0);
+        assert_eq!(s1.scene_serial, s2.scene_serial, "правка серийник не меняет");
+        assert_ne!(s1.scene_version, s2.scene_version, "правка меняет PT-ключ");
     }
 
     /// Демо-сцена test_play.ges (35): скрипт камеры загружается из .ges
@@ -3795,8 +3849,9 @@ edges:
             enabled: true,
         });
         let snap = world.extract(1.0, 50.0, 0.1, 80.0);
-        // Обычный объект демо-сцены — один не-секционный снапшот.
-        assert!(!snap.instances[0].sectioned && snap.instances[0].section == 0);
+        // Обычный объект демо-сцены (41b): поверхность материализована —
+        // секционный снапшот своей секции 0.
+        assert!(snap.instances[0].sectioned && snap.instances[0].section == 0);
         // Секционный — два снапшота с честной раскладкой.
         let mine = &snap.instances[base..];
         assert_eq!(mine.len(), 2, "две секции — два снапшота");

@@ -40,7 +40,12 @@ fn tent3x3(uv: vec2f, spread: f32) -> vec3f {
 @fragment
 fn fs_bloom_down0(in: VsOut) -> @location(0) vec4f {
     // Первый уровень: bright-pass до фильтра — светятся только HDR>порог.
-    return vec4f(prefilter(tent3x3(in.uv, post.bloom.w)), 1.0);
+    // Пирамида — усилитель испорченных пикселей: один NaN/Inf с билинейным
+    // tent на каждом уровне растёт в чёрный блок всего экрана (проверено на
+    // морф-смоуке: 528 NaN-пикселей → прямоугольники на полэкрана), поэтому
+    // вход санитизируется.
+    let c = prefilter(tent3x3(in.uv, post.bloom.w));
+    return vec4f(select(c, vec3f(0.0), any(!(abs(c) < vec3f(1.0e30)))), 1.0);
 }
 
 @fragment

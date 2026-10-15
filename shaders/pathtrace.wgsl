@@ -480,8 +480,13 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3u) {
             radiance = indirect_term(world, n, g0.rgb, &rng);
         }
     }
-    if (any(radiance != radiance)) {
-        radiance = vec3f(0.0); // NaN-защита (светлячки/битые лучи)
+    if (any(!(abs(radiance) < vec3f(1.0e30)))) {
+        // Защита от битых лучей. Ловит не только NaN (x != x), но и Inf:
+        // бесконечность проходит NaN-проверку, доживает до накопителя и в
+        // EMA-арифметике (Inf−Inf в дисперсии, Inf·keep с keep=0) рождает
+        // NaN, который живёт в накопителе вечно, а блум раздувает пиксель
+        // в чёрный блок (тайлы при выключенном денойзе).
+        radiance = vec3f(0.0);
     }
     pt_sample[px.y * dims.x + px.x] = vec4f(radiance, 1.0);
 }
@@ -662,7 +667,11 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     let uv = (vec2f(gid.xy) + vec2f(0.5)) / vec2f(dims);
 
     let idx = gid.y * dims.x + gid.x;
-    let cur = pt_filtered[idx].rgb; // выход денойза (cs_filter), не сырой сэмпл
+    // Санитизация свежего сэмпла: не-finite (NaN/Inf) — ноль (см. cs_trace).
+    var cur = pt_filtered[idx].rgb; // выход денойза (cs_filter), не сырой сэмпл
+    if (any(!(abs(cur) < vec3f(1.0e30)))) {
+        cur = vec3f(0.0);
+    }
     let prev_here = accum[idx];
 
     // Кап истории и пороги — из frame.pt_temporal (числа Unigine).
@@ -672,7 +681,10 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     // накопление в том же пикселе без репроекции, полный сброс по
     // frame.shadows.z (тогда он взводится движением камеры, см. stage.rs).
     if (max_frames <= 0.5) {
-        let reset = frame.shadows.z > 0.5;
+        // Не-finite в накопителе (наследие битого сэмпла) = полный сброс
+        // пикселя: EMA из Inf/NaN не вылечивается.
+        let poisoned = any(!(abs(prev_here.rgb) < vec3f(1.0e30))) || !(abs(prev_here.w) < 1.0e30);
+        let reset = frame.shadows.z > 0.5 || poisoned;
         let c = select(u32(prev_here.w + 0.5) + 1u, 1u, reset);
         let sum_prev = select(prev_here.rgb + cur, cur, reset);
         accum_out[idx] = vec4f(sum_prev, f32(c));
@@ -773,6 +785,12 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
                 let ridx = u32(prev_px.y) * dims.x + u32(prev_px.x);
                 prev = accum[ridx];
                 prev_sq = sq_in[ridx];
+                // История с не-finite значением (наследие до finite-защиты
+                // cs_trace) недействительна: EMA из Inf/NaN не вылечивается,
+                // а вечно чёрный пиксель хуже потери одного кадра истории.
+                if (any(!(abs(prev.rgb) < vec3f(1.0e30))) || !(abs(prev.w) < 1.0e30)) {
+                    history_valid = false;
+                }
             }
             // (Скорость пикселя сама по себе историю НЕ сбрасывает:
             // репроекция по velocity точна для статики даже при быстрой

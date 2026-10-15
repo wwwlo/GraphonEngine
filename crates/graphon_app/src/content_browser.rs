@@ -1771,8 +1771,7 @@ fn entry_tiles(
             });
             if resp.double_clicked() {
                 let path = format!("{ROOT}/{rel}");
-                session.scene_path = path;
-                session.load_scene(world);
+                session.load_scene_from(world, &path);
             }
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
@@ -4286,8 +4285,7 @@ fn params_ui(
                             .clicked()
                         {
                             if is_scene {
-                                session.scene_path = format!("{ROOT}/{user}");
-                                session.load_scene(world);
+                                session.load_scene_from(world, &format!("{ROOT}/{user}"));
                             } else if is_prefab {
                                 let (w, h) = session.browser.win_px;
                                 session.spawn_prefab_at(

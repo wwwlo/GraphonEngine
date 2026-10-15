@@ -1,7 +1,9 @@
 // TAA: сглаживание накоплением истории. Джиттер применяется к проекции на CPU
 // (Гальтон 2/3, 8 фаз); репроекция — по velocity-буферу (геометрия) или
 // prev_view_proj (небо); история клампится в 3×3 min/max окрестность текущего
-// кадра (Salvi-style bounding box).
+// кадра (Salvi-style bounding box). Дисокклюзии (смена объекта под
+// репроецированным пикселем) давятся валидацией по глубине/нормали/id
+// прошлого кадра — кламп чужую историю не сбрасывает (silhouette-ghost).
 // Ping-pong: history(A) → out(B), на следующем кадре наоборот.
 
 #import "common.wgsl"
@@ -11,6 +13,18 @@
 @group(1) @binding(2) var taa_sampler: sampler;
 @group(1) @binding(3) var g_depth: texture_depth_2d;
 @group(1) @binding(4) var velocity_tex: texture_2d<f32>;
+// Дисокклюзионная валидация (как cs_resolve в pathtrace.wgsl): глубина и
+// id-маска ПРОШЛОГО кадра (снимки конца TAA-стадии — passes/taa.rs), маска и
+// нормаль текущего (обе точки — текущий кадр, прокси прошлой геометрии).
+@group(1) @binding(5) var taa_depth_hist: texture_depth_2d;
+@group(1) @binding(6) var taa_id_hist: texture_2d<u32>;
+@group(1) @binding(7) var g_mask: texture_2d<u32>;
+@group(1) @binding(8) var g_normal_rough: texture_2d<f32>;
+
+// Относительный допуск глубины (× (1+vel_px)) и минимальный cos нормалей —
+// те же числа, что в pathtrace.wgsl.
+const TAA_DEPTH_THR: f32 = 0.1;
+const TAA_NORMAL_MIN: f32 = 0.8;
 
 @fragment
 fn fs_taa(in: VsOut) -> @location(0) vec4f {
@@ -20,7 +34,8 @@ fn fs_taa(in: VsOut) -> @location(0) vec4f {
     // Репроекция: для геометрии — velocity-буфер (движущиеся объекты),
     // для неба — камерная (prev_view_proj на дальней точке).
     let dims = textureDimensions(g_depth);
-    let pix = vec2i(in.uv * vec2f(dims));
+    let dims_f = vec2f(dims);
+    let pix = vec2i(in.uv * dims_f);
     let depth = textureLoad(g_depth, pix, 0);
 
     var prev_uv: vec2f;
@@ -44,6 +59,37 @@ fn fs_taa(in: VsOut) -> @location(0) vec4f {
     if (alpha >= 1.0 || prev_uv.x < 0.0 || prev_uv.x > 1.0 || prev_uv.y < 0.0 || prev_uv.y > 1.0) {
         return cur;
     }
+
+    // Дисокклюзия: под репроецированным пикселем мог оказаться другой объект.
+    // Кламп 3×3 ниже чужую историю НЕ сбрасывает — у силуэта окрестность
+    // содержит пиксели самого объекта, и зажатая в их диапазон история даёт
+    // «цветной ореол при орбите». Глубина прошлого кадра, нормаль и id:
+    // несовпадение любого рубежа = свежий кадр без истории (шум 1 кадр
+    // вместо шлейфа из α/(1−α) кадров).
+    let prev_px = clamp(vec2i(prev_uv * dims_f), vec2i(0), vec2i(dims) - vec2i(1));
+    if (depth < 1.0) {
+        let d_prev = textureLoad(taa_depth_hist, prev_px, 0);
+        if (d_prev >= 1.0) {
+            return cur; // в прошлом кадре здесь было небо
+        }
+        let z_here = linear_depth(depth);
+        let z_prev = linear_depth(d_prev);
+        let vel_px = min(length(textureLoad(velocity_tex, pix, 0).xy * 0.5 * dims_f), 32.0);
+        let tol = TAA_DEPTH_THR * z_here * (1.0 + vel_px);
+        let n_here = oct_normal_world(textureLoad(g_normal_rough, pix, 0).xy);
+        let n_prev = oct_normal_world(textureLoad(g_normal_rough, prev_px, 0).xy);
+        let id_here = textureLoad(g_mask, pix, 0).x >> 1u;
+        let id_prev = textureLoad(taa_id_hist, prev_px, 0).x >> 1u;
+        if (abs(z_prev - z_here) > tol
+            || dot(n_here, n_prev) < TAA_NORMAL_MIN
+            || id_here != id_prev
+        ) {
+            return cur;
+        }
+    } else if (textureLoad(taa_id_hist, prev_px, 0).x != 0u) {
+        return cur; // в прошлом кадре здесь была геометрия
+    }
+
     var hist = textureSampleLevel(history, taa_sampler, prev_uv, 0);
 
     // Клампинг истории в 3×3 min/max текущего кадра — против гостинга.

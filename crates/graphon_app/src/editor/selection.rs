@@ -358,8 +358,33 @@ impl EditorSession {
                                 .to_material(&world.textures, &world.textures_data),
                             transparent: obj.transparent,
                             cast_shadows: obj.cast_shadows,
-                            surface_mats: std::collections::BTreeMap::new(),
-                            surface_params: std::collections::BTreeMap::new(),
+                            // Поверхности (41b): те же снимки, что даёт
+                            // загрузка сцены (to_instances); uid шейдеров 0 —
+                            // как у загрузки до прохода резолва.
+                            surface_mats: obj
+                                .surfaces
+                                .iter()
+                                .map(|s| {
+                                    (
+                                        s.index,
+                                        crate::world::SurfaceMat {
+                                            material: s
+                                                .material
+                                                .to_material(&world.textures, &world.textures_data),
+                                            sg_params: s.material.sg_params.clone(),
+                                            material_asset: 0,
+                                            material_params: s.material.params.clone(),
+                                            transparent: false,
+                                        },
+                                    )
+                                })
+                                .collect(),
+                            surface_params: obj
+                                .surfaces
+                                .iter()
+                                .filter(|s| !s.params.is_empty())
+                                .map(|s| (s.index, s.params.clone()))
+                                .collect(),
                         },
                     });
                     cmds.push(Command::Add {
@@ -423,6 +448,9 @@ impl EditorSession {
         }
         self.extra_selected.clear();
         world.recompute_hierarchy();
+        // Материализация поверхностей (41b): вставленные объекты из старых
+        // копий без слотов SurfaceMat добирают их из материала объекта.
+        world.materialize_surface_materials();
         world.touch();
         self.push(Command::Batch { cmds });
         log::info!("вставлено сущностей: {}", self.copied.len());

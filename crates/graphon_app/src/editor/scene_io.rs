@@ -26,10 +26,22 @@ impl EditorSession {
         }
     }
 
-    /// Ctrl+O: загрузка файла сцены. Мир заменяется целиком; индексы и
-    /// история относятся к прежнему миру — выделение и undo/redo сбрасываются.
-    /// В Play загрузка блокируется (мир подменили бы под ногами игрока).
+    /// Ctrl+O: загрузка файла сцены по пути из поля «Файл» (путь правится
+    /// текстом). Поле остаётся как ввели при фейле — опечатку можно
+    /// исправить и повторить; Ctrl+S по нему же работает как «сохранить как».
     pub fn load_scene(&mut self, world: &mut World) {
+        let path = self.scene_path.clone();
+        self.load_scene_from(world, &path);
+    }
+
+    /// Загрузка по явному пути (файловый диалог, недавние, браузер ассетов).
+    /// Мир заменяется целиком; индексы и история относятся к прежнему миру —
+    /// выделение и undo/redo сбрасываются. В Play загрузка блокируется (мир
+    /// подменили бы под ногами игрока). Путь сессии и мира коммитится только
+    /// при успехе: упавший парсинг не должен оставлять прежний мир
+    /// нацеленным на выбранный файл — следующий Ctrl+S молча записал бы
+    /// старую сцену в него.
+    pub fn load_scene_from(&mut self, world: &mut World, path: &str) {
         if world.playing {
             log::warn!("загрузка в Play заблокирована — выйдите из Play (Esc/F5)");
             return;
@@ -38,14 +50,16 @@ impl EditorSession {
         // uid-ссылки резолвятся при спавне, прежний from_scene терял
         // реестр — ссылки жили на путь-фолбэке, Ctrl+S писал uid: 0.
         let assets = world.assets.clone();
-        match SceneData::load(&self.scene_path, &assets) {
+        match SceneData::load(path, &assets) {
             Ok(scene) => {
+                // Мир заменён целиком: серийник нового мира сам меняет
+                // PT-ключ (база scene_version) и scene_serial снапшота —
+                // touch() для сброса накопления не нужен.
                 *world = World::from_scene_in(&scene, &assets);
+                self.scene_path = path.to_owned();
                 world.scene_path = self.scene_path.clone();
-                // Недавние сцены: успешная загрузка — свежая запись
-                // (клон: push_recent_scene занимает сессию мутабельно).
-                let loaded = self.scene_path.clone();
-                self.push_recent_scene(&loaded);
+                // Недавние сцены: успешная загрузка — свежая запись.
+                self.push_recent_scene(path);
                 // Успешная загрузка гасит прежнее окно ошибки; предупреждения
                 // парсера (uid-подмены, дубли id…) — окном-сводкой.
                 self.load_error = None;
@@ -64,8 +78,11 @@ impl EditorSession {
                 );
             }
             Err(e) => {
-                self.load_error = Some(e.clone());
+                // Предупреждения прежней успешной загрузки к новой сцене
+                // не относятся — оставаться они должны только при ошибке.
+                self.load_warnings = Vec::new();
                 log::warn!("загрузка не удалась: {e}");
+                self.load_error = Some(e);
             }
         }
     }
@@ -106,8 +123,7 @@ impl EditorSession {
         else {
             return;
         };
-        self.scene_path = file.to_string_lossy().into_owned();
-        self.load_scene(world);
+        self.load_scene_from(world, &file.to_string_lossy());
     }
 
     // ─── Настройки редактора (этап 27) ──────────────────────────────────
