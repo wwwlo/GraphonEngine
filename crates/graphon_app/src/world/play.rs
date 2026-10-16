@@ -1230,6 +1230,7 @@ impl World {
             emitters: self.emitters.clone(),
             particles: self.particles.clone(),
             decals: self.decals.clone(),
+            post_volumes: self.post_volumes.clone(),
             animators: self.animators.clone(),
             time_s: self.time_s,
         }
@@ -1245,6 +1246,7 @@ impl World {
         self.emitters = s.emitters;
         self.particles = s.particles;
         self.decals = s.decals;
+        self.post_volumes = s.post_volumes;
         self.animators = s.animators;
         self.time_s = s.time_s;
         self.particle_sim = crate::particles::ParticleSimulator::default();

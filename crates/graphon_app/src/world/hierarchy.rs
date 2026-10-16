@@ -189,6 +189,15 @@ impl World {
             hopper: false,
             name_log: format!("Декаль {}", d.id),
         }));
+        nodes.extend(self.post_volumes.iter().enumerate().map(|(_i, v)| Node {
+            id: v.id,
+            parent: v.parent,
+            local: v.local,
+            world0: v.transform,
+            prev0: v.transform,
+            hopper: false,
+            name_log: v.name.clone(),
+        }));
         let total = nodes.len();
         let flat = |h: H| match h {
             H::Object(i) => i,
@@ -283,6 +292,10 @@ impl World {
             let m = worlds[base + i];
             d.snapshot.model = m;
             d.snapshot.inv_model = m.inverse();
+        }
+        base += self.decals.len();
+        for (i, v) in self.post_volumes.iter_mut().enumerate() {
+            v.transform = worlds[base + i];
         }
     }
 
@@ -415,6 +428,19 @@ impl World {
                         d.local = local;
                     }
                 }
+                EntitySlot::PostVolume(i) => {
+                    let (parent, id) = match self.post_volumes.get(i) {
+                        Some(v) => (v.parent, v.id),
+                        None => continue,
+                    };
+                    let local = match self.leaf_parent_world_of(parent, id) {
+                        Some(pw) => pw.inverse() * *m,
+                        None => *m,
+                    };
+                    if let Some(v) = self.post_volumes.get_mut(i) {
+                        v.local = local;
+                    }
+                }
             }
         }
         self.recompute_hierarchy();
@@ -452,6 +478,12 @@ impl World {
             if d.parent == Some(id) {
                 d.local = d.snapshot.model;
                 d.parent = None;
+            }
+        }
+        for v in &mut self.post_volumes {
+            if v.parent == Some(id) {
+                v.local = v.transform;
+                v.parent = None;
             }
         }
     }
@@ -514,6 +546,15 @@ impl World {
         self.reparent(d.id, parent)
     }
 
+    /// То же для пост-вольюма: родитель — объект/пустышка, мировой
+    /// трансформ сохраняется.
+    pub fn set_parent_post_volume(&mut self, idx: usize, parent: Option<u64>) -> Result<(), String> {
+        let Some(v) = self.post_volumes.get(idx) else {
+            return Err("индекс вне сцены".into());
+        };
+        self.reparent(v.id, parent)
+    }
+
     /// Единый reparent по стабильному id: источник — любая сущность
     /// (объект, пустышка, камера; 39 — свет/звук/частицы/декаль); родитель —
     /// только объект/пустышка (камера и листья — терминальные узлы).
@@ -536,6 +577,8 @@ impl World {
             (p.name.clone(), p.transform)
         } else if let Some(d) = self.decals.iter().find(|d| d.id == id) {
             (format!("Декаль {id}"), d.snapshot.model)
+        } else if let Some(v) = self.post_volumes.iter().find(|v| v.id == id) {
+            (v.name.clone(), v.transform)
         } else {
             return Err("индекс вне сцены".into());
         };
@@ -622,6 +665,12 @@ impl World {
         } else if let Some(idx) = self.decals.iter().position(|d| d.id == id) {
             self.decals[idx].parent = parent;
             self.decals[idx].local = match self.leaf_parent_world_of(parent, id) {
+                Some(pw) => pw.inverse() * world,
+                None => world,
+            };
+        } else if let Some(idx) = self.post_volumes.iter().position(|v| v.id == id) {
+            self.post_volumes[idx].parent = parent;
+            self.post_volumes[idx].local = match self.leaf_parent_world_of(parent, id) {
                 Some(pw) => pw.inverse() * world,
                 None => world,
             };

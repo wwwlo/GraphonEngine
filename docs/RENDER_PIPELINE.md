@@ -118,6 +118,15 @@ wgpu не имеет include-механизма, поэтому в `resources.rs
 | 13 | `cas_sharpen` | Contrast Adaptive Sharpening (Flax); при апскейле в ноль — шарпит RCAS после EASU | **фаза 3** (FSR-связка — фаза 5) |
 | 14 | `blit_to_swapchain` | Вывод в свопчейн; при scale<1 — FSR 1.0: EASU в `upscaled` полного размера + RCAS в вывод | **фаза 1** (FSR — фаза 5) |
 
+**Локальные пост-вольюмы (UE PostProcessVolume):** нода `kind: post_volume` в
+.ges — бокс-зона (масштаб = размеры) или `unbound`, с sparse-оверрайдами
+`settings` (имена = поля PostParams) и семантикой UE (`priority`,
+`blend_radius` — линейный фоллау за границей, `blend_weight`). Блендинг —
+CPU-сторона extract (`World::blend_post_volumes`): волюмы с весом > 0 лерпят
+переопределённые поля в снапшот по возрастанию priority ДО render-тоглов
+(выключатель эффекта сильнее волюма). Пассы не тронуты — эффект всегда один,
+блендятся значения, не изображения.
+
 Дорожная карта вставок: froxel-туман и SSR — после `sky` (фаза 2b/3); Material Mask —
 в GBuffer (фаза 2b); velocity RG16F — при появлении движущихся объектов (TAA фазы 2
 сейчас реконструирует движение по prev_view_proj — камерныйMotion).

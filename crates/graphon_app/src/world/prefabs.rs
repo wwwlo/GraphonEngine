@@ -96,6 +96,13 @@ impl World {
                 content.cameras.len()
             );
         }
+        // Пост-вольюмы шаблона — как камеры (сущности сцены, не префаба).
+        if !content.post_volumes.is_empty() {
+            log::warn!(
+                "префаб «{source_path}»: {} пост-вольюмов шаблона не спавнятся",
+                content.post_volumes.len()
+            );
+        }
 
         // Объекты: корень получает композицию инстанса с шаблонной локалью
         // (instance_trs — ПОВЕРХ корневой ноды шаблона: масштаб/пивот корня
@@ -572,6 +579,7 @@ impl World {
                 .slot_of(EntityId::Object(id))
                 .or_else(|| self.slot_of(EntityId::Group(id)))
                 .or_else(|| self.slot_of(EntityId::Camera(id)))
+                .or_else(|| self.slot_of(EntityId::PostVolume(id)))
                 .or_else(|| self.slot_of(EntityId::Light(id)))
                 .or_else(|| self.slot_of(EntityId::Decal(id)))
                 .or_else(|| self.slot_of(EntityId::Emitter(id)))
@@ -720,6 +728,8 @@ impl World {
             // Камеры (этап 21) в шаблонах не патчатся: спавн их пока не
             // поднимает (spawn_prefab_from_template пишет warn).
             EntityValue::Camera(_) => Vec::new(),
+            // Пост-вольюмы — как камеры: спавном не поднимаются.
+            EntityValue::PostVolume(_) => Vec::new(),
         }
     }
 

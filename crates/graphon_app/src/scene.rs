@@ -77,6 +77,7 @@ impl SceneData {
             particles: Vec::new(),
             groups: Vec::new(),
             cameras: Vec::new(),
+            post_volumes: Vec::new(),
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
@@ -402,6 +403,7 @@ impl SceneData {
             }],
             groups: Vec::new(),
             cameras: Vec::new(),
+            post_volumes: Vec::new(),
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
@@ -1271,6 +1273,71 @@ mod tests {
         // Дефолт — ключа нет.
         let text2 = SceneData::demo().to_ges_string(None).unwrap();
         assert!(!text2.contains("post_params:"));
+    }
+
+    /// Локальный пост: нода kind: post_volume — round-trip всех полей
+    /// (включая sparse-оверрайды и родителя) и дефолты не пишутся.
+    #[test]
+    fn post_volume_round_trip() {
+        use graphon_render::shader_graph::SgParamValue;
+        let mut s = SceneData::demo();
+        let host_id = s.objects[0].id;
+        s.post_volumes.push(crate::scene::ScenePostVolume {
+            id: 900,
+            name: "тепло".into(),
+            parent: Some(host_id),
+            pos: [1.0, 2.0, 3.0],
+            rot_x: 0.0,
+            rot_y: 0.5,
+            rot_z: 0.0,
+            scale: [8.0, 4.0, 8.0],
+            unbound: false,
+            priority: 5.0,
+            blend_radius: 3.0,
+            blend_weight: 0.8,
+            settings: {
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("bloom_intensity".to_string(), SgParamValue::Scalar(0.7));
+                m.insert("vignette_color".to_string(), SgParamValue::Vec3([0.3, 0.1, 0.0]));
+                m
+            },
+        });
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("kind: post_volume"), "вид в файле");
+        assert!(text.contains("blend_weight: 0.8"), "недефолт пишется");
+        assert!(!text.contains("unbound:"), "дефолт false не пишется");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.post_volumes.len(), 1);
+        let v = &back.post_volumes[0];
+        assert_eq!(v.id, 900);
+        assert_eq!(v.name, "тепло");
+        assert_eq!(v.parent, Some(host_id), "лист под хозяином");
+        assert_eq!(v.scale, [8.0, 4.0, 8.0]);
+        assert!((v.priority - 5.0).abs() < 1e-6);
+        assert!((v.blend_radius - 3.0).abs() < 1e-6);
+        assert!((v.blend_weight - 0.8).abs() < 1e-6);
+        assert_eq!(v.settings.len(), 2, "оверрайды доехали");
+        // unbound тоже переживает файл.
+        let mut s2 = SceneData::demo();
+        s2.post_volumes.push(crate::scene::ScenePostVolume {
+            id: 901,
+            name: "глобальный".into(),
+            parent: None,
+            pos: [0.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            unbound: true,
+            priority: 0.0,
+            blend_radius: 2.0,
+            blend_weight: 1.0,
+            settings: std::collections::BTreeMap::new(),
+        });
+        let text2 = s2.to_ges_string(None).unwrap();
+        assert!(text2.contains("unbound: true"));
+        let back2 = SceneData::from_ges_str(&text2, &AssetRegistry::empty()).unwrap();
+        assert!(back2.post_volumes[0].unbound);
     }
 
     /// Патч physics — атомарный блок: set меняет целиком, Null снимает.

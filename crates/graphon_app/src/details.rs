@@ -14,6 +14,7 @@ use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::{
     EditorSession, WIN_DETAILS, docked_window_ui, floating_window_ui, inspect_camera,
     inspect_decal, inspect_emitter, inspect_group, inspect_light, inspect_particles,
+    inspect_post_volume,
 };
 use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE};
 use crate::world::{EntitySlot, World};
@@ -153,6 +154,7 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 Some(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
                 Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
                 Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
+                Some(EntitySlot::PostVolume(vi)) => inspect_post_volume(ui, world, vi, session),
                 None => {
                     ui.add_space(8.0);
                     ui.small("Выберите объект —");

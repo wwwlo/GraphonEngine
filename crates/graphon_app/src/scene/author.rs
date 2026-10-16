@@ -364,6 +364,34 @@ impl SceneData {
             .collect()
     }
 
+    /// Пост-вольюмы мира (локальный пост): TRS-сборка с масштабом —
+    /// полные размеры бокса; мировой докомпонирует recompute_hierarchy.
+    pub fn to_post_volumes(&self) -> Vec<crate::world::PostVolumeNode> {
+        self.post_volumes
+            .iter()
+            .map(|v| crate::world::PostVolumeNode {
+                id: v.id,
+                name: v.name.clone(),
+                parent: v.parent.filter(|p| *p != v.id),
+                local: trs(
+                    vec3(v.pos[0], v.pos[1], v.pos[2]),
+                    vec3(v.rot_x, v.rot_y, v.rot_z),
+                    vec3(v.scale[0], v.scale[1], v.scale[2]),
+                ),
+                transform: trs(
+                    vec3(v.pos[0], v.pos[1], v.pos[2]),
+                    vec3(v.rot_x, v.rot_y, v.rot_z),
+                    vec3(v.scale[0], v.scale[1], v.scale[2]),
+                ),
+                unbound: v.unbound,
+                priority: v.priority,
+                blend_radius: v.blend_radius,
+                blend_weight: v.blend_weight,
+                overrides: v.settings.clone(),
+            })
+            .collect()
+    }
+
     /// Солнце: нормализация направления — на сборке мира, как и раньше.
     pub fn to_sun(&self) -> DirectionalSnapshot {
         DirectionalSnapshot {
@@ -485,6 +513,11 @@ impl SceneData {
             cameras: (0..world.cameras.len())
                 .filter(|&i| !world.is_prefab_linked(EntityId::Camera(world.cameras[i].id)))
                 .map(|i| author_camera_with_world(world, i).expect("индекс из диапазона"))
+                .collect(),
+            // Пост-вольюмы (локальный пост): та же партиция по префаб-связям.
+            post_volumes: (0..world.post_volumes.len())
+                .filter(|&i| !world.is_prefab_linked(EntityId::PostVolume(world.post_volumes[i].id)))
+                .map(|i| author_post_volume(world, i).expect("индекс из диапазона"))
                 .collect(),
             // Физика (этап 22): гравитация сцены.
             physics: ScenePhysicsSettings { gravity: [
@@ -610,6 +643,7 @@ pub(crate) fn content_scene(
         },
         groups,
         cameras,
+        post_volumes: Vec::new(),
         instances: Vec::new(),
         physics: ScenePhysicsSettings::default(),
         fog_density: SceneFogSettings::default().density,
@@ -1022,6 +1056,28 @@ pub(crate) fn author_camera_with_world(world: &World, idx: usize) -> Option<Scen
     let mut scene = author_camera(c);
     scene.behavior_graph = behavior_key_of(world, c.behavior_graph);
     Some(scene)
+}
+
+/// Авторская запись пост-вольюма (локальный пост): local разбирается в TRS,
+/// масштаб = полные размеры бокса.
+pub(crate) fn author_post_volume(world: &World, idx: usize) -> Option<ScenePostVolume> {
+    let v = world.post_volumes.get(idx)?;
+    let (pos, rot, scale) = decompose_trs(v.local);
+    Some(ScenePostVolume {
+        id: v.id,
+        name: v.name.clone(),
+        parent: v.parent.filter(|p| *p != v.id),
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        scale: [scale.x, scale.y, scale.z],
+        unbound: v.unbound,
+        priority: trim_zero(v.priority),
+        blend_radius: trim_zero(v.blend_radius),
+        blend_weight: trim_zero(v.blend_weight),
+        settings: v.overrides.clone(),
+    })
 }
 
 

@@ -92,6 +92,33 @@ impl EditorSession {
         log::info!("камера «{}» создана", world.cameras[idx].name);
     }
 
+    /// Создать пост-вольюм (локальный пост, UE PostProcessVolume) в точке
+    /// прицела: бокс 8×4×8 на земле с парой говорящих оверрайдов
+    /// (виньетка тёплого оттенка). Одна undo-команда.
+    pub fn add_post_volume(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let pos = Self::ground_target(world, at_px, self.browser.win_px) + Vec3::Y * 2.0;
+        self.spawned += 1;
+        let local = trs(pos, Vec3::ZERO, vec3(8.0, 4.0, 8.0));
+        let mut node = crate::world::PostVolumeNode {
+            id: crate::scene::new_scene_id(),
+            name: format!("Пост-вольюм {}", self.spawned),
+            ..Default::default()
+        };
+        node.local = local;
+        node.transform = local;
+        node.overrides.insert(
+            crate::world::POST_VOLUME_COLOR_FIELD.to_string(),
+            graphon_render::shader_graph::SgParamValue::Vec3([0.35, 0.12, 0.02]),
+        );
+        let idx = world.post_volumes.len();
+        world.post_volumes.push(node.clone());
+        world.recompute_hierarchy();
+        world.touch();
+        self.push(Command::PostVolumeAdd { idx, node });
+        self.select_entity_slot(EntitySlot::PostVolume(idx));
+        log::info!("пост-вольюм «{}» создан", world.post_volumes[idx].name);
+    }
+
     /// Точка на земле под прицелом `at_px` (общий помощник спавна):
     /// пересечение луча через пиксель с плоскостью y=0, иначе цель камеры.
     pub(crate) fn ground_target(world: &World, at_px: (f32, f32), win_px: (f32, f32)) -> Vec3 {

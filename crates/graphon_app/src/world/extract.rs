@@ -566,6 +566,10 @@ impl World {
             // меняются): выключенный эффект = его интенсивность 0.
             post: {
                 let mut post = self.post;
+                // Локальный пост (UE): волюмы, содержащие камеру, лерпят
+                // свои оверрайды. Тоглы ниже — поверх бленда: выключатель
+                // эффекта сильнее любого волюма.
+                self.blend_post_volumes(&mut post, position);
                 if !self.bloom_enabled {
                     post.bloom_intensity = 0.0;
                 }

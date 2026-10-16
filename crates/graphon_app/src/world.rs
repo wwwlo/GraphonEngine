@@ -31,6 +31,7 @@ mod graphs;
 mod hierarchy;
 mod load;
 mod play;
+mod post_volume;
 mod prefabs;
 mod render_prefs;
 
@@ -39,9 +40,10 @@ pub(crate) use assets::*;
 pub(crate) use camera::*;
 pub(crate) use graphs::*;
 pub(crate) use hierarchy::*;
+pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
 
 /// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
-/// пустышка/камера).
+/// пустышка/камера/пост-вольюм).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityId {
     Object(u64),
@@ -51,6 +53,7 @@ pub enum EntityId {
     Particles(u64),
     Group(u64),
     Camera(u64),
+    PostVolume(u64),
 }
 
 /// Сущность мира по индексу вектора (для undo-команд префабов).
@@ -63,6 +66,7 @@ pub enum EntitySlot {
     Particles(usize),
     Group(usize),
     Camera(usize),
+    PostVolume(usize),
 }
 
 /// Снимок значения сущности (undo-команды префабов; всё Clone).
@@ -75,6 +79,7 @@ pub enum EntityValue {
     Particles(ParticlesNode),
     Group(GroupNode),
     Camera(CameraNode),
+    PostVolume(PostVolumeNode),
 }
 
 impl EntityValue {
@@ -88,6 +93,7 @@ impl EntityValue {
             EntityValue::Particles(v) => v.id,
             EntityValue::Group(v) => v.id,
             EntityValue::Camera(v) => v.id,
+            EntityValue::PostVolume(v) => v.id,
         }
     }
 }
@@ -1003,6 +1009,8 @@ pub struct World {
     pub sky_env_intensity: f32,
     /// Аномальные пятна (deferred-декали) — узлы иерархии (39).
     pub decals: Vec<DecalNode>,
+    /// Локальные пост-вольюмы (UE PostProcessVolume) — узлы иерархии.
+    pub post_volumes: Vec<PostVolumeNode>,
     /// Живые инстансы префабов (этап 14b).
     pub prefab_instances: Vec<PrefabInstance>,
     /// Карта scene-id → связь с шаблоном (общая для всех типов сущностей).
@@ -1044,6 +1052,7 @@ pub struct WorldSnapshot {
     pub emitters: Vec<AudioEmitter>,
     pub particles: Vec<ParticlesNode>,
     pub decals: Vec<DecalNode>,
+    pub post_volumes: Vec<PostVolumeNode>,
     pub animators: Vec<Animator>,
     pub time_s: f32,
 }
@@ -3325,6 +3334,54 @@ mod tests {
             z(&snap.decals[0]),
             z(&snap.decals[1])
         );
+    }
+
+    /// Extract-проводка бленда (локальный пост): волюм в точке камеры лерпит
+    /// свои оверрайды в снапшот, вольюм за границей без радиуса — нет;
+    /// выключенный тогл сильнее волюма.
+    #[test]
+    fn extract_blends_post_volumes_by_camera() {
+        use graphon_render::shader_graph::SgParamValue;
+        let mut world = World::new();
+        let cam = world.camera_position();
+        let mut volume = crate::world::PostVolumeNode {
+            id: 500,
+            name: "зона".into(),
+            ..Default::default()
+        };
+        volume.local = Mat4::from_translation(cam);
+        volume.transform = volume.local;
+        volume.blend_radius = 0.0;
+        volume.overrides.insert("bloom_intensity".into(), SgParamValue::Scalar(0.9));
+        world.post_volumes.push(volume);
+
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert!(
+            (snap.post.bloom_intensity - 0.9).abs() < 1e-5,
+            "камера в зоне — оверрайд в снапшоте, {}",
+            snap.post.bloom_intensity
+        );
+
+        // Камера уезжает — волюм больше не действует.
+        world.set_free_camera(vec3(0.0, 1.0, 0.0), cam + Vec3::ONE * 40.0);
+        let away = world.camera_position();
+        assert!((away - cam).length() > 0.5, "камера реально уехала");
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert!(
+            (snap.post.bloom_intensity
+                - graphon_render::snapshot::PostSettingsSnapshot::default().bloom_intensity)
+                .abs()
+                < 1e-6,
+            "вне зоны — дефолт, {}",
+            snap.post.bloom_intensity
+        );
+
+        // Тогл сильнее волюма: bloom выключен — интенсивность 0 даже в зоне.
+        world.post_volumes[0].local = Mat4::from_translation(away);
+        world.post_volumes[0].transform = world.post_volumes[0].local;
+        world.bloom_enabled = false;
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert_eq!(snap.post.bloom_intensity, 0.0, "выключенный тогл побеждает");
     }
 
     /// Все матрицы инстансов обратимы (нормальные матрицы конечны).

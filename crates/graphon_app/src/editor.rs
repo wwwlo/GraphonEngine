@@ -31,8 +31,8 @@ use crate::outliner::Outliner;
 use crate::scene::{decompose_trs, GesPatch, GesRef, SceneData};
 use crate::world::{
     camera_basis, sun_angles, sun_dir_from_angles, trs, AudioEmitter, CameraNode, DecalNode,
-    EntitySlot, EntityValue, GroupNode, MeshInstance, ParticlesNode, PointLight, PrefabInstance,
-    SpotParams, World, WorldObject, FAR, FOV_DEG, NEAR,
+    EntitySlot, EntityValue, GroupNode, MeshInstance, ParticlesNode, PointLight, PostVolumeNode,
+    PrefabInstance, SpotParams, World, WorldObject, FAR, FOV_DEG, NEAR,
 };
 
 mod frame;
@@ -83,6 +83,7 @@ pub(crate) fn test_session() -> EditorSession {
         selected_emitter: None,
         selected_particles: None,
         selected_decal: None,
+        selected_post_volume: None,
         selected_world: false,
         float_rects: std::collections::BTreeMap::new(),
         icon_hits: Vec::new(),
@@ -148,6 +149,7 @@ pub(crate) fn test_session() -> EditorSession {
 
 #[cfg(test)]
 mod tests {
+    use graphon_render::shader_graph::SgParamValue;
 
     /// Математика кольца поворота (этап 19): базис плоскости ортонормален,
     /// угол указателя в базисе, накопление через ±π, снап 15°.
@@ -938,6 +940,55 @@ mod tests {
         session.redo(&mut world);
         assert_eq!(world.lights.len(), lights0 + 1, "redo вернул огонь");
         assert_eq!(world.decals.len(), decals0 + 1, "redo вернул декаль");
+    }
+
+    /// Пост-вольюм из UI (локальный пост): спавн → выделение, правка
+    /// оверрайдов с undo, save/load через from_world сохраняет зону.
+    #[test]
+    fn post_volume_spawn_edit_save() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+
+        session.add_post_volume(&mut world, (50.0, 50.0));
+        assert_eq!(world.post_volumes.len(), 1, "вольюм заспавнен");
+        assert_eq!(session.selected_post_volume, Some(0), "якорь на вольюме");
+
+        // Спавн — undo/redo как у прочих сущностей.
+        session.undo(&mut world);
+        assert!(world.post_volumes.is_empty(), "undo убрал вольюм");
+        session.redo(&mut world);
+        assert_eq!(world.post_volumes.len(), 1, "redo вернул вольюм");
+
+        // Правка оверрайда через сущность (путь инспектора) — undo возвращает.
+        let slot = EntitySlot::PostVolume(0);
+        let before = world.get_entity(slot).expect("значение есть");
+        let after_v = match &before {
+            EntityValue::PostVolume(v) => {
+                let mut v = v.clone();
+                v.overrides
+                    .insert("saturation".into(), SgParamValue::Scalar(0.5));
+                v
+            }
+            _ => panic!("слот не вольюм"),
+        };
+        let after = EntityValue::PostVolume(after_v);        world.set_entity(slot, after.clone());
+        session.push_entity_edit(&mut world, slot, before, after);
+        session.undo(&mut world);
+        match world.get_entity(slot) {
+            Some(EntityValue::PostVolume(v)) => {
+                assert!(!v.overrides.contains_key("saturation"), "undo снял оверрайд");
+            }
+            _ => panic!("вольюм пропал после undo правки"),
+        }
+
+        // Ctrl+S-авторинг: зона уходит в SceneData (и дальше в .ges),
+        // спавнерный оверрайд цвета виньетки доехал.
+        let scene = crate::scene::SceneData::from_world(&world);
+        assert_eq!(scene.post_volumes.len(), 1, "вольюм в авторской сцене");
+        assert!(
+            scene.post_volumes[0].settings.contains_key(crate::world::POST_VOLUME_COLOR_FIELD),
+            "оверрайд виньетки в авторинге"
+        );
     }
 
     /// Новая сцена (этап 24d): мир пуст, история и путь файла сброшены.
@@ -2068,6 +2119,7 @@ mod tests {
             decal: None,
             audio: None,
             particles: None,
+            post_volume: None,
             instance: None,
             children: Vec::new(),
         };

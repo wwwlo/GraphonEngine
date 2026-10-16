@@ -208,6 +208,14 @@ pub(crate) fn empty_menu(
         session.add_decal(world, at_px);
         *chosen = true;
     }
+    if ui
+        .button("Пост-вольюм")
+        .on_hover_text("Локальный пост-процесс (зона с оверрайдами пост-параметров)")
+        .clicked()
+    {
+        session.add_post_volume(world, at_px);
+        *chosen = true;
+    }
     if ui.button("Частицы").clicked() {
         let win = session.browser.win_px;
         session.spawn_particles_at(world, at_px, (win.0.max(1.0) as u32, win.1.max(1.0) as u32));

@@ -419,6 +419,7 @@ impl SceneData {
                     speed: c.speed,
                     sensitivity: c.sensitivity,
                 }),
+                post_volume: None,
                 instance: None,
                 children: Vec::new(),
             };
@@ -429,6 +430,43 @@ impl SceneData {
                     None => log::warn!(
                         "сцена: камера «{}» — родитель id {pid} не найден, нода уйдёт в корень",
                         c.name
+                    ),
+                }
+            }
+            if let Some(node) = node {
+                nodes.push(node);
+            }
+        }
+        // Пост-вольюмы (локальный пост): корневые ноды kind: post_volume,
+        // с родителем — вкладываются в меш-ноду/пустышку (лист иерархии,
+        // как камеры выше). Масштаб ноды = полные размеры бокса.
+        for v in &self.post_volumes {
+            let mut node = GesNode::bare(
+                v.id,
+                &v.name,
+                GesKind::PostVolume,
+                GesTransform {
+                    pos: trim_zero3(v.pos),
+                    rot_x: trim_zero(v.rot_x),
+                    rot_y: trim_zero(v.rot_y),
+                    rot_z: trim_zero(v.rot_z),
+                    scale: trim_zero3(v.scale),
+                },
+            );
+            node.post_volume = Some(GesPostVolume {
+                unbound: v.unbound,
+                priority: trim_zero(v.priority),
+                blend_radius: trim_zero(v.blend_radius),
+                blend_weight: trim_zero(v.blend_weight),
+                settings: v.settings.clone(),
+            });
+            let mut node = Some(node);
+            if let Some(pid) = v.parent.filter(|p| *p != v.id) {
+                match find_attach_host_mut(&mut nodes, pid) {
+                    Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                    None => log::warn!(
+                        "сцена: пост-вольюм «{}» — родитель id {pid} не найден, нода уйдёт в корень",
+                        v.name
                     ),
                 }
             }
@@ -560,6 +598,7 @@ impl SceneData {
                 }),
                 instance: None,
                 camera: None,
+                post_volume: None,
                 physics: None,
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
@@ -668,6 +707,7 @@ impl SceneData {
             particles: Vec::new(),
             groups: Vec::new(),
             cameras: Vec::new(),
+            post_volumes: Vec::new(),
             instances: Vec::new(),
             physics: doc.settings.physics,
             fog_density: doc.settings.fog.density,
@@ -806,6 +846,7 @@ pub(crate) fn tree_node(
                 audio: None,
                 particles: None,
                 camera: None,
+                post_volume: None,
                 tags: o.tags.clone(),
                 health: o.health,
                 children,
@@ -859,6 +900,7 @@ pub(crate) fn tree_node(
                 audio: None,
                 particles: None,
                 camera: None,
+                post_volume: None,
                 physics: None,
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
@@ -1143,6 +1185,34 @@ pub(crate) fn walk_nodes(
                     parent: parent_to,
                     pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     params,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+            }
+            GesKind::PostVolume => {
+                // Пост-вольюм (локальный пост): поза и масштаб бокса —
+                // сырой локальный TRS ноды (round-trip бит-в-бит, как у
+                // камер). Вложенность — parent-id (лист иерархии).
+                let g = n.post_volume.clone().unwrap_or_else(|| {
+                    let message =
+                        format!("сцена: пост-вольюм «{name}» без раздела post_volume — дефолты");
+                    log::warn!("{message}");
+                    out.warnings.push(message);
+                    GesPostVolume::default()
+                });
+                out.post_volumes.push(ScenePostVolume {
+                    id,
+                    name,
+                    parent: parent_obj.filter(|p| *p != id),
+                    pos: t.pos,
+                    rot_x: t.rot_x,
+                    rot_y: t.rot_y,
+                    rot_z: t.rot_z,
+                    scale: t.scale,
+                    unbound: g.unbound,
+                    priority: g.priority,
+                    blend_radius: g.blend_radius,
+                    blend_weight: g.blend_weight,
+                    settings: g.settings,
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
             }
@@ -1475,6 +1545,7 @@ impl SceneData {
             particles: Vec::new(),
             groups: Vec::new(),
             cameras: Vec::new(),
+            post_volumes: Vec::new(),
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
@@ -1580,9 +1651,10 @@ impl SceneData {
         // Камеры (этап 21): детей не имеют — каскад их не трогает, но
         // удаляемая камера уходит как обычная нода.
         self.cameras.retain(|c| !doomed.contains(&c.id));
+        self.post_volumes.retain(|v| !doomed.contains(&v.id));
     }
 
-    /// Тип ноды по id (объекты/свет/декали/эмиттеры/частицы/камеры).
+    /// Тип ноды по id (объекты/свет/декали/эмиттеры/частицы/камеры/вольюмы).
     pub(crate) fn node_kind(&self, id: u64) -> Option<GesKind> {
         if self.objects.iter().any(|o| o.id == id) {
             return Some(GesKind::Mesh);
@@ -1592,6 +1664,9 @@ impl SceneData {
         }
         if self.cameras.iter().any(|c| c.id == id) {
             return Some(GesKind::Camera);
+        }
+        if self.post_volumes.iter().any(|v| v.id == id) {
+            return Some(GesKind::PostVolume);
         }
         if self.lights.iter().any(|l| l.id == id) {
             return Some(GesKind::Light);

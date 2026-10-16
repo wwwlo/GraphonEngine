@@ -39,6 +39,8 @@ pub struct SceneData {
     /// Камеры (этап 21a): игровые камеры сцены — Play рендерит из первой
     /// «летающей» (или первой вообще). В иерархии не участвуют (корневые).
     pub cameras: Vec<SceneCameraNode>,
+    /// Пост-вольюмы (локальный пост): зоны с оверрайдами пост-параметров.
+    pub post_volumes: Vec<ScenePostVolume>,
     /// Инстансы префабов (этап 14b).
     pub instances: Vec<SceneInstance>,
     /// Настройки физики (этап 22): гравитация Play-симуляции.
@@ -202,9 +204,36 @@ pub struct SceneCameraNode {
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
 }
 
+/// Пост-вольюм сцены (локальный пост): бокс-зона (масштаб = полные
+/// размеры) или unbound, с sparse-оверрайдами пост-параметров. Поза —
+/// локальная (лист иерархии, как у камер 35a).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScenePostVolume {
+    pub id: u64,
+    pub name: String,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень.
+    pub parent: Option<u64>,
+    pub pos: [f32; 3],
+    pub rot_x: f32,
+    pub rot_y: f32,
+    pub rot_z: f32,
+    /// Полные размеры бокса (юнит-куб масштабируется).
+    pub scale: [f32; 3],
+    /// Действовать на весь уровень.
+    pub unbound: bool,
+    /// Выше — применяется позже и выигрывает.
+    pub priority: f32,
+    /// Ширина фоллау за пределами бокса (мировые единицы).
+    pub blend_radius: f32,
+    /// Общий множитель силы (0 — выключен).
+    pub blend_weight: f32,
+    /// Переопределённые пост-параметры: имя поля PostSettingsSnapshot →
+    /// значение (vignette_color — Vec3).
+    pub settings: std::collections::BTreeMap<String, SgParamValue>,
+}
+
 /// Дефолты полей камеры в файле (skip_serializing_if по значению).
-pub(crate) const DEFAULT_CAM_FOV: f32 = 50.0;
-pub(crate) const DEFAULT_CAM_NEAR: f32 = 0.1;
+pub(crate) const DEFAULT_CAM_FOV: f32 = 50.0;pub(crate) const DEFAULT_CAM_NEAR: f32 = 0.1;
 pub(crate) const DEFAULT_CAM_FAR: f32 = 80.0;
 pub(crate) const DEFAULT_CAM_SPEED: f32 = 6.0;
 /// rad/px × 1000 — как MOUSE_SENS редактора (0.0022 rad/px).
@@ -580,6 +609,10 @@ pub struct GesNode {
     pub particles: Option<GesParticles>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<GesCamera>,
+    /// Локальный пост-вольюм (UE PostProcessVolume): зона с оверрайдами
+    /// пост-параметров.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_volume: Option<GesPostVolume>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<GesPhysics>,
     /// Визуальный скрипт (этап 23b): uid-ссылка на .geb (меш-ноды).
@@ -627,6 +660,7 @@ impl GesNode {
             audio: None,
             particles: None,
             camera: None,
+            post_volume: None,
             physics: None,
                 script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
@@ -694,6 +728,46 @@ pub enum GesKind {
     /// Камера (этап 21): игровая камера — Pose + проекция + поведение Play.
     /// Старые читатели отвергнут файл (аддитивное расширение).
     Camera,
+    /// Локальный пост-процесс (UE PostProcessVolume): бокс/unbound-зона с
+    /// переопределёнными пост-параметрами. Аддитивное расширение.
+    #[serde(rename = "post_volume")]
+    PostVolume,
+}
+
+/// Пост-вольюм в файле: семантика полей — UE (unbound/priority/
+/// blend_radius/blend_weight) + sparse-оверрайды настроек. Имена ключей
+/// settings = поля PostSettingsSnapshot (bloom_intensity, vignette_color…).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct GesPostVolume {
+    /// Действовать на весь уровень (границы и фоллау игнорируются).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unbound: bool,
+    /// Выше — применяется позже и выигрывает конфликт. 0 не пишется.
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub priority: f32,
+    /// Ширина фоллау за пределами бокса (мировые единицы). Не пишется
+    /// дефолт 2.0.
+    #[serde(default = "default_blend_radius", skip_serializing_if = "is_default_blend_radius")]
+    pub blend_radius: f32,
+    /// Общий множитель силы (0 — выключен). 1.0 не пишется.
+    #[serde(default = "default_blend_weight", skip_serializing_if = "is_default_blend_weight")]
+    pub blend_weight: f32,
+    /// Переопределённые пост-параметры: имя → значение. Пусто не пишется.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub settings: std::collections::BTreeMap<String, SgParamValue>,
+}
+
+pub(crate) fn default_blend_radius() -> f32 {
+    2.0
+}
+pub(crate) fn is_default_blend_radius(v: &f32) -> bool {
+    *v == 2.0
+}
+pub(crate) fn default_blend_weight() -> f32 {
+    1.0
+}
+pub(crate) fn is_default_blend_weight(v: &f32) -> bool {
+    *v == 1.0
 }
 
 /// TRS ноды; дефолты не пишутся (позиция 0, поворот 0, масштаб 1).

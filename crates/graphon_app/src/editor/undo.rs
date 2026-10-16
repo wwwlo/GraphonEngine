@@ -147,6 +147,16 @@ pub(crate) enum Command {
     CameraAdd { idx: usize, node: CameraNode },
     /// Удаление камеры (этап 21).
     CameraDelete { idx: usize, node: CameraNode },
+    /// Правка пост-вольюма (локальный пост): было → стало.
+    PostVolume {
+        idx: usize,
+        before: PostVolumeNode,
+        after: PostVolumeNode,
+    },
+    /// Спавн пост-вольюма.
+    PostVolumeAdd { idx: usize, node: PostVolumeNode },
+    /// Удаление пост-вольюма.
+    PostVolumeDelete { idx: usize, node: PostVolumeNode },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
     AudioSettings {
         before: AudioSettings,
@@ -288,6 +298,8 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
             | Command::GroupDelete { .. }
             | Command::CameraAdd { .. }
             | Command::CameraDelete { .. }
+            | Command::PostVolumeAdd { .. }
+            | Command::PostVolumeDelete { .. }
     );
     if !is_structural {
         return None;
@@ -390,6 +402,20 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                     insert_at(&mut world.cameras, idx, node, "индекс камеры")?;
                 } else {
                     remove_at(&mut world.cameras, idx, "индекс камеры")?;
+                }
+            }
+            Command::PostVolumeAdd { idx, ref node } => {
+                if undo {
+                    remove_at(&mut world.post_volumes, idx, "индекс вольюма")?;
+                } else {
+                    insert_at(&mut world.post_volumes, idx, node, "индекс вольюма")?;
+                }
+            }
+            Command::PostVolumeDelete { idx, ref node } => {
+                if undo {
+                    insert_at(&mut world.post_volumes, idx, node, "индекс вольюма")?;
+                } else {
+                    remove_at(&mut world.post_volumes, idx, "индекс вольюма")?;
                 }
             }
             _ => unreachable!("is_structural отсёк чужие варианты"),
@@ -548,6 +574,11 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref before,
             ref after,
         } => replace_at(&mut world.cameras, idx, before, after, "камера", undo)?,
+        Command::PostVolume {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(&mut world.post_volumes, idx, before, after, "пост-вольюм", undo)?,
         Command::Sun {
             ref before,
             ref after,
@@ -793,6 +824,31 @@ impl EditorSession {
                 }
             },
             || Command::Camera {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
+        );
+    }
+
+    /// Правка пост-вольюма с поглощением непрерывной цепочки (как камера).
+    pub(crate) fn push_post_volume(
+        &mut self,
+        idx: usize,
+        before: PostVolumeNode,
+        after: PostVolumeNode,
+    ) {
+        self.merge_push(
+            |c| matches!(c, Command::PostVolume { idx: last_idx, .. } if *last_idx == idx),
+            |c| {
+                if let Command::PostVolume {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::PostVolume {
                 idx,
                 before: before.clone(),
                 after: after.clone(),
@@ -1426,6 +1482,13 @@ impl EditorSession {
                 }
                 (EntitySlot::Camera(i), EntityValue::Camera(b), EntityValue::Camera(a)) => {
                     self.push_camera(i, b, a);
+                }
+                (
+                    EntitySlot::PostVolume(i),
+                    EntityValue::PostVolume(b),
+                    EntityValue::PostVolume(a),
+                ) => {
+                    self.push_post_volume(i, b, a);
                 }
                 _ => log::warn!("push_entity_edit: слот и значение разных типов"),
             }

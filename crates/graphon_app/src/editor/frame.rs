@@ -75,6 +75,7 @@ impl EditorUi {
                 selected_emitter: None,
                 selected_particles: None,
                 selected_decal: None,
+                selected_post_volume: None,
                 selected_world: false,
                 float_rects: std::collections::BTreeMap::new(),
                 icon_hits: Vec::new(),
@@ -305,6 +306,11 @@ impl EditorUi {
             Some(GizmoNode::Particles(i))
         } else if let Some(i) = session.selected_decal.filter(|i| *i < world.decals.len()) {
             Some(GizmoNode::Decal(i))
+        } else if let Some(i) = session
+            .selected_post_volume
+            .filter(|i| *i < world.post_volumes.len())
+        {
+            Some(GizmoNode::PostVolume(i))
         } else {
             session
                 .selected_camera

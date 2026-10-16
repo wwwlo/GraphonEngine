@@ -55,6 +55,8 @@ pub struct EditorSession {
     pub selected_particles: Option<usize>,
     /// Выделенная декаль (индекс в World::decals, этап 26).
     pub selected_decal: Option<usize>,
+    /// Выделенный пост-вольюм (индекс в World::post_volumes).
+    pub selected_post_volume: Option<usize>,
     /// Выбран узел «Мир» (этап 39): якорь на глобальные настройки сцены
     /// (солнце/ambient/аудио) — «Параметры» показывают inspect_world.
     pub selected_world: bool,
@@ -189,6 +191,7 @@ pub(crate) enum CopiedEntity {
     Object(crate::scene::SceneObject),
     Group(crate::scene::SceneGroup),
     Camera(crate::scene::SceneCameraNode),
+    PostVolume(crate::scene::ScenePostVolume),
 }
 
 impl EditorSession {
@@ -235,6 +238,12 @@ impl EditorSession {
         if self.selected_decal.is_some_and(|i| i >= world.decals.len()) {
             self.selected_decal = None;
         }
+        if self
+            .selected_post_volume
+            .is_some_and(|i| i >= world.post_volumes.len())
+        {
+            self.selected_post_volume = None;
+        }
     }
 
     /// Выделен ли слот любым из полей якоря (подсветка значка).
@@ -247,6 +256,7 @@ impl EditorSession {
             EntitySlot::Emitter(i) => self.selected_emitter == Some(i),
             EntitySlot::Particles(i) => self.selected_particles == Some(i),
             EntitySlot::Decal(i) => self.selected_decal == Some(i),
+            EntitySlot::PostVolume(i) => self.selected_post_volume == Some(i),
         }
     }
 
@@ -280,6 +290,7 @@ impl EditorSession {
             EntitySlot::Emitter(i) => self.selected_emitter = Some(i),
             EntitySlot::Particles(i) => self.selected_particles = Some(i),
             EntitySlot::Decal(i) => self.selected_decal = Some(i),
+            EntitySlot::PostVolume(i) => self.selected_post_volume = Some(i),
         }
     }
 
@@ -292,6 +303,7 @@ impl EditorSession {
         self.selected_emitter = None;
         self.selected_particles = None;
         self.selected_decal = None;
+        self.selected_post_volume = None;
         self.selected_world = false;
     }
 
@@ -356,6 +368,11 @@ impl EditorSession {
                     .filter(|i| *i < world.cameras.len())
                     .map(EntitySlot::Camera)
             })
+            .or_else(|| {
+                self.selected_post_volume
+                    .filter(|i| *i < world.post_volumes.len())
+                    .map(EntitySlot::PostVolume)
+            })
     }
 
     /// Значок под точкой клика (физ. px): верхний — последний нарисованный,
@@ -408,6 +425,13 @@ impl EditorSession {
             .iter()
             .position(|d| d.id == id)
             .map(EntitySlot::Decal)
+            .or_else(|| {
+                world
+                    .post_volumes
+                    .iter()
+                    .position(|v| v.id == id)
+                    .map(EntitySlot::PostVolume)
+            })
     }
 
     /// id якоря любого из семи типов — для toggle и box-select.
@@ -443,6 +467,10 @@ impl EditorSession {
         if let Some(i) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
             let id = world.cameras[i].id;
             add(&mut out, &mut seen, EntitySlot::Camera(i), id);
+        }
+        if let Some(i) = self.selected_post_volume.filter(|i| *i < world.post_volumes.len()) {
+            let id = world.post_volumes[i].id;
+            add(&mut out, &mut seen, EntitySlot::PostVolume(i), id);
         }
         // Листья (39): свет/эмиттер/частицы/декаль в общих операциях
         // (удаление/дубль мультиселектом).

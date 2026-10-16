@@ -236,6 +236,28 @@ impl EditorSession {
             self.select_entity_slot(EntitySlot::Camera(new_idx));
             return;
         }
+        // Пост-вольюм: копия зоны со сдвигом, оверрайды переносятся.
+        if let Some(vi) = self
+            .selected_post_volume
+            .filter(|i| *i < world.post_volumes.len())
+        {
+            let v = &world.post_volumes[vi];
+            let (pos, rot, scale) = decompose_trs(v.transform);
+            let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, scale);
+            let mut node = v.clone();
+            node.id = crate::scene::new_scene_id();
+            node.name = format!("{} (копия)", v.name);
+            node.parent = None;
+            node.local = local;
+            node.transform = local;
+            let new_idx = world.post_volumes.len();
+            world.post_volumes.push(node.clone());
+            world.recompute_hierarchy();
+            world.touch();
+            self.push(Command::PostVolumeAdd { idx: new_idx, node });
+            self.select_entity_slot(EntitySlot::PostVolume(new_idx));
+            return;
+        }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
             log::info!("дублировать нечего — нет выделения");
             return;
@@ -297,6 +319,11 @@ impl EditorSession {
                 EntitySlot::Camera(i) => {
                     if let Some(c) = world.cameras.get(i) {
                         buf.push(CopiedEntity::Camera(crate::scene::author_camera(c)));
+                    }
+                }
+                EntitySlot::PostVolume(i) => {
+                    if let Some(v) = crate::scene::author_post_volume(world, i) {
+                        buf.push(CopiedEntity::PostVolume(v));
                     }
                 }
                 _ => {}
@@ -440,6 +467,29 @@ impl EditorSession {
                     cmds.push(Command::CameraAdd { idx, node });
                     last_slot = Some(EntitySlot::Camera(idx));
                 }
+                CopiedEntity::PostVolume(v) => {
+                    let local = trs(
+                        vec3(v.pos[0] + 0.6, v.pos[1], v.pos[2] + 0.6),
+                        vec3(v.rot_x, v.rot_y, v.rot_z),
+                        vec3(v.scale[0], v.scale[1], v.scale[2]),
+                    );
+                    let mut node = crate::world::PostVolumeNode {
+                        id: crate::scene::new_scene_id(),
+                        name: format!("{} (копия)", v.name),
+                        ..Default::default()
+                    };
+                    node.local = local;
+                    node.transform = local;
+                    node.unbound = v.unbound;
+                    node.priority = v.priority;
+                    node.blend_radius = v.blend_radius;
+                    node.blend_weight = v.blend_weight;
+                    node.overrides = v.settings.clone();
+                    let idx = world.post_volumes.len();
+                    world.post_volumes.push(node.clone());
+                    cmds.push(Command::PostVolumeAdd { idx, node });
+                    last_slot = Some(EntitySlot::PostVolume(idx));
+                }
             }
         }
         // Якорь — последняя вставленная сущность (этап 26: любые типы).
@@ -520,6 +570,12 @@ impl EditorSession {
                     _ => None,
                 }
             }
+            fn volume_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::PostVolume(i) => Some(i),
+                    _ => None,
+                }
+            }
             // Объекты: дети (объекты и пустышки) отвязываются с запеканием
             // мирового трансформа — не прыгают.
             for i in pool(&slots, obj_of).into_iter().rev() {
@@ -593,6 +649,10 @@ impl EditorSession {
                 let node = world.decals.remove(di);
                 cmds.push(Command::DecalDelete { idx: di, node });
             }
+            for vi in pool(&slots, volume_of).into_iter().rev() {
+                let node = world.post_volumes.remove(vi);
+                cmds.push(Command::PostVolumeDelete { idx: vi, node });
+            }
             if cmds.is_empty() {
                 return;
             }
@@ -603,6 +663,7 @@ impl EditorSession {
             self.selected_emitter = None;
             self.selected_particles = None;
             self.selected_decal = None;
+            self.selected_post_volume = None;
             self.selected_world = false;
             self.extra_selected.clear();
             let count = cmds.len();
@@ -686,6 +747,23 @@ impl EditorSession {
             self.selected_decal = None;
             self.gizmo_drag = None;
             log::info!("декаль удалена");
+            return;
+        }
+        // Пост-вольюм: детей не имеет — удаляется как есть.
+        if let Some(vi) = self
+            .selected_post_volume
+            .filter(|i| *i < world.post_volumes.len())
+        {
+            let Some(node) = world.post_volumes.get(vi).cloned() else {
+                return;
+            };
+            let name = node.name.clone();
+            world.post_volumes.remove(vi);
+            world.touch();
+            self.push(Command::PostVolumeDelete { idx: vi, node });
+            self.selected_post_volume = None;
+            self.gizmo_drag = None;
+            log::info!("пост-вольюм «{name}» удалён");
             return;
         }
         // Пустышка: дети (объекты/пустышки) отвязываются в корень — репарент

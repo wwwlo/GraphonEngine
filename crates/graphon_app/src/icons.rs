@@ -38,6 +38,8 @@ pub enum IconKind {
     Group,
     Camera,
     Decal,
+    /// Пост-вольюм (локальный пост): зона с оверрайдами пост-параметров.
+    PostVolume,
     /// Бейдж визуального скрипта на меш-ноде; клик выделяет меш.
     Script,
 }
@@ -53,6 +55,7 @@ impl IconKind {
             IconKind::Group => "Пустышка",
             IconKind::Camera => "Камера",
             IconKind::Decal => "Декаль",
+            IconKind::PostVolume => "Пост-вольюм",
             IconKind::Script => "Визуальный скрипт",
         }
     }
@@ -68,6 +71,7 @@ impl IconKind {
             IconKind::Group => Color32::from_rgb(0xc8, 0xcc, 0xd4),
             IconKind::Camera => Color32::from_rgb(0xb0, 0x7c, 0xff),
             IconKind::Decal => Color32::from_rgb(0x7c, 0xe0, 0x8c),
+            IconKind::PostVolume => Color32::from_rgb(0xe0, 0x7c, 0xc8),
             IconKind::Script => Color32::from_rgb(0x8f, 0xb8, 0xff),
         }
     }
@@ -131,6 +135,14 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
             slot: EntitySlot::Decal(i),
             pos: d.snapshot.model.w_axis.truncate(),
             name: world.entity_name(EntitySlot::Decal(i)),
+        });
+    }
+    for (i, v) in world.post_volumes.iter().enumerate() {
+        out.push(IconDraw {
+            kind: IconKind::PostVolume,
+            slot: EntitySlot::PostVolume(i),
+            pos: v.transform.w_axis.truncate(),
+            name: v.name.clone(),
         });
     }
     // Бейджи скриптов: имя графа, если задано, иначе путь ассета.
@@ -403,6 +415,22 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
                 [egui::pos2(c.x - 4.5, c.y + 4.5), egui::pos2(c.x + 4.5, c.y - 4.5)],
                 line,
             );
+        }
+        IconKind::PostVolume => {
+            // Зона пост-эффектов: проволочный квадрат с волной-«градиентом»
+            // внутри (намёк на блендинг параметров).
+            p.rect_stroke(
+                Rect::from_center_size(c, egui::vec2(10.0, 10.0)),
+                1.5,
+                line,
+                StrokeKind::Inside,
+            );
+            for dy in [-2.0f32, 0.0, 2.0] {
+                p.line_segment(
+                    [egui::pos2(c.x - 3.0, c.y + dy + 1.0), egui::pos2(c.x + 3.0, c.y + dy - 1.0)],
+                    line,
+                );
+            }
         }
         IconKind::Script => {
             // Блок-схема: рамка исполнения со стрелкой в узел.

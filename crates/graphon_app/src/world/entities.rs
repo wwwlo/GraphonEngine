@@ -20,7 +20,8 @@ impl World {
             | EntityId::Emitter(v)
             | EntityId::Particles(v)
             | EntityId::Group(v)
-            | EntityId::Camera(v) => v,
+            | EntityId::Camera(v)
+            | EntityId::PostVolume(v) => v,
         };
         self.prefab_links.contains_key(&raw)
     }
@@ -42,6 +43,11 @@ impl World {
             }
             EntityId::Group(v) => self.groups.iter().position(|g| g.id == v).map(EntitySlot::Group),
             EntityId::Camera(v) => self.cameras.iter().position(|c| c.id == v).map(EntitySlot::Camera),
+            EntityId::PostVolume(v) => self
+                .post_volumes
+                .iter()
+                .position(|vol| vol.id == v)
+                .map(EntitySlot::PostVolume),
         }
     }
 
@@ -77,6 +83,10 @@ impl World {
                 .decals
                 .get(i)
                 .map_or_else(|| "декаль".to_string(), |d| format!("Декаль {}", d.id)),
+            EntitySlot::PostVolume(i) => self
+                .post_volumes
+                .get(i)
+                .map_or_else(|| "пост-вольюм".into(), |v| v.name.clone()),
         }
     }
 
@@ -90,6 +100,9 @@ impl World {
             EntitySlot::Particles(i) => EntityValue::Particles(self.particles.get(i)?.clone()),
             EntitySlot::Group(i) => EntityValue::Group(self.groups.get(i)?.clone()),
             EntitySlot::Camera(i) => EntityValue::Camera(self.cameras.get(i)?.clone()),
+            EntitySlot::PostVolume(i) => {
+                EntityValue::PostVolume(self.post_volumes.get(i)?.clone())
+            }
         })
     }
 
@@ -131,6 +144,11 @@ impl World {
                     *s = v;
                 }
             }
+            (EntitySlot::PostVolume(i), EntityValue::PostVolume(v)) => {
+                if let Some(s) = self.post_volumes.get_mut(i) {
+                    *s = v;
+                }
+            }
             _ => log::warn!("set_entity: слот и значение разных типов"),
         }
     }
@@ -165,6 +183,10 @@ impl World {
             (EntitySlot::Camera(i), EntityValue::Camera(v)) => {
                 let i = i.min(self.cameras.len());
                 self.cameras.insert(i, v);
+            }
+            (EntitySlot::PostVolume(i), EntityValue::PostVolume(v)) => {
+                let i = i.min(self.post_volumes.len());
+                self.post_volumes.insert(i, v);
             }
             _ => log::warn!("insert_entity: слот и значение разных типов"),
         }
@@ -218,6 +240,13 @@ impl World {
             EntitySlot::Camera(i) => {
                 if i < self.cameras.len() {
                     Some(EntityValue::Camera(self.cameras.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::PostVolume(i) => {
+                if i < self.post_volumes.len() {
+                    Some(EntityValue::PostVolume(self.post_volumes.remove(i)))
                 } else {
                     None
                 }

@@ -183,6 +183,7 @@ impl World {
             .collect();
         let hopper_index = instances.iter().position(|o| o.name == HOPPER_NAME);
         let decals = scene.to_decals();
+        let post_volumes = scene.to_post_volumes();
         let mut world = Self {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
@@ -356,6 +357,7 @@ impl World {
             sky_env: None,
             sky_env_intensity: 1.0,
             decals,
+            post_volumes,
             prefab_instances: Vec::new(),
             prefab_links: std::collections::HashMap::new(),
         };

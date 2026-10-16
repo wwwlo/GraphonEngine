@@ -855,6 +855,231 @@ pub(crate) fn inspect_camera(
     session.push_entity_edit(world, slot, before_v, EntityValue::Camera(after));
 }
 
+/// Инспектор пост-вольюма (локальный пост): имя, трансформ (масштаб =
+/// полные размеры бокса), семантика UE (unbound/priority/blend_radius/
+/// blend_weight) и sparse-оверрайды пост-параметров.
+pub(crate) fn inspect_post_volume(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    vi: usize,
+    session: &mut EditorSession,
+) {
+    let Some(v) = world.post_volumes.get(vi) else {
+        return;
+    };
+    let before = v.clone();
+    let name = before.name.clone();
+    let (mut pos, rot, mut scale) = decompose_trs(before.local);
+    let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
+    let mut unbound = before.unbound;
+    let mut priority = before.priority;
+    let mut blend_radius = before.blend_radius;
+    let mut blend_weight = before.blend_weight;
+    let mut overrides = before.overrides.clone();
+    let mut added_field: Option<String> = None;
+    let mut removed_field: Option<String> = None;
+
+    let mut dirty_name = false;
+    let mut dirty_transform = false;
+    let mut dirty_zone = false;
+    let mut dirty_overrides = false;
+
+    let mut name_edit = name.clone();
+    dirty_name |= name_edit_ui(ui, &mut name_edit);
+    type_id_rows_ui(ui, type_label_of(EntitySlot::PostVolume(vi)), before.id);
+    ui.add_space(4.0);
+
+    // Родитель (лист иерархии): объект/пустышка или «Без родителя» —
+    // как у камеры, мировая поза сохраняется.
+    let parent_combo = egui::ComboBox::from_id_salt("postvol_parent")
+        .width(ui.available_width() - 74.0)
+        .selected_text(match before.parent {
+            None => "Без родителя".to_string(),
+            Some(p) => world
+                .instances
+                .iter()
+                .find(|o| o.id == p)
+                .map(|o| o.name.clone())
+                .or_else(|| {
+                    world
+                        .groups
+                        .iter()
+                        .find(|g| g.id == p)
+                        .map(|g| g.name.clone())
+                })
+                .unwrap_or_else(|| format!("id {p}")),
+        });
+    let mut new_parent = before.parent;
+    parent_combo.show_ui(ui, |ui| {
+        if ui
+            .selectable_label(before.parent.is_none(), "Без родителя")
+            .clicked()
+        {
+            new_parent = None;
+        }
+        for o in world.instances.iter() {
+            if o.id == before.id {
+                continue;
+            }
+            if ui
+                .selectable_label(before.parent == Some(o.id), &o.name)
+                .clicked()
+            {
+                new_parent = Some(o.id);
+            }
+        }
+        for g in world.groups.iter() {
+            if ui
+                .selectable_label(before.parent == Some(g.id), &g.name)
+                .clicked()
+            {
+                new_parent = Some(g.id);
+            }
+        }
+    });
+    if new_parent != before.parent {
+        let _ = world.set_parent_post_volume(vi, new_parent);
+        return; // кадр с новой структурой — следующая перерисует поля
+    }
+
+    let mut paste = false;
+    section_ui(ui, "postvol_transform", "Трансформ (масштаб = размеры зоны)", |ui| {
+        paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, Some(scale));
+        dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
+        dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
+        dirty_transform |= drag_vec3_reset(ui, "Размеры", &mut scale, 0.1, Vec3::ONE);
+    });
+    if paste {
+        if let Some(cb) = session.transform_clipboard {
+            cb.paste_into(&mut pos, &mut rot_deg, Some(&mut scale));
+            dirty_transform = true;
+        }
+    }
+
+    section_ui(ui, "postvol_zone", "Зона (UE)", |ui| {
+        dirty_zone |= ui.checkbox(&mut unbound, "Unbound — весь уровень").changed();
+        dirty_zone |= ui
+            .add(egui::DragValue::new(&mut priority).speed(0.1).prefix("priority "))
+            .changed();
+        ui.add_space(2.0);
+        // Радиус фоллау бессмыслен для unbound (границ нет).
+        dirty_zone |= ui
+            .add_enabled(
+                !unbound,
+                egui::Slider::new(&mut blend_radius, 0.0..=30.0)
+                    .text("blend radius (фоллау)"),
+            )
+            .changed();
+        dirty_zone |= ui
+            .add(egui::Slider::new(&mut blend_weight, 0.0..=1.0).text("blend weight"))
+            .changed();
+        if blend_weight <= 0.0 {
+            ui.small("вес 0 — волюм выключен");
+        }
+    });
+
+    section_ui(ui, "postvol_settings", "Параметры (оверрайды)", |ui| {
+        if overrides.is_empty() {
+            ui.small("нет — добавьте из выпадающего списка");
+        }
+        for key in overrides.keys().cloned().collect::<Vec<_>>() {
+            let Some(value) = overrides.get_mut(&key) else {
+                continue;
+            };
+            ui.horizontal(|ui| {
+                ui.label(&key);
+                match value {
+                    graphon_render::shader_graph::SgParamValue::Scalar(x) => {
+                        dirty_overrides |= ui
+                            .add(egui::DragValue::new(x).speed(0.02))
+                            .changed();
+                    }
+                    graphon_render::shader_graph::SgParamValue::Vec3(arr) => {
+                        for c in arr.iter_mut() {
+                            dirty_overrides |= ui
+                                .add_sized([60.0, 18.0], egui::DragValue::new(c).speed(0.02))
+                                .changed();
+                        }
+                    }
+                    other => {
+                        ui.label(format!("{other:?}"));
+                    }
+                }
+                if ui.small_button("×").on_hover_text("Убрать оверрайд").clicked() {
+                    removed_field = Some(key.clone());
+                }
+            });
+        }
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label("Добавить:");
+            egui::ComboBox::from_id_salt("postvol_add_field")
+                .selected_text("поле…")
+                .show_ui(ui, |ui| {
+                    for name in crate::world::post_volume_fields() {
+                        if overrides.contains_key(name) {
+                            continue;
+                        }
+                        if ui.selectable_label(false, name).clicked() {
+                            let default = if name == crate::world::POST_VOLUME_COLOR_FIELD {
+                                graphon_render::shader_graph::SgParamValue::Vec3([0.0; 3])
+                            } else {
+                                graphon_render::shader_graph::SgParamValue::Scalar(0.0)
+                            };
+                            overrides.insert(name.to_string(), default);
+                            added_field = Some(name.to_string());
+                        }
+                    }
+                });
+        });
+    });
+
+    if added_field.is_some() || removed_field.is_some() {
+        if let Some(key) = removed_field {
+            overrides.remove(&key);
+        }
+        dirty_overrides = true;
+    }
+
+    if !dirty_name && !dirty_transform && !dirty_zone && !dirty_overrides {
+        return;
+    }
+    let mut after = before.clone();
+    if dirty_name {
+        after.name = name_edit;
+    }
+    if dirty_transform {
+        let rot_rad = vec3(
+            rot_deg.x.to_radians(),
+            rot_deg.y.to_radians(),
+            rot_deg.z.to_radians(),
+        );
+        let local = trs(pos, rot_rad, scale);
+        // Мировую пересобираем сразу (extract/бленд читают transform до
+        // ближайшего update): мир = мир_родителя × local.
+        after.local = local;
+        after.transform = world
+            .leaf_parent_world_of(after.parent, after.id)
+            .map_or(local, |pw| pw * local);
+    }
+    if dirty_zone {
+        after.unbound = unbound;
+        after.priority = priority;
+        after.blend_radius = blend_radius;
+        after.blend_weight = blend_weight;
+    }
+    if dirty_overrides {
+        after.overrides = overrides;
+    }
+    let slot = EntitySlot::PostVolume(vi);
+    let Some(before_v) = world.get_entity(slot) else {
+        return;
+    };
+    world.set_entity(slot, EntityValue::PostVolume(after.clone()));
+    world.touch();
+    session.push_entity_edit(world, slot, before_v, EntityValue::PostVolume(after));
+}
+
 /// Линейный канал → sRGB (для color picker egui, который оперирует
 /// гамма-кодированными байтами).
 pub(crate) fn lin2srgb(c: f32) -> f32 {
@@ -965,6 +1190,13 @@ pub(crate) fn multi_edit_of(
             let mut after = d.clone();
             after.local = matrix(p, r, s, t);
             Some((EntityValue::Decal(d.clone()), EntityValue::Decal(after)))
+        }
+        EntitySlot::PostVolume(i) => {
+            let v = world.post_volumes.get(i)?;
+            let (p, r, s) = decompose_trs(v.local);
+            let mut after = v.clone();
+            after.local = matrix(p, r, s, t);
+            Some((EntityValue::PostVolume(v.clone()), EntityValue::PostVolume(after)))
         }
         // Листья (39): перенос — ЛОКАЛЬНЫЙ (родители во время мульти-драга
         // статичны — то же допущение, что в set_world_transform_batch).
@@ -1167,6 +1399,7 @@ pub(crate) fn type_label_of(slot: EntitySlot) -> &'static str {
         EntitySlot::Particles(_) => "Частицы",
         EntitySlot::Decal(_) => "Декаль",
         EntitySlot::Camera(_) => "Камера",
+        EntitySlot::PostVolume(_) => "Пост-вольюм",
     }
 }
 

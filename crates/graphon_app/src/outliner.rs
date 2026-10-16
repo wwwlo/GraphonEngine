@@ -102,6 +102,7 @@ pub(crate) enum OutNode {
     Emitter(usize),
     Particles(usize),
     Decal(usize),
+    PostVolume(usize),
 }
 
 impl OutNode {
@@ -110,7 +111,7 @@ impl OutNode {
     #[cfg(test)]
     fn is_leaf(self) -> bool {
         matches!(self, OutNode::Camera(_) | OutNode::Light(_) | OutNode::Emitter(_)
-            | OutNode::Particles(_) | OutNode::Decal(_))
+            | OutNode::Particles(_) | OutNode::Decal(_) | OutNode::PostVolume(_))
     }
 }
 
@@ -379,6 +380,9 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     for (i, d) in world.decals.iter().enumerate() {
         flat.push(FlatNode { node: OutNode::Decal(i), id: d.id, parent: d.parent });
     }
+    for (i, v) in world.post_volumes.iter().enumerate() {
+        flat.push(FlatNode { node: OutNode::PostVolume(i), id: v.id, parent: v.parent });
+    }
     let (roots, children) = build_tree(&flat);
     let query = session.outliner.search.trim().to_lowercase();
     let searching = !query.is_empty();
@@ -499,6 +503,16 @@ fn draw_node(
                 d.id,
             )
         }
+        OutNode::PostVolume(vi) => {
+            let v = &world.post_volumes[vi];
+            (
+                v.name.clone(),
+                None,
+                session.selected_post_volume == Some(vi)
+                    || session.extra_selected.contains(&v.id),
+                v.id,
+            )
+        }
     };
     let has_children = !children[fi].is_empty();
     let expanded = searching || session.outliner.expanded.contains(&name);
@@ -534,6 +548,19 @@ fn draw_node(
             OutNode::Emitter(_) => paint_emitter_icon(ui.painter(), ic),
             OutNode::Particles(_) => paint_particles_icon(ui.painter(), ic),
             OutNode::Decal(_) => paint_decal_icon(ui.painter(), ic),
+            OutNode::PostVolume(_) => {
+                // Зона: квадрат с волной (как значок во вьюпорте).
+                let c = ic.center();
+                let stroke = Stroke::new(1.5, egui::Color32::from_rgb(0xe0, 0x7c, 0xc8));
+                ui.painter().rect_stroke(
+                    Rect::from_center_size(c, vec2(9.0, 9.0)),
+                    1.5,
+                    stroke,
+                    StrokeKind::Inside,
+                );
+                ui.painter()
+                    .line_segment([c + vec2(-3.0, 1.0), c + vec2(3.0, -1.0)], stroke);
+            }
             _ => match kind {
                 Some(k) => paint_kind(ui.painter(), ic, k),
                 None => {
@@ -606,6 +633,14 @@ fn draw_node(
                         session.toggle_extra_id(world, id);
                     } else {
                         session.select_entity_slot(EntitySlot::Decal(di));
+                        session.extra_selected.clear();
+                    }
+                }
+                OutNode::PostVolume(vi) => {
+                    if shift {
+                        session.toggle_extra_id(world, id);
+                    } else {
+                        session.select_entity_slot(EntitySlot::PostVolume(vi));
                         session.extra_selected.clear();
                     }
                 }
@@ -698,16 +733,17 @@ fn row_drag_and_menu(
         if dragged == node && label.drag_stopped() {
             let target = session.outliner.drop_target.take();
             egui::DragAndDrop::clear_payload(ui.ctx());
-            let reparent = |world: &mut World, src: OutNode, parent: Option<u64>| {
-                let res = match src {
-                    OutNode::Object(i) => world.set_parent(i, parent),
-                    OutNode::Group(i) => world.set_parent_group(i, parent),
-                    OutNode::Camera(i) => world.set_parent_camera(i, parent),
-                    OutNode::Light(i) => world.set_parent_light(i, parent),
-                    OutNode::Emitter(i) => world.set_parent_emitter(i, parent),
-                    OutNode::Particles(i) => world.set_parent_particles(i, parent),
-                    OutNode::Decal(i) => world.set_parent_decal(i, parent),
-                };
+                let reparent = |world: &mut World, src: OutNode, parent: Option<u64>| {
+                    let res = match src {
+                        OutNode::Object(i) => world.set_parent(i, parent),
+                        OutNode::Group(i) => world.set_parent_group(i, parent),
+                        OutNode::Camera(i) => world.set_parent_camera(i, parent),
+                        OutNode::Light(i) => world.set_parent_light(i, parent),
+                        OutNode::Emitter(i) => world.set_parent_emitter(i, parent),
+                        OutNode::Particles(i) => world.set_parent_particles(i, parent),
+                        OutNode::Decal(i) => world.set_parent_decal(i, parent),
+                        OutNode::PostVolume(i) => world.set_parent_post_volume(i, parent),
+                    };
                 let ok = res.is_ok();
                 if let Err(e) = res {
                     log::warn!("{e}");
@@ -753,6 +789,7 @@ fn row_drag_and_menu(
                     OutNode::Emitter(_) => crate::world::EntityId::Emitter(id),
                     OutNode::Particles(_) => crate::world::EntityId::Particles(id),
                     OutNode::Decal(_) => crate::world::EntityId::Decal(id),
+                    OutNode::PostVolume(_) => crate::world::EntityId::PostVolume(id),
                 });
                 if let Some(slot) = slot {
                     session.revert_entity(world, slot);
@@ -801,6 +838,7 @@ fn row_drag_and_menu(
             OutNode::Emitter(i) => world.emitters[i].parent,
             OutNode::Particles(i) => world.particles[i].parent,
             OutNode::Decal(i) => world.decals[i].parent,
+            OutNode::PostVolume(i) => world.post_volumes[i].parent,
         };
         if ui
             .add_enabled(
@@ -839,6 +877,7 @@ fn node_name(world: &World, id: u64) -> String {
         .or_else(|| world.emitters.iter().find(|e| e.id == id).map(|e| e.name.clone()))
         .or_else(|| world.particles.iter().find(|p| p.id == id).map(|p| p.name.clone()))
         .or_else(|| world.decals.iter().find(|d| d.id == id).map(|_| format!("Декаль {id}")))
+        .or_else(|| world.post_volumes.iter().find(|v| v.id == id).map(|v| v.name.clone()))
         .unwrap_or_else(|| format!("id {id}"))
 }
 
@@ -852,6 +891,7 @@ fn reparent_node(world: &mut World, src: OutNode, parent: Option<u64>) -> bool {
         OutNode::Emitter(i) => world.set_parent_emitter(i, parent),
         OutNode::Particles(i) => world.set_parent_particles(i, parent),
         OutNode::Decal(i) => world.set_parent_decal(i, parent),
+        OutNode::PostVolume(i) => world.set_parent_post_volume(i, parent),
     };
     if let Err(e) = res {
         log::warn!("{e}");
