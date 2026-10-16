@@ -16,7 +16,7 @@
 @group(0) @binding(0) var<uniform> cascade_vp: mat4x4f;
 // Слот (объём, меш) — 32 Б в 256-Б окне: каскады пишут id меша в sel[0].x,
 // грани точечных (38d) — позицию огня в sel[0].xyz (биты f32) и 1/радиус в
-// sel[1].x. CPU-запись: stage.rs (shadow ids / point face ids).
+// sel[0].w. CPU-запись: stage.rs (shadow ids / point face ids).
 @group(0) @binding(1) var<uniform> sel: array<vec4<u32>, 2u>;
 @group(0) @binding(2) var<storage, read> shadow_list: array<u32>;
 // Альбедо-массив материалов (срез альфы): те же индексы b3/b4, что в
@@ -125,7 +125,7 @@ fn vs_shadow_skinned(
 // линейной дистанцией до огня: z = |world − light| / радиус ∈ [0,1].
 // Сэмплер (point_shadow_factor в common.wgsl) сравнивает ту же величину —
 // линейная глубина точных куб-теней, без гиперболы перспективы.
-// sel[0].xyz = позиция огня (биты f32), sel[1].x = 1/радиус.
+// sel[0].xyz = позиция огня (биты f32), sel[0].w = 1/радиус.
 
 fn point_shadow_vertex(world: vec3f) -> vec4f {
     let light_pos = vec3f(
@@ -133,7 +133,7 @@ fn point_shadow_vertex(world: vec3f) -> vec4f {
         bitcast<f32>(sel[0].y),
         bitcast<f32>(sel[0].z),
     );
-    let inv_range = bitcast<f32>(sel[1].x);
+    let inv_range = bitcast<f32>(sel[0].w);
     let clip = cascade_vp * vec4f(world, 1.0);
     // Геометрия за плоскостью грани (df ≤ 0) — вершины за клипом.
     if (clip.w <= 0.0) {
