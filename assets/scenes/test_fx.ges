@@ -22,7 +22,8 @@ settings:
     - { uid: 5287805122120750542, path: "shader_graphs/vignette.gsg" }
     - { uid: 14908044222629094201, path: "shader_graphs/demo_post.gsg" }
   post_params:
-    shader_graphs/vignette.gsg: { radius: 0.65, softness: 0.4 }
+    # radius/softness идут в smoothstep(edge0, edge1, x) — edge0 обязан быть < edge1.
+    shader_graphs/vignette.gsg: { radius: 0.35, softness: 0.75 }
 nodes:
   - id: 1
     name: "Пол"
