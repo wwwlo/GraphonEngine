@@ -1978,39 +1978,45 @@ impl Renderer {
         for (v, c) in csm.iter().take(cascade_count).enumerate() {
             vps[v * 16..v * 16 + 16].copy_from_slice(&c.view_proj.to_cols_array());
         }
-        // Матрицы граней — по буферу на грань (uniform-выравнивание не даёт
-        // один буфер со сдвигами 64 Б), слоты огней — [позиция, 1/радиус].
+        // Матрицы граней и слоты огней — [позиция, 1/радиус]. Оба региона
+        // заливаются ПО ОДНОЙ записи на буфер: каждый queue.write_buffer
+        // стоит ~1 мс, 72 записи граней съедали ~90 мс/кадр (6 FPS при
+        // ≥6 огнях с cast_shadows).
+        // Слот VP — 256 Б (= 64 f32, шаг биндинга под-диапазонов), матрица
+        // в начале слота; весь буфер заливается одной записью.
+        let mut face_vps = vec![0.0f32; crate::csm::POINT_FACE_TOTAL * 64];
+        let mut face_ids = vec![0u32; face_count * mesh_count * 64];
         for (k, &li) in shadow_sel.iter().enumerate() {
             let light = &snapshot.lights[li];
             let radius = light.radius.max(0.05);
+            let words = [
+                light.position.x.to_bits(),
+                light.position.y.to_bits(),
+                light.position.z.to_bits(),
+                (1.0 / radius).to_bits(),
+            ];
             for f in 0..POINT_FACE_FACES {
                 let face = k * POINT_FACE_FACES + f;
                 let vp = point_face_vp(light.position, f, radius);
-                queue.write_buffer(
-                    &self.resources.point_face_vp_buffers[face],
-                    0,
-                    frame_uniform_as_bytes(&vp.to_cols_array()),
-                );
-                let mut slot = vec![0u32; mesh_count * 64];
-                let words = [
-                    light.position.x.to_bits(),
-                    light.position.y.to_bits(),
-                    light.position.z.to_bits(),
-                    (1.0 / radius).to_bits(),
-                ];
-                for cell in slot.chunks_exact_mut(64) {
+                face_vps[face * 64..face * 64 + 16].copy_from_slice(&vp.to_cols_array());
+                let slot = face * mesh_count * 64;
+                for cell in face_ids[slot..slot + mesh_count * 64].chunks_exact_mut(64) {
                     cell[..4].copy_from_slice(&words);
                 }
-                queue.write_buffer(
-                    self.resources.point_face_ids(),
-                    (face * mesh_count * 64 * 4) as u64,
-                    cluster_bytes(&slot),
-                );
                 let v = cascade_count + face;
                 if v < resources::MAX_SHADOW_VOLUMES as usize {
                     vps[v * 16..v * 16 + 16].copy_from_slice(&vp.to_cols_array());
                 }
             }
+        }
+        queue.write_buffer(
+            self.resources.point_face_vp_buffer(),
+            0,
+            f32_bytes(&face_vps),
+        );
+        // Нет кастующих огней — ids-регион пуст, запись пропускается.
+        if !face_ids.is_empty() {
+            queue.write_buffer(self.resources.point_face_ids(), 0, cluster_bytes(&face_ids));
         }
         queue.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
         let mut shadow_args = vec![0u32; (resources::SHADOW_CULL_ARGS_BASE

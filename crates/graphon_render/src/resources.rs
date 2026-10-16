@@ -1402,8 +1402,10 @@ pub struct FrameResources {
     shadow_cull_capacity: u64,
     /// Uniform VP теневых объёмов (каскады CSM, с 38d грани) для cs_shadow_cull.
     pub shadow_volume_vps: Buffer,
-    /// Грани точечных теней (38d): матрицы граней (36 × uniform 64Б).
-    pub point_face_vp_buffers: Vec<Buffer>,
+    /// Грани точечных теней (38d): матрицы граней одним буфером
+    /// (36 слотов по 256 Б — выравнивание под-диапазонов биндинга;
+    /// одна запись за кадр вместо 36 — каждый write_buffer ≈ 1 мс).
+    pub point_face_vp_buffer: Buffer,
     /// Слоты огней граней: (грань, меш) → [позиция xyz, 1/радиус] (256-Б окна).
     pub point_face_ids: Buffer,
     pub point_face_vp_groups: Vec<BindGroup>,
@@ -1697,7 +1699,7 @@ struct FrameBuffers {
     cull_buffer: Buffer,
     shadow_cull_buffer: Buffer,
     shadow_volume_vps: Buffer,
-    point_face_vp_buffers: Vec<Buffer>,
+    point_face_vp_buffer: Buffer,
     point_face_ids: Buffer,
     point_face_vp_groups: Vec<BindGroup>,
     ssr_miss_buffer: Buffer,
@@ -1959,7 +1961,7 @@ impl FrameResources {
             shadow_cull_buffer,
             shadow_volume_vps,
             shadow_cull_group,
-            point_face_vp_buffers,
+            point_face_vp_buffer,
             point_face_ids,
             point_face_vp_groups,
             decal_storage,
@@ -2141,7 +2143,7 @@ impl FrameResources {
             cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_volume_vps,
-            point_face_vp_buffers,
+            point_face_vp_buffer,
             point_face_ids,
             point_face_vp_groups,
             shadow_point_pipeline,
@@ -4562,6 +4564,7 @@ impl FrameResources {
                     device,
                     &bgl_shadow_vp,
                     buffer,
+                    0,
                     &shadow_mesh_ids,
                     &shadow_cull_buffer,
                     &material_tex_view,
@@ -4571,26 +4574,26 @@ impl FrameResources {
                 )
             })
             .collect();
-        // Грани точечных (38d): матрица грани — b0 (буфер на грань, uniform
-        // выравнивание 256 Б не позволяет один буфер со сдвигом 64 Б), слот
-        // огня — b1 (позиция + 1/радиус), список кастеров — общий shadow_cull.
-        let point_face_vp_buffers: Vec<Buffer> = (0..POINT_FACE_TOTAL)
-            .map(|i| uniform_buffer(device, &format!("point face vp {i}"), SHADOW_VP_SIZE))
-            .collect();
+        // Грани точечных (38d): матрица грани — b0, слот огня — b1 (позиция
+        // + 1/радиус), список кастеров — общий shadow_cull. VP — один буфер
+        // на все грани (слоты по 256 Б = min_uniform_buffer_offset_alignment,
+        // группа грани биндит свой под-диапазон): покадровая запись одной
+        // операцией, 36 отдельных write_buffer ≈ 45 мс/кадр (узкое место
+        // точечных теней на 6 FPS).
+        let point_face_vp_buffer: Buffer =
+            uniform_buffer(device, "point face vps", POINT_FACE_TOTAL as u64 * 256);
         let point_face_ids: Buffer = uniform_buffer(
             device,
             "point face ids",
             POINT_FACE_TOTAL as u64 * INITIAL_MESH_CAPACITY * 256,
         );
-        let shadow_time_buffer = uniform_buffer(device, "shadow time", 16);
-        let point_face_vp_groups: Vec<BindGroup> = point_face_vp_buffers
-            .iter()
-            .enumerate()
-            .map(|(i, buffer)| {
+        let point_face_vp_groups: Vec<BindGroup> = (0..POINT_FACE_TOTAL)
+            .map(|i| {
                 Self::build_shadow_vp_group(
                     device,
                     &bgl_shadow_vp,
-                    buffer,
+                    &point_face_vp_buffer,
+                    (i as u64) * 256,
                     &point_face_ids,
                     &shadow_cull_buffer,
                     &material_tex_view,
@@ -4651,7 +4654,7 @@ impl FrameResources {
             shadow_cull_buffer,
             shadow_volume_vps,
             shadow_cull_group,
-            point_face_vp_buffers,
+            point_face_vp_buffer,
             point_face_ids,
             point_face_vp_groups,
             decal_storage,
@@ -6254,6 +6257,7 @@ impl FrameResources {
                     device,
                     &self.bgl_shadow_vp,
                     buffer,
+                    0,
                     &self.shadow_mesh_ids,
                     &self.shadow_cull_buffer,
                     &self.material_tex_view,
@@ -6302,6 +6306,7 @@ impl FrameResources {
                     device,
                     &self.bgl_shadow_vp,
                     buffer,
+                    0,
                     &self.shadow_mesh_ids,
                     &self.shadow_cull_buffer,
                     &self.material_tex_view,
@@ -6318,15 +6323,13 @@ impl FrameResources {
             "point face ids",
             POINT_FACE_TOTAL as u64 * capacity * 256,
         );
-        self.point_face_vp_groups = self
-            .point_face_vp_buffers
-            .iter()
-            .enumerate()
-            .map(|(i, buffer)| {
+        self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
+            .map(|i| {
                 Self::build_shadow_vp_group(
                     device,
                     &self.bgl_shadow_vp,
-                    buffer,
+                    &self.point_face_vp_buffer,
+                    (i as u64) * 256,
                     &self.point_face_ids,
                     &self.shadow_cull_buffer,
                     &self.material_tex_view,
@@ -6644,6 +6647,7 @@ impl FrameResources {
         device: &Device,
         layout: &BindGroupLayout,
         vp: &Buffer,
+        vp_offset: u64,
         shadow_mesh_ids: &Buffer,
         shadow_cull: &Buffer,
         material_view: &TextureView,
@@ -6655,9 +6659,17 @@ impl FrameResources {
             label: Some(&format!("cascade vp group {index}")),
             layout,
             entries: &[
+                // VP: под-диапазон буфера (грани точечных живут в одном
+                // буфере слотами по 256 Б; каскады — offset 0). size None —
+                // до конца буфера: шейдер читает первые 64 Б, а малый
+                // явный размер range не доходил до шейдера (смок теней).
                 BindGroupEntry {
                     binding: 0,
-                    resource: vp.as_entire_binding(),
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: vp,
+                        offset: vp_offset,
+                        size: None,
+                    }),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -8673,6 +8685,7 @@ impl FrameResources {
                         device,
                         &self.bgl_shadow_vp,
                         buffer,
+                        0,
                         &self.shadow_mesh_ids,
                         &self.shadow_cull_buffer,
                         &self.material_tex_view,
@@ -8682,15 +8695,13 @@ impl FrameResources {
                     )
                 })
                 .collect();
-            self.point_face_vp_groups = self
-                .point_face_vp_buffers
-                .iter()
-                .enumerate()
-                .map(|(i, buffer)| {
+            self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
+                .map(|i| {
                     Self::build_shadow_vp_group(
                         device,
                         &self.bgl_shadow_vp,
-                        buffer,
+                        &self.point_face_vp_buffer,
+                        (i as u64) * 256,
                         &self.point_face_ids,
                         &self.shadow_cull_buffer,
                         &self.material_tex_view,
@@ -8943,6 +8954,11 @@ impl FrameResources {
     /// Буфер слотов огней граней.
     pub fn point_face_ids(&self) -> &Buffer {
         &self.point_face_ids
+    }
+
+    /// Буфер VP всех граней точечных (слоты по 256 Б).
+    pub fn point_face_vp_buffer(&self) -> &Buffer {
+        &self.point_face_vp_buffer
     }
 
     /// Динамический offset слота (грань, меш) в point_face_ids.
