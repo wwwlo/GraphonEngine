@@ -30,6 +30,7 @@ pub mod scene;
 pub mod hud;
 pub mod sg_blackboard;
 pub mod sg_details;
+pub mod sg_palette;
 pub mod shader_graph_panel;
 pub mod sky_env;
 pub mod theme;
