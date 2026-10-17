@@ -41,6 +41,9 @@ struct Frame {
                         // x <= 0 → temporal выключен (старый reset-на-движении)
     sky: vec4f,         // x = HDRI-небо (1 = equirect env в sky-пассе,
                         // 0 = процедурный градиент), y = множитель яркости
+    gi_accum: vec4f,    // временнóе накопление SSRTGI: x = вкл (1/0),
+                        // y = полный сброс (смена сцены/камеры/режима),
+                        // zw = резерв
 }
 
 struct PointLight {

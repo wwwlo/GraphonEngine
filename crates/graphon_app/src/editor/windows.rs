@@ -365,6 +365,14 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 )
                 .changed()
                 .then(|| world.touch());
+            ui.checkbox(&mut world.gi_accum_enabled, "Накопление SSRTGI")
+                .on_hover_text(
+                    "Сведéние статики ¼-буфера SSRTGI (лучи вращаются по \
+                     кадрам); в движении камеры история сбрасывается — \
+                     свежий 1-spp, как и без галочки",
+                )
+                .changed()
+                .then(|| world.touch());
             if ui
                 .checkbox(&mut world.pt_reset_gi_switch, "Сброс при смене GI")
                 .on_hover_text(

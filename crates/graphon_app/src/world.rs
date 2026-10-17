@@ -977,6 +977,9 @@ pub struct World {
     pub auto_exposure_enabled: bool,
     /// Активный непрямой осветитель (webray / SSRTGI / выкл), KeyG циклит.
     pub gi_mode: GiMode,
+    /// Временнóе накопление SSRTGI (сведéние статики ¼-буфера gi_trace;
+    /// камера всегда в ключе сброса — в движении свежий 1-spp за кадр).
+    pub gi_accum_enabled: bool,
     /// Реалтайм-стекло (forward-пасс прозрачных).
     pub glass_enabled: bool,
     /// Temporal-накопление webray (репроекция истории вместо сброса при
@@ -3018,6 +3021,19 @@ mod tests {
         assert_eq!(GiMode::parse(" SSRTGI "), Some(GiMode::Ssrtgi));
         assert_eq!(GiMode::parse("off"), Some(GiMode::Off));
         assert_eq!(GiMode::parse("нет такого"), None);
+    }
+
+    /// Тогл накопления SSRTGI проходит в снапшот без изменений.
+    #[test]
+    fn extract_passes_gi_accum_enabled() {
+        let mut world = World::new();
+        world.gi_mode = GiMode::Ssrtgi;
+        world.gi_accum_enabled = false;
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert!(!snap.gi_accum_enabled);
+        world.gi_accum_enabled = true;
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert!(snap.gi_accum_enabled);
     }
 
     /// Снапшот — чистая функция мира; сцена фазы 1 населена как в спеке.

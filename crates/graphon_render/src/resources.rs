@@ -31,8 +31,8 @@ use bgl_specs::*;
 
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post +
-/// shadows + pt_temporal + sky.
-pub const FRAME_UNIFORM_SIZE: u64 = 816;
+/// shadows + pt_temporal + sky + gi_accum.
+pub const FRAME_UNIFORM_SIZE: u64 = 832;
 /// Uniform-массив точечного света (этап 36):
 /// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
@@ -434,6 +434,13 @@ pub struct RenderTargets {
     pub scene_color: TextureView,
     /// Косинус-иррадианс SSRTGI (¼ разрешения).
     pub gi: TextureView,
+    /// Текстура gi (источник копии истории — passes/gi.rs).
+    pub gi_tex: Texture,
+    /// Временнóй накопитель SSRTGI: копия gi прошлого кадра (rgb = среднее,
+    /// w = счётчик кадров), читается gi_trace (блендинг — accumulate_gi).
+    pub gi_hist: TextureView,
+    /// Текстура накопителя (приёмник копии).
+    pub gi_hist_tex: Texture,
     /// Сцена с SSR + GI (вход тумана).
     pub gi_applied: TextureView,
     /// Результат композита после CAS/RCAS (вход FSR EASU при апскейле).
@@ -842,7 +849,7 @@ impl RenderTargets {
         ));
         keep_alive.push(scene_color_tex);
         // GI: ¼-разрешение (замыкание make уже неактивно).
-        let (gi, gi_applied) = {
+        let (gi, gi_tex, gi_hist, gi_hist_tex, gi_applied) = {
             let gi_size = (internal.0.max(4) / 4, internal.1.max(4) / 4);
             let (gi_tex, gi_view) = rt_texture(
                 device,
@@ -850,6 +857,14 @@ impl RenderTargets {
                 gbuffer_spec::LIGHT_BUFFER_FORMAT,
                 gi_size,
                 TextureUsages::COPY_SRC,
+            );
+            // Временнóй накопитель: копия gi прошлого кадра (¼-размера).
+            let (hist_tex, hist_view) = rt_texture(
+                device,
+                "gi history",
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gi_size,
+                TextureUsages::COPY_DST,
             );
             let (ap_tex, ap_view) = rt_texture(
                 device,
@@ -870,9 +885,10 @@ impl RenderTargets {
                 gbuffer_spec::LIGHT_BUFFER_FORMAT,
                 internal,
             ));
-            keep_alive.push(gi_tex);
+            keep_alive.push(gi_tex.clone());
+            keep_alive.push(hist_tex.clone());
             keep_alive.push(ap_tex);
-            (gi_view, ap_view)
+            (gi_view, gi_tex, hist_view, hist_tex, ap_view)
         };
         // Пирамида глубины (этап 34b): уровней floor(log2(min)) + 1, но не
         // меньше 4 — композит читает мип 3 без проверки размера окна.
@@ -941,6 +957,9 @@ impl RenderTargets {
             reflect,
             scene_color,
             gi,
+            gi_tex,
+            gi_hist,
+            gi_hist_tex,
             gi_applied,
             fogged,
             taa_a,
@@ -6002,6 +6021,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 3,
                     resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(&rt.gi_hist),
                 },
                 BindGroupEntry {
                     binding: 9,

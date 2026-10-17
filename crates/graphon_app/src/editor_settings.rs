@@ -283,6 +283,9 @@ pub struct RenderPrefs {
     /// строка оставляет текущее значение.
     #[serde(default = "default_gi_mode")]
     pub gi_mode: String,
+    /// Временнóе накопление SSRTGI (сведéние статики ¼-буфера).
+    #[serde(default = "default_true")]
+    pub gi_accum_enabled: bool,
     /// Debug-режим кадра — ключ DebugView::as_str ("final", "unlit", …);
     /// восстанавливается поиском по DebugView::ALL, неизвестная строка
     /// оставляет текущий режим.
@@ -331,6 +334,7 @@ impl Default for RenderPrefs {
             vsync: default_vsync(),
             max_fps: 0.0,
             gi_mode: default_gi_mode(),
+            gi_accum_enabled: true,
             debug_view: default_debug_view(),
         }
     }

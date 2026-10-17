@@ -207,6 +207,7 @@ fn build_frame_uniform(
     pt_reset: bool,
     pt_temporal: bool,
     pt_denoise: bool,
+    gi_reset: bool,
 ) -> Vec<f32> {
     let mut u = Vec::with_capacity(320);
     fn mat(u: &mut Vec<f32>, m: &Mat4) {
@@ -318,6 +319,16 @@ fn build_frame_uniform(
         &mut u,
         if snapshot.sky_env.is_some() { 1.0 } else { 0.0 },
         snapshot.sky_env_intensity,
+        0.0,
+        0.0,
+    );
+    // gi_accum: временнóе накопление SSRTGI. x — вкл (только при активном
+    // SSRTGI: в webray-режиме ¼-буфер копит нули), y — полный сброс
+    // (смена камеры/сцены/режима/дебаг-вью — ключ gi_scene_key).
+    v4(
+        &mut u,
+        if snapshot.gi_accum_enabled && snapshot.gi_enabled { 1.0 } else { 0.0 },
+        if gi_reset { 1.0 } else { 0.0 },
         0.0,
         0.0,
     );
@@ -896,6 +907,9 @@ pub struct Renderer {
     prev_csm: Option<[Mat4; 4]>,
     /// Ключ кадра для reset накопления path tracer'а: камера + режим.
     pt_prev_key: Option<u64>,
+    /// Ключ кадра для reset накопителя SSRTGI (камера всегда в ключе —
+    /// накопление статичное, см. gi_scene_key).
+    gi_prev_key: Option<u64>,
     /// Серийник мира прошлого кадра: смена — мир заменён целиком (загрузка
     /// сцены), история TAA/CSM невалидна независимо от источника вида.
     prev_scene_serial: u64,
@@ -951,6 +965,7 @@ impl Renderer {
             prev_view_proj: None,
             prev_csm: None,
             pt_prev_key: None,
+            gi_prev_key: None,
             prev_scene_serial: 0,
             render_scale: scale,
             prev_time_s: 0.0,
@@ -1158,6 +1173,7 @@ impl Renderer {
             pt_temporal_enabled: false,
             pt_denoise_enabled: false,
             pt_accum_enabled: false,
+            gi_accum_enabled: false,
             pt_reset_gi_switch: false,
             pt_reset_lights: false,
             pt_reset_camera: false,
@@ -1446,6 +1462,12 @@ impl Renderer {
         let pt_reset = self.pt_prev_key != Some(pt_key);
         self.pt_prev_key = Some(pt_key);
 
+        // SSRTGI: свой ключ — камера ВСЕГДА в ключе (накопление статичное,
+        // без репроекции; в движении остаётся текущий 1-spp за кадр).
+        let gi_key = gi_scene_key(snapshot);
+        let gi_reset = self.gi_prev_key != Some(gi_key);
+        self.gi_prev_key = Some(gi_key);
+
         let frame_uniform = build_frame_uniform(
             snapshot,
             &csm,
@@ -1463,6 +1485,7 @@ impl Renderer {
             pt_reset,
             snapshot.pt_temporal_enabled,
             snapshot.pt_denoise_enabled,
+            gi_reset,
         );
         if self.frame_index == 0 {
             log::info!(
@@ -2237,6 +2260,57 @@ fn f32_bytes(data: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
 }
 
+/// Ключ ПОЛНОГО сброса накопителя SSRTGI.
+///
+/// Накопление статичное (¼-буфер, без репроекции — движение кадра держит
+/// TAA): камера входит в ключ ВСЕГДА, любое её движение обнуляет историю,
+/// в динамике остаётся прежнее поведение (свежий 1-spp за кадр). Дебаг-вью
+/// gi_hits/gi_rays/gi_scene пишут в ¼-таргет визуализацию — смена режима
+/// рвёт историю. Переключение GI-режима и сам тогл накопления — тоже.
+/// Огни и солнце — без тогла (в отличие от pt_reset_lights): gi_trace
+/// считает по ним proxy_direct_light, анимация огней сжирает накопление
+/// (1 кадр истории) вместо шлейфа чужого радианса. Анимация объектов в
+/// ключ не входит — как у path tracer'а.
+fn gi_scene_key(snapshot: &RenderSnapshot) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    fn mix(h: &mut u64, v: u64) {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    fn mix3(h: &mut u64, v: Vec3) {
+        for c in v.to_array() {
+            mix(h, c.to_bits() as u64);
+        }
+    }
+    mix(&mut h, snapshot.debug_view.mode() as u64);
+    mix(&mut h, snapshot.scene_version);
+    mix(&mut h, snapshot.gi_enabled as u64);
+    mix(&mut h, snapshot.indirect_enabled as u64);
+    mix(&mut h, snapshot.gi_accum_enabled as u64);
+    if let Some(sun) = &snapshot.sun {
+        mix3(&mut h, sun.dir_to_light);
+        mix3(&mut h, sun.color);
+        mix(&mut h, sun.intensity.to_bits() as u64);
+    }
+    for l in &snapshot.lights {
+        mix3(&mut h, l.position);
+        mix3(&mut h, l.color);
+        mix(&mut h, l.radius.to_bits() as u64);
+        if let Some(spot) = &l.spot {
+            mix3(&mut h, spot.dir);
+            mix(&mut h, spot.angle_deg.to_bits() as u64);
+            mix(&mut h, spot.softness.to_bits() as u64);
+        }
+    }
+    for col in snapshot.camera.view.to_cols_array() {
+        mix(&mut h, col.to_bits() as u64);
+    }
+    for col in snapshot.camera.proj.to_cols_array() {
+        mix(&mut h, col.to_bits() as u64);
+    }
+    h
+}
+
 /// Ключ ПОЛНОГО сброса накопителя webray.
 ///
 /// Смена режима просмотра сбрасывает всегда (плюс первый кадр). Движение
@@ -2366,6 +2440,7 @@ mod pt_scene_tests {
             pt_temporal_enabled: true,
             pt_denoise_enabled: true,
             pt_accum_enabled: true,
+            gi_accum_enabled: true,
             pt_reset_gi_switch: false,
             pt_reset_lights: false,
             pt_reset_camera: false,
@@ -2548,6 +2623,90 @@ mod pt_scene_tests {
         );
     }
 
+    /// Ключ накопителя SSRTGI: камера входит ВСЕГДА (накопление статичное,
+    /// без репроекции), свет/сцена/режимы — тоже; только полностью
+    /// одинаковые снапшоты дают один ключ.
+    #[test]
+    fn gi_scene_key_resets_on_camera_and_scene_changes() {
+        use crate::debug_view::DebugView;
+        use crate::snapshot::{DirectionalSnapshot, LightSnapshot};
+
+        let a = snap_with_cube(Mat4::IDENTITY);
+        let mut b = snap_with_cube(Mat4::IDENTITY);
+        b.camera.view = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        assert_ne!(
+            super::gi_scene_key(&a),
+            super::gi_scene_key(&b),
+            "движение камеры обязано сбрасывать накопитель SSRTGI"
+        );
+
+        let mut c = snap_with_cube(Mat4::IDENTITY);
+        c.debug_view = DebugView::GiHits;
+        assert_ne!(
+            super::gi_scene_key(&a),
+            super::gi_scene_key(&c),
+            "смена дебаг-вью обязана сбрасывать (viz пишется в ¼-таргет)"
+        );
+
+        let mut d = snap_with_cube(Mat4::IDENTITY);
+        d.gi_enabled = false;
+        assert_ne!(
+            super::gi_scene_key(&a),
+            super::gi_scene_key(&d),
+            "переключение GI-режима обязано сбрасывать"
+        );
+
+        let mut e = snap_with_cube(Mat4::IDENTITY);
+        e.gi_accum_enabled = false;
+        assert_ne!(
+            super::gi_scene_key(&a),
+            super::gi_scene_key(&e),
+            "тогл накопления обязан менять ключ (включение — с чистой историей)"
+        );
+
+        let mut f = snap_with_cube(Mat4::IDENTITY);
+        f.lights = vec![LightSnapshot {
+            position: Vec3::ONE,
+            color: Vec3::splat(2.0),
+            radius: 0.3,
+            spot: None,
+            cast_shadows: true,
+        }];
+        let mut g = snap_with_cube(Mat4::IDENTITY);
+        g.lights = vec![LightSnapshot {
+            position: Vec3::new(2.0, 1.0, 3.0),
+            ..f.lights[0].clone()
+        }];
+        assert_ne!(
+            super::gi_scene_key(&f),
+            super::gi_scene_key(&g),
+            "движение огня обязано сбрасывать (proxy_direct_light)"
+        );
+
+        let sun = DirectionalSnapshot {
+            dir_to_light: Vec3::new(0.4, 0.8, 0.3).normalize(),
+            color: Vec3::ONE,
+            intensity: 1.4,
+        };
+        let mut h = snap_with_cube(Mat4::IDENTITY);
+        h.sun = Some(sun);
+        let mut i = snap_with_cube(Mat4::IDENTITY);
+        i.sun = Some(DirectionalSnapshot {
+            dir_to_light: Vec3::new(-0.5, 0.7, 0.4).normalize(),
+            ..sun
+        });
+        assert_ne!(
+            super::gi_scene_key(&h),
+            super::gi_scene_key(&i),
+            "движение солнца обязано сбрасывать"
+        );
+
+        // Тот же снапшот — тот же ключ (иначе накопление не сходилось бы).
+        let j = snap_with_cube(Mat4::IDENTITY);
+        let k = snap_with_cube(Mat4::IDENTITY);
+        assert_eq!(super::gi_scene_key(&j), super::gi_scene_key(&k));
+    }
+
     /// Кластеры света (38b): индексированные списки — счётчик + индексы
     /// огней; огонь за far-планом не попадает ни в один кластер;
     /// переполнение капится ёмкостью списка.
@@ -2634,6 +2793,7 @@ mod pt_scene_tests {
                 false,
                 pt_temporal,
                 pt_denoise,
+                false,
             )
         };
         // pt_temporal — последний vec4 (после shadows): 196..200 флоаты;
@@ -2658,6 +2818,57 @@ mod pt_scene_tests {
         assert_eq!(off[idx], 0.0, "temporal выкл → кап истории 0");
         assert_eq!(off[idx + 3], 0.0, "temporal выкл → σ-тест выключен");
         assert_eq!(off[idx + 1], 0.0);
+    }
+
+    /// gi_accum — последний vec4 uniform (после sky): x = вкл (SSRTGI
+    /// активен И тогл накопления), y = сброс; не зависит от webray-флагов.
+    #[test]
+    fn frame_uniform_gi_accum_reflects_flags() {
+        let snap = snap_with_cube(Mat4::IDENTITY);
+        let csm = crate::csm::fit_cascades(
+            snap.camera.inv_view_proj,
+            Vec3::Y,
+            snap.camera.near,
+            snap.camera.far,
+        );
+        let base = |gi_enabled: bool, accum: bool, reset: bool| {
+            let mut s = snap_with_cube(Mat4::IDENTITY);
+            s.gi_enabled = gi_enabled;
+            s.gi_accum_enabled = accum;
+            super::build_frame_uniform(
+                &s,
+                &csm,
+                0,
+                1.0,
+                &s.camera.view_proj,
+                &s.camera.inv_view_proj,
+                &s.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                false,
+                false,
+                reset,
+            )
+        };
+        // Смещение gi_accum: pt_temporal (196) + sky (200) → 204.
+        let idx = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4;
+        let on = base(true, true, false);
+        assert_eq!(on[idx], 1.0, "SSRTGI + тогл → накопление включено");
+        assert_eq!(on[idx + 1], 0.0, "ключ стабилен → без сброса");
+        let reset = base(true, true, true);
+        assert_eq!(reset[idx + 1], 1.0, "смена ключа → флаг сброса");
+        let no_ssrtgi = base(false, true, false);
+        assert_eq!(
+            no_ssrtgi[idx], 0.0,
+            "webray-режим (gi_enabled=false) → накопление выключено"
+        );
+        let toggled_off = base(true, false, false);
+        assert_eq!(toggled_off[idx], 0.0, "тогл выключен → накопление выключено");
     }
 
     /// params.y собранного Frame-uniform равен `DebugView::mode()` — это
@@ -2695,6 +2906,7 @@ mod pt_scene_tests {
                 false,
                 true,
                 true,
+                false,
             );
             assert_eq!(
                 u[params_y] as u32,

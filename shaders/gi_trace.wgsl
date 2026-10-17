@@ -33,6 +33,9 @@
 @group(1) @binding(1) var g_depth: texture_depth_2d;
 @group(1) @binding(2) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(3) var linear_sampler: sampler;
+// Временнóй накопитель SSRTGI: копия gi прошлого кадра (после пасса её
+// обновляет copy gi → gi_hist), rgb = среднее, w = счётчик кадров.
+@group(1) @binding(4) var gi_hist: texture_2d<f32>;
 // proxies (storage, read) объявлен в proxies.wgsl на group(1) binding(9).
 
 // === Настройка марша и радианса =============================================
@@ -202,6 +205,27 @@ fn knee(color: vec3f) -> vec3f {
     return vec3f(knee1(color.r), knee1(color.g), knee1(color.b));
 }
 
+// Временнóе накопление (frame.gi_accum): инкрементальное среднее свежего
+// сэмпла с историей прошлых кадров. Направление луча вращается золотым
+// углом (hemisphere_direction) — каждый кадр даёт независимый 1-spp, и
+// среднее по статичной сцене сходится к чистому GI, разгружая TAA.
+// Ключ сброса на CPU (gi_accum.y): камера, сцена, режим GI, дебаг-вью.
+fn accumulate_gi(uv: vec2f, fresh: vec3f) -> vec3f {
+    if (frame.gi_accum.x < 0.5) {
+        return fresh; // выключено — свежий 1-spp каждый кадр
+    }
+    let dims = vec2f(textureDimensions(gi_hist));
+    let pix = clamp(vec2i(uv * dims), vec2i(0), vec2i(dims) - vec2i(1));
+    let prev = textureLoad(gi_hist, pix, 0);
+    var n = prev.w;
+    // Отравленная 16F-история (Inf/NaN) усреднением не вылечивается.
+    let poisoned = any(!(abs(prev.rgb) < vec3f(1.0e30))) || !(abs(prev.w) < 1.0e30);
+    if (frame.gi_accum.y > 0.5 || n < 0.5 || poisoned) {
+        n = 0.0; // w = 0 в буфере — небо, дебаг-кадр, первый кадр после сброса
+    }
+    return prev.rgb + (fresh - prev.rgb) / (n + 1.0);
+}
+
 // === Прокси-ветка: светопередача — зеркало pathtrace.wgsl (webray) ==========
 
 const PI: f32 = 3.14159265;
@@ -363,24 +387,26 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         }
     }
 
-    // Расширенный дебаг: визуализация вместо радианса.
+    // Расширенный дебаг: визуализация вместо радианса (w = 0 — в историю
+    // не попадает; смена debug-вью в любом случае меняет ключ сброса).
     if (mode == 12) {
-        return vec4f(hit_viz(hit), 1.0);
+        return vec4f(hit_viz(hit), 0.0);
     }
     if (mode == 13) {
-        return vec4f(0.5 + 0.5 * dir, 1.0);
+        return vec4f(0.5 + 0.5 * dir, 0.0);
     }
     if (mode == 14) {
-        return vec4f(raw_radiance / (vec3f(1.0) + raw_radiance), 1.0); // Рейнхард-превью
+        return vec4f(raw_radiance / (vec3f(1.0) + raw_radiance), 0.0); // Рейнхард-превью
     }
 
     // Ограждение от битых лучей (экранный марш за камерой даёт вырожденные
     // uv; случайные лучи в точной плоскости w=0 — NaN при проекции):
     // NaN/Inf в ¼-буфере протекает через gi_apply → туман → TAA (история
-    // хранит их вечно), а блум раздувает пиксель в чёрный блок.
+    // хранит их вечно), а блум раздувает пиксель в чёрный блок. w = 0
+    // помечает кадр невалидным — накопление на следующем кадре сбрасывается.
     var out = knee(raw_radiance);
     if (any(!(abs(out) < vec3f(1.0e30)))) {
-        out = vec3f(0.0);
+        return vec4f(0.0);
     }
-    return vec4f(out, 1.0);
+    return vec4f(accumulate_gi(full_uv, out), 1.0);
 }

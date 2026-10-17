@@ -38,6 +38,7 @@ impl World {
             vsync: self.vsync.key().to_string(),
             max_fps: self.max_fps,
             gi_mode: self.gi_mode.as_key().to_string(),
+            gi_accum_enabled: self.gi_accum_enabled,
             debug_view: self.debug_view.as_str().to_string(),
         }
     }
@@ -81,6 +82,7 @@ impl World {
         if let Some(gi) = GiMode::parse(&prefs.gi_mode) {
             self.gi_mode = gi;
         }
+        self.gi_accum_enabled = prefs.gi_accum_enabled;
         if let Some(v) = DebugView::ALL
             .iter()
             .copied()

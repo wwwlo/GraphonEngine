@@ -346,6 +346,7 @@ impl World {
             flares_enabled: true,
             auto_exposure_enabled: true,
             gi_mode: GiMode::Webray,
+            gi_accum_enabled: true,
             glass_enabled: true,
             pt_temporal_enabled: true,
             pt_denoise_enabled: true,

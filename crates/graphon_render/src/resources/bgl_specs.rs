@@ -1048,6 +1048,7 @@ pub(super) fn bgl_gi_trace_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
+        color_tex_entry(4, false), // gi_hist — накопитель (textureLoad)
         BindGroupLayoutEntry {
             // Прокси-сцена: слот общий с ssr_fallback — объявление
             // буфера живёт в shaders/proxies.wgsl (binding 9).
@@ -1551,7 +1552,7 @@ mod tests {
         ("bgl_rcas", 1),
         ("bgl_shadow_march", 4),
         ("bgl_shadow_taa", 4),
-        ("bgl_gi_trace", 5),
+        ("bgl_gi_trace", 6),
         ("bgl_ssr_fallback", 9),
         ("bgl_gi_apply", 8),
         ("bgl_pt", 15),

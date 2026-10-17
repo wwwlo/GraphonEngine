@@ -25,6 +25,21 @@ pub fn run_trace(ctx: &mut FrameContext) {
         &rt.gi,
         CLEAR_BLACK,
     );
+
+    // Временнóе накопление (accumulate_gi в gi_trace.wgsl): копия свежего
+    // кадра в историю для блендинга следующего. ¼-разрешение — копия
+    // копеечная, идёт всегда (при выключенном тогле шейдер пишет свежий
+    // сэмпл без блендинга, история просто не используется).
+    let size = (rt.size.0.max(4) / 4, rt.size.1.max(4) / 4);
+    ctx.encoder.copy_texture_to_texture(
+        rt.gi_tex.as_image_copy(),
+        rt.gi_hist_tex.as_image_copy(),
+        wgpu::Extent3d {
+            width: size.0.max(1),
+            height: size.1.max(1),
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 pub fn run_apply(ctx: &mut FrameContext) {

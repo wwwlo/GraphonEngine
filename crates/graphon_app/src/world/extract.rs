@@ -539,6 +539,7 @@ impl World {
             pt_temporal_enabled: self.pt_temporal_enabled,
             pt_denoise_enabled: self.pt_denoise_enabled,
             pt_accum_enabled: self.pt_accum_enabled,
+            gi_accum_enabled: self.gi_accum_enabled,
             pt_reset_gi_switch: self.pt_reset_gi_switch,
             pt_reset_lights: self.pt_reset_lights,
             pt_reset_camera: self.pt_reset_camera,
