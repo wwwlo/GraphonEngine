@@ -35,6 +35,8 @@ impl World {
             pt_temporal_max_frames: self.pt_temporal_max_frames,
             pt_outlier_sigmas: self.pt_outlier_sigmas,
             particles_enabled: self.particles_enabled,
+            vsync: self.vsync.key().to_string(),
+            max_fps: self.max_fps,
             gi_mode: self.gi_mode.as_key().to_string(),
             debug_view: self.debug_view.as_str().to_string(),
         }
@@ -65,6 +67,17 @@ impl World {
         self.pt_temporal_max_frames = prefs.pt_temporal_max_frames;
         self.pt_outlier_sigmas = prefs.pt_outlier_sigmas;
         self.particles_enabled = prefs.particles_enabled;
+        if let Some(v) = VSync::from_key(&prefs.vsync) {
+            self.vsync = v;
+        }
+        // Файл — граница доверия: слайдер клампит 0..=360, загрузчик — нет.
+        // Мусор за диапазоном (1000, −5) и NaN клампятся; NaN вдобавок
+        // ломает дифф-отправку (NaN ≠ NaN — задание летит каждый кадр).
+        self.max_fps = if prefs.max_fps.is_finite() {
+            prefs.max_fps.clamp(0.0, 360.0)
+        } else {
+            0.0
+        };
         if let Some(gi) = GiMode::parse(&prefs.gi_mode) {
             self.gi_mode = gi;
         }

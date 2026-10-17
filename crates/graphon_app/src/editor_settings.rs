@@ -270,6 +270,15 @@ pub struct RenderPrefs {
     pub pt_outlier_sigmas: f32,
     #[serde(default = "default_true")]
     pub particles_enabled: bool,
+    /// Вертикальная синхронизация — ключ graphon_gfx::VSync::key
+    /// ("every_vblank"/"half_vblank"/"off"); неизвестная строка оставляет
+    /// текущее значение.
+    #[serde(default = "default_vsync")]
+    pub vsync: String,
+    /// Лимитер FPS рендер-потока, кадров/с; 0 — без лимита (нужен при
+    /// vsync «Выкл» — иначе цикл рендер-потока уходит в разгон).
+    #[serde(default)]
+    pub max_fps: f32,
     /// Режим GI — ключ GiMode::as_key: webray/ssrtgi/off; неизвестная
     /// строка оставляет текущее значение.
     #[serde(default = "default_gi_mode")]
@@ -283,6 +292,10 @@ pub struct RenderPrefs {
 
 fn default_gi_mode() -> String {
     "webray".to_string()
+}
+
+fn default_vsync() -> String {
+    "every_vblank".to_string()
 }
 
 fn default_debug_view() -> String {
@@ -315,6 +328,8 @@ impl Default for RenderPrefs {
             pt_temporal_max_frames: graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: graphon_render::stage::PT_TEMPORAL_OUTLIER_K,
             particles_enabled: true,
+            vsync: default_vsync(),
+            max_fps: 0.0,
             gi_mode: default_gi_mode(),
             debug_view: default_debug_view(),
         }

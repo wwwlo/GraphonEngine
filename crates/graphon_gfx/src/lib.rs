@@ -16,6 +16,67 @@ pub struct Gfx {
     pub surface: Surface<'static>,
     pub config: SurfaceConfiguration,
     pub adapter_info: AdapterInfo,
+    /// Present-режимы, поддержанные поверхностью при создании (capabilities
+    /// почти не меняются; [`Gfx::set_vsync`] выбирает из них без запроса).
+    present_modes: Vec<wgpu::PresentMode>,
+}
+
+/// Варианты вертикальной синхронизации (настройка «Синхронизация» редактора).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum VSync {
+    /// Без синхронизации: разрывы кадров, темп держит лимитер FPS.
+    Off,
+    /// Каждый vblank — классический vsync (PresentMode::Fifo, поддержан
+    /// спецификацией wgpu всегда).
+    #[default]
+    EveryVBlank,
+    /// Каждый второй vblank — половина частоты монитора. PresentMode остаётся
+    /// Fifo: wgpu не умеет DXGI SyncInterval=2, половинную частоту делает
+    /// пейсер рендер-потока (graphon_app::render_thread).
+    HalfVBlank,
+}
+
+impl VSync {
+    /// Ключ настройки (yaml-строка).
+    pub fn key(self) -> &'static str {
+        match self {
+            VSync::Off => "off",
+            VSync::EveryVBlank => "every_vblank",
+            VSync::HalfVBlank => "half_vblank",
+        }
+    }
+
+    /// Разбор ключа настройки; неизвестная строка (секция из будущей версии
+    /// или чужой руки) — None, применяющий код оставляет текущее значение.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "off" => Some(VSync::Off),
+            "every_vblank" => Some(VSync::EveryVBlank),
+            "half_vblank" => Some(VSync::HalfVBlank),
+            _ => None,
+        }
+    }
+
+    /// Подпись для UI редактора.
+    pub fn label(self) -> &'static str {
+        match self {
+            VSync::Off => "Выкл",
+            VSync::EveryVBlank => "Каждый vblank",
+            VSync::HalfVBlank => "Каждый второй vblank",
+        }
+    }
+
+    /// Выбор PresentMode из поддержанных поверхностью. Fifo гарантирован
+    /// спецификацией wgpu; Immediate («Выкл») — по capabilities, при отказе
+    /// фолбэк на Fifo (драйвер/композитор не дали отключить vsync).
+    pub fn present_mode(self, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+        match self {
+            VSync::Off if supported.contains(&wgpu::PresentMode::Immediate) => {
+                wgpu::PresentMode::Immediate
+            }
+            _ => wgpu::PresentMode::Fifo,
+        }
+    }
 }
 
 /// Лимиты устройства GraphonEngine (десктоп). Единая точка для Gfx::new и
@@ -41,8 +102,12 @@ impl Gfx {
     pub fn create_surface(
         window: impl Into<wgpu::SurfaceTarget<'static>>,
     ) -> (wgpu::Instance, Surface<'static>) {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        // Бэкенды из WGPU_BACKEND (vulkan/dx12/gl/all и пр.); без переменной —
+        // все включённые, выбор адаптера — wgpu (HighPerformance + поверхность).
+        // Дефолтный new_without_display_handle() env НЕ читает.
+        let instance = wgpu::Instance::new(
+            wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+        );
         let surface = instance
             .create_surface(window)
             .expect("не удалось создать wgpu-поверхность окна");
@@ -92,12 +157,12 @@ impl Gfx {
             format,
             // COPY_SRC — захват кадра фототестом теней (P/T → PNG в artifacts/).
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode: VSync::default().present_mode(&caps.present_modes),
             ..config
         };
         surface.configure(&device, &config);
 
-        Self { device, queue, surface, config, adapter_info }
+        Self { device, queue, surface, config, adapter_info, present_modes: caps.present_modes }
     }
 
     /// Ресайз свопчейна. Нулевые размеры (свёрнутое окно) игнорируются.
@@ -121,6 +186,20 @@ impl Gfx {
     /// только reconfigure — например, по [`CurrentSurfaceTexture::Timeout`].
     pub fn reconfigure(&mut self) {
         self.surface.configure(&self.device, &self.config);
+    }
+
+    /// Смена режима вертикальной синхронизации на живом свопчейне:
+    /// configure() легален в любой момент кадра, пересоздавать ничего не
+    /// нужно. Тот же режим — no-op (настройки мира применяются заново на
+    /// каждой смене сцены). Возвращает фактически установленный PresentMode —
+    /// фолбэк «Выкл»→Fifo виден вызывающему коду.
+    pub fn set_vsync(&mut self, vsync: VSync) -> wgpu::PresentMode {
+        let mode = vsync.present_mode(&self.present_modes);
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&self.device, &self.config);
+        }
+        mode
     }
 
     /// Формат свопчейна (sRGB).
@@ -158,5 +237,46 @@ impl Gfx {
             usage,
             view_formats: &[],
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIFO: wgpu::PresentMode = wgpu::PresentMode::Fifo;
+    const IMMEDIATE: wgpu::PresentMode = wgpu::PresentMode::Immediate;
+    const MAILBOX: wgpu::PresentMode = wgpu::PresentMode::Mailbox;
+
+    /// Fifo — единственный режим, гарантированный спецификацией wgpu:
+    /// «Каждый vblank» и «Каждый второй» (пейсер) выбирают всегда его.
+    #[test]
+    fn fifo_backed_modes_always_pick_fifo() {
+        let empty: [wgpu::PresentMode; 0] = [];
+        assert_eq!(VSync::EveryVBlank.present_mode(&empty), FIFO);
+        assert_eq!(VSync::HalfVBlank.present_mode(&empty), FIFO);
+        let all = [FIFO, MAILBOX, IMMEDIATE];
+        assert_eq!(VSync::EveryVBlank.present_mode(&all), FIFO);
+        assert_eq!(VSync::HalfVBlank.present_mode(&all), FIFO);
+    }
+
+    /// «Выкл» ставит Immediate только если поверхность его поддерживает;
+    /// иначе фолбэк на Fifo (отключить vsync нельзя).
+    #[test]
+    fn off_takes_immediate_only_when_supported() {
+        let no_immediate = [FIFO, MAILBOX];
+        assert_eq!(VSync::Off.present_mode(&no_immediate), FIFO);
+        let with_immediate = [FIFO, IMMEDIATE];
+        assert_eq!(VSync::Off.present_mode(&with_immediate), IMMEDIATE);
+    }
+
+    /// Ключи настройки — замкнутый набор: неизвестная строка возвращает
+    /// None (применение оставляет текущее значение, как gi_mode).
+    #[test]
+    fn key_round_trip_and_unknown() {
+        for v in [VSync::Off, VSync::EveryVBlank, VSync::HalfVBlank] {
+            assert_eq!(VSync::from_key(v.key()), Some(v));
+        }
+        assert_eq!(VSync::from_key("adaptive"), None);
     }
 }

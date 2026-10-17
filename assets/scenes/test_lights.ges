@@ -64,6 +64,20 @@ nodes:
       checker: true
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.72
+        - 0.7
+        - 0.68
+        roughness: 0.85
+        metalness: 0.0
+        emissive: 0.0
+        checker: true
+        transmission: 0.0
+        ior: 1.5
 - id: 10
   name: Колонна С
   kind: mesh
@@ -91,6 +105,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.85
+        - 0.85
+        - 0.85
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 11
   name: Колонна В
   kind: mesh
@@ -118,6 +146,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.85
+        - 0.85
+        - 0.85
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 12
   name: Колонна Ю
   kind: mesh
@@ -145,6 +187,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.85
+        - 0.85
+        - 0.85
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 13
   name: Колонна З
   kind: mesh
@@ -172,6 +228,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.85
+        - 0.85
+        - 0.85
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 14
   name: Колонна СВ
   kind: mesh
@@ -199,6 +269,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.8
+        - 0.8
+        - 0.82
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 15
   name: Колонна ЮВ
   kind: mesh
@@ -226,6 +310,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.8
+        - 0.8
+        - 0.82
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 16
   name: Колонна ЮЗ
   kind: mesh
@@ -253,6 +351,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.8
+        - 0.8
+        - 0.82
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 17
   name: Колонна СЗ
   kind: mesh
@@ -280,6 +392,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.8
+        - 0.8
+        - 0.82
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 50
   name: Постамент 1
   kind: mesh
@@ -303,6 +429,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.3
+        - 0.3
+        - 0.32
+        roughness: 0.6
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 51
   name: Сфера светящаяся 1
   kind: mesh
@@ -326,6 +466,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 0.45
+        - 0.1
+        roughness: 0.4
+        metalness: 0.0
+        emissive: 6.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 52
   name: Постамент 2
   kind: mesh
@@ -349,6 +503,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.3
+        - 0.3
+        - 0.32
+        roughness: 0.6
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 53
   name: Сфера светящаяся 2
   kind: mesh
@@ -372,6 +540,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.2
+        - 0.9
+        - 1.0
+        roughness: 0.4
+        metalness: 0.0
+        emissive: 7.5
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 54
   name: Постамент 3
   kind: mesh
@@ -395,6 +577,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.3
+        - 0.3
+        - 0.32
+        roughness: 0.6
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 55
   name: Сфера светящаяся 3
   kind: mesh
@@ -418,6 +614,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.6
+        - 1.0
+        - 0.25
+        roughness: 0.4
+        metalness: 0.0
+        emissive: 5.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 60
   name: Блуждающий куб
   kind: mesh
@@ -445,6 +655,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 0.8
+        - 0.3
+        roughness: 0.5
+        metalness: 0.0
+        emissive: 8.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   behavior_graph:
     uid: 16234739549648637470
     path: behaviors/pingpong.geb
@@ -458,7 +682,7 @@ nodes:
     pos:
     - -6.0
     - 2.2
-    - -6.0
+    - -6.5254574
   light:
     color:
     - 1.0
@@ -471,9 +695,9 @@ nodes:
   kind: light
   transform:
     pos:
-    - 2.9387903
-    - 1.8514453
-    - 1.7098279
+    - 2.9784212
+    - 1.84115
+    - 1.6398197
   light:
     color:
     - 1.0
@@ -501,16 +725,16 @@ nodes:
   kind: light
   transform:
     pos:
-    - 6.0
-    - 2.2
-    - -6.0
+    - 6.0250335
+    - 2.6030364
+    - -7.181354
   light:
     color:
     - 0.4
     - 1.0
     - 0.2
-    intensity: 5.0
-    radius: 4.0
+    intensity: 10.0
+    radius: 15.0
 - id: 34
   name: Огонь 5
   kind: light
@@ -638,7 +862,7 @@ nodes:
     pos:
     - -6.0
     - 2.2
-    - 6.0
+    - 6.3516154
   light:
     color:
     - 0.4
@@ -681,9 +905,9 @@ nodes:
   kind: light
   transform:
     pos:
-    - 6.0
+    - 6.019286
     - 2.2
-    - 6.0
+    - 6.4587793
   light:
     color:
     - 0.9

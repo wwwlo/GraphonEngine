@@ -1474,6 +1474,7 @@ dependencies = [
  "serde",
  "serde_yaml_ng",
  "wgpu",
+ "windows-sys 0.59.0",
  "winit",
 ]
 

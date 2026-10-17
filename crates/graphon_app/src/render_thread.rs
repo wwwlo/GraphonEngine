@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use winit::window::Window;
 
-use graphon_gfx::Gfx;
+use graphon_gfx::{Gfx, VSync};
 use graphon_render::mesh::MeshId;
 use graphon_render::{RenderSnapshot, Renderer};
 
@@ -35,6 +35,10 @@ pub enum Job {
     },
     /// Окно изменило размер.
     Resize(u32, u32),
+    /// Настройки вывода: режим vsync и лимитер FPS. Свойство свопчейна
+    /// рендер-потока — летит отдельным заданием (не в снапшоте кадра),
+    /// смена применяется через [`Gfx::set_vsync`].
+    RenderSettings { vsync: VSync, max_fps: f32 },
     /// Завершение.
     Exit,
 }
@@ -97,6 +101,7 @@ impl Drop for RenderThread {
 /// было тестируемым без GPU-типов.
 enum Pending<S> {
     Resize(u32, u32),
+    RenderSettings { vsync: VSync, max_fps: f32 },
     Frame {
         snapshot: S,
         photo: Option<std::path::PathBuf>,
@@ -111,6 +116,9 @@ enum Pending<S> {
 fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
     match job {
         Job::Resize(w, h) => Pending::Resize(w, h),
+        Job::RenderSettings { vsync, max_fps } => {
+            Pending::RenderSettings { vsync, max_fps }
+        }
         Job::Exit => Pending::Exit,
         Job::Frame { snapshot, photo, ui, previews, sg_previews, sg_compute_previews } => {
             Pending::Frame { snapshot, photo, ui, previews, sg_previews, sg_compute_previews }
@@ -131,6 +139,7 @@ struct FrameJob<S> {
 /// Итог слияния очереди за одно пробуждение рендер-потока.
 struct Batch<S> {
     resize: Option<(u32, u32)>,
+    render_settings: Option<(VSync, f32)>,
     frame: Option<FrameJob<S>>,
     exit: bool,
 }
@@ -144,10 +153,13 @@ fn coalesce<S>(
     first: Pending<S>,
     rest: impl IntoIterator<Item = Pending<S>>,
 ) -> Batch<S> {
-    let mut batch = Batch { resize: None, frame: None, exit: false };
+    let mut batch = Batch { resize: None, render_settings: None, frame: None, exit: false };
     for job in std::iter::once(first).chain(rest.into_iter()) {
         match job {
             Pending::Resize(w, h) => batch.resize = Some((w, h)),
+            Pending::RenderSettings { vsync, max_fps } => {
+                batch.render_settings = Some((vsync, max_fps));
+            }
             Pending::Exit => {
                 batch.exit = true;
                 break;
@@ -216,6 +228,123 @@ fn sync_size(gfx: &mut Gfx, window: &Window) {
 /// считается оборванным (см. `run`).
 const REDRAW_WATCHDOG: Duration = Duration::from_millis(100);
 
+/// timeBeginPeriod(1) на время жизни рендер-потока. Без этого Sleep на
+/// Windows даёт шаг ~15.6 мс: пейсер «½ частоты» (33 мс на 60 Гц) и лимитер
+/// FPS промахивались бы мимо слота — кадры дёргались. Обратное действие —
+/// в Drop; возвращённый код запоминаем, чтобы не занижать счётчик периодов.
+#[cfg(windows)]
+struct TimerResolution(u32);
+
+#[cfg(windows)]
+impl TimerResolution {
+    fn raise() -> Self {
+        TimerResolution(unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TimerResolution {
+    fn drop(&mut self) {
+        if self.0 == 0 {
+            unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
+        }
+    }
+}
+
+/// Не-Windows: сон и так миллисекундный, заглушка сохраняет сигнатуру.
+#[cfg(not(windows))]
+struct TimerResolution;
+
+#[cfg(not(windows))]
+impl TimerResolution {
+    fn raise() -> Self {
+        TimerResolution
+    }
+}
+
+/// Темп вывода рендер-потока: режим vsync (свойство свопчейна, живёт в
+/// [`Gfx`]) плюс ограничения сверху — пейсер «каждый второй vblank» и
+/// пользовательский лимитер FPS.
+struct OutputPacing {
+    vsync: VSync,
+    max_fps: f32,
+    /// Момент последнего present'а (после блокировки Fifo — граница vblank).
+    last_present: Option<Instant>,
+    /// Конец последней паузы — якорь замера задержки конвейера (отсюда до
+    /// present следующего кадра: redraw → extract → encode → превью).
+    wait_end: Option<Instant>,
+    /// EMA той задержки, мс. Слот целим раньше на неё: пауза «до слота»
+    /// без компенсации давала бы период «интервал + задержка» — фаза
+    /// present'ов уползала бы с сетки vblank, кадры дёргали.
+    pipeline_ms: f32,
+}
+
+impl OutputPacing {
+    fn new() -> Self {
+        Self {
+            vsync: VSync::default(),
+            max_fps: 0.0,
+            last_present: None,
+            wait_end: None,
+            pipeline_ms: 5.0,
+        }
+    }
+
+    /// Пометка момента present'а: якорь следующего слота плюс замер
+    /// задержки конвейера с прошлого конца паузы (EMA).
+    fn on_present(&mut self) {
+        let now = Instant::now();
+        if let Some(wait_end) = self.wait_end {
+            let ms = (now - wait_end).as_secs_f32() * 1e3;
+            self.pipeline_ms = (0.9 * self.pipeline_ms + 0.1 * ms).clamp(0.0, 50.0);
+        }
+        self.last_present = Some(now);
+    }
+
+    /// Целевой темп, кадров/с: действуют оба ограничения, берётся более
+    /// строгий; None — темп не ограничиваем (Fifo сам держит vblank).
+    fn target_fps(&self, window: &Window) -> Option<f32> {
+        let cap = (self.max_fps > 0.0).then_some(self.max_fps);
+        let half = (self.vsync == VSync::HalfVBlank).then(|| {
+            // Частота монитора может быть неизвестна winit (None/0) или
+            // брехливой (RDP/виртуальные дисплеи рапортуют 1 Гц) — фолбэк
+            // 60 Гц. Пересчитывается каждый кадр: окно переезжает между
+            // мониторами с разной частотой без смены режима.
+            let hz = window
+                .current_monitor()
+                .and_then(|m| m.refresh_rate_millihertz())
+                .filter(|&hz| hz >= 15_000)
+                .unwrap_or(60_000);
+            hz as f32 / 2000.0
+        });
+        match (cap, half) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+
+    /// Пауза после present'а до целевого слота. Слот целим на измеренную
+    /// задержку конвейера + 2 мс раньше: рано — Fifo-present блокируется
+    /// до vblank слота (бесплатно), поздно — кадр уезжает на следующий
+    /// vblank и период дёргается. Уходит в сон на остаток интервала (шаг
+    /// таймера поднят в [`TimerResolution`]).
+    fn wait(&mut self, window: &Window) {
+        let (Some(target), Some(last)) = (self.target_fps(window), self.last_present) else {
+            return;
+        };
+        let interval = Duration::from_secs_f32(1.0 / target);
+        let early = interval
+            .saturating_sub(Duration::from_secs_f32(self.pipeline_ms * 1e-3))
+            .saturating_sub(Duration::from_millis(2));
+        let rest = early.checked_sub(last.elapsed());
+        if let Some(rest) = rest.filter(|r| !r.is_zero()) {
+            std::thread::sleep(rest);
+        }
+        self.wait_end = Some(Instant::now());
+    }
+}
+
 fn run(
     rx: std::sync::mpsc::Receiver<Job>,
     surface: wgpu::Surface<'static>,
@@ -228,7 +357,15 @@ fn run(
     rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
 ) {
     // Surface создан на главном потоке; адаптер/устройство — уже здесь.
+    let _timer_resolution = TimerResolution::raise();
+    // Драйвер NVIDIA под редакторской нагрузкой (30-40% утилизации) не
+    // поднимает частоты и застревает в P5 — кадр раздувается втрое-вчетверо.
+    // Профиль DRS «максимальная производительность» для своего exe пишется
+    // один раз на запуск (эффект — со следующего запуска процесса).
+    #[cfg(windows)]
+    crate::nvapi_perf::prefer_maximum_performance();
     let mut gfx = Gfx::new(instance, surface, initial.0, initial.1);
+    let mut pacing = OutputPacing::new();
     let mut renderer = Renderer::new(&gfx.device, gfx.surface_format(), initial, render_scale);
     // Отчёт кадра (RG-a): рендер публикует, панель «Конвейер» читает.
     renderer.set_report_hook(report_slot);
@@ -299,6 +436,14 @@ fn run(
         }
         if let Some((w, h)) = batch.resize {
             gfx.resize(w, h);
+        }
+        if let Some((vsync, max_fps)) = batch.render_settings {
+            let mode = gfx.set_vsync(vsync);
+            if vsync == VSync::Off && mode == wgpu::PresentMode::Fifo {
+                log::info!("vsync «Выкл»: Immediate не поддержан, остаёмся на Fifo");
+            }
+            pacing.vsync = vsync;
+            pacing.max_fps = max_fps;
         }
         let Some(mut frame_job) = batch.frame else {
             // Кадра нет (только ресайз): главный поток готовит следующий.
@@ -412,6 +557,7 @@ fn run(
             // минимизации в начале цикла.
             if window.is_minimized() != Some(true) {
                 gfx.queue.present(frame);
+                pacing.on_present();
             }
 
             // 3D-превью мешей Content Browser (этап 9c): не более двух
@@ -485,6 +631,11 @@ fn run(
                     Err(reason) => log::info!("превью compute {}: {reason}", req.uid),
                 }
             }
+
+            // Пейсер «½ частоты» / лимитер FPS: пауза до целевого слота
+            // перед заказом следующего кадра — главный поток тоже ждёт
+            // (extract стартует после redraw), темп держит весь конвейер.
+            pacing.wait(&window);
 
             // Кадр на экране — можно готовить следующий: темп кадра
             // задаёт vsync, очередь в канале не растёт.
@@ -736,5 +887,22 @@ mod tests {
         assert!(batch.exit);
         assert!(batch.frame.is_some());
         assert_eq!(batch.resize, None);
+    }
+
+    /// Настройки вывода при слиянии — последние выигрывают (как ресайз) и
+    /// доживают до применения даже без кадра в батче.
+    #[test]
+    fn render_settings_merge_last_wins() {
+        // S = i32: батч без кадров — тип снапшота не выводится.
+        let batch = coalesce::<i32>(
+            Pending::RenderSettings { vsync: VSync::Off, max_fps: 60.0 },
+            [
+                Pending::RenderSettings { vsync: VSync::HalfVBlank, max_fps: 0.0 },
+                Pending::Resize(10, 10),
+            ],
+        );
+        assert_eq!(batch.render_settings, Some((VSync::HalfVBlank, 0.0)));
+        assert_eq!(batch.resize, Some((10, 10)));
+        assert!(batch.frame.is_none());
     }
 }

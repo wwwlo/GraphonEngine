@@ -5,6 +5,8 @@
 
 use super::*;
 
+use graphon_gfx::VSync;
+
 /// Пин открепления поверх угла прикреплённой панели. rect None — панель не
 /// в доке, рисовать нечего.
 pub(crate) fn undock_pin_ui(
@@ -445,6 +447,34 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 .on_hover_text("Anamorphic-блики и ghost'ы солнца");
             ui.checkbox(&mut world.auto_exposure_enabled, "Автоэкспозиция")
                 .on_hover_text("Eye adaptation; выключено — ручная экспозиция сцены");
+        });
+    // Синхронизация и темп: vsync — свойство свопчейна рендер-потока
+    // (дифф уходит Job::RenderSettings), max_fps — страховка для «Выкл».
+    // Без world.touch(): темп кадра контент сцены не мутирует.
+    egui::CollapsingHeader::new("Синхронизация")
+        .id_salt("vsync_settings")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Вертикальная синхронизация");
+                egui::ComboBox::from_id_salt("vsync_pick")
+                    .selected_text(world.vsync.label())
+                    .show_ui(ui, |ui| {
+                        for v in [VSync::EveryVBlank, VSync::HalfVBlank, VSync::Off] {
+                            ui.selectable_value(&mut world.vsync, v, v.label());
+                        }
+                    });
+            });
+            let mut cap = world.max_fps;
+            let cap_resp = ui
+                .add(egui::Slider::new(&mut cap, 0.0..=360.0).text("Лимит FPS (0 — выкл)"))
+                .on_hover_text(
+                    "Ограничитель темпа рендер-потока; обязателен при vsync \
+                     «Выкл» — без него цикл уходит в разгон",
+                );
+            if cap_resp.changed() {
+                world.max_fps = cap;
+            }
         });
     // LOD (49g): глобальные настройки выбора уровня детализации.
     egui::CollapsingHeader::new("LOD")

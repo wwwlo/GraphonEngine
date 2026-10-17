@@ -159,6 +159,9 @@ struct App {
     /// Заголовок окна с прошлого кадра: set_title зовётся только когда
     /// строка поменялась (смена сцены), а не каждый кадр.
     last_title: String,
+    /// Настройки вывода, уже отправленные рендер-потоку: дифф против
+    /// world.vsync/max_fps — Job::RenderSettings летит только при расхождении.
+    sent_render_settings: Option<(graphon_gfx::VSync, f32)>,
 }
 
 impl App {
@@ -244,6 +247,7 @@ impl App {
             settings_check: Instant::now(),
             cam_scene,
             last_title: String::new(),
+            sent_render_settings: None,
         }
     }
 
@@ -527,6 +531,17 @@ impl App {
         if self.settings_check.elapsed() >= std::time::Duration::from_secs(2) {
             self.settings_check = now;
             self.sync_settings();
+        }
+
+        // Vsync/лимит FPS — свойство свопчейна рендер-потока: летит
+        // отдельным Job при расхождении с отправленным (не в снапшоте
+        // кадра). Первый кадр отправляет стартовые значения из настроек.
+        let output = (self.world.vsync, self.world.max_fps);
+        if self.sent_render_settings != Some(output) {
+            if let Some(render) = &self.render {
+                render.send(Job::RenderSettings { vsync: output.0, max_fps: output.1 });
+                self.sent_render_settings = Some(output);
+            }
         }
 
         // Звук: слушатель = камера этого же кадра (extract ниже), эмиттеры —

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3, vec3};
 
+use graphon_gfx::VSync;
 use graphon_render::anim::{AnimEventFired, AnimationController, LayeredAnimator};
 use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary};
 use graphon_render::textures::TextureLibrary;
@@ -958,6 +959,12 @@ pub struct World {
     /// истории 1.0 (frame.taa.w, stage.rs) — стадия идёт, но без смешивания
     /// (лайт-пасс читает её историю, пропуск стадии заморозил бы тени).
     pub shadow_taa_enabled: bool,
+    /// Режим вертикальной синхронизации. Свойство свопчейна рендер-потока:
+    /// отсюда дифф уезжает заданием Job::RenderSettings (main.rs, кадр).
+    pub vsync: VSync,
+    /// Лимитер FPS рендер-потока (0 — без лимита); страховка темпа для
+    /// vsync «Выкл» — без него цикл рендер-потока уходит в разгон.
+    pub max_fps: f32,
     /// Bloom пост-стека (выключение обнуляет интенсивность в extract —
     /// гейт прохода по значению не меняется).
     pub bloom_enabled: bool,
@@ -1278,7 +1285,7 @@ impl Default for World {
 mod tests {
     use std::sync::Arc;
 
-    use super::{DebugView, GiMode, SurfaceMat, World, WorldObject, camera_dir,
+    use super::{DebugView, GiMode, SurfaceMat, VSync, World, WorldObject, camera_dir,
         load_file_mesh, stain_on_surface, sun_angles, sun_dir_from_angles, trs,
         MeshInstance};
     use glam::{Mat4, Vec3, vec3};
@@ -3149,6 +3156,39 @@ mod tests {
         fresh.apply_render_prefs(&junk);
         assert_eq!(fresh.gi_mode, gi0);
         assert_eq!(fresh.debug_view, dv0);
+    }
+
+    /// vsync-ключ и лимит FPS едут через настройки: ключ восстанавливается,
+    /// неизвестный оставляет текущий, лимит клампится в 0..=360 и NaN
+    /// превращается в 0 (файл — граница доверия, слайдер клампит, yaml — нет).
+    #[test]
+    fn render_prefs_vsync_and_max_fps() {
+        let mut world = World::new();
+        let prefs = crate::editor_settings::RenderPrefs {
+            vsync: "half_vblank".into(),
+            max_fps: 90.0,
+            ..crate::editor_settings::RenderPrefs::default()
+        };
+        world.apply_render_prefs(&prefs);
+        assert_eq!(world.vsync, VSync::HalfVBlank);
+        assert_eq!(world.max_fps, 90.0);
+
+        let junk = crate::editor_settings::RenderPrefs {
+            vsync: "adaptive".into(),
+            max_fps: f32::NAN,
+            ..crate::editor_settings::RenderPrefs::default()
+        };
+        world.apply_render_prefs(&junk);
+        assert_eq!(world.vsync, VSync::HalfVBlank, "неизвестный ключ оставляет текущий");
+        assert_eq!(world.max_fps, 0.0, "NaN превращается в «без лимита»");
+
+        for (raw, clamped) in [(0.01, 0.01), (1000.0, 360.0), (-5.0, 0.0)] {
+            world.apply_render_prefs(&crate::editor_settings::RenderPrefs {
+                max_fps: raw,
+                ..crate::editor_settings::RenderPrefs::default()
+            });
+            assert_eq!(world.max_fps, clamped, "кламп {raw} → {clamped}");
+        }
     }
 
     /// Камерные жесты редактора (этап 8): колесо/панорама включают
