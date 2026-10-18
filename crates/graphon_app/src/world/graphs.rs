@@ -2385,6 +2385,7 @@ mod sg16_tests {
                 bvh: None,
                 surfaces,
                 lods: Vec::new(),
+                cols: Vec::new(),
             },
         );
         // 1: цепочка .gsm без оверрайда → 0.4; 2: оверрайд объекта → 0.9;

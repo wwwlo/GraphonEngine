@@ -90,6 +90,24 @@ pub fn load_gltf_ref(r#ref: &str) -> Result<(String, CpuMesh), String> {
     Ok((r#ref.to_string(), cpu))
 }
 
+// ─── Открытый source (П1: парс один раз, извлечение — многократно) ────────
+
+/// Открытый glTF/GLB: документ + бинарные буферы. П.full парсинг файла
+/// дорог (JSON + чтение .bin/GLB-чанка), а convert_all извлекает все
+/// меши файла — source открывается один раз, извлечение идёт по ссылке.
+pub struct GltfSource {
+    pub document: gltf::Document,
+    pub buffers: Vec<gltf::buffer::Data>,
+}
+
+/// Открыть glTF/GLB по уже разрешённому пути: полный парс документа и
+/// буферов (.bin и data:-URI).
+pub fn open_gltf_source(resolved: &Path) -> Result<GltfSource, String> {
+    let (document, buffers, _images) = gltf::import(resolved.to_str().unwrap_or_default())
+        .map_err(|e| format!("glTF {}: {e}", resolved.display()))?;
+    Ok(GltfSource { document, buffers })
+}
+
 // ─── Настройки импорта (этап 18a) ─────────────────────────────────────────
 
 /// Применить настройки импорта к статичному мешу: масштаб позиций (и дельт
@@ -530,6 +548,191 @@ pub fn node_world_matrix_of_ref(r#ref: &str) -> Option<Mat4> {
     Some(world)
 }
 
+// ─── Коллизии из source (П3, конвенция UE) ────────────────────────────────
+
+/// Вид коллизионного префикса (П3): UCX_ — выпуклая оболочка, UBX_ — бокс
+/// по габаритам куска, USP_ — сфера по габаритам куска.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollisionPrefix {
+    Hull,
+    Box,
+    Sphere,
+}
+
+/// Префикс коллизионного субмеша в имени (П3): «UCX_Ствол» → Some(Hull).
+/// Префикс без учёта регистра (как суффикс _LODk). Прочие имена — None.
+pub fn collision_prefix_of(name: &str) -> Option<CollisionPrefix> {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("ucx_") {
+        Some(CollisionPrefix::Hull)
+    } else if lower.starts_with("ubx_") {
+        Some(CollisionPrefix::Box)
+    } else if lower.starts_with("usp_") {
+        Some(CollisionPrefix::Sphere)
+    } else {
+        None
+    }
+}
+
+/// Коллизионные формы базового меша `base` из ОТКРЫТОГО source (П3):
+/// субмеши с UCX_/UBX_/USP_-префиксом, чей хвост равен `base` — сначала
+/// точное совпадение, иначе хвост без «_NN»-номера куска (конвенция UE для
+/// нескольких прокси одного меша). Геометрия куска переносится в систему
+/// координат ноды base-меша (inv(world(base))·world(куска); нода base не
+/// найдена — матрица единичная с warn). Пустые куски пропускаются; у
+/// hull-кусков больше 256 точек — warn и пропуск (прокси обязан быть
+/// простым). Формы — в локале меша, как его хранит .gem.
+pub fn collision_shapes_from(
+    src: &GltfSource,
+    path: &str,
+    base: &str,
+) -> Vec<graphon_render::gem::CollisionShape> {
+    use graphon_render::gem::CollisionShape;
+    let nodes: Vec<gltf::Node> = src.document.nodes().collect();
+    let mut parent_of: Vec<Option<usize>> = vec![None; nodes.len()];
+    for n in &nodes {
+        for c in n.children() {
+            let i = c.index();
+            if i < parent_of.len() {
+                parent_of[i] = Some(n.index());
+            }
+        }
+    }
+    let local = |i: usize| -> Mat4 {
+        let cols = nodes[i].transform().matrix();
+        Mat4::from_cols_array_2d(&cols)
+    };
+    let world_of = |i: usize| -> Mat4 {
+        let mut m = local(i);
+        let mut cur = i;
+        while let Some(p) = parent_of[cur] {
+            m = local(p) * m;
+            cur = p;
+        }
+        m
+    };
+    let world_base = match nodes
+        .iter()
+        .find(|n| n.mesh().and_then(|m| m.name()) == Some(base))
+    {
+        Some(n) => world_of(n.index()),
+        None => {
+            log::warn!("glTF {path}: у коллизий «{base}» нет ноды — формы без переноса");
+            Mat4::IDENTITY
+        }
+    };
+    let mut out = Vec::new();
+    for node in &nodes {
+        let Some(mesh) = node.mesh() else { continue };
+        let Some(name) = mesh.name() else { continue };
+        let Some(kind) = collision_prefix_of(name) else { continue };
+        let rest = &name[4..]; // «UCX_», «UBX_», «USP_» — все по 4 символа
+        let pieceless = match rest.rsplit_once('_') {
+            Some((b, digits))
+                if !b.is_empty()
+                    && !digits.is_empty()
+                    && digits.bytes().all(|c| c.is_ascii_digit()) =>
+            {
+                Some(b)
+            }
+            _ => None,
+        };
+        if rest != base && pieceless != Some(base) {
+            continue; // чужой прокси
+        }
+        let mut pts: Vec<[f32; 3]> = Vec::new();
+        for prim in mesh.primitives() {
+            let reader =
+                prim.reader(|b| src.buffers.get(b.index()).map(|d| d.0.as_slice()));
+            if let Some(it) = reader.read_positions() {
+                pts.extend(it);
+            }
+        }
+        if pts.is_empty() {
+            log::warn!("glTF {path}: коллизия «{name}» без геометрии — пропущена");
+            continue;
+        }
+        let rel = world_base.inverse() * world_of(node.index());
+        let pts: Vec<[f32; 3]> = pts
+            .iter()
+            .map(|p| (rel * Vec4::new(p[0], p[1], p[2], 1.0)).truncate().to_array())
+            .collect();
+        let shape = match kind {
+            CollisionPrefix::Box | CollisionPrefix::Sphere => {
+                let (mut mn, mut mx) = (pts[0], pts[0]);
+                for p in &pts {
+                    for a in 0..3 {
+                        mn[a] = mn[a].min(p[a]);
+                        mx[a] = mx[a].max(p[a]);
+                    }
+                }
+                let center = [(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5];
+                if kind == CollisionPrefix::Box {
+                    CollisionShape::Box {
+                        center,
+                        half: [
+                            ((mx[0] - mn[0]) * 0.5).max(1e-6),
+                            ((mx[1] - mn[1]) * 0.5).max(1e-6),
+                            ((mx[2] - mn[2]) * 0.5).max(1e-6),
+                        ],
+                    }
+                } else {
+                    let radius = pts
+                        .iter()
+                        .map(|p| {
+                            let d = [p[0] - center[0], p[1] - center[1], p[2] - center[2]];
+                            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+                        })
+                        .fold(0.0f32, f32::max)
+                        .max(1e-6);
+                    CollisionShape::Sphere { center, radius }
+                }
+            }
+            CollisionPrefix::Hull => {
+                if pts.len() > 256 {
+                    log::warn!(
+                        "glTF {path}: коллизия «{name}» — {} точек (кап 256), кусок пропущен",
+                        pts.len()
+                    );
+                    continue;
+                }
+                CollisionShape::Hull(pts)
+            }
+        };
+        out.push(shape);
+    }
+    out
+}
+
+/// Масштаб коллизионных форм настройками импорта (18a): центры, радиусы,
+/// полуразмеры и точки × scale; переворот V коллизии не касается.
+pub fn apply_import_settings_cols(
+    cols: &mut [graphon_render::gem::CollisionShape],
+    s: &crate::asset_ids::ImportSettings,
+) {
+    if s.is_default() {
+        return;
+    }
+    let sc = s.scale;
+    for c in cols {
+        match c {
+            graphon_render::gem::CollisionShape::Box { center, half } => {
+                *center = [center[0] * sc, center[1] * sc, center[2] * sc];
+                *half = [half[0] * sc, half[1] * sc, half[2] * sc];
+            }
+            graphon_render::gem::CollisionShape::Sphere { center, radius } => {
+                *center = [center[0] * sc, center[1] * sc, center[2] * sc];
+                *radius *= sc;
+            }
+            graphon_render::gem::CollisionShape::Hull(points) => {
+                for p in points.iter_mut() {
+                    *p = [p[0] * sc, p[1] * sc, p[2] * sc];
+                }
+            }
+        }
+    }
+}
+
 /// Выбор меша файла: по имени; `mesh_N` (синтетика read_mesh_names для
 /// безымянных) — по индексу, только если меш и правда безымянный.
 /// `None` — первый меш.
@@ -606,8 +809,19 @@ pub fn load_gltf_mesh(
 ) -> Result<(CpuMesh, Vec<MeshSurface>, Option<MorphTargets>), String> {
     let resolved = resolve_asset_path(path);
     let path = resolved.to_str().unwrap_or(path);
-    let (document, buffers, _images) = gltf::import(path).map_err(|e| format!("glTF {path}: {e}"))?;
-    let meshes: Vec<_> = document.meshes().collect();
+    let src = open_gltf_source(&resolved)?;
+    extract_mesh_from(&src, path, name)
+}
+
+/// Извлечение меша из ОТКРЫТОГО source (П1): без повторного парсинга
+/// документа — convert_all зовёт её на каждый меш файла.
+pub fn extract_mesh_from(
+    src: &GltfSource,
+    path: &str,
+    name: Option<&str>,
+) -> Result<(CpuMesh, Vec<MeshSurface>, Option<MorphTargets>), String> {
+    let buffers = &src.buffers;
+    let meshes: Vec<_> = src.document.meshes().collect();
     let mesh = pick_mesh(path, &meshes, name)?;
 
     let mut positions: Vec<[f32; 3]> = Vec::new();
@@ -758,19 +972,29 @@ pub fn load_gltf_skin(
 ) -> Result<(CpuMesh, SkinAsset, Vec<MeshSurface>, Option<MorphTargets>), String> {
     let resolved = resolve_asset_path(path);
     let path = resolved.to_str().unwrap_or(path);
-    let (document, buffers, _images) = gltf::import(path).map_err(|e| format!("glTF {path}: {e}"))?;
+    let src = open_gltf_source(&resolved)?;
+    extract_skin_from(&src, path, name)
+}
+
+/// Извлечение скин-меша из ОТКРЫТОГО source (П1): без повторного парсинга.
+pub fn extract_skin_from(
+    src: &GltfSource,
+    path: &str,
+    name: Option<&str>,
+) -> Result<(CpuMesh, SkinAsset, Vec<MeshSurface>, Option<MorphTargets>), String> {
     let read_buffer = |buffer: gltf::Buffer| -> &[u8] {
-        buffers.get(buffer.index()).map(|d| d.0.as_slice()).unwrap_or(&[])
+        src.buffers.get(buffer.index()).map(|d| d.0.as_slice()).unwrap_or(&[])
     };
 
     // --- Скелет: joints скина в топологическом порядке (родитель раньше
     // ребёнка — DFS от skin.skeleton). Индексы вершин/каналов glTF ссылаются
     // на позиции в skin.joints, палитра движка — на топо-порядок: remap.
-    let skin = document
+    let skin = src
+        .document
         .skins()
         .next()
         .ok_or_else(|| format!("glTF {path}: скинов нет"))?;
-    let nodes: Vec<gltf::Node> = document.nodes().collect();
+    let nodes: Vec<gltf::Node> = src.document.nodes().collect();
     let joint_nodes: Vec<usize> = skin.joints().map(|n| n.index()).collect();
     if joint_nodes.is_empty() || joint_nodes.len() > MAX_JOINTS {
         return Err(format!(
@@ -888,7 +1112,7 @@ pub fn load_gltf_skin(
 
     // --- Геометрия + скин-данные вершин (первый меш с примитивами со
     // скелетными атрибутами; имя ищется как в load_gltf_mesh).
-    let meshes: Vec<_> = document.meshes().collect();
+    let meshes: Vec<_> = src.document.meshes().collect();
     let mesh = pick_mesh(path, &meshes, name)?;
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
@@ -1007,14 +1231,14 @@ pub fn load_gltf_skin(
     // Морфы (16g) индексируются вершинами единого массива — после
     // flat-shade индексы дельт невалидны, так же как со скином.
     let morphs = if has_normals {
-        collect_morphs(path, &mesh, &buffers, &bases)
+        collect_morphs(path, &mesh, &src.buffers, &bases)
     } else {
         None
     };
 
     // --- Клипы: все анимации файла (CUBICSPLINE — пропуск с warn).
     let mut clips: Vec<Clip> = Vec::new();
-    for anim in document.animations() {
+    for anim in src.document.animations() {
         let anim_name = anim.name().unwrap_or("клип").to_string();
         let mut channels: Vec<Channel> = Vec::new();
         let mut duration = 0.0f32;
@@ -1116,7 +1340,7 @@ fn bytemuck_16(bytes: &[u8]) -> [f32; 16] {
 mod tests {
     use super::*;
     use graphon_render::mesh::MeshLibrary;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     /// Путь до ассета от корня репозитория (CWD тестов = crates/graphon_app).
     fn repo_path(rel: &str) -> std::path::PathBuf {
@@ -1341,6 +1565,165 @@ mod tests {
         let baked = morphs.apply(&cpu, &[1.0, 0.0]);
         assert!((baked.vertices[0][1] - 1.5).abs() < 1e-6, "спайк вершины 0");
         assert!(baked.vertices[1][1].abs() < 1e-6, "вершина 1 не тронута");
+    }
+
+    // ─── Коллизии из source (П3) ──────────────────────────────────────────
+
+    /// Префиксы: регистр свободен, не-прокси — None.
+    #[test]
+    fn collision_prefix_parse() {
+        assert_eq!(collision_prefix_of("UCX_Tree"), Some(CollisionPrefix::Hull));
+        assert_eq!(collision_prefix_of("ubx_ящик"), Some(CollisionPrefix::Box));
+        assert_eq!(collision_prefix_of("Usp_Шар"), Some(CollisionPrefix::Sphere));
+        assert_eq!(collision_prefix_of("Box"), None);
+        assert_eq!(collision_prefix_of("ucx"), None, "без хвоста — не прокси");
+    }
+
+    /// Фикстура-генератор: визуальный Box + UCX_/UBX_/USP_-прокси; UBX-нода
+    /// несёт перенос (10,0,0) — форма обязана доехать через inv(world(base)).
+    fn write_collide_fixture(dir: &Path) -> PathBuf {
+        struct Quad([f32; 3], [f32; 3]);
+        let quads = [
+            Quad([-1.0, 0.0, -1.0], [1.0, 0.0, 1.0]),    // Box
+            Quad([-0.5, 0.0, -0.5], [0.5, 0.0, 0.5]),    // UCX_Box
+            Quad([-0.5, 0.0, -0.5], [0.5, 0.0, 0.5]),    // UBX_Box (нода +10 X)
+            Quad([-2.0, 0.0, -2.0], [2.0, 0.0, 2.0]),    // USP_Box
+        ];
+        let mut bin: Vec<u8> = Vec::new();
+        let mut views = String::new();
+        let mut accessors = String::new();
+        for (i, q) in quads.iter().enumerate() {
+            let pos_off = bin.len() as u32;
+            for p in [
+                [q.0[0], q.0[1], q.0[2]],
+                [q.1[0], q.0[1], q.0[2]],
+                [q.1[0], q.1[1], q.1[2]],
+                [q.0[0], q.1[1], q.1[2]],
+            ] {
+                bin.extend_from_slice(&p[0].to_le_bytes());
+                bin.extend_from_slice(&p[1].to_le_bytes());
+                bin.extend_from_slice(&p[2].to_le_bytes());
+            }
+            let idx_off = bin.len() as u32;
+            for idx in [0u32, 1, 2, 0, 2, 3] {
+                bin.extend_from_slice(&idx.to_le_bytes());
+            }
+            views.push_str(&format!(
+                r#"{{"buffer":0,"byteOffset":{pos_off},"byteLength":48}},{{"buffer":0,"byteOffset":{idx_off},"byteLength":24}},"#
+            ));
+            accessors.push_str(&format!(
+                r#"{{"bufferView":{},"componentType":5126,"count":4,"type":"VEC3","min":[{:.1},{:.1},{:.1}],"max":[{:.1},{:.1},{:.1}]}},{{"bufferView":{},"componentType":5125,"count":6,"type":"SCALAR"}},"#,
+                i * 2, q.0[0], q.0[1], q.0[2], q.1[0], q.1[1], q.1[2], i * 2 + 1
+            ));
+        }
+        views.pop();
+        accessors.pop();
+        let json = format!(
+            r#"{{
+  "asset": {{"version": "2.0", "generator": "graphon П3 fixture"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0, 1, 2, 3]}}],
+  "nodes": [
+    {{"mesh": 0, "name": "Box"}},
+    {{"mesh": 1, "name": "UCX_Box"}},
+    {{"mesh": 2, "name": "UBX_Box", "translation": [10, 0, 0]}},
+    {{"mesh": 3, "name": "USP_Box"}}
+  ],
+  "meshes": [
+    {{"name": "Box", "primitives": [{{"attributes": {{"POSITION": 0}}, "indices": 1, "mode": 4}}]}},
+    {{"name": "UCX_Box", "primitives": [{{"attributes": {{"POSITION": 2}}, "indices": 3, "mode": 4}}]}},
+    {{"name": "UBX_Box", "primitives": [{{"attributes": {{"POSITION": 4}}, "indices": 5, "mode": 4}}]}},
+    {{"name": "USP_Box", "primitives": [{{"attributes": {{"POSITION": 6}}, "indices": 7, "mode": 4}}]}}
+  ],
+  "buffers": [{{"uri": "collide.bin", "byteLength": {}}}],
+  "bufferViews": [{}],
+  "accessors": [{}]
+}}"#,
+            bin.len(),
+            views,
+            accessors
+        );
+        std::fs::write(dir.join("collide.gltf"), json).unwrap();
+        std::fs::write(dir.join("collide.bin"), &bin).unwrap();
+        dir.join("collide.gltf")
+    }
+
+    /// Полный тракт (П3): прокси скрыты из визуальных имён, convert_all
+    /// печёт COLS в runtime-.gem, формы в локале base-меша (UBX доехал на
+    /// +10 X через матрицу ноды), round-trip через файл сохраняет формы.
+    #[test]
+    fn collision_shapes_baked_into_gem() {
+        let dir = std::env::temp_dir().join(format!("ge_cols_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = write_collide_fixture(&dir);
+
+        // Прокси не в визуальном списке, но в сыром (позиции = индексы).
+        assert_eq!(
+            crate::content_browser::read_visual_mesh_names(&source),
+            vec!["Box".to_string()]
+        );
+        assert_eq!(crate::content_browser::read_mesh_names(&source).len(), 4);
+
+        // Конверсия: COLS в runtime-.gem, у Box — три формы.
+        let lm = crate::gem_convert::load_via_gem(&source, &source, Some("Box"))
+            .expect("конверсия");
+        assert_eq!(lm.cols.len(), 3, "{:?}", lm.cols);
+        let hull = lm.cols.iter().find(|c| matches!(c, graphon_render::gem::CollisionShape::Hull(_))).unwrap();
+        let pts = match hull {
+            graphon_render::gem::CollisionShape::Hull(p) => p,
+            _ => unreachable!(),
+        };
+        assert_eq!(pts.len(), 4);
+        assert!(
+            pts.iter().all(|p| p[0].abs() <= 0.5 + 1e-5 && p[1].abs() <= 1e-5),
+            "hull в локале base: {pts:?}"
+        );
+        let bx = lm
+            .cols
+            .iter()
+            .find_map(|c| match c {
+                graphon_render::gem::CollisionShape::Box { center, half } => Some((*center, *half)),
+                _ => None,
+            })
+            .expect("UBX-бокс");
+        assert!((bx.0[0] - 10.0).abs() < 1e-5, "перенос ноды доехал: {:?}", bx.0);
+        assert!((bx.1[0] - 0.5).abs() < 1e-5 && bx.1[1] < 1e-5, "{:?}", bx.1);
+        let sp = lm
+            .cols
+            .iter()
+            .find_map(|c| match c {
+                graphon_render::gem::CollisionShape::Sphere { center, radius } => Some((*center, *radius)),
+                _ => None,
+            })
+            .expect("USP-сфера");
+        assert!((sp.1 - 8.0f32.sqrt()).abs() < 1e-4, "{sp:?}");
+
+        // Round-trip: свежий .gem читается с диска вместе с формами.
+        let gem_path =
+            crate::gem_convert::fresh_gem_path(&source, &source, "Box").expect("gem свежий");
+        let read = crate::gem_convert::load_gem_full(&gem_path).expect("читается");
+        assert_eq!(read.cols, lm.cols, "формы пережили файл");
+
+        // Прокси сами по себе не конвертируются как визуальные меши.
+        assert!(crate::gem_convert::load_via_gem(&source, &source, Some("UCX_Box")).is_err());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Масштаб настроек импорта доехал до форм (18a × П3).
+    #[test]
+    fn collision_shapes_scaled_by_import_settings() {
+        let s = crate::asset_ids::ImportSettings { scale: 2.0, flip_uv_v: true };
+        let mut cols = vec![graphon_render::gem::CollisionShape::Sphere { center: [1.0, 2.0, 3.0], radius: 0.5 }];
+        apply_import_settings_cols(&mut cols, &s);
+        match &cols[0] {
+            graphon_render::gem::CollisionShape::Sphere { center, radius } => {
+                assert_eq!(*center, [2.0, 4.0, 6.0]);
+                assert!((radius - 1.0).abs() < 1e-6);
+            }
+            _ => unreachable!(),
+        }
     }
 
     /// Этап 16a: fox glTF → .gem + .gesk → чтение даёт тот же контент,

@@ -217,7 +217,7 @@ fn main() {
         }
         let mesh_id = std::sync::Arc::make_mut(&mut world.meshes).push_full(
             "smoke_sections".into(),
-            LoadedMesh { cpu, skin: None, morphs: None, bvh: None, surfaces, lods: Vec::new() },
+            LoadedMesh { cpu, skin: None, morphs: None, bvh: None, surfaces, lods: Vec::new(), cols: Vec::new() },
         );
         let mut red = graphon_render::snapshot::MaterialSnapshot {
             albedo: glam::Vec3::new(0.9, 0.1, 0.1),

@@ -358,6 +358,8 @@ fn last_seg(rel: &str) -> &str {
 
 /// Имена мешей внутри glTF-файла (JSON читается без загрузки буферов).
 /// Неименованные получают «mesh_N»; нечитаемый файл — пустой список.
+/// Позиции соответствуют индексам мешей документа (importer берёт имя
+/// по mesh.index()). Для списков «для человека» — [`read_visual_mesh_names`].
 pub fn read_mesh_names(path: &Path) -> Vec<String> {
     let Ok(doc) = gltf::Gltf::open(path) else {
         return Vec::new();
@@ -365,6 +367,16 @@ pub fn read_mesh_names(path: &Path) -> Vec<String> {
     doc.meshes()
         .enumerate()
         .map(|(i, m)| m.name().map_or_else(|| format!("mesh_{i}"), str::to_string))
+        .collect()
+}
+
+/// Визуальные меши source (П3): без коллизионных прокси UCX_/UBX_/USP_ —
+/// они не ассеты для спавна/конверсии, их читает конвертер в COLS-блок
+/// .gem. ВНИМАНИЕ: позиции НЕ соответствуют индексам документа.
+pub fn read_visual_mesh_names(path: &Path) -> Vec<String> {
+    read_mesh_names(path)
+        .into_iter()
+        .filter(|n| crate::gltf::collision_prefix_of(n).is_none())
         .collect()
 }
 
@@ -1023,7 +1035,7 @@ impl Browser {
             let path = PathBuf::from(ROOT).join(rel);
             let names = if is_blend(&path) {
                 crate::blend::fresh_runtime_glb(&path)
-                    .map(|glb| read_mesh_names(&glb))
+                    .map(|glb| read_visual_mesh_names(&glb))
                     .unwrap_or_default()
             } else {
                 read_mesh_names(&path)
@@ -2907,7 +2919,7 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
             } else {
                 dest.clone()
             };
-            let names = read_mesh_names(&mesh_src);
+            let names = read_visual_mesh_names(&mesh_src);
             if names.is_empty() {
                 log::warn!("импорт {rel}: мешей нет или файл не читается");
                 return false;
@@ -3406,6 +3418,7 @@ fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
                     bvh: None,
                     surfaces: it.surfaces.clone(),
                     lods: Vec::new(),
+                    cols: Vec::new(),
                 },
             );
         }

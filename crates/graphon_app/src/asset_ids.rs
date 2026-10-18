@@ -192,9 +192,9 @@ pub const CONV_VERSION: u64 = 4;
 /// Версия правил gem-конверсии (чтение glTF → .gem/.gesk). История: 1 —
 /// до BL1; 2 — фикс ремапа IBM (позиция в skin.joints) и обхода леса
 /// джойнтов; 3 — тангенты в вершине ([f32;11], SG18a); 4 — поверхности
-/// (SURF-блок, диапазоны glTF-примитивов, этап 41a) — старые .runtimes
-/// без секций переконвертируются.
-pub const CONV_GEM_VERSION: u64 = 4;
+/// (SURF-блок, диапазоны glTF-примитивов, этап 41a); 5 — коллизии из
+/// source (COLS-блок, П3) — старые .runtimes без форм переконвертируются.
+pub const CONV_GEM_VERSION: u64 = 5;
 
 /// Содержимое .meta. Незнакомые поля при разборе пропускаются — формат
 /// расширяем вперёд.
@@ -305,6 +305,26 @@ pub fn read_meta(file: &Path) -> Option<MetaRecord> {
 fn hash_file(file: &Path) -> Option<u64> {
     let bytes = fs::read(file).ok()?;
     Some(fnv1a(&bytes))
+}
+
+/// Публичный хэш содержимого (П2): проверки свежести поверх mtime/размера
+/// — mtime шумит (копирование, git, откат часов), контент — нет.
+pub fn content_hash(file: &Path) -> Option<u64> {
+    hash_file(file)
+}
+
+/// Контент файла совпадает с записанным в .meta хэшем (П2): guard
+/// реимпорта — вотчер зовёт его на любое событие, правки без изменения
+/// содержимого отсеиваются чтением файла. false — meta/hash нет или
+/// контент другой.
+pub fn content_matches_meta(file: &Path) -> bool {
+    let Some(meta) = read_meta(file) else {
+        return false;
+    };
+    let Some(recorded) = meta.hash else {
+        return false;
+    };
+    content_hash(file) == Some(recorded)
 }
 
     /// Секунды mtime + размер файла (быстрый путь свежести).
@@ -759,6 +779,22 @@ mod tests {
         assert!(second.hash_changed, "правка поймана");
         assert_eq!(second.record.hash, Some(fnv1a(b"content-v2-longer")));
         assert_ne!(first.record.hash, second.record.hash);
+    }
+
+    /// Guard реимпорта (П2): контент, совпадающий с .meta-хэшем, — true;
+    /// после правки — false; без .meta — false.
+    #[test]
+    fn content_matches_meta_guard() {
+        let t = TempDir::new("guard");
+        let file = t.0.join("model.glb");
+        assert!(!content_matches_meta(&file), ".meta нет — false");
+        std::fs::write(&file, b"content-v1").unwrap();
+        refresh_meta(&file, MetaKind::Mesh).expect("meta заведена");
+        assert!(content_matches_meta(&file), "контент совпадает");
+
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(&file, b"content-v2").unwrap();
+        assert!(!content_matches_meta(&file), "правка поймана хэшем");
     }
 
     /// set_runtime_hash записывает отпечаток конверсии и переживает

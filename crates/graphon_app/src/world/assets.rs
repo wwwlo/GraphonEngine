@@ -41,7 +41,7 @@ pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), S
     };
     let mesh_src = glb.clone().unwrap_or_else(|| resolved.clone());
     if let Some(want) = name {
-        let names = crate::content_browser::read_mesh_names(&mesh_src);
+        let names = crate::content_browser::read_visual_mesh_names(&mesh_src);
         if let Some((base, levels)) = lod_group_of(&names, want) {
             if levels.len() >= 2 {
                 let lm = load_lod_group(path_str, &resolved, &mesh_src, &levels)?;
@@ -54,6 +54,32 @@ pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), S
             .map(|lm| (r#ref.to_string(), lm)),
         None => crate::gem_convert::load_via_gem(&resolved, &resolved, name)
             .map(|lm| (r#ref.to_string(), lm)),
+    }
+}
+
+/// Догрузка файлового меша по ссылке перед спавном из браузера (DnD и
+/// двойной клик): библиотека сцены содержит только меши самой сцены, и
+/// ссылка без загрузки промахивалась в куб-заглушку ([`crate::scene::
+/// resolve_mesh`]). Регистрация — как при импорте и загрузке сцены: ключ —
+/// base-имя, суффиксные ссылки `_LODk` — алиасы. Уже загруженный ключ и
+/// не-file-ключи (процедурные примитивы, текстуры) — no-op.
+pub(crate) fn ensure_file_mesh(meshes: &mut MeshLibrary, key: &str) {
+    if !key.starts_with("file:") || meshes.id_of(key).is_some() {
+        return;
+    }
+    match load_file_mesh_full(key) {
+        Ok((name, lm)) => {
+            if meshes.id_of(&name).is_none() {
+                meshes.push_full(name.clone(), lm);
+            }
+            if name != key {
+                if let Some(id) = meshes.id_of(&name) {
+                    meshes.add_alias(key.to_string(), id);
+                }
+            }
+            log::info!("меш «{name}» догружен по запросу спавна");
+        }
+        Err(e) => log::warn!("{e} — объект получит куб-заглушку"),
     }
 }
 
@@ -153,6 +179,7 @@ fn load_lod_group(
     let (k0, name0) = &levels[0];
     debug_assert_eq!(*k0, 0, "первый уровень группы — LOD0");
     let base = crate::gem_convert::load_via_gem(resolved, mesh_src, Some(name0))?;
+    let cols = base.cols;
     if base.skin.is_some() || base.morphs.is_some() {
         log::info!("lod: «{name0}» со скином/морфами — уровни не собираются (только LOD0)");
         return Ok(LoadedMesh {
@@ -162,6 +189,7 @@ fn load_lod_group(
             bvh: base.bvh,
             surfaces: base.surfaces,
             lods: Vec::new(),
+            cols,
         });
     }
     let surface_count = if base.surfaces.is_empty() { 1 } else { base.surfaces.len() };
@@ -208,6 +236,7 @@ fn load_lod_group(
         bvh: base.bvh,
         surfaces: base.surfaces,
         lods,
+        cols,
     })
 }
 
@@ -354,13 +383,21 @@ impl World {
 
     /// Реимпорт меша: имена мешей файла (для .blend — после конверсии
     /// runtime; .gem — один ключ без «#имя», этап 16c) → замена загруженных
-    /// ключей «file:rel#имя» на месте.
+    /// ключей «file:rel#имя» на месте. П2: контент, совпадающий с записанным
+    /// в .meta хэшем, реимпорт не запускает — вотчер шумит событиями и на
+    /// mtime-пляску (сохранение без изменений, копирование), а конверсия
+    /// (Blender!) дорога.
     pub(crate) fn reimport_mesh(
         &mut self,
         root: &std::path::Path,
         rel: &str,
         path: &std::path::Path,
     ) -> Result<(), String> {
+        if crate::asset_ids::content_matches_meta(path) {
+            log::debug!("реимпорт {rel}: хэш контента не изменился — пропуск");
+            self.refresh_asset_record_in(root, rel);
+            return Ok(());
+        }
         let keys: Vec<String> = if crate::content_browser::is_gem(path) {
             vec![format!("file:{rel}")]
         } else {
@@ -369,7 +406,7 @@ impl World {
             } else {
                 path.to_path_buf()
             };
-            crate::content_browser::read_mesh_names(&mesh_src)
+            crate::content_browser::read_visual_mesh_names(&mesh_src)
                 .iter()
                 .map(|n| format!("file:{rel}#{n}"))
                 .collect()
@@ -396,6 +433,7 @@ impl World {
                         lm.bvh,
                         lm.surfaces,
                         lm.lods,
+                        lm.cols,
                     ) {
                         replaced += 1;
                     }
@@ -538,4 +576,34 @@ mod lod_tests {
         assert_eq!(lod_pin_of_ref("file:meshes/tree.blend#tree"), None);
         assert_eq!(lod_pin_of_ref("cube"), None);
     }
+}
+
+/// Догрузка спавна: ссылка из браузера попадает в библиотеку, ключ и
+/// алиасы резолвятся; не-file-ключи и повторный вызов — no-op.
+#[test]
+fn ensure_file_mesh_loads_for_spawn() {
+    let mut lib = MeshLibrary::procedural();
+    let procedural = lib.len();
+    // Ключ текстуры (дроп PNG) и процедурный примитив — не меш-ссылки.
+    ensure_file_mesh(&mut lib, "assets/textures/tree/tree_leaves.png");
+    ensure_file_mesh(&mut lib, "cube");
+    assert_eq!(lib.len(), procedural, "не-file-ключи библиотеку не растят");
+
+    // Фикстура-кристалл: после догрузки и ссылка, и base резолвятся.
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .to_path_buf();
+    let key = format!(
+        "file:{}#Crystal",
+        repo.join("assets/meshes/crystal.gltf").display()
+    );
+    ensure_file_mesh(&mut lib, &key);
+    let id = lib.id_of(&key).expect("ключ ссылки после догрузки");
+    assert_eq!(lib.id_of(&key), Some(id), "повторный вызов — тот же id");
+    assert!(
+        lib.asset(id).cpu.indices.len() > 0,
+        "геометрия на месте"
+    );
 }

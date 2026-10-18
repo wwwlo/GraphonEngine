@@ -147,6 +147,9 @@ pub struct LoadedMesh {
     pub surfaces: Vec<MeshSurface>,
     /// LOD-уровни 1..n (49a): пусто — меш одноуровневый.
     pub lods: Vec<MeshLod>,
+    /// Коллизионные формы из source (П3, блок COLS .gem): пусто — физика
+    /// строит коллайдер из геометрии грубейшего уровня.
+    pub cols: Vec<crate::gem::CollisionShape>,
 }
 
 /// Один меш библиотеки: геометрия + предвычисленные границы.
@@ -175,6 +178,9 @@ pub struct MeshAsset {
     /// LOD-уровни 1..n (49a): уровни 1 и дальше; уровень 0 — `cpu`. Пусто —
     /// меш одноуровневый (процедурные примитивы, старые .gem).
     pub lods: Vec<MeshLod>,
+    /// Коллизионные формы из source (П3, блок COLS .gem). Пусто — Mesh-
+    /// коллайдер строится из геометрии грубейшего уровня.
+    pub cols: Vec<crate::gem::CollisionShape>,
     /// Поколение контента (этап 15c): глобально-уникальное значение на
     /// каждое новое содержимое — растёт при replace, а новая библиотека
     /// (другая сцена) получает значения, заранее не совпадающие с кэшем
@@ -307,6 +313,7 @@ impl MeshLibrary {
             bvh: None,
             surfaces: Vec::new(),
             lods: Vec::new(),
+            cols: Vec::new(),
             generation: crate::next_asset_generation(),
         });
         MeshId(self.assets.len() as u32 - 1)
@@ -317,12 +324,12 @@ impl MeshLibrary {
     /// перезаливает буферы по выросшему поколению. false — id вне библиотеки.
     /// Морфы/BVH сбрасываются — полная версия ниже.
     pub fn replace(&mut self, id: MeshId, cpu: CpuMesh, skin: Option<SkinAsset>) -> bool {
-        self.replace_full(id, cpu, skin, None, None, Vec::new(), Vec::new())
+        self.replace_full(id, cpu, skin, None, None, Vec::new(), Vec::new(), Vec::new())
     }
 
     /// Полная замена (этап 16g): реимпорт несёт морфы и BVH из .gem;
     /// поверхности (41a) — тоже (пустой список = одна поверхность);
-    /// LOD-уровни (49a) — тоже (пустой список = одноуровневый).
+    /// LOD-уровни (49a) и коллизии (П3) — тоже.
     pub fn replace_full(
         &mut self,
         id: MeshId,
@@ -332,6 +339,7 @@ impl MeshLibrary {
         bvh: Option<TriBvh>,
         surfaces: Vec<MeshSurface>,
         lods: Vec<MeshLod>,
+        cols: Vec<crate::gem::CollisionShape>,
     ) -> bool {
         let Some(asset) = self.assets.get_mut(id.0 as usize) else { return false };
         let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
@@ -341,6 +349,7 @@ impl MeshLibrary {
         asset.bvh = bvh;
         asset.surfaces = surfaces;
         asset.lods = lods;
+        asset.cols = cols;
         asset.bounds_center = center;
         asset.bounds_radius = radius;
         asset.aabb_min = aabb_min;
@@ -371,6 +380,7 @@ impl MeshLibrary {
             asset.bvh = loaded.bvh;
             asset.surfaces = loaded.surfaces;
             asset.lods = loaded.lods;
+            asset.cols = loaded.cols;
         }
         id
     }
@@ -1122,6 +1132,7 @@ mod tests {
                 },
                 MeshLod { cpu: lod2, surfaces: Vec::new() },
             ],
+            cols: Vec::new(),
             generation: 0,
         };
         assert_eq!(asset.lod_count(), 3);

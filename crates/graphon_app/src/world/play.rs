@@ -517,30 +517,59 @@ impl World {
                 continue;
             }
             if params.collider == graphon_physics::ColliderKind::Mesh {
-                // Сетка (48): CPU-геометрия нативного меша, масштаб запекает
-                // add_body_mesh; только static — движущаяся сетка не
-                // поддержана (дешёвого обновления BVH нет).
                 let asset = self.meshes.asset(o.instance.mesh);
-                let verts: Vec<[f32; 3]> =
-                    asset.cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
-                let indices: Vec<[u32; 3]> = asset
-                    .cpu
-                    .indices
-                    .chunks_exact(3)
-                    .map(|c| [c[0], c[1], c[2]])
-                    .collect();
-                if verts.is_empty() || indices.is_empty() {
-                    log::warn!("физика: «{}» — меш без геометрии, пропущен", o.name);
-                    continue;
+                // Коллизии из source (П3): у ассета есть запечённые формы —
+                // compound из них, визуальная геометрия не участвует.
+                if !asset.cols.is_empty() {
+                    let shapes: Vec<graphon_physics::BakedShape> = asset
+                        .cols
+                        .iter()
+                        .map(|c| match c {
+                            graphon_render::gem::CollisionShape::Box { center, half } => {
+                                graphon_physics::BakedShape::Box { center: *center, half: *half }
+                            }
+                            graphon_render::gem::CollisionShape::Sphere { center, radius } => {
+                                graphon_physics::BakedShape::Sphere { center: *center, radius: *radius }
+                            }
+                            graphon_render::gem::CollisionShape::Hull(points) => {
+                                graphon_physics::BakedShape::Hull(points.clone())
+                            }
+                        })
+                        .collect();
+                    phys.add_body_shapes(
+                        o.id,
+                        graphon_physics::BodyKind::Static,
+                        params.mass,
+                        o.instance.transform,
+                        &shapes,
+                    );
+                } else {
+                    // Сетка (48): CPU-геометрия нативного меша, масштаб запекает
+                    // add_body_mesh; только static — движущаяся сетка не
+                    // поддержана (дешёвого обновления BVH нет). П3: у много-
+                    // уровневого меша коллайдер строится из ГРУБЕЙШЕГО уровня —
+                    // для статики точность LOD-геометрии избыточна.
+                    let cpu = asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu);
+                    let verts: Vec<[f32; 3]> =
+                        cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
+                    let indices: Vec<[u32; 3]> = cpu
+                        .indices
+                        .chunks_exact(3)
+                        .map(|c| [c[0], c[1], c[2]])
+                        .collect();
+                    if verts.is_empty() || indices.is_empty() {
+                        log::warn!("физика: «{}» — меш без геометрии, пропущен", o.name);
+                        continue;
+                    }
+                    phys.add_body_mesh(
+                        o.id,
+                        graphon_physics::BodyKind::Static,
+                        params.mass,
+                        o.instance.transform,
+                        &verts,
+                        &indices,
+                    );
                 }
-                phys.add_body_mesh(
-                    o.id,
-                    graphon_physics::BodyKind::Static,
-                    params.mass,
-                    o.instance.transform,
-                    &verts,
-                    &indices,
-                );
             } else {
                 phys.add_body(o.id, &params, o.instance.transform);
             }

@@ -196,7 +196,15 @@ impl Builder {
         };
         let index = node.index();
 
-        match node.mesh() {
+        // Коллизионные прокси (П3, UCX_/UBX_/USP_) в префаб не попадают:
+        // это данные коллизий конвертера, не визуальные объекты; нода
+        // остаётся носителем детей.
+        let proxy = node
+            .mesh()
+            .and_then(|m| m.name())
+            .and_then(crate::gltf::collision_prefix_of)
+            .is_some();
+        match node.mesh().filter(|_| !proxy) {
             Some(mesh) => {
                 self.mesh_nodes += 1;
                 // Материал (BL3): из материалов источника (факторы + текстура),

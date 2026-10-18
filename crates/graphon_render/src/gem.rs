@@ -53,6 +53,11 @@
 //!          интерливнутая раскладка рантайма (pos, normal, uv, tangent),
 //!          без квантования (уровни маленькие, LZ4 досжимает).
 //!   LODI — индексы уровней 1..n подряд: u32×Σindex_count.
+//!   COLS — коллизионные формы из source (П3, конвенция UE): u32 count;
+//!          × (u8 kind: 0=box(center f32[3], half f32[3]) / 1=sphere(center
+//!          f32[3], radius f32) / 2=hull(u32 n, f32[3]×n)). Опционален:
+//!          отсутствие — меш без запечённых коллизий (физика тогда берёт
+//!          грубейший LOD).
 //! ```
 //! Писатель (16e) всегда квантует нормали, выбирает минимальную ширину
 //! индексов и запекает BVH; читатель понимает и legacy-раскладку (без
@@ -160,6 +165,24 @@ const BLOCK_LODV: u32 = fourcc(b"LODV");
 /// Индексы LOD-уровней 1..n подряд (49a): u32×Σindex_count. Опциональный
 /// блок — обязателен при наличии LODS.
 const BLOCK_LODI: u32 = fourcc(b"LODI");
+/// Коллизионные формы из source (П3): u32 count, × (u8 kind + данные —
+/// см. [`CollisionShape`]). Опциональный блок; без него меш не несёт
+/// запечённых коллизий.
+const BLOCK_COLS: u32 = fourcc(b"COLS");
+
+/// Форма коллайдера, запечённая из source (П3): UCX_/UBX_/USP_-субмеши
+/// glTF/.blend, пересчитанные в систему координат базового меша.
+/// В .gem живёт блоком COLS, физика строит из неё compound-коллайдер.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CollisionShape {
+    /// Ось-выровненный бокс (UBX_): центр и полуразмеры в локале меша.
+    Box { center: [f32; 3], half: [f32; 3] },
+    /// Сфера (USP_).
+    Sphere { center: [f32; 3], radius: f32 },
+    /// Выпуклая оболочка (UCX_): точки прокси-геометрии; сам hull строит
+    /// физика на Play (точек у авторского прокси — единицы-десятки).
+    Hull(Vec<[f32; 3]>),
+}
 
 const ALGO_RAW: u8 = 0;
 const ALGO_LZ4: u8 = 1;
@@ -217,6 +240,8 @@ pub struct GemMesh {
     pub surfaces: Vec<crate::mesh::MeshSurface>,
     /// LOD-уровни 1..n (49a), если есть блок LODS; уровень 0 — `cpu`.
     pub lods: Vec<GemLodParts>,
+    /// Коллизионные формы (П3), если есть блок COLS; пусто — нет.
+    pub cols: Vec<CollisionShape>,
 }
 
 /// Один LOD-уровень из блоков LODS/LODV/LODI (49a): геометрия уровня +
@@ -439,6 +464,81 @@ fn surfaces_payload(surfaces: &[crate::mesh::MeshSurface]) -> Vec<u8> {
     w.out
 }
 
+/// Payload блока COLS (П3): u32 count; × (u8 kind + данные формы).
+fn cols_payload(cols: &[CollisionShape]) -> Result<Vec<u8>, String> {
+    let mut w = BinWriter::new();
+    w.u32(cols.len() as u32);
+    for shape in cols {
+        match shape {
+            CollisionShape::Box { center, half } => {
+                w.u8(0);
+                w.f32s(center);
+                w.f32s(half);
+            }
+            CollisionShape::Sphere { center, radius } => {
+                w.u8(1);
+                w.f32s(center);
+                w.f32(*radius);
+            }
+            CollisionShape::Hull(points) => {
+                w.u8(2);
+                w.u32(points.len() as u32);
+                for p in points {
+                    w.f32s(p);
+                }
+            }
+        }
+    }
+    Ok(w.out)
+}
+
+/// Разбор блока COLS: формы валидны (полуразмеры/радиус/точки положительны
+/// и конечны, точек у hull — разумное число).
+fn parse_cols(payload: &[u8]) -> Result<Vec<CollisionShape>, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    if count > MAX_BLOCKS {
+        return Err(format!("gem: коллизионных форм {count} — слишком много"));
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let kind = r.u8()?;
+        let f3 = |r: &mut BinReader| -> Result<[f32; 3], String> {
+            Ok([r.f32()?, r.f32()?, r.f32()?])
+        };
+        let shape = match kind {
+            0 => {
+                let center = f3(&mut r)?;
+                let half = f3(&mut r)?;
+                if half.iter().any(|h| !h.is_finite() || *h <= 0.0) {
+                    return Err("gem: COLS-бокс с неположительными полуразмерами".into());
+                }
+                CollisionShape::Box { center, half }
+            }
+            1 => {
+                let center = f3(&mut r)?;
+                let radius = r.f32()?;
+                if !radius.is_finite() || radius <= 0.0 {
+                    return Err("gem: COLS-сфера с неположительным радиусом".into());
+                }
+                CollisionShape::Sphere { center, radius }
+            }
+            2 => {
+                let n = r.u32()? as usize;
+                // Кап аллокации от размера payload: запись ≥ 12 Б на точку.
+                let mut points = Vec::with_capacity(n.min(payload.len() / 12 + 1));
+                for _ in 0..n {
+                    points.push(f3(&mut r)?);
+                }
+                CollisionShape::Hull(points)
+            }
+            k => return Err(format!("gem: неизвестный вид COLS-формы {k}")),
+        };
+        out.push(shape);
+    }
+    Ok(out)
+}
+
 /// Payload блока LODS (49a): u32 extra_count; × (u32 vertex_count,
 /// u32 index_count, u32 surface_count, × (str name, u32 first, u32 count)).
 fn lods_table_payload(entries: &[LodTableEntry]) -> Vec<u8> {
@@ -529,13 +629,14 @@ pub fn write_mesh_bytes(
     skin: Option<&GemSkinSource>,
     morphs: Option<&MorphTargets>,
 ) -> Result<Vec<u8>, String> {
-    write_mesh_bytes_full(name, cpu, surfaces, &[], skin, morphs)
+    write_mesh_bytes_full(name, cpu, surfaces, &[], skin, morphs, &[])
 }
 
 /// Пишет `.gem` в байты. `skin = None` — статичный меш; `morphs` — морф-
 /// таргеты (этап 16g); `surfaces` — поверхности (41a), блок пишется только
 /// для двух и больше; `lods` — LOD-уровни 1..n (49a), блоки LODS/LODV/LODI
-/// пишутся только для непустого списка. Писатель всегда: квантует нормали
+/// пишутся только для непустого списка; `cols` — коллизионные формы (П3),
+/// блок COLS — только для непустого списка. Писатель всегда: квантует нормали
 /// (октэдр SNORM16), выбирает минимальную ширину индексов, запекает
 /// треугольный BVH — читатель понимает и эту раскладку, и legacy без
 /// флагов (16a).
@@ -546,6 +647,7 @@ pub fn write_mesh_bytes_full(
     lods: &[GemLodSource],
     skin: Option<&GemSkinSource>,
     morphs: Option<&MorphTargets>,
+    cols: &[CollisionShape],
 ) -> Result<Vec<u8>, String> {
     if name.len() > MAX_NAME {
         return Err(format!("gem: имя меша слишком длинное ({} Б)", name.len()));
@@ -658,6 +760,10 @@ pub fn write_mesh_bytes_full(
         blocks.push(prepare_block(BLOCK_LODV, pod_bytes(&lodv)));
         blocks.push(prepare_block(BLOCK_LODI, pod_bytes(&lodi)));
     }
+    // COLS (П3): коллизионные формы — блок только для непустого списка.
+    if !cols.is_empty() {
+        blocks.push(prepare_block(BLOCK_COLS, &cols_payload(cols)?));
+    }
 
     let mut w = BinWriter::new();
     w.u32(GEM_MAGIC);
@@ -688,10 +794,10 @@ pub fn write_mesh(
     skin: Option<&GemSkinSource>,
     morphs: Option<&MorphTargets>,
 ) -> Result<(), String> {
-    write_mesh_full(path, name, cpu, surfaces, &[], skin, morphs)
+    write_mesh_full(path, name, cpu, surfaces, &[], skin, morphs, &[])
 }
 
-/// Пишет `.gem` на диск с LOD-уровнями 1..n (49a).
+/// Пишет `.gem` на диск с LOD-уровнями 1..n (49a) и коллизиями (П3).
 pub fn write_mesh_full(
     path: &Path,
     name: &str,
@@ -700,8 +806,9 @@ pub fn write_mesh_full(
     lods: &[GemLodSource],
     skin: Option<&GemSkinSource>,
     morphs: Option<&MorphTargets>,
+    cols: &[CollisionShape],
 ) -> Result<(), String> {
-    let bytes = write_mesh_bytes_full(name, cpu, surfaces, lods, skin, morphs)?;
+    let bytes = write_mesh_bytes_full(name, cpu, surfaces, lods, skin, morphs, cols)?;
     std::fs::write(path, bytes)
         .map_err(|e| format!("gem: не удалось записать {}: {e}", path.display()))
 }
@@ -1272,6 +1379,17 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
         n => return Err(format!("gem: блоков LODS {n} — допустим один")),
     };
 
+    // --- Коллизии (П3): опциональный блок, ровно один; без него — меш без
+    // запечённых коллизий (старые файлы, файлы без UCX_-прокси).
+    let cols = match table.iter().filter(|e| e.fourcc == BLOCK_COLS).count() {
+        0 => Vec::new(),
+        1 => {
+            let payload = block_bytes(data, unique_block(&table, BLOCK_COLS)?)?;
+            parse_cols(&payload)?
+        }
+        n => return Err(format!("gem: блоков COLS {n} — допустим один")),
+    };
+
     Ok(GemMesh {
         name,
         cpu: CpuMesh { vertices, indices },
@@ -1280,6 +1398,7 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
         bvh,
         surfaces,
         lods,
+        cols,
     })
 }
 
@@ -1924,6 +2043,25 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    /// Коллизии (П3): формы проходят .gem round-trip бит-в-бит; пустой
+    /// список — блока нет, читается как пустой.
+    #[test]
+    fn cols_round_trip() {
+        let cpu = test_mesh();
+        let cols = vec![
+            CollisionShape::Box { center: [0.0, 1.0, 2.0], half: [0.5, 0.5, 0.5] },
+            CollisionShape::Sphere { center: [1.0, 2.0, 3.0], radius: 0.75 },
+            CollisionShape::Hull(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        ];
+        let bytes = write_mesh_bytes_full("cols", &cpu, &[], &[], None, None, &cols).expect("пишется");
+        let read = read_mesh_bytes(&bytes).expect("читается");
+        assert_eq!(read.cols, cols, "формы бит-в-бит");
+
+        // Без коллизий — пусто (старые файлы).
+        let bare = write_mesh_bytes("bare", &cpu, &[], None, None).expect("пишется");
+        assert!(read_mesh_bytes(&bare).expect("читается").cols.is_empty());
+    }
+
     /// Позиции/UV/тангенты бит-в-бит, нормали — в допуске октэдрального
     /// SNORM16 (этап 16e: писатель всегда квантует).
     fn assert_vertices_round_trip(a: &[[f32; 11]], b: &[[f32; 11]]) {
@@ -2121,7 +2259,7 @@ mod tests {
             crate::mesh::MeshSurface { name: "б".into(), first_index: n / 2, index_count: n / 2 },
         ];
         let lods = [GemLodSource { cpu: &lod1_cpu, surfaces: &lod_surfaces }];
-        let bytes = write_mesh_bytes_full("тест-lod", &cpu, &[], &lods, None, None).unwrap();
+        let bytes = write_mesh_bytes_full("тест-lod", &cpu, &[], &lods, None, None, &[]).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         assert_eq!(read.lods.len(), 1, "один дополнительный уровень");
         let l = &read.lods[0];
@@ -2140,15 +2278,15 @@ mod tests {
         let p = plane();
         let empty = CpuMesh { vertices: Vec::new(), indices: Vec::new() };
         let bad = [GemLodSource { cpu: &empty, surfaces: &[] }];
-        assert!(write_mesh_bytes_full("m", &cpu, &[], &bad, None, None).is_err(), "пустой уровень");
+        assert!(write_mesh_bytes_full("m", &cpu, &[], &bad, None, None, &[]).is_err(), "пустой уровень");
 
         let ok = [GemLodSource { cpu: &p, surfaces: &[] }];
-        assert!(write_mesh_bytes_full("m", &cpu, &[], &ok, None, None).is_ok(), "один уровень валиден");
+        assert!(write_mesh_bytes_full("m", &cpu, &[], &ok, None, None, &[]).is_ok(), "один уровень валиден");
         let too_many: Vec<GemLodSource> = (0..crate::mesh::MAX_MESH_LODS)
             .map(|_| GemLodSource { cpu: &p, surfaces: &[] })
             .collect();
         assert!(
-            write_mesh_bytes_full("m", &cpu, &[], &too_many, None, None).is_err(),
+            write_mesh_bytes_full("m", &cpu, &[], &too_many, None, None, &[]).is_err(),
             "уровней больше капа {}",
             crate::mesh::MAX_MESH_LODS
         );
@@ -2159,7 +2297,7 @@ mod tests {
         };
         let bad2 = [GemLodSource { cpu: &bad_idx, surfaces: &[] }];
         assert!(
-            write_mesh_bytes_full("m", &cpu, &[], &bad2, None, None).is_err(),
+            write_mesh_bytes_full("m", &cpu, &[], &bad2, None, None, &[]).is_err(),
             "индекс вне вершин уровня"
         );
     }

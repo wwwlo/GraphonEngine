@@ -3819,6 +3819,7 @@ edges:
                 bvh: None,
                 surfaces,
                 lods: Vec::new(),
+                cols: Vec::new(),
             },
         );
         let base = world.instances.len();
@@ -3917,6 +3918,7 @@ edges:
                 bvh: None,
                 surfaces,
                 lods: Vec::new(),
+                cols: Vec::new(),
             },
         );
         let base = world.instances.len();

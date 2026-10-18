@@ -47,20 +47,29 @@ fn runtime_gesk_path(source: &Path, uid: u64, skeleton_name: &str) -> PathBuf {
 /// версия gem-конвертера — текущая (BL1) И отпечаток source-GLB — текущий
 /// (BL2: перегенерация GLB новым скриптом устаревает .gem, снятый со
 /// старого, хотя хэш .blend не менялся).
-fn fresh_gem_path(source: &Path, gltf_path: &Path, mesh_name: &str) -> Option<PathBuf> {
+pub(crate) fn fresh_gem_path(source: &Path, gltf_path: &Path, mesh_name: &str) -> Option<PathBuf> {
     let meta = asset_ids::read_meta(source)?;
     let gem = runtime_gem_path(source, meta.uid, mesh_name);
     let (hash, size, mtime) = (meta.hash?, meta.size?, meta.mtime?);
     let (cur_size, cur_mtime) = asset_ids::size_mtime(source)?;
-    if cur_size != size || cur_mtime != mtime {
-        return None;
-    }
-    let settings = meta.settings.clone().unwrap_or_default();
-    let glb_fresh = match meta.runtime_glb {
-        Some(fp) => asset_ids::file_fingerprint(gltf_path) == Some(fp),
-        None => false,
+    // П2: mtime/размер — быстрый путь; разъехались (копирование, git,
+    // откат часов) — верим хэшу: контент тот же, конверсия не устарела.
+    let content_ok = (cur_size == size && cur_mtime == mtime)
+        || asset_ids::content_hash(source) == Some(hash);
+    // Отпечаток source-GLB (BL2): для чистого glTF/GLB GLB-слой и есть
+    // source — контентная проверка выше её покрывает; для .blend GLB —
+    // отдельный файл, честно сверяем отпечаток (перегенерация = новый mtime).
+    let glb_fresh = if source == gltf_path {
+        content_ok
+    } else {
+        match meta.runtime_glb {
+            Some(fp) => asset_ids::file_fingerprint(gltf_path) == Some(fp),
+            None => false,
+        }
     };
+    let settings = meta.settings.clone().unwrap_or_default();
     (gem.is_file()
+        && content_ok
         && glb_fresh
         && meta.runtime_fresh(&settings)
         && meta.runtime_hash == Some(hash))
@@ -110,6 +119,7 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
                 surfaces: l.surfaces,
             })
             .collect(),
+        cols: mesh.cols,
     })
 }
 
@@ -451,7 +461,7 @@ fn convert_all(
     gltf_path: &Path,
     want: Option<&str>,
 ) -> Result<LoadedMesh, String> {
-    let names = crate::content_browser::read_mesh_names(gltf_path);
+    let names = crate::content_browser::read_visual_mesh_names(gltf_path);
     if names.is_empty() {
         return Err(format!("gem: {} — мешей нет или файл не читается", gltf_path.display()));
     }
@@ -468,32 +478,38 @@ fn convert_all(
 
     let mut written_skeletons: Vec<String> = Vec::new();
     let mut result: Option<LoadedMesh> = None;
+    // П1: source открывается один раз (полный парс документа и буферов),
+    // извлечение мешей идёт по ссылке — N мешей раньше парсились N раз.
+    let path_str = gltf_path.to_str().unwrap_or_default();
+    let src = crate::gltf::open_gltf_source(gltf_path)?;
     for name in &names {
         // Скин-путь с фолбэком на статичный; морфы несут оба (16g). Фолбэк
         // не молчит: причина провала скина пишется в лог (иначе битый скин
         // выглядит как «просто статичный меш»).
-        let loaded = match crate::gltf::load_gltf_skin_s(
-            gltf_path.to_str().unwrap_or_default(),
-            Some(name),
-            &settings,
-        ) {
-            Ok((cpu, skin, surfaces, morphs)) => Some((cpu, Some(skin), surfaces, morphs)),
+        let loaded = match crate::gltf::extract_skin_from(&src, path_str, Some(name)) {
+            Ok((mut cpu, mut skin, surfaces, mut morphs)) => {
+                crate::gltf::apply_import_settings(&mut cpu, &mut morphs, &settings);
+                crate::gltf::apply_import_settings_skin(&mut skin, &settings);
+                Some((cpu, Some(skin), surfaces, morphs))
+            }
             Err(e) => {
                 if e.contains("скинов нет") {
                     log::debug!("gem: {name}: в файле нет скинов — меш статичный");
                 } else {
                     log::warn!("gem: {name}: скин не прочитан ({e}) — меш поедет статичным");
                 }
-                crate::gltf::load_gltf_mesh_s(
-                    gltf_path.to_str().unwrap_or_default(),
-                    Some(name),
-                    &settings,
-                )
-                .ok()
-                .map(|(cpu, surfaces, morphs)| (cpu, None, surfaces, morphs))
+                crate::gltf::extract_mesh_from(&src, path_str, Some(name))
+                    .ok()
+                    .map(|(mut cpu, surfaces, mut morphs)| {
+                        crate::gltf::apply_import_settings(&mut cpu, &mut morphs, &settings);
+                        (cpu, None, surfaces, morphs)
+                    })
             }
         };
         let Some((cpu, mut skin, surfaces, morphs)) = loaded else { continue };
+        // Коллизии из source (П3): UCX_/UBX_/USP_-субмеши этого меша.
+        let mut cols = crate::gltf::collision_shapes_from(&src, path_str, name);
+        crate::gltf::apply_import_settings_cols(&mut cols, &settings);
         // Sidecar-события и модификаторы (31b/32a): вшиваются в клипы/скин
         // до записи .gesk и до возврата in-memory меша.
         if let Some(s) = skin.as_mut() {
@@ -534,13 +550,15 @@ fn convert_all(
             skeleton_uid: 0,
             skeleton_path: skeleton_path.clone(),
         });
-        gem::write_mesh(
+        gem::write_mesh_full(
             &runtime_gem_path(meta_source, uid, name),
             name,
             &cpu,
             &surfaces,
+            &[],
             skin_src.as_ref(),
             morphs.as_ref(),
+            &cols,
         )?;
         if *name == want_name {
             result = Some(LoadedMesh {
@@ -550,6 +568,7 @@ fn convert_all(
                 bvh: None, // BVH зашит в записанный .gem; читается при загрузке
                 surfaces,
                 lods: Vec::new(), // уровни приходят при чтении .gem (49b)
+                cols,
             });
         }
     }
@@ -581,7 +600,7 @@ pub fn load_via_gem(
     // по порядку), поэтому want = None требует дешёвого JSON-парса имён.
     let name = match want {
         Some(n) => n.to_string(),
-        None => crate::content_browser::read_mesh_names(gltf_path)
+        None => crate::content_browser::read_visual_mesh_names(gltf_path)
             .into_iter()
             .next()
             .ok_or_else(|| format!("gem: {} — мешей нет", gltf_path.display()))?,
@@ -615,6 +634,46 @@ pub struct ExportedMesh {
     pub morphs: Option<std::sync::Arc<graphon_render::mesh::MorphTargets>>,
     /// Поверхности (41a) — диапазоны примитивов; пусто = одна поверхность.
     pub surfaces: Vec<graphon_render::mesh::MeshSurface>,
+    /// Коллизионные формы (П3) — в том же пространстве, что геометрия.
+    pub cols: Vec<graphon_render::gem::CollisionShape>,
+}
+
+/// Запечь мировую матрицу в коллизионные формы (BL2-экспорт статики):
+/// центры и точки — как вершины; полуразмеры бокса и радиус сферы —
+/// по длинам столбцов 3×3 (ось-выровненная аппроксимация масштаба).
+fn bake_world_matrix_cols(
+    cols: &mut [graphon_render::gem::CollisionShape],
+    m: &glam::Mat4,
+) {
+    if m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-9) {
+        return;
+    }
+    let axes = [
+        m.x_axis.truncate().length(),
+        m.y_axis.truncate().length(),
+        m.z_axis.truncate().length(),
+    ];
+    let max_scale = axes.iter().copied().fold(0.0f32, f32::max);
+    let xform = |p: [f32; 3]| -> [f32; 3] {
+        (*m * glam::Vec4::new(p[0], p[1], p[2], 1.0)).truncate().to_array()
+    };
+    for c in cols {
+        match c {
+            graphon_render::gem::CollisionShape::Box { center, half } => {
+                *center = xform(*center);
+                *half = [half[0] * axes[0], half[1] * axes[1], half[2] * axes[2]];
+            }
+            graphon_render::gem::CollisionShape::Sphere { center, radius } => {
+                *center = xform(*center);
+                *radius *= max_scale;
+            }
+            graphon_render::gem::CollisionShape::Hull(points) => {
+                for p in points.iter_mut() {
+                    *p = xform(*p);
+                }
+            }
+        }
+    }
 }
 
 /// Символы, ломающие ссылку «file:путь#имя» и пути, — в '_'.
@@ -631,7 +690,7 @@ pub(crate) fn sanitize_file_part(s: &str) -> String {
 /// Повторный экспорт ПЕРЕЗАПИСЫВАЕТ свои канонические имена (как реимпорт
 /// Unigine): источник изменился — файлы обновляются, мусор не копится.
 pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
-    let names = crate::content_browser::read_mesh_names(source);
+    let names = crate::content_browser::read_visual_mesh_names(source);
     if names.is_empty() {
         return Err(format!("gem: {} — мешей нет или файл не читается", source.display()));
     }
@@ -643,14 +702,24 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
 
     let mut written_skeletons: Vec<(String, String)> = Vec::new();
     let mut out = Vec::new();
+    // П1: один парс source на весь экспорт (как в convert_all).
+    let src = crate::gltf::open_gltf_source(source)?;
+    let path_str = source.to_str().unwrap_or_default();
     for name in &names {
-        let loaded = match crate::gltf::load_gltf_skin(source.to_str().unwrap_or_default(), Some(name)) {
+        let loaded = match crate::gltf::extract_skin_from(&src, path_str, Some(name)) {
             Ok((cpu, skin, surfaces, morphs)) => Some((cpu, Some(skin), surfaces, morphs)),
-            Err(_) => crate::gltf::load_gltf_mesh(source.to_str().unwrap_or_default(), Some(name))
-                .ok()
-                .map(|(cpu, surfaces, morphs)| (cpu, None, surfaces, morphs)),
+            Err(e) => {
+                if !e.contains("скинов нет") {
+                    log::warn!("gem: {name}: скин не прочитан ({e}) — экспорт статичным");
+                }
+                crate::gltf::extract_mesh_from(&src, path_str, Some(name))
+                    .ok()
+                    .map(|(cpu, surfaces, morphs)| (cpu, None, surfaces, morphs))
+            }
         };
         let Some((mut cpu, mut skin, surfaces, morphs)) = loaded else { continue };
+        // Коллизии из source (П3): UCX_/UBX_/USP_-субмеши этого меша.
+        let mut cols = crate::gltf::collision_shapes_from(&src, path_str, name);
         // Sidecar-события, модификаторы (31b/32a) и бленд-спейсы (32d) —
         // и в .gesk, и в экспортируемый скин.
         if let Some(s) = skin.as_mut() {
@@ -662,11 +731,13 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
         }
         // Первоклассный .gem (BL2): у статики авторская расстановка
         // запекается в вершины экспорта (ассет самодостаточен), у скина
-        // геометрия остаётся в пространстве арматуры.
+        // геометрия остаётся в пространстве арматуры. Коллизии (П3) —
+        // в то же пространство, что и геометрия.
         if skin.is_none() {
             let ref_str = format!("file:{}#{name}", source.display());
             if let Some(m) = crate::gltf::node_world_matrix_of_ref(&ref_str) {
                 crate::gltf::bake_world_matrix(&mut cpu, &m);
+                bake_world_matrix_cols(&mut cols, &m);
             }
         }
         let safe_name = sanitize_file_part(name);
@@ -709,8 +780,8 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
             skeleton_uid: 0,
             skeleton_path: skeleton_path.clone(),
         });
-        graphon_render::gem::write_mesh(&path, name, &cpu, &surfaces, skin_src.as_ref(), morphs.as_ref())?;
-        out.push(ExportedMesh { path, name: name.clone(), cpu, skin, morphs: morphs.map(std::sync::Arc::new), surfaces });
+        graphon_render::gem::write_mesh_full(&path, name, &cpu, &surfaces, &[], skin_src.as_ref(), morphs.as_ref(), &cols)?;
+        out.push(ExportedMesh { path, name: name.clone(), cpu, skin, morphs: morphs.map(std::sync::Arc::new), surfaces, cols });
     }
     if out.is_empty() {
         return Err(format!("gem: {} — ни один меш не экспортирован", source.display()));
@@ -1050,6 +1121,42 @@ mod tests {
         let err = load_via_gem(Path::new("нет_такого.gltf"), Path::new("нет_такого.gltf"), None)
             .unwrap_err();
         assert!(err.contains("мешей нет"), "{err}");
+    }
+
+    /// П2: mtime/размер разъехались (переписали тем же контентом позже) —
+    /// конверсия остаётся свежей по хэшу контента, переконверсии нет.
+    #[test]
+    fn fresh_survives_mtime_drift_with_same_content() {
+        let dir = std::env::temp_dir().join(format!("ge_gem_drift_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = repo_path("assets/meshes/crystal.gltf");
+        let bin = repo_path("assets/meshes/crystal.bin");
+        if !src.is_file() || !bin.is_file() {
+            return;
+        }
+        std::fs::copy(&src, dir.join("crystal.gltf")).unwrap();
+        std::fs::copy(&bin, dir.join("crystal.bin")).unwrap();
+        let source = dir.join("crystal.gltf");
+        load_via_gem(&source, &source, None).expect("конверсия");
+        assert!(fresh_gem_path(&source, &source, "Crystal").is_some());
+
+        // Тот же контент, новый mtime: быстрый путь mtime+size промахнулся
+        // бы — хэш оставляет runtime свежим.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let bytes = std::fs::read(&source).unwrap();
+        std::fs::write(&source, &bytes).unwrap();
+        assert!(
+            fresh_gem_path(&source, &source, "Crystal").is_some(),
+            "хэш контента спас свежесть"
+        );
+
+        // А реальная правка свежесть роняет, как и раньше.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(&source, b"broken glTF").unwrap();
+        assert!(fresh_gem_path(&source, &source, "Crystal").is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Экспорт в первоклассные ассеты (16c): fox из временной папки →

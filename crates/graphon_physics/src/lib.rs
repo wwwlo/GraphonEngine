@@ -59,6 +59,19 @@ pub enum ColliderKind {
     Mesh,
 }
 
+/// Запечённая коллизионная форма (П3, блок COLS .gem — зеркало
+/// graphon_render::gem::CollisionShape; свой тип — без зависимости
+/// физики от рендера). Координаты — в локале меша.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BakedShape {
+    /// Ось-выровненный бокс: центр и полуразмеры.
+    Box { center: [f32; 3], half: [f32; 3] },
+    /// Сфера.
+    Sphere { center: [f32; 3], radius: f32 },
+    /// Выпуклая оболочка: точки прокси-геометрии (rapier строит hull).
+    Hull(Vec<[f32; 3]>),
+}
+
 /// Параметры физики ноды (зеркало payload `physics:` в .ges).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyParams {
@@ -264,6 +277,80 @@ impl PhysicsWorld {
                 .expect("сетка валидна")
                 .friction(FRICTION)
                 .build(),
+        };
+        let collider = self.colliders.insert_with_parent(shape, rigid, &mut self.bodies);
+        let pos = pos_of(&self.bodies, rigid);
+        self.entries.insert(
+            id,
+            BodyEntry { rigid, collider, scale, kind, last_pos: pos, frame_delta: Vec3::ZERO },
+        );
+        self.order.push(id);
+        self.query.update(&self.colliders);
+    }
+
+    /// Тело с коллайдерами из ассета (П3, блок COLS .gem): compound из
+    /// запечённых форм в локале меша, масштаб ноды запекается как в
+    /// add_body_mesh. Hull — выпуклая оболочка точек (вырожденная — warn
+    /// и пропуск куска). Лучше static, но легально любой вид тела.
+    pub fn add_body_shapes(
+        &mut self,
+        id: u64,
+        kind: BodyKind,
+        mass: f32,
+        transform: Mat4,
+        shapes: &[BakedShape],
+    ) {
+        self.remove_body(id);
+        let (pos, rot, scale) = decompose(transform);
+        let mut builder = match kind {
+            BodyKind::Static => RigidBodyBuilder::fixed(),
+            BodyKind::Dynamic => RigidBodyBuilder::dynamic().additional_mass(mass.max(1e-3)),
+            BodyKind::Kinematic => RigidBodyBuilder::kinematic_position_based(),
+        };
+        builder = builder
+            .translation(to_na_vec(pos))
+            .rotation(to_na_quat(rot).scaled_axis());
+        let rigid = self.bodies.insert(builder.build());
+        use rapier3d::prelude::Point;
+        let iso = |c: [f32; 3], s: Vec3| {
+            nalgebra::Isometry3::translation(c[0] * s.x, c[1] * s.y, c[2] * s.z)
+        };
+        let mut parts: Vec<(nalgebra::Isometry3<f32>, rapier3d::geometry::SharedShape)> =
+            Vec::new();
+        for shape in shapes {
+            match shape {
+                BakedShape::Box { center, half } => {
+                    let sh = rapier3d::geometry::SharedShape::cuboid(
+                        (half[0] * scale.x).max(1e-3),
+                        (half[1] * scale.y).max(1e-3),
+                        (half[2] * scale.z).max(1e-3),
+                    );
+                    parts.push((iso(*center, scale), sh));
+                }
+                BakedShape::Sphere { center, radius } => {
+                    let sh = rapier3d::geometry::SharedShape::ball((radius * scale.x).max(1e-3));
+                    parts.push((iso(*center, scale), sh));
+                }
+                BakedShape::Hull(points) => {
+                    let scaled: Vec<Point<f32>> = points
+                        .iter()
+                        .map(|p| Point::new(p[0] * scale.x, p[1] * scale.y, p[2] * scale.z))
+                        .collect();
+                    match rapier3d::geometry::SharedShape::convex_hull(&scaled) {
+                        Some(hull) => parts.push((nalgebra::Isometry3::identity(), hull)),
+                        None => log::warn!("физика: вырожденный hull из {} точек — кусок пропущен", points.len()),
+                    }
+                }
+            }
+        }
+        // Пустой/без валидных кусков — болванка без коллизий, не паника.
+        let shape = if parts.is_empty() {
+            ColliderBuilder::trimesh(Vec::new(), Vec::new())
+                .unwrap_or_else(|_| ColliderBuilder::ball(1e-3))
+                .friction(FRICTION)
+                .build()
+        } else {
+            ColliderBuilder::compound(parts).friction(FRICTION).build()
         };
         let collider = self.colliders.insert_with_parent(shape, rigid, &mut self.bodies);
         let pos = pos_of(&self.bodies, rigid);
@@ -822,5 +909,44 @@ mod tests {
         // Сфера r=0.5 лежит центром на 0.5.
         let y = world.body_position(2).unwrap().y;
         assert!((y - 0.5).abs() < 0.05, "сфера на полу: y = {y}");
+    }
+
+    /// Запечённые формы (П3): compound из бокса-пола и куб-«стол», стоящий
+    /// в стороне. Динамический куб ложится на пол (составная форма держит),
+    /// рейкасты бьют в оба куска и мимо.
+    #[test]
+    fn baked_shapes_compound_collides() {
+        let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let shapes = vec![
+            BakedShape::Box { center: [0.0, -0.1, 0.0], half: [5.0, 0.1, 5.0] },
+            BakedShape::Box { center: [3.0, 0.5, 0.0], half: [0.5, 0.5, 0.5] },
+        ];
+        world.add_body_shapes(1, BodyKind::Static, 1.0, Mat4::IDENTITY, &shapes);
+        // Куб на пол — Compound-коллайдер обязан остановить на высоте пола.
+        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
+        world.add_body(2, &dyn_params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+        for _ in 0..180 {
+            world.step(1.0 / 60.0);
+        }
+        let y = world.body_position(2).unwrap().y;
+        assert!((y - 0.5).abs() < 0.05, "куб на полу из COLS: y = {y}");
+        // Рейкасты: оба куска ловят, мимо — нет; id один и тот же (одно тело).
+        for (x, hit) in [(-2.0, true), (3.0, true), (50.0, false)] {
+            let got = world.cast_ray(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 100.0);
+            assert_eq!(got.is_some(), hit, "рейкаст x={x}: {got:?}");
+            if let Some((id, _, _)) = got {
+                assert_eq!(id, 1);
+            }
+        }
+        // Вырожденный hull (меньше 4 непланарных точек) — не паника: тело
+        // создаётся с болванкой-коллайдером.
+        world.add_body_shapes(
+            3,
+            BodyKind::Static,
+            1.0,
+            Mat4::IDENTITY,
+            &[BakedShape::Hull(vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])],
+        );
+        assert_eq!(world.body_ids().len(), 3, "id 3 добавлен");
     }
 }

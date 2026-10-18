@@ -217,19 +217,18 @@ fn runtime_glb_path(blend: &Path, uid: u64) -> PathBuf {
 
 /// Свежий runtime-GLB, если он есть (только чтение — вызов из UI: сетка
 /// браузера раскрывает .blend по мешам без запуска Blender и без записи).
-/// Свежесть: mtime/размер source совпадают с записанными в .meta, хэш
-/// source совпадает с отпечатком конверсии И версия конвертера — текущая
-/// (BL1); расхождение mtime — файл менялся со последнего скана, доверия
-/// записанным хэшам нет.
+/// Свежесть: mtime/размер source совпадают с записанными в .meta (П2:
+/// разъехались — верим хэшу контента), хэш source совпадает с отпечатком
+/// конверсии И версия конвертера — текущая (BL1).
 pub fn fresh_runtime_glb(blend: &Path) -> Option<PathBuf> {
     let meta = asset_ids::read_meta(blend)?;
     let glb = runtime_glb_path(blend, meta.uid);
     let (hash, size, mtime) = (meta.hash?, meta.size?, meta.mtime?);
     let (cur_size, cur_mtime) = asset_ids::size_mtime(blend)?;
-    if cur_size != size || cur_mtime != mtime {
-        return None;
-    }
+    let content_ok = (cur_size == size && cur_mtime == mtime)
+        || asset_ids::content_hash(blend) == Some(hash);
     (glb.is_file()
+        && content_ok
         && meta.runtime_hash == Some(hash)
         && meta.runtime_conv == Some(asset_ids::CONV_VERSION))
     .then_some(glb)
@@ -662,6 +661,17 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         assert!(red.has_material, "флаг материала");
         let bare = mats.iter().find(|m| m.mesh == "Верхний").expect("верхний");
         assert!(!bare.has_material, "верхний без материала");
+
+        // П2: переписывание тем же контентом (пляска mtime) не роняет
+        // свежесть — верим хэшу, а не временим файла.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let same = std::fs::read(&blend).unwrap();
+        std::fs::write(&blend, &same).unwrap();
+        assert_eq!(
+            fresh_runtime_glb(&blend),
+            Some(glb.clone()),
+            "хэш спас свежесть при разъехавшемся mtime"
+        );
 
         // Внешняя правка source: runtime устарел — fresh не отдаёт его.
         std::thread::sleep(std::time::Duration::from_millis(1100));
