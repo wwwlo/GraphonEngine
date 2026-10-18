@@ -313,6 +313,9 @@ impl EditorSession {
         // Поверхности (41b): материал каждой секции — полный слот SurfaceMat,
         // все значения хранятся в нём (и у одиночного примитива тоже —
         // inline-материал объекта остаётся сидировкой/фолбэком).
+        // Догрузка ссылки из браузера (DnD/двойной клик): в библиотеке
+        // сцены её может не быть — без этого resolve_mesh даёт куб-заглушку.
+        crate::world::ensure_file_mesh(std::sync::Arc::make_mut(&mut world.meshes), mesh);
         let mesh_id = crate::scene::resolve_mesh(&world.meshes, mesh);
         let surface_count = world.meshes.asset(mesh_id).surface_count();
         let src_transparent = source_material.as_ref().is_some_and(|mi| mi.transparent);
